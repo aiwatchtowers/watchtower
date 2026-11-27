@@ -32,9 +32,13 @@ workbench's `projectID`.
 
 ## Behaviour
 
-Each numbered rule below changes an existing screen or command. They are
-approved together by ask #1021, which described them in its summary and
-asked for the two open choices (folder, shortcut).
+Each numbered rule below changes an existing screen or command. Rules 1–3
+are approved by ask #1021, which described the entry in its summary and
+asked for the folder and the shortcut. The rest (the row's folder, the
+strip, Finished, the fallback, the phone) are listed under Decisions as
+open for the owner, and this spec's review ask (#1022 and its follow-ups)
+approves them. If the owner refuses one, that rule changes and the
+spec goes back for another round; nothing is built before approval.
 
 1. **Menu entry.** Every New session menu (`NewSessionMenuItems`: the
    sessions panel `+`, the session strip menu, the empty pane) gets a
@@ -55,24 +59,45 @@ asked for the two open choices (folder, shortcut).
 4. **Row.** `kind = shell`, `project_id` = the workbench, `folder_path` as
    above, `claude_session_id` NULL, `title_source = auto`, and the title
    from `TerminalSessionNaming.shell`. It is never AI-titled, never bound
-   to a target, and never armed for Watchman.
+   to a target, and never armed for Watchman. Its `workbench_folder_id`
+   (`NewSession.workbenchFolderID`, migration 00209) is the bench folder
+   the shell starts in. When it follows the context session, it copies
+   that session's `workbench_folder_id`. From an `in <folder>` entry it is
+   that folder's id. The home folder is stored as NULL, as on agent rows.
+   The row is inserted directly by `createAndStart`. It does not go
+   through `place()` or Go's `workbench session start`, so this field has
+   to be set at insert time. The session strip's folder crumb and the next
+   ⌘T's context folder read it. Without it, a shell in "site" would read as
+   home, and ⌘T with it focused would start an agent in the wrong folder.
 5. **In the panel.** The row is listed with the workbench's sessions in the
    panel's usual order. Its dot and label show only running or
    "Not running". Agent-only row actions stay hidden. Rename and Delete…
    work as on any session. A shell never moves to Finished, because nothing
-   calls `finish_session` for it.
-6. **Lifetime.** Same as other sessions. The PTY lives in the session host,
+   calls `finish_session` for it. A shell that exited therefore stays in
+   the main list as "Not running" until the owner deletes it, the same as
+   an agent session that stopped without finishing. No automatic cleanup
+   in v1 *(owner decision, this review)*.
+6. **Session strip and header for a shell.** The strip over a shell's pane
+   shows its name, live dot and place/branch crumbs. It shows no Watchman
+   control (already gated), no Terminal/Workchat mode button, no Report and
+   no Review: a shell has no workchat, no report and no branch of its own.
+   ⌃` does nothing while a shell pane is focused. The header's Session and
+   Changes buttons (`sessionViewTarget`) skip shell rows at every step: the
+   first shown *agent* session, else the active one if it is an agent,
+   else the first agent in the panel. With no agent session the buttons
+   are disabled as today with no session.
+7. **Lifetime.** Same as other sessions. The PTY lives in the session host,
    survives an app update or a Keep Sessions quit, and reopens as a fresh
    shell after a host restart. After `exit`, the pane shows the existing
    exit bar with Restart, and the row reads "Not running".
-7. **Placement.** Same as `newSession`: `.show`, or `.replacing(slot)` from
+8. **Placement.** Same as `newSession`: `.show`, or `.replacing(slot)` from
    a pane's menu.
 
 ## Failure paths
 
 | What fails | What the owner sees | Test |
 |---|---|---|
-| The context session's folder (a removed worktree) no longer exists when the shell starts | The shell opens in the bench folder root instead, with no extra notice. The shell's prompt shows where it is, and a terminal in the main folder is the expected fallback. If the bench folder itself is gone, the launch is refused as for any session: the pane's existing `.unavailable` "folder is gone" state. No new UI. | Core: resolution with a missing session path → bench root; VM: bench root missing → the row is not running and the pane shows `.unavailable` |
+| The context session's folder (a removed worktree) no longer exists when the shell starts | The shell opens in the bench folder root instead, with no extra notice *(owner decision, this review; the alternative is a one-line notice, which would add a state and a mockup)*. The shell's prompt shows where it is, and a terminal in the main folder is the expected fallback. If the bench folder itself is gone, the launch is refused as for any session: the pane's existing `.unavailable` "folder is gone" state. No new UI. | Core: resolution with a missing session path → bench root; VM: bench root missing → the row is not running and the pane shows `.unavailable` |
 | The context session is deleted between the click and the start | Resolution reads the session list at start time, so this is the same as "no session in context": bench root | VM: delete the context row, then `newShell` → bench root |
 | The row insert fails (a database error) | The workbench's start error line "Could not create a terminal session: …" (`insertSession` → `reportStartError`, shared with agents); no row | VM: failing insert → error set, no row |
 | The shell process fails to launch | The pane's existing launch-error state (`TerminalSessionPane` error), and the row stays "Not running" | Covered by the shared launch path; one VM test that a launch failure leaves the row not running |
@@ -89,7 +114,9 @@ workbench folder" would have dropped the context-session lookup in rule 3.
 
 - A shell inside a new worktree.
 - Phone (Kit) creation or listing of shells. The phone lists only agent
-  sessions (the `AgentKind.sqlKinds` filters), and that stays as it is.
+  sessions (the `AgentKind.sqlKinds` filters), and that stays as it is
+  *(owner decision, this review)*: a phone has no terminal to show a
+  shell in.
 - Session reports and progress for shells.
 
 ## Implementation sketch
@@ -120,6 +147,17 @@ workbench folder" would have dropped the context-session lookup in rule 3.
   never an agent state.
 - The menu presentation lists New Terminal after the agents and in each
   `in <folder>` submenu, and leaves the placement submenus without it.
+- `workbench_folder_id`: a shell started from the context session copies
+  its folder id; from `in site` it stores site's id; from home it stores
+  NULL. Then ⌘T with that shell focused starts in the same folder.
+- ⇧⌘T: the New Terminal command's enabled state equals New Session's for
+  the same page context (both off with no workbench page, both on with
+  one), and it calls `newShellOnPage`.
+- Finished: a shell row whose process exited stays in the main panel
+  list as "Not running" and is never in the Finished group.
+- Strip and header: a shell's strip presentation has no mode button,
+  Report or Review; `sessionViewTarget` with only a shell shown returns
+  the first agent session, and nil when there is none.
 
 ## Decisions
 
@@ -131,3 +169,15 @@ workbench folder" would have dropped the context-session lookup in rule 3.
   bench folder — ask #1021.
 - Shortcut: ⇧⌘T — ask #1021. ⌃` is taken by the Terminal/Workchat toggle —
   conversation (ask #1020, superseded).
+- The row stores its bench folder (`workbench_folder_id`) — technical,
+  required by the multi-folder contract; no owner choice.
+- Missing worktree → bench root with no notice — open, approved by this
+  spec's review (ask #1022 round). Refused → add a one-line notice.
+- An exited shell stays as "Not running" until deleted, no Finished, no
+  auto cleanup — open, approved by this spec's review. Refused → an exited
+  shell row is deleted on exit, or moves to Finished.
+- No shells on the phone — open, approved by this spec's review. Refused →
+  a separate target for the phone.
+- A shell's strip has no mode button, Report or Review; the header's
+  Session/Changes skip shells — open, approved by this spec's review.
+  Refused → Changes on a shell shows its folder's diff.
