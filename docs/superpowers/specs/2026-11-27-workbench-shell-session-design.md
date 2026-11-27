@@ -76,12 +76,12 @@ spec goes back for another round; nothing is built before approval.
    calls `finish_session` for it. A shell that exited therefore stays in
    the main list as "Not running" until the owner deletes it, the same as
    an agent session that stopped without finishing. No automatic cleanup
-   in v1 *(owner decision, this review)*.
+   in v1 *(owner decision, approved — ask #1024)*.
 6. **Session strip and header for a shell.** The strip over a shell's pane
    shows its name, live dot and place/branch crumbs. It shows no Watchman
    control (already gated), no Terminal/Workchat mode button, no Report and
    no Review: a shell has no workchat, no report and no branch of its own.
-   ⌃` does nothing while a shell pane is focused *(owner decision, this review; see Decisions)*. The header's Session and
+   ⌃` does nothing while a shell pane is focused *(owner decision, approved — ask #1024)*. The header's Session and
    Changes buttons (`sessionViewTarget`) skip shell rows at every step: the
    first shown *agent* session, else the active one if it is an agent,
    else the first agent in the panel. With no agent session the buttons
@@ -97,7 +97,7 @@ spec goes back for another round; nothing is built before approval.
 
 | What fails | What the owner sees | Test |
 |---|---|---|
-| The context session's folder (a removed worktree) no longer exists when the shell starts | The shell opens in the bench folder root instead, with no extra notice *(owner decision, this review; the alternative is a one-line notice, which would add a state and a mockup)*. The shell's prompt shows where it is, and a terminal in the main folder is the expected fallback. If the bench folder itself is gone, the launch is refused as for any session: the pane's existing `.unavailable` "folder is gone" state. No new UI. | Core: resolution with a missing session path → bench root; VM: bench root missing → the row is not running and the pane shows `.unavailable` |
+| The context session's folder (a removed worktree) no longer exists when the shell starts | The shell opens in the bench folder root instead, with no extra notice *(owner decision, approved — ask #1024)*. The shell's prompt shows where it is, and a terminal in the main folder is the expected fallback. If the bench folder itself is gone, the launch is refused as for any session: the pane's existing `.unavailable` "folder is gone" state. No new UI. | Core: resolution with a missing session path → bench root; VM: bench root missing → the row is not running and the pane shows `.unavailable` |
 | The context session is deleted between the click and the start | Resolution reads the session list at start time, so this is the same as "no session in context": bench root | VM: delete the context row, then `newShell` → bench root |
 | The row insert fails (a database error) | The workbench's start error line "Could not create a terminal session: …" (`insertSession` → `reportStartError`, shared with agents); no row | VM: failing insert → error set, no row |
 | The shell process fails to launch | The pane's existing launch-error state (`TerminalSessionPane` error), and the row stays "Not running" | Covered by the shared launch path; one VM test that a launch failure leaves the row not running |
@@ -115,7 +115,7 @@ workbench folder" would have dropped the context-session lookup in rule 3.
 - A shell inside a new worktree.
 - Phone (Kit) creation or listing of shells. The phone lists only agent
   sessions (the `AgentKind.sqlKinds` filters), and that stays as it is
-  *(owner decision, this review)*: a phone has no terminal to show a
+  *(owner decision, approved — ask #1024)*: a phone has no terminal to show a
   shell in.
 - Session reports and progress for shells.
 
@@ -171,13 +171,12 @@ workbench folder" would have dropped the context-session lookup in rule 3.
   conversation (ask #1020, superseded).
 - The row stores its bench folder (`workbench_folder_id`) — technical,
   required by the multi-folder contract; no owner choice.
-- Missing worktree → bench root with no notice — open, approved by this
-  spec's review (ask #1022 round). Refused → add a one-line notice.
+- Missing worktree → bench root with no notice — approved — ask #1024. Refused → add a one-line notice.
 - An exited shell stays as "Not running" until deleted, no Finished, no
-  auto cleanup — open, approved by this spec's review. Refused → an exited
+  auto cleanup — approved — ask #1024. Refused → an exited
   shell row is deleted on exit, or moves to Finished.
-- No shells on the phone — open, approved by this spec's review. Refused →
+- No shells on the phone — approved — ask #1024. Refused →
   a separate target for the phone.
 - A shell's strip has no mode button, Report or Review; the header's
-  Session/Changes skip shells — open, approved by this spec's review.
+  Session/Changes skip shells — approved — ask #1024.
   Refused → Changes on a shell shows its folder's diff.
