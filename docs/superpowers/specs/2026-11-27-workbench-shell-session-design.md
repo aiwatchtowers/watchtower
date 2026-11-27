@@ -63,7 +63,7 @@ spec goes back for another round; nothing is built before approval.
    (`NewSession.workbenchFolderID`, migration 00209) is the bench folder
    the shell starts in. When it follows the context session, it copies
    that session's `workbench_folder_id`. From an `in <folder>` entry it is
-   that folder's id. The home folder is stored as NULL, as on agent rows.
+   that folder's id. For the home folder the shell passes nil, and `TerminalSessionQueries.create` stores the home folder's id, as it does for every workbench row.
    The row is inserted directly by `createAndStart`. It does not go
    through `place()` or Go's `workbench session start`, so this field has
    to be set at insert time. The session strip's folder crumb and the next
@@ -81,7 +81,7 @@ spec goes back for another round; nothing is built before approval.
    shows its name, live dot and place/branch crumbs. It shows no Watchman
    control (already gated), no Terminal/Workchat mode button, no Report and
    no Review: a shell has no workchat, no report and no branch of its own.
-   ⌃` does nothing while a shell pane is focused. The header's Session and
+   ⌃` does nothing while a shell pane is focused *(owner decision, this review; see Decisions)*. The header's Session and
    Changes buttons (`sessionViewTarget`) skip shell rows at every step: the
    first shown *agent* session, else the active one if it is an agent,
    else the first agent in the panel. With no agent session the buttons
@@ -149,7 +149,7 @@ workbench folder" would have dropped the context-session lookup in rule 3.
   `in <folder>` submenu, and leaves the placement submenus without it.
 - `workbench_folder_id`: a shell started from the context session copies
   its folder id; from `in site` it stores site's id; from home it stores
-  NULL. Then ⌘T with that shell focused starts in the same folder.
+  the home folder's id (filled in by `create`). Then ⌘T with that shell focused starts in the same folder.
 - ⇧⌘T: the New Terminal command's enabled state equals New Session's for
   the same page context (both off with no workbench page, both on with
   one), and it calls `newShellOnPage`.
