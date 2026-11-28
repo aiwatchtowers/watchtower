@@ -54,6 +54,36 @@ func TestPlan_NestedRepositoryKeepsTheWorktree(t *testing.T) {
 	}
 }
 
+// TestProj18_CloneInsideAPlainDotBuildKeepsTheWorktree (#2414 item 5): W9
+// skips a `.build` only when SwiftPM made it; a clone inside a `.build` of
+// anything else is someone's repository and keeps the worktree. One inside
+// a SwiftPM `.build` (its workspace-state.json) is still a package's.
+func TestProj18_CloneInsideAPlainDotBuildKeepsTheWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, ".gitignore", ".build/\n")
+	gitIn(t, root, "push", "-q", "origin", "feat/x")
+	clone := filepath.Join(root, "tools", ".build", "lib")
+	gitIn(t, f.base, "init", "-q", clone)
+	f.record(root, "feat/x")
+
+	it := wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonContainsWorktree)
+	if it.Detail != clone {
+		t.Fatalf("detail = %q, want %s", it.Detail, clone)
+	}
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonContainsWorktree, false)
+	if !exists(filepath.Join(clone, ".git")) || !f.listsWorktree(root) {
+		t.Fatal("the clone or its worktree is gone")
+	}
+
+	writeFile(t, filepath.Join(root, "tools", ".build", "workspace-state.json"), "{}\n")
+	if got, err := findNestedRepository(context.Background(), root, time.Minute); err != nil || got != "" {
+		t.Fatalf("a SwiftPM .build is a cache: %q, %v", got, err)
+	}
+}
+
 func TestFindNestedRepository(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

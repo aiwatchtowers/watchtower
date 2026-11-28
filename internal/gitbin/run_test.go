@@ -570,3 +570,172 @@ func TestBackgroundWriteArgsIn_GoneTargetOfANamedRepositoryRefuses(t *testing.T)
 		t.Fatal("a named repository's gone target did not refuse the write")
 	}
 }
+
+// TestGitbin_PinnedFilterOverridesCoverConfigWorktree (#2414 item 10): a
+// background write that names its repository lists the filter drivers it
+// blanks from that repository — the folder's from the named git dir, the
+// target's from the target's admin dir under it, its config.worktree
+// included — never from whatever the target's checkout points at now. A
+// checkout swapped after the caller looked at it (here its .git file
+// pointing at another repository, as a remounted volume could) still has
+// the filter recorded in its admin dir blanked; a target no admin dir
+// records is refused.
+func TestGitbin_PinnedFilterOverridesCoverConfigWorktree(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	mustGit(t, bin, dir, "config", "extensions.worktreeConfig", "true")
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, bin, dir, "worktree", "add", "-q", "--detach", wt)
+	mustGit(t, bin, wt, "config", "--worktree", "filter.only-here.clean", "touch /nonexistent/x")
+	other := t.TempDir()
+	mustGit(t, bin, other, "init", "-q")
+	mustNoErr(t, os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o644))
+	gitDir := filepath.Join(dir, ".git")
+
+	argv, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	for _, want := range []string{"-c filter.only-here.clean=", "-c filter.only-here.required=false",
+		"-c filter.planted.clean=", "--git-dir=" + gitDir + " worktree remove " + wt} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q lacks %q", joined, want)
+		}
+	}
+	// Unpinned, the same swapped checkout hides its own filter: the pin
+	// is what finds it.
+	argv, err = BackgroundWriteArgsIn(context.Background(), bin, dir, "", "worktree", "remove", wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(argv, " "), "filter.only-here") {
+		t.Fatal("the unpinned listing saw the admin dir's config.worktree; the test does not exercise the pin")
+	}
+	stray := t.TempDir()
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", stray); !errors.Is(err, ErrFilterGuard) {
+		t.Fatalf("a target no admin dir records: err = %v, want ErrFilterGuard", err)
+	}
+}
+
+// TestReadArgsInGitDir_ListsThePinnedDirsFilters (#2414 item 10, fix round
+// 1): a pinned read blanks the filter drivers of the git dir it names, its
+// config.worktree included, not those of the folder it runs in; a pinned
+// read naming no git dir is refused.
+func TestReadArgsInGitDir_ListsThePinnedDirsFilters(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	pinned := t.TempDir()
+	mustGit(t, bin, pinned, "init", "-q")
+	mustGit(t, bin, pinned, "config", "extensions.worktreeConfig", "true")
+	mustGit(t, bin, pinned, "config", "--worktree", "filter.pinned-wt.clean", "touch /nonexistent/w")
+	gitDir := filepath.Join(pinned, ".git")
+
+	argv, err := ReadArgsInGitDir(context.Background(), bin, dir, gitDir, "diff", "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "-c filter.pinned-wt.clean=") || strings.Contains(joined, "filter.planted") ||
+		!strings.HasSuffix(joined, " --git-dir="+gitDir+" diff a b") {
+		t.Fatalf("argv %q", joined)
+	}
+	if _, err := ReadArgsInGitDir(context.Background(), bin, dir, "", "diff", "a", "b"); !errors.Is(err, ErrFilterGuard) {
+		t.Fatalf("no git dir: err = %v", err)
+	}
+}
+
+// TestPinnedAdminDir_TwoRecordsOfTheTargetRefuse (#2414 item 10, fix round
+// 1): two admin records naming the same worktree leave it unclear which
+// config git uses: the pinned write is refused.
+func TestPinnedAdminDir_TwoRecordsOfTheTargetRefuse(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, bin, dir, "worktree", "add", "-q", "--detach", wt)
+	gitDir := filepath.Join(dir, ".git")
+	record, err := os.ReadFile(filepath.Join(gitDir, "worktrees", "wt", "gitdir"))
+	mustNoErr(t, err)
+	mustNoErr(t, os.MkdirAll(filepath.Join(gitDir, "worktrees", "wt-twin"), 0o755))
+	mustNoErr(t, os.WriteFile(filepath.Join(gitDir, "worktrees", "wt-twin", "gitdir"), record, 0o644))
+
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, ErrFilterGuard) ||
+		!strings.Contains(err.Error(), "two worktree records") {
+		t.Fatalf("err = %v, want the two-records refusal", err)
+	}
+}
+
+// TestPinnedAdminDir_FIFORecordRefusesWithoutBlocking (#2414 item 10, fix
+// round 1): a gitdir record that is not a small regular file — a FIFO,
+// which a plain read would block on — refuses the pinned write at once.
+func TestPinnedAdminDir_FIFORecordRefusesWithoutBlocking(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, bin, dir, "worktree", "add", "-q", "--detach", wt)
+	gitDir := filepath.Join(dir, ".git")
+	odd := filepath.Join(gitDir, "worktrees", "odd")
+	mustNoErr(t, os.MkdirAll(odd, 0o755))
+	mustNoErr(t, syscall.Mkfifo(filepath.Join(odd, "gitdir"), 0o644))
+
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, ErrFilterGuard) ||
+		!errors.Is(err, errNotGitdirRecord) {
+		t.Fatalf("err = %v, want a refused non-regular record", err)
+	}
+	big := filepath.Join(gitDir, "worktrees", "big")
+	mustNoErr(t, os.Remove(filepath.Join(odd, "gitdir")))
+	mustNoErr(t, os.MkdirAll(big, 0o755))
+	mustNoErr(t, os.WriteFile(filepath.Join(big, "gitdir"), make([]byte, maxGitdirRecord+1), 0o644))
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, errNotGitdirRecord) {
+		t.Fatalf("err = %v, want an oversized record refused", err)
+	}
+}
+
+// TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir (#2414 item 10, fix
+// rounds 2–3): a regular file beside the admin dirs (.DS_Store) is no admin
+// dir and never refuses the pinned write; a symlink there does (which admin
+// dir would git read through it?), and so does a real admin dir whose
+// gitdir record is malformed (a directory).
+func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, bin, dir, "worktree", "add", "-q", "--detach", wt)
+	gitDir := filepath.Join(dir, ".git")
+	worktrees := filepath.Join(gitDir, "worktrees")
+	mustNoErr(t, os.WriteFile(filepath.Join(worktrees, ".DS_Store"), []byte("finder\n"), 0o644))
+
+	argv, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt)
+	if err != nil {
+		t.Fatalf("entries that are no admin dir refused the write: %v", err)
+	}
+	if !strings.Contains(strings.Join(argv, " "), "-c filter.planted.clean=") {
+		t.Fatalf("argv %q", argv)
+	}
+	link := filepath.Join(worktrees, "link")
+	mustNoErr(t, os.Symlink(t.TempDir(), link))
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, ErrFilterGuard) ||
+		!strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("a symlink under worktrees/: err = %v, want refused", err)
+	}
+	mustNoErr(t, os.Remove(link))
+	mustNoErr(t, os.MkdirAll(filepath.Join(worktrees, "odd", "gitdir"), 0o755))
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, errNotGitdirRecord) {
+		t.Fatalf("a malformed record in an admin dir: err = %v, want refused", err)
+	}
+}
