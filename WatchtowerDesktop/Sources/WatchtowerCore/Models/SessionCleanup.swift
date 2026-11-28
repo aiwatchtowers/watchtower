@@ -158,7 +158,8 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     package var action: Action
     /// Nil when the item has none (a removable item).
     package var reason: SessionCleanupReason?
-    /// A catch's detail; a leftover's `dir`, `file` or `interrupted removal`.
+    /// A catch's detail; a leftover's `dir`, `file`, `link`,
+    /// `former_worktree` or `interrupted_removal`.
     package var detail: String
     /// Removed by an apply.
     package var done: Bool

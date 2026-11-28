@@ -34,7 +34,7 @@ enum CleanupShotFixtures {
             case .f: 360
             case .g: 340
             case .h: 560
-            case .i: 520
+            case .i: 560
             case .j: 620
             case .k: 540
             case .kBusy: 520
@@ -51,6 +51,7 @@ enum CleanupShotFixtures {
         var confirmation: String?
         /// Frame I: the ticked leftovers the confirmation lists.
         var confirmationLeftovers: [String] = []
+        var confirmationWarnings: [String] = []
     }
 
     private static var poolPaths: [String] = []
@@ -100,7 +101,8 @@ enum CleanupShotFixtures {
             if let title = state.confirmation {
                 ZStack(alignment: .top) {
                     Color.black.opacity(0.18)
-                    CleanupConfirmSheet(title: title, leftovers: state.confirmationLeftovers) {}
+                    CleanupConfirmSheet(title: title, leftovers: state.confirmationLeftovers,
+                                        warnings: state.confirmationWarnings) {}
                         .background(Surface.detail, in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
                         .shadow(color: .black.opacity(0.3), radius: 20, y: 6)
                         .padding(.top, 90)
@@ -148,7 +150,7 @@ enum CleanupShotFixtures {
     /// Leftovers that can go, measured.
     private static let removableLeftovers: [[String: Any]] = [
         leftover("release-0.31.0", bytes: 1_900_000_000, days: 12),
-        leftover("agent-9d1e44a0b7c2f513", bytes: 640_000_000, days: 6),
+        leftover("agent-9d1e44a0b7c2f513", detail: "former_worktree", bytes: 640_000_000, days: 6),
         leftover("wt-merge.log", detail: "file", bytes: 48_000_000, days: 3)
     ]
 
@@ -157,7 +159,7 @@ enum CleanupShotFixtures {
         let setup = try Setup()
         let measuring = [
             leftover("release-0.31.0", days: 12),
-            leftover("agent-9d1e44a0b7c2f513", days: 6),
+            leftover("agent-9d1e44a0b7c2f513", detail: "former_worktree", days: 6),
             leftover("scratch-build", days: 21)
         ]
         let all = leftoverWorktrees + measuring + [leftover("wt-merge.log", detail: "file", bytes: 48_000_000, days: 3)]
@@ -169,16 +171,19 @@ enum CleanupShotFixtures {
         return setup.built
     }
 
-    /// I: a folder and a file ticked, then Clean Up….
+    /// I: a folder, a former worktree and a file ticked, then Clean Up….
     private static func leftoversTicked() throws -> Built {
         let setup = try Setup(checkedAgo: 60)
         try setup.plan(leftoverWorktrees + removableLeftovers)
-        let ticks: Set<String> = [leftoverKey("release-0.31.0"), leftoverKey("wt-merge.log")]
+        let ticks: Set<String> = [
+            leftoverKey("release-0.31.0"), leftoverKey("agent-9d1e44a0b7c2f513"), leftoverKey("wt-merge.log")
+        ]
         setup.vm.cleanupScreens[setup.projectID]?.ticks = ticks
         let model = try XCTUnwrap(setup.vm.cleanupScreenModel(projectID: setup.projectID))
         var built = setup.built
         built.confirmation = model.confirmationTitle(for: model.liveTicks(ticks))
         built.confirmationLeftovers = model.tickedLeftoverNames(for: model.liveTicks(ticks))
+        built.confirmationWarnings = model.leftoverWarnings(for: model.liveTicks(ticks))
         return built
     }
 
@@ -190,7 +195,7 @@ enum CleanupShotFixtures {
             leftover("old-clone", bytes: 3_200_000_000, days: 40, action: "keep", reason: "leftover_git_data"),
             leftover("agent-run-2", bytes: 640_000_000, days: 2, action: "keep", reason: "process_running"),
             leftover("nightly-build", bytes: 1_100_000_000, days: 20.0 / 1440, action: "keep", reason: "leftover_recent"),
-            leftover("latest", detail: "file", days: 30, action: "keep", reason: "leftover_symlink")
+            leftover("latest", detail: "link", days: 30, action: "keep", reason: "leftover_symlink")
         ])
         return setup.built
     }
@@ -515,7 +520,8 @@ enum CleanupShotFixtures {
 
     private static func leftoverKey(_ name: String) -> String { "leftover:\(root)\(name)" }
 
-    /// A leftover under `.claude/worktrees/`: `detail` is Go's `dir`/`file`.
+    /// A leftover under `.claude/worktrees/`: `detail` is Go's `dir`, `file`,
+    /// `link` or `former_worktree`.
     private static func leftover(
         _ name: String,
         detail: String = "dir",

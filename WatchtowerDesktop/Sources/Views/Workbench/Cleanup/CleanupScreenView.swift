@@ -116,7 +116,8 @@ struct CleanupScreenView: View {
         .sheet(isPresented: $confirming) {
             let live = model.liveTicks(state.ticks)
             CleanupConfirmSheet(title: model.confirmationTitle(for: live),
-                                leftovers: model.tickedLeftoverNames(for: live)) {
+                                leftovers: model.tickedLeftoverNames(for: live),
+                                warnings: model.leftoverWarnings(for: live)) {
                 Task { await vm.applyCleanupScreen(projectID: projectID) }
             }
         }

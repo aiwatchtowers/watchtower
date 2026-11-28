@@ -187,10 +187,24 @@ package struct CleanupScreenModel {
     /// The confirmation's line when a leftover is ticked.
     package static let leftoverWarning = "These are not worktrees; their contents are deleted."
 
+    /// The confirmation's line when a ticked leftover is a former worktree.
+    package static let formerWorktreeWarning =
+        "Former worktrees have lost their git record; uncommitted changes in them cannot be checked."
+
     /// The ticked leftovers' names, in plan order: the confirmation lists
     /// them.
     package func tickedLeftoverNames(for ticks: Set<String>) -> [String] {
         chosen(ticks).filter { $0.row.kind == .leftover }.map(\.row.title)
+    }
+
+    /// The confirmation's warning lines under those names: the
+    /// not-worktrees line when a leftover is ticked, then the former
+    /// worktrees' line when one of them is; empty otherwise.
+    package func leftoverWarnings(for ticks: Set<String>) -> [String] {
+        let leftovers = chosen(ticks).filter { $0.row.kind == .leftover }
+        guard !leftovers.isEmpty else { return [] }
+        let former = leftovers.contains { $0.counted.contains { $0.detail == Self.leftoverFormerWorktree } }
+        return [Self.leftoverWarning] + (former ? [Self.formerWorktreeWarning] : [])
     }
 
     /// The Kept header's counts by reason: "5 unpushed commits · 3 recent
@@ -464,6 +478,9 @@ package struct CleanupScreenModel {
     /// Go's leftover `Detail`s.
     static let leftoverFile = "file"
     static let leftoverDir = "dir"
+    static let leftoverLink = "link"
+    static let leftoverFormerWorktree = "former_worktree"
+    static let leftoverInterruptedRemoval = "interrupted_removal"
 
     private static func count(_ number: Int, _ one: String, _ many: String) -> String {
         "\(number) \(number == 1 ? one : many)"
@@ -607,13 +624,16 @@ package struct CleanupScreenModel {
             return Entry(row: row, counted: canChoose ? [item] : [], keptReason: item.reason)
         }
 
-        /// The row's tag: "folder", "file", or Go's own word ("interrupted
-        /// removal").
+        /// The row's tag: "folder", "file", "link", "former worktree",
+        /// "interrupted removal"; an unknown detail in words.
         static func leftoverTag(_ detail: String) -> String {
             switch detail {
             case CleanupScreenModel.leftoverDir: "folder"
             case CleanupScreenModel.leftoverFile: "file"
-            default: detail
+            case CleanupScreenModel.leftoverLink: "link"
+            case CleanupScreenModel.leftoverFormerWorktree: "former worktree"
+            case CleanupScreenModel.leftoverInterruptedRemoval: "interrupted removal"
+            default: detail.replacingOccurrences(of: "_", with: " ")
             }
         }
 

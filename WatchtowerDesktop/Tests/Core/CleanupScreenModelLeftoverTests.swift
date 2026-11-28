@@ -86,9 +86,17 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
         XCTAssertFalse(model([worktree("billing")]).hasLeftovers)
     }
 
-    func testAnInterruptedRemovalKeepsGoWords() {
-        let rows = leftovers(model([leftover("x.removing-by-watchtower-ab12", detail: "interrupted removal")]))
-        XCTAssertEqual(rows.first?.subtitle, "interrupted removal")
+    func testEachDetailHasItsTag() {
+        let m = model([
+            leftover("a-dir"), leftover("b-file", detail: "file"), leftover("c-link", detail: "link", keep: "leftover_symlink"),
+            leftover("d-agent", detail: "former_worktree"),
+            leftover("e.removing-by-watchtower-ab12", detail: "interrupted_removal")
+        ])
+        let tags = Dictionary(uniqueKeysWithValues: leftovers(m).map { ($0.title, $0.subtitle) })
+        XCTAssertEqual(tags, [
+            "a-dir": "folder", "b-file": "file", "c-link": "link", "d-agent": "former worktree",
+            "e.removing-by-watchtower-ab12": "interrupted removal"
+        ])
     }
 
     func testAMeasuringLeftoverShowsThePlaceholder() {
@@ -198,6 +206,21 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
         XCTAssertEqual(m.tickedLeftoverNames(for: [wt.key, dir.key, log.key]), ["release", "wt-merge.log"])
         XCTAssertEqual(m.tickedLeftoverNames(for: [wt.key]), [])
         XCTAssertEqual(Model.leftoverWarning, "These are not worktrees; their contents are deleted.")
+    }
+
+    func testAFormerWorktreeAddsItsLineAfterTheNotWorktreesLine() {
+        let wt = worktree("billing")
+        let dir = leftover("release")
+        let former = leftover("agent-9d1e", detail: "former_worktree")
+        let m = model([wt, dir, former])
+        XCTAssertEqual(m.leftoverWarnings(for: [wt.key]), [])
+        XCTAssertEqual(m.leftoverWarnings(for: [dir.key]), ["These are not worktrees; their contents are deleted."])
+        XCTAssertEqual(m.leftoverWarnings(for: [dir.key, former.key]), [
+            "These are not worktrees; their contents are deleted.",
+            "Former worktrees have lost their git record; uncommitted changes in them cannot be checked."
+        ])
+        // A former worktree is a folder in the counts.
+        XCTAssertEqual(m.confirmationTitle(for: [dir.key, former.key]), "Remove 2 folders (~2.0 GB)?")
     }
 
     func testTheResultCountsRemovedLeftovers() {
