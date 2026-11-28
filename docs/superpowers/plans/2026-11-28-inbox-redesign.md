@@ -46,15 +46,17 @@ These override the following spec lines:
 
 ## Decisions this plan makes where the spec is silent
 
-- **P1. What "All" lists.** All lists the cards of the root and Needs approval, plus every waiting card of every shown owner folder. Today and Earlier come from the root only. So the waiting group always equals the badge, and folders still declutter.
+- **P1. What "All" lists** (owner call — listed in the review ask). All lists the cards of the root and Needs approval, plus every waiting card of every shown owner folder. Today and Earlier come from the root only. So the waiting group always equals the badge, and folders still declutter.
 - **P2. "Waiting for me" filter.** It is not a folder. It filters to the cards whose `automation.builtinID == "waiting-for-me"`, plus the Messages stand-in card (`legacy.kind == .messages`).
 - **P3. Waiting rows are per waiting ref row.** An artifact card with `Waiting = N > 0` and ref rows becomes N waiting entries, one per open waiting ref row (Waiting for me's "Colleague A · #release-acme" rows). This keeps the "Waiting for you (N)" count equal to `Σ Card.Waiting`. Go adds the row's own words to `RefFacts` (`Title`, `Subtitle`) so clients need not parse blocks. Selecting such an entry opens its card in the pane with that row highlighted. On the phone it pushes the existing `InboxRoute.row(cardID:row:)`.
+- **P3a. A Waiting for me card shows at most 5 thread rows** in the Waiting group, then a fold row "▸ N more threads" in the sessions-panel fold style (`PanelFoldButton`). It expands in place, and its state is per card for the session. The group header count stays `Σ Card.Waiting`, folded or not. The Mac and the phone do the same.
+- **P3b. A thread row's actions act on that row only.** Reply, Snooze, Done and Dismiss on an exploded row send `inbox.act` with `verb: .ref` and the row's `ref_kind`/`ref_id` (`RefVerb.resolve` / `.dismiss` / `.snooze`, through `InboxRefRowModel.request`). They never send the card's own `done`/`dismiss` (closeOutput).
 - **P4. Order inside the waiting group across folders.** Approvals (`approval != nil` or `approval_native`) come first, then reminders, then the rest. Feed order is kept within each rank (a stable partition, not a re-sort).
 - **P5. Watchman's "▸ 6 nights"** opens the journal pane's existing nights list (`WatchmanJournalView`). There is no Go history for Watchman.
-- **P6. Legacy list cards** (Track my threads, Idea finder, Messages) open in the card pane as their item list (today's `InboxListRow` + `InboxRowActionsView`). An item opens its item pane inside the card pane with "‹ <card title>". The separate legacy split column is gone.
+- **P6. Legacy list cards** (owner call — listed in the review ask) (Track my threads, Idea finder, Messages) open in the card pane as their item list (today's `InboxListRow` + `InboxRowActionsView`). An item opens its item pane inside the card pane with "‹ <card title>". The separate legacy split column is gone.
 - **P7. Brief count.** The briefing term of `legacyCounts` counts 1 only while the latest briefing's `date` equals today (owner zone, `FeedRequest.TZ`) and it is unread. This follows spec §1 Counts and C2 rather than the Guard-tests line "the briefing no longer counts".
 - **P8. `inbox_tuning` is not DirectApply, and it is no trust place.** Every write on it is an `agent_actions` proposal (FOLDER-02).
-- **P9. The Automation segment** draws the card's automation through `AutomationCardView` / `BuiltinAutomationCard`, with "Open in Automations". With no automation behind the card, the segment is not shown.
+- **P9. The Automation segment** (owner call — listed in the review ask) draws the card's automation through `AutomationCardView` / `BuiltinAutomationCard`, with "Open in Automations". With no automation behind the card, the segment is not shown.
 
 ## Review Focus
 
@@ -187,13 +189,14 @@ func TestFeed_RootOrderGroupThenKindThenStamp(t *testing.T) // tree without Need
 - Produces:
   - `func Limit(cards []api.Card, n int) (kept []api.Card, more []api.FolderMore)`. The `approvalsFolder` parameter goes. Tiers: 0 `Waiting > 0`, 1 `today`, 2 `earlier`; within a tier `Stamp` desc.
   - `func FoldEarlier(cards []api.Card, n int) (kept []api.Card, more []api.FolderMore)`: cuts `earlier` cards past `n` (n ≤ 0 = no cap).
-  - `FolderMore.Group string \`json:"group,omitempty"\`` ("" = the Limit cut, "earlier" = the fold). `FolderMore.Waiting int \`json:"waiting,omitempty"\`` counts the cut cards that wait.
+  - `FolderMore.Group string \`json:"group,omitempty"\`` ("" = the Limit cut, "earlier" = the fold). `FolderMore.Waiting int \`json:"waiting,omitempty"\`` = `Σ Card.Waiting` of the cut cards (rows, not cards), so it is in the badge's unit.
   - `FeedRequest.EarlierLimit int \`json:"earlier_limit,omitempty"\``.
 
 - [ ] **Step 1: Failing tests** in `limit_test.go`:
 
 ```go
 func TestLimit_WaitingNeverCutBeforeOthers(t *testing.T) // 310 waiting + 5 today, n=300 → kept = newest 300 waiting, 0 today; more[root] = {Count:15, Waiting:10}
+func TestLimit_MoreWaitingCountsRows(t *testing.T)    // a cut WFM card with Waiting 3 + a cut approval → more.Waiting == 4; Σ kept Card.Waiting + Σ more.Waiting == Σ Folder.Waiting
 func TestLimit_TodayBeforeEarlier(t *testing.T)          // 2 today + 3 earlier, n=3 → both today + newest earlier kept
 func TestLimit_KeptKeepListOrder(t *testing.T)           // kept cards keep their input order
 func TestFoldEarlier_CutsOnlyEarlier(t *testing.T)       // n=1 → one earlier kept, more = [{FolderID:root, Count:2, Group:"earlier"}]; waiting/today never cut
@@ -265,12 +268,15 @@ public struct InboxListEntry: Identifiable {
     public let detail: String      // the description / context line
     public let historyLink: String? // "30 days", "6 nights", nil
     public let canDecideInline: Bool // false for an approval whose content must be seen (edit_confluence_page) and for every non-approval
+    public func refRequest(_ verb: RefVerb, requestID: String, until: String? = nil) -> ActRequest?   // exploded rows only: InboxRefRowModel.request on the row's ref (P3b)
 }
-public struct InboxListGroup { public let group: CardGroup; public let title: String; public let count: Int; public let entries: [InboxListEntry] }
+public struct InboxThreadFold: Equatable, Sendable { public let cardID: String; public let hidden: Int }   // drawn after the card's 5th thread row
+public struct InboxListGroup { public let group: CardGroup; public let title: String; public let count: Int; public let entries: [InboxListEntry]; public let folds: [InboxThreadFold] }
 public struct InboxListModel {
     public let filter: InboxListFilter
     public let title: String               // "All", "Needs approval", "Waiting for me", a folder title
     public let groups: [InboxListGroup]    // waiting, today, earlier; an empty one left out
+    // init takes `expanding: Set<String> = []`: the Waiting for me cards whose "▸ N more threads" fold is open (P3a)
     public let waitingMoreLine: String?    // "N more waiting — open on the Mac" from FolderMore.waiting (phone)
     public init(feed: Feed, filter: InboxListFilter, platform: Platform, hidden: InboxHiddenRows, now: Date, timeZone: TimeZone = .current)
 }
@@ -295,6 +301,8 @@ public struct InboxListModel {
   - `testDotWaitingStaysAmberWhenRead`: a waiting card with `unread=false` → `.waiting`.
   - `testDayChangeMovesTodayToEarlier` (Review Focus 2): the same feed rebuilt by Go with the next day's `group` moves the entry; the model never derives the group itself.
   - `testHiddenFolderWaitingLeavesAllAndBadge` (Review Focus 3).
+  - `testWaitingForMeShowsFiveThreadsThenFold` (P3a): a WFM card with Waiting 8 → 5 thread entries, then `InboxListGroup.folds == [InboxThreadFold(cardID: "o1", hidden: 3)]` ("▸ 3 more threads"); after `expanding: ["o1"]`, all 8 entries show. The group `count` is 8 both times.
+  - `testThreadRowRequestsTargetTheRefRow` (P3b): `entry.refRequest(.resolve, requestID:)` has `verb == .ref`, `params.refKind == .inboxItem` and the row's `refID`; no entry of an exploded row yields a card-level `.done`/`.dismiss` request.
   - `testWaitingMoreLineFromFolderMore`: `FolderMore(folderID: root, count: 15, waiting: 10)` → "10 more waiting — open on the Mac".
   - In `InboxFolderModelTests`, replace `testTodayEarlierFollowsTheClientZone` with `testSectionsReadCardGroup` (sections follow `card.group`, not the stamp). Add `testUnpinnedArtifactWithWaitingRowsIsWaiting` (the case `waitsOnTheOwner` missed).
 - [ ] **Step 2: Run** `make interface-test FILTER='InboxListModelTests|InboxFolderModelTests'`. Expected: FAIL.
@@ -408,6 +416,12 @@ public struct KitPaneStrip<Leading: View, Trailing: View>: View {
   - Remove `InboxFolderMenuColumn` (line 277), `NeedsApprovalPane` (line 668) and `legacySplit`.
   - One `PanelSplit` with the list as the panel, `PanelSplitWidth(key: "inbox.listPanelWidth", range: 280...480, ideal: 340)`.
 - Modify: `Folders/InboxFolderMenu.swift`. Its model feeds the switcher menu (`InboxFolderMenuModel` keeps the counts, the drop target and the revision conflict copy).
+- Create: `List/InboxRowContextMenu.swift` lists, in order:
+  - the primary action, only when `canDecideInline` or the card is not an approval;
+  - Mark as Read / Mark as Unread;
+  - Move to Folder ▸, listing the shown owner folders and Root;
+  - Done, where the card has it.
+- `ActionStripViewModel.moveCard(_ cardID: String, to folderID: Int64) async` calls `InboxFoldersCLI.route(automationID: card.automation.id, to: .folder(folderID), expectRevision: folderMenu.revision)` (`WatchtowerCore/Services/Inbox/InboxFoldersCLI.swift:136`). A route moves the automation's cards, as the drop always did. On `.menuChanged` it shows sub-project B's conflict copy. The drag of a row onto a switcher item calls the same method.
 - Delete: `Folders/InboxFolderMenuColumn.swift`, `Folders/NeedsApprovalPane.swift` (keep `NeedsApprovalNote` if the pane uses it), `InboxSplitView.swift`'s list column (move `inboxPaneWidth` out if still referenced).
 - Test: rewrite `WatchtowerDesktop/Tests/ActionStripFolderPaneTests.swift` → `InboxListPanelTests.swift`, `InboxFolderViewsTests.swift` → `InboxListSwitcherTests.swift`. Keep `InboxFolderDropTests`.
 
@@ -420,7 +434,13 @@ public struct KitPaneStrip<Leading: View, Trailing: View>: View {
   - `testPickingAFolderSetsTheHeaderFilterName`.
   - `testPlusOpensNewAutomation`.
   - `InboxCardPaneTests.autoSelectionDoesNotMarkRead`: entering the Inbox with an unread first waiting card sends no `inbox.act read` (`FeedCaseTransport` records acts). A click sends one.
-  - `InboxFolderDropTests` (existing): drag a row onto a switcher menu item; a stale revision shows sub-project B's conflict copy.
+  - `testRowContextMenu`: an approval with `canDecideInline` → "Approve", "Mark as Read", "Move to Folder ▸", "Done" absent; a Confluence edit has no "Approve"; an artifact lists "Move to Folder ▸" with each shown owner folder and "Done".
+  - `testMoveToFolderRoutesTheAutomation`: choosing "Release acme 2.0" calls `InboxFoldersCLI.route(automationID: 2, to: .folder(10), expectRevision: <menu revision>)`.
+  - `testMoveToFolderStaleRevisionShowsConflictCopy`: the CLI answers `.menuChanged` → sub-project B's conflict copy, with no retry by itself.
+  - `testDropRowOnSwitcherItemRoutes`: drag a row onto a switcher menu item → the same route call.
+  - `testMoveToFolderDisabledWithoutAutomation`: approvals and legacy cards offer no "Move to Folder".
+  - `testThreadFoldExpandsInPlace` (P3a): "▸ 3 more threads" opens the hidden rows under it, and the header stays "Waiting for you (8)".
+  - `testDoneOnThreadTwoLeavesThreadOneAndTheCard` (P3b): Done on thread 2 sends one `inbox.act` `ref` / `resolve` for thread 2's ref; thread 1 and the card stay listed, and no card-level `done` is sent.
 - [ ] **Step 2: Run** `make test-swift FILTER='InboxListPanelTests|InboxListSwitcherTests|InboxCardPaneTests|InboxFolderDropTests'`. Expected: FAIL.
 - [ ] **Step 3: Implement.** The view model reads `InboxListModel(feed:filter:platform: .mac, …)`. Inline buttons press through the existing `inbox.act` paths (`InboxCardPress`); there are no new verbs.
 - [ ] **Step 4: Run** `make test-swift FILTER='Inbox|ActionStrip|NotificationRoute|HomeLink|IdeaNavigation|NoOwnerEmptyState'`, `make lint-swift`. Expected: PASS. Guards: `ActionStripActionsViewTests`, `InboxRouteTests` (never gated), `TestStrip01..03` (Go, unchanged).
@@ -458,6 +478,7 @@ public struct KitPaneStrip<Leading: View, Trailing: View>: View {
   - `testExplodedRowGoneKeepsSelection` (Review Focus 4).
   - `testLegacyTracksCardShowsItsItems` (P6).
   - `InboxCardStateTests.testDeletedPastDayShowsNothingForThisDay`: open a history day the feed no longer lists → the existing "nothing for this day" state, and back returns to the feed.
+  - `testCardMoreMenuMoveToFolder`: the header's ⋯ holds "Move to Folder ▸" and calls `moveCard` (Task 9), with the same conflict copy.
   - `testChangedCardRedraws`: a `changed` act result shows "This card changed — check it again" (existing STRIP-02 copy).
 - [ ] **Step 2: Run** `make test-swift FILTER='InboxCardPaneTests|InboxCardStateTests'`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -527,6 +548,7 @@ Every Phase 3 brief uses a per-worktree `-derivedDataPath` (parallel phone lanes
   - `testAllMenuNamesFiltersAndFolders`.
   - `testFolderRouteOpensFilteredList`.
   - `testWaitingMoreLine`: the 300-card cut shows "N more waiting — open on the Mac".
+  - `testThreadFoldOnThePhone` (P3a): 5 thread rows, then "▸ N more threads" expanding in place; the header count is unchanged.
   - `testExplodedRowPushesRowRoute`: tapping `o1#inbox_item:7` pushes `.row(cardID: "o1", row: "inbox_item:7")`.
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=InboxListScreenTests`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -555,7 +577,7 @@ A Mac-only action is never a swipe.
 
 - [ ] **Step 1: Failing tests:**
   - `InboxSwipeActionsTests.approvalHasNoApproveSwipe`: an approval entry → leading `[.open]`, trailing `[]`, and no case of the table yields approve/reject.
-  - `testWaitingForMeRowSwipes`, `testReminderSwipes`, `testReadCardOffersMarkUnread`, `testMacOnlyActionNeverASwipe`.
+  - `testWaitingForMeRowSwipes` (Reply, and Snooze send the row's `ref` verbs, never card-level, P3b), `testReminderSwipes`, `testReadCardOffersMarkUnread`, `testMacOnlyActionNeverASwipe`.
   - `InboxListPressTests.testPressRetriesSameIdempotencyKeyAfterRestart`: the first send fails with a transport drop → the retry carries the same `requestID`, and the row shows pressed until the feed changes.
   - `InboxBriefHistoryTests.testSevenOpenOlderSayOpenOnTheMac`: 30 history days and 7 records → 7 tappable rows, 23 with "Open on the Mac", no "Older…".
   - `testRecordMissingShowsNothingForThisDay`.
@@ -576,7 +598,7 @@ A Mac-only action is never a swipe.
 
 **Files:**
 - Create: `WatchtowerDesktop/Sources/Views/Home/HomeRowsLayout.swift`: `struct HomeRowsLayout: Layout`. Row 1 has two children at 3:2, heights equalised to the taller. Below `HomeContent.twoColumnWidth` everything stacks.
-- Create: `HomeWaitingZoneView.swift`. Up to 5 `InboxListModel` waiting entries, each with its primary button (`inbox.act` through the app's tower client), then "N more ›" (opens the Inbox). "All clear — nothing waits for you." when empty. "Couldn't read the Inbox." with Retry when the feed read failed.
+- Create: `HomeWaitingZoneView.swift`. Up to 5 `InboxListModel` waiting entries, each with its primary button (`inbox.act` through the app's tower client). The same `canDecideInline` rule applies: a row that cannot decide inline shows "Review", which opens the card in the Inbox. Thread rows act on their ref (P3b). Then "N more ›" (opens the Inbox). "All clear — nothing waits for you." when empty. "Couldn't read the Inbox." with Retry when the feed read failed.
 - Modify: `HomeView.swift`. `columns(_:)` (lines 110–122) is replaced by rows on Home only; `HomeColumnsLayout` stays for `ProjectDetailView.swift:63`. `HomeContent` gains `inboxList: InboxListModel?`, `inboxError: String?`, `onInboxAct`, `onOpenInbox(cardID: String?)`. The NOW/later lines and the `inbox_items` Done/Hide hover leave Home (`FeedZoneView` is no longer used on Home; delete it if nothing else uses it).
 - Modify: `HomeFeedQueries.swift`. Drop `inboxRows` (line 111) if it is unused after this task.
 - Test: rewrite `WatchtowerDesktop/Tests/HomeViewTests.swift` for H2.
@@ -587,6 +609,8 @@ A Mac-only action is never a swipe.
   - `waitingReadFailed`: an `inboxError` shows "Couldn't read the Inbox." and Retry, never "All clear".
   - `testNarrowWindowStacksInOrder` (899 pt: waiting, brief, workbench, watchman, numbers, links).
   - `testApproveFromHomeSendsInboxAct`.
+  - `testHomeRowThatCannotDecideInlineShowsReview`: a Confluence edit row (`canDecideInline == false`) shows "Review", never "Approve"; pressing it calls `onOpenInbox(cardID:)` with that card.
+  - `testHomeThreadRowDoneActsOnTheRow`: Done on a Waiting for me thread row sends the row's `ref`/`resolve` (P3b).
 - [ ] **Step 2: Run** `make test-swift FILTER=HomeViewTests`. Expected: FAIL.
 - [ ] **Step 3: Implement.** `AppState` feeds `inboxList` from the same tower feed the sidebar badge reads, so Home and the badge agree.
 - [ ] **Step 4: Run** `make test-swift FILTER='Home|ProjectDetail|SidebarCounts'`, `make lint-swift`. Expected: PASS.
@@ -664,12 +688,13 @@ A Mac-only action is never a swipe.
 - Tool `propose_inbox_route`: `Access: tools.AccessWrite`, `AlwaysAsk: true`, `Surfaces: []string{tools.SurfaceInboxTuning}`.
 - Args `{automation_id int64, folder_id *int64, new_folder_title string, reason string}`. Exactly one of `folder_id`/`new_folder_title`.
 - `Normalize` stamps `expect_revision` = the current `inbox_folder_state.revision` and `past_cards` = the count of the automation's open outputs with `folder_id IS NULL` at proposal time. These are stored in `args_json`, so the approve digest pins them.
-- `Execute` (runs only from Apply after the owner's Approve) calls `inboxfolders.Store.Route(ctx, automationID, inboxfolders.RouteRequest{FolderID, NewTitle, ExpectRevision})`. A revision mismatch returns sub-project B's conflict error; the action is `failed` with that copy, and Retry re-reads the revision (a new proposal from the card's Retry).
+- `Execute` (runs only from Apply after the owner's Approve, in the owner's process) calls `inboxfolders.Store.Route(ctx, automationID, inboxfolders.RouteRequest{FolderID, NewTitle, ExpectRevision})`. A revision mismatch returns sub-project B's conflict error; the action is `failed` with that copy, and Retry re-reads the revision (a new proposal from the card's Retry).
 - The agent action row is `agent_actions.tool = 'propose_inbox_route'`. That is the spec's "inbox_route action kind"; agent_actions has no separate kind column.
 
 - [ ] **Step 1: Failing tests:**
   - `TestFolder02_RouteToolWritesNothing`: propose → `inbox_folder_routes` rows and `inbox_folder_state.revision` unchanged; one `agent_actions` row `pending`.
   - `TestFolder02_RouteRunsOnlyOnApprove`: for `pending`, `rejected` and `failed` rows, running the apply path refuses and no route is written. Only an approved row routes. (There is no `expired` status in `agent_actions`; see the report.)
+  - `TestFolder02_ApprovedRouteRunsInProcess`: Apply calls `Store.Route` with the stored `expect_revision` (the same compare-and-set as the CLI) and spawns no `watchtower` subprocess.
   - `TestFolder02_RouteRefusedUnderAgent`: `watchtower inbox folders route` with `WATCHTOWER_AGENT=1` (the marker `refuseUnderAgent` reads) exits refused. Run it in-process through the cobra command, not a subprocess.
   - `TestInboxRouteAction_StaleRevision`: propose at revision 3, bump it to 4, approve → `failed` with the conflict copy, routes unchanged.
   - `TestInboxRouteAction_PastCardsCountedAndExplicitStay`: 6 unplaced outputs plus 1 with an explicit `folder_id` → `past_cards = 6`; after approve, the explicit one keeps its folder.
@@ -739,7 +764,7 @@ A Mac-only action is never a swipe.
 - Guide: `docs/guide/features/inbox.md` (the list, Inbox ⌄, the card pane, the toggle, Tune; keep the `nav:inbox`/`replaces` blocks valid for `cards_test.go`), `home.md` (H2, sidebar order), `iphone.md` (Inbox section), `tuning-chat.md` (Tune in the Inbox), `docs/guide/reference/keyboard-shortcuts.md` (↑/↓, ⌘↩, Space, ⌥⌘S "Show/Hide List Panel"), and every page naming "FOCUS (Catch Up, Inbox)" (grep).
 - Feature notes: `docs/features/inbox-core.md` (Waiting, Group, TZ, History, Limit tiers, More.Group, RefFacts title, brief-day records), `inbox-folders.md` (All ⌄, FOLDER-02), `tuning-chat.md` (`inbox_tuning` as the seventh place set), `first-run.md` (ask #432 entry amended to H2, D9), `mobile-companion.md`, and their summaries in `docs/features/README.md`.
 - Inventory:
-  - `docs/inventory/inbox-folders.md`: new **FOLDER-02** with its three guards, plus a changelog line citing ask #1898.
+  - `docs/inventory/inbox-folders.md`: new **FOLDER-02** with its guards, plus a changelog line citing ask #1898. Its text says: the approved action calls `inboxfolders.Store.Route` in the owner's process with the proposal's revision (the same compare-and-set); the `inbox folders route` CLI stays refused under every agent marker (`refuseUnderAgent`).
   - `docs/inventory/coach.md`: a COACH-01 amendment line pointing at FOLDER-02 for the Inbox Tune panel.
   - `docs/inventory/inbox-pulse.md` / `reaction-commands.md`: a changelog line only where a guard name changed (grep `TestLegacy_MorningBriefPerDateUnderTheUnreadRule`, `Strip01`).
 - `docs/design/desktop-style-guide.md`: the Home exception becomes H2's rows; the Inbox joins Chat as a readable-width surface; the shared `PanelAskRow`/`PanelSessionRow`/`PanelFoldButton` are listed (Task 8 lists its DesignKit pieces itself).
