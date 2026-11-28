@@ -214,7 +214,7 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 <body>
 <div class="page">
 <h1>Inbox — варианты редизайна</h1>
-<p class="lead">Только примерные данные. Решения ask #1882: Inbox и Targets в корне сайдбара, панель Tune как в Analytics, на Home то, что ждёт действия, плюс бриф дня. Ниже три разных подхода к самому Инбоксу (Mac + iPhone) и два к Home. Во всех вариантах бейдж в сайдбаре считает только то, что ждёт действия (здесь 6, раньше было 213), а у брифа одна запись на сегодня, прошлые дни лежат в его истории.</p>
+<p class="lead"><b style="color:var(--fg)">Выбрано (ask #1890): вариант B, одна колонка на Mac и iPhone, открытая карточка во весь экран с «‹ Inbox»; Home — H2.</b> Только примерные данные. Решения ask #1882: Inbox и Targets в корне сайдбара, панель Tune как в Analytics, на Home то, что ждёт действия, плюс бриф дня. Ниже три разных подхода к самому Инбоксу (Mac + iPhone) и два к Home. Во всех вариантах бейдж в сайдбаре считает только то, что ждёт действия (здесь 6, раньше было 213), а у брифа одна запись на сегодня, прошлые дни лежат в его истории.</p>
 
 <nav class="tabs">
   <a href="#a">A · Почта</a><a href="#b">B · Лента дел</a><a href="#c">C · По автоматизациям</a><a href="#cmp">Сравнение</a><a href="#phone">iPhone</a><a href="#home">Home</a>
@@ -359,6 +359,47 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
   <div><b>Хорошо</b><ul><li>Инбокс разбирается, ничего не открывая</li><li>Одна колонка читается на любом экране и почти один в один ложится на iPhone</li><li>Tune встаёт справа естественно</li></ul></div>
   <div><b>Плохо</b><ul><li>Строк на экране меньше (~8–10)</li><li>Нужны кнопки для каждого вида карточки, это больше работы в Go-ленте</li><li>Длинный бриф целиком в ленте не читается, только выжимка</li></ul></div>
   <div><b>История брифа</b><ul><li>«История ›» на карточке брифа. Прошлые дни сидят в «Раньше» одной строкой</li></ul></div>
+</div>
+
+<div class="label">B · открытая карточка: на весь экран, «‹ Inbox» возвращает в ленту (ask #1890)</div>
+<div class="win">
+  <div class="appside">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="nav"><span class="ic">⌂</span>Home</div>
+    <div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div>
+    <div class="nav"><span class="ic">◎</span>Targets</div>
+    <div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div>
+    <div class="nav"><span class="ic">⚙︎</span>Automations</div>
+    <div class="nav"><span class="ic">▦</span>Calendar</div>
+    <div class="navh">FOCUS</div>
+    <div class="nav"><span class="ic">↧</span>Catch Up</div>
+    <div class="navh fold">EXECUTION</div>
+    <div class="navh fold">INSIGHTS</div>
+    <div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div>
+  </div>
+  <div class="main">
+    <div class="b-wrap">
+      <div class="hdr"><span class="btn ghost" style="color:var(--accent)">‹ Inbox</span><span class="tile s t-bl">☼</span><span class="t">Morning brief</span><span class="dim cap">Сб 28 ноя · 08:00</span><span class="sp"></span><span class="btn ghost">‹ Пт 27</span><span class="btn ghost">История</span><span class="btn">Done</span><span class="btn ghost">⋯</span><span class="btn">⚲ Tune</span></div>
+      <div class="b-scroll"><div class="rd" style="max-width:720px">
+        <div class="kv"><div><b>3</b>встречи</div><div><b>2</b>горящих таргета</div><div><b>5</b>тредов ждут</div><div><b>1</b>релиз</div></div>
+        <div class="blk"><h4>ВСТРЕЧИ</h4>
+          <div class="li"><span class="dim" style="width:42px">10:00</span>Синк по релизу acme 2.0<span class="x chip c-gy">30 мин</span></div>
+          <div class="li"><span class="dim" style="width:42px">13:30</span>1:1 с коллегой A<span class="x chip c-gy">45 мин</span></div>
+          <div class="li"><span class="dim" style="width:42px">16:00</span>Звонок подрядчику<span class="x chip c-or">конфликт</span></div>
+        </div>
+        <div class="blk"><h4>ГОРИТ</h4>
+          <div class="li"><span class="chip c-red">high</span>Ревью к релизу acme 2.0 — сегодня</div>
+          <div class="li"><span class="chip c-or">medium</span>Бюджет Q1 — до понедельника</div>
+        </div>
+        <div class="blk"><h4>ЖДУТ ТВОЕГО ОТВЕТА</h4>
+          <div class="li"><span class="avatar av-a">A</span>#release-acme · ревью<span class="x btn">Ответить</span></div>
+          <div class="li"><span class="avatar av-b">B</span>почта · бюджет Q1<span class="x btn">Ответить</span></div>
+          <div class="li dim">ещё 3 в Waiting for me ›</div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:14px"><span class="btn">Discuss in Chat</span><span class="btn">Hand to Agent…</span><span class="sp"></span><span class="dim cap">↑↓ соседние карточки · Esc назад</span></div>
+      </div></div>
+    </div>
+  </div>
 </div>
 </section>
 
