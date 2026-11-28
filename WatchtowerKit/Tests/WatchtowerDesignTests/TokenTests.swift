@@ -75,6 +75,8 @@ final class TokenTests: XCTestCase {
         XCTAssertEqual(SyntaxTint.hash, Color.purple.opacity(0.7))
         XCTAssertEqual(SyntaxTint.path, Color.orange.opacity(0.7))
         XCTAssertEqual(SyntaxTint.command, Color.green.opacity(0.7))
+        XCTAssertEqual(SyntaxTint.time, Color.teal.opacity(0.7))
+        XCTAssertEqual(SyntaxTint.code, Color.pink.opacity(0.7))
     }
 
     func testIconSizes() {

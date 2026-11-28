@@ -29,7 +29,7 @@ final class AgentTextHighlightBox: NSObject {
 }
 
 /// A finished run of the agent's text with its refs, hashes, paths, commands, dates and times and `PR #N` / `ask #N`
-/// phrases in their `SyntaxTint` (spec 2026-11-24-workchat-polish §2, D3; spec 2026-11-26-chat-text-highlights): the
+/// phrases, and any other inline code, in their `SyntaxTint` (spec 2026-11-24-workchat-polish §2, D3; spec 2026-11-26-chat-text-highlights): the
 /// foreground colour — no background, no weight; hashes and paths in plain text also in the monospaced design of their
 /// own font, as mock 04 draws them (#2201 T8). Only the kinds that open (`Kind.opens`) carry the click attribute; the
 /// others are colour only. Plain text is scanned with `AgentTextHighlights.spans(inPlain:)`, inline code as one whole
@@ -91,7 +91,7 @@ enum AgentTextHighlightRender {
         case .ref: "Show \(span.text) on the board"
         case .hash, .command: "Copy \(span.text)"
         case .path: "Open \(span.text)"
-        case .time, .pullRequest, .ask: nil
+        case .time, .pullRequest, .ask, .code: nil
         }
     }
 
@@ -103,6 +103,7 @@ enum AgentTextHighlightRender {
         case .command: NSColor(SyntaxTint.command)
         case .time: NSColor(SyntaxTint.time)
         case .pullRequest, .ask: NSColor(SyntaxTint.ref)
+        case .code: NSColor(SyntaxTint.code)
         }
     }
 
@@ -119,7 +120,7 @@ enum AgentTextHighlightRender {
                 let before = index > 0 ? all[index - 1] : nil
                 let plainBefore = before.flatMap { !$0.isCode && NSMaxRange($0.range) == range.location ? $0 : nil }
                     .map { string.substring(with: $0.range) } ?? ""
-                spans = AgentTextHighlights.codeSpan(inCode: piece, after: plainBefore).map { [$0] } ?? []
+                spans = codeSpans(piece, after: plainBefore)
             } else {
                 spans = AgentTextHighlights.spans(inPlain: piece)
             }
@@ -128,6 +129,14 @@ enum AgentTextHighlightRender {
                 return Found(range: NSRange(location: range.location + local.location, length: local.length), span: span)
             }
         }
+    }
+
+    /// Inline code's span; a path candidate also as plain `code` over the same token, which `kept` drops when the path
+    /// resolves (it overlaps the path) and keeps otherwise, so code that is no file of the session is still coloured.
+    private static func codeSpans(_ piece: String, after plainBefore: String) -> [AgentTextHighlights.Span] {
+        guard let span = AgentTextHighlights.codeSpan(inCode: piece, after: plainBefore) else { return [] }
+        guard span.kind == .path else { return [span] }
+        return [span, AgentTextHighlights.Span(range: span.range, kind: .code, text: span.text)]
     }
 
     /// The run's plain and inline-code stretches, links left out. Neighbouring plain pieces join (a word in italics

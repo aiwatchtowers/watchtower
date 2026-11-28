@@ -126,7 +126,7 @@ struct AgentFinishedRow: View {
         for span in AgentTextHighlights.spans(inPlain: title) {
             switch span.kind {
             case .ref, .pullRequest, .ask: break
-            case .hash, .path, .command, .time: continue
+            case .hash, .path, .command, .time, .code: continue
             }
             guard let range = Range(span.range, in: text) else { continue }
             text[range].foregroundColor = SyntaxTint.ref
