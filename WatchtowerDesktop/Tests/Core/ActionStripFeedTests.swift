@@ -43,7 +43,7 @@ final class ActionStripFeedTests: XCTestCase {
         refs: [RefFacts] = []
     ) -> Card {
         Card(id: "o\(id)", folderID: folder, cardKind: .artifact, title: title, sourceLine: "Mail summary", preview: "",
-             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false,
+             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false, waiting: 0, group: .today,
              automation: CardAutomation(id: 1, name: "Mail summary", builtinID: "", runID: runID),
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: [], refFacts: refs)
     }

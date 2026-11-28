@@ -53,9 +53,14 @@ type Options struct {
 	DisabledFeatures []string
 	// Now is the moment the feed is read at. Its location is the owner's
 	// zone for the date-only value the read compares (an idea's "not now"
-	// day) and for Watchman's nights (12:00 to 12:00 there) on the journal
-	// card; every stamp the feed carries is UTC.
+	// day), for Watchman's nights (12:00 to 12:00 there) on the journal
+	// card and for the day Card.Group calls today; every stamp the feed
+	// carries is UTC.
 	Now time.Time
+	// TZ is the client's zone (FeedRequest.TZ, an IANA name): Build reads
+	// Now in it. "" or a name time.LoadLocation does not know keeps Now's
+	// own location (the tower's zone).
+	TZ string
 }
 
 // stampLayout is how Go writes the automation tables' times and how the
@@ -67,6 +72,11 @@ const stampLayout = "2006-01-02T15:04:05Z"
 func Build(ctx context.Context, d *db.DB, o Options) (api.Feed, error) {
 	if o.Now.IsZero() {
 		o.Now = time.Now()
+	}
+	if o.TZ != "" {
+		if loc, err := time.LoadLocation(o.TZ); err == nil {
+			o.Now = o.Now.In(loc)
+		}
 	}
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

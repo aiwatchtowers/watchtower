@@ -6,9 +6,9 @@ import "encoding/json"
 // change is not additive.
 const FeedVersion = 1
 
-// FeedRequest asks for the Inbox feed (inbox.feed). It carries no time
-// zone: the feed is zone-free, and grouping and every displayed time happen
-// in the client's screen models.
+// FeedRequest asks for the Inbox feed (inbox.feed). Every stamp the feed
+// carries is UTC and every displayed time is the client's to format; TZ is
+// the client's zone only for the day each card's Group is read against.
 type FeedRequest struct {
 	// Folder narrows the cards to one folder; every folder is still sent.
 	Folder *int64 `json:"folder,omitempty"`
@@ -26,6 +26,10 @@ type FeedRequest struct {
 	// route to an older, read day): it is listed in the root while it has a
 	// briefing or a day plan, as today's and the unread days are. "" = none.
 	Day string `json:"day,omitempty"`
+	// TZ is the client's zone (an IANA name such as "Europe/Berlin"): the
+	// day Card.Group calls today. "" or a name the tower does not know =
+	// the tower's own zone.
+	TZ string `json:"tz,omitempty"`
 }
 
 // Feed is the Inbox as one read-only snapshot: every folder with its counts
@@ -104,6 +108,23 @@ func (CardKind) EnumValues() []string {
 	return []string{"artifact", "approval_native", "reminder", "notice", "legacy"}
 }
 
+// CardGroup is the part of a list a card is drawn in (Card.Group).
+type CardGroup string
+
+// The card groups, in root order.
+const (
+	// GroupWaiting: the card waits on the owner (Card.Waiting > 0).
+	GroupWaiting CardGroup = "waiting"
+	// GroupToday: nothing waits and its Stamp falls on the client's today.
+	GroupToday CardGroup = "today"
+	// GroupEarlier: everything else (an older, a later or an unreadable
+	// Stamp).
+	GroupEarlier CardGroup = "earlier"
+)
+
+// EnumValues lists every CardGroup.
+func (CardGroup) EnumValues() []string { return []string{"waiting", "today", "earlier"} }
+
 // Card is one entry of a folder's list.
 type Card struct {
 	// ID is typed so that ids never collide: o<output>, a<action>,
@@ -127,7 +148,15 @@ type Card struct {
 	Priority string `json:"priority"`
 	// Pinned is set on a card listed before the timed ones (Waiting for me
 	// while it has rows that wait on the owner).
-	Pinned     bool            `json:"pinned"`
+	Pinned bool `json:"pinned"`
+	// Waiting is the card's share of its folder's Waiting: 1 for an open
+	// approval or a due reminder, an artifact's rows whose record waits on
+	// the owner, 0 for every other card. The folder's cards sum to it.
+	Waiting int `json:"waiting"`
+	// Group is where the card is drawn: waiting while Waiting > 0, else
+	// today when its Stamp falls on the client's today (FeedRequest.TZ),
+	// else earlier.
+	Group      CardGroup       `json:"group"`
 	Automation *CardAutomation `json:"automation,omitempty"`
 	// Blocks is the stored block document, or "" for a markdown card.
 	Blocks string `json:"blocks"`

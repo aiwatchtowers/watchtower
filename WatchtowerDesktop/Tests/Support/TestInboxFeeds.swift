@@ -75,7 +75,7 @@ package enum TestInboxFeeds {
 
     private static func plain(_ id: String, _ folder: Int64, _ kind: CardKind, unread: Bool, refs: [RefFacts] = []) -> Card {
         Card(id: id, folderID: folder, cardKind: kind, title: id, sourceLine: "", preview: "",
-             stamp: "2026-11-16T10:00:00Z", living: false, unread: unread, priority: "medium", pinned: false,
+             stamp: "2026-11-16T10:00:00Z", living: false, unread: unread, priority: "medium", pinned: false, waiting: 0, group: .today,
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: [], refFacts: refs)
     }
 

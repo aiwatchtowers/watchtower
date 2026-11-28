@@ -17,11 +17,15 @@ Stage 1 of #1170 (spec `docs/superpowers/specs/2026-11-15-mobile-inbox-design.md
   - `waiting` is the part of `count` that waits on the owner: the open approvals where Needs approval lists them (the root on a tree without it), plus every artifact's rows whose record waits. An unread plain artifact, an idea to judge, an unread message or briefing and a failed built-in move count but do not wait.
 - **Cards** come in list order: folders in pre-order, and each folder's entries in its own order (`InboxFolderEntries.build`):
   - Needs approval lists the failed built-in moves (`notice` cards), then every open approval (native cards above the recipe's), then the settled rows (see below).
-  - The root lists Waiting for me first while it has rows that wait (`pinned`), then, newest first, its artifacts and the legacy entries by their own time (see below).
-  - An owner folder lists its artifacts with the newest change first.
+  - The root lists its cards by `group` (`waiting`, `today`, `earlier`): in `waiting` the approvals, then the due reminders, then the rest; each newest `stamp` first (`sortRoot`, `groups.go`). On a tree without Needs approval its approval entries sort with them.
+  - An owner folder lists its artifacts by `group`, each newest `stamp` first.
+- **Waiting and group** (`groups.go`, `TestFeed_*` in `groups_test.go`):
+  - `waiting` is the card's share of its folder's `waiting`: 1 for an open approval (native or the recipe's card, whatever rows that artifact holds), an artifact's rows whose record waits on the owner, 0 for every other card (notices, settled rows, legacy cards). A folder's cards sum to its `waiting` on every feed case (`TestFeed_CardWaitingSumsToFolderWaiting`).
+  - `group` is `waiting` while `waiting > 0`, else `today` when the `stamp` falls on today in `Options.Now`'s zone, else `earlier` (a later day and an unreadable stamp included; nothing is dropped). `FeedRequest.tz` (an IANA name) is the client's zone: `Build` reads `Now` in it; `""` or an unknown name keeps the tower's zone.
+  - `pinned` stays on the wire; the order no longer reads it.
   - The artifacts of the `needs-approval` built-in are left out of every folder: they are the approvals' cards. Waiting for me's artifacts are left out while the Messages entry stands in for it or while it is turned off.
 - **Link.** An artifact card's `link` is its own link (`automation_outputs.link`), the Mac's common-row Open; `""` on every other card.
-- **Stamps** are UTC (RFC 3339, whole seconds). A living card's stamp is its last write (`written_at`); any other card's stamp is its creation. `source_line` carries the source only, for example the automation's name. The time ("· 10:00", "· Updated 10 min ago") and the Today/Earlier grouping belong to the screen models, which use the client's own time zone.
+- **Stamps** are UTC (RFC 3339, whole seconds). A living card's stamp is its last write (`written_at`); any other card's stamp is its creation. `source_line` carries the source only, for example the automation's name. The time ("· 10:00", "· Updated 10 min ago") belongs to the screen models, which use the client's own time zone; the Today/Earlier grouping is Go's `group`.
 - **Card texts** (`texts.go`):
   - `title` is the card's title, or the automation's name when the card has none.
   - `preview` is the body's markdown as plain text on one line, clipped to 140 characters with "…" (`InboxCardTexts.preview`, through goldmark with the GFM extensions). As in cmark-gfm's text nodes, backslash escapes are resolved, and so are entity and numeric references, in one pass. Characters are grapheme clusters (`rivo/uniseg`), as Swift counts them, so an emoji sequence counts once and is never cut.
@@ -100,7 +104,8 @@ Each card's own time places it among the root's artifacts. The Mac keeps drawing
 - `Clip` clips each `body` to `ClipBytes` (16 KB) on a rune boundary and sets `body_clipped`.
 - `Day` (`FeedRequest.day`) is a Morning brief day the client has open: a route to an older, read day asks for it, and the root lists it while it has a briefing or a day plan (`TestLegacy_OpenDayListedOnlyWithARecord`). A day with neither stays unlisted, so the Mac selects nothing: it never lists a row Go did not list.
 - `DisabledFeatures` are the feature ids the config has off: the Mac's own feature list (`features list --json` reports them as `disabled`). Four matter: attention detection (`secretary-inbox`, config key `inbox.enabled`), `approval-cards` (off, every approval draws natively), and `briefing` with `day-plan` (both off, no placeholder day). When it is off, Waiting for me is turned off whatever its row says, as `InboxFolderQueries.waitingForMe(featureOn:)` has it: its artifacts are not shown and nothing counts for it, the Messages stand-in included. The owner's off wins over a stop by the daemon.
-- `Now` is the moment the feed is read. Its location is used for one date-only value, an idea's "not now" day, which the owner's zone wrote.
+- `Now` is the moment the feed is read. Its location is used for an idea's "not now" day (a date-only value the owner's zone wrote), Watchman's nights and the day `group` calls today.
+- `TZ` (`FeedRequest.tz`) is the client's zone: `Build` reads `Now` in it when `time.LoadLocation` knows it.
 
 ## Screen commands (`RegisterScreens`)
 

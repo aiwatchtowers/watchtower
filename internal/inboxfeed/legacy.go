@@ -430,43 +430,35 @@ func readBriefs(ctx context.Context, tx *sql.Tx, now time.Time) ([]db.AgentActio
 	return out, nil
 }
 
-// timedCard is a root card with the time the root orders it by.
-type timedCard struct {
-	at   time.Time
-	card api.Card
-}
-
-// legacyCards are the root's legacy entries with their own times
-// (InboxFolderEntries.legacy): a card per Morning brief day (today's and
-// every unread one, and today's placeholder), Track my threads while a
+// legacyCards are the root's legacy entries, each stamped with its own
+// time (InboxFolderEntries.legacy): a card per Morning brief day (today's
+// and every unread one, and today's placeholder), Track my threads while a
 // track exists (stopped ones included), Idea finder while an idea exists
 // or its built-in is indexed, Messages while it stands in for Waiting for
 // me and has a message, Watchman's morning journal once Watchman was turned
 // on, at its newest item's time, and each thread brief applied in the last
 // 24 hours at its own applied time (the Mac lists each as a root entry).
-func (s *snapshot) legacyCards(folder int64) []timedCard {
+// None waits on the owner (Card.Waiting 0).
+func (s *snapshot) legacyCards(folder int64) []api.Card {
 	l := s.legacy
-	var out []timedCard
+	var out []api.Card
 	for _, d := range l.rootDays() {
-		out = append(out, timedCard{d.Stamp, dayCard(d, l.today, folder)})
+		out = append(out, dayCard(d, l.today, folder))
 	}
-	if c, at, ok := tracksCard(l, folder); ok {
-		out = append(out, timedCard{at, c})
+	if c, ok := tracksCard(l, folder); ok {
+		out = append(out, c)
 	}
 	if len(l.ideas) > 0 || l.ideaFinder {
-		c, at := ideasCard(l, folder)
-		out = append(out, timedCard{at, c})
+		out = append(out, ideasCard(l, folder))
 	}
 	if s.waitingForMe.standIn && len(l.messages) > 0 {
-		c, at := messagesCard(l, folder, s.refState)
-		out = append(out, timedCard{at, c})
+		out = append(out, messagesCard(l, folder, s.refState))
 	}
 	if l.watchman != nil {
-		out = append(out, timedCard{l.watchman.UpdatedAt, watchmanCard(*l.watchman, l.now, folder)})
+		out = append(out, watchmanCard(*l.watchman, l.now, folder))
 	}
 	for _, b := range l.briefs {
-		c, at := threadBriefCard(b, folder)
-		out = append(out, timedCard{at, c})
+		out = append(out, threadBriefCard(b, folder))
 	}
 	return out
 }
@@ -520,9 +512,9 @@ func dayCard(d day, today string, folder int64) api.Card {
 // tracksCard is Track my threads: "N unread" over the active tracks, its
 // time the newest track's (stopped ones included); the active tracks
 // newest first, then the stopped ones flagged.
-func tracksCard(l legacy, folder int64) (api.Card, time.Time, bool) {
+func tracksCard(l legacy, folder int64) (api.Card, bool) {
 	if len(l.tracks)+len(l.stoppedTracks) == 0 {
-		return api.Card{}, time.Time{}, false
+		return api.Card{}, false
 	}
 	var at time.Time
 	unread := 0
@@ -551,7 +543,7 @@ func tracksCard(l legacy, folder int64) (api.Card, time.Time, bool) {
 		items = append(items, trackItem(t, true))
 	}
 	return legacyCard(TracksCardID, folder, "Track my threads", "", countLine(unread, "unread"), at, unread > 0,
-		api.LegacySection{Kind: api.LegacyTracks, Items: items}), at, true
+		api.LegacySection{Kind: api.LegacyTracks, Items: items}), true
 }
 
 func trackItem(t track, stopped bool) api.LegacyItem {
@@ -565,7 +557,7 @@ func trackItem(t track, stopped bool) api.LegacyItem {
 
 // ideasCard is Idea finder: "N to judge", its time the newest idea's; the
 // ideas awaiting a verdict first, then the rest newest first.
-func ideasCard(l legacy, folder int64) (api.Card, time.Time) {
+func ideasCard(l legacy, folder int64) api.Card {
 	var at time.Time
 	var decide, rest []idea
 	for _, i := range l.ideas {
@@ -590,7 +582,7 @@ func ideasCard(l legacy, folder int64) (api.Card, time.Time) {
 			Preview: i.Essence, Stamp: formatStamp(i.UpdatedAt), Unread: i.AwaitsVerdict})
 	}
 	return legacyCard(IdeasCardID, folder, "Idea finder", "", countLine(len(decide), "to judge"), at, len(decide) > 0,
-		api.LegacySection{Kind: api.LegacyIdeas, Items: items}), at
+		api.LegacySection{Kind: api.LegacyIdeas, Items: items})
 }
 
 // ideaSource is InboxListRow.ideaSource: "Idea · proposed", "Decision ·
@@ -610,7 +602,7 @@ func ideaSource(i idea) string {
 // messagesCard is the Messages entry: "N waiting", "Mentions, DMs and
 // replies", unread while one message is; its time the newest message's;
 // the messages newest first.
-func messagesCard(l legacy, folder int64, st refState) (api.Card, time.Time) {
+func messagesCard(l legacy, folder int64, st refState) api.Card {
 	msgs := append([]message{}, l.messages...)
 	var at time.Time
 	unread := false
@@ -637,14 +629,14 @@ func messagesCard(l legacy, folder int64, st refState) (api.Card, time.Time) {
 		strconv.Itoa(len(msgs))+" waiting", at, unread, api.LegacySection{Kind: api.LegacyMessages, Items: items})
 	// Each item's facts, in item order: the Mac's Reply… reads them, as on an artifact's rows.
 	card.RefFacts = st.refFacts(refs)
-	return card, at
+	return card
 }
 
 // threadBriefCard is one brief the `:brief:` reaction made in the last 24
 // hours (InboxFolderEntries.row's brief): titled by its reason ("Thread
 // brief" without one), a result — never unread, never counted — at its
 // applied time, with the brief as its one legacy item.
-func threadBriefCard(b db.AgentAction, folder int64) (api.Card, time.Time) {
+func threadBriefCard(b db.AgentAction, folder int64) api.Card {
 	applied := parseStamp(b.AppliedAt)
 	title := b.Reason
 	if title == "" {
@@ -654,7 +646,7 @@ func threadBriefCard(b db.AgentAction, folder int64) (api.Card, time.Time) {
 		Preview: strings.Join(summaryLines(b.Tool, jsonObject(b.ArgsJSON), b.ArgsJSON, jsonObject(b.ResultJSON)), "\n"),
 		Stamp:   formatStamp(applied)}
 	return legacyCard(ThreadBriefCardID(b.ID), folder, title, "Thread brief", "", applied, false,
-		api.LegacySection{Kind: api.LegacyThreadBriefs, Items: []api.LegacyItem{item}}), applied
+		api.LegacySection{Kind: api.LegacyThreadBriefs, Items: []api.LegacyItem{item}})
 }
 
 // watchmanCard is Watchman's morning journal: "Watchman", "N waiting"
