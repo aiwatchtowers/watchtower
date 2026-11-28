@@ -9,6 +9,8 @@
 package sessioncleanup
 
 import (
+	"golang.org/x/sys/unix"
+
 	"context"
 	"errors"
 	"fmt"
@@ -359,6 +361,9 @@ type Deps struct {
 	// leftoverDeleting, when set (tests), runs right before a moved
 	// leftover folder is opened for its delete.
 	leftoverDeleting func(trash string)
+	// leftoverMounted, when set (tests), says which child directories of a
+	// leftover's delete are mounted volumes, in place of the device check.
+	leftoverMounted func(rel string, st unix.Stat_t, parentDev uint64) bool
 }
 
 // OrphansIn splits the processes inside one of roots into orphans and

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -250,7 +251,8 @@ func (k *knownPaths) has(path string, fi fs.FileInfo) bool {
 }
 
 // insideByIdentity: p is path or inside it — by spelling (as given or
-// resolved), or because p's ancestor at path's depth is the entry fi.
+// resolved), or because the ancestor at path's depth of p, or of p
+// resolved (a symlinked prefix changes the depth), is the entry fi.
 func insideByIdentity(p, path string, fi fs.FileInfo) bool {
 	if p == "" {
 		return false
@@ -258,15 +260,22 @@ func insideByIdentity(p, path string, fi fs.FileInfo) bool {
 	if pathWithin(p, path) || pathWithin(resolvePath(p), path) {
 		return true
 	}
-	anc := filepath.Clean(p)
-	for elements(anc) > elements(path) {
-		anc = filepath.Dir(anc)
-	}
-	if elements(anc) != elements(path) || fi == nil {
+	if fi == nil {
 		return false
 	}
-	afi, err := os.Lstat(anc)
-	return err == nil && os.SameFile(afi, fi)
+	for _, q := range []string{filepath.Clean(p), resolvePath(p)} {
+		anc := q
+		for elements(anc) > elements(path) {
+			anc = filepath.Dir(anc)
+		}
+		if elements(anc) != elements(path) {
+			continue
+		}
+		if afi, err := os.Lstat(anc); err == nil && os.SameFile(afi, fi) {
+			return true
+		}
+	}
+	return false
 }
 
 // elements is the number of elements of a clean absolute path.
@@ -562,7 +571,7 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 	}
 	// A `git worktree add` at the path between the re-check and the rename
 	// registered it: what it wrote is in the trash now.
-	switch listed, err := a.listedNow(ctx, path); {
+	switch listed, err := a.listedNow(ctx, path, dev, ino); {
 	case err != nil:
 		a.putBack(it, path, trash, "re-listing worktrees: "+err.Error())
 		return
@@ -589,13 +598,17 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 		return
 	}
 	defer unix.Close(fd) //nolint:errcheck // a read-only directory handle
-	markErr := markAt(fd)
+	markErr := markAt(fd, nil)
 	if errors.Is(markErr, errMarkerTaken) {
 		// Nothing deleted yet: the owner's entry goes back as it was.
 		a.putBack(it, path, trash, detailMarkerTaken)
 		return
 	}
-	if err := deleteMovedDir(fd, trash, dev, ino); err != nil {
+	d := newAtDeleter()
+	if a.deps.leftoverMounted != nil {
+		d.mounted = a.deps.leftoverMounted
+	}
+	if err := deleteMovedDir(d, fd, trash, dev, ino); err != nil {
 		msg := "deleting: " + err.Error()
 		if markErr != nil {
 			msg += "; marking it failed too: " + markErr.Error()
@@ -640,15 +653,15 @@ func (a *applier) putBack(it *Item, path, trash, detail string) {
 // keeps more than needed, never less), in a directory that is path's
 // parent by identity (Stat: a root listed through a symlinked path counts).
 // The entry itself is gone from path, so its own identity cannot be used.
-func (a *applier) listedNow(ctx context.Context, path string) (bool, error) {
+func (a *applier) listedNow(ctx context.Context, path string, dev, ino uint64) (bool, error) {
 	out, err := a.git.output(ctx, a.folder, "worktree", "list", "--porcelain")
 	if err != nil {
 		return false, err
 	}
-	return listedAt(parseWorktrees(out), path)
+	return listedAt(parseWorktrees(out), path, dev, ino, os.Lstat)
 }
 
-func listedAt(list []worktree, path string) (bool, error) {
+func listedAt(list []worktree, path string, dev, ino uint64, lstat func(string) (fs.FileInfo, error)) (bool, error) {
 	parent := filepath.Dir(path)
 	pfi, err := os.Stat(parent)
 	if err != nil {
@@ -666,17 +679,27 @@ func listedAt(list []worktree, path string) (bool, error) {
 	}
 	for _, w := range list {
 		for p := filepath.Clean(w.Root); elements(p) > 0; p = filepath.Dir(p) {
-			if foldName(filepath.Base(p)) == name && sameDir(filepath.Dir(p)) {
-				return true, nil
+			if foldName(filepath.Base(p)) != name || !sameDir(filepath.Dir(p)) {
+				continue
 			}
+			// Spelled otherwise and still there: another folder (a
+			// case-sensitive volume) unless it is the moved entry itself.
+			if filepath.Base(p) != filepath.Base(path) {
+				if fi, err := lstat(p); err == nil {
+					if fdev, fino, ok := identity(fi); ok && (fdev != dev || fino != ino) {
+						continue
+					}
+				}
+			}
+			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// foldName is a name as APFS compares it: NFC, case folded.
+// foldName is a name as APFS compares it: NFC, Unicode case folded.
 func foldName(name string) string {
-	return strings.ToLower(norm.NFC.String(name))
+	return norm.NFC.String(cases.Fold().String(norm.NFC.String(name)))
 }
 
 func identityOf(fi fs.FileInfo, err error) (dev, ino uint64, ok bool) {
@@ -753,8 +776,8 @@ func atParent(trash string, dev, ino uint64, flags int) error {
 // the marker, then — by its parent's handle, its identity checked again —
 // the folder. A delete that stops part-way leaves the marker, so the next
 // sweep offers the trash as an interrupted removal.
-func deleteMovedDir(fd int, trash string, dev, ino uint64) error {
-	if err := removeAllAt(fd, filepath.Base(trash), true, dev); err != nil {
+func deleteMovedDir(d atDeleter, fd int, trash string, dev, ino uint64) error {
+	if err := d.removeAllAt(fd, filepath.Base(trash), true, dev); err != nil {
 		return err
 	}
 	if err := unix.Unlinkat(fd, leftoverTrashMarker, 0); err != nil && !errors.Is(err, unix.ENOENT) {
@@ -773,27 +796,53 @@ func statID(st unix.Stat_t) (dev, ino uint64) {
 	return uint64(st.Dev), uint64(st.Ino) //nolint:unconvert // dev/ino widths differ per platform
 }
 
-// markAt writes the leftover marker into the directory fd, never
-// following or overwriting an entry of that name. An existing marker of
-// Watchtower's (an interrupted removal) is kept; any other entry of that
-// name is errMarkerTaken.
-func markAt(fd int) error {
-	mfd, err := unix.Openat(fd, leftoverTrashMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
-	if errors.Is(err, unix.EEXIST) {
-		if ours, rerr := markerIsOurs(fd); rerr != nil || !ours {
-			return errMarkerTaken
-		}
-		return nil
+// markAt writes the leftover marker into the directory fd: the body to a
+// fresh temporary name first, then one exclusive rename into place, so a
+// crash never leaves a partial marker (a temporary file left is an
+// ordinary entry the delete removes). Nothing is followed or overwritten.
+// An existing marker of Watchtower's (an interrupted removal) is kept; any
+// other entry of that name is errMarkerTaken. written, when set (tests),
+// runs between the write and the rename.
+func markAt(fd int, written func()) error {
+	var st unix.Stat_t
+	if err := unix.Fstatat(fd, leftoverTrashMarker, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return oursOrTaken(fd)
 	}
+	tmp := leftoverTrashMarker + ".tmp-" + randomSuffix()
+	mfd, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", leftoverTrashMarker, err)
 	}
-	f := os.NewFile(uintptr(mfd), leftoverTrashMarker)
-	if _, err := f.WriteString(leftoverTrashBody); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("writing %s: %w", leftoverTrashMarker, err)
+	f := os.NewFile(uintptr(mfd), tmp)
+	_, err = f.WriteString(leftoverTrashBody)
+	if err == nil {
+		err = f.Sync()
 	}
-	return f.Close() //nolint:wrapcheck // os names the file
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && written != nil {
+		written()
+	}
+	if err == nil {
+		err = renameAtNoReplace(fd, tmp, leftoverTrashMarker)
+	}
+	if err == nil {
+		return nil
+	}
+	_ = unix.Unlinkat(fd, tmp, 0) // our own temporary file
+	if errors.Is(err, unix.EEXIST) {
+		return oursOrTaken(fd)
+	}
+	return fmt.Errorf("writing %s: %w", leftoverTrashMarker, err)
+}
+
+// oursOrTaken: fd's marker entry exists; nil when it is Watchtower's.
+func oursOrTaken(fd int) error {
+	if ours, err := markerIsOurs(fd); err != nil || !ours {
+		return errMarkerTaken
+	}
+	return nil
 }
 
 // markerIsOurs: fd's marker entry is a regular file holding exactly
@@ -818,14 +867,34 @@ func markerIsOurs(fd int) (bool, error) {
 // the leftover: it is left, and the removal fails.
 var errMountInside = errors.New("a mounted volume is inside")
 
+// atDeleter deletes a trash folder's content relative to directory
+// handles (removeAllAt). rmdir removes an empty directory of a handle
+// (Unlinkat AT_REMOVEDIR); mounted says a child directory is a mounted
+// volume (on another device than its parent). Both are seams for tests.
+type atDeleter struct {
+	rmdir   func(fd int, name string) error
+	mounted func(rel string, st unix.Stat_t, parentDev uint64) bool
+}
+
+func newAtDeleter() atDeleter {
+	return atDeleter{
+		rmdir: func(fd int, name string) error { return unix.Unlinkat(fd, name, unix.AT_REMOVEDIR) },
+		mounted: func(_ string, st unix.Stat_t, parentDev uint64) bool {
+			dev, _ := statID(st)
+			return dev != parentDev
+		},
+	}
+}
+
 // removeAllAt deletes every entry of the directory fd (rel names it in
 // errors, dev is its device), the marker aside when keepMarker: a child
-// directory on another device is left alone (errMountInside at the end);
-// an empty one is removed directly (one without permissions included);
-// any other is opened relative to fd without following a link, checked to
-// be the entry just looked at, emptied the same way and removed; anything
-// else (a symlink included) is unlinked. Nothing is ever reached by a path.
-func removeAllAt(fd int, rel string, keepMarker bool, dev uint64) error {
+// directory that is a mounted volume is left alone (errMountInside at the
+// end); an empty one is removed directly (one without permissions
+// included); a non-empty one is opened relative to fd without following a
+// link, checked to be the entry just looked at, emptied the same way and
+// removed; anything else (a symlink included) is unlinked. Nothing is
+// ever reached by a path.
+func (d atDeleter) removeAllAt(fd int, rel string, keepMarker bool, dev uint64) error {
 	names, err := namesAt(fd)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", rel, err)
@@ -849,11 +918,11 @@ func removeAllAt(fd int, rel string, keepMarker bool, dev uint64) error {
 			}
 			continue
 		}
-		if childDev, _ := statID(st); childDev != dev {
+		if d.mounted(child, st, dev) {
 			mounted = fmt.Errorf("%w: %s", errMountInside, child)
 			continue
 		}
-		if err := removeDirAt(fd, name, child, st); err != nil {
+		if err := d.removeDirAt(fd, name, child, st); err != nil {
 			return err
 		}
 	}
@@ -861,10 +930,16 @@ func removeAllAt(fd int, rel string, keepMarker bool, dev uint64) error {
 }
 
 // removeDirAt removes the directory name of fd, which Fstatat saw as st:
-// directly when it is empty, else opened, checked, emptied and removed.
-func removeDirAt(fd int, name, rel string, st unix.Stat_t) error {
-	if err := unix.Unlinkat(fd, name, unix.AT_REMOVEDIR); err == nil {
+// directly when it is empty; only when it is not empty (ENOTEMPTY,
+// EEXIST) is it opened, checked, emptied and removed — any other refusal
+// (EBUSY: a mount point, a same-device bind mount included) is an error
+// and nothing in it is touched.
+func (d atDeleter) removeDirAt(fd int, name, rel string, st unix.Stat_t) error {
+	switch err := d.rmdir(fd, name); {
+	case err == nil:
 		return nil
+	case !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST):
+		return fmt.Errorf("deleting %s: %w", rel, err)
 	}
 	cfd, err := unix.Openat(fd, name, dirOpenFlags, 0)
 	if err != nil {
@@ -877,13 +952,13 @@ func removeDirAt(fd int, name, rel string, st unix.Stat_t) error {
 	}
 	if err == nil {
 		dev, _ := statID(st)
-		err = removeAllAt(cfd, rel, false, dev)
+		err = d.removeAllAt(cfd, rel, false, dev)
 	}
 	_ = unix.Close(cfd)
 	if err != nil {
 		return err
 	}
-	if err := unix.Unlinkat(fd, name, unix.AT_REMOVEDIR); err != nil {
+	if err := d.rmdir(fd, name); err != nil {
 		return fmt.Errorf("deleting %s: %w", rel, err)
 	}
 	return nil

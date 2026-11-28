@@ -1171,7 +1171,7 @@ func TestLeftovers_RelistKnowsAnotherSpellingAndALinkedPath(t *testing.T) {
 		filepath.Join(dir, "cafe"):        false, // another name
 		filepath.Join(other, "café"):      false, // another directory
 	} {
-		got, err := listedAt([]worktree{{Root: root}}, path)
+		got, err := listedAt([]worktree{{Root: root}}, path, 0, 0, os.Lstat)
 		if err != nil || got != want {
 			t.Fatalf("%q: %v (err %v), want %v", root, got, err, want)
 		}
@@ -1359,11 +1359,206 @@ func TestLeftovers_MountedVolumeInsideIsLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Close(fd) })
-	err = removeAllAt(fd, "scratch", false, dev+1)
+	err = newAtDeleter().removeAllAt(fd, "scratch", false, dev+1)
 	if !errors.Is(err, errMountInside) {
 		t.Fatalf("err %v", err)
 	}
 	if !exists(filepath.Join(path, "volume", "data")) || exists(filepath.Join(path, "notes.txt")) {
 		t.Fatal("the mount was entered, or the rest stayed")
+	}
+}
+
+// TestLeftovers_BindMountIsNeverEntered: a child directory whose removal
+// is refused other than for being non-empty (EBUSY: a mount point, a
+// same-device bind mount) is neither opened nor emptied — the delete fails.
+func TestLeftovers_BindMountIsNeverEntered(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "scratch", leftoverOld)
+	writeFile(t, filepath.Join(path, "bind", "data"), "x\n")
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, _ := identity(fi)
+	fd, err := openMovedDir(path, dev, ino)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	d := newAtDeleter()
+	rmdir := d.rmdir
+	d.rmdir = func(fd int, name string) error {
+		if name == "bind" {
+			return unix.EBUSY
+		}
+		return rmdir(fd, name)
+	}
+	if err := d.removeAllAt(fd, "scratch", false, dev); !errors.Is(err, unix.EBUSY) {
+		t.Fatalf("err %v", err)
+	}
+	if !exists(filepath.Join(path, "bind", "data")) {
+		t.Fatal("the busy directory was entered")
+	}
+}
+
+// TestLeftovers_SessionFolderThroughALinkInAnotherCase: a live shell's
+// folder reached through a symlinked prefix (another depth) and spelled in
+// another case is inside the leftover, by the identity of its resolved
+// path's ancestor.
+func TestLeftovers_SessionFolderThroughALinkInAnotherCase(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	if !caseInsensitive(t, dir) {
+		t.Skip("a case-sensitive filesystem")
+	}
+	entry := leftoverDirAt(t, dir, "shell-in-it", leftoverOld)
+	if err := os.Mkdir(filepath.Join(entry, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.base, "L")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(link, "SHELL-IN-IT", "sub")
+	fi, err := os.Lstat(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pathWithin(folder, entry) || pathWithin(resolvePath(folder), entry) {
+		t.Fatal("the spelling already matches: the test proves nothing")
+	}
+	if !insideByIdentity(folder, entry, fi) {
+		t.Fatal("the folder through the link was not found inside")
+	}
+}
+
+// TestLeftovers_FoldNameFoldsCase: names compare by Unicode case folding,
+// not by lowering — final sigma and long s fold too.
+func TestLeftovers_FoldNameFoldsCase(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{{"\u03c2", "\u03c3"}, {"\u017f", "s"}} {
+		lowered := [2]string{strings.ToLower(pair[0]), strings.ToLower(pair[1])}
+		if lowered[0] == lowered[1] {
+			t.Fatalf("ToLower equates %q and %q: the test proves nothing", pair[0], pair[1])
+		}
+	}
+	for _, pair := range [][2]string{{"\u03a3", "\u03c3"}, {"\u03c2", "\u03c3"}, {"\u017f", "s"}, {"Lane", "lane"},
+		{"caf\u00e9", "CAFE\u0301"}} {
+		if foldName(pair[0]) != foldName(pair[1]) {
+			t.Fatalf("%q and %q do not fold together", pair[0], pair[1])
+		}
+	}
+	if foldName("lane") == foldName("lame") {
+		t.Fatal("different names folded together")
+	}
+}
+
+// TestLeftovers_RelistOtherSpellingOfAnotherFolderIsNotIt: on a
+// case-sensitive volume a registered Lane/wt is another folder than the
+// moved lane — simulated by an Lstat that gives Lane another identity:
+// not listed, so the removal is not put back for ever. Lane absent, or
+// Lane being the moved entry itself, still counts as listed.
+func TestLeftovers_RelistOtherSpellingOfAnotherFolderIsNotIt(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	moved := leftoverDirAt(t, dir, "moved-away", leftoverOld)
+	other := leftoverDirAt(t, dir, "other", leftoverOld)
+	mfi, err := os.Lstat(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, _ := identity(mfi)
+	path := filepath.Join(dir, "lane")
+	registered := filepath.Join(dir, "Lane")
+	list := []worktree{{Root: filepath.Join(registered, "wt")}}
+	as := func(target string) func(string) (fs.FileInfo, error) {
+		return func(p string) (fs.FileInfo, error) {
+			if p == registered {
+				if target == "" {
+					return nil, fs.ErrNotExist
+				}
+				return os.Lstat(target)
+			}
+			return os.Lstat(p)
+		}
+	}
+	for target, want := range map[string]bool{other: false, "": true, moved: true} {
+		got, err := listedAt(list, path, dev, ino, as(target))
+		if err != nil || got != want {
+			t.Fatalf("Lane as %q: %v (err %v), want %v", target, got, err, want)
+		}
+	}
+}
+
+// TestLeftovers_MarkerIsWrittenWhole: the marker appears under its name
+// only by a rename of the fully written temporary file — never partial —
+// and no temporary file is left; an existing marker of ours is kept, a
+// foreign one refused.
+func TestLeftovers_MarkerIsWrittenWhole(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "scratch", leftoverOld)
+	fd, err := unix.Open(path, dirOpenFlags, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	marker := filepath.Join(path, leftoverTrashMarker)
+	err = markAt(fd, func() {
+		if exists(marker) {
+			t.Error("the marker name exists before the rename")
+		}
+		if tmp, _ := filepath.Glob(marker + ".tmp-*"); len(tmp) != 1 {
+			t.Errorf("temporary files %v", tmp)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(marker); err != nil || string(body) != leftoverTrashBody {
+		t.Fatalf("marker %q, %v", body, err)
+	}
+	if tmp, _ := filepath.Glob(marker + ".tmp-*"); len(tmp) != 0 {
+		t.Fatalf("temporary files left: %v", tmp)
+	}
+	if err := markAt(fd, nil); err != nil {
+		t.Fatalf("our own marker refused: %v", err)
+	}
+	writeFile(t, marker, "someone's\n")
+	if err := markAt(fd, nil); !errors.Is(err, errMarkerTaken) {
+		t.Fatalf("a foreign marker: %v", err)
+	}
+}
+
+// TestLeftovers_MountedVolumeInsideFailsTheItem: a ticked leftover with a
+// mounted volume inside (the device seam) ends failed with "a mounted
+// volume is inside"; the volume's content stays, the rest goes, and the
+// marked trash is offered again.
+func TestLeftovers_MountedVolumeInsideFailsTheItem(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "scratch", leftoverOld)
+	writeFile(t, filepath.Join(path, "volume", "data"), "on the volume\n")
+	writeFile(t, filepath.Join(path, "other", "x"), "x\n")
+	setMtime(t, path, leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "scratch").Key
+	res := f.apply(Request{Sweep: true}, []string{key}, func(d *Deps) {
+		d.leftoverMounted = func(rel string, _ unix.Stat_t, _ uint64) bool { return filepath.Base(rel) == "volume" }
+	})
+	it := findItem(t, res.Plan, key)
+	if it.Done || !strings.Contains(it.Error, "a mounted volume is inside") {
+		t.Fatalf("%+v", it)
+	}
+	left := leftoverTrashIn(t, dir)
+	if len(left) != 1 {
+		t.Fatalf("trash %v", left)
+	}
+	trash := filepath.Join(dir, left[0])
+	if !exists(filepath.Join(trash, "volume", "data")) || !interruptedRemoval(trash) {
+		t.Fatal("the volume's content or the marker went")
+	}
+	if exists(filepath.Join(trash, "notes.txt")) || exists(filepath.Join(trash, "other")) {
+		t.Fatal("the rest of the leftover stayed")
 	}
 }

@@ -7,3 +7,9 @@ import "golang.org/x/sys/unix"
 func renameNoReplace(from, to string) error {
 	return unix.RenamexNp(from, to, unix.RENAME_EXCL) //nolint:wrapcheck // callers name the move
 }
+
+// renameAtNoReplace renames from to to, both in the directory fd, failing
+// when to exists.
+func renameAtNoReplace(fd int, from, to string) error {
+	return unix.RenameatxNp(fd, from, fd, to, unix.RENAME_EXCL) //nolint:wrapcheck // callers name the move
+}
