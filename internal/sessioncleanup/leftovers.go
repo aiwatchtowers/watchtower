@@ -14,6 +14,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 )
 
 // Leftovers (spec 2026-11-28 §1): an entry directly under the main
@@ -119,15 +122,23 @@ func (b *builder) wantsLeftovers() bool {
 	return b.req.Sweep && !b.req.repoPass && b.req.onlyRoots == nil && !b.req.recheck
 }
 
+// noteLeftoversThroughLink is the plan note of a .claude/worktrees reached
+// through a symlink: its entries are not listed.
+const noteLeftoversThroughLink = ".claude/worktrees is a link; the folders and files in it are not listed"
+
 // leftoverRoot is the repository's .claude/worktrees when it is a real
 // directory reached through no symlink (the main checkout's root is
-// resolved already); "" otherwise.
-func (b *builder) leftoverRoot() string {
-	dir := b.claudeWorktrees()
-	if dir == "" || resolvePath(dir) != dir {
-		return ""
+// resolved already); "" otherwise, with linked true when a symlink leads
+// to it.
+func (b *builder) leftoverRoot() (dir string, linked bool) {
+	dir = b.claudeWorktrees()
+	if dir == "" {
+		return "", false
 	}
-	return dir
+	if resolved := resolvePath(dir); resolved != dir {
+		return "", true
+	}
+	return dir, false
 }
 
 // scanLeftovers reads .claude/worktrees once (one ReadDir, an Lstat per
@@ -140,7 +151,10 @@ func (b *builder) scanLeftovers() *leftoverScan {
 	if !b.wantsLeftovers() {
 		return b.leftovers
 	}
-	dir := b.leftoverRoot()
+	dir, linked := b.leftoverRoot()
+	if linked {
+		b.leftovers.note = noteLeftoversThroughLink
+	}
 	if dir == "" {
 		return b.leftovers
 	}
@@ -163,7 +177,7 @@ func (b *builder) scanLeftovers() *leftoverScan {
 			continue // not offered: what cannot be looked at is not judged
 		}
 		dev, ino, ok := identity(fi)
-		if !ok || b.gitKnows(path) {
+		if !ok || b.gitKnows(path, fi) {
 			continue
 		}
 		b.leftovers.entries = append(b.leftovers.entries, leftoverEntry{path: path, info: fi, dev: dev, ino: ino})
@@ -184,16 +198,51 @@ func readDirNames(dir string) ([]string, error) {
 	return names, nil
 }
 
-// gitKnows: path, as given or resolved, is a listed worktree's root (a
-// prunable one included) or a parent of one.
-func (b *builder) gitKnows(path string) bool {
+// gitKnows: the entry at path (fi its Lstat) is a listed worktree's root
+// (a prunable one included) or a parent of one — by its spelling, as given
+// or resolved, compared case-insensitively (APFS is), and by filesystem
+// identity: the listed root's ancestor at the entry's depth is the very
+// same file, so a case-only rename cannot hide a registered worktree.
+func (b *builder) gitKnows(path string, fi fs.FileInfo) bool {
+	return rootsKnow(b.repo.worktrees, path, fi)
+}
+
+func rootsKnow(list []worktree, path string, fi fs.FileInfo) bool {
 	resolved := resolvePath(path)
-	for _, w := range b.repo.worktrees {
-		if pathWithin(w.Root, path) || pathWithin(w.Root, resolved) {
+	depth := elements(path)
+	for _, w := range list {
+		if pathWithinFold(w.Root, path) || pathWithinFold(w.Root, resolved) {
+			return true
+		}
+		if fi == nil {
+			continue
+		}
+		anc := filepath.Clean(w.Root)
+		for elements(anc) > depth {
+			anc = filepath.Dir(anc)
+		}
+		if elements(anc) != depth {
+			continue
+		}
+		if afi, err := os.Lstat(anc); err == nil && os.SameFile(afi, fi) {
 			return true
 		}
 	}
 	return false
+}
+
+// elements is the number of elements of a clean absolute path.
+func elements(p string) int {
+	p = filepath.Clean(p)
+	if p == string(filepath.Separator) {
+		return 0
+	}
+	return strings.Count(p, string(filepath.Separator))
+}
+
+// pathWithinFold is pathWithin ignoring case.
+func pathWithinFold(p, root string) bool {
+	return pathWithin(strings.ToLower(p), strings.ToLower(root))
 }
 
 // leftoverListing is the Observer's Listed part for the leftovers: each
@@ -295,7 +344,7 @@ func (b *builder) judgeLeftover(ctx context.Context, e leftoverEntry) leftoverVe
 		v.reason, v.detail = reason, detail
 		return v
 	}
-	if reason, detail := b.sessionInLeftover(e.path); reason != "" {
+	if reason, detail := b.sessionInLeftover(ctx, e.path); reason != "" {
 		v.reason, v.detail = reason, detail
 		return v
 	}
@@ -307,12 +356,12 @@ func (b *builder) judgeLeftover(ctx context.Context, e leftoverEntry) leftoverVe
 
 // sessionInLeftover is L3's session half: W6's rule over the agents' cwd,
 // or a live session opened (folder_path) inside path.
-func (b *builder) sessionInLeftover(path string) (string, string) {
-	if reason, detail, _ := catchSessionInIt(context.Background(), b, worktree{Root: path}); reason != "" {
+func (b *builder) sessionInLeftover(ctx context.Context, path string) (string, string) {
+	if reason, detail, _ := catchSessionInIt(ctx, b, worktree{Root: path}); reason != "" {
 		return reason, detail
 	}
 	for id, a := range b.activity {
-		if b.live[id] && a.Folder != "" && (pathWithin(a.Folder, path) || pathWithin(resolvePath(a.Folder), path)) {
+		if b.live[id] && a.Folder != "" && (pathWithinFold(a.Folder, path) || pathWithinFold(resolvePath(a.Folder), path)) {
 			return ReasonSessionInIt, a.Title
 		}
 	}
@@ -364,9 +413,11 @@ func formerWorktree(dir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("its .git file cannot be read: %w", err)
 	}
-	target, found := strings.CutPrefix(strings.TrimSpace(string(body)), "gitdir:")
-	target = strings.TrimSpace(target)
-	if !found || target == "" || strings.ContainsRune(target, '\n') {
+	// As git reads it: exactly "gitdir: ", then the path up to the line's
+	// end; only the line terminator is dropped, never a space of the path.
+	line := strings.TrimSuffix(strings.TrimSuffix(string(body), "\n"), "\r")
+	target, found := strings.CutPrefix(line, "gitdir: ")
+	if !found || target == "" || strings.ContainsAny(target, "\r\n\x00") {
 		return false, errors.New("its .git file cannot be parsed")
 	}
 	if !filepath.IsAbs(target) {
@@ -418,8 +469,8 @@ func (b *builder) recheckLeftover(ctx context.Context, path string, dev, ino uin
 	if e.dev, e.ino, ok = identity(fi); !ok || e.dev != dev || e.ino != ino {
 		return leftoverEntry{}, ReasonCheckFailed, detailLeftoverReplaced
 	}
-	if b.gitKnows(path) {
-		return leftoverEntry{}, ReasonCheckFailed, "git lists a worktree there now"
+	if b.gitKnows(path, fi) {
+		return leftoverEntry{}, ReasonCheckFailed, detailLeftoverListed
 	}
 	if v := b.judgeLeftover(ctx, e); v.reason != "" {
 		return leftoverEntry{}, v.reason, v.detail
@@ -427,17 +478,24 @@ func (b *builder) recheckLeftover(ctx context.Context, path string, dev, ino uin
 	return e, "", ""
 }
 
+// detailLeftoverListed: git lists a worktree at the entry, or inside it.
+const detailLeftoverListed = "git lists a worktree there now"
+
 // detailLeftoverReplaced: the entry at the ticked path is not the one the
 // owner saw (another device or inode).
 const detailLeftoverReplaced = "replaced since the check"
 
 // removeLeftover re-checks a ticked leftover on fresh facts (the
-// repository's cleanup lock is held by Apply) and removes it: one rename
-// to <name><trashInfix><random> beside it, the moved entry's identity
-// checked again (a swap right before the rename is moved back), then for a
-// directory the leftover marker and removeLeftoverTrash, for anything
-// else an unlink. Nothing is written into the owner's entry before the rename; a
-// failed rename leaves it untouched.
+// repository's cleanup lock is held by Apply) and removes it: one
+// exclusive rename to its trash name beside it (trashName); the moved
+// entry's identity checked again and `git worktree list` read once more
+// (a swap right before the rename, or a `git worktree add` at the path,
+// is moved back and kept); then for a directory the leftover marker and
+// deleteLeftoverDir, through handles that never follow a link, for
+// anything else an unlink. Nothing is written into the owner's entry
+// before the rename; a failed rename leaves it untouched. A failure after
+// the re-check fails the item and stops the apply, as a failed worktree
+// removal does (applier.fail).
 func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 	path, dev, ino, ok := parseLeftoverKey(it.Key)
 	if !ok {
@@ -457,39 +515,80 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 	if a.deps.leftoverRenaming != nil {
 		a.deps.leftoverRenaming(path)
 	}
-	trash := path + trashInfix + randomSuffix()
+	trash := trashName(path)
 	if err := renameNoReplace(path, trash); err != nil {
-		it.Error = "moving it aside: " + err.Error()
+		a.failLeftover(it, "moving it aside: "+err.Error())
 		return
 	}
 	moved, err := os.Lstat(trash)
 	if mdev, mino, ok := identityOf(moved, err); !ok || mdev != dev || mino != ino {
-		// Something else took the entry's place right before the rename:
-		// put it back where it was.
-		if err := renameNoReplace(trash, path); err != nil {
-			it.Error = fmt.Sprintf("it was replaced right before the removal and could not be put back from %s: %v", trash, err)
-			return
-		}
-		keepItem(it, ReasonCheckFailed, "replaced right before the removal; left as it was")
+		// Something else took the entry's place right before the rename.
+		a.putBack(it, path, trash, "replaced right before the removal; left as it was")
+		return
+	}
+	// A `git worktree add` at the path between the re-check and the rename
+	// registered it: what it wrote is in the trash now.
+	switch listed, err := a.listedNow(ctx, path); {
+	case err != nil:
+		a.putBack(it, path, trash, "re-listing worktrees: "+err.Error())
+		return
+	case listed:
+		a.putBack(it, path, trash, detailLeftoverListed)
 		return
 	}
 	if !e.info.IsDir() {
 		if err := os.Remove(trash); err != nil {
-			it.Error = "deleting: " + err.Error()
+			a.failLeftover(it, "deleting: "+err.Error())
 			return
 		}
 		it.Done = true
 		return
 	}
-	markErr := markLeftoverTrash(trash)
-	if err := removeLeftoverTrash(trash); err != nil {
-		it.Error = "deleting: " + err.Error()
+	if a.deps.leftoverDeleting != nil {
+		a.deps.leftoverDeleting(trash)
+	}
+	if markErr, err := deleteLeftoverDir(trash, dev, ino); err != nil {
+		msg := "deleting: " + err.Error()
 		if markErr != nil {
-			it.Error += "; marking it failed too: " + markErr.Error()
+			msg += "; marking it failed too: " + markErr.Error()
 		}
+		a.failLeftover(it, msg)
 		return
 	}
 	it.Done = true
+}
+
+// failLeftover records a leftover's failed removal as its error and stops
+// the apply: the rest is not_attempted, as after a failed worktree removal.
+func (a *applier) failLeftover(it *Item, msg string) {
+	it.Error = msg
+	a.halt = fmt.Errorf("%s: %s", it.Name, msg)
+}
+
+// putBack moves a trash entry back to its path (exclusively: never over
+// something new there) and keeps the item check_failed with detail; when
+// it cannot, the item fails and the apply stops.
+func (a *applier) putBack(it *Item, path, trash, detail string) {
+	if err := renameNoReplace(trash, path); err != nil {
+		a.failLeftover(it, fmt.Sprintf("%s, and it could not be put back from %s: %v", detail, trash, err))
+		return
+	}
+	keepItem(it, ReasonCheckFailed, detail)
+}
+
+// listedNow reads `git worktree list --porcelain` afresh (the re-check's
+// read): true when path, compared case-insensitively, is a listed root or
+// a parent of one.
+func (a *applier) listedNow(ctx context.Context, path string) (bool, error) {
+	out, err := a.git.output(ctx, a.folder, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	list := parseWorktrees(out)
+	for i := range list {
+		list[i].Root = resolvePath(list[i].Root)
+	}
+	return rootsKnow(list, path, nil), nil
 }
 
 func identityOf(fi fs.FileInfo, err error) (dev, ino uint64, ok bool) {
@@ -499,44 +598,160 @@ func identityOf(fi fs.FileInfo, err error) (dev, ino uint64, ok bool) {
 	return identity(fi)
 }
 
-// markLeftoverTrash writes the leftover marker into a trash folder the
-// apply just moved there; an existing file of that name is never
-// overwritten.
-func markLeftoverTrash(trash string) error {
-	f, err := os.OpenFile(filepath.Join(trash, leftoverTrashMarker),
-		os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err //nolint:wrapcheck // os names the file
+// nameMax is the longest file name the filesystems hold, in bytes.
+const nameMax = 255
+
+// trashName is <path's name><trashInfix><16 hex digits> in path's
+// directory, the name cut (on a character boundary) so the whole stays
+// within nameMax; the suffix stays whole, so the leftover read still
+// recognises it.
+func trashName(path string) string {
+	suffix := trashInfix + randomSuffix()
+	name := filepath.Base(path)
+	if limit := nameMax - len(suffix); len(name) > limit {
+		for limit > 0 && !utf8.RuneStart(name[limit]) {
+			limit--
+		}
+		name = name[:limit]
 	}
+	return filepath.Join(filepath.Dir(path), name+suffix)
+}
+
+// dirOpenFlags open a directory handle that is never a symlink's target.
+const dirOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+// deleteLeftoverDir deletes the trash folder through handles: it opens
+// trash without following a link and checks the handle is the moved
+// entry (dev, ino), writes the leftover marker into it (markErr; an
+// existing file of that name is never overwritten), deletes every child
+// but the marker relative to that handle (removeAllAt), then the marker,
+// then — by its parent's handle, its identity checked again — the folder.
+// A delete that stops part-way leaves the marker, so the next sweep offers
+// the trash as an interrupted removal.
+func deleteLeftoverDir(trash string, dev, ino uint64) (markErr, err error) {
+	fd, err := unix.Open(trash, dirOpenFlags, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", trash, err)
+	}
+	defer unix.Close(fd) //nolint:errcheck // a read-only directory handle
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", trash, err)
+	}
+	if !sameStat(st, dev, ino) {
+		return nil, fmt.Errorf("%s is not the folder moved there", trash)
+	}
+	markErr = markAt(fd)
+	if err := removeAllAt(fd, filepath.Base(trash), true); err != nil {
+		return markErr, err
+	}
+	if err := unix.Unlinkat(fd, leftoverTrashMarker, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return markErr, fmt.Errorf("deleting %s: %w", filepath.Join(filepath.Base(trash), leftoverTrashMarker), err)
+	}
+	pfd, err := unix.Open(filepath.Dir(trash), dirOpenFlags, 0)
+	if err != nil {
+		return markErr, fmt.Errorf("opening %s: %w", filepath.Dir(trash), err)
+	}
+	defer unix.Close(pfd) //nolint:errcheck // a read-only directory handle
+	name := filepath.Base(trash)
+	if err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameStat(st, dev, ino) {
+		return markErr, fmt.Errorf("%s is not the folder moved there", trash)
+	}
+	if err := unix.Unlinkat(pfd, name, unix.AT_REMOVEDIR); err != nil {
+		return markErr, fmt.Errorf("deleting %s: %w", trash, err)
+	}
+	return markErr, nil
+}
+
+func sameStat(st unix.Stat_t, dev, ino uint64) bool {
+	return uint64(st.Dev) == dev && uint64(st.Ino) == ino //nolint:unconvert // dev/ino widths differ per platform
+}
+
+// markAt writes the leftover marker into the directory fd, never
+// following or overwriting an entry of that name.
+func markAt(fd int) error {
+	mfd, err := unix.Openat(fd, leftoverTrashMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("writing %s: %w", leftoverTrashMarker, err)
+	}
+	f := os.NewFile(uintptr(mfd), leftoverTrashMarker)
 	if _, err := f.WriteString(leftoverTrashBody); err != nil {
 		_ = f.Close()
-		return err //nolint:wrapcheck // os names the file
+		return fmt.Errorf("writing %s: %w", leftoverTrashMarker, err)
 	}
 	return f.Close() //nolint:wrapcheck // os names the file
 }
 
-// removeLeftoverTrash deletes a trash folder in an order that keeps it
-// recognisable until its content is gone: every child but the marker
-// (os.RemoveAll, no symlink followed), then the marker, then the folder.
-// A delete that stops part-way leaves the marker, so the next sweep offers
-// the trash as an interrupted removal.
-func removeLeftoverTrash(trash string) error {
-	names, err := readDirNames(trash)
+// removeAllAt deletes every entry of the directory fd (rel names it in
+// errors), the marker aside when keepMarker: a directory is opened
+// relative to fd without following a link, checked to be the entry just
+// looked at, emptied the same way and removed; anything else (a symlink
+// included) is unlinked. Nothing is ever reached by a path.
+func removeAllAt(fd int, rel string, keepMarker bool) error {
+	names, err := namesAt(fd)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", rel, err)
+	}
+	for _, name := range names {
+		if keepMarker && name == leftoverTrashMarker {
+			continue
+		}
+		child := filepath.Join(rel, name)
+		var st unix.Stat_t
+		if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			if errors.Is(err, unix.ENOENT) {
+				continue
+			}
+			return fmt.Errorf("reading %s: %w", child, err)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			if err := unix.Unlinkat(fd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+				return fmt.Errorf("deleting %s: %w", child, err)
+			}
+			continue
+		}
+		if err := removeDirAt(fd, name, child, st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeDirAt empties and removes the directory name of fd, which Fstatat
+// saw as st.
+func removeDirAt(fd int, name, rel string, st unix.Stat_t) error {
+	cfd, err := unix.Openat(fd, name, dirOpenFlags, 0)
+	if err != nil {
+		return fmt.Errorf("opening %s: %w", rel, err)
+	}
+	var cst unix.Stat_t
+	err = unix.Fstat(cfd, &cst)
+	if err == nil && (cst.Dev != st.Dev || cst.Ino != st.Ino) {
+		err = errors.New("replaced while it was deleted")
+	}
+	if err == nil {
+		err = removeAllAt(cfd, rel, false)
+	}
+	_ = unix.Close(cfd)
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		if name == leftoverTrashMarker {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(trash, name)); err != nil {
-			return err //nolint:wrapcheck // os names the path
-		}
+	if err := unix.Unlinkat(fd, name, unix.AT_REMOVEDIR); err != nil {
+		return fmt.Errorf("deleting %s: %w", rel, err)
 	}
-	if err := os.Remove(filepath.Join(trash, leftoverTrashMarker)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err //nolint:wrapcheck // os names the file
+	return nil
+}
+
+// namesAt is the entry names of the directory fd, read through a
+// duplicate of the handle.
+func namesAt(fd int) ([]string, error) {
+	dup, err := unix.Dup(fd)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // callers name the directory
 	}
-	return os.Remove(trash) //nolint:wrapcheck // os names the folder
+	f := os.NewFile(uintptr(dup), "")
+	defer f.Close()
+	return f.Readdirnames(-1) //nolint:wrapcheck // callers name the directory
 }
 
 // randomSuffix is 16 hex digits for a trash name.

@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -102,4 +105,108 @@ func TestCleanupCmd_LeftoverLinesGolden(t *testing.T) {
 	want, err := os.ReadFile(file)
 	require.NoError(t, err, "run with -update to write the golden file")
 	require.Equal(t, string(want), got)
+}
+
+// fixedLeftoverSizer answers every path with 4096 bytes.
+type fixedLeftoverSizer struct{}
+
+func (fixedLeftoverSizer) Size(context.Context, string, time.Duration) (int64, bool) {
+	return 4096, true
+}
+
+var (
+	goldenLeftoverIdentity = regexp.MustCompile(`"leftover:\d+:\d+:`)
+	goldenModifiedAt       = regexp.MustCompile(`"modified_at":"[^"]+"`)
+)
+
+// TestCleanupCmd_LeftoverApplyStreamGolden writes the stream the Desktop
+// reads for a sweep apply that names two leftovers
+// (internal/sessioncleanup/testdata/leftover_apply.jsonl, beside the plan
+// fixture): the listed, checked and sized events of the apply's own
+// evaluation, removing/removed for the one that goes, and the done result.
+// The other was replaced after the owner's plan, so its result row is
+// check_failed with the re-check's words in detail ("replaced since the
+// check") — on an apply's result rows a leftover's detail is words, and the
+// row's tag (folder, file, …) comes from the plan row. Placeholders only:
+// the temp root reads <base>, identities <dev>/<ino>, mtimes are fixed.
+//
+//	go test ./cmd -run TestCleanupCmd_LeftoverApplyStreamGolden -update
+func TestCleanupCmd_LeftoverApplyStreamGolden(t *testing.T) {
+	f := newCleanupFixture(t)
+	dir := filepath.Join(f.repo, ".claude", "worktrees")
+	old := time.Now().Add(-48 * time.Hour)
+	mkLeftover := func(name string) string {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(p, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(p, "notes.txt"), []byte("x\n"), 0o644))
+		require.NoError(t, os.Chtimes(filepath.Join(p, "notes.txt"), old, old))
+		require.NoError(t, os.Chtimes(p, old, old))
+		return p
+	}
+	mkLeftover("scratch")
+	replaced := mkLeftover("replaced")
+	withFixture := cleanupDeps
+	cleanupDeps = func(d *db.DB) sessioncleanup.Deps {
+		deps := withFixture(d)
+		deps.Sizer = fixedLeftoverSizer{}
+		return deps
+	}
+	t.Cleanup(func() { cleanupDeps = withFixture })
+	wb := strconv.FormatInt(f.wb, 10)
+
+	out, err := runCleanupCmd(t, "--workbench", wb, "--sweep", "--json")
+	require.NoError(t, err, out)
+	plan := decodeCleanup(t, out)
+	var keys []string
+	for _, name := range []string{"scratch", "replaced"} {
+		for _, it := range plan.Items {
+			if it.Kind == sessioncleanup.KindLeftover && it.Name == name {
+				keys = append(keys, it.Key)
+			}
+		}
+	}
+	require.Len(t, keys, 2, out)
+	require.NoError(t, os.Rename(replaced, filepath.Join(f.base, "replaced-gone")))
+	mkLeftover("replaced")
+	require.NoError(t, os.Chtimes(dir, old, old))
+
+	out, err = runCleanupCmd(t, "--workbench", wb, "--sweep", "--apply", "--item", keys[0], "--item", keys[1],
+		"--json", "--stream")
+	require.NoError(t, err, out)
+	got := strings.ReplaceAll(out, f.base, "<base>")
+	got = goldenLeftoverIdentity.ReplaceAllString(got, `"leftover:<dev>:<ino>:`)
+	got = goldenModifiedAt.ReplaceAllString(got, `"modified_at":"2026-11-26T12:00:00Z"`)
+	got = sortSizedRuns(got)
+	require.NotContains(t, got, `"/`, "an absolute path was not normalised")
+	require.NotContains(t, got, `:/`, "an absolute path was not normalised")
+	require.Contains(t, got, `"detail":"replaced since the check"`)
+	require.Contains(t, got, `"event":"sized","key":"leftover:<dev>:<ino>:`)
+
+	file := filepath.Join("..", "internal", "sessioncleanup", "testdata", "leftover_apply.jsonl")
+	if *updateSessionReportGolden {
+		require.NoError(t, os.WriteFile(file, []byte(got), 0o644))
+		return
+	}
+	want, err := os.ReadFile(file)
+	require.NoError(t, err, "run with -update to write the fixture")
+	require.Equal(t, string(want), got)
+}
+
+// sortSizedRuns sorts each run of consecutive "sized" lines: the sizes are
+// measured concurrently, so they arrive in any order.
+func sortSizedRuns(stream string) string {
+	lines := strings.SplitAfter(stream, "\n")
+	for i := 0; i < len(lines); {
+		j := i
+		for j < len(lines) && strings.HasPrefix(lines[j], `{"event":"sized"`) {
+			j++
+		}
+		if j > i {
+			slices.Sort(lines[i:j])
+			i = j
+			continue
+		}
+		i++
+	}
+	return strings.Join(lines, "")
 }

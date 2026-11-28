@@ -356,6 +356,9 @@ type Deps struct {
 	// leftoverRenaming, when set (tests), runs right before a ticked
 	// leftover's rename to its trash name, after its last re-check.
 	leftoverRenaming func(path string)
+	// leftoverDeleting, when set (tests), runs right before a moved
+	// leftover folder is opened for its delete.
+	leftoverDeleting func(trash string)
 }
 
 // OrphansIn splits the processes inside one of roots into orphans and

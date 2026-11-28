@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -755,6 +757,14 @@ var (
 // root reads <base>, the key identities <dev>/<ino>, mtimes and the clock
 // are fixed, sizes fixed or unknown; any other absolute path fails.
 //
+// Contract for the Desktop: on a plan row a leftover's detail is its tag
+// (dir, file, link, former_worktree, interrupted_removal); on an apply's
+// result rows it is words when the re-check kept it ("replaced since the
+// check", "git lists a worktree there now", …) — the tag then comes from
+// the plan row. The apply's stream shapes (listed, checked, sized,
+// removing, removed, done) are pinned beside this file in
+// leftover_apply.jsonl (cmd's TestCleanupCmd_LeftoverApplyStreamGolden).
+//
 //	go test ./internal/sessioncleanup -run TestLeftoverPlanFixture -update
 func TestLeftoverPlanFixture(t *testing.T) {
 	t.Parallel()
@@ -814,5 +824,293 @@ func TestLeftoverPlanFixture(t *testing.T) {
 	}
 	if string(want) != got {
 		t.Fatalf("%s is stale: run go test ./internal/sessioncleanup -run TestLeftoverPlanFixture -update\ngot:\n%s", leftoverPlanFixture, got)
+	}
+}
+
+// TestLeftovers_TrashSwappedForALinkDeletesNothingOutside: the moved
+// folder replaced by a symlink to elsewhere right before its delete — the
+// delete opens it without following, finds no folder, deletes nothing.
+func TestLeftovers_TrashSwappedForALinkDeletesNothingOutside(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	leftoverDirAt(t, dir, "scratch", leftoverOld)
+	outside := leftoverDirAt(t, f.base, "outside", leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "scratch").Key
+	var aside string
+	res := f.apply(Request{Sweep: true}, []string{key}, func(d *Deps) {
+		d.leftoverDeleting = func(trash string) {
+			aside = trash + "-aside"
+			if err := os.Rename(trash, aside); err != nil {
+				t.Error(err)
+			}
+			if err := os.Symlink(outside, trash); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	it := findItem(t, res.Plan, key)
+	if it.Done || !strings.HasPrefix(it.Error, "deleting: ") {
+		t.Fatalf("%+v", it)
+	}
+	if !exists(filepath.Join(outside, "notes.txt")) || !exists(filepath.Join(aside, "notes.txt")) {
+		t.Fatal("the delete went through the swapped-in link")
+	}
+}
+
+// TestLeftovers_DeleteNeverFollowsALink: a link inside a ticked leftover is
+// unlinked; what it points at stays.
+func TestLeftovers_DeleteNeverFollowsALink(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	path := filepath.Join(dir, "scratch")
+	outside := leftoverDirAt(t, f.base, "outside", leftoverOld)
+	writeFile(t, filepath.Join(path, "deep", "notes.txt"), "x\n")
+	if err := os.Symlink(outside, filepath.Join(path, "deep", "out")); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, path, leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "scratch").Key
+	res := f.apply(Request{Sweep: true}, []string{key}, nil)
+	if it := findItem(t, res.Plan, key); !it.Done {
+		t.Fatalf("%+v", it)
+	}
+	if exists(path) || !exists(filepath.Join(outside, "notes.txt")) {
+		t.Fatal("the leftover stayed, or what its link points at went")
+	}
+}
+
+// registeringGit is the real git whose `git worktree list --porcelain`
+// also reports extra once it is set: a `git worktree add` registering a
+// path between the apply's re-check and its rename.
+type registeringGit struct {
+	SystemGit
+	mu    sync.Mutex
+	extra string
+}
+
+func (g *registeringGit) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
+	out, code, err := g.SystemGit.RunGit(ctx, dir, bin, args...)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err == nil && len(args) >= 3 && args[0] == "worktree" && args[1] == "list" && g.extra != "" {
+		out = append(out, g.extra...)
+	}
+	return out, code, err
+}
+
+// TestLeftovers_WorktreeAddedDuringTheRenameIsPutBack: git registers the
+// path right before the rename — the moved entry goes back and is kept.
+func TestLeftovers_WorktreeAddedDuringTheRenameIsPutBack(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "lane", leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "lane").Key
+	g := &registeringGit{}
+	f.git = g
+	res := f.apply(Request{Sweep: true}, []string{key}, func(d *Deps) {
+		d.leftoverRenaming = func(string) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			// The case differs: git keeps the spelling it was given.
+			g.extra = "worktree " + filepath.Join(dir, "LANE") + "\nHEAD " + strings.Repeat("0", 40) + "\ndetached\n\n"
+		}
+	})
+	it := findItem(t, res.Plan, key)
+	if it.Action != ActionKeep || it.Reason != ReasonCheckFailed || it.Detail != detailLeftoverListed || it.Done {
+		t.Fatalf("%+v", it)
+	}
+	if !exists(filepath.Join(path, "notes.txt")) || len(leftoverTrashIn(t, dir)) != 0 {
+		t.Fatal("the entry was not put back")
+	}
+}
+
+// caseInsensitive: the filesystem under dir folds case (APFS's default).
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	probe := filepath.Join(dir, "case-probe")
+	writeFile(t, probe, "x")
+	defer os.Remove(probe)
+	return exists(filepath.Join(dir, "CASE-PROBE"))
+}
+
+// TestLeftovers_CaseOnlyRenameStillKnowsTheWorktree: a nested worktree's
+// group folder renamed in case only is still the parent git lists — never
+// a leftover.
+func TestLeftovers_CaseOnlyRenameStillKnowsTheWorktree(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	if !caseInsensitive(t, dir) {
+		t.Skip("a case-sensitive filesystem")
+	}
+	f.rootedWorktree(".claude/worktrees/Lane/wt", "wt/lane")
+	if err := os.Rename(filepath.Join(dir, "Lane"), filepath.Join(dir, "lane")); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, filepath.Join(dir, "lane"), leftoverOld)
+	if n := leftoverCount(sweepPlan(t, f)); n != 0 {
+		t.Fatalf("%d leftovers: the renamed parent was taken for one", n)
+	}
+}
+
+// TestLeftovers_IdentityKnowsAnotherSpelling: a listed root spelled in
+// another Unicode normalisation than the entry (equal on APFS, unequal as
+// strings even ignoring case) is still the entry, by its identity.
+func TestLeftovers_IdentityKnowsAnotherSpelling(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	nfc := filepath.Join(dir, "café")
+	writeFile(t, filepath.Join(nfc, "wt", "x"), "x")
+	nfd := filepath.Join(dir, "café")
+	if !exists(nfd) {
+		t.Skip("the filesystem does not fold Unicode normalisation")
+	}
+	fi, err := os.Lstat(nfc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := []worktree{{Root: filepath.Join(nfd, "wt")}}
+	if pathWithinFold(list[0].Root, nfc) {
+		t.Fatal("the spellings compare equal as strings: the test proves nothing")
+	}
+	if !rootsKnow(list, nfc, fi) {
+		t.Fatal("the entry was not recognised as the listed root's parent")
+	}
+	if rootsKnow([]worktree{{Root: filepath.Join(dir, "other", "wt")}}, nfc, fi) {
+		t.Fatal("an unrelated root matched")
+	}
+}
+
+// TestLeftovers_GitdirIsReadAsGitReadsIt: the gitdir path runs to the end
+// of the line, a trailing space included; a line without the exact
+// "gitdir: " prefix is git data that cannot be parsed (L2).
+func TestLeftovers_GitdirIsReadAsGitReadsIt(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	spaced := filepath.Join(f.base, "gd ")
+	if err := os.Mkdir(spaced, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"space":    "gitdir: " + spaced + "\n",
+		"no-space": "gitdir:" + filepath.Join(f.base, "missing") + "\n",
+		"two-line": "gitdir: " + filepath.Join(f.base, "missing") + "\nmore\n",
+	} {
+		writeFile(t, filepath.Join(dir, name, ".git"), body)
+		setMtime(t, filepath.Join(dir, name), leftoverOld)
+	}
+	crlf := filepath.Join(dir, "crlf")
+	writeFile(t, filepath.Join(crlf, ".git"), "gitdir: "+filepath.Join(f.base, "missing")+"\r\n")
+	setMtime(t, crlf, leftoverOld)
+
+	p := sweepPlan(t, f)
+	for _, name := range []string{"space", "no-space", "two-line"} {
+		wantLeftover(t, p, name, ActionKeep, ReasonLeftoverGitData, leftoverDir)
+	}
+	wantLeftover(t, p, "crlf", ActionRemove, ReasonLeftover, leftoverFormer)
+}
+
+// TestLeftovers_FailedRemovalStopsTheApply: a leftover whose delete fails
+// stops the apply, as a failed worktree removal does — the next ticked one
+// is not attempted and stays.
+func TestLeftovers_FailedRemovalStopsTheApply(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root deletes anything")
+	}
+	f, dir := newLeftoverFixture(t)
+	first := filepath.Join(dir, "a-locked")
+	writeFile(t, filepath.Join(first, "locked", "file"), "x\n")
+	setMtime(t, first, leftoverOld)
+	if err := os.Chmod(filepath.Join(first, "locked"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	second := leftoverDirAt(t, dir, "b-next", leftoverOld)
+	p := sweepPlan(t, f)
+	keys := []string{leftoverOf(t, p, "a-locked").Key, leftoverOf(t, p, "b-next").Key}
+	t.Cleanup(func() {
+		for _, n := range leftoverTrashIn(t, dir) {
+			_ = os.Chmod(filepath.Join(dir, n, "locked"), 0o755)
+		}
+	})
+
+	res := f.apply(Request{Sweep: true}, keys, nil)
+	if it := findItem(t, res.Plan, keys[0]); it.Done || !strings.HasPrefix(it.Error, "deleting: ") {
+		t.Fatalf("first %+v", it)
+	}
+	if it := findItem(t, res.Plan, keys[1]); it.Done || it.Reason != ReasonNotAttempted {
+		t.Fatalf("second %+v", it)
+	}
+	if !exists(filepath.Join(second, "notes.txt")) {
+		t.Fatal("the apply went on after a failure")
+	}
+}
+
+// TestLeftovers_TrashNameFitsTheNameLimit: the trash name stays within
+// nameMax bytes, cut on a character boundary, its suffix whole.
+func TestLeftovers_TrashNameFitsTheNameLimit(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"scratch", strings.Repeat("x", 250), strings.Repeat("é", 125)} {
+		got := filepath.Base(trashName(filepath.Join("/work/acme", name)))
+		if len(got) > nameMax || !utf8.ValidString(got) || !strings.Contains(got, trashInfix) {
+			t.Fatalf("%d bytes %q", len(got), got)
+		}
+		if len(name) < 200 && !strings.HasPrefix(got, name+trashInfix) {
+			t.Fatalf("a short name was cut: %q", got)
+		}
+	}
+}
+
+// TestLeftovers_LongNameIsRemovedAndRecovered: a 250-byte name is removed;
+// one whose delete fails leaves a trash the next sweep still recognises.
+func TestLeftovers_LongNameIsRemovedAndRecovered(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root deletes anything")
+	}
+	f, dir := newLeftoverFixture(t)
+	long := leftoverDirAt(t, dir, strings.Repeat("a", 250), leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), filepath.Base(long)).Key
+	if it := findItem(t, f.apply(Request{Sweep: true}, []string{key}, nil).Plan, key); !it.Done || exists(long) {
+		t.Fatalf("%+v", it)
+	}
+
+	stuck := filepath.Join(dir, strings.Repeat("b", 250))
+	writeFile(t, filepath.Join(stuck, "locked", "file"), "x\n")
+	setMtime(t, stuck, leftoverOld)
+	if err := os.Chmod(filepath.Join(stuck, "locked"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, n := range leftoverTrashIn(t, dir) {
+			_ = os.Chmod(filepath.Join(dir, n, "locked"), 0o755)
+		}
+	})
+	key = leftoverOf(t, sweepPlan(t, f), filepath.Base(stuck)).Key
+	if it := findItem(t, f.apply(Request{Sweep: true}, []string{key}, nil).Plan, key); it.Error == "" {
+		t.Fatalf("%+v", it)
+	}
+	left := leftoverTrashIn(t, dir)
+	if len(left) != 1 {
+		t.Fatalf("trash %v", left)
+	}
+	wantLeftover(t, sweepPlan(t, f), left[0], ActionRemove, ReasonLeftover, leftoverInterrupted)
+}
+
+// TestLeftovers_LinkedWorktreesDirIsANote: a .claude/worktrees that is a
+// link lists nothing and says so in a note.
+func TestLeftovers_LinkedWorktreesDirIsANote(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	target := leftoverDirAt(t, f.base, "elsewhere", leftoverOld)
+	leftoverDirAt(t, target, "scratch", leftoverOld)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, dir); err != nil {
+		t.Fatal(err)
+	}
+	p := sweepPlan(t, f)
+	if leftoverCount(p) != 0 || !slices.Contains(p.Notes, noteLeftoversThroughLink) {
+		t.Fatalf("items %+v notes %q", p.Items, p.Notes)
 	}
 }

@@ -322,6 +322,12 @@ package enum SessionCleanupReason: Equatable, Hashable, Sendable {
         case worktreeKept = "worktree_kept"
         case bundleExists = "bundle_exists"
         case bundleUnreadable = "bundle_unreadable"
+        // Leftovers (leftovers.go): the owner's sweep only.
+        case leftover
+        case leftoverSymlink = "leftover_symlink"
+        case leftoverGitData = "leftover_git_data"
+        case leftoverRecent = "leftover_recent"
+        case leftoverSpecial = "leftover_special"
     }
 
     package init(code: String) {
