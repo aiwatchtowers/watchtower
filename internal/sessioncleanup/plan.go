@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,6 +161,15 @@ type builder struct {
 	// extras are each worktree to remove's orphans and bundles, found
 	// right after its catches.
 	extras map[string][]Item
+	// leftovers is the one read of .claude/worktrees (scanLeftovers),
+	// shared by the listing and the evaluation; nil = not read yet.
+	leftovers *leftoverScan
+	// known indexes the listed roots for the leftover read (gitKnows);
+	// nil = not built yet.
+	known *knownPaths
+	// resolvedFolders caches each live session's resolved folder_path for
+	// the leftover catch L3 (resolvedFolder).
+	resolvedFolders map[int64]string
 
 	// After the worktree pass: where each branch is checked out, and the
 	// subset of worktrees that stay.
@@ -193,6 +203,7 @@ func PlanResult(ctx context.Context, d Deps, r Request) (Result, error) {
 func (b *builder) evaluate(ctx context.Context) Plan {
 	items := b.worktreeItems(ctx)
 	items = append(items, b.branchItems(ctx, items)...)
+	items = append(items, b.leftoverItems(ctx)...)
 	items = append(items, b.extraItems(ctx, items)...)
 	return Plan{Items: items, DefaultBranch: b.repo.defaultBranch, Notes: append([]string{}, b.notes...)}
 }
@@ -711,7 +722,7 @@ func (b *builder) listing() []Item {
 			items = append(items, Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name})
 		}
 	}
-	return items
+	return append(items, b.leftoverListing()...)
 }
 
 func (b *builder) markStaying(w worktree) {
@@ -904,12 +915,12 @@ func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 }
 
 // extraItems are, per worktree to remove, its size and its extras (found
-// with its catches); and in the sweep the stale LaunchServices entries
-// under the workbench folder.
+// with its catches), each leftover to remove's size; and in the sweep the
+// stale LaunchServices entries under the workbench folder.
 func (b *builder) extraItems(ctx context.Context, items []Item) []Item {
 	var removed []int
 	for i, it := range items {
-		if it.Kind == KindWorktree && it.Action == ActionRemove && it.Detail != detailGone {
+		if it.Action == ActionRemove && (it.Kind == KindWorktree && it.Detail != detailGone || it.Kind == KindLeftover) {
 			removed = append(removed, i)
 		}
 	}
@@ -917,7 +928,9 @@ func (b *builder) extraItems(ctx context.Context, items []Item) []Item {
 	// listing can show them while the sizes are still coming in.
 	var extra []Item
 	for _, i := range removed {
-		extra = append(extra, b.extras[items[i].Key[len("worktree:"):]]...)
+		if items[i].Kind == KindWorktree {
+			extra = append(extra, b.extras[items[i].Key[len("worktree:"):]]...)
+		}
 	}
 	b.measureAll(ctx, items, removed)
 	stale := b.staleItems(ctx)
@@ -938,11 +951,20 @@ func (b *builder) measureAll(ctx context.Context, items []Item, idx []int) {
 		wg.Go(func() {
 			defer func() { <-slots }()
 			it := &items[i]
-			it.Bytes, it.BytesKnown = b.deps.Sizer.Size(ctx, it.Key[len("worktree:"):], sizeBudget)
+			it.Bytes, it.BytesKnown = b.deps.Sizer.Size(ctx, sizedPath(*it), sizeBudget)
 			b.report.sized(it.Key, it.Bytes, it.BytesKnown)
 		})
 	}
 	wg.Wait()
+}
+
+// sizedPath is what measureAll measures for it: a worktree's root, a
+// leftover's entry.
+func sizedPath(it Item) string {
+	if path, _, _, ok := parseLeftoverKey(it.Key); ok && it.Kind == KindLeftover {
+		return path
+	}
+	return strings.TrimPrefix(it.Key, "worktree:")
 }
 
 func (b *builder) orphanItems(root string) []Item {

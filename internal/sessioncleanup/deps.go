@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
 )
@@ -352,6 +354,15 @@ type Deps struct {
 	// rechecking, when set (tests), runs at the start of every re-check
 	// (applier.fresh): the phase right after the batch's selection.
 	rechecking func()
+	// leftoverRenaming, when set (tests), runs right before a ticked
+	// leftover's rename to its trash name, after its last re-check.
+	leftoverRenaming func(path string)
+	// leftoverDeleting, when set (tests), runs right before a moved
+	// leftover folder is opened for its delete.
+	leftoverDeleting func(trash string)
+	// leftoverMounted, when set (tests), says which child directories of a
+	// leftover's delete are mounted volumes, in place of the device check.
+	leftoverMounted func(rel string, st unix.Stat_t, parentDev uint64) bool
 }
 
 // OrphansIn splits the processes inside one of roots into orphans and
