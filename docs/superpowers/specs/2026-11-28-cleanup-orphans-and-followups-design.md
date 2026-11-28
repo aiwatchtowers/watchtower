@@ -28,7 +28,7 @@ In a sweep plan (`Request.Sweep`), for every repository the plan already loads, 
 
 Each leftover becomes one item:
 
-- `Kind` `leftover`, key `leftover:<absolute path>`, `Name` the entry's base name, `Detail` `dir`, `file` or `link` (shown as the row's folder / file / link tag), `ModifiedAt` the newest mtime of the entry itself (and, for a directory, of its direct children — one `ReadDir`, no walk).
+- `Kind` `leftover`, key `leftover:<device>:<inode>:<absolute path>` (the `Lstat` identity the owner saw is part of the key, so the ticked key carries it into the apply), `Name` the entry's base name, `Detail` `dir`, `file` or `link` (shown as the row's folder / file / link tag), `ModifiedAt` the newest mtime of the entry itself (and, for a directory, of its direct children — one `ReadDir`, no walk).
 - `Action` `remove`, `Reason` `leftover`, unless one of the catches below holds; then `keep` with that catch's reason:
 
 | Catch | Reason code | Phrase |
@@ -47,7 +47,7 @@ Each leftover becomes one item:
 
 A sweep apply names its items (`--item`, `ErrSweepNeedsItems` without one, as today). For each named `leftover:` key the apply re-plans (as for every item) and, right before the removal, re-checks under the repository's cleanup lock:
 
-1. The entry still exists, its `Lstat` device and inode equal the plan's (recorded on the item as `identity`), it is still not a listed worktree root or parent (a fresh `git worktree list`), and L1–L5 still do not hold.
+1. The entry still exists, its `Lstat` device and inode equal the ones in the **ticked key** (not the apply's own re-plan, so a swap between the owner's plan and the tick is caught too), it is still not a listed worktree root or parent (a fresh `git worktree list`), and L1–L5 still do not hold.
 2. Its parent, resolved, is exactly the resolved `.claude/worktrees` of that repository (no symlink in the chain was swapped).
 3. It is moved with one `rename` to `<parent>/<name>.removing-by-watchtower-<random>` (the builds' `trashInfix` naming, same directory); nothing is written into the owner's entry before the rename. Only after the rename does the apply write its own marker into a trashed directory: `.watchtower-leftover-trash`, body "a leftover Watchtower's Clean Up is deleting\n" — a marker of its own, never the builds' `trashMarker`, so neither recovery takes the other's trash. Then `os.RemoveAll` on the trash path; a file is renamed and unlinked. A failed rename leaves the entry untouched.
 
