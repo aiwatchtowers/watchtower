@@ -117,7 +117,9 @@ package struct SessionCleanupPlan: Decodable, Equatable, Sendable {
 /// `sessioncleanup.Item`).
 package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable {
     package enum Kind: Equatable, Hashable, Sendable {
-        case worktree, branch, process, lsreg
+        /// `leftover`: an entry under `.claude/worktrees/` git does not
+        /// list (spec 2026-11-28-cleanup-orphans-and-followups §1).
+        case worktree, branch, process, lsreg, leftover
         case unknown(String)
 
         package init(raw: String) {
@@ -126,6 +128,7 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
             case "branch": self = .branch
             case "process": self = .process
             case "lsreg": self = .lsreg
+            case "leftover": self = .leftover
             default: self = .unknown(raw)
             }
         }
@@ -155,6 +158,8 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     package var action: Action
     /// Nil when the item has none (a removable item).
     package var reason: SessionCleanupReason?
+    /// A catch's detail; a leftover's `dir`, `file`, `link`,
+    /// `former_worktree` or `interrupted_removal`.
     package var detail: String
     /// Removed by an apply.
     package var done: Bool
@@ -174,6 +179,8 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     /// `branch:<name>`, or `branch:<folder>:<name>` in a sweep of a bench
     /// of several folders. "" without one (a detached worktree, an older CLI).
     package var branchKey: String
+    /// A leftover's newest change (`modified_at`); nil when unknown.
+    package var modifiedAt: Date?
 
     package var id: String { key }
 
@@ -195,8 +202,19 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
 
     private static let worktreeKeyPrefix = "worktree:"
 
-    /// Parses `last_commit_at`; one shared formatter, not one per item.
+    /// Parses `last_commit_at` and `modified_at`; shared formatters, not
+    /// one per item. Go's RFC 3339 may carry fractional seconds.
     private static let stampFormatter = ISO8601DateFormatter()
+    private static let fractionalStampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private static func stamp(_ text: String) -> Date? {
+        guard !text.isEmpty else { return nil }
+        return stampFormatter.date(from: text) ?? fractionalStampFormatter.date(from: text)
+    }
 
     /// Still to remove: planned for removal, neither done nor failed, and
     /// with a key an apply can name (an item without one fails closed).
@@ -219,7 +237,8 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
         lastCommitAt: Date? = nil,
         merged: Bool = false,
         worktree: String = "",
-        branchKey: String = ""
+        branchKey: String = "",
+        modifiedAt: Date? = nil
     ) {
         self.key = key
         self.kind = kind
@@ -238,6 +257,7 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
         self.merged = merged
         self.worktree = worktree
         self.branchKey = branchKey
+        self.modifiedAt = modifiedAt
     }
 
     package enum CodingKeys: String, CodingKey {
@@ -245,6 +265,7 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
         case origin, merged, worktree
         case branchKey = "branch_key"
         case lastCommitAt = "last_commit_at"
+        case modifiedAt = "modified_at"
         case bytesKnown = "bytes_known"
     }
 
@@ -265,10 +286,11 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
         owner = try c.decodeIfPresent(SessionCleanupOwner.self, forKey: .owner)
         origin = SessionCleanupOrigin(rawValue: try c.decodeIfPresent(String.self, forKey: .origin) ?? "") ?? .none
         let stamp = try c.decodeIfPresent(String.self, forKey: .lastCommitAt) ?? ""
-        lastCommitAt = stamp.isEmpty ? nil : Self.stampFormatter.date(from: stamp)
+        lastCommitAt = Self.stamp(stamp)
         merged = try c.decodeIfPresent(Bool.self, forKey: .merged) ?? false
         worktree = try c.decodeIfPresent(String.self, forKey: .worktree) ?? ""
         branchKey = try c.decodeIfPresent(String.self, forKey: .branchKey) ?? ""
+        modifiedAt = Self.stamp(try c.decodeIfPresent(String.self, forKey: .modifiedAt) ?? "")
     }
 }
 
@@ -401,4 +423,7 @@ extension SessionCleanupItem.Kind {
         if case .unknown = self { return false }
         return true
     }
+
+    /// A kind the plan measures (`sized` events): worktrees and leftovers.
+    package var isSized: Bool { self == .worktree || self == .leftover }
 }
