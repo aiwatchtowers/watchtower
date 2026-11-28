@@ -60,7 +60,11 @@ func sweepBuilders(ctx context.Context, d Deps, r Request) ([]*builder, error) {
 		// repository its deletes run in (benchFolderGone); the keys stay
 		// unqualified.
 		if len(folders) == 1 {
-			r.folder = resolvePath(folders[0])
+			folder, err := r.scope.resolveLocked(folders[0])
+			if err != nil {
+				return nil, err
+			}
+			r.folder = folder
 		}
 		b, err := newBuilder(ctx, d, r)
 		if err != nil {
@@ -72,7 +76,10 @@ func sweepBuilders(ctx context.Context, d Deps, r Request) ([]*builder, error) {
 	var notes []string
 	byRepo := map[string]*builder{}
 	for _, f := range folders {
-		folder := resolvePath(f)
+		folder, err := r.scope.resolveLocked(f)
+		if err != nil {
+			return nil, err
+		}
 		if note, ok := r.scope.unlockedNote(folder); ok {
 			notes = append(notes, note) // its lock is not held: never evaluated
 			continue

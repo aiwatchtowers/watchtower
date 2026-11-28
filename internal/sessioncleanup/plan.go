@@ -121,6 +121,15 @@ type Request struct {
 	// caller holds (the repository pass): an evaluation whose folder now
 	// resolves to another repository fails (errRepositoryMoved).
 	repoKey string
+	// pendingBranches, in the repository pass's pending phase
+	// (finishPending), are the branch names its pending file still holds:
+	// the evaluation's only candidates (with onlyRoots empty: no worktree),
+	// each also needing catchPendingEvidence, and deleted with no worktree
+	// removed in the same apply.
+	pendingBranches []string
+	// passOwners, in the repository pass, is the ledger's owners liveClear
+	// reads once per repository pass; nil = read at each call.
+	passOwners *passOwners
 }
 
 // errRepositoryMoved: the evaluated folder resolves to another repository
@@ -292,11 +301,13 @@ func (b *builder) loadRepo(ctx context.Context, g gitCmd) error {
 		}
 		folder = home
 	}
-	folder = resolvePath(folder)
+	folder, err := b.req.scope.resolveLocked(folder)
+	if err != nil {
+		return err
+	}
 	if !gitbin.InsideRepository(folder) {
 		return fmt.Errorf("the workbench folder %s is not in a git repository", folder)
 	}
-	var err error
 	b.repo, err = readRepo(ctx, g, folder, !b.req.recheck)
 	return err
 }
@@ -842,6 +853,13 @@ func (b *builder) branchItems(ctx context.Context, worktreeItems []Item) []Item 
 // the ones checked out in a worktree that stays.
 func (b *builder) branchCandidates(worktreeItems []Item) []string {
 	set := map[string]bool{}
+	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
+		// The pending phase: the names its file still holds, nothing else.
+		for _, name := range b.req.pendingBranches {
+			set[name] = true
+		}
+		return sortedKeys(set)
+	}
 	if b.req.Sweep && b.req.onlyRoots != nil {
 		// The batch's branches only: those of its worktrees that may go.
 		for _, it := range worktreeItems {

@@ -782,14 +782,15 @@ func fifoAdmin(t *testing.T) string {
 
 // TestLocked_FIFOLockFileNeverBlocks (fix round 4, R4-1): a FIFO in place
 // of a lock file or a marker is never opened for a blocking read: the
-// pre-listing snapshot leaves it out, W3 keeps the worktree (check_failed),
-// the restore fails with a note, and no git runs for it.
+// pre-listing snapshot refuses the repository (#2414 item 8: before, it left
+// the lock out), W3 keeps the worktree (check_failed), the restore fails
+// with a note, and no git runs for it.
 func TestLocked_FIFOLockFileNeverBlocks(t *testing.T) {
 	t.Parallel()
 	admin := fifoAdmin(t)
 	common := filepath.Dir(filepath.Dir(admin))
-	if got := readLocksBefore(common); len(got) != 0 {
-		t.Fatalf("snapshot %v", got)
+	if got, err := readLocksBefore(common); err == nil || len(got) != 0 {
+		t.Fatalf("snapshot %v, err %v", got, err)
 	}
 	b := &builder{repo: &repoState{adminDirs: map[string]string{"/wt": admin}}}
 	if reason, _, err := catchLocked(context.Background(), b, worktree{Root: "/wt", Branch: "feat/x", Locked: true}); err == nil {

@@ -158,21 +158,30 @@ func (b *builder) sameLockAsListed(admin string, now lockSeen) bool {
 // readLocksBefore reads the lock file of every admin dir under commonDir,
 // right before the listing (fix round 3, R3-1): a lock the listing shows
 // is judged only while it is still this one. No git runs; an admin dir
-// whose lock cannot be read is left out (its lock is never judged).
-func readLocksBefore(commonDir string) map[string]lockSeen {
+// whose lock cannot be read is left out (its lock is never judged). A lock
+// that is there but is no regular file (a FIFO, a symlink, a directory)
+// is an error (#2414 item 8): `git worktree list` would open it and wait
+// on a FIFO, so the repository is not evaluated, before any git runs on
+// its worktrees.
+func readLocksBefore(commonDir string) (map[string]lockSeen, error) {
 	base := filepath.Join(commonDir, "worktrees")
+	out := map[string]lockSeen{}
 	entries, err := os.ReadDir(base)
 	if err != nil {
-		return nil
+		return out, nil //nolint:nilerr // no worktrees dir (or none readable): no lock is judged, as before
 	}
-	out := map[string]lockSeen{}
 	for _, e := range entries {
 		admin := filepath.Join(base, e.Name())
+		path := filepath.Join(admin, lockFile)
+		if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("the lock %s is not a regular file (%v): git would stall on it, the repository is skipped",
+				path, fi.Mode().Type())
+		}
 		if seen, err := readLockFile(admin); err == nil && seen.exists {
 			out[admin] = seen
 		}
 	}
-	return out
+	return out, nil
 }
 
 // judge records the lock W3 let pass for root.

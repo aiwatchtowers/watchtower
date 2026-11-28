@@ -92,7 +92,9 @@ func readRepo(ctx context.Context, g gitCmd, folder string, display bool) (*repo
 		return nil, fmt.Errorf("locating the repository of %s: %w", folder, err)
 	}
 	r.commonDir = absFrom(folder, strings.TrimSpace(string(out)))
-	r.locksBefore = readLocksBefore(r.commonDir)
+	if r.locksBefore, err = readLocksBefore(r.commonDir); err != nil {
+		return nil, err
+	}
 	if out, err = g.output(ctx, folder, "worktree", "list", "--porcelain"); err != nil {
 		return nil, fmt.Errorf("listing worktrees: %w", err)
 	}

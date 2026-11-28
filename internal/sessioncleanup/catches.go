@@ -345,7 +345,11 @@ func (b *builder) branchCatches() []branchCatch {
 	if b.req.Sweep {
 		own = catchBranchRecentOwner
 	}
-	return []branchCatch{catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed}
+	catches := []branchCatch{catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed}
+	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
+		catches = append(catches, catchPendingEvidence)
+	}
+	return catches
 }
 
 // catchDefaultBranch is B1; an unknown default branch keeps every branch.

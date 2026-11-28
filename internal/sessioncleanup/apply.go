@@ -171,6 +171,31 @@ type repoScope struct {
 	// locked are the canonical common dirs whose lock Apply took (Deps.Lock):
 	// the only repositories an unlock marker is restored in (restoreScope).
 	locked []string
+	// resolved is each folder as read, symlink-resolved right before the
+	// lock wait (lockRepositories): an evaluation, and every re-check, made
+	// after the wait fails closed when the folder resolves elsewhere now
+	// (resolveLocked, #2414 item 6).
+	resolved map[string]string
+}
+
+// errFolderMoved: a folder resolves elsewhere than it did right before the
+// wait for the cleanup lock, so the lock held may be of another repository
+// than the one the folder leads to now.
+var errFolderMoved = errors.New("the folder moved while waiting")
+
+// resolveLocked is folder symlink-resolved now, failing closed
+// (errFolderMoved) when it resolved to another path right before the lock
+// wait. A scope with no resolution of folder (a plan, a caller holding
+// the lock itself) resolves it as before.
+func (s *repoScope) resolveLocked(folder string) (string, error) {
+	now := resolvePath(folder)
+	if s == nil {
+		return now, nil
+	}
+	if before, ok := s.resolved[folder]; ok && before != now {
+		return "", fmt.Errorf("%w: %s led to %s, now to %s", errFolderMoved, folder, before, now)
+	}
+	return now, nil
 }
 
 // folders are the folders the scope evaluates.
@@ -232,6 +257,11 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 	if d.Lock == nil {
 		return func() {}, nil
 	}
+	if r.scope == nil {
+		// Apply reads the scope before it locks; a request with none (no
+		// store, git or ids to read it with) has no folders to lock.
+		return nil, errors.New("no folder set was read to lock its repositories")
+	}
 	var unlocks []func()
 	unlockAll := func() {
 		for i := len(unlocks) - 1; i >= 0; i-- {
@@ -239,6 +269,12 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 		}
 	}
 	folders := r.scope.folders(r.Sweep)
+	// Each folder as it resolves before the wait: the evaluation after it
+	// checks it still does (resolveLocked).
+	r.scope.resolved = map[string]string{}
+	for _, f := range folders {
+		r.scope.resolved[f] = resolvePath(f)
+	}
 	keys, unlocked := lockKeys(ctx, d, folders)
 	// A folder whose repository could not be told is never evaluated: its
 	// lock is not held. A sweep of several folders leaves it out with a
@@ -436,11 +472,12 @@ func (a *applier) act(ctx context.Context, i int) {
 	case KindWorktree:
 		a.removeWorktree(ctx, it)
 	case KindBranch:
-		if a.req.repoPass && !a.worktreeRemovedOn(it.Name) {
+		if a.req.repoPass && len(a.req.pendingBranches) == 0 && !a.worktreeRemovedOn(it.Name) {
 			// The repository pass selects a branch only with its worktree
 			// (passSelection): a worktree kept at its re-check keeps the
 			// branch too, even once no longer checked out there (final
-			// review C5).
+			// review C5). The pending phase's branches have no worktree
+			// left (finishPending).
 			keepItem(it, ReasonNotAttempted, "its worktree was not removed")
 			return
 		}

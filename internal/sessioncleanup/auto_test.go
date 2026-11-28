@@ -105,11 +105,17 @@ type autoFixture struct {
 	rechecking func()
 	// held is whether a run holds the repository lock right now.
 	held atomic.Bool
+	// stateDir is AutoDeps.StateDir: a folder under base.
+	stateDir string
+	// rotation is AutoDeps.Rotation; nil = none.
+	rotation *PassRotation
 }
 
 func newAutoFixture(t *testing.T) *autoFixture {
 	t.Helper()
-	return &autoFixture{fixture: newFixture(t), live: map[int64]bool{}, results: &fakeResults{}}
+	f := newFixture(t)
+	return &autoFixture{fixture: f, live: map[int64]bool{}, results: &fakeResults{},
+		stateDir: filepath.Join(f.base, "state")}
 }
 
 func (a *autoFixture) run(now time.Time) (AutoResult, error) {
@@ -159,7 +165,9 @@ func (a *autoFixture) run(now time.Time) (AutoResult, error) {
 			a.held.Store(true)
 			return func() { a.held.Store(false) }, true, nil
 		},
-		Logf: a.logf,
+		Logf:     a.logf,
+		StateDir: a.stateDir,
+		Rotation: a.rotation,
 	}, now)
 }
 
