@@ -191,10 +191,22 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 .cmp th,.cmp td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--hair);vertical-align:top}
 .cmp th{color:var(--fg2);font-weight:600;font-size:12px}
 .cmp td:first-child{color:var(--fg2);width:220px}
+/* middle palette: tinted glyph on a soft tile of the same hue */
+.tile,.tile.s{font-size:13px}
+.t-or{background:#f59e0b1f !important;color:#e8b04a}
+.t-bl{background:#3b82f61f !important;color:#7ea8f0}
+.t-pu{background:#a78bfa1f !important;color:#b09cf0}
+.t-gr{background:#22c55e1f !important;color:#6cc98e}
+.t-te{background:#2dd4bf1f !important;color:#5fc9bb}
+.t-pi{background:#f472b61f !important;color:#e08ab4}
+.t-re{background:#ef53501f !important;color:#e0807e}
+.t-gy{background:#ffffff12 !important;color:var(--fg2)}
+.av-a{background:#a78bfa55 !important;color:#c4b5fd}
+.av-b{background:#2dd4bf4d !important;color:#7fd8cc}
+.c-or{background:#f59e0b1a;color:#e8b04a}
 /* calm palette */
-.tile,.tile.s{background:#ffffff12 !important;color:var(--fg2);font-size:13px}
 .avatar{color:var(--fg)}
-.c-or,.c-bl,.c-gr{background:#ffffff10;color:var(--fg2);box-shadow:none}
+.c-bl,.c-gr{background:#ffffff10;color:var(--fg2);box-shadow:none}
 .card.hl{box-shadow:none}
 .fold span:first-child{color:var(--fg2)}
 </style>
@@ -246,9 +258,9 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
       <div class="hdr"><span class="t">Inbox</span><span class="sp"></span><span class="btn ghost">Отметить всё ✓</span><span class="btn">⚲ Tune</span></div>
       <div class="sect">ЖДЁТ ТЕБЯ <span class="n">6</span></div>
       <div class="row unread"><span class="tile s t-or">✓</span><div class="body"><div class="l1"><span class="ti">Создать таргет «Обновить SDK до 4.2»</span><span class="tm">12 мин</span></div><div class="pv"><span class="chip c-or">Одобрить</span> агент · workbench acme-api</div></div></div>
-      <div class="row unread"><span class="avatar" style="background:#ffffff1f">A</span><div class="body"><div class="l1"><span class="ti">Коллега A · #release-acme</span><span class="tm">25 мин</span></div><div class="pv"><span class="chip c-bl">Ответить</span> Глянешь ревью к релизу до вечера?</div></div></div>
+      <div class="row unread"><span class="avatar av-a" style="">A</span><div class="body"><div class="l1"><span class="ti">Коллега A · #release-acme</span><span class="tm">25 мин</span></div><div class="pv"><span class="chip c-bl">Ответить</span> Глянешь ревью к релизу до вечера?</div></div></div>
       <div class="row unread"><span class="tile s t-or">✓</span><div class="body"><div class="l1"><span class="ti">Сохранить «Еженедельный обзор почты»</span><span class="tm">1 ч</span></div><div class="pv"><span class="chip c-or">Одобрить</span> из чата · по пятницам в 9:00</div></div></div>
-      <div class="row unread"><span class="avatar" style="background:#ffffff1f">B</span><div class="body"><div class="l1"><span class="ti">Коллега B · почта</span><span class="tm">2 ч</span></div><div class="pv"><span class="chip c-bl">Ответить</span> Подтверди бюджет на Q1 до понедельника</div></div></div>
+      <div class="row unread"><span class="avatar av-b" style="">B</span><div class="body"><div class="l1"><span class="ti">Коллега B · почта</span><span class="tm">2 ч</span></div><div class="pv"><span class="chip c-bl">Ответить</span> Подтверди бюджет на Q1 до понедельника</div></div></div>
       <div class="row unread"><span class="tile s t-or">✓</span><div class="body"><div class="l1"><span class="ti">Правка страницы «Runbook acme»</span><span class="tm">3 ч</span></div><div class="pv"><span class="chip c-or">Одобрить</span> Confluence · 2 раздела</div></div></div>
       <div class="row unread"><span class="tile s t-gy">◷</span><div class="body"><div class="l1"><span class="ti">Позвонить подрядчику</span><span class="tm">сегодня 16:00</span></div><div class="pv"><span class="chip c-gy">Напоминание</span></div></div></div>
       <div class="sect">СЕГОДНЯ</div>
@@ -273,8 +285,8 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
           <div class="li"><span class="chip c-or">medium</span>Бюджет Q1 — до понедельника</div>
         </div>
         <div class="blk"><h4>ЖДУТ ТВОЕГО ОТВЕТА</h4>
-          <div class="li"><span class="avatar" style="background:#ffffff1f">A</span>#release-acme · ревью<span class="x btn">Ответить</span></div>
-          <div class="li"><span class="avatar" style="background:#ffffff1f">B</span>почта · бюджет Q1<span class="x btn">Ответить</span></div>
+          <div class="li"><span class="avatar av-a" style="">A</span>#release-acme · ревью<span class="x btn">Ответить</span></div>
+          <div class="li"><span class="avatar av-b" style="">B</span>почта · бюджет Q1<span class="x btn">Ответить</span></div>
           <div class="li dim">ещё 3 в Waiting for me ›</div>
         </div>
         <div style="display:flex;gap:8px;margin-top:14px"><span class="btn">Discuss in Chat</span><span class="btn">Hand to Agent…</span></div>
@@ -317,11 +329,11 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
         <div class="card hl"><div class="top"><span class="tile t-or">✓</span><div style="flex:1"><div class="ti">Создать таргет «Обновить SDK до 4.2»</div><div class="cap dim">агент · workbench acme-api · 12 мин</div></div></div>
           <div class="txt">SDK 4.1 перестанет получать патчи в январе. Затронуты 3 сервиса.</div>
           <div class="acts"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span><span class="btn ghost">Подробнее</span></div></div>
-        <div class="card hl"><div class="top"><span class="avatar" style="background:#ffffff1f;width:28px;height:28px">A</span><div style="flex:1"><div class="ti">Коллега A · #release-acme</div><div class="cap dim">ждёт твоего ответа · 25 мин</div></div></div>
+        <div class="card hl"><div class="top"><span class="avatar av-a" style=";width:28px;height:28px">A</span><div style="flex:1"><div class="ti">Коллега A · #release-acme</div><div class="cap dim">ждёт твоего ответа · 25 мин</div></div></div>
           <div class="txt">«Глянешь ревью к релизу до вечера? Там правки в миграции.»</div>
           <div class="acts"><span class="btn">Ответить</span><span class="btn">Отложить ▾</span><span class="btn ghost">Открыть в Slack</span><span class="btn ghost">Done</span></div></div>
         <div class="compact"><span class="tile s t-or">✓</span><span style="flex:1;color:var(--fg)">Сохранить «Еженедельный обзор почты»</span><span class="btn">Одобрить</span></div>
-        <div class="compact"><span class="avatar" style="background:#ffffff1f">B</span><span style="flex:1;color:var(--fg)">Коллега B · бюджет Q1</span><span class="btn">Ответить</span></div>
+        <div class="compact"><span class="avatar av-b" style="">B</span><span style="flex:1;color:var(--fg)">Коллега B · бюджет Q1</span><span class="btn">Ответить</span></div>
         <div class="compact"><span class="tile s t-or">✓</span><span style="flex:1;color:var(--fg)">Правка страницы «Runbook acme»</span><span class="btn">Посмотреть</span></div>
         <div class="bsect">СЕГОДНЯ</div>
         <div class="card"><div class="top"><span class="tile t-bl">☼</span><div style="flex:1"><div class="ti">Morning brief</div><div class="cap dim">08:00</div></div><span class="dim cap">История ›</span></div>
@@ -449,9 +461,9 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
       <div class="pl">Ждёт тебя · 6</div>
       <div class="pgroup">
         <div class="prow"><span class="tile s t-or">✓</span><div class="body"><div style="display:flex"><span class="ti">Создать таргет «SDK 4.2»</span><span class="tm">12м</span></div><div class="pv">Одобрить · acme-api</div></div></div>
-        <div class="prow"><span class="avatar" style="background:#ffffff1f">A</span><div class="body"><div style="display:flex"><span class="ti">Коллега A</span><span class="tm">25м</span></div><div class="pv">Глянешь ревью к релизу?</div></div></div>
+        <div class="prow"><span class="avatar av-a" style="">A</span><div class="body"><div style="display:flex"><span class="ti">Коллега A</span><span class="tm">25м</span></div><div class="pv">Глянешь ревью к релизу?</div></div></div>
         <div class="prow"><span class="tile s t-or">✓</span><div class="body"><div style="display:flex"><span class="ti">Сохранить «Обзор почты»</span><span class="tm">1ч</span></div><div class="pv">Одобрить</div></div></div>
-        <div class="prow"><span class="avatar" style="background:#ffffff1f">B</span><div class="body"><div style="display:flex"><span class="ti">Коллега B · почта</span><span class="tm">2ч</span></div><div class="pv">Подтверди бюджет на Q1</div></div></div>
+        <div class="prow"><span class="avatar av-b" style="">B</span><div class="body"><div style="display:flex"><span class="ti">Коллега B · почта</span><span class="tm">2ч</span></div><div class="pv">Подтверди бюджет на Q1</div></div></div>
       </div>
       <div class="pl">Сегодня</div>
       <div class="pgroup">
@@ -473,7 +485,7 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
       <div class="pcard"><div style="display:flex;gap:8px;align-items:center"><span class="tile s t-or">✓</span><b style="font-size:13.5px">Создать таргет «SDK 4.2»</b></div>
         <div style="color:#8e8e93;font-size:12px;margin-top:4px">SDK 4.1 без патчей с января</div>
         <div class="acts"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span></div></div>
-      <div class="pcard"><div style="display:flex;gap:8px;align-items:center"><span class="avatar" style="background:#ffffff1f">A</span><b style="font-size:13.5px">Коллега A · #release-acme</b></div>
+      <div class="pcard"><div style="display:flex;gap:8px;align-items:center"><span class="avatar av-a" style="">A</span><b style="font-size:13.5px">Коллега A · #release-acme</b></div>
         <div style="color:#8e8e93;font-size:12px;margin-top:4px">«Глянешь ревью к релизу до вечера?»</div>
         <div class="acts"><span class="btn">Ответить</span><span class="btn">Отложить</span></div></div>
       <div class="pgroup">
@@ -549,9 +561,9 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
     <div class="hgreet">Доброе утро</div><div class="muted" style="margin-bottom:16px">Суббота, 28 ноября · 3 встречи, первая в 10:00</div>
     <div class="zone"><h4>▤ Ждёт тебя <span class="chip c-or">6</span><span class="sp"></span><a>Открыть Inbox ›</a></h4>
       <div class="wrow"><span class="tile s t-or">✓</span><div class="body"><div class="ti">Создать таргет «Обновить SDK до 4.2»</div></div><div class="acts"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span></div></div>
-      <div class="wrow"><span class="avatar" style="background:#ffffff1f">A</span><div class="body"><div class="ti">Коллега A · глянешь ревью к релизу?</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
+      <div class="wrow"><span class="avatar av-a" style="">A</span><div class="body"><div class="ti">Коллега A · глянешь ревью к релизу?</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
       <div class="wrow"><span class="tile s t-or">✓</span><div class="body"><div class="ti">Сохранить «Еженедельный обзор почты»</div></div><div class="acts"><span class="btn">Одобрить</span></div></div>
-      <div class="wrow"><span class="avatar" style="background:#ffffff1f">B</span><div class="body"><div class="ti">Коллега B · бюджет Q1</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
+      <div class="wrow"><span class="avatar av-b" style="">B</span><div class="body"><div class="ti">Коллега B · бюджет Q1</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
       <div class="wrow dim cap">ещё 2 ›</div>
     </div>
     <div class="zone" style="margin-top:14px"><h4>☼ Бриф дня<span class="sp"></span><a>Весь бриф ›</a></h4>
@@ -590,9 +602,9 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
     <div class="grid2" style="grid-template-columns:3fr 2fr">
       <div class="zone"><h4>▤ Ждёт тебя <span class="chip c-or">6</span><span class="sp"></span><a>Inbox ›</a></h4>
         <div class="wrow"><span class="tile s t-or">✓</span><div class="body"><div class="ti">Создать таргет «Обновить SDK до 4.2»</div></div><div class="acts"><span class="btn pri">Одобрить</span></div></div>
-        <div class="wrow"><span class="avatar" style="background:#ffffff1f">A</span><div class="body"><div class="ti">Коллега A · ревью к релизу</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
+        <div class="wrow"><span class="avatar av-a" style="">A</span><div class="body"><div class="ti">Коллега A · ревью к релизу</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
         <div class="wrow"><span class="tile s t-or">✓</span><div class="body"><div class="ti">Сохранить «Обзор почты»</div></div><div class="acts"><span class="btn">Одобрить</span></div></div>
-        <div class="wrow"><span class="avatar" style="background:#ffffff1f">B</span><div class="body"><div class="ti">Коллега B · бюджет Q1</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
+        <div class="wrow"><span class="avatar av-b" style="">B</span><div class="body"><div class="ti">Коллега B · бюджет Q1</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
         <div class="wrow dim cap">ещё 2 ›</div></div>
       <div class="zone"><h4>☼ Бриф дня<span class="sp"></span><a>Весь ›</a></h4>
         <div class="li"><span class="dim" style="width:42px">10:00</span>Синк по релизу</div>
