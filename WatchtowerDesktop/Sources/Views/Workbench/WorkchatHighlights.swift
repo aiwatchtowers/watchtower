@@ -15,7 +15,7 @@ import WatchtowerCore
 /// hit. The lookup runs off the main actor; its answer is kept per message, path and root, and a hit landing
 /// re-renders the feed (`found` is observed). Every answer carries the ask it answered — the dialog's `epoch` and the
 /// index's `filesRevision` — and a newer ask looks again: a miss can turn into a hit, a bare name's hit into a miss
-/// (it became ambiguous). A lookup still running when a newer ask comes runs again for it when it lands. A click
+/// (it became ambiguous); a bare name's miss is asked again only when the index changes. A lookup still running when a newer ask comes runs again for it when it lands. A click
 /// looks the path up afresh.
 @MainActor
 @Observable
@@ -43,10 +43,12 @@ final class WorkchatHighlights {
         let indexFiles: [String]
     }
 
-    /// A lookup's answer: the file list it read is not kept.
+    /// A lookup's answer: the file list it read is not kept. `notInIndex`: a bare name with no unique index hit,
+    /// which only an index change can turn into a hit (a disk-check miss of an indexed file is asked again).
     private struct Answer {
         let file: String?
         let stamp: Stamp
+        var notInIndex = false
     }
 
     /// The last answer per path asked. Observed: an answer landing re-renders the feed.
@@ -75,6 +77,9 @@ final class WorkchatHighlights {
         let shown = answer?.file != nil
         let stamp = Stamp(epoch: epoch, revision: revision)
         if answer?.stamp == stamp || newest[key]?.stamp == stamp { return shown }
+        // A bare name with no unique index hit stays a miss until the index changes, so a new dialog entry does not
+        // walk the file list again for every dotted word of the feed (`self.view`, `Node.js`).
+        if let answer, answer.notInIndex, answer.stamp.revision == revision { return false }
         let ask = Ask(stamp: stamp, indexFiles: path.contains("/") ? [] : indexFiles())
         if inFlight[key] != nil {
             newest[key] = ask
@@ -87,10 +92,16 @@ final class WorkchatHighlights {
     private func start(_ key: Key, _ ask: Ask) {
         let lookUp = lookUp
         inFlight[key] = Task { [weak self] in
-            let file = await Task.detached(priority: .utility) { await lookUp(key.path, key.root, ask.indexFiles) }.value
+            let (file, notInIndex) = await Task.detached(priority: .utility) {
+                let file = await lookUp(key.path, key.root, ask.indexFiles)
+                let bare = !key.path.contains("/")
+                let notInIndex = file == nil && bare
+                    && Self.uniqueBaseName(key.path, in: ask.indexFiles) == nil
+                return (file, notInIndex)
+            }.value
             guard let self else { return }
             inFlight[key] = nil
-            answers[key] = Answer(file: file, stamp: ask.stamp)
+            answers[key] = Answer(file: file, stamp: ask.stamp, notInIndex: notInIndex)
             if let next = newest.removeValue(forKey: key), next.stamp != ask.stamp { start(key, next) }
         }
     }
@@ -133,7 +144,7 @@ final class WorkchatHighlights {
         switch span.kind {
         case let .ref(number): return .showTarget(Int64(number))
         case .hash, .command: return .copy(span.text)
-        case .time, .pullRequest, .ask: return .nothing
+        case .time, .pullRequest, .ask, .code: return .nothing
         case .path:
             guard let root else { return .nothing }
             let key = Key(messageID: messageID, path: span.text, root: root)

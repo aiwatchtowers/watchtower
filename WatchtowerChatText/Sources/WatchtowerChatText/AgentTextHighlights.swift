@@ -17,6 +17,8 @@ public enum AgentTextHighlights {
         case pullRequest(Int)
         /// `ask #N`, the whole phrase.
         case ask(Int)
+        /// Inline code of no other kind (`if_empty`, `lint-diff`), colour only.
+        case code
     }
 
     public struct Span: Equatable, Sendable {
@@ -35,8 +37,11 @@ public enum AgentTextHighlights {
     public static let commandWords: Set<String> = ["make", "go", "swift", "git", "gh", "xcodebuild", "npm"]
     /// The project's own scripts read as commands too.
     public static let scriptPrefix = "./scripts/"
-    /// A file name with one of these is a path even without a `/`.
-    public static let sourceExtensions: Set<String> = ["swift", "go", "md", "sql", "yml", "json", "ts", "py", "sh"]
+    /// The longest file extension a bare name may have and still read as a file (`schema.graphql` yes,
+    /// `end.Meanwhile` of two sentences glued by a dot no).
+    public static let maxExtensionLength = 10
+    /// Dotted abbreviations of prose that are never file names.
+    static let proseAbbreviations: Set<String> = ["e.g", "i.e"]
 
     /// The refs, hashes, dates and times, `PR #N` / `ask #N` phrases and path candidates in a plain-text stretch (never
     /// a code block, a link or inline code), in order of their start. A ref, hash or date may sit inside a path
@@ -78,8 +83,9 @@ public enum AgentTextHighlights {
     /// Inline code as a whole (spec 2026-11-26-chat-text-highlights §1): a command (its first word in
     /// `commandWords`, or a `./scripts/…` path) without its surrounding space; otherwise the code without its
     /// surrounding space and one pair of surrounding `"` or `'`, when that whole token is one span of
-    /// `spans(inPlain:)` — a ref, a hash, a `PR #N` / `ask #N` phrase, a date or time, or a path candidate. Nil for
-    /// any other code (`marking_started: "2026-11-16"`, `domain-kpi-v2`).
+    /// `spans(inPlain:)` — a ref, a hash, a `PR #N` / `ask #N` phrase, a date or time, or a path candidate; any other
+    /// code is `code`, without its surrounding space (`marking_started: "2026-11-16"`, `domain-kpi-v2`). Nil only for
+    /// blank code.
     public static func codeSpan(inCode code: String) -> Span? {
         guard let first = code.firstIndex(where: { !$0.isWhitespace }),
               let last = code.lastIndex(where: { !$0.isWhitespace }) else { return nil }
@@ -93,10 +99,12 @@ public enum AgentTextHighlights {
             range = code.index(after: range.lowerBound)..<code.index(before: range.upperBound)
         }
         let token = String(code[range])
-        // Two kinds never both cover a whole token (a path has a letter and a `/` or an extension and no `#`; a
-        // hash, a ref, a phrase and a date have none of those together), so the first whole span is the one.
-        guard let whole = spans(inPlain: token).first(where: { $0.range == token.startIndex..<token.endIndex })
-        else { return nil }
+        // Two kinds never both cover a whole token: a path has a `/` or a `.` and no `#`, a space or a `:`; a ref
+        // and a phrase need a `#`, a phrase and a clock time a space or a `:`, and a hash or a date never touches a
+        // `.` (their patterns refuse a dotted neighbour). So the first whole span is the one.
+        guard !token.isEmpty,
+              let whole = spans(inPlain: token).first(where: { $0.range == token.startIndex..<token.endIndex })
+        else { return Span(range: first..<code.index(after: last), kind: .code, text: String(trimmed)) }
         return Span(range: range, kind: whole.kind, text: token)
     }
 
@@ -194,13 +202,18 @@ public enum AgentTextHighlights {
         let range = whole.lowerBound..<end
         let token = text[range]
         guard token.contains(where: \.isLetter), !token.hasPrefix("//"),
-              token.contains("/") || hasSourceExtension(token), !inside(range, urls, steps: &steps) else { return nil }
+              token.contains("/") || hasFileExtension(token), !inside(range, urls, steps: &steps) else { return nil }
         return Span(range: range, kind: .path, text: String(token))
     }
 
-    private static func hasSourceExtension(_ token: Substring) -> Bool {
+    /// Whether a bare name reads as a file: a stem, a `.` and an extension of 1–`maxExtensionLength` letters and
+    /// digits with a letter in it, any language's (`report.txt`, `main.rs`, `a.c`; not `v1.2`, `e.g`, `i.e`). Only a
+    /// candidate: the app keeps it when it is a file of the session's folders.
+    private static func hasFileExtension(_ token: Substring) -> Bool {
         guard let dot = token.lastIndex(of: "."), dot > token.startIndex else { return false }
-        return sourceExtensions.contains(String(token[token.index(after: dot)...]))
+        let ext = token[token.index(after: dot)...]
+        return (1...maxExtensionLength).contains(ext.count) && ext.allSatisfy { $0.isLetter || $0.isNumber }
+            && ext.contains(where: \.isLetter) && !proseAbbreviations.contains(token.lowercased())
     }
 
     /// The whitespace-delimited words that are web addresses (hold `://` or start with `www.`), in order: one pass.
@@ -252,11 +265,11 @@ public enum AgentTextHighlights {
 
 extension AgentTextHighlights.Kind {
     /// Whether a click on a span of this kind does something (shows a target, copies, opens a file); a date, a time
-    /// and a `PR #N` / `ask #N` reference are colour only (spec 2026-11-26-chat-text-highlights D1).
+    /// a `PR #N` / `ask #N` reference and other inline code are colour only (spec 2026-11-26-chat-text-highlights D1).
     public var opens: Bool {
         switch self {
         case .ref, .hash, .path, .command: true
-        case .time, .pullRequest, .ask: false
+        case .time, .pullRequest, .ask, .code: false
         }
     }
 }

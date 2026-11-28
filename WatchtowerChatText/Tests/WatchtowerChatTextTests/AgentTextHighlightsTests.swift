@@ -78,9 +78,10 @@ final class AgentTextHighlightsTests: XCTestCase {
             XCTAssertEqual(span?.kind, .command, code)
             XCTAssertEqual(span?.text, code, code)
         }
-        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "foo bar"))
-        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "makefile"))
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "foo bar")?.kind, .code)
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "makefile")?.kind, .code)
         XCTAssertNil(AgentTextHighlights.codeSpan(inCode: ""))
+        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "   "))
     }
 
     func testCodeSpanTrimsSurroundingSpace() {
@@ -119,13 +120,38 @@ final class AgentTextHighlightsTests: XCTestCase {
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "ask #990")?.kind, .ask(990))
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "team_kpi.json")?.kind, .path)
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "make test")?.kind, .command)
-        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "marking_started: \"2026-11-16\""))
-        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "domain-kpi-v2"))
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "marking_started: \"2026-11-16\"")?.kind, .code)
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "domain-kpi-v2")?.kind, .code)
+    }
+
+    /// Any other inline code is `code`, trimmed, quotes kept (`if_empty`, `lint-diff`, `AssistantToolSurface`).
+    func testOtherInlineCodeIsCode() {
+        for code in ["if_empty", "lint-diff", "AssistantToolSurface", "x := 1"] {
+            let span = AgentTextHighlights.codeSpan(inCode: code)
+            XCTAssertEqual(span?.kind, .code, code)
+            XCTAssertEqual(span?.text, code, code)
+        }
+        let padded = " \"quoted text\" "
+        let span = AgentTextHighlights.codeSpan(inCode: padded)
+        XCTAssertEqual(span?.kind, .code)
+        XCTAssertEqual(span.map { String(padded[$0.range]) }, "\"quoted text\"")
+    }
+
+    /// A bare name with any language's extension is a path candidate; a version or a long dotted word is not.
+    func testABareNameWithAnyExtensionIsAPathCandidate() {
+        for name in ["actions_contract_tuning.txt", "main.rs", "App.vue", "Cargo.toml", "index.html", "build.gradle",
+                     "a.c", "x.h", "m.R", "schema.abcdefghij"] {
+            XCTAssertEqual(AgentTextHighlights.spans(inPlain: "see \(name) here").map(\.kind), [.path], name)
+            XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: name)?.kind, .path, name)
+        }
+        for word in ["v1.2", "3.14", "a.abcdefghijk", ".gitignore", "end.", "e.g.", "i.e.", "E.g.", "build.1a-"] {
+            XCTAssertFalse(AgentTextHighlights.spans(inPlain: "see \(word) here").contains { $0.kind == .path }, word)
+        }
     }
 
     func testOnlyTheOldKindsOpen() {
         XCTAssertTrue([.ref(1), .hash, .path, .command].allSatisfy { (kind: AgentTextHighlights.Kind) in kind.opens })
-        XCTAssertFalse([.time, .pullRequest(1), .ask(1)].contains { (kind: AgentTextHighlights.Kind) in kind.opens })
+        XCTAssertFalse([.time, .pullRequest(1), .ask(1), .code].contains { (kind: AgentTextHighlights.Kind) in kind.opens })
     }
 
     func testADateInsideAPathIsListedInsideTheCandidate() {
@@ -169,7 +195,7 @@ final class AgentTextHighlightsTests: XCTestCase {
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "#12", after: "PR")?.kind, .ref(12))
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "#12", after: "sPR ")?.kind, .ref(12))
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "make test", after: "PR ")?.kind, .command)
-        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "domain-kpi-v2", after: "PR "))
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "domain-kpi-v2", after: "PR ")?.kind, .code)
     }
 
     /// Boundary decisions pinned as they stand (final review A3).

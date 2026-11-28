@@ -15,4 +15,6 @@ public enum SyntaxTint {
     public static let command = Color.green.opacity(opacity)
     /// A date or a time (`2026-11-16`, `10:05`), colour only.
     public static let time = Color.teal.opacity(opacity)
+    /// Inline code of no other kind (`if_empty`, `lint-diff`), colour only.
+    public static let code = Color.pink.opacity(opacity)
 }

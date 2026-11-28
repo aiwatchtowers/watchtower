@@ -75,7 +75,7 @@ final class AgentTextHighlightTests: XCTestCase {
     }
 
     func testNothingToColourKeepsTheRunText() {
-        let base = runText("Nothing to see here, `foo bar` and docs/missing.md.")
+        let base = runText("Nothing to see here, foo bar and docs/missing.md.")
         XCTAssertTrue(AgentTextHighlightRender.highlighted(base, clickable: true) { _ in false } === base)
     }
 
@@ -128,11 +128,17 @@ final class AgentTextHighlightTests: XCTestCase {
         XCTAssertEqual(AgentTextHighlightRender.scan(base).map(\.span.kind), [.time, .ask(990)])
     }
 
-    func testMultiTokenInlineCodeStaysPlain() {
-        let base = runText("Set `marking_started: \"2026-11-16\"` first")
+    /// Inline code of no other kind is one `code` span, colour only: no click, no VoiceOver action.
+    func testOtherInlineCodeTakesTheCodeTint() {
+        let base = runText("Set `marking_started: \"2026-11-16\"` and `if_empty` first")
         let text = AgentTextHighlightRender.highlighted(base, clickable: true) { _ in true }
-        XCTAssertTrue(text === base, "no span: the run text is unchanged")
-        XCTAssertEqual(color(of: "2026-11-16", in: text), color(of: "2026-11-16", in: base))
+        XCTAssertEqual(color(of: "marking_started", in: text), NSColor(SyntaxTint.code))
+        XCTAssertEqual(color(of: "2026-11-16", in: text), NSColor(SyntaxTint.code))
+        XCTAssertEqual(color(of: "if_empty", in: text), NSColor(SyntaxTint.code))
+        XCTAssertNil(attributes(of: "if_empty", in: text)[.agentHighlight])
+        XCTAssertNil(AgentTextHighlightRender.accessibilityName(.init(range: "x".startIndex..<"x".endIndex,
+                                                                      kind: .code, text: "x")))
+        XCTAssertEqual(AgentTextHighlightRender.scan(base).map(\.span.kind), [.code, .code])
     }
 
     func testADateInsideAResolvingPathTakesThePathColour() {
@@ -305,8 +311,26 @@ final class AgentTextHighlightTests: XCTestCase {
         XCTAssertEqual(color(of: "internal/a.go", in: resolved), NSColor(SyntaxTint.path))
         XCTAssertEqual(kind(of: "internal/a.go", in: resolved), .path)
         let unresolved = AgentTextHighlightRender.highlighted(base, clickable: true) { _ in false }
-        XCTAssertNotEqual(color(of: "internal/a.go", in: unresolved), NSColor(SyntaxTint.path))
+        XCTAssertEqual(color(of: "internal/a.go", in: unresolved), NSColor(SyntaxTint.code),
+                       "code that is no file of the session is still code")
         XCTAssertNil(kind(of: "internal/a.go", in: unresolved))
+    }
+
+    /// An unresolved quoted path in code is coloured as any other code, quotes included.
+    func testAnUnresolvedQuotedPathInCodeIsCodeWithItsQuotes() {
+        let base = runText("Read `\"missing.txt\"` first")
+        let text = AgentTextHighlightRender.highlighted(base, clickable: true) { _ in false }
+        XCTAssertEqual(color(of: "\"missing.txt\"", in: text), NSColor(SyntaxTint.code))
+        XCTAssertEqual(color(of: "\"", in: text), NSColor(SyntaxTint.code))
+        let resolved = AgentTextHighlightRender.highlighted(base, clickable: true) { $0 == "missing.txt" }
+        XCTAssertEqual(color(of: "missing.txt", in: resolved), NSColor(SyntaxTint.path))
+        XCTAssertNotEqual(color(of: "\"", in: resolved), NSColor(SyntaxTint.code), "the resolved path wins whole")
+    }
+
+    /// A dotted word of prose is a path candidate only: unresolved, it stays plain.
+    func testADottedProseWordStaysPlainUnlessItResolves() {
+        let base = runText("Call self.view in Node.js now")
+        XCTAssertTrue(AgentTextHighlightRender.highlighted(base, clickable: true) { _ in false } === base)
     }
 
     /// A hash in inline code keeps the code's own font: no second monospace pass.
