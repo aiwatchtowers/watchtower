@@ -33,7 +33,7 @@ enum CleanupShotFixtures {
             case .e: 380
             case .f: 360
             case .g: 340
-            case .h: 560
+            case .h: 600
             case .i: 560
             case .j: 620
             case .k: 540
@@ -162,7 +162,11 @@ enum CleanupShotFixtures {
             leftover("agent-9d1e44a0b7c2f513", detail: "former_worktree", days: 6),
             leftover("scratch-build", days: 21)
         ]
-        let all = leftoverWorktrees + measuring + [leftover("wt-merge.log", detail: "file", bytes: 48_000_000, days: 3)]
+        let all = leftoverWorktrees + measuring + [
+            leftover("wt-merge.log", detail: "file", bytes: 48_000_000, days: 3),
+            leftover("release-0.30.0.removing-by-watchtower-3f9a", detail: "interrupted_removal", bytes: 1_400_000_000,
+                     days: 1)
+        ]
         try setup.open()
         let run = try setup.run(0)
         run.send(listed(all))
