@@ -3,6 +3,9 @@ package sessioncleanup
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -744,8 +747,25 @@ func TestLeftovers_SweepApplyOfAWorktreeLeavesLeftovers(t *testing.T) {
 
 const leftoverPlanFixture = "testdata/leftover_plan.json"
 
+// numberIdentities replaces each leftover key's device and inode with a
+// stable placeholder numbered by first appearance (<dev1>, <ino1>, <ino2>,
+// …): machine-independent, and two identities stay told apart.
+func numberIdentities(s string) string {
+	devs, inos := map[string]int{}, map[string]int{}
+	number := func(m map[string]int, v string) int {
+		if _, ok := m[v]; !ok {
+			m[v] = len(m) + 1
+		}
+		return m[v]
+	}
+	return leftoverKeyIdentity.ReplaceAllStringFunc(s, func(k string) string {
+		m := leftoverKeyIdentity.FindStringSubmatch(k)
+		return fmt.Sprintf(`"leftover:<dev%d>:<ino%d>:`, number(devs, m[1]), number(inos, m[2]))
+	})
+}
+
 var (
-	leftoverKeyIdentity = regexp.MustCompile(`"leftover:\d+:\d+:`)
+	leftoverKeyIdentity = regexp.MustCompile(`"leftover:(\d+):(\d+):`)
 	fixtureCommitDate   = regexp.MustCompile(`"last_commit_at": "[^"]+"`)
 )
 
@@ -754,7 +774,7 @@ var (
 // from a real sweep over a test repository: one worktree under
 // .claude/worktrees, a removable folder and file, a former worktree, an
 // interrupted removal, and one kept leftover per catch L1–L5. The temp
-// root reads <base>, the key identities <dev>/<ino>, mtimes and the clock
+// root reads <base>, the key identities <devN>/<inoN>, mtimes and the clock
 // are fixed, sizes fixed or unknown; any other absolute path fails.
 //
 // Contract for the Desktop: on a plan row a leftover's detail is its tag
@@ -807,7 +827,7 @@ func TestLeftoverPlanFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.ReplaceAll(string(body), f.base, "<base>")
-	got = leftoverKeyIdentity.ReplaceAllString(got, `"leftover:<dev>:<ino>:`)
+	got = numberIdentities(got)
 	got = fixtureCommitDate.ReplaceAllString(got, `"last_commit_at": "2026-11-01T10:00:00Z"`)
 	got += "\n"
 	if strings.Contains(got, `"/`) || strings.Contains(got, `:/`) {
@@ -886,13 +906,25 @@ type registeringGit struct {
 	SystemGit
 	mu    sync.Mutex
 	extra string
+	// onList, when set, runs once on the next `git worktree list`.
+	onList func()
 }
 
 func (g *registeringGit) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
+	listing := len(args) >= 3 && args[0] == "worktree" && args[1] == "list"
+	g.mu.Lock()
+	hook := g.onList
+	if listing {
+		g.onList = nil
+	}
+	g.mu.Unlock()
+	if listing && hook != nil {
+		hook()
+	}
 	out, code, err := g.SystemGit.RunGit(ctx, dir, bin, args...)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err == nil && len(args) >= 3 && args[0] == "worktree" && args[1] == "list" && g.extra != "" {
+	if err == nil && listing && g.extra != "" {
 		out = append(out, g.extra...)
 	}
 	return out, code, err
@@ -969,13 +1001,14 @@ func TestLeftovers_IdentityKnowsAnotherSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := []worktree{{Root: filepath.Join(nfd, "wt")}}
-	if pathWithinFold(list[0].Root, nfc) {
+	k := newKnownPaths(list, os.Lstat)
+	if k.spelled[nfc] {
 		t.Fatal("the spellings compare equal as strings: the test proves nothing")
 	}
-	if !rootsKnow(list, nfc, fi) {
+	if !k.has(nfc, fi) {
 		t.Fatal("the entry was not recognised as the listed root's parent")
 	}
-	if rootsKnow([]worktree{{Root: filepath.Join(dir, "other", "wt")}}, nfc, fi) {
+	if newKnownPaths([]worktree{{Root: filepath.Join(dir, "other", "wt")}}, os.Lstat).has(nfc, fi) {
 		t.Fatal("an unrelated root matched")
 	}
 }
@@ -1112,5 +1145,225 @@ func TestLeftovers_LinkedWorktreesDirIsANote(t *testing.T) {
 	p := sweepPlan(t, f)
 	if leftoverCount(p) != 0 || !slices.Contains(p.Notes, noteLeftoversThroughLink) {
 		t.Fatalf("items %+v notes %q", p.Items, p.Notes)
+	}
+}
+
+// TestLeftovers_RelistKnowsAnotherSpellingAndALinkedPath: after the
+// rename the re-list recognises the path in another Unicode normalisation
+// or case, and through a symlinked parent; another name, or the same name
+// in another directory, is not it.
+func TestLeftovers_RelistKnowsAnotherSpellingAndALinkedPath(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	path := filepath.Join(dir, "café") // moved away: need not exist
+	link := filepath.Join(filepath.Dir(dir), "linked-worktrees")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(dir), "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for root, want := range map[string]bool{
+		filepath.Join(dir, "café", "wt"): true,  // NFD, a parent of the root
+		filepath.Join(dir, "CAFÉ"):        true,  // case
+		filepath.Join(link, "café"):       true,  // through a link to the parent
+		filepath.Join(dir, "cafe"):        false, // another name
+		filepath.Join(other, "café"):      false, // another directory
+	} {
+		got, err := listedAt([]worktree{{Root: root}}, path)
+		if err != nil || got != want {
+			t.Fatalf("%q: %v (err %v), want %v", root, got, err, want)
+		}
+	}
+}
+
+// TestLeftovers_WorktreeAddedInAnotherNormalisationIsPutBack: git
+// registers the path, spelled in NFD, right before the rename — the entry
+// goes back.
+func TestLeftovers_WorktreeAddedInAnotherNormalisationIsPutBack(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "café", leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "café").Key
+	g := &registeringGit{}
+	f.git = g
+	res := f.apply(Request{Sweep: true}, []string{key}, func(d *Deps) {
+		d.leftoverRenaming = func(string) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.extra = "worktree " + filepath.Join(dir, "café") + "\nHEAD " + strings.Repeat("0", 40) + "\ndetached\n\n"
+		}
+	})
+	if it := findItem(t, res.Plan, key); it.Reason != ReasonCheckFailed || it.Detail != detailLeftoverListed {
+		t.Fatalf("%+v", it)
+	}
+	if !exists(filepath.Join(path, "notes.txt")) {
+		t.Fatal("the entry was not put back")
+	}
+}
+
+// TestLeftovers_FileSwappedDuringTheRelistStays: a loose file's trash
+// replaced while `git worktree list` runs again is not unlinked.
+func TestLeftovers_FileSwappedDuringTheRelistStays(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	file := filepath.Join(dir, "run.log")
+	writeFile(t, file, "mine\n")
+	setMtime(t, file, leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "run.log").Key
+	g := &registeringGit{}
+	f.git = g
+	var trash, aside string
+	res := f.apply(Request{Sweep: true}, []string{key}, func(d *Deps) {
+		d.leftoverRenaming = func(string) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.onList = func() {
+				names := leftoverTrashIn(t, dir)
+				if len(names) != 1 {
+					t.Errorf("trash %v", names)
+					return
+				}
+				trash = filepath.Join(dir, names[0])
+				aside = filepath.Join(f.base, "aside.log")
+				if err := os.Rename(trash, aside); err != nil {
+					t.Error(err)
+				}
+				writeFile(t, trash, "someone else's\n")
+			}
+		}
+	})
+	it := findItem(t, res.Plan, key)
+	if it.Done || !strings.HasPrefix(it.Error, "deleting: ") {
+		t.Fatalf("%+v", it)
+	}
+	if !exists(trash) || !exists(aside) {
+		t.Fatal("the swapped-in file was unlinked")
+	}
+}
+
+// TestLeftovers_ContainmentIsDecidedByIdentity: on a case-sensitive volume
+// a registered Lane/wt is another folder than lane — simulated by an Lstat
+// that gives Lane its own identity: lane is not known, Lane is.
+func TestLeftovers_ContainmentIsDecidedByIdentity(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	lane := leftoverDirAt(t, dir, "lane", leftoverOld)
+	distinct := leftoverDirAt(t, dir, "distinct", leftoverOld)
+	registered := filepath.Join(dir, "Lane")
+	lstat := func(p string) (fs.FileInfo, error) {
+		if p == registered {
+			return os.Lstat(distinct)
+		}
+		return os.Lstat(p)
+	}
+	k := newKnownPaths([]worktree{{Root: filepath.Join(registered, "wt")}}, lstat)
+	fi, err := os.Lstat(lane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.has(lane, fi) {
+		t.Fatal("a folder of another spelling and identity was taken for the registered one")
+	}
+	dfi, err := os.Lstat(distinct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k.has(registered, dfi) {
+		t.Fatal("the registered folder was not known")
+	}
+	if insideByIdentity(filepath.Join(dir, "Other", "x"), lane, fi) {
+		t.Fatal("a session folder elsewhere counted as inside")
+	}
+}
+
+// TestLeftovers_SessionFolderInAnotherCaseIsInside: a live shell opened in
+// the leftover, its folder spelled in another case, keeps it (L3) — by
+// identity, on a filesystem that folds case.
+func TestLeftovers_SessionFolderInAnotherCaseIsInside(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	if !caseInsensitive(t, dir) {
+		t.Skip("a case-sensitive filesystem")
+	}
+	leftoverDirAt(t, dir, "shell-in-it", leftoverOld)
+	f.store.activity = []SessionActivity{{ID: 42, Title: "shell", Kind: "shell", Folder: filepath.Join(dir, "SHELL-IN-IT", "sub")}}
+	p := f.plan(Request{Sweep: true, LiveSessions: []int64{42}})
+	wantLeftover(t, p, "shell-in-it", ActionKeep, ReasonSessionInIt, leftoverDir)
+}
+
+// TestLeftovers_EmptySealedFolderIsRemoved: an empty folder without any
+// permission inside a ticked leftover is removed without being opened.
+func TestLeftovers_EmptySealedFolderIsRemoved(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root opens anything")
+	}
+	f, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "scratch", leftoverOld)
+	sealed := filepath.Join(path, "sealed")
+	if err := os.Mkdir(sealed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, path, leftoverOld)
+	if err := os.Chmod(sealed, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, n := range leftoverTrashIn(t, dir) {
+			_ = os.Chmod(filepath.Join(dir, n, "sealed"), 0o755)
+		}
+	})
+	key := leftoverOf(t, sweepPlan(t, f), "scratch").Key
+	if it := findItem(t, f.apply(Request{Sweep: true}, []string{key}, nil).Plan, key); !it.Done || exists(path) {
+		t.Fatalf("%+v", it)
+	}
+}
+
+// TestLeftovers_ForeignMarkerNamePutsTheEntryBack: a leftover holding its
+// own entry of the marker's name cannot be marked — it goes back, nothing
+// deleted, kept check_failed.
+func TestLeftovers_ForeignMarkerNamePutsTheEntryBack(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "scratch", leftoverOld)
+	writeFile(t, filepath.Join(path, leftoverTrashMarker), "mine\n")
+	setMtime(t, path, leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "scratch").Key
+	it := findItem(t, f.apply(Request{Sweep: true}, []string{key}, nil).Plan, key)
+	if it.Done || it.Error != "" || it.Reason != ReasonCheckFailed || it.Detail != detailMarkerTaken {
+		t.Fatalf("%+v", it)
+	}
+	if !exists(filepath.Join(path, "notes.txt")) || !exists(filepath.Join(path, leftoverTrashMarker)) ||
+		len(leftoverTrashIn(t, dir)) != 0 {
+		t.Fatal("the entry was touched")
+	}
+}
+
+// TestLeftovers_MountedVolumeInsideIsLeft: a child folder on another
+// device is neither entered nor removed, and the delete fails saying so —
+// simulated by giving removeAllAt another device for its folder.
+func TestLeftovers_MountedVolumeInsideIsLeft(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "scratch", leftoverOld)
+	writeFile(t, filepath.Join(path, "volume", "data"), "x\n")
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, _ := identity(fi)
+	fd, err := openMovedDir(path, dev, ino)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	err = removeAllAt(fd, "scratch", false, dev+1)
+	if !errors.Is(err, errMountInside) {
+		t.Fatalf("err %v", err)
+	}
+	if !exists(filepath.Join(path, "volume", "data")) || exists(filepath.Join(path, "notes.txt")) {
+		t.Fatal("the mount was entered, or the rest stayed")
 	}
 }

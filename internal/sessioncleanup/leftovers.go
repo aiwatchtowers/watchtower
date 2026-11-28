@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Leftovers (spec 2026-11-28 §1): an entry directly under the main
@@ -199,36 +200,73 @@ func readDirNames(dir string) ([]string, error) {
 }
 
 // gitKnows: the entry at path (fi its Lstat) is a listed worktree's root
-// (a prunable one included) or a parent of one — by its spelling, as given
-// or resolved, compared case-insensitively (APFS is), and by filesystem
-// identity: the listed root's ancestor at the entry's depth is the very
-// same file, so a case-only rename cannot hide a registered worktree.
+// (a prunable one included) or a parent of one (knownPaths, built once per
+// builder).
 func (b *builder) gitKnows(path string, fi fs.FileInfo) bool {
-	return rootsKnow(b.repo.worktrees, path, fi)
+	if b.known == nil {
+		b.known = newKnownPaths(b.repo.worktrees, os.Lstat)
+	}
+	return b.known.has(path, fi)
 }
 
-func rootsKnow(list []worktree, path string, fi fs.FileInfo) bool {
-	resolved := resolvePath(path)
-	depth := elements(path)
+// knownPaths are the listed roots and every ancestor of them, by spelling
+// (exact, as listed and resolved) and by filesystem identity (each one
+// that exists, Lstat once): an entry is known when its path is one of the
+// spellings or its identity is one of theirs. Identity decides what case
+// or Unicode normalisation hides — on APFS the listed spelling reaches the
+// entry whatever its own spelling, on a case-sensitive volume another
+// spelling is another folder — so no folded comparison ever decides.
+type knownPaths struct {
+	spelled map[string]bool
+	ids     map[[2]uint64]bool
+}
+
+func newKnownPaths(list []worktree, lstat func(string) (fs.FileInfo, error)) *knownPaths {
+	k := &knownPaths{spelled: map[string]bool{}, ids: map[[2]uint64]bool{}}
 	for _, w := range list {
-		if pathWithinFold(w.Root, path) || pathWithinFold(w.Root, resolved) {
-			return true
-		}
-		if fi == nil {
-			continue
-		}
-		anc := filepath.Clean(w.Root)
-		for elements(anc) > depth {
-			anc = filepath.Dir(anc)
-		}
-		if elements(anc) != depth {
-			continue
-		}
-		if afi, err := os.Lstat(anc); err == nil && os.SameFile(afi, fi) {
-			return true
+		for _, root := range []string{filepath.Clean(w.Root), resolvePath(w.Root)} {
+			for p := root; !k.spelled[p] && elements(p) > 0; p = filepath.Dir(p) {
+				k.spelled[p] = true
+				if fi, err := lstat(p); err == nil {
+					if dev, ino, ok := identity(fi); ok {
+						k.ids[[2]uint64{dev, ino}] = true
+					}
+				}
+			}
 		}
 	}
-	return false
+	return k
+}
+
+func (k *knownPaths) has(path string, fi fs.FileInfo) bool {
+	if k.spelled[filepath.Clean(path)] || k.spelled[resolvePath(path)] {
+		return true
+	}
+	if fi == nil {
+		return false
+	}
+	dev, ino, ok := identity(fi)
+	return ok && k.ids[[2]uint64{dev, ino}]
+}
+
+// insideByIdentity: p is path or inside it — by spelling (as given or
+// resolved), or because p's ancestor at path's depth is the entry fi.
+func insideByIdentity(p, path string, fi fs.FileInfo) bool {
+	if p == "" {
+		return false
+	}
+	if pathWithin(p, path) || pathWithin(resolvePath(p), path) {
+		return true
+	}
+	anc := filepath.Clean(p)
+	for elements(anc) > elements(path) {
+		anc = filepath.Dir(anc)
+	}
+	if elements(anc) != elements(path) || fi == nil {
+		return false
+	}
+	afi, err := os.Lstat(anc)
+	return err == nil && os.SameFile(afi, fi)
 }
 
 // elements is the number of elements of a clean absolute path.
@@ -238,11 +276,6 @@ func elements(p string) int {
 		return 0
 	}
 	return strings.Count(p, string(filepath.Separator))
-}
-
-// pathWithinFold is pathWithin ignoring case.
-func pathWithinFold(p, root string) bool {
-	return pathWithin(strings.ToLower(p), strings.ToLower(root))
 }
 
 // leftoverListing is the Observer's Listed part for the leftovers: each
@@ -344,7 +377,7 @@ func (b *builder) judgeLeftover(ctx context.Context, e leftoverEntry) leftoverVe
 		v.reason, v.detail = reason, detail
 		return v
 	}
-	if reason, detail := b.sessionInLeftover(ctx, e.path); reason != "" {
+	if reason, detail := b.sessionInLeftover(ctx, e.path, e.info); reason != "" {
 		v.reason, v.detail = reason, detail
 		return v
 	}
@@ -356,12 +389,12 @@ func (b *builder) judgeLeftover(ctx context.Context, e leftoverEntry) leftoverVe
 
 // sessionInLeftover is L3's session half: W6's rule over the agents' cwd,
 // or a live session opened (folder_path) inside path.
-func (b *builder) sessionInLeftover(ctx context.Context, path string) (string, string) {
+func (b *builder) sessionInLeftover(ctx context.Context, path string, fi fs.FileInfo) (string, string) {
 	if reason, detail, _ := catchSessionInIt(ctx, b, worktree{Root: path}); reason != "" {
 		return reason, detail
 	}
 	for id, a := range b.activity {
-		if b.live[id] && a.Folder != "" && (pathWithinFold(a.Folder, path) || pathWithinFold(resolvePath(a.Folder), path)) {
+		if b.live[id] && insideByIdentity(a.Folder, path, fi) {
 			return ReasonSessionInIt, a.Title
 		}
 	}
@@ -490,9 +523,10 @@ const detailLeftoverReplaced = "replaced since the check"
 // exclusive rename to its trash name beside it (trashName); the moved
 // entry's identity checked again and `git worktree list` read once more
 // (a swap right before the rename, or a `git worktree add` at the path,
-// is moved back and kept); then for a directory the leftover marker and
-// deleteLeftoverDir, through handles that never follow a link, for
-// anything else an unlink. Nothing is written into the owner's entry
+// is moved back and kept); then for a directory its handle, the leftover
+// marker and the delete relative to that handle (openMovedDir, markAt,
+// deleteMovedDir — never following a link), for anything else an unlink
+// by the parent's handle. Nothing is written into the owner's entry
 // before the rename; a failed rename leaves it untouched. A failure after
 // the re-check fails the item and stops the apply, as a failed worktree
 // removal does (applier.fail).
@@ -537,7 +571,9 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 		return
 	}
 	if !e.info.IsDir() {
-		if err := os.Remove(trash); err != nil {
+		// The identity once more, right before the unlink, by the parent's
+		// handle: the re-list above can take long.
+		if err := unlinkMovedFile(trash, dev, ino); err != nil {
 			a.failLeftover(it, "deleting: "+err.Error())
 			return
 		}
@@ -547,7 +583,19 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 	if a.deps.leftoverDeleting != nil {
 		a.deps.leftoverDeleting(trash)
 	}
-	if markErr, err := deleteLeftoverDir(trash, dev, ino); err != nil {
+	fd, err := openMovedDir(trash, dev, ino)
+	if err != nil {
+		a.failLeftover(it, "deleting: "+err.Error())
+		return
+	}
+	defer unix.Close(fd) //nolint:errcheck // a read-only directory handle
+	markErr := markAt(fd)
+	if errors.Is(markErr, errMarkerTaken) {
+		// Nothing deleted yet: the owner's entry goes back as it was.
+		a.putBack(it, path, trash, detailMarkerTaken)
+		return
+	}
+	if err := deleteMovedDir(fd, trash, dev, ino); err != nil {
 		msg := "deleting: " + err.Error()
 		if markErr != nil {
 			msg += "; marking it failed too: " + markErr.Error()
@@ -557,6 +605,15 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 	}
 	it.Done = true
 }
+
+// detailMarkerTaken: the leftover holds an entry of the marker's name that
+// is not Watchtower's marker, so its trash could not be marked.
+const detailMarkerTaken = "it holds an entry named " + leftoverTrashMarker +
+	" that is not Watchtower's; left as it was"
+
+// errMarkerTaken: the trash folder already holds an entry of the marker's
+// name that is not the leftover marker.
+var errMarkerTaken = errors.New(leftoverTrashMarker + " exists and is not Watchtower's marker")
 
 // failLeftover records a leftover's failed removal as its error and stops
 // the apply: the rest is not_attempted, as after a failed worktree removal.
@@ -577,18 +634,49 @@ func (a *applier) putBack(it *Item, path, trash, detail string) {
 }
 
 // listedNow reads `git worktree list --porcelain` afresh (the re-check's
-// read): true when path, compared case-insensitively, is a listed root or
-// a parent of one.
+// read) after the entry moved away from path: true when a listed root, or
+// an ancestor of one, is path — its name equal to path's ignoring case and
+// Unicode normalisation (what APFS ignores; on a case-sensitive volume this
+// keeps more than needed, never less), in a directory that is path's
+// parent by identity (Stat: a root listed through a symlinked path counts).
+// The entry itself is gone from path, so its own identity cannot be used.
 func (a *applier) listedNow(ctx context.Context, path string) (bool, error) {
 	out, err := a.git.output(ctx, a.folder, "worktree", "list", "--porcelain")
 	if err != nil {
 		return false, err
 	}
-	list := parseWorktrees(out)
-	for i := range list {
-		list[i].Root = resolvePath(list[i].Root)
+	return listedAt(parseWorktrees(out), path)
+}
+
+func listedAt(list []worktree, path string) (bool, error) {
+	parent := filepath.Dir(path)
+	pfi, err := os.Stat(parent)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", parent, err)
 	}
-	return rootsKnow(list, path, nil), nil
+	name := foldName(filepath.Base(path))
+	isParent := map[string]bool{}
+	sameDir := func(dir string) bool {
+		if v, ok := isParent[dir]; ok {
+			return v
+		}
+		fi, err := os.Stat(dir)
+		isParent[dir] = dir == parent || err == nil && os.SameFile(fi, pfi)
+		return isParent[dir]
+	}
+	for _, w := range list {
+		for p := filepath.Clean(w.Root); elements(p) > 0; p = filepath.Dir(p) {
+			if foldName(filepath.Base(p)) == name && sameDir(filepath.Dir(p)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// foldName is a name as APFS compares it: NFC, case folded.
+func foldName(name string) string {
+	return strings.ToLower(norm.NFC.String(name))
 }
 
 func identityOf(fi fs.FileInfo, err error) (dev, ino uint64, ok bool) {
@@ -620,57 +708,83 @@ func trashName(path string) string {
 // dirOpenFlags open a directory handle that is never a symlink's target.
 const dirOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 
-// deleteLeftoverDir deletes the trash folder through handles: it opens
-// trash without following a link and checks the handle is the moved
-// entry (dev, ino), writes the leftover marker into it (markErr; an
-// existing file of that name is never overwritten), deletes every child
-// but the marker relative to that handle (removeAllAt), then the marker,
-// then — by its parent's handle, its identity checked again — the folder.
-// A delete that stops part-way leaves the marker, so the next sweep offers
-// the trash as an interrupted removal.
-func deleteLeftoverDir(trash string, dev, ino uint64) (markErr, err error) {
+// openMovedDir opens the trash folder without following a link and checks
+// the handle is the moved entry (dev, ino).
+func openMovedDir(trash string, dev, ino uint64) (int, error) {
 	fd, err := unix.Open(trash, dirOpenFlags, 0)
 	if err != nil {
-		return nil, fmt.Errorf("opening %s: %w", trash, err)
+		return -1, fmt.Errorf("opening %s: %w", trash, err)
 	}
-	defer unix.Close(fd) //nolint:errcheck // a read-only directory handle
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, fmt.Errorf("reading %s: %w", trash, err)
+	if err := unix.Fstat(fd, &st); err != nil || !sameStat(st, dev, ino) {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("%s is not the folder moved there", trash)
 	}
-	if !sameStat(st, dev, ino) {
-		return nil, fmt.Errorf("%s is not the folder moved there", trash)
-	}
-	markErr = markAt(fd)
-	if err := removeAllAt(fd, filepath.Base(trash), true); err != nil {
-		return markErr, err
-	}
-	if err := unix.Unlinkat(fd, leftoverTrashMarker, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-		return markErr, fmt.Errorf("deleting %s: %w", filepath.Join(filepath.Base(trash), leftoverTrashMarker), err)
-	}
+	return fd, nil
+}
+
+// unlinkMovedFile unlinks the moved entry by its parent's handle, after
+// checking the name still holds that very entry (dev, ino).
+func unlinkMovedFile(trash string, dev, ino uint64) error {
+	return atParent(trash, dev, ino, 0)
+}
+
+// atParent opens trash's parent without following a link, checks the
+// entry named trash's base is (dev, ino) and unlinks it with flags.
+func atParent(trash string, dev, ino uint64, flags int) error {
 	pfd, err := unix.Open(filepath.Dir(trash), dirOpenFlags, 0)
 	if err != nil {
-		return markErr, fmt.Errorf("opening %s: %w", filepath.Dir(trash), err)
+		return fmt.Errorf("opening %s: %w", filepath.Dir(trash), err)
 	}
 	defer unix.Close(pfd) //nolint:errcheck // a read-only directory handle
 	name := filepath.Base(trash)
+	var st unix.Stat_t
 	if err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameStat(st, dev, ino) {
-		return markErr, fmt.Errorf("%s is not the folder moved there", trash)
+		return fmt.Errorf("%s is not the entry moved there", trash)
 	}
-	if err := unix.Unlinkat(pfd, name, unix.AT_REMOVEDIR); err != nil {
-		return markErr, fmt.Errorf("deleting %s: %w", trash, err)
+	if err := unix.Unlinkat(pfd, name, flags); err != nil {
+		return fmt.Errorf("deleting %s: %w", trash, err)
 	}
-	return markErr, nil
+	return nil
+}
+
+// deleteMovedDir deletes the trash folder fd (openMovedDir, marked):
+// every child but the marker relative to the handle (removeAllAt), then
+// the marker, then — by its parent's handle, its identity checked again —
+// the folder. A delete that stops part-way leaves the marker, so the next
+// sweep offers the trash as an interrupted removal.
+func deleteMovedDir(fd int, trash string, dev, ino uint64) error {
+	if err := removeAllAt(fd, filepath.Base(trash), true, dev); err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(fd, leftoverTrashMarker, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("deleting %s: %w", filepath.Join(filepath.Base(trash), leftoverTrashMarker), err)
+	}
+	return atParent(trash, dev, ino, unix.AT_REMOVEDIR)
 }
 
 func sameStat(st unix.Stat_t, dev, ino uint64) bool {
-	return uint64(st.Dev) == dev && uint64(st.Ino) == ino //nolint:unconvert // dev/ino widths differ per platform
+	d, i := statID(st)
+	return d == dev && i == ino
+}
+
+// statID is st's device and inode as the keys carry them.
+func statID(st unix.Stat_t) (dev, ino uint64) {
+	return uint64(st.Dev), uint64(st.Ino) //nolint:unconvert // dev/ino widths differ per platform
 }
 
 // markAt writes the leftover marker into the directory fd, never
-// following or overwriting an entry of that name.
+// following or overwriting an entry of that name. An existing marker of
+// Watchtower's (an interrupted removal) is kept; any other entry of that
+// name is errMarkerTaken.
 func markAt(fd int) error {
 	mfd, err := unix.Openat(fd, leftoverTrashMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if errors.Is(err, unix.EEXIST) {
+		if ours, rerr := markerIsOurs(fd); rerr != nil || !ours {
+			return errMarkerTaken
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", leftoverTrashMarker, err)
 	}
@@ -682,16 +796,41 @@ func markAt(fd int) error {
 	return f.Close() //nolint:wrapcheck // os names the file
 }
 
+// markerIsOurs: fd's marker entry is a regular file holding exactly
+// leftoverTrashBody.
+func markerIsOurs(fd int) (bool, error) {
+	mfd, err := unix.Openat(fd, leftoverTrashMarker, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, err //nolint:wrapcheck // the caller names the marker
+	}
+	f := os.NewFile(uintptr(mfd), leftoverTrashMarker)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != int64(len(leftoverTrashBody)) {
+		return false, err //nolint:wrapcheck // the caller names the marker
+	}
+	body := make([]byte, len(leftoverTrashBody)+1)
+	n, _ := f.Read(body)
+	return string(body[:n]) == leftoverTrashBody, nil
+}
+
+// errMountInside: a directory on another device (a mounted volume) is in
+// the leftover: it is left, and the removal fails.
+var errMountInside = errors.New("a mounted volume is inside")
+
 // removeAllAt deletes every entry of the directory fd (rel names it in
-// errors), the marker aside when keepMarker: a directory is opened
-// relative to fd without following a link, checked to be the entry just
-// looked at, emptied the same way and removed; anything else (a symlink
-// included) is unlinked. Nothing is ever reached by a path.
-func removeAllAt(fd int, rel string, keepMarker bool) error {
+// errors, dev is its device), the marker aside when keepMarker: a child
+// directory on another device is left alone (errMountInside at the end);
+// an empty one is removed directly (one without permissions included);
+// any other is opened relative to fd without following a link, checked to
+// be the entry just looked at, emptied the same way and removed; anything
+// else (a symlink included) is unlinked. Nothing is ever reached by a path.
+func removeAllAt(fd int, rel string, keepMarker bool, dev uint64) error {
 	names, err := namesAt(fd)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", rel, err)
 	}
+	var mounted error
 	for _, name := range names {
 		if keepMarker && name == leftoverTrashMarker {
 			continue
@@ -710,16 +849,23 @@ func removeAllAt(fd int, rel string, keepMarker bool) error {
 			}
 			continue
 		}
+		if childDev, _ := statID(st); childDev != dev {
+			mounted = fmt.Errorf("%w: %s", errMountInside, child)
+			continue
+		}
 		if err := removeDirAt(fd, name, child, st); err != nil {
 			return err
 		}
 	}
-	return nil
+	return mounted
 }
 
-// removeDirAt empties and removes the directory name of fd, which Fstatat
-// saw as st.
+// removeDirAt removes the directory name of fd, which Fstatat saw as st:
+// directly when it is empty, else opened, checked, emptied and removed.
 func removeDirAt(fd int, name, rel string, st unix.Stat_t) error {
+	if err := unix.Unlinkat(fd, name, unix.AT_REMOVEDIR); err == nil {
+		return nil
+	}
 	cfd, err := unix.Openat(fd, name, dirOpenFlags, 0)
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", rel, err)
@@ -730,7 +876,8 @@ func removeDirAt(fd int, name, rel string, st unix.Stat_t) error {
 		err = errors.New("replaced while it was deleted")
 	}
 	if err == nil {
-		err = removeAllAt(cfd, rel, false)
+		dev, _ := statID(st)
+		err = removeAllAt(cfd, rel, false, dev)
 	}
 	_ = unix.Close(cfd)
 	if err != nil {

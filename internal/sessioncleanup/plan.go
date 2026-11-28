@@ -164,6 +164,9 @@ type builder struct {
 	// leftovers is the one read of .claude/worktrees (scanLeftovers),
 	// shared by the listing and the evaluation; nil = not read yet.
 	leftovers *leftoverScan
+	// known indexes the listed roots for the leftover read (gitKnows);
+	// nil = not built yet.
+	known *knownPaths
 
 	// After the worktree pass: where each branch is checked out, and the
 	// subset of worktrees that stay.

@@ -44,7 +44,7 @@
       "merged": true
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/agent-gone",
+      "key": "leftover:<dev1>:<ino1>:<base>/repo/.claude/worktrees/agent-gone",
       "kind": "leftover",
       "name": "agent-gone",
       "branch": "",
@@ -61,7 +61,7 @@
       "modified_at": "2026-11-28T10:00:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/build.log",
+      "key": "leftover:<dev1>:<ino2>:<base>/repo/.claude/worktrees/build.log",
       "kind": "leftover",
       "name": "build.log",
       "branch": "",
@@ -78,7 +78,7 @@
       "modified_at": "2026-11-28T10:00:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/busy",
+      "key": "leftover:<dev1>:<ino3>:<base>/repo/.claude/worktrees/busy",
       "kind": "leftover",
       "name": "busy",
       "branch": "",
@@ -95,7 +95,7 @@
       "modified_at": "2026-11-28T10:00:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/fresh",
+      "key": "leftover:<dev1>:<ino4>:<base>/repo/.claude/worktrees/fresh",
       "kind": "leftover",
       "name": "fresh",
       "branch": "",
@@ -112,7 +112,7 @@
       "modified_at": "2026-11-28T11:50:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/linked",
+      "key": "leftover:<dev1>:<ino5>:<base>/repo/.claude/worktrees/linked",
       "kind": "leftover",
       "name": "linked",
       "branch": "",
@@ -129,7 +129,7 @@
       "modified_at": "2026-11-28T10:00:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/own-repo",
+      "key": "leftover:<dev1>:<ino6>:<base>/repo/.claude/worktrees/own-repo",
       "kind": "leftover",
       "name": "own-repo",
       "branch": "",
@@ -146,7 +146,7 @@
       "modified_at": "2026-11-28T10:00:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/pipe",
+      "key": "leftover:<dev1>:<ino7>:<base>/repo/.claude/worktrees/pipe",
       "kind": "leftover",
       "name": "pipe",
       "branch": "",
@@ -163,7 +163,7 @@
       "modified_at": "2026-11-28T10:00:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/release-1.removing-by-watchtower-0a1b2c3d4e5f6071",
+      "key": "leftover:<dev1>:<ino8>:<base>/repo/.claude/worktrees/release-1.removing-by-watchtower-0a1b2c3d4e5f6071",
       "kind": "leftover",
       "name": "release-1.removing-by-watchtower-0a1b2c3d4e5f6071",
       "branch": "",
@@ -180,7 +180,7 @@
       "modified_at": "2026-11-28T11:59:00Z"
     },
     {
-      "key": "leftover:<dev>:<ino>:<base>/repo/.claude/worktrees/scratch",
+      "key": "leftover:<dev1>:<ino9>:<base>/repo/.claude/worktrees/scratch",
       "kind": "leftover",
       "name": "scratch",
       "branch": "",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -115,7 +116,7 @@ func (fixedLeftoverSizer) Size(context.Context, string, time.Duration) (int64, b
 }
 
 var (
-	goldenLeftoverIdentity = regexp.MustCompile(`"leftover:\d+:\d+:`)
+	goldenLeftoverIdentity = regexp.MustCompile(`"leftover:(\d+):(\d+):`)
 	goldenModifiedAt       = regexp.MustCompile(`"modified_at":"[^"]+"`)
 )
 
@@ -128,7 +129,9 @@ var (
 // check_failed with the re-check's words in detail ("replaced since the
 // check") — on an apply's result rows a leftover's detail is words, and the
 // row's tag (folder, file, …) comes from the plan row. Placeholders only:
-// the temp root reads <base>, identities <dev>/<ino>, mtimes are fixed.
+// the temp root reads <base>, identities <devN>/<inoN> (numbered by first
+// appearance, so the replaced entry's new identity differs from the
+// ticked one), mtimes are fixed.
 //
 //	go test ./cmd -run TestCleanupCmd_LeftoverApplyStreamGolden -update
 func TestCleanupCmd_LeftoverApplyStreamGolden(t *testing.T) {
@@ -174,13 +177,13 @@ func TestCleanupCmd_LeftoverApplyStreamGolden(t *testing.T) {
 		"--json", "--stream")
 	require.NoError(t, err, out)
 	got := strings.ReplaceAll(out, f.base, "<base>")
-	got = goldenLeftoverIdentity.ReplaceAllString(got, `"leftover:<dev>:<ino>:`)
+	got = numberLeftoverIdentities(got)
 	got = goldenModifiedAt.ReplaceAllString(got, `"modified_at":"2026-11-26T12:00:00Z"`)
 	got = sortSizedRuns(got)
 	require.NotContains(t, got, `"/`, "an absolute path was not normalised")
 	require.NotContains(t, got, `:/`, "an absolute path was not normalised")
 	require.Contains(t, got, `"detail":"replaced since the check"`)
-	require.Contains(t, got, `"event":"sized","key":"leftover:<dev>:<ino>:`)
+	require.Contains(t, got, `"event":"sized","key":"leftover:<dev1>:<ino`)
 
 	file := filepath.Join("..", "internal", "sessioncleanup", "testdata", "leftover_apply.jsonl")
 	if *updateSessionReportGolden {
@@ -209,4 +212,21 @@ func sortSizedRuns(stream string) string {
 		i++
 	}
 	return strings.Join(lines, "")
+}
+
+// numberLeftoverIdentities replaces each leftover key's device and inode
+// with a placeholder numbered by first appearance (<dev1>, <ino1>, …), as
+// internal/sessioncleanup's fixture test does.
+func numberLeftoverIdentities(s string) string {
+	devs, inos := map[string]int{}, map[string]int{}
+	number := func(m map[string]int, v string) int {
+		if _, ok := m[v]; !ok {
+			m[v] = len(m) + 1
+		}
+		return m[v]
+	}
+	return goldenLeftoverIdentity.ReplaceAllStringFunc(s, func(k string) string {
+		m := goldenLeftoverIdentity.FindStringSubmatch(k)
+		return fmt.Sprintf(`"leftover:<dev%d>:<ino%d>:`, number(devs, m[1]), number(inos, m[2]))
+	})
 }
