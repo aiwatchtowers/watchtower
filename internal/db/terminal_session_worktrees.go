@@ -366,15 +366,21 @@ type FinishedSessionForCleanup struct {
 // or before quietBefore. The never-cleaned first, then by last cleanup,
 // oldest first. The stamps have different layouts (last_active_at has
 // whole seconds, agent_state_at milliseconds), so quietness is decided in
-// Go, not by string order; a stamp that does not parse skips its row (it
+// Go, not by string order. SQL only drops the rows no stamp of which
+// reaches since, comparing the first 19 characters (to the second, the
+// layouts' common part; every writer stores UTC with a Z), so it never
+// drops a row Go would keep, and a long-quiet history is not read. A stamp that does not parse skips its row (it
 // is not known to have ended), an unreadable cleanup_at reads as never.
 func (db *DB) EndedSessionsForCleanup(ctx context.Context, since, quietBefore time.Time) ([]FinishedSessionForCleanup, error) {
+	sinceStamp := AgentStateStamp(since)
 	rows, err := db.QueryContext(ctx, `SELECT id, project_id, COALESCE(finished_at, ''), COALESCE(last_active_at, ''),
 		COALESCE(agent_state_at, ''), COALESCE(closed_at, ''), COALESCE(cleanup_at, ''), COALESCE(cleanup_result, '')
 		FROM terminal_sessions
 		WHERE project_id IS NOT NULL AND kind IN `+agentkind.SQLKinds()+`
 		AND (finished_at IS NULL OR finished_at >= ?) AND `+NotDeletingSQL+`
-		ORDER BY cleanup_at IS NOT NULL, cleanup_at, id`, AgentStateStamp(since))
+		AND (finished_at IS NOT NULL OR substr(last_active_at, 1, 19) >= ?
+			OR substr(agent_state_at, 1, 19) >= ? OR substr(closed_at, 1, 19) >= ?)
+		ORDER BY cleanup_at IS NOT NULL, cleanup_at, id`, sinceStamp, sinceStamp[:19], sinceStamp[:19], sinceStamp[:19])
 	if err != nil {
 		return nil, fmt.Errorf("reading ended sessions: %w", err)
 	}
