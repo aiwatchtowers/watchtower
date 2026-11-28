@@ -13,7 +13,7 @@
 - The #2414 follow-ups are done in this same piece of work — ask #1902 ("Нет, сделай ещё #2404/#2414").
 - Native language servers keep being recognised by executable name only; no change — ask #1864.
 - **Proposed by the author (this review is the owner's approval):** "Select All That Can Go" does not tick leftovers; each leftover is ticked by itself. A leftover is not a worktree, its content is unknown to git, so a bulk tick must not reach it.
-- **Proposed by the author:** a leftover directory that carries git data of its own (`.git` file or directory anywhere at its top level), one a live process or session works in, one changed in the last hour, or a symlink, is shown as kept with the reason, never offered.
+- **Proposed by the author:** a leftover directory that carries live git data (a `.git` directory, or a `.git` file whose `gitdir` still exists), one a live process or session works in, one changed in the last hour, or a symlink, is shown as kept with the reason, never offered. A former worktree — a `.git` file whose `gitdir` is gone, the common case (`agent-*` after `git worktree prune`) — is offered, marked as a former worktree whose uncommitted changes cannot be checked.
 - **Proposed by the author:** leftovers are listed only in the workbench-wide Clean Up (sweep), not in a session's Clean Up scope, and only for the main checkout of each workbench folder's repository.
 - **Proposed by the author:** the mockups for this screen change are DesignShot frames (`DesignShotCatalog`, `CleanupShotFixtures`), one per state, rendered with `make desktop-shots` and committed to `docs/design/mockups/worktree-cleanup/leftovers/` with this spec (light and dark per frame; the Swift that draws them is the starting point of task T2 and is reviewed there); the after-implementation shots are compared with them.
 
@@ -33,11 +33,12 @@ Each leftover becomes one item:
 | Catch | Reason code | Phrase |
 |---|---|---|
 | L1 the entry is a symlink | `leftover_symlink` | "a link, not a folder" |
-| L2 a directory has `.git` (file or directory) at its top level | `leftover_git_data` | "has git data of its own" |
+| L2 a directory has a `.git` directory at its top level, or a `.git` file whose `gitdir:` target (resolved against the entry when relative) exists, or a `.git` file that cannot be read or parsed | `leftover_git_data` | "has git data of its own" |
 | L3 a live process's cwd or open file is inside (`Procs.Scan` + `OrphansIn`, the W1 builder) or a live session's `folder_path` or agent cwd is inside | `process_running` / `process_unknown` / `session_in_it` (existing codes) | existing ("A process is running in it") |
 | L4 the entry or a direct child changed in the last `leftoverQuiet = 1 h` | `leftover_recent` | "changed in the last hour" |
 | L5 the entry is not a regular file or directory (FIFO, socket, device) | `leftover_special` | "not a regular file or folder" |
 
+- A directory whose top-level `.git` is a file pointing at a `gitdir` that no longer exists is a **former worktree**: offered like any leftover, with `Detail` `former_worktree` (the row's tag reads "former worktree"), and the confirmation adds "Former worktrees have lost their git record; uncommitted changes in them cannot be checked." when one is ticked. Measured on the owner's repository on 2026-11-28: the unlisted directories are three such `agent-*` former worktrees, two `release-*` trees and one plain folder without `.git`, plus fourteen `*.log` files.
 - Size: `DiskSizer` (`size.go`) over the entry, under the existing `sizeBudget`, streamed as `sized` like a worktree's. `measureAll` measures `leftover:` keys too (its `worktree:` prefix becomes the item's path field). `NoSize` skips them like worktrees.
 - A session plan (no `Sweep`), the automatic cleanup (`AutoRun`) and the repository pass never produce `leftover` items: the read happens only on the sweep path, and the guard test pins it.
 
@@ -47,9 +48,9 @@ A sweep apply names its items (`--item`, `ErrSweepNeedsItems` without one, as to
 
 1. The entry still exists, its `Lstat` device and inode equal the plan's (recorded on the item as `identity`), it is still not a listed worktree root or parent (a fresh `git worktree list`), and L1–L5 still do not hold.
 2. Its parent, resolved, is exactly the resolved `.claude/worktrees` of that repository (no symlink in the chain was swapped).
-3. It is moved to `<parent>/<name>.removing-by-watchtower-<random>` (the builds' `trashInfix`, same directory, one `rename`) with the trash marker written first into a directory (`trashMarker`), then deleted with `os.RemoveAll` on the trash path; a file is renamed and unlinked.
+3. It is moved with one `rename` to `<parent>/<name>.removing-by-watchtower-<random>` (the builds' `trashInfix` naming, same directory); nothing is written into the owner's entry before the rename. Only after the rename does the apply write its own marker into a trashed directory: `.watchtower-leftover-trash`, body "a leftover Watchtower's Clean Up is deleting\n" — a marker of its own, never the builds' `trashMarker`, so neither recovery takes the other's trash. Then `os.RemoveAll` on the trash path; a file is renamed and unlinked. A failed rename leaves the entry untouched.
 
-A failure at step 1 or 2 keeps the item (`check_failed` with the reason). A failure after the rename leaves only the trash path, which the next sweep's leftover read recognises by the marker and offers as one leftover (`Reason` `leftover`, `Detail` `interrupted removal`). The apply never follows a symlink and never removes anything that is not a named, re-checked leftover.
+A failure at step 1 or 2 keeps the item (`check_failed` with the reason). A failure after the rename leaves only the trash path. The next sweep's leftover read recognises a trash-named entry carrying the leftover marker with its exact body and offers it as one leftover (`Detail` `interrupted_removal`, tag "interrupted removal"); a trash-named entry without the marker (a crash between the rename and the marker) is an ordinary leftover under L1–L5. The build prune's recovery never touches an entry without its own `trashMarker`. The apply never follows a symlink and never removes anything that is not a named, re-checked leftover.
 
 Selecting by key keeps PROJ-18's "when items are named, only on those" true; `removedBytes` counts leftovers.
 
@@ -81,7 +82,7 @@ Empty (no leftovers) is today's screen without the section; frames `a`–`g` sta
 
 Each item: the defect, the fix, the test.
 
-1. **Branch left behind when a pass stops between the worktree and the branch.** The repository pass deletes a branch only when its worktree item ended Done in the same apply; a ctx end between the two leaves the branch for ever. Fix: before removing a worktree, the repository pass appends the branch name to `<git common dir>/watchtower-pending-branches` (one name per line, written to a temp file and renamed); after the branch item settles (removed, or kept for any reason) the name is dropped. Each repository pass first plans the pending names as branch items (sweep rules: merged, no worktree, not checked out, own-commit evidence) and applies the removable ones; a name whose branch is gone is dropped. Test `TestProj18_RepositoryPassFinishesAPendingBranch`, `TestProj18_PendingBranchWithNewWorkStays`.
+1. **Branch left behind when a pass stops between the worktree and the branch.** The repository pass deletes a branch only when its worktree item ended Done in the same apply; a ctx end between the two leaves the branch for ever. Fix: before removing a worktree, the repository pass appends the branch name to a pending file in Watchtower's own state, not in the repository — `<workspace>/cleanup/pending-branches/<sha256 of the resolved git common dir>` (one name per line, written to a temp file and renamed); after the branch item settles (removed, or kept for any reason) the name is dropped. Each repository pass first plans the pending names as branch items (sweep rules: merged, no worktree, not checked out, own-commit evidence) and applies the removable ones; a name whose branch is gone is dropped. Test `TestProj18_RepositoryPassFinishesAPendingBranch`, `TestProj18_PendingBranchWithNewWorkStays`.
 2. **The first repositories can starve the rest.** The pass walks repositories in a fixed order under one 10-minute budget. Fix: `AutoRun` keeps a rotation offset in memory (per daemon process): each pass starts at the repository after the last one it reached, wrapping around; a restart starts from the first. Test `TestAutoRun_RepositoryPassRotatesTheStart`.
 3. **`liveClear` re-reads owners per tree, and `terminal_session_worktrees.root` has no index.** Fix: migration `00NNN_terminal_session_worktrees_root_idx.sql` (`CREATE INDEX IF NOT EXISTS … ON terminal_session_worktrees(root)`, down drops it), mirrored in `schema.sql` and the snapshots; `liveClear` reads the live owners once per repository pass into a map. Test: the existing liveClear cases plus `TestRepoPass_LiveOwnersReadOncePerPass` (a counting fake).
 4. **`EndedSessionsForCleanup` reads every never-finished row of the bench.** Fix: a SQL prefilter drops rows whose `finished_at` is NULL and whose three activity stamps all start (first 19 characters, `YYYY-MM-DDTHH:MM:SS`) before `since` — sound because every writer stores these stamps in UTC with a `Z` (the task verifies each writer first; if one is not, the item is dropped with a note in the ledger). Go still decides quietness exactly as today. Test `TestEndedSessionsForCleanup_PrefilterKeepsEveryCandidate` (same result with and without the prefilter over mixed layouts).
@@ -105,6 +106,7 @@ Each item: the defect, the fix, the test.
 | Apply | `.claude/worktrees` became a symlink elsewhere | step 2 → kept `check_failed` | `TestProj18_LeftoverParentSwappedStays` |
 | Apply | process started inside after the plan | L3 at re-check → kept `process_running` | `TestProj18_LeftoverInUseAtApplyStays` |
 | Apply | host closes / app quits mid-`RemoveAll` | only the marked trash path remains; next sweep offers it as "interrupted removal" | `TestLeftovers_InterruptedRemovalIsOfferedAgain` |
+| Apply | the `rename` to the trash name fails | the entry is untouched, item failed with the error | `TestLeftovers_FailedRenameLeavesTheEntry` |
 | Apply | `RemoveAll` fails part-way (permission) | item failed with the error; trash path stays and is offered again | `TestLeftovers_PartialRemoveFails` |
 | Desktop | an older CLI without `leftover` | no section (kind never arrives) | existing tolerant-decoder tests |
 | Desktop | a newer CLI with an unknown kind | listed, never offered (unchanged) | existing |
@@ -117,7 +119,7 @@ Each item: the defect, the fix, the test.
 ## Writers of the same data
 
 - **`.claude/worktrees/` entries:** `git worktree add/remove` (agents, Claude Code, Watchtower's placement), the owner, scripts, and now the Clean Up apply. The apply removes only a named entry whose identity and catches hold right before the rename, under the repository's cleanup lock (other Watchtower cleanups wait). A concurrent `git worktree add` at the same path wins: either it registered before the re-check (kept) or the rename moved an unregistered directory, and `git worktree add` then fails on a missing path or creates a fresh one — never a removed registered worktree. A writer outside Watchtower that is still writing is caught by L4 (an hour) at plan time and by the inode check.
-- **`watchtower-pending-branches`:** written only by the repository pass under the repository's cleanup lock; temp file + rename, so a reader sees an old or a new list, never half.
+- **The pending-branches file** (Watchtower's state dir): written only by the repository pass under the repository's cleanup lock; temp file + rename, so a reader sees an old or a new list, never half.
 - **Rotation offset:** in memory, one writer (`AutoRun`).
 - **The new index:** created by the migration; no runtime writer.
 
@@ -127,7 +129,7 @@ A dated amendment paragraph in `docs/inventory/workbench.md` PROJ-18, citing ask
 
 - The rule "never removes … a path that is not a linked worktree" gains one exception: **an entry directly under a workbench repository's `<main checkout>/.claude/worktrees/` that git does not list, named by the owner's tick in the workbench-wide Clean Up**, re-checked (identity, not listed, L1–L5) right before it is moved to a marked trash path and deleted. Never in a session's Clean Up, never in the automatic cleanup or the repository pass, never by **Select All**.
 - The repository pass may delete a branch named in its pending file under the sweep branch rules (item 1).
-- New guards: `TestProj18_LeftoversOnlyInTheSweep`, `TestProj18_AutomaticCleanupNeverRemovesALeftover`, `TestProj18_LeftoverNeedsItsOwnTick` (Swift model: Select All does not tick it), `TestProj18_LeftoverThatBecameAWorktreeStays`, `TestProj18_ReplacedLeftoverStays`, `TestProj18_LeftoverParentSwappedStays`, `TestProj18_LeftoverInUseAtApplyStays`, `TestProj18_LeftoverWithGitDataIsKept`, `TestProj18_RepositoryPassFinishesAPendingBranch`, `TestProj18_PendingBranchWithNewWorkStays`, `TestProj18_CloneInsideAPlainDotBuildKeepsTheWorktree`, `TestProj18_FIFOLockSkipsTheRepositoryBeforeGit`, `TestProj18_ChildOfASquashedParentHasNoOwnCommit`, `TestProj18_CommitOnTheBranchIsOwnWork`. No existing guard is relaxed, renamed or split.
+- New guards: `TestProj18_LeftoversOnlyInTheSweep`, `TestProj18_AutomaticCleanupNeverRemovesALeftover`, `TestProj18_LeftoverNeedsItsOwnTick` (Swift model: Select All does not tick it), `TestProj18_LeftoverThatBecameAWorktreeStays`, `TestProj18_ReplacedLeftoverStays`, `TestProj18_LeftoverParentSwappedStays`, `TestProj18_LeftoverInUseAtApplyStays`, `TestProj18_LeftoverWithGitDataIsKept`, `TestProj18_FormerWorktreeIsOffered`, `TestLeftovers_BuildTrashIsNotALeftoverTrash`, `TestProj18_RepositoryPassFinishesAPendingBranch`, `TestProj18_PendingBranchWithNewWorkStays`, `TestProj18_CloneInsideAPlainDotBuildKeepsTheWorktree`, `TestProj18_FIFOLockSkipsTheRepositoryBeforeGit`, `TestProj18_ChildOfASquashedParentHasNoOwnCommit`, `TestProj18_CommitOnTheBranchIsOwnWork`. No existing guard is relaxed, renamed or split.
 
 ## Promises → tasks → tests
 
@@ -144,6 +146,7 @@ A dated amendment paragraph in `docs/inventory/workbench.md` PROJ-18, citing ask
 
 ## Known limits
 
+- A former worktree's uncommitted changes cannot be checked once git has dropped its record; the row's tag and the confirmation line say so, and the owner's tick decides.
 - A leftover is judged by its top level only; a leftover holding someone's uncommitted work without git data (a plain copied folder) is offered if quiet for an hour. The owner's tick and the confirmation's "their contents are deleted" line are the guard.
 - The rotation offset is lost on a daemon restart.
 
