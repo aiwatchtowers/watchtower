@@ -1139,7 +1139,7 @@ final class UpdateService {
 
     nonisolated static let relaunchLogTag = "watchtower-update"
 
-    /// How many times the waiter runs `open` before giving up (5 s in all).
+    /// How many times the waiter runs `open` before giving up (9 waits, 4.5 s).
     nonisolated static let relaunchOpenAttempts = 10
 
     /// Seconds between the waiter's `open` attempts, as `sleep` takes them.

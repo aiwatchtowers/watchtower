@@ -833,17 +833,9 @@ struct UpdateServiceInstallMechanicsTests {
         // `open` swapped for `echo` so the test launches nothing; the pid never exists.
         let args = UpdateService.relaunchWaiterArguments(pid: 0x7fff_fffe, appPath: "/nonexistent/X.app")
         let script = args[1].replacingOccurrences(of: "/usr/bin/open", with: "echo")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script]
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
-        #expect(String(data: data, encoding: .utf8) == "/nonexistent/X.app\n")
+        let (status, output) = try runWaiterScript(script)
+        #expect(status == 0)
+        #expect(output == "/nonexistent/X.app\n")
     }
 
     @Test("an open that keeps failing is retried, each failure logged, then given up")
@@ -878,7 +870,7 @@ struct UpdateServiceInstallMechanicsTests {
 
         let args = UpdateService.relaunchWaiterArguments(pid: 0x7fff_fffe, appPath: "/nonexistent/X.app")
         let script = args[1]
-            .replacingOccurrences(of: "/usr/bin/open", with: fakeOpen)
+            .replacingOccurrences(of: "/usr/bin/open", with: "\"\(UpdateService.shellEscape(fakeOpen))\"")
             .replacingOccurrences(of: "/usr/bin/logger", with: "echo")
             .replacingOccurrences(of: "sleep \(UpdateService.relaunchOpenRetryDelay)", with: ":")
         let (status, output) = try runWaiterScript(script)
