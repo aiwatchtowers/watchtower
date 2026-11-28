@@ -9,8 +9,6 @@
 package sessioncleanup
 
 import (
-	"golang.org/x/sys/unix"
-
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"

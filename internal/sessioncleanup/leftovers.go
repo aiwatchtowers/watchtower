@@ -250,20 +250,24 @@ func (k *knownPaths) has(path string, fi fs.FileInfo) bool {
 	return ok && k.ids[[2]uint64{dev, ino}]
 }
 
-// insideByIdentity: p is path or inside it — by spelling (as given or
-// resolved), or because the ancestor at path's depth of p, or of p
+// insideByIdentity: p (resolved: resolvePath(p)) is path or inside it —
+// by spelling (as given or resolved), or because the ancestor at path's depth of p, or of p
 // resolved (a symlinked prefix changes the depth), is the entry fi.
-func insideByIdentity(p, path string, fi fs.FileInfo) bool {
+func insideByIdentity(p, resolved, path string, fi fs.FileInfo) bool {
 	if p == "" {
 		return false
 	}
-	if pathWithin(p, path) || pathWithin(resolvePath(p), path) {
+	if pathWithin(p, path) || pathWithin(resolved, path) {
 		return true
 	}
 	if fi == nil {
 		return false
 	}
-	for _, q := range []string{filepath.Clean(p), resolvePath(p)} {
+	walks := []string{filepath.Clean(p)}
+	if resolved != walks[0] {
+		walks = append(walks, resolved)
+	}
+	for _, q := range walks {
 		anc := q
 		for elements(anc) > elements(path) {
 			anc = filepath.Dir(anc)
@@ -403,11 +407,24 @@ func (b *builder) sessionInLeftover(ctx context.Context, path string, fi fs.File
 		return reason, detail
 	}
 	for id, a := range b.activity {
-		if b.live[id] && insideByIdentity(a.Folder, path, fi) {
+		if b.live[id] && a.Folder != "" && insideByIdentity(a.Folder, b.resolvedFolder(id, a.Folder), path, fi) {
 			return ReasonSessionInIt, a.Title
 		}
 	}
 	return "", ""
+}
+
+// resolvedFolder is a session's folder_path resolved, once per builder.
+func (b *builder) resolvedFolder(id int64, folder string) string {
+	if b.resolvedFolders == nil {
+		b.resolvedFolders = map[int64]string{}
+	}
+	r, ok := b.resolvedFolders[id]
+	if !ok {
+		r = resolvePath(folder)
+		b.resolvedFolders[id] = r
+	}
+	return r
 }
 
 // newestChild is the newest mtime among dir's direct children (Lstat, no
@@ -555,6 +572,14 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 		keepItem(it, reason, detail)
 		return
 	}
+	// Other spellings of the name that are entries of their own (only a
+	// case-sensitive volume has them), recorded before the move: the re-list
+	// after it may dismiss only these (listedAt).
+	alternates, err := distinctSpellings(path, dev, ino)
+	if err != nil {
+		keepItem(it, ReasonCheckFailed, err.Error())
+		return
+	}
 	if a.deps.leftoverRenaming != nil {
 		a.deps.leftoverRenaming(path)
 	}
@@ -571,7 +596,7 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 	}
 	// A `git worktree add` at the path between the re-check and the rename
 	// registered it: what it wrote is in the trash now.
-	switch listed, err := a.listedNow(ctx, path, dev, ino); {
+	switch listed, err := a.listedNow(ctx, path, alternates); {
 	case err != nil:
 		a.putBack(it, path, trash, "re-listing worktrees: "+err.Error())
 		return
@@ -647,21 +672,27 @@ func (a *applier) putBack(it *Item, path, trash, detail string) {
 }
 
 // listedNow reads `git worktree list --porcelain` afresh (the re-check's
-// read) after the entry moved away from path: true when a listed root, or
-// an ancestor of one, is path — its name equal to path's ignoring case and
-// Unicode normalisation (what APFS ignores; on a case-sensitive volume this
-// keeps more than needed, never less), in a directory that is path's
-// parent by identity (Stat: a root listed through a symlinked path counts).
-// The entry itself is gone from path, so its own identity cannot be used.
-func (a *applier) listedNow(ctx context.Context, path string, dev, ino uint64) (bool, error) {
+// read) after the entry moved away from path (listedAt).
+func (a *applier) listedNow(ctx context.Context, path string, alternates map[string][2]uint64) (bool, error) {
 	out, err := a.git.output(ctx, a.folder, "worktree", "list", "--porcelain")
 	if err != nil {
 		return false, err
 	}
-	return listedAt(parseWorktrees(out), path, dev, ino, os.Lstat)
+	return listedAt(parseWorktrees(out), path, alternates, volumeCaseSensitive(filepath.Dir(path)), os.Lstat)
 }
 
-func listedAt(list []worktree, path string, dev, ino uint64, lstat func(string) (fs.FileInfo, error)) (bool, error) {
+// listedAt: a listed root, or an ancestor of one, is path — its name equal
+// to path's ignoring case and Unicode normalisation (what APFS ignores), in
+// a directory that is path's parent by identity (Stat: a root listed
+// through a symlinked path counts). The entry is gone from path, so its own
+// identity cannot be used, and the answer stays "listed" (the caller puts
+// the entry back) with one exception: on a case-sensitive volume, a root
+// spelled otherwise whose spelling was recorded before the move as an
+// entry of its own (alternates: name → identity) and still is that very
+// entry is another folder, not path. A name recreated after the move was
+// never recorded, so it never dismisses.
+func listedAt(list []worktree, path string, alternates map[string][2]uint64, caseSensitive bool,
+	lstat func(string) (fs.FileInfo, error)) (bool, error) {
 	parent := filepath.Dir(path)
 	pfi, err := os.Stat(parent)
 	if err != nil {
@@ -682,19 +713,54 @@ func listedAt(list []worktree, path string, dev, ino uint64, lstat func(string) 
 			if foldName(filepath.Base(p)) != name || !sameDir(filepath.Dir(p)) {
 				continue
 			}
-			// Spelled otherwise and still there: another folder (a
-			// case-sensitive volume) unless it is the moved entry itself.
-			if filepath.Base(p) != filepath.Base(path) {
-				if fi, err := lstat(p); err == nil {
-					if fdev, fino, ok := identity(fi); ok && (fdev != dev || fino != ino) {
-						continue
-					}
-				}
+			if caseSensitive && isRecordedAlternate(p, alternates, lstat) {
+				continue
 			}
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// isRecordedAlternate: p's name was recorded before the move as an entry
+// of its own, and p is still that entry.
+func isRecordedAlternate(p string, alternates map[string][2]uint64, lstat func(string) (fs.FileInfo, error)) bool {
+	want, ok := alternates[filepath.Base(p)]
+	if !ok {
+		return false
+	}
+	fi, err := lstat(p)
+	if err != nil {
+		return false
+	}
+	dev, ino, ok := identity(fi)
+	return ok && [2]uint64{dev, ino} == want
+}
+
+// distinctSpellings are the entries of path's directory whose names fold
+// to path's name but differ from it, and that are not the entry (dev,
+// ino) itself, each with its identity — on a case-insensitive volume there
+// are none.
+func distinctSpellings(path string, dev, ino uint64) (map[string][2]uint64, error) {
+	names, err := readDirNames(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("reading .claude/worktrees: %w", err)
+	}
+	out := map[string][2]uint64{}
+	base, folded := filepath.Base(path), foldName(filepath.Base(path))
+	for _, n := range names {
+		if n == base || foldName(n) != folded {
+			continue
+		}
+		fi, err := os.Lstat(filepath.Join(filepath.Dir(path), n))
+		if err != nil {
+			continue // gone: never recorded, so never dismisses
+		}
+		if d, i, ok := identity(fi); ok && (d != dev || i != ino) {
+			out[n] = [2]uint64{d, i}
+		}
+	}
+	return out, nil
 }
 
 // foldName is a name as APFS compares it: NFC, Unicode case folded.

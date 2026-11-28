@@ -1171,7 +1171,7 @@ func TestLeftovers_RelistKnowsAnotherSpellingAndALinkedPath(t *testing.T) {
 		filepath.Join(dir, "cafe"):        false, // another name
 		filepath.Join(other, "café"):      false, // another directory
 	} {
-		got, err := listedAt([]worktree{{Root: root}}, path, 0, 0, os.Lstat)
+		got, err := listedAt([]worktree{{Root: root}}, path, nil, false, os.Lstat)
 		if err != nil || got != want {
 			t.Fatalf("%q: %v (err %v), want %v", root, got, err, want)
 		}
@@ -1273,7 +1273,7 @@ func TestLeftovers_ContainmentIsDecidedByIdentity(t *testing.T) {
 	if !k.has(registered, dfi) {
 		t.Fatal("the registered folder was not known")
 	}
-	if insideByIdentity(filepath.Join(dir, "Other", "x"), lane, fi) {
+	if q := filepath.Join(dir, "Other", "x"); insideByIdentity(q, resolvePath(q), lane, fi) {
 		t.Fatal("a session folder elsewhere counted as inside")
 	}
 }
@@ -1428,7 +1428,7 @@ func TestLeftovers_SessionFolderThroughALinkInAnotherCase(t *testing.T) {
 	if pathWithin(folder, entry) || pathWithin(resolvePath(folder), entry) {
 		t.Fatal("the spelling already matches: the test proves nothing")
 	}
-	if !insideByIdentity(folder, entry, fi) {
+	if !insideByIdentity(folder, resolvePath(folder), entry, fi) {
 		t.Fatal("the folder through the link was not found inside")
 	}
 }
@@ -1454,21 +1454,22 @@ func TestLeftovers_FoldNameFoldsCase(t *testing.T) {
 	}
 }
 
-// TestLeftovers_RelistOtherSpellingOfAnotherFolderIsNotIt: on a
-// case-sensitive volume a registered Lane/wt is another folder than the
-// moved lane — simulated by an Lstat that gives Lane another identity:
-// not listed, so the removal is not put back for ever. Lane absent, or
-// Lane being the moved entry itself, still counts as listed.
+// TestLeftovers_RelistOtherSpellingOfAnotherFolderIsNotIt: after the
+// move, a registered Lane/wt dismisses the moved lane only on a
+// case-sensitive volume and only when Lane was recorded before the move
+// as an entry of its own and still is that entry. A Lane recreated after
+// the move (never recorded, or recorded as another identity), any answer
+// on a case-insensitive volume, or Lane absent stays "listed" (put back).
 func TestLeftovers_RelistOtherSpellingOfAnotherFolderIsNotIt(t *testing.T) {
 	t.Parallel()
 	_, dir := newLeftoverFixture(t)
-	moved := leftoverDirAt(t, dir, "moved-away", leftoverOld)
 	other := leftoverDirAt(t, dir, "other", leftoverOld)
-	mfi, err := os.Lstat(moved)
+	recreated := leftoverDirAt(t, dir, "recreated", leftoverOld)
+	ofi, err := os.Lstat(other)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev, ino, _ := identity(mfi)
+	odev, oino, _ := identity(ofi)
 	path := filepath.Join(dir, "lane")
 	registered := filepath.Join(dir, "Lane")
 	list := []worktree{{Root: filepath.Join(registered, "wt")}}
@@ -1483,11 +1484,91 @@ func TestLeftovers_RelistOtherSpellingOfAnotherFolderIsNotIt(t *testing.T) {
 			return os.Lstat(p)
 		}
 	}
-	for target, want := range map[string]bool{other: false, "": true, moved: true} {
-		got, err := listedAt(list, path, dev, ino, as(target))
-		if err != nil || got != want {
-			t.Fatalf("Lane as %q: %v (err %v), want %v", target, got, err, want)
+	recorded := map[string][2]uint64{"Lane": {odev, oino}}
+	for _, c := range []struct {
+		name          string
+		alternates    map[string][2]uint64
+		caseSensitive bool
+		lane          string
+		want          bool
+	}{
+		{"recorded, still that entry, case-sensitive", recorded, true, other, false},
+		{"recreated after the move: never recorded", nil, true, recreated, true},
+		{"recreated after the move: another identity", recorded, true, recreated, true},
+		{"case-insensitive volume", recorded, false, other, true},
+		{"gone", recorded, true, "", true},
+	} {
+		got, err := listedAt(list, path, c.alternates, c.caseSensitive, as(c.lane))
+		if err != nil || got != c.want {
+			t.Fatalf("%s: %v (err %v), want %v", c.name, got, err, c.want)
 		}
+	}
+}
+
+// TestLeftovers_DistinctSpellingsAreRecorded: the entries of other
+// spellings of a name are recorded with their identity; the entry itself
+// and unrelated names are not. On a volume that folds case there are none.
+func TestLeftovers_DistinctSpellingsAreRecorded(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	lane := leftoverDirAt(t, dir, "lane", leftoverOld)
+	leftoverDirAt(t, dir, "lame", leftoverOld)
+	fi, err := os.Lstat(lane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, _ := identity(fi)
+	got, err := distinctSpellings(lane, dev, ino)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caseInsensitive(t, dir) {
+		if len(got) != 0 {
+			t.Fatalf("other spellings on a case-insensitive volume: %v", got)
+		}
+		return
+	}
+	upper := leftoverDirAt(t, dir, "Lane", leftoverOld)
+	ufi, _ := os.Lstat(upper)
+	udev, uino, _ := identity(ufi)
+	if got, _ = distinctSpellings(lane, dev, ino); len(got) != 1 || got["Lane"] != [2]uint64{udev, uino} {
+		t.Fatalf("recorded %v", got)
+	}
+}
+
+// TestLeftovers_NameRecreatedAfterTheMoveKeepsTheTrash: git registers LANE
+// and something recreates that name right after the move (a volume that
+// folds case): the re-list never dismisses it, so the trash is not
+// deleted — the move back is refused by the new entry and the item fails.
+func TestLeftovers_NameRecreatedAfterTheMoveKeepsTheTrash(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	if !caseInsensitive(t, dir) {
+		t.Skip("a case-sensitive filesystem")
+	}
+	leftoverDirAt(t, dir, "lane", leftoverOld)
+	key := leftoverOf(t, sweepPlan(t, f), "lane").Key
+	g := &registeringGit{}
+	f.git = g
+	upper := filepath.Join(dir, "LANE")
+	res := f.apply(Request{Sweep: true}, []string{key}, func(d *Deps) {
+		d.leftoverRenaming = func(string) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.extra = "worktree " + filepath.Join(upper, "wt") + "\nHEAD " + strings.Repeat("0", 40) + "\ndetached\n\n"
+			g.onList = func() { writeFile(t, filepath.Join(upper, "wt", "README.md"), "new\n") }
+		}
+	})
+	it := findItem(t, res.Plan, key)
+	if it.Done {
+		t.Fatalf("%+v", it)
+	}
+	left := leftoverTrashIn(t, dir)
+	if len(left) != 1 || !exists(filepath.Join(dir, left[0], "notes.txt")) {
+		t.Fatalf("the trash was deleted: %v", left)
+	}
+	if !exists(filepath.Join(upper, "wt", "README.md")) {
+		t.Fatal("the recreated entry went")
 	}
 }
 
@@ -1560,5 +1641,31 @@ func TestLeftovers_MountedVolumeInsideFailsTheItem(t *testing.T) {
 	}
 	if exists(filepath.Join(trash, "notes.txt")) || exists(filepath.Join(trash, "other")) {
 		t.Fatal("the rest of the leftover stayed")
+	}
+}
+
+// TestLeftovers_SessionFolderIsResolvedOnce: a live session's folder is
+// resolved once per evaluation, however many leftovers L3 looks at.
+func TestLeftovers_SessionFolderIsResolvedOnce(t *testing.T) {
+	t.Parallel()
+	_, dir := newLeftoverFixture(t)
+	first := leftoverDirAt(t, dir, "first", leftoverOld)
+	second := leftoverDirAt(t, dir, "second", leftoverOld)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(first, link); err != nil {
+		t.Fatal(err)
+	}
+	b := &builder{}
+	if got := b.resolvedFolder(42, link); got != first {
+		t.Fatalf("resolved %q", got)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.resolvedFolder(42, link); got != first {
+		t.Fatalf("resolved again: %q", got)
 	}
 }

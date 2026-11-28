@@ -2,30 +2,15 @@
 
 package sessioncleanup
 
-import (
-	"errors"
-	"io/fs"
-	"os"
+import "errors"
 
-	"golang.org/x/sys/unix"
-)
+// errLeftoversUnsupported: without an atomic no-replace rename the
+// removal of a leftover (its move to the trash, putting it back, the
+// marker's publish) could replace someone's entry, so it is refused.
+var errLeftoversUnsupported = errors.New("removing leftovers is not supported on this platform")
 
-// renameNoReplace renames from to to, failing when to exists. Without an
-// exclusive rename the check and the rename are two steps; to is a fresh
-// random trash name, so nothing else is expected there.
-func renameNoReplace(from, to string) error {
-	if _, err := os.Lstat(to); !errors.Is(err, fs.ErrNotExist) {
-		return &os.LinkError{Op: "rename", Old: from, New: to, Err: fs.ErrExist}
-	}
-	return os.Rename(from, to) //nolint:wrapcheck // callers name the move
-}
+func renameNoReplace(string, string) error { return errLeftoversUnsupported }
 
-// renameAtNoReplace renames from to to, both in the directory fd, failing
-// when to exists (two steps, as renameNoReplace).
-func renameAtNoReplace(fd int, from, to string) error {
-	var st unix.Stat_t
-	if err := unix.Fstatat(fd, to, &st, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
-		return unix.EEXIST
-	}
-	return unix.Renameat(fd, from, fd, to) //nolint:wrapcheck // callers name the move
-}
+func renameAtNoReplace(int, string, string) error { return errLeftoversUnsupported }
+
+func volumeCaseSensitive(string) bool { return false }

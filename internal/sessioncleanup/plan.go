@@ -167,6 +167,9 @@ type builder struct {
 	// known indexes the listed roots for the leftover read (gitKnows);
 	// nil = not built yet.
 	known *knownPaths
+	// resolvedFolders caches each live session's resolved folder_path for
+	// the leftover catch L3 (resolvedFolder).
+	resolvedFolders map[int64]string
 
 	// After the worktree pass: where each branch is checked out, and the
 	// subset of worktrees that stay.

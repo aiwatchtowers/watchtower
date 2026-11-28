@@ -13,3 +13,6 @@ func renameNoReplace(from, to string) error {
 func renameAtNoReplace(fd int, from, to string) error {
 	return unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE) //nolint:wrapcheck // callers name the move
 }
+
+// volumeCaseSensitive: Linux filesystems tell names apart by case.
+func volumeCaseSensitive(string) bool { return true }
