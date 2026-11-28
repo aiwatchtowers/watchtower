@@ -338,7 +338,7 @@ func TestInboxSource_AnOversizedCardFallsBack(t *testing.T) {
 		return api.Feed{V: 1, Folders: []api.Folder{{ID: 1}}, Cards: []api.Card{
 			{ID: "a1", FolderID: 1, CardKind: api.CardApprovalNative, Title: strings.Repeat("t", 500), Stamp: "2026-11-16T10:00:00Z",
 				Unread: true, Priority: "high", ContentHash: "sha", Actions: []api.CardAction{}, RefFacts: []api.RefFacts{},
-				Approval: &api.Approval{Tool: "send", Summary: huge, Error: huge}},
+				Waiting: 1, Group: api.GroupWaiting, Approval: &api.Approval{Tool: "send", Summary: huge, Error: huge}},
 			{ID: "o2", FolderID: 1, CardKind: api.CardArtifact, Title: "small", Actions: []api.CardAction{}, RefFacts: []api.RefFacts{}},
 		}}, nil
 	}
@@ -354,7 +354,8 @@ func TestInboxSource_AnOversizedCardFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.CardKind != api.CardNotice || c.Approval != nil || c.Body != inboxfeed.TooLargeSentence ||
-		c.ContentHash != "sha" || c.FolderID != 1 || !c.Unread || c.Priority != "high" || len([]rune(c.Title)) != fallbackTitleChars {
+		c.ContentHash != "sha" || c.FolderID != 1 || !c.Unread || c.Priority != "high" || len([]rune(c.Title)) != fallbackTitleChars ||
+		c.Waiting != 1 || c.Group != api.GroupWaiting {
 		t.Fatalf("fallback %+v", c)
 	}
 }

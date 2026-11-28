@@ -69,15 +69,15 @@ func loadCases(t testing.TB) []feedCase {
 	return cases
 }
 
-// buildCase builds c's seed at c's moment with req in place of its own
-// options (its steps are not made), built_at blank.
-func buildCase(t testing.TB, c feedCase, req api.FeedRequest) api.Feed {
+// buildCase builds c on d (seeded with c's seed) at c's moment with req in
+// place of its own options (its steps are not made), built_at blank.
+func buildCase(t testing.TB, d *db.DB, c feedCase, req api.FeedRequest) api.Feed {
 	t.Helper()
 	now, err := time.Parse(time.RFC3339, c.Now)
 	if err != nil {
 		t.Fatalf("%s: now: %v", c.Name, err)
 	}
-	feed, err := Build(context.Background(), seeded(t, c.Seed), Options{
+	feed, err := Build(context.Background(), d, Options{
 		Folder: req.Folder, Limit: req.Limit, Clip: req.Clip, Day: req.Day, TZ: req.TZ,
 		Now: now.UTC(), DisabledFeatures: c.DisabledFeatures,
 	})

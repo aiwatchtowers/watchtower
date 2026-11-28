@@ -14,16 +14,18 @@ import (
 // waiting draws exactly what the badge counts.
 func TestFeed_CardWaitingSumsToFolderWaiting(t *testing.T) {
 	for _, c := range loadCases(t) {
-		feed := buildCase(t, c, api.FeedRequest{})
-		sum := map[int64]int{}
-		for _, card := range feed.Cards {
-			sum[card.FolderID] += card.Waiting
-		}
-		for _, f := range feed.Folders {
-			if sum[f.ID] != f.Waiting {
-				t.Errorf("%s folder %d: Σ card.waiting %d, folder.waiting %d", c.Name, f.ID, sum[f.ID], f.Waiting)
+		t.Run(c.Name, func(t *testing.T) {
+			feed := buildCase(t, seeded(t, c.Seed), c, api.FeedRequest{})
+			sum := map[int64]int{}
+			for _, card := range feed.Cards {
+				sum[card.FolderID] += card.Waiting
 			}
-		}
+			for _, f := range feed.Folders {
+				if sum[f.ID] != f.Waiting {
+					t.Errorf("folder %d: Σ card.waiting %d, folder.waiting %d", f.ID, sum[f.ID], f.Waiting)
+				}
+			}
+		})
 	}
 }
 
@@ -137,9 +139,12 @@ func TestFeed_UnknownTZFallsBackToTheTowerZone(t *testing.T) {
 		}
 	}
 	for _, c := range loadCases(t) {
-		if g, w := canonical(t, buildCase(t, c, api.FeedRequest{TZ: "Mars/Base"})), canonical(t, buildCase(t, c, api.FeedRequest{})); g != w {
-			t.Errorf("%s: TZ Mars/Base differs from no TZ\n got: %s\nwant: %s", c.Name, g, w)
-		}
+		t.Run(c.Name, func(t *testing.T) {
+			d := seeded(t, c.Seed) // Build writes nothing: both read one seed
+			if g, w := canonical(t, buildCase(t, d, c, api.FeedRequest{TZ: "Mars/Base"})), canonical(t, buildCase(t, d, c, api.FeedRequest{})); g != w {
+				t.Errorf("TZ Mars/Base differs from no TZ\n got: %s\nwant: %s", g, w)
+			}
+		})
 	}
 }
 
@@ -163,6 +168,12 @@ func TestFeed_RootOrderGroupThenKindThenStamp(t *testing.T) {
 		// The reminder is newer than the approval and the Waiting for me card newer than both.
 		`INSERT INTO agent_actions (id, tool, args_json, reason, status, created_at, decided_at, applied_at, context_type, context_id) VALUES (1, 'create_target', '{"text":"Fix"}', 'Fix it', 'pending', '2026-11-16T06:00:00Z', '', '', '', '')`,
 		"INSERT INTO reminders (id, note, remind_at, created_at) VALUES (1, 'Due', '2026-11-16T11:00:00Z', '2026-11-16T09:00:00Z')",
+		// A second due reminder the needs-approval recipe draws (o102, an
+		// artifact card with no kind of its own): a reminder, newest of all.
+		"INSERT INTO automations (id, slug, scope, path, name, enabled, disabled_reason, origin, builtin_id) VALUES (10, 'needs-approval', 'personal', '/recipes/needs-approval.md', 'Needs approval', 1, '', 'builtin', 'needs-approval')",
+		"INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (10, 10, 'event', 'succeeded')",
+		"INSERT INTO reminders (id, note, remind_at, created_at) VALUES (2, 'Recipe due', '2026-11-16T10:30:00Z', '2026-11-16T09:00:00Z')",
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, priority, created_at, output_key, content_hash, written_at, changed_at, blocks_json) VALUES (102, 10, 10, 'inbox', 'Approve reminder:2', 'Approve it.', 'medium', '2026-11-16T11:40:00Z', 'reminder:2', 'h102', '2026-11-16T11:40:00Z', '2026-11-16T11:40:00Z', '{"v":1,"blocks":[{"type":"list","rows":[{"title":"Row 0","ref":{"kind":"reminder","id":2}}]}]}')`,
 	})
 	feed, err := Build(context.Background(), d, Options{Now: testNow})
 	if err != nil {
@@ -172,7 +183,7 @@ func TestFeed_RootOrderGroupThenKindThenStamp(t *testing.T) {
 	for _, c := range feed.Cards {
 		got = append(got, c.ID)
 	}
-	want := []string{"a1", "r1", "o1", "o3", "o2", "o4", TracksCardID}
+	want := []string{"a1", "o102", "r1", "o1", "o3", "o2", "o4", TracksCardID}
 	if !slices.Equal(got, want) {
 		t.Fatalf("root order %v, want %v", got, want)
 	}
@@ -183,7 +194,6 @@ func TestFeed_RootOrderGroupThenKindThenStamp(t *testing.T) {
 // unreadable stamp is earlier — never dropped. Feed case
 // group_future_and_blank_stamp pins the same through Build.
 func TestCardGroup_FutureBlankAndUnreadableStamps(t *testing.T) {
-	today, tomorrow := dayBounds(testNow)
 	for stamp, want := range map[string]api.CardGroup{
 		"2026-11-16T18:00:00Z": api.GroupToday,
 		"2026-11-16T00:00:00Z": api.GroupToday,
@@ -192,11 +202,63 @@ func TestCardGroup_FutureBlankAndUnreadableStamps(t *testing.T) {
 		"":                     api.GroupEarlier,
 		"not a time":           api.GroupEarlier,
 	} {
-		if g := cardGroup(api.Card{Stamp: stamp}, today, tomorrow); g != want {
+		if g := cardGroup(api.Card{Stamp: stamp}, testNow); g != want {
 			t.Errorf("stamp %q: %q, want %q", stamp, g, want)
 		}
 	}
-	if g := cardGroup(api.Card{Stamp: "", Waiting: 1}, today, tomorrow); g != api.GroupWaiting {
+	if g := cardGroup(api.Card{Stamp: "", Waiting: 1}, testNow); g != api.GroupWaiting {
 		t.Errorf("a waiting card with no stamp: %q, want waiting", g)
+	}
+}
+
+// TestCardGroup_MidnightDSTJump: in America/Santiago 2026-09-06 begins at
+// 01:00 (00:00 is skipped); a card at 00:30 UTC-4 the day before stays
+// earlier and every hour of the 6th is today.
+func TestCardGroup_MidnightDSTJump(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Skipf("no zone data: %v", err)
+	}
+	day := time.Date(2026, 9, 6, 12, 0, 0, 0, santiago)
+	if _, off := time.Date(2026, 9, 6, 1, 0, 0, 0, santiago).Zone(); off != -3*3600 {
+		t.Fatalf("zone data has no midnight jump on 2026-09-06 (offset %d)", off)
+	}
+	for stamp, want := range map[string]api.CardGroup{
+		"2026-09-06T04:00:00Z": api.GroupToday,   // 01:00 -03, the day's first instant
+		"2026-09-07T02:59:59Z": api.GroupToday,   // 23:59:59 -03
+		"2026-09-06T03:59:59Z": api.GroupEarlier, // 23:59:59 -04 on the 5th
+		"2026-09-07T03:00:00Z": api.GroupEarlier, // 00:00 -03 on the 7th
+	} {
+		if g := cardGroup(api.Card{Stamp: stamp}, day); g != want {
+			t.Errorf("stamp %s: %q, want %q", stamp, g, want)
+		}
+	}
+}
+
+// TestFeed_ClientZoneOnlyGroups: the client's zone moves the groups only; a
+// date-only snooze is still read in the tower's zone. At 20:00 UTC the
+// tower (UTC) is on the 16th and a Tokyo client on the 17th: an idea
+// snoozed until the 17th still sleeps, so its row does not wait.
+func TestFeed_ClientZoneOnlyGroups(t *testing.T) {
+	d := seeded(t, []string{
+		"INSERT INTO automations (id, slug, scope, path, name, enabled, disabled_reason, origin, builtin_id) VALUES (1, 'digest', 'personal', '/recipes/digest.md', 'Digest', 1, '', 'owner', NULL)",
+		"INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')",
+		"INSERT INTO ideas (id, kind, title, status, snooze_until, updated_at) VALUES (1, 'idea', 'Later', 'proposed', '2026-11-17', '2026-11-15T09:00:00Z')",
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, priority, created_at, blocks_json, content_hash) VALUES (1, 1, 1, 'inbox', 'Ideas', 'x', 'medium', '2026-11-16T14:00:00Z', '{"v":1,"blocks":[{"type":"list","rows":[{"title":"Later","ref":{"kind":"idea","id":1}}]}]}', 'h')`,
+	})
+	now := time.Date(2026, 11, 16, 20, 0, 0, 0, time.UTC)
+	for _, tz := range []string{"", "Asia/Tokyo"} {
+		feed, err := Build(context.Background(), d, Options{Now: now, TZ: tz})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitGroups(feed)["o1"]
+		want := waitGroup{0, api.GroupToday}
+		if tz == "Asia/Tokyo" {
+			want.group = api.GroupEarlier // the card is 23:00 on the 16th there, now the 17th
+		}
+		if got != want {
+			t.Errorf("TZ %q: o1 waiting %d group %q, want %d %q", tz, got.waiting, got.group, want.waiting, want.group)
+		}
 	}
 }

@@ -499,8 +499,8 @@ public struct Card: Codable, Hashable, Sendable {
         self.unread = try container.decode(Bool.self, forKey: .unread)
         self.priority = try container.decode(String.self, forKey: .priority)
         self.pinned = try container.decode(Bool.self, forKey: .pinned)
-        self.waiting = try container.decode(Int.self, forKey: .waiting)
-        self.group = try container.decode(CardGroup.self, forKey: .group)
+        self.waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+        self.group = try container.decodeIfPresent(CardGroup.self, forKey: .group) ?? CardGroup(rawValue: "")
         self.automation = try container.decodeIfPresent(CardAutomation.self, forKey: .automation)
         self.blocks = try container.decode(String.self, forKey: .blocks)
         self.body = try container.decode(String.self, forKey: .body)
@@ -511,6 +511,37 @@ public struct Card: Codable, Hashable, Sendable {
         self.refFacts = try container.decodeIfPresent([RefFacts].self, forKey: .refFacts) ?? []
         self.approval = try container.decodeIfPresent(Approval.self, forKey: .approval)
         self.legacy = try container.decodeIfPresent(LegacySection.self, forKey: .legacy)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.folderID, forKey: .folderID)
+        try container.encode(self.cardKind, forKey: .cardKind)
+        try container.encode(self.title, forKey: .title)
+        try container.encode(self.sourceLine, forKey: .sourceLine)
+        try container.encode(self.preview, forKey: .preview)
+        try container.encode(self.stamp, forKey: .stamp)
+        try container.encode(self.living, forKey: .living)
+        try container.encode(self.unread, forKey: .unread)
+        try container.encode(self.priority, forKey: .priority)
+        try container.encode(self.pinned, forKey: .pinned)
+        if self.waiting != 0 {
+            try container.encode(self.waiting, forKey: .waiting)
+        }
+        if self.group != CardGroup(rawValue: "") {
+            try container.encode(self.group, forKey: .group)
+        }
+        try container.encodeIfPresent(self.automation, forKey: .automation)
+        try container.encode(self.blocks, forKey: .blocks)
+        try container.encode(self.body, forKey: .body)
+        try container.encode(self.bodyClipped, forKey: .bodyClipped)
+        try container.encode(self.link, forKey: .link)
+        try container.encode(self.contentHash, forKey: .contentHash)
+        try container.encode(self.actions, forKey: .actions)
+        try container.encode(self.refFacts, forKey: .refFacts)
+        try container.encodeIfPresent(self.approval, forKey: .approval)
+        try container.encodeIfPresent(self.legacy, forKey: .legacy)
     }
 }
 

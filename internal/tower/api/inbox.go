@@ -152,11 +152,14 @@ type Card struct {
 	// Waiting is the card's share of its folder's Waiting: 1 for an open
 	// approval or a due reminder, an artifact's rows whose record waits on
 	// the owner, 0 for every other card. The folder's cards sum to it.
-	Waiting int `json:"waiting"`
+	// Omitted when 0; swift:"zero" keeps it non-optional in Swift with a
+	// missing key read as 0, so a card from a tower that predates it decodes.
+	Waiting int `json:"waiting,omitempty" swift:"zero"`
 	// Group is where the card is drawn: waiting while Waiting > 0, else
 	// today when its Stamp falls on the client's today (FeedRequest.TZ),
-	// else earlier.
-	Group      CardGroup       `json:"group"`
+	// else earlier. Tolerant as Waiting is: a missing key decodes as ""
+	// (Swift .unknown("")).
+	Group      CardGroup       `json:"group,omitempty" swift:"zero"`
 	Automation *CardAutomation `json:"automation,omitempty"`
 	// Blocks is the stored block document, or "" for a markdown card.
 	Blocks string `json:"blocks"`

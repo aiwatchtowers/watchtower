@@ -92,6 +92,8 @@ func (s *snapshot) approvalCard(a approval, folder int64) api.Card {
 		c.Title, c.Unread = approvalTitle(o), true
 		if o.Kind == db.ApprovalKindAction {
 			c.Approval = s.approvalOf(actionRowOfOpen(o))
+		} else {
+			s.recipeReminders[c.ID] = true
 		}
 	case o.Kind == db.ApprovalKindReminder:
 		c = s.reminderCard(o, folder)

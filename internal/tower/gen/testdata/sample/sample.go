@@ -23,17 +23,20 @@ type Inner struct {
 // Sample uses every mapping rule.
 type Sample struct {
 	Base
-	ID      string          `json:"id"`
-	Count   int             `json:"count"`
-	Big     int64           `json:"big"`
-	Ratio   float64         `json:"ratio"`
-	Done    bool            `json:"done"`
-	Parent  *Inner          `json:"parent"`
-	Note    string          `json:"note,omitempty"`
-	Tags    []string        `json:"tags"`
-	Scores  map[string]int  `json:"scores"`
-	Inner   Inner           `json:"inner"`
-	Mood    Mood            `json:"mood"`
-	Extra   json.RawMessage `json:"extra,omitempty"`
-	Skipped string          `json:"-"`
+	ID     string          `json:"id"`
+	Count  int             `json:"count"`
+	Big    int64           `json:"big"`
+	Ratio  float64         `json:"ratio"`
+	Done   bool            `json:"done"`
+	Parent *Inner          `json:"parent"`
+	Note   string          `json:"note,omitempty"`
+	Tags   []string        `json:"tags"`
+	Scores map[string]int  `json:"scores"`
+	Inner  Inner           `json:"inner"`
+	Mood   Mood            `json:"mood"`
+	Extra  json.RawMessage `json:"extra,omitempty"`
+	// Level and Feel are tolerant: absent decodes as zero, zero is left out.
+	Level   int    `json:"level,omitempty" swift:"zero"`
+	Feel    Mood   `json:"feel,omitempty" swift:"zero"`
+	Skipped string `json:"-"`
 }

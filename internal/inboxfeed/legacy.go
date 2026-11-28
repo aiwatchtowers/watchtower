@@ -87,13 +87,14 @@ type message struct {
 	Stamp                               time.Time
 }
 
-// readLegacy reads the legacy entries at now; disabled are the features
+// readLegacy reads the legacy entries at now; day is now in the client's
+// zone, whose date is the Morning brief's today; disabled are the features
 // turned off.
-func readLegacy(ctx context.Context, tx *sql.Tx, now time.Time, disabled func(string) bool, standIn bool) (legacy, error) {
+func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled func(string) bool, standIn bool) (legacy, error) {
 	var l legacy
-	y, m, d := now.Date()
-	l.startOfDay = time.Date(y, m, d, 0, 0, 0, 0, now.Location())
-	l.today = now.Format("2006-01-02")
+	y, m, d := day.Date()
+	l.startOfDay = time.Date(y, m, d, 0, 0, 0, 0, day.Location())
+	l.today = day.Format("2006-01-02")
 	var err error
 	if l.days, err = readDays(ctx, tx); err != nil {
 		return l, err

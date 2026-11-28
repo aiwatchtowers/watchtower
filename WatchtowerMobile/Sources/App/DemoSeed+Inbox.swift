@@ -8,8 +8,8 @@ import WatchtowerSync
 extension DemoSeed {
     /// The demo hub's Inbox as the hub publishes it (`inbox_folder` and `inbox_card` records, the generated
     /// `Folder` and `Card` JSON): the root with Waiting for me (three rows wait), the legacy entries (Morning
-    /// brief, Track my threads, Idea finder) and an automation's card; Needs approval with two proposals waiting,
-    /// a failed one and a reminder; the owner's folders (Release acme 2.0 with QA under it, Blockers, Team); an
+    /// brief, Track my threads, Idea finder) and an automation's card; Needs approval with four approvals waiting (two proposals,
+    /// a failed one and a due reminder); the owner's folders (Release acme 2.0 with QA under it, Blockers, Team); an
     /// artifact with every block kind across two cards, and one this build cannot read. Neutral samples only.
     enum Inbox {
         static let rootID: Int64 = 1
@@ -58,7 +58,7 @@ extension DemoSeed {
         static func folders() -> [Folder] {
             [
                 folder(rootID, .root, "Inbox", parent: nil, position: 0, count: 5, waiting: 3),
-                folder(approvalsID, .approvals, "Needs approval", parent: rootID, position: 0, count: 4, waiting: 2),
+                folder(approvalsID, .approvals, "Needs approval", parent: rootID, position: 0, count: 4, waiting: 4),
                 folder(releaseID, .owner, "Release acme 2.0", icon: "flag", parent: rootID, position: 1, count: 2),
                 folder(blockersID, .owner, "Blockers", icon: "shippingbox", parent: rootID, position: 2, count: 1),
                 folder(teamID, .owner, "Team", icon: "person.2", parent: rootID, position: 3, count: 0),
@@ -270,7 +270,7 @@ extension DemoSeed {
                 ),
                 card(
                     "a103", approvalsID, .approvalNative, "Create a Linear issue", source: "ϟ Triage", at: now.addingTimeInterval(-5_400),
-                    hash: "args-103",
+                    waiting: 1, hash: "args-103",
                     approval: approval(
                         "create_linear_issue", "Create a Linear issue", "Checklist link broken on the release page", "args-103",
                         status: "failed", error: "the team was archived",
@@ -278,7 +278,7 @@ extension DemoSeed {
                 ),
                 card(
                     "r104", approvalsID, .reminder, "Answer colleague A about the budget", source: "Reminder", at: day.addingTimeInterval(14 * 3_600),
-                    preview: "Answer colleague A about the budget", link: "https://example.com/acme/thread/budget",
+                    waiting: 1, preview: "Answer colleague A about the budget", link: "https://example.com/acme/thread/budget",
                     refs: [ref(.reminder, 104, waits: true)]
                 )
             ]

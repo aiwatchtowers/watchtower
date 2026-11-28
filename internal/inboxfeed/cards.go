@@ -219,14 +219,13 @@ func (s *snapshot) cards(f folderRow) []api.Card {
 			out = append(out, s.artifactCard(o, f.ID))
 		}
 	}
-	today, tomorrow := dayBounds(s.now)
 	for i := range out {
-		out[i].Group = cardGroup(out[i], today, tomorrow)
+		out[i].Group = cardGroup(out[i], s.day)
 	}
 	if f.Kind != api.FolderApprovals {
 		// An owner folder holds artifacts only, so sortRoot is its
 		// (group, Stamp) order.
-		sortRoot(out)
+		sortRoot(out, s.waitingKindRank)
 	}
 	return out
 }

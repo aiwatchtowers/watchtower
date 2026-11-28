@@ -21,7 +21,8 @@ Stage 1 of #1170 (spec `docs/superpowers/specs/2026-11-15-mobile-inbox-design.md
   - An owner folder lists its artifacts by `group`, each newest `stamp` first.
 - **Waiting and group** (`groups.go`, `TestFeed_*` in `groups_test.go`):
   - `waiting` is the card's share of its folder's `waiting`: 1 for an open approval (native or the recipe's card, whatever rows that artifact holds), an artifact's rows whose record waits on the owner, 0 for every other card (notices, settled rows, legacy cards). A folder's cards sum to its `waiting` on every feed case (`TestFeed_CardWaitingSumsToFolderWaiting`).
-  - `group` is `waiting` while `waiting > 0`, else `today` when the `stamp` falls on today in `Options.Now`'s zone, else `earlier` (a later day and an unreadable stamp included; nothing is dropped). `FeedRequest.tz` (an IANA name) is the client's zone: `Build` reads `Now` in it; `""` or an unknown name keeps the tower's zone.
+  - `group` is `waiting` while `waiting > 0`, else `today` when the `stamp`'s date in the client's zone is today's date there (dates, not day bounds, so a midnight DST jump moves nothing), else `earlier` (a later day and an unreadable stamp included; nothing is dropped). `FeedRequest.tz` (an IANA name) is the client's zone; `""` or an unknown name is the tower's.
+  - On the wire both are `omitempty` with `swift:"zero"`: the generated Swift keeps them non-optional, reads a missing key (an older tower, a cached hub record) as `0` and `.unknown("")`, and leaves a zero out on encode.
   - `pinned` stays on the wire; the order no longer reads it.
   - The artifacts of the `needs-approval` built-in are left out of every folder: they are the approvals' cards. Waiting for me's artifacts are left out while the Messages entry stands in for it or while it is turned off.
 - **Link.** An artifact card's `link` is its own link (`automation_outputs.link`), the Mac's common-row Open; `""` on every other card.
@@ -104,8 +105,8 @@ Each card's own time places it among the root's artifacts. The Mac keeps drawing
 - `Clip` clips each `body` to `ClipBytes` (16 KB) on a rune boundary and sets `body_clipped`.
 - `Day` (`FeedRequest.day`) is a Morning brief day the client has open: a route to an older, read day asks for it, and the root lists it while it has a briefing or a day plan (`TestLegacy_OpenDayListedOnlyWithARecord`). A day with neither stays unlisted, so the Mac selects nothing: it never lists a row Go did not list.
 - `DisabledFeatures` are the feature ids the config has off: the Mac's own feature list (`features list --json` reports them as `disabled`). Four matter: attention detection (`secretary-inbox`, config key `inbox.enabled`), `approval-cards` (off, every approval draws natively), and `briefing` with `day-plan` (both off, no placeholder day). When it is off, Waiting for me is turned off whatever its row says, as `InboxFolderQueries.waitingForMe(featureOn:)` has it: its artifacts are not shown and nothing counts for it, the Messages stand-in included. The owner's off wins over a stop by the daemon.
-- `Now` is the moment the feed is read. Its location is used for an idea's "not now" day (a date-only value the owner's zone wrote), Watchman's nights and the day `group` calls today.
-- `TZ` (`FeedRequest.tz`) is the client's zone: `Build` reads `Now` in it when `time.LoadLocation` knows it.
+- `Now` is the moment the feed is read. Its location (the tower's zone) is used for the date-only values the read compares (an idea's "not now" day and snooze day, which the owner's zone wrote) and Watchman's nights.
+- `TZ` (`FeedRequest.tz`) is the client's zone, used only for the day `group` calls today and the Morning brief's today (`TestFeed_ClientZoneOnlyGroups`); `""` or a name `time.LoadLocation` does not know is `Now`'s zone.
 
 ## Screen commands (`RegisterScreens`)
 
