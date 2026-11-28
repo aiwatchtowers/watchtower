@@ -1116,20 +1116,34 @@ final class UpdateService {
     }
 
     /// `/bin/sh` arguments for the relaunch waiter: poll for `pid`'s exit (at
-    /// most `relaunchWaiterTicks` × 0.2 s), then `open` the app. The app has
-    /// exited by the time anything goes wrong here, so a timeout or a failed
-    /// `open` goes to the system log (`log show --predicate 'senderImagePath
-    /// ENDSWITH "logger"'`, tag `watchtower-update`) instead of /dev/null.
+    /// most `relaunchWaiterTicks` × 0.2 s), then `open` the app, retrying up
+    /// to `relaunchOpenAttempts` times `relaunchOpenRetryDelay` apart. The
+    /// retry covers LaunchServices lagging behind the exit: for a moment after
+    /// `kill -0` fails it still lists the old process, so `open` sends it a
+    /// reopen event instead of launching, gets procNotFound (-600) and exits 1
+    /// — the app then never came back. The app has exited by the time anything
+    /// goes wrong here, so a timeout or a failed `open` goes to the system log
+    /// (`log show --predicate 'process == "logger"'`, tag `watchtower-update`)
+    /// instead of /dev/null.
     nonisolated static func relaunchWaiterArguments(pid: pid_t, appPath: String) -> [String] {
         let log = "/usr/bin/logger -t \(relaunchLogTag)"
         let script = "i=0; while kill -0 \(pid) 2>/dev/null; do "
             + "i=$((i+1)); if [ \"$i\" -ge \(relaunchWaiterTicks) ]; then "
             + "\(log) \"relaunch waiter gave up: the app did not quit\"; exit 0; fi; sleep 0.2; done; "
-            + "/usr/bin/open \"\(shellEscape(appPath))\" || \(log) \"relaunch failed: open exited $?\""
+            + "n=0; until /usr/bin/open \"\(shellEscape(appPath))\"; do rc=$?; n=$((n+1)); "
+            + "if [ \"$n\" -ge \(relaunchOpenAttempts) ]; then "
+            + "\(log) \"relaunch failed: open exited $rc after $n attempts\"; exit 0; fi; "
+            + "\(log) \"relaunch: open exited $rc, retrying\"; sleep \(relaunchOpenRetryDelay); done"
         return ["-c", script]
     }
 
     nonisolated static let relaunchLogTag = "watchtower-update"
+
+    /// How many times the waiter runs `open` before giving up (5 s in all).
+    nonisolated static let relaunchOpenAttempts = 10
+
+    /// Seconds between the waiter's `open` attempts, as `sleep` takes them.
+    nonisolated static let relaunchOpenRetryDelay = "0.5"
 
     /// Escape a string for safe use inside double-quoted shell strings.
     /// Only the four characters special inside double quotes need escaping: " \ ` $
