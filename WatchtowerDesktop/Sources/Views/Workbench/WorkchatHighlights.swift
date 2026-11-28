@@ -43,10 +43,12 @@ final class WorkchatHighlights {
         let indexFiles: [String]
     }
 
-    /// A lookup's answer: the file list it read is not kept.
+    /// A lookup's answer: the file list it read is not kept. `notInIndex`: a bare name with no unique index hit,
+    /// which only an index change can turn into a hit (a disk-check miss of an indexed file is asked again).
     private struct Answer {
         let file: String?
         let stamp: Stamp
+        var notInIndex = false
     }
 
     /// The last answer per path asked. Observed: an answer landing re-renders the feed.
@@ -75,9 +77,9 @@ final class WorkchatHighlights {
         let shown = answer?.file != nil
         let stamp = Stamp(epoch: epoch, revision: revision)
         if answer?.stamp == stamp || newest[key]?.stamp == stamp { return shown }
-        // A bare name answers from the index alone: its miss stands until the index changes, so a new dialog entry
-        // does not walk the file list again for every dotted word of the feed (`self.view`, `Node.js`).
-        if !path.contains("/"), let answer, answer.file == nil, answer.stamp.revision == revision { return false }
+        // A bare name with no unique index hit stays a miss until the index changes, so a new dialog entry does not
+        // walk the file list again for every dotted word of the feed (`self.view`, `Node.js`).
+        if let answer, answer.notInIndex, answer.stamp.revision == revision { return false }
         let ask = Ask(stamp: stamp, indexFiles: path.contains("/") ? [] : indexFiles())
         if inFlight[key] != nil {
             newest[key] = ask
@@ -90,10 +92,16 @@ final class WorkchatHighlights {
     private func start(_ key: Key, _ ask: Ask) {
         let lookUp = lookUp
         inFlight[key] = Task { [weak self] in
-            let file = await Task.detached(priority: .utility) { await lookUp(key.path, key.root, ask.indexFiles) }.value
+            let (file, notInIndex) = await Task.detached(priority: .utility) {
+                let file = await lookUp(key.path, key.root, ask.indexFiles)
+                let bare = !key.path.contains("/")
+                let notInIndex = file == nil && bare
+                    && Self.uniqueBaseName(key.path, in: ask.indexFiles) == nil
+                return (file, notInIndex)
+            }.value
             guard let self else { return }
             inFlight[key] = nil
-            answers[key] = Answer(file: file, stamp: ask.stamp)
+            answers[key] = Answer(file: file, stamp: ask.stamp, notInIndex: notInIndex)
             if let next = newest.removeValue(forKey: key), next.stamp != ask.stamp { start(key, next) }
         }
     }

@@ -296,6 +296,28 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertEqual(asked.value, 3, "a hit is asked again per entry")
     }
 
+    /// An indexed file that failed the disk check (gone for a moment, an atomic replace) is asked again on the next
+    /// dialog entry, not only when the index changes (verify review).
+    func testABareNameDiskMissIsAskedAgainPerEntry() async {
+        let highlights = WorkchatHighlights()
+        let root = CodeRoot(workbenchID: 1, worktree: URL(fileURLWithPath: "/tmp/wt-a"))
+        let asked = LookupCount()
+        highlights.lookUp = { _, _, _ in
+            asked.increment()
+            return asked.value > 1 ? "S/T.swift" : nil
+        }
+        func resolves(epoch: Int) -> Bool {
+            highlights.resolves("T.swift", messageID: 1, root: root, epoch: epoch, revision: 0,
+                                indexFiles: ["S/T.swift"])
+        }
+        XCTAssertFalse(resolves(epoch: 0))
+        await highlights.lookupsFinished()
+        XCTAssertFalse(resolves(epoch: 1), "the old miss stands while it looks again")
+        await highlights.lookupsFinished()
+        XCTAssertEqual(asked.value, 2)
+        XCTAssertTrue(resolves(epoch: 1), "back on disk: coloured without an index change")
+    }
+
     func testWorkchatSupersededLookupRunsAgain() async {
         let highlights = WorkchatHighlights()
         let lookups = LockedLog()
