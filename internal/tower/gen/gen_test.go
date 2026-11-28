@@ -67,6 +67,30 @@ func TestGenerate_UnsupportedKindsFail(t *testing.T) {
 	}
 }
 
+// swift:"zero" is only for an omitempty, non-pointer scalar or enum: Go
+// must leave the zero out for the Swift side to read a missing key as it.
+func TestGenerate_ZeroTagNeedsAnOmitemptyScalar(t *testing.T) {
+	type NoOmit struct {
+		N int `json:"n" swift:"zero"`
+	}
+	type Pointer struct {
+		N *int `json:"n,omitempty" swift:"zero"`
+	}
+	type Slice struct {
+		S []string `json:"s,omitempty" swift:"zero"`
+	}
+	type OmitZero struct {
+		N int `json:"n,omitzero" swift:"zero"`
+	}
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[NoOmit](), reflect.TypeFor[Pointer](), reflect.TypeFor[Slice](), reflect.TypeFor[OmitZero](),
+	} {
+		if _, err := swiftTypes([]reflect.Type{typ}); err == nil || !strings.Contains(err.Error(), typ.Name()+".") {
+			t.Errorf("%s: err = %v, want one naming the field", typ.Name(), err)
+		}
+	}
+}
+
 // Go writes a nil slice or map without omitempty as null; the generated
 // Swift decodes it (or a missing key) as empty. testdata/sample_nil.json is
 // that Go output, which the Swift NilCollectionsTests decode.

@@ -11,7 +11,7 @@ package extension TestInboxFeeds {
     /// Artifact `o<id>` with `actions` and `refs`.
     static func artifact(_ id: Int64, folder: Int64 = 0, actions: [CardAction] = [], refs: [RefFacts] = []) -> Card {
         Card(id: "o\(id)", folderID: folder, cardKind: .artifact, title: "o\(id)", sourceLine: "", preview: "",
-             stamp: "2026-11-16T10:00:00Z", living: false, unread: true, priority: "medium", pinned: false,
+             stamp: "2026-11-16T10:00:00Z", living: false, unread: true, priority: "medium", pinned: false, waiting: 0, group: .today,
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: actions, refFacts: refs)
     }
 

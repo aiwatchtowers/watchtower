@@ -63,7 +63,7 @@ func (s *snapshot) approvals() []approval {
 // approvalCards are Needs approval's entries, shown in folder: the
 // built-in upgrade notices, then every open approval (native cards above
 // the recipe's), then the settled actions (approved or executing, drawn
-// natively and never counted).
+// natively, never counted and never waiting).
 func (s *snapshot) approvalCards(folder int64) []api.Card {
 	out := make([]api.Card, 0, len(s.notices)+len(s.needs.Open)+len(s.needs.Settled))
 	for _, n := range s.notices {
@@ -80,21 +80,28 @@ func (s *snapshot) approvalCards(folder int64) []api.Card {
 
 // approvalCard is an open approval's card: the recipe's artifact, the
 // native proposal or the native reminder. Every one is unread (the folder
-// row's rule) and titled as the folder row names it.
+// row's rule), titled as the folder row names it, and waits on the owner
+// as one (waitingCounts counts each open approval once, whatever rows a
+// recipe's artifact holds).
 func (s *snapshot) approvalCard(a approval, folder int64) api.Card {
 	o := a.open
-	if a.recipe != nil {
-		c := s.artifactCard(*a.recipe, folder)
+	var c api.Card
+	switch {
+	case a.recipe != nil:
+		c = s.artifactCard(*a.recipe, folder)
 		c.Title, c.Unread = approvalTitle(o), true
 		if o.Kind == db.ApprovalKindAction {
 			c.Approval = s.approvalOf(actionRowOfOpen(o))
+		} else {
+			s.recipeReminders[c.ID] = true
 		}
-		return c
+	case o.Kind == db.ApprovalKindReminder:
+		c = s.reminderCard(o, folder)
+	default:
+		c = s.actionCard(actionRowOfOpen(o), folder)
 	}
-	if o.Kind == db.ApprovalKindReminder {
-		return s.reminderCard(o, folder)
-	}
-	return s.actionCard(actionRowOfOpen(o), folder)
+	c.Waiting = 1
+	return c
 }
 
 // approvalTitle is the folder row's title (InboxFolderEntries.approvalTitle):

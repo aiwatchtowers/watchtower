@@ -8,8 +8,8 @@ import WatchtowerSync
 extension DemoSeed {
     /// The demo hub's Inbox as the hub publishes it (`inbox_folder` and `inbox_card` records, the generated
     /// `Folder` and `Card` JSON): the root with Waiting for me (three rows wait), the legacy entries (Morning
-    /// brief, Track my threads, Idea finder) and an automation's card; Needs approval with two proposals waiting,
-    /// a failed one and a reminder; the owner's folders (Release acme 2.0 with QA under it, Blockers, Team); an
+    /// brief, Track my threads, Idea finder) and an automation's card; Needs approval with four approvals waiting (two proposals,
+    /// a failed one and a due reminder); the owner's folders (Release acme 2.0 with QA under it, Blockers, Team); an
     /// artifact with every block kind across two cards, and one this build cannot read. Neutral samples only.
     enum Inbox {
         static let rootID: Int64 = 1
@@ -58,7 +58,7 @@ extension DemoSeed {
         static func folders() -> [Folder] {
             [
                 folder(rootID, .root, "Inbox", parent: nil, position: 0, count: 5, waiting: 3),
-                folder(approvalsID, .approvals, "Needs approval", parent: rootID, position: 0, count: 4, waiting: 2),
+                folder(approvalsID, .approvals, "Needs approval", parent: rootID, position: 0, count: 4, waiting: 4),
                 folder(releaseID, .owner, "Release acme 2.0", icon: "flag", parent: rootID, position: 1, count: 2),
                 folder(blockersID, .owner, "Blockers", icon: "shippingbox", parent: rootID, position: 2, count: 1),
                 folder(teamID, .owner, "Team", icon: "person.2", parent: rootID, position: 3, count: 0),
@@ -67,7 +67,7 @@ extension DemoSeed {
         }
 
         static func cards(now: Date) -> [InboxCard] {
-            rootCards(now: now) + approvalCards(now: now) + folderCards(now: now)
+            grouped(rootCards(now: now) + approvalCards(now: now) + folderCards(now: now), now: now)
         }
 
         // MARK: The root
@@ -76,7 +76,8 @@ extension DemoSeed {
             [
                 card(
                     waitingForMe, rootID, .artifact, "Waiting for me", source: "Waiting for me", at: now.addingTimeInterval(-360),
-                    living: true, unread: true, pinned: true, blocks: waitingBlocks, refs: waitingRefs
+                    living: true, unread: true, pinned: true, waiting: waitingRefs.filter(\.waits).count, blocks: waitingBlocks,
+                    refs: waitingRefs
                 ),
                 legacyBrief(now: now),
                 card(
@@ -251,32 +252,32 @@ extension DemoSeed {
         // MARK: Needs approval
 
         static func approvalCards(now: Date) -> [InboxCard] {
-            let day = Calendar.current.startOfDay(for: now)
-            return [
+            [
                 card(
                     slackProposal, approvalsID, .approvalNative, "Send a Slack message", source: "to #acme-release · ϟ Release notes · run #4",
-                    at: now.addingTimeInterval(-1_800), hash: "args-101",
+                    at: now.addingTimeInterval(-1_800), waiting: 1, hash: "args-101",
                     approval: approval("send_slack_message", "Send a Slack message", "Release 2.0 is tagged; checklist in the thread.", "args-101",
                                        args: slackArgs("#acme-release", "Release 2.0 is tagged; checklist in the thread."))
                 ),
                 card(
                     replyProposal, approvalsID, .approvalNative, "Reply in #acme-release",
-                    source: "Reply from Waiting for me · \(InboxText.thisIPhone)", at: now.addingTimeInterval(-900), hash: "args-102",
+                    source: "Reply from Waiting for me · \(InboxText.thisIPhone)", at: now.addingTimeInterval(-900), waiting: 1,
+                    hash: "args-102",
                     approval: approval(
                         "send_slack_message", "Reply in #acme-release", "Signing off now — docs link is the only open item…", "args-102",
                         args: slackArgs("#acme-release", "Signing off now — docs link is the only open item…"))
                 ),
                 card(
                     "a103", approvalsID, .approvalNative, "Create a Linear issue", source: "ϟ Triage", at: now.addingTimeInterval(-5_400),
-                    hash: "args-103",
+                    waiting: 1, hash: "args-103",
                     approval: approval(
                         "create_linear_issue", "Create a Linear issue", "Checklist link broken on the release page", "args-103",
                         status: "failed", error: "the team was archived",
                         args: #"{"team": "ACME", "title": "Checklist link broken on the release page"}"#)
                 ),
                 card(
-                    "r104", approvalsID, .reminder, "Answer colleague A about the budget", source: "Reminder", at: day.addingTimeInterval(14 * 3_600),
-                    preview: "Answer colleague A about the budget", link: "https://example.com/acme/thread/budget",
+                    "r104", approvalsID, .reminder, "Answer colleague A about the budget", source: "Reminder", at: now.addingTimeInterval(-3_600),
+                    waiting: 1, preview: "Answer colleague A about the budget", link: "https://example.com/acme/thread/budget",
                     refs: [ref(.reminder, 104, waits: true)]
                 )
             ]
@@ -364,7 +365,7 @@ extension DemoSeed {
                 )
             ]
             return Feed(
-                v: 1, builtAt: stamp(now), folders: [folders()[0], reports], cards: cards,
+                v: 1, builtAt: stamp(now), folders: [folders()[0], reports], cards: grouped(cards, now: now),
                 more: more > 0 ? [FolderMore(folderID: reportsID, count: more)] : nil
             )
         }
@@ -373,6 +374,17 @@ extension DemoSeed {
 
         static func stamp(_ date: Date) -> String {
             date.ISO8601Format()
+        }
+
+        /// `cards` with Go's group: a card that does not wait is today's when its stamp falls on `now`'s day.
+        static func grouped(_ cards: [InboxCard], now: Date) -> [InboxCard] {
+            cards.map { card in
+                var card = card
+                if card.waiting == 0, let at = try? Date(card.stamp, strategy: .iso8601), Calendar.current.isDate(at, inSameDayAs: now) {
+                    card.group = .today
+                }
+                return card
+            }
         }
 
         static func folder(
@@ -421,6 +433,7 @@ extension DemoSeed {
             living: Bool = false,
             unread: Bool = false,
             pinned: Bool = false,
+            waiting: Int = 0,
             automation: CardAutomation? = nil,
             blocks: [[String: Any]] = [],
             rawBlocks: String? = nil,
@@ -435,7 +448,8 @@ extension DemoSeed {
         ) -> InboxCard {
             InboxCard(
                 id: id, folderID: folder, cardKind: kind, title: title, sourceLine: source, preview: preview, stamp: stamp(at), living: living,
-                unread: unread, priority: "medium", pinned: pinned, automation: automation, blocks: rawBlocks ?? document(blocks), body: body,
+                unread: unread, priority: "medium", pinned: pinned, waiting: waiting, group: waiting > 0 ? .waiting : .earlier,
+                automation: automation, blocks: rawBlocks ?? document(blocks), body: body,
                 bodyClipped: false, link: link, contentHash: hash ?? "hash-\(id)", actions: actions, refFacts: refs, approval: approval,
                 legacy: legacy
             )

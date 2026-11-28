@@ -52,10 +52,15 @@ type Options struct {
 	// turns Waiting for me and its Messages stand-in off.
 	DisabledFeatures []string
 	// Now is the moment the feed is read at. Its location is the owner's
-	// zone for the date-only value the read compares (an idea's "not now"
-	// day) and for Watchman's nights (12:00 to 12:00 there) on the journal
-	// card; every stamp the feed carries is UTC.
+	// zone (the tower's) for every date-only value the read compares (an
+	// idea's "not now" day, a snooze's day) and for Watchman's nights (12:00
+	// to 12:00 there) on the journal card; every stamp the feed carries is
+	// UTC.
 	Now time.Time
+	// TZ is the client's zone (FeedRequest.TZ, an IANA name): only the day
+	// Card.Group calls today and the Morning brief's today are read in it.
+	// "" or a name time.LoadLocation does not know is Now's own location.
+	TZ string
 }
 
 // stampLayout is how Go writes the automation tables' times and how the
@@ -68,12 +73,18 @@ func Build(ctx context.Context, d *db.DB, o Options) (api.Feed, error) {
 	if o.Now.IsZero() {
 		o.Now = time.Now()
 	}
+	day := o.Now
+	if o.TZ != "" {
+		if loc, err := time.LoadLocation(o.TZ); err == nil {
+			day = o.Now.In(loc)
+		}
+	}
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return api.Feed{}, fmt.Errorf("inboxfeed: opening the read: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	s, err := read(ctx, tx, o.Now, o.DisabledFeatures)
+	s, err := read(ctx, tx, o.Now, day, o.DisabledFeatures)
 	if err != nil {
 		return api.Feed{}, err
 	}
@@ -159,16 +170,23 @@ type snapshot struct {
 	// that waits on the owner.
 	counts, waiting map[int64]int
 	now             time.Time
+	// day is now in the client's zone (Options.TZ): the day Card.Group
+	// calls today.
+	day time.Time
+	// recipeReminders are the recipe's cards drawing a reminder (by card
+	// id), which the root's order ranks as reminders (approvalCard).
+	recipeReminders map[string]bool
 }
 
-// read reads the snapshot at now with the features off in disabled.
-func read(ctx context.Context, tx *sql.Tx, now time.Time, disabled []string) (*snapshot, error) {
+// read reads the snapshot at now with the features off in disabled; day is
+// now in the client's zone, for the groups and the Morning brief's today.
+func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string) (*snapshot, error) {
 	off := func(id string) bool { return slices.Contains(disabled, id) }
 	t, err := readTree(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	s := &snapshot{tree: t, now: now}
+	s := &snapshot{tree: t, now: now, day: day, recipeReminders: map[string]bool{}}
 	if s.waitingForMe, err = readWaitingForMe(ctx, tx, !off(waitingForMeFeatureID)); err != nil {
 		return nil, err
 	}
@@ -196,7 +214,7 @@ func read(ctx context.Context, tx *sql.Tx, now time.Time, disabled []string) (*s
 		}
 		return !s.waitingForMe.hides(o.AutomationID)
 	})
-	if s.legacy, err = readLegacy(ctx, tx, now, off, s.waitingForMe.standIn); err != nil {
+	if s.legacy, err = readLegacy(ctx, tx, now, day, off, s.waitingForMe.standIn); err != nil {
 		return nil, err
 	}
 	// The Messages card's items carry their facts too (Reply, an open

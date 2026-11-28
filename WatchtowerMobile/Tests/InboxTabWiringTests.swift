@@ -48,11 +48,11 @@ final class InboxTabWiringTests: XCTestCase {
         XCTAssertEqual(center.badge(capability: "on"), 0, "nothing read yet")
         center.showForTour(feed: feed)
         let badge = center.badge(capability: "on")
-        XCTAssertEqual(badge, 5, "Needs approval's 2 and Waiting for me's 3")
+        XCTAssertEqual(badge, 7, "Needs approval's 4 and Waiting for me's 3")
         // Records an organization's policy left behind (POLICY-03 deletes them on the hub) or an older hub count nothing.
         XCTAssertEqual(center.badge(capability: InboxTabState.policyOffCapability), 0)
         XCTAssertEqual(center.badge(capability: nil), 0)
-        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 5)
+        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 7)
         XCTAssertEqual(RootTabView.Tab.now.badge(waitingCount: 9, inboxWaiting: badge), 9)
         XCTAssertEqual(RootTabView.Tab.chats.badge(waitingCount: 9, inboxWaiting: 5), 0)
         RootTabView.configureTabBarAppearance()

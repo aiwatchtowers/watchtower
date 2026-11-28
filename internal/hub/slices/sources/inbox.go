@@ -182,8 +182,8 @@ func projectLegacy(c api.Card) api.Card {
 	return c
 }
 
-// fallbackCard is c too large to publish: its ids, place and time, its
-// title clipped, and the too-large sentence as its body; a notice with no
+// fallbackCard is c too large to publish: its ids, place, time, waiting
+// and group, its title clipped, and the too-large sentence as its body; a notice with no
 // blocks, actions, approval or legacy section, so the phone sends the owner
 // to the Mac.
 func fallbackCard(c api.Card) api.Card {
@@ -195,6 +195,7 @@ func fallbackCard(c api.Card) api.Card {
 		ID: c.ID, FolderID: c.FolderID, CardKind: api.CardNotice, Title: title,
 		Preview: inboxfeed.TooLargeSentence, Body: inboxfeed.TooLargeSentence,
 		Stamp: c.Stamp, Unread: c.Unread, Priority: c.Priority, Pinned: c.Pinned,
+		Waiting: c.Waiting, Group: c.Group,
 		ContentHash: c.ContentHash, Actions: []api.CardAction{}, RefFacts: []api.RefFacts{},
 	}
 }

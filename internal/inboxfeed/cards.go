@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -195,54 +194,50 @@ func place(t tree, outputs []output, keep func(output) bool) map[int64][]output 
 	return out
 }
 
-// cards are folder f's entries in list order (InboxFolderEntries.build):
+// cards are folder f's entries in list order, each with its Group:
 //   - Needs approval: the built-in upgrade notices, then every open
 //     approval (native cards above the recipe's), then the settled rows;
-//   - the root: Waiting for me first while it has rows that wait on the
-//     owner; then, newest first, its artifacts and the legacy entries by
-//     their own time; on a tree without Needs approval, the approvals'
-//     entries last;
-//   - an owner folder: its artifacts, newest change first.
+//   - the root: its artifacts, its legacy entries and, on a tree without
+//     Needs approval, the approvals' entries, in sortRoot's order;
+//   - an owner folder: its artifacts by group, each newest first.
 func (s *snapshot) cards(f folderRow) []api.Card {
+	var out []api.Card
 	switch f.Kind {
 	case api.FolderApprovals:
-		return s.approvalCards(f.ID)
+		out = s.approvalCards(f.ID)
 	case api.FolderRoot:
-		var pinned []api.Card
-		var timed []timedCard
-		for _, o := range s.artifacts[f.ID] {
-			c := s.artifactCard(o, f.ID)
-			if c.Pinned {
-				pinned = append(pinned, c)
-				continue
-			}
-			timed = append(timed, timedCard{o.ChangedAt, c})
-		}
-		timed = append(timed, s.legacyCards(f.ID)...)
-		sort.SliceStable(timed, func(i, j int) bool { return timed[i].at.After(timed[j].at) })
-		out := pinned
-		for _, t := range timed {
-			out = append(out, t.card)
-		}
-		if !s.tree.hasApprovals() {
-			out = append(out, s.approvalCards(f.ID)...)
-		}
-		return out
-	default:
-		out := make([]api.Card, 0, len(s.artifacts[f.ID]))
 		for _, o := range s.artifacts[f.ID] {
 			out = append(out, s.artifactCard(o, f.ID))
 		}
-		return out
+		out = append(out, s.legacyCards(f.ID)...)
+		if !s.tree.hasApprovals() {
+			out = append(out, s.approvalCards(f.ID)...)
+		}
+	default:
+		out = make([]api.Card, 0, len(s.artifacts[f.ID]))
+		for _, o := range s.artifacts[f.ID] {
+			out = append(out, s.artifactCard(o, f.ID))
+		}
 	}
+	for i := range out {
+		out[i].Group = cardGroup(out[i], s.day)
+	}
+	if f.Kind != api.FolderApprovals {
+		// An owner folder holds artifacts only, so sortRoot is its
+		// (group, Stamp) order.
+		sortRoot(out, s.waitingKindRank)
+	}
+	return out
 }
 
 // artifactCard is an artifact's card (InboxFolderEntries.row, InboxCardTexts,
 // InboxCardSubject): its title (the automation's name when it has none),
 // its source, a markdown preview of its body, its stamp (a living card's
-// last write, else its creation), unread (its rows that wait when it has
+// last write, else its creation), waiting (its rows whose record waits on
+// the owner, its share of waitingCounts), unread (those rows when it has
 // row refs, else never opened) and pinned (Waiting for me with rows that
-// wait). A block document past MaxBlocksBytes is sent as a notice card.
+// wait). A block document past MaxBlocksBytes is sent as a notice card,
+// its waiting kept so the folder's cards still sum to the folder's.
 func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 	refs := s.refs[o.ID]
 	waiting := waitingRows(refs, s.refState.waits)
@@ -258,6 +253,7 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 		ID: OutputCardID(o.ID), FolderID: folder, CardKind: api.CardArtifact,
 		Title: cardTitle(o), SourceLine: sourceLine(o), Preview: Preview(o.Body),
 		Stamp: formatStamp(stamp), Living: o.Living, Unread: unread, Priority: priority(o.Priority),
+		Waiting:    waiting,
 		Pinned:     s.waitingForMe.automationID != 0 && o.AutomationID == s.waitingForMe.automationID && waiting > 0,
 		Automation: &api.CardAutomation{ID: o.AutomationID, Name: o.Name, BuiltinID: o.BuiltinID, RunID: o.RunID},
 		Blocks:     o.BlocksJSON, Body: o.Body, Link: o.Link, ContentHash: o.ContentHash,
@@ -303,7 +299,7 @@ func readNotices(ctx context.Context, tx *sql.Tx) ([]notice, error) {
 }
 
 // noticeCard is a failed move's card: "Couldn't move X to Automations",
-// always unread, its error as the body.
+// always unread (counted, never waiting), its error as the body.
 func noticeCard(n notice, folder int64) api.Card {
 	return api.Card{
 		ID: NoticeCardID(n.RowID), FolderID: folder, CardKind: api.CardNotice,

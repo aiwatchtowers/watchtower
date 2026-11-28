@@ -19,7 +19,7 @@ func Register(r *tower.Registry, disabledFeatures func() []string) {
 			disabled = disabledFeatures()
 		}
 		return Build(ctx, c.DB, Options{
-			Folder: req.Folder, Limit: req.Limit, Clip: req.Clip, OmitMacOnly: req.OmitMacOnly, Day: req.Day,
+			Folder: req.Folder, Limit: req.Limit, Clip: req.Clip, OmitMacOnly: req.OmitMacOnly, Day: req.Day, TZ: req.TZ,
 			DisabledFeatures: disabled, Now: c.Now(),
 		})
 	}, tower.Spec{Read: true, ChangeTables: ChangeTables})

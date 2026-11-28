@@ -41,7 +41,7 @@ final class HubTransportTests: XCTestCase {
         XCTAssertEqual(Array(fallback.dropFirst(5).map(\.stamp)), fallback.dropFirst(5).map(\.stamp).sorted(by: >))
 
         let root = InboxRootModel(feed: assembled, platform: .phone)
-        XCTAssertEqual(root.badge, 5, "Needs approval's 2 and Waiting for me's 3")
+        XCTAssertEqual(root.badge, 7, "Needs approval's 4 and Waiting for me's 3")
         XCTAssertEqual(
             InboxFolderModel(feed: assembled, folderID: DemoSeed.Inbox.releaseID, platform: .phone, hidden: InboxHiddenRows(), now: now)
                 .olderLine,

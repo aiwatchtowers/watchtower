@@ -397,6 +397,8 @@ public struct Card: Codable, Hashable, Sendable {
     public var unread: Bool
     public var priority: String
     public var pinned: Bool
+    public var waiting: Int
+    public var group: CardGroup
     public var automation: CardAutomation?
     public var blocks: String
     public var body: String
@@ -420,6 +422,8 @@ public struct Card: Codable, Hashable, Sendable {
         unread: Bool,
         priority: String,
         pinned: Bool,
+        waiting: Int,
+        group: CardGroup,
         automation: CardAutomation? = nil,
         blocks: String,
         body: String,
@@ -442,6 +446,8 @@ public struct Card: Codable, Hashable, Sendable {
         self.unread = unread
         self.priority = priority
         self.pinned = pinned
+        self.waiting = waiting
+        self.group = group
         self.automation = automation
         self.blocks = blocks
         self.body = body
@@ -466,6 +472,8 @@ public struct Card: Codable, Hashable, Sendable {
         case unread
         case priority
         case pinned
+        case waiting
+        case group
         case automation
         case blocks
         case body
@@ -491,6 +499,8 @@ public struct Card: Codable, Hashable, Sendable {
         self.unread = try container.decode(Bool.self, forKey: .unread)
         self.priority = try container.decode(String.self, forKey: .priority)
         self.pinned = try container.decode(Bool.self, forKey: .pinned)
+        self.waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+        self.group = try container.decodeIfPresent(CardGroup.self, forKey: .group) ?? CardGroup(rawValue: "")
         self.automation = try container.decodeIfPresent(CardAutomation.self, forKey: .automation)
         self.blocks = try container.decode(String.self, forKey: .blocks)
         self.body = try container.decode(String.self, forKey: .body)
@@ -501,6 +511,37 @@ public struct Card: Codable, Hashable, Sendable {
         self.refFacts = try container.decodeIfPresent([RefFacts].self, forKey: .refFacts) ?? []
         self.approval = try container.decodeIfPresent(Approval.self, forKey: .approval)
         self.legacy = try container.decodeIfPresent(LegacySection.self, forKey: .legacy)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.folderID, forKey: .folderID)
+        try container.encode(self.cardKind, forKey: .cardKind)
+        try container.encode(self.title, forKey: .title)
+        try container.encode(self.sourceLine, forKey: .sourceLine)
+        try container.encode(self.preview, forKey: .preview)
+        try container.encode(self.stamp, forKey: .stamp)
+        try container.encode(self.living, forKey: .living)
+        try container.encode(self.unread, forKey: .unread)
+        try container.encode(self.priority, forKey: .priority)
+        try container.encode(self.pinned, forKey: .pinned)
+        if self.waiting != 0 {
+            try container.encode(self.waiting, forKey: .waiting)
+        }
+        if self.group != CardGroup(rawValue: "") {
+            try container.encode(self.group, forKey: .group)
+        }
+        try container.encodeIfPresent(self.automation, forKey: .automation)
+        try container.encode(self.blocks, forKey: .blocks)
+        try container.encode(self.body, forKey: .body)
+        try container.encode(self.bodyClipped, forKey: .bodyClipped)
+        try container.encode(self.link, forKey: .link)
+        try container.encode(self.contentHash, forKey: .contentHash)
+        try container.encode(self.actions, forKey: .actions)
+        try container.encode(self.refFacts, forKey: .refFacts)
+        try container.encodeIfPresent(self.approval, forKey: .approval)
+        try container.encodeIfPresent(self.legacy, forKey: .legacy)
     }
 }
 
@@ -565,6 +606,49 @@ public struct CardAutomation: Codable, Hashable, Sendable {
         case name
         case builtinID = "builtin_id"
         case runID = "run_id"
+    }
+}
+
+public enum CardGroup: Codable, Hashable, Sendable {
+    case waiting
+    case today
+    case earlier
+    /// A value this build does not know (sent by a newer Watchtower).
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "waiting": self = .waiting
+        case "today": self = .today
+        case "earlier": self = .earlier
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .waiting: "waiting"
+        case .today: "today"
+        case .earlier: "earlier"
+        case .unknown(let value): value
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(rawValue)
     }
 }
 
@@ -1197,19 +1281,22 @@ public struct FeedRequest: Codable, Hashable, Sendable {
     public var clip: Bool?
     public var omitMacOnly: Bool?
     public var day: String?
+    public var tz: String?
 
     public init(
         folder: Int64? = nil,
         limit: Int? = nil,
         clip: Bool? = nil,
         omitMacOnly: Bool? = nil,
-        day: String? = nil
+        day: String? = nil,
+        tz: String? = nil
     ) {
         self.folder = folder
         self.limit = limit
         self.clip = clip
         self.omitMacOnly = omitMacOnly
         self.day = day
+        self.tz = tz
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1218,6 +1305,7 @@ public struct FeedRequest: Codable, Hashable, Sendable {
         case clip
         case omitMacOnly = "omit_mac_only"
         case day
+        case tz
     }
 }
 
