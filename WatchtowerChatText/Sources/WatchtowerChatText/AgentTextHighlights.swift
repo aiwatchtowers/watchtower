@@ -37,9 +37,11 @@ public enum AgentTextHighlights {
     public static let commandWords: Set<String> = ["make", "go", "swift", "git", "gh", "xcodebuild", "npm"]
     /// The project's own scripts read as commands too.
     public static let scriptPrefix = "./scripts/"
-    /// The longest file extension a bare name may have and still read as a file (`Makefile.local` yes, a sentence
-    /// glued by a dot no).
+    /// The longest file extension a bare name may have and still read as a file (`schema.graphql` yes,
+    /// `end.Meanwhile` of two sentences glued by a dot no).
     public static let maxExtensionLength = 10
+    /// Dotted abbreviations of prose that are never file names.
+    static let proseAbbreviations: Set<String> = ["e.g", "i.e"]
 
     /// The refs, hashes, dates and times, `PR #N` / `ask #N` phrases and path candidates in a plain-text stretch (never
     /// a code block, a link or inline code), in order of their start. A ref, hash or date may sit inside a path
@@ -97,8 +99,9 @@ public enum AgentTextHighlights {
             range = code.index(after: range.lowerBound)..<code.index(before: range.upperBound)
         }
         let token = String(code[range])
-        // Two kinds never both cover a whole token (a path has a letter and a `/` or an extension and no `#`; a
-        // hash, a ref, a phrase and a date have none of those together), so the first whole span is the one.
+        // Two kinds never both cover a whole token: a path has a `/` or a `.` and no `#`, a space or a `:`; a ref
+        // and a phrase need a `#`, a phrase and a clock time a space or a `:`, and a hash or a date never touches a
+        // `.` (their patterns refuse a dotted neighbour). So the first whole span is the one.
         guard !token.isEmpty,
               let whole = spans(inPlain: token).first(where: { $0.range == token.startIndex..<token.endIndex })
         else { return Span(range: first..<code.index(after: last), kind: .code, text: String(trimmed)) }
@@ -204,15 +207,13 @@ public enum AgentTextHighlights {
     }
 
     /// Whether a bare name reads as a file: a stem, a `.` and an extension of 1–`maxExtensionLength` letters and
-    /// digits with a letter in it, any language's (`report.txt`, `main.rs`, `App.vue`; not `v1.2`), the stem or the
-    /// extension longer than one character (not `e.g`, `i.e`). Only a candidate: the app keeps it when it is a file of
-    /// the session's folders.
+    /// digits with a letter in it, any language's (`report.txt`, `main.rs`, `a.c`; not `v1.2`, `e.g`, `i.e`). Only a
+    /// candidate: the app keeps it when it is a file of the session's folders.
     private static func hasFileExtension(_ token: Substring) -> Bool {
         guard let dot = token.lastIndex(of: "."), dot > token.startIndex else { return false }
         let ext = token[token.index(after: dot)...]
-        let stem = token[..<dot]
         return (1...maxExtensionLength).contains(ext.count) && ext.allSatisfy { $0.isLetter || $0.isNumber }
-            && ext.contains(where: \.isLetter) && (stem.count > 1 || ext.count > 1)
+            && ext.contains(where: \.isLetter) && !proseAbbreviations.contains(token.lowercased())
     }
 
     /// The whitespace-delimited words that are web addresses (hold `://` or start with `www.`), in order: one pass.

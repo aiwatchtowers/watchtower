@@ -25,6 +25,8 @@ feed sets with one line, so other chats can opt in later.
 - One opt-in value on `ChatFeedContext` replaces the `highlightsAgentText` flag plus the
   separate `resolvesPath` action.
 
+> **Superseded in part (owner, 2026-11-28, target #2462):** any other inline code — multi-token code and branch names included — is now the colour-only kind `code`, and bare file names are path candidates by shape, not by the extension list. See `docs/features/session-chat-feed.md`.
+
 ## Non-goals
 
 - Turning highlighting on in the AI chat or on the iPhone: C2 stands for v2; each is a later

@@ -131,12 +131,16 @@ enum AgentTextHighlightRender {
         }
     }
 
-    /// Inline code's span; a path candidate also as plain `code` over the same token, which `kept` drops when the path
-    /// resolves (it overlaps the path) and keeps otherwise, so code that is no file of the session is still coloured.
+    /// Inline code's span; a path candidate also as plain `code` over the whole trimmed code, quotes included as for
+    /// any other code, which `kept` drops when the path resolves (it overlaps the path) and keeps otherwise, so code
+    /// that is no file of the session is still coloured.
     private static func codeSpans(_ piece: String, after plainBefore: String) -> [AgentTextHighlights.Span] {
         guard let span = AgentTextHighlights.codeSpan(inCode: piece, after: plainBefore) else { return [] }
-        guard span.kind == .path else { return [span] }
-        return [span, AgentTextHighlights.Span(range: span.range, kind: .code, text: span.text)]
+        guard span.kind == .path,
+              let first = piece.firstIndex(where: { !$0.isWhitespace }),
+              let last = piece.lastIndex(where: { !$0.isWhitespace }) else { return [span] }
+        let whole = first..<piece.index(after: last)
+        return [span, AgentTextHighlights.Span(range: whole, kind: .code, text: String(piece[whole]))]
     }
 
     /// The run's plain and inline-code stretches, links left out. Neighbouring plain pieces join (a word in italics

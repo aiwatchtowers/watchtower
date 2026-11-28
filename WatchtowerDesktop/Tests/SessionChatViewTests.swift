@@ -268,6 +268,34 @@ final class SessionChatViewTests: XCTestCase {
     }
 
     /// A newer ask while a lookup runs is not dropped: the lookup runs again for it.
+    /// A bare name's miss stands until the index changes: a new dialog entry does not walk the file list again for
+    /// it (review: every dotted word of the feed is a candidate). A hit is still asked again per entry.
+    func testABareNameMissIsAskedAgainOnlyWhenTheIndexChanges() async {
+        let highlights = WorkchatHighlights()
+        let root = CodeRoot(workbenchID: 1, worktree: URL(fileURLWithPath: "/tmp/wt-a"))
+        let asked = LookupCount()
+        highlights.lookUp = { path, _, files in
+            asked.increment()
+            return WorkchatHighlights.uniqueBaseName(path, in: files)
+        }
+        func resolves(_ path: String, epoch: Int, revision: Int, files: [String]) -> Bool {
+            highlights.resolves(path, messageID: 1, root: root, epoch: epoch, revision: revision, indexFiles: files)
+        }
+        XCTAssertFalse(resolves("self.view", epoch: 0, revision: 0, files: ["S/T.swift"]))
+        await highlights.lookupsFinished()
+        XCTAssertFalse(resolves("self.view", epoch: 1, revision: 0, files: ["S/T.swift"]))
+        XCTAssertFalse(resolves("self.view", epoch: 2, revision: 0, files: ["S/T.swift"]))
+        await highlights.lookupsFinished()
+        XCTAssertEqual(asked.value, 1, "new entries alone do not ask a bare miss again")
+        XCTAssertFalse(resolves("self.view", epoch: 2, revision: 1, files: ["S/self.view"]))
+        await highlights.lookupsFinished()
+        XCTAssertEqual(asked.value, 2, "a changed index asks again")
+        XCTAssertTrue(resolves("self.view", epoch: 2, revision: 1, files: ["S/self.view"]))
+        XCTAssertTrue(resolves("self.view", epoch: 3, revision: 1, files: ["S/self.view"]))
+        await highlights.lookupsFinished()
+        XCTAssertEqual(asked.value, 3, "a hit is asked again per entry")
+    }
+
     func testWorkchatSupersededLookupRunsAgain() async {
         let highlights = WorkchatHighlights()
         let lookups = LockedLog()
@@ -710,6 +738,16 @@ final class SessionChatViewTests: XCTestCase {
 
 /// A thread-safe list a `@Sendable` stub appends to.
 /// One lookup held until the test resumes it; `untilStarted` returns once it is held. No clock, no blocked thread.
+/// How many lookups ran (off the main actor).
+private final class LookupCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int { lock.withLock { count } }
+
+    func increment() { lock.withLock { count += 1 } }
+}
+
 private final class HeldLookup: @unchecked Sendable {
     private let lock = NSLock()
     private var held: CheckedContinuation<String?, Never>?

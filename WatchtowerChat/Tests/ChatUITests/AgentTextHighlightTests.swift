@@ -316,6 +316,23 @@ final class AgentTextHighlightTests: XCTestCase {
         XCTAssertNil(kind(of: "internal/a.go", in: unresolved))
     }
 
+    /// An unresolved quoted path in code is coloured as any other code, quotes included.
+    func testAnUnresolvedQuotedPathInCodeIsCodeWithItsQuotes() {
+        let base = runText("Read `\"missing.txt\"` first")
+        let text = AgentTextHighlightRender.highlighted(base, clickable: true) { _ in false }
+        XCTAssertEqual(color(of: "\"missing.txt\"", in: text), NSColor(SyntaxTint.code))
+        XCTAssertEqual(color(of: "\"", in: text), NSColor(SyntaxTint.code))
+        let resolved = AgentTextHighlightRender.highlighted(base, clickable: true) { $0 == "missing.txt" }
+        XCTAssertEqual(color(of: "missing.txt", in: resolved), NSColor(SyntaxTint.path))
+        XCTAssertNotEqual(color(of: "\"", in: resolved), NSColor(SyntaxTint.code), "the resolved path wins whole")
+    }
+
+    /// A dotted word of prose is a path candidate only: unresolved, it stays plain.
+    func testADottedProseWordStaysPlainUnlessItResolves() {
+        let base = runText("Call self.view in Node.js now")
+        XCTAssertTrue(AgentTextHighlightRender.highlighted(base, clickable: true) { _ in false } === base)
+    }
+
     /// A hash in inline code keeps the code's own font: no second monospace pass.
     func testAHashInInlineCodeKeepsTheCodesFont() {
         let base = runText("Landed as `4d434597` today")

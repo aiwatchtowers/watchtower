@@ -15,7 +15,7 @@ import WatchtowerCore
 /// hit. The lookup runs off the main actor; its answer is kept per message, path and root, and a hit landing
 /// re-renders the feed (`found` is observed). Every answer carries the ask it answered — the dialog's `epoch` and the
 /// index's `filesRevision` — and a newer ask looks again: a miss can turn into a hit, a bare name's hit into a miss
-/// (it became ambiguous). A lookup still running when a newer ask comes runs again for it when it lands. A click
+/// (it became ambiguous); a bare name's miss is asked again only when the index changes. A lookup still running when a newer ask comes runs again for it when it lands. A click
 /// looks the path up afresh.
 @MainActor
 @Observable
@@ -75,6 +75,9 @@ final class WorkchatHighlights {
         let shown = answer?.file != nil
         let stamp = Stamp(epoch: epoch, revision: revision)
         if answer?.stamp == stamp || newest[key]?.stamp == stamp { return shown }
+        // A bare name answers from the index alone: its miss stands until the index changes, so a new dialog entry
+        // does not walk the file list again for every dotted word of the feed (`self.view`, `Node.js`).
+        if !path.contains("/"), let answer, answer.file == nil, answer.stamp.revision == revision { return false }
         let ask = Ask(stamp: stamp, indexFiles: path.contains("/") ? [] : indexFiles())
         if inFlight[key] != nil {
             newest[key] = ask

@@ -139,11 +139,12 @@ final class AgentTextHighlightsTests: XCTestCase {
 
     /// A bare name with any language's extension is a path candidate; a version or a long dotted word is not.
     func testABareNameWithAnyExtensionIsAPathCandidate() {
-        for name in ["actions_contract_tuning.txt", "main.rs", "App.vue", "Cargo.toml", "index.html", "build.gradle"] {
+        for name in ["actions_contract_tuning.txt", "main.rs", "App.vue", "Cargo.toml", "index.html", "build.gradle",
+                     "a.c", "x.h", "m.R", "schema.abcdefghij"] {
             XCTAssertEqual(AgentTextHighlights.spans(inPlain: "see \(name) here").map(\.kind), [.path], name)
             XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: name)?.kind, .path, name)
         }
-        for word in ["v1.2", "3.14", "a.verylongextension", ".gitignore", "end.", "e.g.", "i.e."] {
+        for word in ["v1.2", "3.14", "a.abcdefghijk", ".gitignore", "end.", "e.g.", "i.e.", "E.g.", "build.1a-"] {
             XCTAssertFalse(AgentTextHighlights.spans(inPlain: "see \(word) here").contains { $0.kind == .path }, word)
         }
     }
