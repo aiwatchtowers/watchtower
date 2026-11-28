@@ -230,7 +230,7 @@ enum CleanupShotFixtures {
     private static func leftoversResult() throws -> Built {
         let setup = try Setup()
         let apply = try applyLeftovers(setup)
-        let failed = "remove scratch: permission denied"
+        let failed = "deleting: permission denied"
         let items: [[String: Any]] = (leftoverWorktrees + removableLeftovers).map { item in
             switch item["key"] as? String {
             case leftoverKey("release-0.31.0"): item.merging(["done": true]) { $1 }

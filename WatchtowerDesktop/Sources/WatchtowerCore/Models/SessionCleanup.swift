@@ -202,6 +202,23 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
 
     private static let worktreeKeyPrefix = "worktree:"
 
+    /// An apply's result row over the row the owner saw (`plan`, same key).
+    /// A leftover's result keeps the plan row's tag, change time and (when
+    /// the result has none) size: on a result row Go's `detail` carries the
+    /// re-check's words ("replaced since the check"), and a kept leftover
+    /// is not measured again. Any other kind is the result row as it is.
+    package func settled(over plan: Self) -> Self {
+        guard kind == .leftover, plan.kind == .leftover else { return self }
+        var item = self
+        item.detail = plan.detail
+        item.modifiedAt = modifiedAt ?? plan.modifiedAt
+        if !bytesKnown, plan.bytesKnown {
+            item.bytes = plan.bytes
+            item.bytesKnown = true
+        }
+        return item
+    }
+
     /// Parses `last_commit_at` and `modified_at`; shared formatters, not
     /// one per item. Go's RFC 3339 may carry fractional seconds.
     private static let stampFormatter = ISO8601DateFormatter()

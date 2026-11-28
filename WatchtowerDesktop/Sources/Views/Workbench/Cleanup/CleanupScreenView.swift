@@ -167,9 +167,8 @@ struct CleanupScreenView: View {
         let leftovers = model.leftoverRows(filters: state.filters, sort: state.sort, ascending: state.ascending)
         let shown = (canGoFolded ? [] : rows.canGo) + (keptFolded ? [] : rows.kept)
             + (leftoversFolded ? [] : leftovers)
-        // The Leftovers filter shows the Not worktrees section alone.
-        let worktreeGroups = state.filters.kind != .leftovers
-        let leftoverSection = model.hasLeftovers && (state.filters.kind == .all || state.filters.kind == .leftovers)
+        let worktreeGroups = CleanupScreenModel.showsWorktreeGroups(filters: state.filters)
+        let leftoverSection = model.showsLeftoverSection(filters: state.filters)
         return VStack(spacing: 0) {
             CleanupColumnHeader(sort: binding(\.sort), ascending: binding(\.ascending))
             ScrollView {

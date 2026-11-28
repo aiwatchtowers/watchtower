@@ -173,11 +173,22 @@ package struct CleanupScreenModel {
     /// the **All** and **Leftovers** filters only. Search matches the name;
     /// the age, owner and merged filters do not apply.
     package func leftoverRows(filters: CleanupFilters, sort: CleanupSort, ascending: Bool) -> [CleanupRow] {
-        guard filters.kind == .all || filters.kind == .leftovers else { return [] }
+        guard showsLeftoverSection(filters: filters) else { return [] }
         let query = filters.search.trimmingCharacters(in: .whitespaces)
         return entries.map(\.row)
             .filter { $0.kind == .leftover && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
             .sorted { Self.ordered($0, $1, sort: sort, ascending: ascending) }
+    }
+
+    /// The **Not worktrees** section shows: the plan has a leftover and the
+    /// filter is **All** or **Leftovers** (empty, it reads `noLeftoversMatch`).
+    package func showsLeftoverSection(filters: CleanupFilters) -> Bool {
+        hasLeftovers && (filters.kind == .all || filters.kind == .leftovers)
+    }
+
+    /// The **Can go** and **Kept** groups show: every filter but **Leftovers**.
+    package static func showsWorktreeGroups(filters: CleanupFilters) -> Bool {
+        filters.kind != .leftovers
     }
 
     package static let leftoverSectionTitle = "Not worktrees"
@@ -327,7 +338,7 @@ package struct CleanupScreenModel {
             $0.action == .keep && sent.contains($0.key)
         }
         guard !kept.isEmpty else { return (freed, nil) }
-        let groups = grouped(kept.map { words($0.reason) })
+        let groups = grouped(kept.map { words($0) })
         let reasons = groups.count == 1
             ? groups[0].key
             : groups.map { "\($0.count) \($0.key)" }.joined(separator: ", ")
@@ -476,11 +487,11 @@ package struct CleanupScreenModel {
     }
 
     /// Go's leftover `Detail`s.
-    static let leftoverFile = "file"
-    static let leftoverDir = "dir"
-    static let leftoverLink = "link"
-    static let leftoverFormerWorktree = "former_worktree"
-    static let leftoverInterruptedRemoval = "interrupted_removal"
+    private static let leftoverFile = "file"
+    private static let leftoverDir = "dir"
+    private static let leftoverLink = "link"
+    private static let leftoverFormerWorktree = "former_worktree"
+    private static let leftoverInterruptedRemoval = "interrupted_removal"
 
     private static func count(_ number: Int, _ one: String, _ many: String) -> String {
         "\(number) \(number == 1 ? one : many)"
@@ -505,19 +516,21 @@ package struct CleanupScreenModel {
     static func words(_ reason: SessionCleanupReason?) -> String {
         guard let reason else { return "kept" }
         if reason == .known(.moved) { return "changed since the check" }
-        if let phrase = leftoverPhrases[reason.code] { return phrase }
         let text = Presentation.reasonText(reason)
         return text.isEmpty ? "kept" : text
     }
 
-    /// A kept leftover's reasons (spec 2026-11-28 §1, L1, L2, L4, L5); an
-    /// in-use one keeps the existing process and session reasons.
-    static let leftoverPhrases: [String: String] = [
-        "leftover_symlink": "a link, not a folder",
-        "leftover_git_data": "has git data of its own",
-        "leftover_recent": "changed in the last hour",
-        "leftover_special": "not a regular file or folder"
-    ]
+    /// An item's reason in this screen's words. A leftover the apply's
+    /// re-check kept (`check_failed`: replaced, gone, listed as a worktree
+    /// now, its parent moved) reads "changed since the check" too.
+    static func words(_ item: SessionCleanupItem) -> String {
+        isRecheckedLeftover(item) ? words(.known(.moved)) : words(item.reason)
+    }
+
+    /// A leftover kept by the apply's re-check: the changed state.
+    private static func isRecheckedLeftover(_ item: SessionCleanupItem) -> Bool {
+        item.kind == .leftover && item.reason == .known(.checkFailed)
+    }
 
     private static func summaryGroup(_ entry: Entry) -> String {
         if case .failed = entry.row.state { return "failed" }
@@ -648,10 +661,11 @@ package struct CleanupScreenModel {
                 if item.kind == .leftover { return .leftover }
                 return item.merged ? .merged : .pushed
             case .keep:
-                let chip = Self.capitalized(CleanupScreenModel.words(item.reason))
+                let chip = Self.capitalized(CleanupScreenModel.words(item))
                 if case let .known(code)? = item.reason, Self.applyTimeReasons.contains(code) {
                     return .changedSinceCheck(chip)
                 }
+                if CleanupScreenModel.isRecheckedLeftover(item) { return .changedSinceCheck(chip) }
                 return .kept(chip)
             case .unknown:
                 return .kept("Unknown item")

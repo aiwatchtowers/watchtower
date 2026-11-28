@@ -134,8 +134,10 @@ struct SessionCleanupProgress: Equatable {
     private mutating func settle(_ item: SessionCleanupItem) {
         if item.done {
             items.removeAll { $0.key == item.key }
+        } else if let index = items.firstIndex(where: { $0.key == item.key }) {
+            items[index] = item.settled(over: items[index])
         } else {
-            upsert(item)
+            items.append(item)
         }
     }
 
