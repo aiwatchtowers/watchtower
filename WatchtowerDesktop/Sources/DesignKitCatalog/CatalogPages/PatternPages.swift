@@ -245,7 +245,7 @@ struct PaneChromePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.hero) {
             Sample("KitPaneHeader: what leads, the controls after the name, the trailing edge; a narrow pane truncates the name first",
-                   usage: "KitPaneHeader { name } center: { tabs.segmentCapsule().fixedSize(); Spacer(); icons } trailing: { … }") {
+                   usage: "KitPaneHeader { name } center: { KitSegmentedPicker(…); Spacer(); icons } trailing: { … }") {
                 PaneChromeSample.header().frame(maxWidth: 640)
             }
             Sample("KitPaneStrip: a dot and crumbs leading, KitStripToggles and buttons trailing; a Divider() goes under it",
@@ -276,17 +276,13 @@ private struct PaneHeaderSample: View {
     var body: some View {
         KitPaneHeader {
             Button {} label: { Image(systemName: "sidebar.leading") }
+                .buttonStyle(.kitQuiet)
             Text("acme billing export").font(.headline).lineLimit(1)
         } center: {
-            HStack(spacing: Spacing.tight) {
-                ForEach(Self.tabs, id: \.title) { item in
-                    KitStripToggle(item.title, systemImage: item.image,
-                                   isOn: Binding(get: { tab == item.title }, set: { if $0 { tab = item.title } }),
-                                   help: "Show \(item.title)")
-                }
-            }
-            .segmentCapsule()
-            .fixedSize()
+            // One exclusive choice: the kit's picker, not a row of toggles.
+            KitSegmentedPicker(title: "View", selection: $tab, segments: Self.tabs.map {
+                KitSegment(value: $0.title, title: $0.title, systemImage: $0.image, help: "Show \($0.title)")
+            })
             .layoutPriority(1)
             Spacer(minLength: Spacing.regular)
             Button { split.toggle() } label: { Image(systemName: "rectangle.split.2x1") }
@@ -296,7 +292,6 @@ private struct PaneHeaderSample: View {
         } trailing: {
             EmptyView()
         }
-        .buttonStyle(.borderless)
     }
 
     private static let tabs = [("Session", "terminal"), ("Board", "rectangle.split.3x1"), ("Files", "folder")]

@@ -41,17 +41,22 @@ final class KitPaneHeaderTests: XCTestCase {
 
     /// In a wide pane the title takes its whole width before the controls
     /// spread (the center slot's flexible frame never halves it); at 400 pt
-    /// it truncates while the tabs and the trailing icon keep their size.
+    /// it truncates while the tabs and the trailing icon keep their size,
+    /// and the three stay in order, apart and inside the header.
     func testHeaderTruncatesTitleBeforeControls() throws {
         let ideal = NSHostingView(rootView: Self.title).fittingSize.width
         let wide = try measure(width: 1_100)
         let narrow = try measure(width: 400)
-        XCTAssertEqual(try XCTUnwrap(wide["title"]), ideal, accuracy: 1, "the name takes what it needs first")
-        XCTAssertEqual(narrow["tabs"], wide["tabs"], "a tab never truncates")
-        XCTAssertEqual(narrow["icon"], wide["icon"], "the trailing icon keeps its size")
-        let narrowTitle = try XCTUnwrap(narrow["title"])
-        XCTAssertLessThan(narrowTitle, ideal - 1, "the title gives way first")
-        XCTAssertGreaterThan(narrowTitle, 0)
+        let (title, tabs, icon) = try (XCTUnwrap(narrow["title"]), XCTUnwrap(narrow["tabs"]), XCTUnwrap(narrow["icon"]))
+        XCTAssertEqual(try XCTUnwrap(wide["title"]).width, ideal, accuracy: 1, "the name takes what it needs first")
+        XCTAssertEqual(tabs.size, wide["tabs"]?.size, "a tab never truncates")
+        XCTAssertEqual(icon.size, wide["icon"]?.size, "the trailing icon keeps its size")
+        XCTAssertLessThan(title.width, ideal - 1, "the title gives way first")
+        XCTAssertGreaterThan(title.width, 0)
+        XCTAssertLessThanOrEqual(title.maxX, tabs.minX, "title, then tabs, never overlapping")
+        XCTAssertLessThanOrEqual(tabs.maxX, icon.minX, "tabs, then the icon, never overlapping")
+        XCTAssertGreaterThanOrEqual(title.minX, 0, "inside the header")
+        XCTAssertLessThanOrEqual(icon.maxX, 400, "inside the header")
     }
 
     /// About 650 pt of headline: more than half of the wide pane.
@@ -61,23 +66,24 @@ final class KitPaneHeaderTests: XCTestCase {
 
     // MARK: - Layout probe
 
-    private final class Widths {
-        var values: [String: CGFloat] = [:]
+    private final class Frames {
+        var values: [String: CGRect] = [:]
     }
 
-    private struct WidthKey: PreferenceKey {
-        static let defaultValue: [String: CGFloat] = [:]
-        static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+    private struct FrameKey: PreferenceKey {
+        static let defaultValue: [String: CGRect] = [:]
+        static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
             value.merge(nextValue()) { $1 }
         }
     }
 
-    /// The width each named piece of a sample header gets at `width`.
-    private func measure(width: CGFloat) throws -> [String: CGFloat] {
-        let widths = Widths()
+    /// The frame each named piece of a sample header gets at `width`, in
+    /// the header's own coordinates.
+    private func measure(width: CGFloat) throws -> [String: CGRect] {
+        let frames = Frames()
         func named(_ name: String) -> some View {
             GeometryReader { proxy in
-                Color.clear.preference(key: WidthKey.self, value: [name: proxy.size.width])
+                Color.clear.preference(key: FrameKey.self, value: [name: proxy.frame(in: .named("header"))])
             }
         }
         let header = KitPaneHeader {
@@ -97,8 +103,9 @@ final class KitPaneHeaderTests: XCTestCase {
                 .fixedSize()
                 .background(named("icon"))
         }
-        .onPreferenceChange(WidthKey.self) { widths.values = $0 }
         .frame(width: width)
+        .coordinateSpace(name: "header")
+        .onPreferenceChange(FrameKey.self) { frames.values = $0 }
 
         let host = NSHostingView(rootView: header)
         host.frame = NSRect(x: 0, y: 0, width: width, height: 44)
@@ -107,12 +114,17 @@ final class KitPaneHeaderTests: XCTestCase {
         window.contentView = host
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        // Preferences arrive on a later run-loop turn; turns, not time.
-        for _ in 0 ..< 1_000 where widths.values.count < 3 {
+        // Preferences arrive on later run-loop turns; turns, not time. Done
+        // once every piece reported and two readings in a row agree.
+        var previous: [String: CGRect] = [:]
+        var settled = false
+        for _ in 0 ..< 1_000 where !settled {
             RunLoop.main.run(mode: .default, before: .distantPast)
             host.layoutSubtreeIfNeeded()
+            settled = frames.values.count == 3 && frames.values == previous
+            previous = frames.values
         }
-        XCTAssertEqual(widths.values.count, 3, "every piece reported its width")
-        return widths.values
+        XCTAssertTrue(settled, "every piece reported a settled frame: \(frames.values)")
+        return frames.values
     }
 }
