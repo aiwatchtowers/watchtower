@@ -248,6 +248,13 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 .det .rd,.b-scroll .rd{width:100%;box-sizing:border-box}
 .ptg{display:inline-grid;place-items:center;width:26px;height:22px;border-radius:6px;color:var(--fg2);flex:none}.ptg:hover{background:var(--hover)}
 .lights{align-items:center}.lights .ptg{margin-left:auto}
+.ln{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:7px;position:relative;white-space:nowrap}
+.ln .lt{font-weight:600;flex:none;max-width:44%;overflow:hidden;text-overflow:ellipsis}
+.ln.lr .lt{font-weight:400;color:var(--fg2)}
+.ln .lc{color:var(--fg3);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ln .lm{color:var(--fg3);font-size:11px;flex:none;width:52px;text-align:right}
+.ln .lb{display:flex;gap:6px;flex:none}
+.ln.u::before{content:"";position:absolute;left:-4px;top:14px;width:6px;height:6px;border-radius:50%;background:#e8a23a}
 </style>
 </head>
 <body>
@@ -367,6 +374,25 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 <div style="position:relative;margin-top:-52px;height:52px;display:flex;justify-content:flex-end"><span style="background:#3b82f6;width:60px;display:grid;place-items:center;font-size:12px">Reply</span><span style="background:#6e6e74;width:60px;display:grid;place-items:center;font-size:12px">Later</span></div></div>
 <div class="pi"><span class="dt wt"></span><div class="b"><div class="t1"><span>Save “Mail roundup”</span><span class="m">1h</span></div><div class="st s-or">Needs approval</div><div class="ds">Fridays at 9:00 AM</div></div></div></div>
 </div><div class="tabbar"><span><i>⌂</i>Home</span><span class="on"><i>▤</i>Inbox</span><span><i>❝</i>Chat</span><span><i>▣</i>Work</span></div></div></div><div class="phcap">Свайп по строке</div></div>
+<div><div class="ph"><div class="scr"><div class="sb"><span>9:41</span><span>▮▮▮</span></div>
+<div style="padding:8px 14px;color:var(--accent);font-size:15px">‹ Inbox</div>
+<div style="padding:0 16px"><b style="font-size:18px">Morning brief</b><div class="st s-bl" style="font-size:12.5px;margin-top:4px;font-weight:600">Daily brief · Sat, Nov 28 · 8:00 AM</div></div>
+<div class="pbody"><div class="pcard" style="font-size:13px"><div>10:00 acme 2.0 release sync</div><div>13:30 1:1 with colleague A</div><div>16:00 Contractor call <span class="chip c-or">conflict</span></div></div>
+<div class="plh">HISTORY</div>
+<div class="pg">
+<div class="pi"><span class="dt un"></span><div class="b"><div class="t1"><span>Fri, Nov 27</span></div><div class="ds">2 meetings · release review</div></div></div>
+<div class="pi"><span class="dt rdd"></span><div class="b"><div class="t1"><span>Thu, Nov 26</span></div><div class="ds">4 meetings · 1 urgent</div></div></div>
+<div class="pi"><span class="dt rdd"></span><div class="b"><div class="t1"><span>Wed, Nov 18</span><span class="m">Open on the Mac</span></div><div class="ds">older than 7 days</div></div></div>
+</div></div><div class="tabbar"><span><i>⌂</i>Home</span><span class="on"><i>▤</i>Inbox</span><span><i>❝</i>Chat</span><span><i>▣</i>Work</span></div></div></div><div class="phcap">Бриф с историей: 7 дней открываются, старше — «Open on the Mac»</div></div><div><div class="ph"><div class="scr"><div class="sb"><span>9:41</span><span>▮▮▮</span></div>
+<div style="display:flex;padding:8px 14px;align-items:center"><span style="color:var(--accent);font-size:15px">Close</span><b style="margin:0 auto;font-size:15px">Tune Inbox</b><span style="width:40px"></span></div>
+<div class="pbody">
+<div class="msg me" style="margin:8px 0 8px auto;font-size:13px">No briefs on weekends</div>
+<div class="msg ai" style="margin:6px 0;font-size:13px">One change. It applies only when you approve it.</div>
+<div class="pcard"><div style="color:#8e8e93;font-size:11px;font-weight:600">AUTOMATION · MORNING BRIEF</div><div style="margin-top:4px;font-size:13px">Don't run on Saturday and Sunday</div><div class="acts"><span class="btn" style="opacity:.6">Approve on the Mac</span></div></div>
+<div class="pcard"><div style="color:#8e8e93;font-size:11px;font-weight:600">FOLDER · RELEASE ACME 2.0</div><div style="margin-top:4px;font-size:13px">Move “Release acme 2.0 — status” here, with its 6 past cards</div><div class="acts"><span class="btn pri">Approve</span><span class="btn">Decline</span></div></div>
+</div>
+<div style="margin:6px 12px 10px;border-radius:18px;background:#1c1c1e;padding:9px 14px;color:#8e8e93;font-size:13px">Tell me what to change…</div>
+<div class="tabbar"><span><i>⌂</i>Home</span><span class="on"><i>▤</i>Inbox</span><span><i>❝</i>Chat</span><span><i>▣</i>Work</span></div></div></div><div class="phcap">Tune на телефоне (фаза 6): автоматизацию одобряют на Mac, папку — здесь</div></div>
 </div></section>
 <section id="home"><h2>6 · Home (H2)</h2><p class="sub">Сверху на всю ширину «Ждёт тебя» (те же строки, что в Инбоксе, до 5 штук) и «Бриф дня». Ниже три плитки одной высоты, ещё ниже ссылки одной строкой.</p>
 <div class="win"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div style="padding:0 4px 8px"><span class="ptg" title="Hide or show the panel"><svg width="17" height="14" viewBox="0 0 17 14"><rect x="0.75" y="0.75" width="15.5" height="12.5" rx="3" fill="none" stroke="currentColor" stroke-width="1.3"/><line x1="6" y1="1" x2="6" y2="13" stroke="currentColor" stroke-width="1.3"/><line x1="2.4" y1="4" x2="4.2" y2="4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><line x1="2.4" y1="6.3" x2="4.2" y2="6.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></span></div><div class="nav on"><span class="ic">⌂</span>Home</div><div class="nav"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="home"><div class="hin">
@@ -389,5 +415,13 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 <div class="zone" style="min-height:150px"><h4>◔ Numbers<span class="sp"></span><a>›</a></h4><div class="kv"><div class="num"><b>12</b>messages</div><div class="num"><b>3</b>meetings</div><div class="num"><b>1</b>release</div></div></div>
 </div>
 <div class="muted cap" style="margin-top:16px">Briefing · Day plan · Catch Up · Learn Watchtower</div>
-</div></div></div></section>
+</div></div></div><div class="label">Home · состояния блоков</div>
+<div class="grid2" style="grid-template-columns:3fr 2fr;max-width:1100px">
+<div class="zone"><h4>▤ Waiting for you<span class="sp"></span><a>Inbox ›</a></h4><div class="muted" style="padding:6px 0">✓ All clear — nothing waits for you.</div></div>
+<div class="zone"><h4><span class="tile s t-bl">☼</span> Daily brief<span class="sp"></span></h4><div class="muted cap">Brief at 8:00 AM</div><div class="li"><span class="dim" style="width:42px">10:00</span>acme 2.0 release sync</div><div class="li"><span class="dim" style="width:42px">—</span>Due today: Q1 budget</div></div>
+<div class="zone"><h4>▤ Waiting for you<span class="sp"></span><a>Inbox ›</a></h4><div style="color:#e0807e;padding:6px 0">Couldn't read the Inbox. <span class="btn" style="margin-left:8px">Retry</span></div></div>
+<div class="zone"><h4><span class="tile s t-bl">☼</span> Daily brief</h4><div style="color:#e0807e">Couldn't read today's plan. <span class="btn" style="margin-left:8px">Retry</span></div></div>
+</div>
+<p class="sub" style="margin-top:10px">Сверху: ничего не ждёт («All clear», ряд сжимается) и брифа ещё нет («Brief at 8:00 AM» плюс встречи и сроки). Снизу: чтение упало — показывается ошибка с Retry, а не пустота.</p>
+</section>
 </div></body></html>

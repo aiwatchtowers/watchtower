@@ -1,6 +1,6 @@
 # Inbox redesign — a Workbench-style list and card on the Mac and the iPhone, Tune, Home's new top row (design)
 
-**Target:** #2427. **Mockups:** the approved design is [`final.html`](../../design/mockups/inbox-redesign/final.html) (list and card, the brief, the All ▾ menu, Tune, iPhone, Home H2; owner approval ask #1898); the compared variants A/B/C and H1/H2 are in [`index.html`](../../design/mockups/inbox-redesign/index.html). Sample data only.
+**Target:** #2427. **Mockups:** the approved design is [`final.html`](../../design/mockups/inbox-redesign/final.html) (list and card, the brief, the All ▾ menu, Tune, iPhone list/card/swipe/brief with History/Tune sheet, Home H2 with its All clear and Couldn't read states; owner approval ask #1898); the compared variants A/B/C and H1/H2 are in [`index.html`](../../design/mockups/inbox-redesign/index.html). Sample data only.
 
 Builds on: [inbox-folders.md](../../features/inbox-folders.md) (sub-project B), [inbox-card-blocks.md](../../features/inbox-card-blocks.md) (sub-project A), the phone Inbox spec [2026-11-15-mobile-inbox-design.md](2026-11-15-mobile-inbox-design.md) (one Go feed, `inbox.act`), [tuning-chat.md](../../features/tuning-chat.md), and Home zones ([first-run.md](../../features/first-run.md), [2026-10-19-home-zones-design.md](2026-10-19-home-zones-design.md)).
 
@@ -150,6 +150,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - Under it is the status line again, then the per-kind content (`InboxReadingPane`'s switch, in `InboxCardColumn`, filling the pane up to the readable width), and the kind's buttons under the content.
   - The brief adds ‹ previous day and **History ▾** (a menu of `History` that opens a past day).
   - With nothing selected, the pane opens the first waiting card; with nothing at all, it shows the empty state (`ContentAwareEmptyState` with the existing copy keys).
+  - **When a card becomes read.** A card is marked read when the owner selects it (a click, or ↑/↓). The automatic selection on entering the Inbox, or after the selected card leaves, **never** marks anything read. Space toggles read. Waiting cards keep their amber dot whatever their read state, because `Waiting` comes from the data, not from reading. Test `InboxCardPaneTests.autoSelectionDoesNotMarkRead`.
 - **Buttons** by kind, all through the existing `inbox.act` verbs and today's view-only `InboxCardButtons` / `InboxCommonRow` / approval card. There are no new verbs. The primary button is the pane's one prominent action (`.kitPrimary`).
 
   | Card | Primary | Others |
@@ -164,7 +165,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - ↑/↓ move the selection in the list and open the card;
   - ⌘↩ presses the primary button;
   - Space toggles read;
-  - ⌥⌘S hides or shows the list (the Workbench's key for its sessions panel).
+  - ⌥⌘S hides or shows the list. It is the **same View-menu item** the Workbench uses today (`WorkbenchCommands`, "Show/Hide Sessions Panel"). Its title and target follow the page in front: "Show/Hide List Panel" on the Inbox, the sessions panel on a workbench, disabled elsewhere. There is one item and one shortcut, so nothing clashes. Test `WorkbenchCommandsTests.panelToggleFollowsThePage`.
 - **Sidebar** (`SidebarDestination.rootItems`): `[.home, .inbox, .targets, .workbench, .automations, .calendar]`. FOCUS becomes `[.catchUp]`. A stale `inbox` id in `sidebar.hiddenItems` is ignored, the same way Calendar's is. The badge reads `InboxRootModel.badge` (waiting) instead of `countBadge`.
 - **English copy** (D13): every label, menu item, status and empty state in the mockup is the copy to ship, subject to `docs/guide/WRITING.md`.
 - **Removed**: the folder column (`InboxFolderMenu`/`InboxFolderMenuColumn` as a column; its model feeds the All ▾ menu), the full-width Needs approval pane (it becomes a filter of the same list), and the legacy split's separate list (one list for every kind).
@@ -177,7 +178,16 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - rows in inset grouped plates, like the workbench sessions list on the phone. Each row has the state dot, the title with the time on the right, the coloured status line and one description line.
   - EARLIER is folded.
 - The owner folder rows (`InboxFolderLink`) go into the All ▾ menu. `InboxRoute.folder` stays for a deep link and opens the list with that filter chosen.
-- **Swipe actions** on a row: the card's primary action (Approve, Reply, Done) on a leading full swipe, and Later (Snooze) on the trailing side. Mac-only actions are not offered in a swipe, and the card says why (the existing note).
+- **Swipe actions** on a row, per kind. An approval is **never** approved or rejected from a swipe, because its content is only seen in the card (anti-goal):
+
+  | Card | Leading swipe | Trailing swipe |
+  |---|---|---|
+  | Approval | Open (pushes the card) | — |
+  | Waiting-for-me row | Reply (opens the reply sheet) | Snooze ▾ |
+  | Reminder (due) | Done | Snooze ▾ |
+  | Brief, Watchman, artifact, idea | Mark as Read / Unread | Done (only where the card has Done) |
+
+  Mac-only actions are not offered in a swipe, and the card says why (the existing note). Test `InboxSwipeActionsTests.approvalHasNoApproveSwipe` pins the first row.
 - A tap pushes `InboxCardDetailView` (`InboxRoute.card`) with the buttons at the bottom. A brief detail has a History section from `History`.
 - The tab badge already counts `waiting` and keeps doing so.
 
@@ -226,6 +236,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 - **C3. Home's waiting block shows only what waits in the Inbox.** Calendar NOW and targets due move into Brief of the day. The old hover Done/Hide on `inbox_items` rows goes, because those rows are not in the Inbox feed any more (attention detection feeds Catch Up only since the demolition).
 - **C4. Links and Learn become one quiet line under the tiles,** instead of their own zones.
 - **C5. Brief History lists 30 days, with Older… for more.**
+- **C6. The full-width Needs approval pane goes.** Needs approval becomes a filter in All ▾ of the same list: its approvals are the amber rows, and each one opens in the card pane with today's approval card. Nothing is lost, because the approval card and its buttons are the same view. It is the same filter on the phone.
 
 ## Failure modes and races
 
@@ -258,7 +269,7 @@ Each failure mode below has its test in the plan.
 ## Guard tests touched (grep done; fix named)
 
 - **Go**
-  - `internal/inboxfeed/legacy_test.go` `TestLegacy_MorningBriefPerDateUnderTheUnreadRule` **fails by design**: past unread days are no longer root cards. It is rewritten as `TestLegacy_MorningBriefTodayOnlyWithHistory`. The rule changes on the owner's decision D6/G1; this spec is the record.
+  - `internal/inboxfeed/legacy_test.go` `TestLegacy_MorningBriefPerDateUnderTheUnreadRule` **fails by design**: past unread days are no longer root cards. It is rewritten as `TestLegacy_MorningBriefTodayOnlyWithHistory`.   The rule changes on the owner's approval of the design with one brief entry per day and its History (ask #1898, G1, C2); this spec is the record.
   - `TestLegacy_OpenDayListedOnlyWithARecord` keeps passing, because `Day` opens a past day.
   - `strip_test.go` `TestStrip01_SectionsAreProposalsTodayEarlier` **changes**: sections come from `Card.Group`. Its assertions are kept, now read from Go. STRIP-01/02/03 are otherwise unchanged: no verb changes.
   - `limit_test.go` (tier tests) **fails**: the tiers are rewritten (waiting / today / earlier). This is a behaviour change, and the new tests pin it.
