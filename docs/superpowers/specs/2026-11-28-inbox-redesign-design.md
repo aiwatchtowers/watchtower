@@ -46,7 +46,6 @@ The owner sees the Inbox as the main surface of the app and the home of automati
 - Changing what any automation writes, other than through Tune on the owner's Accept.
 - Folder CRUD UI beyond chips. Create, rename and delete stay in the root ⋯ menu as sub-project B built them.
 - Catch Up. It stays as it is.
-- Tune on the iPhone. The phone shows no Tune button in v1.
 
 ## Anti-goals (a failure even if it works)
 
@@ -73,17 +72,14 @@ The owner rejected A because four columns are too many (D6). C has no "what's ne
 
 All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/inbox.go:6`).
 
-- **`Card.Waiting int`**: the number of things on this card that wait on the owner.
+- **`Card.Waiting int`**: the card's share of **today's** `waitingCounts()` (`counts.go`), per card instead of per folder. The set of things that wait does **not** change, so the Waiting-for-you group and the badge show exactly what the phone's badge counts today.
   - An approval (native or recipe card): 1 while it is open.
   - A reminder: 1 when due.
   - An artifact with `ref` rows: the count of rows whose record waits. `artifactCard` already computes this as `waitingRows(refs, s.refState.waits)`.
   - Waiting for me: its waiting rows.
-  - Messages stand-in: its unread items.
-  - Idea finder: ideas that await a verdict.
-  - A notice: 1 (a built-in that cannot run waits on a Turn On).
-  - Plain artifacts, briefs, tracks, Watchman, thread briefs: 0.
+  - Everything else: **0**. That covers the Messages stand-in, Idea finder's ideas to judge, failed-built-in notices, plain artifacts, briefs, tracks, Watchman and thread briefs. `counts.go` deliberately keeps these out of `waiting` ("count but do not wait"), and this spec keeps that rule. Each still shows in Today or Earlier with its unread dot, and still counts in `Folder.Count`.
 
-  This replaces the phone's client heuristic `waitsOnTheOwner`, which misses unpinned artifacts with waiting rows.
+  This replaces the phone's client heuristic `waitsOnTheOwner`, which misses unpinned artifacts with waiting rows. Test `TestFeed_CardWaitingSumsToFolderWaiting` pins `Σ Card.Waiting == Folder.Waiting == waitingCounts()` on every feed case, so the badge cannot grow by the redesign.
 - **`Card.Group string`**: `waiting` | `today` | `earlier`, set in Go.
   - `waiting` when `Waiting > 0`.
   - Otherwise `today` when the card's `Stamp` falls on the client's today, using `FeedRequest.TZ` (new, an IANA name; it defaults to the tower's zone).
@@ -96,7 +92,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   3. `earlier`, by Stamp descending.
 
   `Stamp` becomes the sort key for every card. Root sorting today uses `ChangedAt` for artifacts. A living artifact's Stamp is already its last write, so the only change is that a sort and its group can no longer disagree.
-- **Brief history.** `rootDays` keeps **only today's** day card, or the newest day when today has none yet. Past days are never root cards again. The brief card gains `LegacySection.History []BriefDay{Date, Stamp, Unread, Title}`: the last 30 days from `readDays`, newest first. A past day still opens through the existing `FeedRequest.Day`. Unread past days no longer count anywhere (see Counts).
+- **Brief history.** `rootDays` keeps **only today's** day card, or the newest day when today has none yet. Past days are never root cards again. The brief card gains `LegacySection.History []BriefDay{Date, Stamp, Unread, Title}`: the last 30 days from `readDays`, newest first. **Older…** at the end of the list asks for the next 30 with a new `FeedRequest.HistoryBefore` (a date), so no day becomes unreachable. A past day still opens through the existing `FeedRequest.Day`. Unread past days no longer count anywhere (see Counts, and C2).
 - **Earlier fold.** `FeedRequest.EarlierLimit int` (new, default 0 = no cap). Cards of group `earlier` beyond the cap go to `Feed.More` with a new `More.Group = "earlier"`. The Mac and the phone ask with `EarlierLimit = 0` and fold on the client (the fold is a view state). The field exists for the hub's 300-card phone limit, see Limit.
 - **Limit** (`limit.go`). The tiers become:
   - tier 0: `Waiting > 0` (approvals included);
@@ -105,7 +101,8 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 
   A waiting card is never cut while a non-waiting one is kept. This replaces "Needs approval, then pinned, then the rest".
 - **Counts** (`counts.go`).
-  - `Folder.Waiting` becomes the sum of `Card.Waiting` over the folder's cards. The number does not change for today's waiting sources. A briefing no longer adds to any count.
+  - `Folder.Waiting` is unchanged: it is `waitingCounts()` as today, and it equals the sum of `Card.Waiting` over the folder's cards (the test above). The briefing never was in `waiting`.
+  - The one count change: past unread brief days leave `Folder.Count`. Only today's brief adds 1 while unread (C2 under "Calls I made").
   - `Folder.Count` is kept for the folder chips' secondary number. It is unread cards that do not wait, and it no longer includes past brief days.
 - **Hub projection** (`internal/hub/slices/sources/inbox*`). `Waiting`, `Group` and `History` are carried into the `inbox_card-<id>` records. History adds at most 30 × ~80 B per brief card, far under the 900 KB record cap.
 
@@ -120,14 +117,14 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - Choosing a chip filters the feed to that folder's cards. It is the same `folder` request as today.
   - Drag a card onto a chip to move it, which keeps sub-project B's drop through `InboxFoldersCLI` and its revision conflict copy.
   - Hidden folders show only with Show Hidden Folders.
-- **Feed column**: a maximum width of 860 pt, centred. The three groups have section headers, and the header of the waiting group carries the count.
-- **Every entry is one line, 34 pt high (D11)**, in every group. There are no multi-line cards in the feed. Left to right:
+- **Feed column**: the style guide's readable width (760 pt, the Chat column), centred. No new token. The three groups have section headers, and the header of the waiting group carries the count.
+- **Every entry is one line (D11)**: its height comes from `.callout` text plus `Spacing.regular` above and below, with no new token, in every group. There are no multi-line cards in the feed. Left to right:
   - the unread dot;
   - a tinted glyph tile or person avatar (D10);
   - the title, semibold while unread, at most ~44% of the width;
   - the context in tertiary colour, truncated. For an approval it is its source and reason, for a message its quote, for a report its summary (a brief: meetings, what burns, conflicts; an artifact: the first `text`/`list` block flattened, or else `Preview`);
   - the time, right-aligned in a fixed column;
-  - for a waiting entry only, its buttons: the primary, plus Reject for an approval. Further actions are in the opened card and on hover ⋯.
+  - for a waiting entry only, its buttons: the primary, plus Reject for an approval. Further actions are in the opened card and on hover ⋯. Only the **first** waiting entry's primary button is prominent (`.kitPrimary`). Every other inline button is `.kitQuiet`, so the screen keeps one prominent action (style guide).
 
   A click anywhere else on the line opens the card.
   - **Earlier** folds to its section header with "Show ›". Show expands it into the same one-line entries, and Hide folds it again.
@@ -136,7 +133,8 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 
   | Card | Primary | Others |
   |---|---|---|
-  | Approval (native or recipe) | Approve | Reject, More |
+  | Approval whose content the line can show (a target, a save, a reminder) | Approve | Reject, More |
+  | Approval whose content the line cannot show (a Confluence page edit, a claude.ai connector call, anything `edit_on_mac`) | **Review** (opens the card; Approve is only in the opened card, where the content is drawn) | — |
   | Waiting-for-me row | Reply | Snooze ▾, Open in Slack/Mail, Done |
   | Reminder (due) | Done | Snooze ▾ |
   | Idea to judge | Approve | Not now, Reject |
@@ -158,7 +156,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 - The owner folder rows (`InboxFolderLink`) are replaced by chips. `InboxRoute.folder` stays for a deep link and opens the feed with that chip chosen.
 - `InboxRoute.card` and `InboxCardDetailView` stay as the push detail; this is D8 on the phone. A brief detail gets a History section from `History`.
 - Inline buttons use `InboxCenter.press` and the existing outbox, with the same buttons table, except that mac-only actions show disabled with their existing note. Swipe actions on compact rows stay.
-- No Tune on the phone (non-goal).
+- **Tune on the phone** (phase 6): a **Tune** button in the navigation bar opens a sheet with the same `inbox_tuning` conversation through the unified chat engine (`chat.sock`, [unified-chat.md](../../features/unified-chat.md)). Proposals show as the phone's existing approval cards. The phone already approves `save_automation` only on the Mac (#2288), so that card shows "Approve on the Mac". `inbox_route` approves on the phone.
 - The tab badge already counts `waiting` and keeps doing so.
 
 ### 4. Tune panel — G5
@@ -167,25 +165,43 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 - **What the chat reads**: the current feed (titles, kinds, groups, the automations behind them), the automations' recipes (`automations list/show`), the folder tree and routes, and the last 14 days of read/done/dismiss presses per automation (from the existing outputs' read and close times).
 - **What the chat proposes** uses **existing approval paths only**:
   - An automation change (schedule, filter, the Look, turn off) is `save_automation`. It is AlwaysAsk already, so it lands as the existing *Save automation* approval card (`SaveAutomationCardModel`), drawn inline in the Tune panel with **Accept** (= Approve) and **Edit…** (opens the automation editor on that draft).
-  - A folder move or route is a new tool `propose_inbox_route {automation_id, folder_id | new_folder_title}`. It creates an `agent_actions` proposal with a new action kind `inbox_route`. Approving it runs the existing `watchtower inbox folders route` with the current `--expect-revision`. A stale revision fails the action with sub-project B's conflict copy, and Retry re-reads.
+  - A folder move or route is a new tool `propose_inbox_route {automation_id, folder_id | new_folder_title}`. It creates an `agent_actions` proposal with a new action kind `inbox_route`. Approving it runs the existing `watchtower inbox folders route` with the current `--expect-revision`. A stale revision fails the action with sub-project B's conflict copy, and Retry re-reads. A route moves the automation's past cards too, unless a recipe set an explicit `folder` on them: the folder of an output is explicit ?? route ?? root (`inbox_artifact_folders`). The proposal card says how many past cards move.
   - **Hide this kind of card** is an automation change (turn off, or the recipe's `folder` set to a hidden folder), so it is `save_automation`.
 
   Nothing is applied by the chat. Every proposal also appears in Needs approval, so Tune adds no new place a proposal can hide.
 - **Panel UI** is the Analytics panel: the title row (conversation picker, New, close), an empty state with figures ("Last 7 days: N cards, M opened, K never opened; noisiest: X") and up to four starters built from those figures, quiet tool lines, and proposal cards inline.
-- **COACH-01** (nothing applied without Accept) holds by construction: there are no new write paths. An inventory amendment line records that the Inbox Tune panel reuses `save_automation` approvals and the new `inbox_route` action.
+- **New contract FOLDER-02** (`docs/inventory/inbox-folders.md`). `inbox_route` **is a new write path**: an agent-proposed folder route. Rules:
+  - it runs only from an owner Approve of its `agent_actions` row; the tool itself writes nothing;
+  - the CLI `inbox folders route` stays refused under every agent marker (`refuseUnderAgent`); the approved action runs it as the owner's process, as other approved actions do;
+  - it carries the revision it was proposed against.
+
+  Guards:
+  - `TestFolder02_RouteToolWritesNothing`: the tool call leaves `inbox_folder_routes` and the revision unchanged;
+  - `TestFolder02_RouteRunsOnlyOnApprove`: a pending, rejected or expired action never routes;
+  - `TestFolder02_RouteRefusedUnderAgent`: the CLI under an agent marker is refused.
+
+  COACH-01 gets an amendment line pointing at FOLDER-02 for the Inbox Tune panel.
 
 ### 5. Home H2 — G6
 
 - `HomeColumnsLayout` is replaced on Home (not in `ProjectDetailView`, which keeps it) by **rows**:
   - Row 1: **Waiting for you** (3 fr) + **Brief of the day** (2 fr). The row's height is the taller of the two, and the shorter one fills its height.
   - Row 2: three equal tiles — Workbench, Watchman, Numbers — each `minHeight` 150 pt and of one row height.
-  - Links and Learn move under row 2 as one full-width quiet line of links. Getting ready and banners stay above row 1.
+  - Links and Learn move under row 2 as one full-width quiet line of links (C4). Getting ready and banners stay above row 1.
   - Below `twoColumnWidth` (900 pt) everything stacks in one column, in the same order.
 - **Waiting for you** reads the **Inbox feed's `waiting` group**, the same data as the badge, not `HomeFeedQueries.inboxRows`. It shows up to 5 rows with their primary button, then "N more ›", which opens the Inbox. With nothing waiting it shows one line, "All clear", and row 1 shrinks to that line's height plus Brief of the day.
-  - The NOW/later lines of today's feed zone (calendar NOW, targets due) stay out of it. Calendar items appear in Brief of the day instead.
+  - The NOW/later lines of today's feed zone (calendar NOW, targets due) leave Home's waiting block (C3). The next meeting and targets due today appear in Brief of the day, which reads them from the brief and, before the brief exists, from the calendar and targets directly.
 - **Brief of the day**: today's brief card's summary (meetings with their times, the conflicts, what burns), plus "Whole brief ›", which opens the Inbox with that card open. Before the first brief of the day it shows the Getting ready / scheduled copy from `FeatureReadiness`.
 - **Watchman tile**: the current `WatchmanHomeRow` content. It still opens the journal in the Inbox. With Watchman off, the tile is the Connections-style "Turn on" empty state.
 - The Home feed's Done/Hide hover actions on `inbox_items` rows go away with the old feed zone, because the Waiting-for-you rows press `inbox.act` instead.
+
+## Calls I made (the owner can overturn any)
+
+- **C1. Tune on the phone is phase 6, after the Mac Tune.** It is not cut: the owner wants the phone equal to the Mac. It comes last because it needs the unified chat engine wiring on the phone.
+- **C2. A missed brief goes quietly into History.** Past unread brief days leave the root and every count. The only signal is the History list's unread dots. A brief older than a day is stale, and it was the source of the flood.
+- **C3. Home's waiting block shows only what waits in the Inbox.** Calendar NOW and targets due move into Brief of the day. The old hover Done/Hide on `inbox_items` rows goes, because those rows are not in the Inbox feed any more (attention detection feeds Catch Up only since the demolition).
+- **C4. Links and Learn become one quiet line under the tiles,** instead of their own zones.
+- **C5. Brief History lists 30 days, with Older… for more.**
 
 ## Failure modes and races
 
@@ -202,6 +218,7 @@ Each failure mode below has its test in the plan.
 | Full-screen card | the opened card leaves the feed (done on the phone) | the card state shows "This card is gone" with ‹ Inbox; no automatic jump | `InboxCardStateTests.cardGone` |
 | Chip drag-move | stale folder revision | sub-project B's conflict copy; no retry by itself | existing `InboxFolderDropTests` |
 | Tune `inbox_route` | the revision moved between propose and approve | the action fails with the conflict copy; Retry re-reads the revision and re-runs | `TestInboxRouteAction_StaleRevision` |
+| Tune `inbox_route` | the tool is called, nobody approves | nothing changes; the proposal expires like other agent actions | `TestFolder02_RouteRunsOnlyOnApprove` |
 | Tune `save_automation` | the automation was edited since the draft | the existing save compare-and-set refuses; the card says so | existing automations save tests |
 | Home waiting row | the feed read fails | the zone shows "Couldn't read the Inbox" with Retry, never "All clear" (failed ≠ all-clear, PROJ-01) | `HomeViewTests.waitingReadFailed` |
 | Sidebar move | a stale hidden `inbox` id | ignored; the Inbox shows | `SidebarSectionTests.staleHiddenInboxIgnored` |
@@ -234,8 +251,10 @@ Each failure mode below has its test in the plan.
   - The WatchtowerInterface `InboxFolderModelTests` move from `waitsOnTheOwner` to `Card.Waiting`/`Group`.
 - **Inventory**
   - INBOX-05 stays reachable from the root ⋯ (unchanged).
-  - COACH-01 gets an amendment line for the Inbox Tune panel (no new write path).
+  - COACH-01 gets an amendment line pointing at FOLDER-02.
   - Home zones' ask #432 entry in `first-run.md` gets the D9 amendment.
+  - New FOLDER-02 (above).
+  - `docs/design/desktop-style-guide.md`: the Home exception (ask #432, two columns 60/40) is replaced by H2's rows (D9), and the Inbox joins Chat as a readable-width feed.
   - The owner's approval of this spec is the explicit approval these changes need.
 
 ## User guide
@@ -257,9 +276,10 @@ Feature notes: `inbox-core.md`, `inbox-folders.md`, `tuning-chat.md`, `first-run
 2. **Mac feed and card state**, with the sidebar move and the badge.
 3. **iPhone feed.**
 4. **Home H2.**
-5. **Tune panel**: the surface, `propose_inbox_route`, the `inbox_route` action kind, the panel.
+5. **Tune panel (Mac)**: the surface, `propose_inbox_route`, the `inbox_route` action kind with FOLDER-02, the panel.
+6. **Tune on the phone** (C1).
 
-Phase 1 comes first. Phases 2, 3 and 4 depend only on 1 and may run in parallel lanes. Phase 5 depends on 2.
+Phase 1 comes first. Phases 2, 3 and 4 depend only on 1 and may run in parallel lanes. Phase 5 depends on 2, and phase 6 depends on 3 and 5.
 
 ## Left to the builder
 
