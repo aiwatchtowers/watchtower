@@ -779,4 +779,4 @@ A Mac-only action is never a swipe.
 | 20 | Phone Tune | 14, 19 |
 | 21 | Docs + inventory | 12, 14, 16, 19 |
 
-Parallel lanes after Phase 1: Phase 2 (7 and 8 in parallel → 9 → 10 → 11 → 12), Phase 3 (12→13), Phase 4 (14→15). Tasks 2, 3 and 4 may run in parallel after Task 1.
+Parallel lanes after Phase 1: Phase 2 (7 and 8 in parallel → 9 → 10 → 11 → 12), Phase 3 (13 → 14), Phase 4 (15 → 16). Tasks 2, 3 and 4 may run in parallel after Task 1.
