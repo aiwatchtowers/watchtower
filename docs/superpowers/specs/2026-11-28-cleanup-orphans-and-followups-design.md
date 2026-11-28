@@ -10,6 +10,7 @@
 ## Decisions
 
 - Leftovers are shown in the Clean Up screen as their own section with a size, removed only by the owner's tick, never by the automatic cleanup — ask #1853 (owner approved the split-off), target #2404 intent.
+- The whole spec, the "Proposed by the author" lines and the PROJ-18 exception included — ask #1913 (approved).
 - The #2414 follow-ups are done in this same piece of work — ask #1902 ("Нет, сделай ещё #2404/#2414").
 - Native language servers keep being recognised by executable name only; no change — ask #1864.
 - **Proposed by the author (this review is the owner's approval):** "Select All That Can Go" does not tick leftovers; each leftover is ticked by itself. A leftover is not a worktree, its content is unknown to git, so a bulk tick must not reach it.
