@@ -65,7 +65,7 @@ func ReadArgsIn(ctx context.Context, bin, dir string, args ...string) ([]string,
 	if !readsContent(args) {
 		return ReadArgs(args...), nil
 	}
-	overrides, err := filterOverrides(ctx, bin, dir)
+	overrides, err := filterOverrides(ctx, bin, dir, "")
 	if err != nil {
 		return nil, err
 	}
@@ -95,10 +95,15 @@ func readsContent(args []string) bool {
 
 // filterOverrides lists the filter driver and lfs extension keys outside
 // the global and system scopes as `-c <key>=` pairs, plus
-// `-c filter.<x>.required=false` per filter driver.
-func filterOverrides(ctx context.Context, bin, dir string) ([]string, error) {
-	stdout, stderr, err := Exec(ctx, dir, nil, bin,
-		ReadArgs("config", "--show-scope", "-z", "--name-only", "--get-regexp", filterDriverKeys)...)
+// `-c filter.<x>.required=false` per filter driver. gitDir, when set, is
+// the repository the listing reads (--git-dir), not the one git would find
+// from dir: the config, config.worktree included, of exactly that git dir.
+func filterOverrides(ctx context.Context, bin, dir, gitDir string) ([]string, error) {
+	args := []string{"config", "--show-scope", "-z", "--name-only", "--get-regexp", filterDriverKeys}
+	if gitDir != "" {
+		args = append([]string{"--git-dir=" + gitDir}, args...)
+	}
+	stdout, stderr, err := Exec(ctx, dir, nil, bin, ReadArgs(args...)...)
 	var exitErr *exec.ExitError
 	switch {
 	case errors.As(err, &exitErr) && exitErr.ExitCode() == 1:
@@ -145,14 +150,27 @@ func overridesFor(fields []string) ([]string, error) {
 // filter driver blanked that either dir or the target worktree sees — the
 // target's own config.worktree and includes included. gitDir, when set, is
 // the repository the caller checked, named with --git-dir so git never
-// discovers another one from dir. An error refuses the write rather than
-// run it unprotected.
+// discovers another one from dir. With gitDir set the filter listings are
+// pinned the same way (#2414 item 10): the folder's reads gitDir's config,
+// the target's reads the target's admin dir under gitDir (its
+// config.worktree, the one `worktree remove`'s check of it uses), found
+// from gitDir's own records (pinnedAdminDir) — never through the target's
+// checkout, whose mount may have been swapped since the caller looked at
+// it. An error refuses the write rather than run it unprotected.
 func BackgroundWriteArgsIn(ctx context.Context, bin, dir, gitDir string, args ...string) ([]string, error) {
 	argv := slices.Clone(readConfig)
 	if len(args) > 2 && args[0] == "worktree" && args[1] == "remove" {
 		seen := map[string]bool{}
 		target := args[len(args)-1]
 		for _, from := range []string{dir, target} {
+			listDir, pin := from, gitDir
+			if from == target && gitDir != "" {
+				admin, err := pinnedAdminDir(gitDir, absIn(dir, target))
+				if err != nil {
+					return nil, err
+				}
+				listDir, pin = dir, admin
+			}
 			if from == target && gitDir == "" {
 				// A target whose directory is gone (a prunable worktree) has
 				// no checkout a filter could run in: only its own lookup is
@@ -161,15 +179,11 @@ func BackgroundWriteArgsIn(ctx context.Context, bin, dir, gitDir string, args ..
 				// for a write that names no repository (an unattended session
 				// apply): one that names the repository it checked (the
 				// repository pass) refuses a target that vanished since (Q1).
-				path := target
-				if !filepath.IsAbs(path) {
-					path = filepath.Join(dir, path) // git reads it against dir
-				}
-				if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+				if _, err := os.Lstat(absIn(dir, target)); errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
 			}
-			overrides, err := filterOverrides(ctx, bin, from)
+			overrides, err := filterOverrides(ctx, bin, listDir, pin)
 			if err != nil {
 				return nil, err
 			}
@@ -185,6 +199,44 @@ func BackgroundWriteArgsIn(ctx context.Context, bin, dir, gitDir string, args ..
 		argv = append(argv, "--git-dir="+gitDir)
 	}
 	return append(argv, args...), nil
+}
+
+// absIn is path read against dir, as git reads a relative argument.
+func absIn(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(dir, path)
+}
+
+// pinnedAdminDir is the admin dir (<gitDir>/worktrees/<name>) whose gitdir
+// record names target's .git, both sides symlink-resolved; the record is
+// relative to the admin dir under worktree.useRelativePaths. A target that
+// is gone, cannot be resolved, or that no record names is an error (the
+// write is refused): a target that vanished since the caller's check — an
+// unmounted checkout — is never removed on the strength of a stale record.
+func pinnedAdminDir(gitDir, target string) (string, error) {
+	want, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolving the worktree %s: %w", ErrFilterGuard, target, err)
+	}
+	base := filepath.Join(gitDir, "worktrees")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return "", fmt.Errorf("%w: reading %s: %w", ErrFilterGuard, base, err)
+	}
+	for _, e := range entries {
+		admin := filepath.Join(base, e.Name())
+		b, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		if err != nil {
+			continue // not an admin dir, or a broken one: not the target's
+		}
+		dotGit := absIn(admin, strings.TrimSpace(string(b)))
+		if root, err := filepath.EvalSymlinks(filepath.Dir(dotGit)); err == nil && root == want {
+			return admin, nil
+		}
+	}
+	return "", fmt.Errorf("%w: no worktree of %s is recorded at %s", ErrFilterGuard, gitDir, target)
 }
 
 // OwnerArgs is the argv of a command the owner asked for (a branch switch):

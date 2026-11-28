@@ -570,3 +570,53 @@ func TestBackgroundWriteArgsIn_GoneTargetOfANamedRepositoryRefuses(t *testing.T)
 		t.Fatal("a named repository's gone target did not refuse the write")
 	}
 }
+
+// TestGitbin_PinnedFilterOverridesCoverConfigWorktree (#2414 item 10): a
+// background write that names its repository lists the filter drivers it
+// blanks from that repository — the folder's from the named git dir, the
+// target's from the target's admin dir under it, its config.worktree
+// included — never from whatever the target's checkout points at now. A
+// checkout swapped after the caller looked at it (here its .git file
+// pointing at another repository, as a remounted volume could) still has
+// the filter recorded in its admin dir blanked; a target no admin dir
+// records is refused.
+func TestGitbin_PinnedFilterOverridesCoverConfigWorktree(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	mustGit(t, bin, dir, "config", "extensions.worktreeConfig", "true")
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, bin, dir, "worktree", "add", "-q", "--detach", wt)
+	mustGit(t, bin, wt, "config", "--worktree", "filter.only-here.clean", "touch /nonexistent/x")
+	other := t.TempDir()
+	mustGit(t, bin, other, "init", "-q")
+	mustNoErr(t, os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o644))
+	gitDir := filepath.Join(dir, ".git")
+
+	argv, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	for _, want := range []string{"-c filter.only-here.clean=", "-c filter.only-here.required=false",
+		"-c filter.planted.clean=", "--git-dir=" + gitDir + " worktree remove " + wt} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q lacks %q", joined, want)
+		}
+	}
+	// Unpinned, the same swapped checkout hides its own filter: the pin
+	// is what finds it.
+	argv, err = BackgroundWriteArgsIn(context.Background(), bin, dir, "", "worktree", "remove", wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(argv, " "), "filter.only-here") {
+		t.Fatal("the unpinned listing saw the admin dir's config.worktree; the test does not exercise the pin")
+	}
+	stray := t.TempDir()
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", stray); !errors.Is(err, ErrFilterGuard) {
+		t.Fatalf("a target no admin dir records: err = %v, want ErrFilterGuard", err)
+	}
+}

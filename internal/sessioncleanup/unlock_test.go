@@ -888,7 +888,15 @@ func TestLocked_OwnCommitCheckFailureKeepsTheLock(t *testing.T) {
 	f.record(root, "feat/x")
 	f.lock(root)
 	f.clock = idleLater()
-	f.git = failGitOn("rev-list", "-1", "refs/heads/feat/x")
+	// Both readings fail: the reflog (#2414 item 9, read first) and the
+	// reachability it falls back to.
+	f.git = &loggingGit{log: &opLog{}, before: func(args []string) *gitAnswer {
+		if slices.Equal(args, ownReflogArgs("feat/x")) ||
+			len(args) >= 3 && slices.Equal(args[:3], []string{"rev-list", "-1", "refs/heads/feat/x"}) {
+			return &gitAnswer{code: 128, err: &GitError{Args: args, Code: 128, Stderr: "fatal: injected failure"}}
+		}
+		return nil
+	}}
 
 	res := f.apply(Request{}, nil, nil)
 	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonLocked, false)
@@ -982,5 +990,157 @@ func TestLocked_PrunableTreeWithAPendingMarkerIsKept(t *testing.T) {
 	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonCheckFailed, false)
 	if !exists(filepath.Join(admin, unlockMarker)) {
 		t.Fatal("the pending marker went with the worktree")
+	}
+}
+
+// TestProj18_ChildOfASquashedParentHasNoOwnCommit (#2414 item 9): a locked
+// branch cut from a feature tip, with no commit of its own, reads as merged
+// once the feature is squash-merged; with the feature's branch then deleted
+// here and on origin, nothing else reaches its commits — but the child's
+// reflog holds only its creation, so it has no commit of its own and the
+// idle locked worktree stays locked.
+func TestProj18_ChildOfASquashedParentHasNoOwnCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.squashedParentChild()
+	f.record(root, "feat/child")
+	f.lock(root)
+	f.clock = idleLater()
+
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonLocked, false)
+	wantLocked(t, root)
+}
+
+// squashedParentChild is the worktree of feat/child, cut from the pushed
+// tip of feat/parent with no commit of its own and pushed; feat/parent is
+// then squash-merged into main and its worktree and branch are gone, here
+// and on origin.
+func (f *fixture) squashedParentChild() string {
+	f.t.Helper()
+	parent := f.worktree("wt-parent", "feat/parent")
+	f.commit(parent, "a.txt", "a\n")
+	gitIn(f.t, parent, "push", "-q", "origin", "feat/parent")
+	root := filepath.Join(f.base, "wt-child")
+	gitIn(f.t, f.repo, "worktree", "add", "-q", "-b", "feat/child", root, "feat/parent")
+	gitIn(f.t, root, "push", "-q", "origin", "feat/child")
+	gitIn(f.t, f.repo, "merge", "-q", "--squash", "feat/parent")
+	gitIn(f.t, f.repo, "commit", "-q", "-m", "feat/parent squashed")
+	gitIn(f.t, f.repo, "push", "-q", "origin", "main")
+	gitIn(f.t, f.repo, "worktree", "remove", parent)
+	gitIn(f.t, f.repo, "branch", "-q", "-D", "feat/parent")
+	gitIn(f.t, f.repo, "push", "-q", "origin", "--delete", "feat/parent")
+	return root
+}
+
+// TestProj18_CommitOnTheBranchIsOwnWork (#2414 item 9): a commit made on
+// the branch is its own work even when another branch reaches it — here a
+// follow-up branch cut from its tip — so once the branch is squash-merged
+// its idle locked worktree goes. Reachability alone read it as having no
+// commit of its own.
+func TestProj18_CommitOnTheBranchIsOwnWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, root, "push", "-q", "origin", "feat/x")
+	gitIn(t, f.repo, "branch", "feat/x-next", "feat/x")
+	gitIn(t, f.repo, "merge", "-q", "--squash", "feat/x")
+	gitIn(t, f.repo, "commit", "-q", "-m", "feat/x squashed")
+	gitIn(t, f.repo, "push", "-q", "origin", "main")
+	f.record(root, "feat/x")
+	f.lock(root)
+	f.clock = idleLater()
+
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionRemove, "", true)
+	if exists(root) || f.listsWorktree(root) {
+		t.Fatal("the worktree stayed")
+	}
+}
+
+// TestProj18_NoReflogFallsBackToReachability (#2414 item 9, failure
+// modes): a branch with no reflog, or one git cannot read, is judged by
+// reachability as before — a merged branch whose commit nothing else
+// reaches goes; and a child of a squashed, deleted parent without a reflog
+// is judged the same way (the reflog is what tells it apart).
+func TestProj18_NoReflogFallsBackToReachability(t *testing.T) {
+	t.Parallel()
+	t.Run("no reflog", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		f.commit(root, "a.txt", "a\n")
+		gitIn(t, root, "push", "-q", "origin", "feat/x")
+		gitIn(t, f.repo, "merge", "-q", "--squash", "feat/x")
+		gitIn(t, f.repo, "commit", "-q", "-m", "feat/x squashed")
+		gitIn(t, f.repo, "push", "-q", "origin", "main")
+		dropReflog(t, f, "feat/x")
+		f.record(root, "feat/x")
+		f.lock(root)
+		f.clock = idleLater()
+
+		res := f.apply(Request{}, nil, nil)
+		wantResultItem(t, res, "worktree:"+root, ActionRemove, "", true)
+	})
+	t.Run("reflog unreadable", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.mergedWork("wt", "feat/x")
+		b := ownCommitJudge(t, f, failGitOn(ownReflogArgs("feat/x")...))
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); known || own {
+			t.Fatalf("an unreadable reflog said own=%v known=%v", own, known)
+		}
+		if !b.hasOwnCommit(context.Background(), "feat/x") {
+			t.Fatal("an unreadable reflog did not fall back to reachability")
+		}
+	})
+	t.Run("child without a reflog", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.squashedParentChild()
+		b := ownCommitJudge(t, f, SystemGit{})
+		if b.hasOwnCommit(context.Background(), "feat/child") {
+			t.Fatal("the child's reflog read as own work")
+		}
+		dropReflog(t, f, "feat/child")
+		if !b.hasOwnCommit(context.Background(), "feat/child") {
+			t.Fatal("without a reflog the child was not judged by reachability")
+		}
+	})
+}
+
+// dropReflog deletes branch's reflog file, as logging off or an expired
+// log leaves it.
+func dropReflog(t *testing.T, f *fixture, branch string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(f.repo, ".git", "logs", "refs", "heads", filepath.FromSlash(branch))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ownCommitJudge is a builder over f's repository whose git runs through
+// run, enough for hasOwnCommit.
+func ownCommitJudge(t *testing.T, f *fixture, run GitRunner) *builder {
+	t.Helper()
+	return &builder{repo: &repoState{git: gitCmd{run: run, bin: gitBinOrSkip(t)}, folder: f.repo, defaultBranch: "main"}}
+}
+
+// TestOwnReflogRead_IsARepositoryWideRead (#2414 item 9): the reflog read
+// is one of the reads the repository pass pins to the locked common dir
+// (gitArgv), under the hooks-off read guard.
+func TestOwnReflogRead_IsARepositoryWideRead(t *testing.T) {
+	t.Parallel()
+	if args := ownReflogArgs("feat/x"); !repositoryWideRead(args) || ownerWrite(args) {
+		t.Fatalf("%q is not a pinned read", args)
+	}
+	argv, err := gitArgv(withBackgroundWrites(context.Background(), "/locked/.git"), t.TempDir(), "git", ownReflogArgs("feat/x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "-c core.hooksPath=/dev/null") ||
+		!strings.HasSuffix(joined, " --git-dir=/locked/.git "+strings.Join(ownReflogArgs("feat/x"), " ")) {
+		t.Fatalf("argv %q", joined)
 	}
 }

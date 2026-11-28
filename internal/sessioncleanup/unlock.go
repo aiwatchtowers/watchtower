@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -243,16 +244,72 @@ func (b *builder) mergedWithOwnWork(ctx context.Context, branch string) bool {
 // a commit of its own (final review C2). The merge check is patch
 // equivalence: a branch cut from a pushed feature tip with no commit of its
 // own reads as merged once that feature is squash-merged, yet every commit
-// of it is the feature's. So: a commit of branch outside the default branch
-// that no other local branch and no remote-tracking ref but origin's copy
-// of branch reaches is its own; when none is, branch still has one only if
-// it has no commit outside the default branch at all (merged by a merge or
-// a fast-forward, which the merge check judges by itself). Commits inside
-// the default branch are never weighed against other branches: every branch
-// cut from it since reaches them. Branch names hold no glob character (git
-// check-ref-format), so each pattern matches its ref alone. An error — git
-// cannot run, the branch is gone — is no evidence.
+// of it is the feature's. The branch's reflog says it first (#2414 item 9,
+// ownCommitInReflog): a commit made on the branch is its own work, and a
+// reflog with none — only its creation, a reset, a rebase, a merge — has
+// none, even when the parent it was cut from is deleted and nothing else
+// reaches the parent's commits any more. A branch with no reflog (logging
+// off, the log expired or deleted, a ref written without one) or whose
+// reflog git cannot read falls back to reachability (ownCommitByReach).
 func (b *builder) hasOwnCommit(ctx context.Context, branch string) bool {
+	if own, known := b.ownCommitInReflog(ctx, branch); known {
+		return own
+	}
+	return b.ownCommitByReach(ctx, branch)
+}
+
+// ownCommitSubjects are the reflog subjects (%gs) of a commit written on
+// the branch itself: a plain commit, a repository's first, an amend (a new
+// commit on the branch), and a cherry-pick (a commit made here by someone
+// working on the branch — the merge check's own reflog reading,
+// workbenchcheck's reflogOf, counts it too). Not own work: the branch's
+// creation (`branch: Created from …`), `reset:`, `rebase …`, `merge …` and
+// `pull…`, which move it onto commits made elsewhere; `commit (merge):`, a
+// merge of other branches' work; `am:`; an update-ref's empty subject. An
+// unknown subject is not own work either, so a new kind of entry never
+// lets a locked worktree go.
+var ownCommitSubjects = []string{"commit: ", "commit (initial): ", "commit (amend): ", "cherry-pick: "}
+
+// ownReflogArgs is ownCommitInReflog's read of branch's reflog (spec
+// #2414 item 9's command as written).
+func ownReflogArgs(branch string) []string {
+	return []string{"reflog", "show", "--format=%H %gs", "refs/heads/" + branch}
+}
+
+// ownCommitInReflog reads branch's reflog (`git reflog show`, a
+// repository-wide read: hooks off, and in the repository pass pinned to
+// the locked common dir by gitArgv). known is false when git cannot read
+// it or it is empty — the caller then falls back to reachability.
+func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
+	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)
+	if err != nil {
+		return false, false
+	}
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimRight(line, "\n")
+		if line == "" {
+			continue
+		}
+		known = true
+		_, subject, _ := strings.Cut(line, " ")
+		if slices.ContainsFunc(ownCommitSubjects, func(p string) bool { return strings.HasPrefix(subject, p) }) {
+			return true, true
+		}
+	}
+	return false, known
+}
+
+// ownCommitByReach is the reachability rule: a commit of branch outside the
+// default branch that no other local branch and no remote-tracking ref but
+// origin's copy of branch reaches is its own; when none is, branch still
+// has one only if it has no commit outside the default branch at all
+// (merged by a merge or a fast-forward, which the merge check judges by
+// itself). Commits inside the default branch are never weighed against
+// other branches: every branch cut from it since reaches them. Branch names
+// hold no glob character (git check-ref-format), so each pattern matches
+// its ref alone. An error — git cannot run, the branch is gone — is no
+// evidence.
+func (b *builder) ownCommitByReach(ctx context.Context, branch string) bool {
 	g, dir := b.repo.git, b.repo.folder
 	own, err := g.output(ctx, dir, "rev-list", "-1", "refs/heads/"+branch, "--not",
 		"--exclude="+branch, "--branches", "--exclude=origin/"+branch, "--remotes")
