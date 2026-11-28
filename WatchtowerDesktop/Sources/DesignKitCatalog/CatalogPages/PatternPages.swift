@@ -235,3 +235,114 @@ private struct NewTargetForm: View {
         .frame(width: 320)
     }
 }
+
+// MARK: - Pane header & strip
+
+/// The chrome on top of a pane as the Workbench session view draws it, and
+/// the Inbox's card pane reuses it: the title row with its tabs in one
+/// capsule and its icons, the slim strip under it, the dark working area.
+struct PaneChromePage: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.hero) {
+            Sample("KitPaneHeader: what leads, the controls after the name, the trailing edge; a narrow pane truncates the name first",
+                   usage: "KitPaneHeader { name } center: { tabs.segmentCapsule().fixedSize(); Spacer(); icons } trailing: { … }") {
+                PaneChromeSample.header().frame(maxWidth: 640)
+            }
+            Sample("KitPaneStrip: a dot and crumbs leading, KitStripToggles and buttons trailing; a Divider() goes under it",
+                   usage: "KitPaneStrip { crumbs } trailing: { KitStripToggle(\"Report\", isOn: $report, help: …).segmentCapsule() }") {
+                PaneChromeSample.strip().frame(maxWidth: 640)
+            }
+            Sample("KitStripToggle: one view toggle with its own hover; a row shares one capsule, a lone one wraps its own",
+                   usage: "KitStripToggle(\"Board\", systemImage: \"rectangle.split.3x1\", isOn: $board, help: \"Show the board\")") {
+                PaneTogglesSample()
+            }
+        }
+    }
+}
+
+/// The page's header and strip, also drawn alone by the design shots
+/// (`kit-pane-header`, `kit-pane-strip`).
+@MainActor
+enum PaneChromeSample {
+    static func header() -> some View { PaneHeaderSample() }
+    static func strip() -> some View { PaneStripSample() }
+}
+
+/// `▤ acme billing export   Session | Board | Files   ⧉ ⋯`.
+private struct PaneHeaderSample: View {
+    @State private var tab = "Session"
+    @State private var split = false
+
+    var body: some View {
+        KitPaneHeader {
+            Button {} label: { Image(systemName: "sidebar.leading") }
+            Text("acme billing export").font(.headline).lineLimit(1)
+        } center: {
+            HStack(spacing: Spacing.tight) {
+                ForEach(Self.tabs, id: \.title) { item in
+                    KitStripToggle(item.title, systemImage: item.image,
+                                   isOn: Binding(get: { tab == item.title }, set: { if $0 { tab = item.title } }),
+                                   help: "Show \(item.title)")
+                }
+            }
+            .segmentCapsule()
+            .fixedSize()
+            .layoutPriority(1)
+            Spacer(minLength: Spacing.regular)
+            Button { split.toggle() } label: { Image(systemName: "rectangle.split.2x1") }
+                .buttonStyle(.kitIcon(isOn: split))
+            Button {} label: { Image(systemName: "ellipsis") }
+                .buttonStyle(.kitIcon(isOn: false))
+        } trailing: {
+            EmptyView()
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private static let tabs = [("Session", "terminal"), ("Board", "rectangle.split.3x1"), ("Files", "folder")]
+        .map { (title: $0.0, image: $0.1) }
+}
+
+/// `● acme setup ▾  main   …   Workchat  Report`.
+private struct PaneStripSample: View {
+    @State private var report = true
+
+    var body: some View {
+        KitPaneStrip {
+            HStack(spacing: Spacing.small) {
+                Image(systemName: "circle.fill").font(.system(size: IconSize.stateDot)).foregroundStyle(Tone.status("green"))
+                Text("acme setup")
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+            .foregroundStyle(.secondary)
+            Label("main", systemImage: "arrow.triangle.branch").foregroundStyle(.secondary)
+        } trailing: {
+            KitStripToggle("Workchat", isOn: .constant(false), help: "Show the Workchat").segmentCapsule().fixedSize()
+            KitStripToggle("Report", isOn: $report, help: "Show the report").segmentCapsule()
+        }
+    }
+}
+
+/// A row in one capsule, and lone toggles with and without an icon.
+private struct PaneTogglesSample: View {
+    @State private var views: Set<String> = ["Board"]
+
+    var body: some View {
+        HStack(spacing: Spacing.large) {
+            HStack(spacing: Spacing.tight) {
+                toggle("Board", image: "rectangle.split.3x1")
+                toggle("Files", image: "folder")
+            }
+            .segmentCapsule()
+            toggle("Report", image: nil).segmentCapsule()
+        }
+        .fixedSize()
+    }
+
+    private func toggle(_ title: String, image: String?) -> some View {
+        KitStripToggle(title, systemImage: image, isOn: Binding(
+            get: { views.contains(title) },
+            set: { if $0 { views.insert(title) } else { views.remove(title) } }
+        ), help: "Show \(title)")
+    }
+}
