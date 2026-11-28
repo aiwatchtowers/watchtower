@@ -702,3 +702,33 @@ func TestPinnedAdminDir_FIFORecordRefusesWithoutBlocking(t *testing.T) {
 		t.Fatalf("err = %v, want an oversized record refused", err)
 	}
 }
+
+// TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir (#2414 item 10, fix
+// round 2): a file or symlink beside the admin dirs (.DS_Store) is no admin
+// dir and never refuses the pinned write; a real admin dir whose gitdir
+// record is malformed (a directory) still does.
+func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, bin, dir, "worktree", "add", "-q", "--detach", wt)
+	gitDir := filepath.Join(dir, ".git")
+	worktrees := filepath.Join(gitDir, "worktrees")
+	mustNoErr(t, os.WriteFile(filepath.Join(worktrees, ".DS_Store"), []byte("finder\n"), 0o644))
+	mustNoErr(t, os.Symlink(t.TempDir(), filepath.Join(worktrees, "link")))
+
+	argv, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt)
+	if err != nil {
+		t.Fatalf("entries that are no admin dir refused the write: %v", err)
+	}
+	if !strings.Contains(strings.Join(argv, " "), "-c filter.planted.clean=") {
+		t.Fatalf("argv %q", argv)
+	}
+	mustNoErr(t, os.MkdirAll(filepath.Join(worktrees, "odd", "gitdir"), 0o755))
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, errNotGitdirRecord) {
+		t.Fatalf("a malformed record in an admin dir: err = %v, want refused", err)
+	}
+}

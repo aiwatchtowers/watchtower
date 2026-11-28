@@ -1215,3 +1215,87 @@ func TestOwnCommitInReflog_PathNamedLikeTheRefIsNotAPath(t *testing.T) {
 		t.Fatalf("own=%v known=%v with a path named like the ref", own, known)
 	}
 }
+
+// TestOwnCommitInReflog_RenameKeepsTheBranchsOwnHistory (#2414 item 9, fix
+// round 2): `git branch -m` moves the branch's own reflog, so the reading
+// goes on past the rename. A renamed commit-less child of a squash-merged,
+// deleted parent still has no commit of its own; a renamed branch with a
+// real commit still has one.
+func TestOwnCommitInReflog_RenameKeepsTheBranchsOwnHistory(t *testing.T) {
+	t.Parallel()
+	t.Run("commit-less child", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.squashedParentChild()
+		gitIn(t, f.repo, "branch", "-m", "feat/child", "feat/renamed")
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/renamed"); own || !known {
+			t.Fatalf("own=%v known=%v, want known and not own", own, known)
+		}
+		if b.hasOwnCommit(context.Background(), "feat/renamed") {
+			t.Fatal("the renamed child has a commit of its own")
+		}
+	})
+	t.Run("real commit", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		f.commit(root, "a.txt", "a\n")
+		gitIn(t, f.repo, "branch", "-m", "feat/x", "feat/y")
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/y"); !own || !known {
+			t.Fatalf("own=%v known=%v, want own", own, known)
+		}
+	})
+}
+
+// TestOwnCommitInReflog_PullRebaseIsARewrite (#2414 item 9, fix round 2):
+// `git pull --rebase` writes `pull … --rebase (finish): …` into the
+// branch's reflog (checked here against git itself); a commit entry it left
+// behind is rewritten, not reset away — the reflog cannot tell, and
+// reachability decides.
+func TestOwnCommitInReflog_PullRebaseIsARewrite(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	remote := gitIn(t, f.repo, "-c", "user.name=a", "-c", "user.email=a@example.com",
+		"commit-tree", "main^{tree}", "-p", "main", "-m", "pushed elsewhere")
+	gitIn(t, f.repo, "push", "-q", "origin", remote+":refs/heads/feat/x")
+	f.commit(root, "b.txt", "b\n")
+	gitIn(t, root, "pull", "-q", "--rebase", "origin", "feat/x")
+
+	newest, _, _ := strings.Cut(gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/feat/x", "--"), "\n")
+	if !strings.HasPrefix(newest, "pull") || !rewritingSubject(newest) {
+		t.Fatalf("newest entry %q is not taken for a pull's rebase", newest)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || known {
+		t.Fatalf("own=%v known=%v, want unknown", own, known)
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/x") {
+		t.Fatal("the rebased commit was not found by reachability")
+	}
+}
+
+func TestRewritingSubject(t *testing.T) {
+	t.Parallel()
+	for subject, want := range map[string]bool{
+		"rebase (finish): refs/heads/x onto 0123":           true,
+		"rebase -i (finish): refs/heads/x onto 0123":        true,
+		"rebase finished: refs/heads/x onto 0123":           true,
+		"pull --rebase (finish): refs/heads/x onto 0123":    true,
+		"pull -q --rebase (pick): change":                   true,
+		"pull -r origin x (finish): refs/heads/x onto 0123": true,
+		"pull --rebase=merges (start): checkout 0123":       true,
+		"checkout (rebase-step): something":                 true,
+		"pull: Fast-forward":                                false,
+		"pull origin x: Merge made by the 'ort' strategy.":  false,
+		"reset: moving to main":                             false,
+		"Branch: renamed refs/heads/a to refs/heads/b":      false,
+		"merge main: Fast-forward":                          false,
+	} {
+		if got := rewritingSubject(subject); got != want {
+			t.Errorf("rewritingSubject(%q) = %v, want %v", subject, got, want)
+		}
+	}
+}
