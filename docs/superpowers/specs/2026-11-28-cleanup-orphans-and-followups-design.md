@@ -50,7 +50,7 @@ A sweep apply names its items (`--item`, `ErrSweepNeedsItems` without one, as to
 2. Its parent, resolved, is exactly the resolved `.claude/worktrees` of that repository (no symlink in the chain was swapped).
 3. It is moved with one `rename` to `<parent>/<name>.removing-by-watchtower-<random>` (the builds' `trashInfix` naming, same directory); nothing is written into the owner's entry before the rename. Only after the rename does the apply write its own marker into a trashed directory: `.watchtower-leftover-trash`, body "a leftover Watchtower's Clean Up is deleting\n" — a marker of its own, never the builds' `trashMarker`, so neither recovery takes the other's trash. Then `os.RemoveAll` on the trash path; a file is renamed and unlinked. A failed rename leaves the entry untouched.
 
-A failure at step 1 or 2 keeps the item (`check_failed` with the reason). A failure after the rename leaves only the trash path. The next sweep's leftover read recognises a trash-named entry carrying the leftover marker with its exact body and offers it as one leftover (`Detail` `interrupted_removal`, tag "interrupted removal"); a trash-named entry without the marker (a crash between the rename and the marker) is an ordinary leftover under L1–L5. The build prune's recovery never touches an entry without its own `trashMarker`. The apply never follows a symlink and never removes anything that is not a named, re-checked leftover.
+A failure at step 1 or 2 keeps the item (`check_failed` with the reason). A failure after the rename leaves only the trash path. The next sweep's leftover read recognises a trash-named entry carrying the leftover marker with its exact body and offers it as one leftover (`Detail` `interrupted_removal`, tag "interrupted removal"), exempt from L4 — the marker is Watchtower's own write, so a fresh one does not hold the entry for an hour (L1–L3 and L5 still apply); a trash-named entry without the marker (a crash between the rename and the marker) is an ordinary leftover under L1–L5. The build prune's recovery never touches an entry without its own `trashMarker`. The apply never follows a symlink and never removes anything that is not a named, re-checked leftover.
 
 Selecting by key keeps PROJ-18's "when items are named, only on those" true; `removedBytes` counts leftovers.
 
@@ -68,8 +68,8 @@ States, each a DesignShot frame (new frames `h`–`m`; the shots are in [`docs/d
 
 | Frame | State |
 |---|---|
-| h | Leftovers listed, sizes still measuring |
-| i | Two leftovers ticked: footer total and the confirmation with the not-worktrees line |
+| h | Leftovers listed, sizes still measuring; one former worktree and one interrupted removal among them |
+| i | Three leftovers ticked (a folder, a former worktree, a file): footer total and the confirmation with the not-worktrees and former-worktree lines |
 | j | Kept leftovers: git data, in use, changed in the last hour, a link |
 | k | The result: one removed, one failed with its error |
 | k-busy | Removing (busy): the two ticked leftovers in progress |
@@ -105,7 +105,7 @@ Each item: the defect, the fix, the test.
 | Apply | the entry was replaced (other inode) | kept `check_failed` | `TestProj18_ReplacedLeftoverStays` |
 | Apply | `.claude/worktrees` became a symlink elsewhere | step 2 → kept `check_failed` | `TestProj18_LeftoverParentSwappedStays` |
 | Apply | process started inside after the plan | L3 at re-check → kept `process_running` | `TestProj18_LeftoverInUseAtApplyStays` |
-| Apply | host closes / app quits mid-`RemoveAll` | only the marked trash path remains; next sweep offers it as "interrupted removal" | `TestLeftovers_InterruptedRemovalIsOfferedAgain` |
+| Apply | host closes / app quits mid-`RemoveAll` | only the marked trash path remains; next sweep offers it as "interrupted removal" | `TestLeftovers_InterruptedRemovalIsOfferedAgain` (with a marker written a minute ago) |
 | Apply | the `rename` to the trash name fails | the entry is untouched, item failed with the error | `TestLeftovers_FailedRenameLeavesTheEntry` |
 | Apply | `RemoveAll` fails part-way (permission) | item failed with the error; trash path stays and is offered again | `TestLeftovers_PartialRemoveFails` |
 | Desktop | an older CLI without `leftover` | no section (kind never arrives) | existing tolerant-decoder tests |
