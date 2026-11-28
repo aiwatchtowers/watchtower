@@ -353,6 +353,9 @@ type Deps struct {
 	// rechecking, when set (tests), runs at the start of every re-check
 	// (applier.fresh): the phase right after the batch's selection.
 	rechecking func()
+	// leftoverRenaming, when set (tests), runs right before a ticked
+	// leftover's rename to its trash name, after its last re-check.
+	leftoverRenaming func(path string)
 }
 
 // OrphansIn splits the processes inside one of roots into orphans and

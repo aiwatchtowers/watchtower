@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,5 +75,31 @@ func TestCleanupCmd_StreamGoldenForTheDesktop(t *testing.T) {
 	}
 	want, err := os.ReadFile(file)
 	require.NoError(t, err, "run with -update to write the fixture")
+	require.Equal(t, string(want), got)
+}
+
+// TestCleanupCmd_LeftoverLinesGolden pins the text lines of a sweep plan
+// with leftovers — a removable folder and file, a former worktree, an
+// interrupted removal and one kept per catch L1–L5 — printed from the
+// shared fixture internal/sessioncleanup/testdata/leftover_plan.json (a
+// real sweep, which TestLeftoverPlanFixture keeps current).
+//
+//	go test ./cmd -run TestCleanupCmd_LeftoverLinesGolden -update
+func TestCleanupCmd_LeftoverLinesGolden(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "internal", "sessioncleanup", "testdata", "leftover_plan.json"))
+	require.NoError(t, err)
+	var res sessioncleanup.Result
+	require.NoError(t, json.Unmarshal(raw, &res))
+	var buf bytes.Buffer
+	printCleanupResult(&buf, res)
+	got := buf.String()
+
+	file := filepath.Join("testdata", "cleanup_leftovers.golden")
+	if *updateSessionReportGolden {
+		require.NoError(t, os.WriteFile(file, []byte(got), 0o644))
+		return
+	}
+	want, err := os.ReadFile(file)
+	require.NoError(t, err, "run with -update to write the golden file")
 	require.Equal(t, string(want), got)
 }

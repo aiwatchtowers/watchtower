@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -348,10 +349,27 @@ func (a *applier) selectItems(only []string) {
 	for _, k := range only {
 		if named[k] {
 			delete(named, k)
-			a.items = append(a.items, Item{Key: k, Kind: kindOfKey(k), Name: k, Action: ActionKeep,
-				Reason: ReasonNotInPlan})
+			a.items = append(a.items, a.unplannedItem(k))
 		}
 	}
+}
+
+// unplannedItem is a named key the evaluation does not have: not_in_plan,
+// or — a leftover whose path the evaluation lists under another identity
+// (the entry was replaced since the owner's plan) — check_failed.
+func (a *applier) unplannedItem(key string) Item {
+	it := Item{Key: key, Kind: kindOfKey(key), Name: key, Action: ActionKeep, Reason: ReasonNotInPlan}
+	path, _, _, ok := parseLeftoverKey(key)
+	if !ok {
+		return it
+	}
+	for _, have := range a.items {
+		if p, _, _, ok := parseLeftoverKey(have.Key); ok && have.Kind == KindLeftover && p == path {
+			it.Name, it.Reason, it.Detail = filepath.Base(path), ReasonCheckFailed, detailLeftoverReplaced
+			break
+		}
+	}
+	return it
 }
 
 func containsKey(keys []string, key string) bool {
@@ -363,12 +381,18 @@ func kindOfKey(key string) Kind {
 	return Kind(prefix)
 }
 
+// keepItem keeps it with reason and detail; a leftover given no detail
+// keeps its tag (Detail: folder, file, …).
 func keepItem(it *Item, reason, detail string) {
+	if it.Kind == KindLeftover && detail == "" {
+		detail = it.Detail
+	}
 	it.Action, it.Reason, it.Detail, it.Done = ActionKeep, reason, detail, false
 }
 
 // run acts on the selected items: worktrees first, then branches (B2 sees
-// the removed worktrees), then the sweep's stale LaunchServices entries.
+// the removed worktrees), then the sweep's stale LaunchServices entries
+// and its leftovers.
 func (a *applier) run(ctx context.Context) {
 	for _, kind := range []Kind{KindWorktree, KindBranch} {
 		for i := range a.items {
@@ -379,6 +403,11 @@ func (a *applier) run(ctx context.Context) {
 	}
 	for i := range a.items {
 		if a.items[i].Kind == KindLsreg && a.items[i].Action == ActionRemove && a.ownerRoot(a.items[i]) == "" {
+			a.actReported(ctx, i)
+		}
+	}
+	for i := range a.items {
+		if a.items[i].Kind == KindLeftover && a.items[i].Action == ActionRemove {
 			a.actReported(ctx, i)
 		}
 	}
@@ -418,6 +447,8 @@ func (a *applier) act(ctx context.Context, i int) {
 		a.deleteBranch(ctx, it)
 	case KindLsreg:
 		a.unregisterStale(ctx, it)
+	case KindLeftover:
+		a.removeLeftover(ctx, it)
 	case KindProcess:
 		// A process is stopped only by its worktree's removal
 		// (clearOrphans); on its own it is never signalled.
@@ -941,12 +972,12 @@ func (a *applier) settleDependents() {
 	}
 }
 
-// removedBytes sums the measured removed worktrees; known is false when
-// one of them was not measured.
+// removedBytes sums the measured removed worktrees and leftovers; known is
+// false when one of them was not measured.
 func removedBytes(items []Item) (n int64, known bool) {
 	known = true
 	for _, it := range items {
-		if it.Kind != KindWorktree || !it.Done {
+		if !hasSize(it.Kind) || !it.Done {
 			continue
 		}
 		if !it.BytesKnown {
