@@ -27,14 +27,14 @@ In a sweep plan (`Request.Sweep`), for every repository the plan already loads, 
 
 Each leftover becomes one item:
 
-- `Kind` `leftover`, key `leftover:<absolute path>`, `Name` the entry's base name, `Detail` `dir` or `file`, `ModifiedAt` the newest mtime of the entry itself (and, for a directory, of its direct children — one `ReadDir`, no walk).
+- `Kind` `leftover`, key `leftover:<absolute path>`, `Name` the entry's base name, `Detail` `dir`, `file` or `link` (shown as the row's folder / file / link tag), `ModifiedAt` the newest mtime of the entry itself (and, for a directory, of its direct children — one `ReadDir`, no walk).
 - `Action` `remove`, `Reason` `leftover`, unless one of the catches below holds; then `keep` with that catch's reason:
 
 | Catch | Reason code | Phrase |
 |---|---|---|
 | L1 the entry is a symlink | `leftover_symlink` | "a link, not a folder" |
 | L2 a directory has `.git` (file or directory) at its top level | `leftover_git_data` | "has git data of its own" |
-| L3 a live process's cwd or open file is inside (`Procs.Scan` + `OrphansIn`, the W1 builder) or a live session's `folder_path` or agent cwd is inside | `in_use` (existing) | existing |
+| L3 a live process's cwd or open file is inside (`Procs.Scan` + `OrphansIn`, the W1 builder) or a live session's `folder_path` or agent cwd is inside | `process_running` / `process_unknown` / `session_in_it` (existing codes) | existing ("A process is running in it") |
 | L4 the entry or a direct child changed in the last `leftoverQuiet = 1 h` | `leftover_recent` | "changed in the last hour" |
 | L5 the entry is not a regular file or directory (FIFO, socket, device) | `leftover_special` | "not a regular file or folder" |
 
@@ -57,20 +57,21 @@ Selecting by key keeps PROJ-18's "when items are named, only on those" true; `re
 
 The Clean Up screen gets a third section under **Can go** and **Kept**: **Not worktrees** ("Folders and files git does not know"). It is shown only when the sweep plan has at least one `leftover` item, and only under the **All** filter and a new **Leftovers** filter (the **Worktrees** and **Branches** filters hide it, the age/owner/merged filters do not apply to it, search matches names).
 
-- Row: checkbox, name, `folder` / `file` tag, size (pending: the existing measuring placeholder), "Changed <relative date>" in the date column, and for a kept one the reason phrase in the row's existing kept style. A kept leftover has no checkbox.
+- Row: checkbox, name, `folder` / `file` / `link` tag, size (pending: the existing measuring placeholder), "Changed <relative date>" in the date column, and for a kept one the reason phrase in the row's existing kept style. A kept leftover has no checkbox.
 - `SessionCleanupItem.Kind` gains `.leftover`; `CleanupScreenModel` builds one row per leftover item (no pairing), `canChoose` only for `remove` items, never part of **Select All That Can Go**.
 - Footer and confirmation count leftovers with their own nouns ("folder"/"folders", "file"/"files") and add their sizes to the freed total; the confirmation lists the ticked leftovers by name when any is ticked, since they are not worktrees ("These are not worktrees; their contents are deleted.").
 - Result rows: removed → gone with the freed size; failed → the existing failed state with the error; changed since the check → the existing changed state.
 - Every text above lives in `CleanupScreenModel` (or its row model) and is covered by a model test. Colours only through `Tone`, no stock list style, no row separators (the screen's existing look).
 
-States, each a DesignShot frame (new frames `h`–`m`):
+States, each a DesignShot frame (new frames `h`–`m`; the shots are in [`docs/design/mockups/worktree-cleanup/leftovers/`](../../design/mockups/worktree-cleanup/leftovers/), `<frame>-light.png` / `<frame>-dark.png`). The new `leftover_*` reason codes are Go constants added in T1 (with `testdata/reason_codes.json`), and the Desktop's `SessionCleanupReason.Code` gains them in T2:
 
 | Frame | State |
 |---|---|
 | h | Leftovers listed, sizes still measuring |
 | i | Two leftovers ticked: footer total and the confirmation with the not-worktrees line |
 | j | Kept leftovers: git data, in use, changed in the last hour, a link |
-| k | Removing (busy) and the result: one removed, one failed with its error |
+| k | The result: one removed, one failed with its error |
+| k-busy | Removing (busy): the two ticked leftovers in progress |
 | l | Plan failed: the screen's existing error with **Retry** (no section) |
 | m | Narrow scope: the **Leftovers** filter with a search that matches nothing ("No leftovers match") |
 
@@ -102,7 +103,7 @@ Each item: the defect, the fix, the test.
 | Apply | a worktree was created at that path after the plan | step 1 sees it listed → kept `check_failed` | `TestProj18_LeftoverThatBecameAWorktreeStays` |
 | Apply | the entry was replaced (other inode) | kept `check_failed` | `TestProj18_ReplacedLeftoverStays` |
 | Apply | `.claude/worktrees` became a symlink elsewhere | step 2 → kept `check_failed` | `TestProj18_LeftoverParentSwappedStays` |
-| Apply | process started inside after the plan | L3 at re-check → kept `in_use` | `TestProj18_LeftoverInUseAtApplyStays` |
+| Apply | process started inside after the plan | L3 at re-check → kept `process_running` | `TestProj18_LeftoverInUseAtApplyStays` |
 | Apply | host closes / app quits mid-`RemoveAll` | only the marked trash path remains; next sweep offers it as "interrupted removal" | `TestLeftovers_InterruptedRemovalIsOfferedAgain` |
 | Apply | `RemoveAll` fails part-way (permission) | item failed with the error; trash path stays and is offered again | `TestLeftovers_PartialRemoveFails` |
 | Desktop | an older CLI without `leftover` | no section (kind never arrives) | existing tolerant-decoder tests |
