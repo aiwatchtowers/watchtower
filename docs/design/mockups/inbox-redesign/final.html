@@ -209,42 +209,60 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 .c-bl,.c-gr{background:#ffffff10;color:var(--fg2);box-shadow:none}
 .card.hl{box-shadow:none}
 .fold span:first-child{color:var(--fg2)}
+/* single-line rows (ask #1892) */
+.gsect{font-size:11px;font-weight:700;color:var(--fg2);padding:16px 10px 6px;display:flex;align-items:center;gap:8px;letter-spacing:.03em}
+.gsect .n{color:var(--fg3)}.gsect .lk{color:var(--accent);font-weight:500;letter-spacing:0}
+.ln{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:7px;position:relative;white-space:nowrap}
+.ln:hover,.ln.hov{background:var(--hover)}
+.ln.sel{background:var(--sel)}
+.ln .lt{font-weight:600;flex:none;max-width:44%;overflow:hidden;text-overflow:ellipsis}
+.ln.lr .lt{font-weight:400;color:var(--fg2)}
+.ln .lc{color:var(--fg3);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ln .lm{color:var(--fg3);font-size:11px;font-variant-numeric:tabular-nums;flex:none;width:52px;text-align:right}
+.ln .lb{display:flex;gap:6px;flex:none}
+.ln.u::before{content:"";position:absolute;left:-4px;top:14px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.feed{max-width:860px;margin:0 auto;padding:0 22px}
+.pln{display:flex;align-items:center;gap:10px;padding:8px 12px;position:relative}
+.pln+.pln{box-shadow:0 -1px 0 #ffffff12 inset}
+.pln .pb{flex:1;min-width:0}
+.pln .pt{display:flex;gap:6px;font-weight:600;font-size:13.5px}
+.pln .pt span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pln .pm{margin-left:auto;color:#8e8e93;font-size:11px;font-weight:400;flex:none}
+.pln .pc{color:#8e8e93;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pln.rd .pt{font-weight:400;color:#c7c7cc}
 </style>
 </head>
 <body>
 <div class="page">
 <h1>Inbox — выбранный дизайн</h1>
-<p class="lead">Вариант B (ask #1890 и разговор): одна колонка на Mac и на iPhone, у карточек, которые ждут, свои кнопки, прошлое свёрнуто в «Раньше», папки стали чипсами. Открытая карточка на весь экран с «‹ Inbox». Home H2. Только примерные данные. Варианты A и C, отклонённые, лежат в <a href="index.html" style="color:var(--accent)">index.html</a>.</p>
+<p class="lead">Вариант B, у каждой записи одна строка (ask #1892): группы «Ждёт тебя / Сегодня / Раньше», чипсы вместо колонки папок. У строки, которая ждёт, кнопка справа. Открытая карточка занимает весь экран, назад — «‹ Inbox» (ask #1890). Home H2. Только примерные данные. Отклонённые варианты лежат в <a href="index.html" style="color:var(--accent)">index.html</a>.</p>
 <nav class="tabs"><a href="#feed">1 · Лента</a><a href="#earlier">2 · Раньше раскрыто</a><a href="#card">3 · Открытая карточка</a><a href="#tune">4 · Tune</a><a href="#phone">5 · iPhone</a><a href="#home">6 · Home</a></nav>
 
-<section id="feed"><h2>1 · Лента</h2><p class="sub">Сверху то, что ждёт: первая карточка полная, остальные компактные, с главной кнопкой справа. Ниже сегодняшние отчёты с выжимкой. Всё прошлое в одной строке. Бейдж в сайдбаре считает только то, что ждёт (6).</p>
-<div class="win"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav"><span class="ic">⌂</span>Home</div><div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="main"><div class="b-wrap"><div class="hdr"><span class="t">Inbox</span><span class="dim cap">суббота, 28 ноября</span><span class="sp"></span><span class="btn">⚲ Tune</span><span class="btn ghost">⋯</span></div><div class="chips"><span class="fchip on">Всё<b>6</b></span><span class="fchip">Needs approval<b>3</b></span><span class="fchip">Waiting for me<b>3</b></span><span class="fchip">⚑ Release acme 2.0</span><span class="fchip">◍ Team</span><span class="fchip">≡ Digests</span><span class="fchip">＋</span></div>
-<div class="b-scroll"><div class="b-col"><div class="bsect">ЖДЁТ ТЕБЯ <span class="chip c-or">6</span></div>
-<div class="card"><div class="top"><span class="tile t-or">✓</span><div style="flex:1"><div class="ti">Создать таргет «Обновить SDK до 4.2»</div><div class="cap dim">агент · workbench acme-api · 12 мин</div></div></div><div class="txt">SDK 4.1 перестанет получать патчи в январе. Затронуты 3 сервиса.</div><div class="acts"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span><span class="btn ghost">Подробнее</span></div></div>
-<div class="compact"><span class="avatar av-a">A</span><span style="flex:1;color:var(--fg)">Коллега A · глянешь ревью к релизу до вечера?</span><span class="dim cap">25 мин</span><span class="btn">Ответить</span></div>
-<div class="compact"><span class="tile s t-or">✓</span><span style="flex:1;color:var(--fg)">Сохранить «Еженедельный обзор почты»</span><span class="dim cap">1 ч</span><span class="btn">Одобрить</span></div>
-<div class="compact"><span class="avatar av-b">B</span><span style="flex:1;color:var(--fg)">Коллега B · подтверди бюджет на Q1</span><span class="dim cap">2 ч</span><span class="btn">Ответить</span></div>
-<div class="compact"><span class="tile s t-or">✓</span><span style="flex:1;color:var(--fg)">Правка страницы «Runbook acme»</span><span class="dim cap">3 ч</span><span class="btn">Посмотреть</span></div>
-<div class="compact"><span class="tile s t-gy">◷</span><span style="flex:1;color:var(--fg)">Позвонить подрядчику</span><span class="dim cap">в 16:00</span><span class="btn">Done</span></div> <div class="bsect">СЕГОДНЯ</div>
-<div class="card"><div class="top"><span class="tile t-bl">☼</span><div style="flex:1"><div class="ti">Morning brief</div><div class="cap dim">08:00</div></div><span class="dim cap">История ›</span></div><div class="txt">10:00 синк по релизу · 13:30 1:1 · 16:00 конфликт со звонком<br>Горит: ревью к релизу acme 2.0, бюджет Q1</div></div>
-<div class="card"><div class="top"><span class="tile t-pu">◎</span><div style="flex:1"><div class="ti">Watchman — ночь на 28 ноя</div><div class="cap dim">4 решения · 1 сомнение · 07:10</div></div><span class="btn">Разобрать сомнение</span></div></div>
-<div class="card"><div class="top"><span class="tile t-gr">✦</span><div style="flex:1"><div class="ti" style="font-weight:400;color:var(--fg2)">Idea finder</div><div class="cap dim">10 идей на оценку · 06:00</div></div></div></div>
-<div class="more">Раньше: 9 карточек за неделю<span class="sp"></span>Показать ›</div></div></div></div></div></div></section>
+<section id="feed"><h2>1 · Лента</h2><p class="sub">Каждая запись в одну строку: значок, заголовок, контекст серым, время, а у тех, что ждут, кнопка справа. Клик по строке открывает карточку. Бейдж считает только то, что ждёт (6).</p>
+<div class="win"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav"><span class="ic">⌂</span>Home</div><div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="main"><div class="b-wrap"><div class="hdr"><span class="t">Inbox</span><span class="dim cap">суббота, 28 ноября</span><span class="sp"></span><span class="btn">⚲ Tune</span><span class="btn ghost">⋯</span></div><div class="chips" style="max-width:860px"><span class="fchip on">Всё<b>6</b></span><span class="fchip">Needs approval<b>3</b></span><span class="fchip">Waiting for me<b>3</b></span><span class="fchip">⚑ Release acme 2.0</span><span class="fchip">◍ Team</span><span class="fchip">≡ Digests</span><span class="fchip">＋</span></div>
+<div class="b-scroll"><div class="feed"><div class="gsect">ЖДЁТ ТЕБЯ <span class="chip c-or">6</span></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Создать таргет «Обновить SDK до 4.2»</span><span class="lc">агент · acme-api · SDK 4.1 без патчей с января</span><span class="lm">12 мин</span><span class="lb"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span></span></div>
+<div class="ln u"><span class="avatar av-a">A</span><span class="lt">Коллега A</span><span class="lc">#release-acme · глянешь ревью к релизу до вечера?</span><span class="lm">25 мин</span><span class="lb"><span class="btn">Ответить</span></span></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Сохранить «Еженедельный обзор почты»</span><span class="lc">из чата · по пятницам в 9:00</span><span class="lm">1 ч</span><span class="lb"><span class="btn">Одобрить</span></span></div>
+<div class="ln u"><span class="avatar av-b">B</span><span class="lt">Коллега B</span><span class="lc">почта · подтверди бюджет на Q1 до понедельника</span><span class="lm">2 ч</span><span class="lb"><span class="btn">Ответить</span></span></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Правка страницы «Runbook acme»</span><span class="lc">Confluence · 2 раздела</span><span class="lm">3 ч</span><span class="lb"><span class="btn">Посмотреть</span></span></div>
+<div class="ln u"><span class="tile s t-gy">◷</span><span class="lt">Позвонить подрядчику</span><span class="lc">напоминание</span><span class="lm">16:00</span><span class="lb"><span class="btn">Done</span></span></div> <div class="gsect">СЕГОДНЯ</div>
+<div class="ln u"><span class="tile s t-bl">☼</span><span class="lt">Morning brief</span><span class="lc">3 встречи · 2 горят · 16:00 конфликт со звонком</span><span class="lm">08:00</span></div>
+<div class="ln u"><span class="tile s t-pu">◎</span><span class="lt">Watchman</span><span class="lc">ночь на 28 ноя · 4 решения · 1 сомнение</span><span class="lm">07:10</span></div>
+<div class="ln lr"><span class="tile s t-gr">✦</span><span class="lt">Idea finder</span><span class="lc">10 идей на оценку</span><span class="lm">06:00</span></div> <div class="gsect">РАНЬШЕ <span class="n">9</span><span class="sp"></span><span class="lk">Показать ›</span></div></div></div></div></div></div></section>
 
-<section id="earlier"><h2>2 · «Раньше» раскрыто</h2><p class="sub">«Показать» раскрывает прошлое в плотный список: значок, заголовок, превью, время справа. Прочитанное серое. Брифы прошлых дней сюда не попадают, они живут в истории брифа.</p>
-<div class="win" style="height:560px"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav"><span class="ic">⌂</span>Home</div><div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="main"><div class="b-wrap"><div class="hdr"><span class="t">Inbox</span><span class="dim cap">суббота, 28 ноября</span><span class="sp"></span><span class="btn">⚲ Tune</span><span class="btn ghost">⋯</span></div>
-<div class="b-scroll"><div class="b-col">
-<div class="bsect">РАНЬШЕ <span class="sp"></span><span class="dim cap" style="font-weight:400">Свернуть</span></div>
-<div class="row unread"><span class="tile s t-te">✉︎</span><div class="body"><div class="l1"><span class="ti">Еженедельный обзор почты</span><span class="tm">пт</span></div><div class="pv">3 треда с example.com ждут ответа</div></div></div>
-<div class="row read"><span class="tile s t-pi">⚑︎</span><div class="body"><div class="l1"><span class="ti">Release acme 2.0 — статус</span><span class="tm">чт</span></div><div class="pv">2 блокера сняты, 1 открыт</div></div></div>
-<div class="row read"><span class="tile s t-re">▢</span><div class="body"><div class="l1"><span class="ti">Блокеры</span><span class="tm">ср</span></div><div class="pv">ничего нового</div></div></div>
-<div class="row read"><span class="tile s t-bl">❝</span><div class="body"><div class="l1"><span class="ti">Track my threads</span><span class="tm">ср</span></div><div class="pv">Релиз acme 2.0 · 2 новых сообщения</div></div></div>
-<div class="row read"><span class="tile s t-gr">✦</span><div class="body"><div class="l1"><span class="ti">Idea finder</span><span class="tm">вт</span></div><div class="pv">3 идеи оценены</div></div></div>
-<div class="row read"><span class="tile s t-te">✉︎</span><div class="body"><div class="l1"><span class="ti">Еженедельный обзор почты</span><span class="tm">21 ноя</span></div><div class="pv">всё отвечено</div></div></div>
-<div class="row read"><span class="tile s t-pi">⚑︎</span><div class="body"><div class="l1"><span class="ti">Release acme 2.0 — статус</span><span class="tm">20 ноя</span></div><div class="pv">план релиза утверждён</div></div></div>
-</div></div></div></div></div></section>
+<section id="earlier"><h2>2 · «Раньше» раскрыто</h2><p class="sub">Те же строки. Прочитанное серое. Прошлые брифы сюда не попадают, они лежат в истории брифа.</p>
+<div class="win" style="height:520px"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav"><span class="ic">⌂</span>Home</div><div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="main"><div class="b-wrap"><div class="hdr"><span class="t">Inbox</span><span class="dim cap">суббота, 28 ноября</span><span class="sp"></span><span class="btn">⚲ Tune</span><span class="btn ghost">⋯</span></div>
+<div class="b-scroll"><div class="feed"><div class="gsect">РАНЬШЕ <span class="n">9</span><span class="sp"></span><span class="lk">Свернуть</span></div>
+<div class="ln u"><span class="tile s t-te">✉︎</span><span class="lt">Еженедельный обзор почты</span><span class="lc">3 треда с example.com ждут ответа</span><span class="lm">пт</span></div>
+<div class="ln lr"><span class="tile s t-pi">⚑︎</span><span class="lt">Release acme 2.0 — статус</span><span class="lc">2 блокера сняты, 1 открыт</span><span class="lm">чт</span></div>
+<div class="ln lr"><span class="tile s t-re">▢</span><span class="lt">Блокеры</span><span class="lc">ничего нового</span><span class="lm">ср</span></div>
+<div class="ln lr"><span class="tile s t-bl">❝</span><span class="lt">Track my threads</span><span class="lc">Релиз acme 2.0 · 2 новых сообщения</span><span class="lm">ср</span></div>
+<div class="ln lr"><span class="tile s t-gr">✦</span><span class="lt">Idea finder</span><span class="lc">3 идеи оценены</span><span class="lm">вт</span></div>
+<div class="ln lr"><span class="tile s t-te">✉︎</span><span class="lt">Еженедельный обзор почты</span><span class="lc">всё отвечено</span><span class="lm">21 ноя</span></div>
+<div class="ln lr"><span class="tile s t-pi">⚑︎</span><span class="lt">Release acme 2.0 — статус</span><span class="lc">план релиза утверждён</span><span class="lm">20 ноя</span></div></div></div></div></div></div></section>
 
-<section id="card"><h2>3 · Открытая карточка</h2><p class="sub">Карточка занимает всю область Инбокса. «‹ Inbox» и Esc возвращают в ленту на то же место. ↑↓ открывают соседние карточки, ⌘↩ нажимает главную кнопку. У брифа есть «‹ Пт 27» и «История».</p>
+<section id="card"><h2>3 · Открытая карточка</h2><p class="sub">Карточка занимает всю область Инбокса. «‹ Inbox» и Esc возвращают в ленту на то же место, ↑↓ листают соседние, ⌘↩ нажимает главную кнопку. У брифа есть «‹ Пт 27» и «История».</p>
 <div class="win"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav"><span class="ic">⌂</span>Home</div><div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="main"><div class="b-wrap">
 <div class="hdr"><span class="btn ghost" style="color:var(--accent)">‹ Inbox</span><span class="tile s t-bl">☼</span><span class="t">Morning brief</span><span class="dim cap">Сб 28 ноя · 08:00</span><span class="sp"></span><span class="btn ghost">‹ Пт 27</span><span class="btn ghost">История ▾</span><span class="btn">Done</span><span class="btn ghost">⋯</span><span class="btn">⚲ Tune</span></div>
 <div class="b-scroll"><div class="rd" style="max-width:720px">
@@ -255,15 +273,18 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 <div style="display:flex;gap:8px;margin-top:14px"><span class="btn">Discuss in Chat</span><span class="btn">Hand to Agent…</span><span class="sp"></span><span class="dim cap">↑↓ соседние · Esc назад</span></div>
 </div></div></div></div></div></section>
 
-<section id="tune"><h2>4 · Tune</h2><p class="sub">Tune открывает чат справа, как в Analytics воркбенча. Чат сам ничего не меняет. Каждая правка приходит карточкой и применяется только по Accept. Те же карточки появляются в Needs approval.</p>
-<div class="win"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav"><span class="ic">⌂</span>Home</div><div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="main"><div class="b-wrap"><div class="hdr"><span class="t">Inbox</span><span class="dim cap">суббота, 28 ноября</span><span class="sp"></span><span class="btn on">⚲ Tune</span><span class="btn ghost">⋯</span></div><div class="chips"><span class="fchip on">Всё<b>6</b></span><span class="fchip">Needs approval<b>3</b></span><span class="fchip">Waiting for me<b>3</b></span><span class="fchip">⚑ Release acme 2.0</span><span class="fchip">◍ Team</span><span class="fchip">≡ Digests</span><span class="fchip">＋</span></div>
-<div class="b-scroll"><div class="b-col"><div class="bsect">ЖДЁТ ТЕБЯ <span class="chip c-or">6</span></div>
-<div class="card"><div class="top"><span class="tile t-or">✓</span><div style="flex:1"><div class="ti">Создать таргет «Обновить SDK до 4.2»</div><div class="cap dim">агент · workbench acme-api · 12 мин</div></div></div><div class="txt">SDK 4.1 перестанет получать патчи в январе. Затронуты 3 сервиса.</div><div class="acts"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span><span class="btn ghost">Подробнее</span></div></div>
-<div class="compact"><span class="avatar av-a">A</span><span style="flex:1;color:var(--fg)">Коллега A · глянешь ревью к релизу до вечера?</span><span class="dim cap">25 мин</span><span class="btn">Ответить</span></div>
-<div class="compact"><span class="tile s t-or">✓</span><span style="flex:1;color:var(--fg)">Сохранить «Еженедельный обзор почты»</span><span class="dim cap">1 ч</span><span class="btn">Одобрить</span></div>
-<div class="compact"><span class="avatar av-b">B</span><span style="flex:1;color:var(--fg)">Коллега B · подтверди бюджет на Q1</span><span class="dim cap">2 ч</span><span class="btn">Ответить</span></div>
-<div class="compact"><span class="tile s t-or">✓</span><span style="flex:1;color:var(--fg)">Правка страницы «Runbook acme»</span><span class="dim cap">3 ч</span><span class="btn">Посмотреть</span></div>
-<div class="compact"><span class="tile s t-gy">◷</span><span style="flex:1;color:var(--fg)">Позвонить подрядчику</span><span class="dim cap">в 16:00</span><span class="btn">Done</span></div></div></div></div>
+<section id="tune"><h2>4 · Tune</h2><p class="sub">Tune открывает чат справа, как в Analytics воркбенча. Чат ничего не меняет сам: каждая правка приходит карточкой с Accept и дублируется в Needs approval.</p>
+<div class="win"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav"><span class="ic">⌂</span>Home</div><div class="nav on"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="main"><div class="b-wrap"><div class="hdr"><span class="t">Inbox</span><span class="dim cap">суббота, 28 ноября</span><span class="sp"></span><span class="btn on">⚲ Tune</span><span class="btn ghost">⋯</span></div><div class="chips" style="max-width:860px"><span class="fchip on">Всё<b>6</b></span><span class="fchip">Needs approval<b>3</b></span><span class="fchip">Waiting for me<b>3</b></span><span class="fchip">⚑ Release acme 2.0</span><span class="fchip">◍ Team</span><span class="fchip">≡ Digests</span><span class="fchip">＋</span></div>
+<div class="b-scroll"><div class="feed"><div class="gsect">ЖДЁТ ТЕБЯ <span class="chip c-or">6</span></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Создать таргет «Обновить SDK до 4.2»</span><span class="lc">агент · acme-api · SDK 4.1 без патчей с января</span><span class="lm">12 мин</span><span class="lb"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span></span></div>
+<div class="ln u"><span class="avatar av-a">A</span><span class="lt">Коллега A</span><span class="lc">#release-acme · глянешь ревью к релизу до вечера?</span><span class="lm">25 мин</span><span class="lb"><span class="btn">Ответить</span></span></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Сохранить «Еженедельный обзор почты»</span><span class="lc">из чата · по пятницам в 9:00</span><span class="lm">1 ч</span><span class="lb"><span class="btn">Одобрить</span></span></div>
+<div class="ln u"><span class="avatar av-b">B</span><span class="lt">Коллега B</span><span class="lc">почта · подтверди бюджет на Q1 до понедельника</span><span class="lm">2 ч</span><span class="lb"><span class="btn">Ответить</span></span></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Правка страницы «Runbook acme»</span><span class="lc">Confluence · 2 раздела</span><span class="lm">3 ч</span><span class="lb"><span class="btn">Посмотреть</span></span></div>
+<div class="ln u"><span class="tile s t-gy">◷</span><span class="lt">Позвонить подрядчику</span><span class="lc">напоминание</span><span class="lm">16:00</span><span class="lb"><span class="btn">Done</span></span></div> <div class="gsect">СЕГОДНЯ</div>
+<div class="ln u"><span class="tile s t-bl">☼</span><span class="lt">Morning brief</span><span class="lc">3 встречи · 2 горят · 16:00 конфликт со звонком</span><span class="lm">08:00</span></div>
+<div class="ln u"><span class="tile s t-pu">◎</span><span class="lt">Watchman</span><span class="lc">ночь на 28 ноя · 4 решения · 1 сомнение</span><span class="lm">07:10</span></div>
+<div class="ln lr"><span class="tile s t-gr">✦</span><span class="lt">Idea finder</span><span class="lc">10 идей на оценку</span><span class="lm">06:00</span></div></div></div></div>
 <div class="tune"><div class="hdr"><span class="t">Tune Inbox</span><span class="sp"></span><span class="btn ghost">Новый</span><span class="btn ghost">✕</span></div>
 <div class="msg me">Брифы по выходным не нужны, и статус релиза пусть лежит в папке релиза</div>
 <div class="msg ai">Две правки. Обе применятся только после Accept.</div>
@@ -271,21 +292,25 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 <div class="prop"><div class="h">Папка · Release acme 2.0</div><div style="margin-top:4px">Перенести сюда «Release acme 2.0 — статус», и прошлые карточки тоже</div><div style="display:flex;gap:6px;margin-top:8px"><span class="btn">Accept</span><span class="btn ghost">Decline</span></div></div>
 <div class="composer">Скажи, что поменять в Инбоксе…</div></div>
 </div></div></section>
-<section id="phone"><h2>5 · iPhone</h2><p class="sub">Та же лента: чипсы под заголовком, те же группы и кнопки. Карточка открывается обычным переходом с «‹ Inbox». У брифа история прошлых дней.</p>
+
+<section id="phone"><h2>5 · iPhone</h2><p class="sub">Те же строки: значок, заголовок и время, под ними одна строка контекста, у тех, что ждут, кнопка справа. Свайп по строке даёт остальные действия. Карточка открывается обычным переходом.</p>
 <div class="phones">
 <div><div class="ph"><div class="scr"><div class="sb"><span>9:41</span><span>▮▮▮</span></div>
 <div class="ptitle">Inbox</div>
 <div style="display:flex;gap:6px;padding:4px 12px;overflow:hidden;white-space:nowrap"><span class="fchip on">Всё <b>6</b></span><span class="fchip">Approval <b>3</b></span><span class="fchip">Waiting <b>3</b></span><span class="fchip">⚑ Release</span></div>
 <div class="pbody">
 <div class="pl">Ждёт тебя · 6</div>
-<div class="pcard"><div style="display:flex;gap:8px;align-items:center"><span class="tile s t-or">✓</span><b style="font-size:13.5px">Создать таргет «SDK 4.2»</b></div><div style="color:#8e8e93;font-size:12px;margin-top:4px">SDK 4.1 без патчей с января</div><div class="acts"><span class="btn pri">Одобрить</span><span class="btn">Отклонить</span></div></div>
 <div class="pgroup">
-<div class="prow"><span class="avatar av-a">A</span><div class="body" style="align-self:center"><div class="ti">Коллега A · ревью</div></div><span class="btn" style="font-size:11px;flex:none">Ответить</span></div>
-<div class="prow"><span class="tile s t-or">✓</span><div class="body" style="align-self:center"><div class="ti">Сохранить «Обзор почты»</div></div><span class="btn" style="font-size:11px;flex:none">Одобрить</span></div>
-<div class="prow"><span class="avatar av-b">B</span><div class="body" style="align-self:center"><div class="ti">Коллега B · бюджет Q1</div></div><span class="btn" style="font-size:11px;flex:none">Ответить</span></div>
+<div class="pln"><span class="tile s t-or">✓</span><div class="pb"><div class="pt"><span>Создать таргет «SDK 4.2»</span><span class="pm">12м</span></div><div class="pc">агент · acme-api</div></div><span class="btn" style="font-size:11px;flex:none;padding:2px 8px">Одобрить</span></div>
+<div class="pln"><span class="avatar av-a">A</span><div class="pb"><div class="pt"><span>Коллега A</span><span class="pm">25м</span></div><div class="pc">глянешь ревью к релизу?</div></div><span class="btn" style="font-size:11px;flex:none;padding:2px 8px">Ответить</span></div>
+<div class="pln"><span class="tile s t-or">✓</span><div class="pb"><div class="pt"><span>Сохранить «Обзор почты»</span><span class="pm">1ч</span></div><div class="pc">по пятницам в 9:00</div></div><span class="btn" style="font-size:11px;flex:none;padding:2px 8px">Одобрить</span></div>
+<div class="pln"><span class="avatar av-b">B</span><div class="pb"><div class="pt"><span>Коллега B</span><span class="pm">2ч</span></div><div class="pc">подтверди бюджет на Q1</div></div><span class="btn" style="font-size:11px;flex:none;padding:2px 8px">Ответить</span></div>
 </div>
 <div class="pl">Сегодня</div>
-<div class="pcard"><div style="display:flex;gap:8px;align-items:center"><span class="tile s t-bl">☼</span><b style="font-size:13.5px">Morning brief</b><span style="margin-left:auto;color:#8e8e93;font-size:11px">08:00</span></div><div style="color:#8e8e93;font-size:12px;margin-top:4px">10:00 синк · 13:30 1:1 · 16:00 конфликт</div></div>
+<div class="pgroup">
+<div class="pln"><span class="tile s t-bl">☼</span><div class="pb"><div class="pt"><span>Morning brief</span><span class="pm">08:00</span></div><div class="pc">3 встречи · 16:00 конфликт</div></div></div>
+<div class="pln"><span class="tile s t-pu">◎</span><div class="pb"><div class="pt"><span>Watchman</span><span class="pm">07:10</span></div><div class="pc">4 решения · 1 сомнение</div></div></div>
+</div>
 </div><div class="tabbar"><span><i>⌂</i>Home</span><span class="on"><i>▤</i>Inbox</span><span><i>❝</i>Chat</span><span><i>▣</i>Work</span></div></div></div><div class="phcap">Лента</div></div>
 
 <div><div class="ph"><div class="scr"><div class="sb"><span>9:41</span><span>▮▮▮</span></div>
@@ -302,24 +327,24 @@ section>.sub{color:var(--fg2);margin:0 0 16px;max-width:1000px}
 <div class="pbody"><div class="pcard" style="font-size:13px"><div>10:00 Синк по релизу</div><div>13:30 1:1 с коллегой A</div><div>16:00 Звонок <span class="chip c-or">конфликт</span></div></div>
 <div class="pl">История</div>
 <div class="pgroup">
-<div class="prow"><div class="body"><div class="ti" style="font-weight:400">Пт 27 ноя</div><div class="pv">2 встречи · ревью релиза</div></div></div>
-<div class="prow"><div class="body"><div class="ti" style="font-weight:400">Чт 26 ноя</div><div class="pv">4 встречи · 1 горит</div></div></div>
-<div class="prow"><div class="body"><div class="ti" style="font-weight:400">Ср 25 ноя</div><div class="pv">спокойный день</div></div></div>
+<div class="pln rd"><div class="pb"><div class="pt"><span>Пт 27 ноя</span><span class="pm"></span></div><div class="pc">2 встречи · ревью релиза</div></div></div>
+<div class="pln rd"><div class="pb"><div class="pt"><span>Чт 26 ноя</span><span class="pm"></span></div><div class="pc">4 встречи · 1 горит</div></div></div>
+<div class="pln rd"><div class="pb"><div class="pt"><span>Ср 25 ноя</span><span class="pm"></span></div><div class="pc">спокойный день</div></div></div>
 </div></div>
 <div class="tabbar"><span><i>⌂</i>Home</span><span class="on"><i>▤</i>Inbox</span><span><i>❝</i>Chat</span><span><i>▣</i>Work</span></div></div></div><div class="phcap">Бриф с историей</div></div>
 </div></section>
 
-<section id="home"><h2>6 · Home (H2)</h2><p class="sub">Сверху на всю ширину «Ждёт тебя» (те же карточки, что в группе Инбокса, до 5 строк с кнопками) и «Бриф дня». Ниже три плитки одной высоты. Ссылки внизу одной строкой. Пустых углов нет.</p>
+<section id="home"><h2>6 · Home (H2)</h2><p class="sub">Сверху на всю ширину «Ждёт тебя» (те же строки, что в Инбоксе, до 5 штук) и «Бриф дня». Ниже три плитки одной высоты, ещё ниже ссылки одной строкой.</p>
 <div class="win"><div class="appside"><div class="lights"><i></i><i></i><i></i></div><div class="nav on"><span class="ic">⌂</span>Home</div><div class="nav"><span class="ic">▤</span>Inbox<span class="b">6</span></div><div class="nav"><span class="ic">◎</span>Targets</div><div class="nav"><span class="ic">▣</span>Workbench<span class="b">3</span></div><div class="nav"><span class="ic">⚙︎</span>Automations</div><div class="nav"><span class="ic">▦</span>Calendar</div><div class="navh">FOCUS</div><div class="nav"><span class="ic">↧</span>Catch Up</div><div class="navh fold">EXECUTION</div><div class="navh fold">INSIGHTS</div><div class="nav" style="margin-top:auto"><span class="ic">❝</span>Chats</div></div><div class="home"><div class="hin">
 <div class="hgreet">Доброе утро</div><div class="muted" style="margin-bottom:16px">Суббота, 28 ноября · 3 встречи, первая в 10:00</div>
 <div class="grid2" style="grid-template-columns:3fr 2fr">
 <div class="zone"><h4>▤ Ждёт тебя <span class="chip c-or">6</span><span class="sp"></span><a>Inbox ›</a></h4>
-<div class="wrow"><span class="tile s t-or">✓</span><div class="body"><div class="ti">Создать таргет «Обновить SDK до 4.2»</div></div><div class="acts"><span class="btn pri">Одобрить</span></div></div>
-<div class="wrow"><span class="avatar av-a">A</span><div class="body"><div class="ti">Коллега A · ревью к релизу</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
-<div class="wrow"><span class="tile s t-or">✓</span><div class="body"><div class="ti">Сохранить «Обзор почты»</div></div><div class="acts"><span class="btn">Одобрить</span></div></div>
-<div class="wrow"><span class="avatar av-b">B</span><div class="body"><div class="ti">Коллега B · бюджет Q1</div></div><div class="acts"><span class="btn">Ответить</span></div></div>
-<div class="wrow"><span class="tile s t-gy">◷</span><div class="body"><div class="ti">Позвонить подрядчику · 16:00</div></div><div class="acts"><span class="btn">Done</span></div></div>
-<div class="wrow dim cap">ещё 1 ›</div></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Создать таргет «SDK 4.2»</span><span class="lc">агент · acme-api</span><span class="lm">12 мин</span><span class="lb"><span class="btn pri">Одобрить</span></span></div>
+<div class="ln u"><span class="avatar av-a">A</span><span class="lt">Коллега A</span><span class="lc">ревью к релизу</span><span class="lm">25 мин</span><span class="lb"><span class="btn">Ответить</span></span></div>
+<div class="ln u"><span class="tile s t-or">✓</span><span class="lt">Сохранить «Обзор почты»</span><span class="lc">по пятницам</span><span class="lm">1 ч</span><span class="lb"><span class="btn">Одобрить</span></span></div>
+<div class="ln u"><span class="avatar av-b">B</span><span class="lt">Коллега B</span><span class="lc">бюджет Q1</span><span class="lm">2 ч</span><span class="lb"><span class="btn">Ответить</span></span></div>
+<div class="ln u"><span class="tile s t-gy">◷</span><span class="lt">Позвонить подрядчику</span><span class="lc">напоминание</span><span class="lm">16:00</span><span class="lb"><span class="btn">Done</span></span></div>
+<div class="dim cap" style="padding:6px 10px">ещё 1 ›</div></div>
 <div class="zone"><h4><span class="tile s t-bl">☼</span> Бриф дня<span class="sp"></span><a>Весь бриф ›</a></h4>
 <div class="li"><span class="dim" style="width:42px">10:00</span>Синк по релизу</div><div class="li"><span class="dim" style="width:42px">13:30</span>1:1 с коллегой A</div><div class="li"><span class="dim" style="width:42px">16:00</span>Звонок<span class="x chip c-or">конфликт</span></div>
 <div class="muted cap" style="margin-top:10px">Горит: ревью к релизу acme 2.0, бюджет Q1</div></div>

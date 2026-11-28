@@ -13,7 +13,8 @@ Builds on: [inbox-folders.md](../../features/inbox-folders.md) (sub-project B), 
 | D3 | A **Tune** button opens a chat panel on the right, as on a workbench's Analytics pane. | ask #1882 |
 | D4 | Home's Inbox block shows what waits for action (3–5 rows), the brief of the day, and a link into the Inbox. History and read items never reach Home. | ask #1882 |
 | D5 | Home's current two columns are lopsided (a short left column and a long right one). This is fixed in the same work. | ask #1882 (note) |
-| D6 | Variant **B**: a single column on the Mac. Cards that wait carry their own buttons. Brief and digest cards show a summary. The past folds into one "Earlier" line. Folders become filter chips. Four columns are rejected. | conversation |
+| D6 | Variant **B**: a single column on the Mac. Entries that wait carry their own buttons. The past folds under "Earlier". Folders become filter chips. Four columns are rejected. | conversation |
+| D11 | Every entry is **one line**, not a card ("Б, только с синглой"), on the Mac, the iPhone (one line plus one context line, the platform norm) and Home. | ask #1892 |
 | D7 | The iPhone uses the same single-column feed. | conversation |
 | D8 | An opened card fills the Inbox area, and **‹ Inbox** goes back to the feed. There is no reading pane and no detail side panel. | ask #1890 |
 | D9 | Home **H2**: a full-width top row with "Waiting for you" (about 60%) and "Brief of the day" (about 40%), then three tiles of one height: Workbench, Watchman, Numbers. This keeps ask #432's "fills the whole width" and replaces its 60/40 columns. | ask #1890 |
@@ -33,7 +34,7 @@ The owner sees the Inbox as the main surface of the app and the home of automati
 ## Goals
 
 1. **G1 — Feed truth in Go.** Each card says whether it waits on the owner, and how many of its rows wait. The brief card carries its history. Root grouping is one rule shared by the Mac and the phone. The badge counts only what waits, on both clients.
-2. **G2 — Mac single-column feed** (D6, D8). It has a chips bar, groups (Waiting for you / Today / Earlier), inline buttons on waiting cards, summary cards for reports, a folded Earlier, a full-screen card with ‹ Inbox, and keyboard navigation.
+2. **G2 — Mac single-column feed** (D6, D8). It has a chips bar, groups (Waiting for you / Today / Earlier), one-line entries with buttons on waiting ones (D11), a folded Earlier, a full-screen card with ‹ Inbox, and keyboard navigation.
 3. **G3 — iPhone feed** (D7). It has the same groups and inline buttons, chips in place of folder rows, and the existing push detail.
 4. **G4 — Sidebar** (D1). Inbox sits at the root under Home, and its badge counts only what waits.
 5. **G5 — Tune panel** (D3). A chat proposes Inbox changes: an automation's schedule, filter or Look, a folder move, or hiding a kind of card. Each change is applied only by the owner's Accept.
@@ -59,7 +60,7 @@ The owner sees the Inbox as the main surface of the app and the home of automati
 | | A · Mail (three panes) | **B · Action feed (picked)** | C · By automation (channels) |
 |---|---|---|---|
 | Act on a waiting item | open the row, then press | **press in the feed** | open the channel, then the row, then press |
-| Rows on screen | ~14 | ~8–10 | ~12 channels |
+| Rows on screen | ~14 | ~16 (one-line entries, D11) | ~12 channels |
 | Brief history | paging inside the card | "History ›" plus the folded Earlier | the channel's timeline |
 | iPhone | list → card | **the same feed** | channels → timeline → card |
 | Cost | lowest | medium | highest (a new folder model) |
@@ -119,16 +120,18 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - Choosing a chip filters the feed to that folder's cards. It is the same `folder` request as today.
   - Drag a card onto a chip to move it, which keeps sub-project B's drop through `InboxFoldersCLI` and its revision conflict copy.
   - Hidden folders show only with Show Hidden Folders.
-- **Feed column**: a maximum readable width of 720 pt, centred (style guide: one readable column). The three groups have section headers, and the header of the waiting group carries the count.
-  - **Waiting card**:
-    - a tinted glyph tile or person avatar (D10), the title, then the source line and time;
-    - one line of context (the approval's reason, the message quote, the row's text);
-    - the card's buttons inline.
+- **Feed column**: a maximum width of 860 pt, centred. The three groups have section headers, and the header of the waiting group carries the count.
+- **Every entry is one line, 34 pt high (D11)**, in every group. There are no multi-line cards in the feed. Left to right:
+  - the unread dot;
+  - a tinted glyph tile or person avatar (D10);
+  - the title, semibold while unread, at most ~44% of the width;
+  - the context in tertiary colour, truncated. For an approval it is its source and reason, for a message its quote, for a report its summary (a brief: meetings, what burns, conflicts; an artifact: the first `text`/`list` block flattened, or else `Preview`);
+  - the time, right-aligned in a fixed column;
+  - for a waiting entry only, its buttons: the primary, plus Reject for an approval. Further actions are in the opened card and on hover ⋯.
 
-    The first waiting card is full size and the rest are compact rows with their primary button. Pressing a compact row opens it.
-  - **Report card** (a brief, Watchman, an artifact with blocks): the glyph, the title, the time, and a summary of two lines at most. For an artifact, the summary is the first `text`/`list` block clipped to two lines, or else `Preview`. A brief card has **History ›**. Watchman has its "Review the unsure one" button when it has an unsure decision.
-  - **Earlier**: one line, "Earlier: N cards this week · Show". Show expands the group into dense rows (variant A's row: glyph, title, preview, time on the right). Show less folds it again.
-  - **Read state**: a read card's title is regular weight and secondary colour. The unread dot is the only blue mark in the row.
+  A click anywhere else on the line opens the card.
+  - **Earlier** folds to its section header with "Show ›". Show expands it into the same one-line entries, and Hide folds it again.
+  - **Read state**: a read entry's title is regular weight and secondary colour. The unread dot is the only blue mark in the line.
 - **Inline buttons** by kind, all through the existing `inbox.act` verbs and the existing view-only `InboxCardButtons` / `InboxCommonRow` / approval card. No new verbs.
 
   | Card | Primary | Others |
@@ -151,7 +154,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 
 ### 3. iPhone Inbox — G3
 
-- `InboxRootScreen` becomes the same feed: a horizontal chips row under the large title, the three groups, waiting cards with inline buttons, report cards with a summary, and a folded Earlier.
+- `InboxRootScreen` becomes the same feed: a horizontal chips row under the large title, the three groups and a folded Earlier. Each entry is a list row: the glyph, the title with the time on the right, one context line under it, and for a waiting entry its primary button on the right (D11).
 - The owner folder rows (`InboxFolderLink`) are replaced by chips. `InboxRoute.folder` stays for a deep link and opens the feed with that chip chosen.
 - `InboxRoute.card` and `InboxCardDetailView` stay as the push detail; this is D8 on the phone. A brief detail gets a History section from `History`.
 - Inline buttons use `InboxCenter.press` and the existing outbox, with the same buttons table, except that mac-only actions show disabled with their existing note. Swipe actions on compact rows stay.
@@ -261,5 +264,4 @@ Phase 1 comes first. Phases 2, 3 and 4 depend only on 1 and may run in parallel 
 ## Left to the builder
 
 - Exact glyph/tint per built-in and the fallback for owner automations, which get their own icon from the recipe or else `bolt`, with a hue from a stable hash of the automation id over the six tints.
-- Compact versus full waiting card thresholds: the first card is full; the plan may make "full when it has context text" the rule.
 - Copy, in the guide's voice (`docs/guide/WRITING.md`).
