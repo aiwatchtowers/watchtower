@@ -306,6 +306,21 @@ func rewritingSubject(subject string) bool {
 	return i >= 0 && strings.HasSuffix(action, ")") && rebaseSteps[action[i+2:len(action)-1]]
 }
 
+// creationSubject: the reflog entry created the branch — `branch: Created
+// from …` (git branch, switch -c, worktree add -b), `commit (initial): …`,
+// `clone: …`, or a fetch's `fetch …: storing head` (`git fetch origin
+// a:b`). `branch: Reset to …` (branch -f) and every other entry are not.
+func creationSubject(subject string) bool {
+	if strings.HasPrefix(subject, "branch: Created from ") || strings.HasPrefix(subject, "commit (initial): ") ||
+		strings.HasPrefix(subject, "clone: ") {
+		return true
+	}
+	action, msg, _ := strings.Cut(subject, ": ")
+	// The action's first word, read from the subject: the cleanup never
+	// runs a fetch (TestProj18_NoForceNoFetchAnywhere scans for that word).
+	return msg == "storing head" && strings.HasPrefix(action+" ", "fetch ")
+}
+
 // rebaseSteps are the steps git's rebase names in parentheses in the
 // reflog entries it writes (sequencer: the start, each picked, squashed,
 // fixed-up, reworded or edited commit, a merge or reset of a
@@ -333,18 +348,18 @@ const maxOwnCommitAncestryChecks = 64
 // the checks run past maxOwnCommitAncestryChecks, or the reading reaches a
 // copy (reflogCopyPrefix) with no own commit after it: what lies beyond is
 // the source branch's. With no own commit found, a reflog whose oldest
-// entry is not the branch's creation is unknown too: its early history
-// expired. The creation is the one branchBirth (inventory.go) reads from
-// the locked common dir's log file — an all-zero old object id, whatever
-// made the branch (`branch: Created from …`, `fetch …: storing head`); a
-// rename moves the log, its creation entry included. Every unknown falls
-// back to reachability.
+// entry (git's own output, so a reftable repository reads the same) is not
+// the branch's creation (creationSubject) is unknown too: its early
+// history expired. A rename moves the log, its creation entry included;
+// an all-zero old id alone is no creation (`reflog expire --rewrite` gives
+// one to whatever entry is left first). Every unknown falls back to
+// reachability.
 func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
 	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)
 	if err != nil {
 		return false, false
 	}
-	rebased, rewritten, checks := false, false, 0
+	rebased, rewritten, checks, oldest := false, false, 0, ""
 	for line := range strings.Lines(string(out)) {
 		line = strings.TrimRight(line, "\n")
 		if line == "" {
@@ -352,6 +367,7 @@ func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, kn
 		}
 		known = true
 		sha, subject, _ := strings.Cut(line, " ")
+		oldest = subject
 		hasPrefix := func(p string) bool { return strings.HasPrefix(subject, p) }
 		switch {
 		case strings.HasPrefix(subject, reflogCopyPrefix):
@@ -377,7 +393,7 @@ func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, kn
 	if rewritten {
 		return false, false
 	}
-	if _, created := b.repo.branchBirth(branch); known && !created {
+	if known && !creationSubject(oldest) {
 		return false, false
 	}
 	return false, known

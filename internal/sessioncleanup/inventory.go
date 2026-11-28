@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -477,18 +479,43 @@ func (r *repoState) worktreeBirth(root string, birth func(string) (time.Time, bo
 // branchBirth is the time of the first entry of the branch's reflog when
 // that entry is the branch's creation; false when there is no reflog, it
 // does not parse, or expiry has dropped the creation entry (the oldest
-// remaining one is only some later update).
+// remaining one is only some later update). The log is read only as a
+// regular file (reflogFirstLine): a FIFO, symlink or other entry in its
+// place is false at once, never a blocked read. Every caller takes false
+// as "birth unknown", which owns nothing and keeps the item.
 func (r *repoState) branchBirth(name string) (time.Time, bool) {
-	f, err := os.Open(filepath.Join(r.commonDir, "logs", "refs", "heads", filepath.FromSlash(name)))
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer f.Close()
-	line, err := bufio.NewReader(f).ReadString('\n')
-	if err != nil && line == "" {
+	line, ok := reflogFirstLine(filepath.Join(r.commonDir, "logs", "refs", "heads", filepath.FromSlash(name)))
+	if !ok {
 		return time.Time{}, false
 	}
 	return reflogCreation(line)
+}
+
+// maxReflogLine bounds the first line reflogFirstLine reads.
+const maxReflogLine = 64 << 10
+
+// reflogFirstLine is the first line of the log file at path when it is a
+// regular file — Lstat'ed, opened without following a symlink and without
+// blocking, and still the file Lstat saw — read through at most
+// maxReflogLine bytes; false otherwise.
+func reflogFirstLine(path string) (string, bool) {
+	lfi, err := os.Lstat(path)
+	if err != nil || !lfi.Mode().IsRegular() {
+		return "", false
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
+		return "", false
+	}
+	line, err := bufio.NewReader(io.LimitReader(f, maxReflogLine)).ReadString('\n')
+	if err != nil && (line == "" || len(line) >= maxReflogLine) {
+		return "", false
+	}
+	return line, true
 }
 
 // reflogCreation reads "<old> <new> <name> <email> <unix> <tz>\t<msg>" and

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1467,5 +1468,80 @@ func TestOwnCommitInReflog_PullOfAParenthesisedBranchIsNoRewrite(t *testing.T) {
 	b := ownCommitJudge(t, f, SystemGit{})
 	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
 		t.Fatalf("own=%v known=%v, want known and not own", own, known)
+	}
+}
+
+// TestOwnCommitInReflog_RewrittenExpiryIsUnknown (#2414 item 9, fix round
+// 5): `reflog expire --rewrite` gives the entry left first an all-zero old
+// id — here a rename. A zero old id alone is no creation: the reflog does
+// not reach the branch's creation, so it is unknown.
+func TestOwnCommitInReflog_RewrittenExpiryIsUnknown(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	gitAt(t, f.repo, time.Unix(1577836800, 0), "branch", "feat/x", "main")
+	gitAt(t, f.repo, time.Unix(1577923200, 0), "branch", "-m", "feat/x", "feat/y")
+	gitIn(t, f.repo, "reflog", "expire", "--rewrite", "--expire=2020-01-01T12:00:00Z", "refs/heads/feat/y")
+	line, ok := reflogFirstLine(filepath.Join(f.repo, ".git", "logs", "refs", "heads", "feat", "y"))
+	if !ok || !strings.HasPrefix(line, strings.Repeat("0", 40)+" ") || !strings.Contains(line, "\tBranch: renamed ") {
+		t.Fatalf("first log line %q, want a rename with a zero old id", line)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/y"); own || known {
+		t.Fatalf("own=%v known=%v, want unknown", own, known)
+	}
+}
+
+// TestOwnCommitInReflog_ReftableCreationFromGit (#2414 item 9, fix round
+// 5): a reftable repository has no loose log file; the creation is read
+// from git's own reflog output, so a commit-less branch is known to have no
+// commit of its own.
+func TestOwnCommitInReflog_ReftableCreationFromGit(t *testing.T) {
+	t.Parallel()
+	bin := gitBinOrSkip(t)
+	repo := t.TempDir()
+	if out, err := exec.Command(bin, "init", "-q", "--ref-format=reftable", "-b", "main", repo).CombinedOutput(); err != nil {
+		t.Skipf("this git cannot make a reftable repository (%v): %s", err, out)
+	}
+	writeFile(t, filepath.Join(repo, "a.txt"), "a\n")
+	gitIn(t, repo, "add", "a.txt")
+	gitIn(t, repo, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "i")
+	gitIn(t, repo, "branch", "feat/x")
+	if exists(filepath.Join(repo, ".git", "logs", "refs", "heads", "feat", "x")) {
+		t.Fatal("a reftable repository wrote a loose log")
+	}
+	b := &builder{repo: &repoState{git: gitCmd{run: SystemGit{}, bin: bin}, folder: repo,
+		commonDir: filepath.Join(repo, ".git"), defaultBranch: "main"}}
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("own=%v known=%v, want known and not own", own, known)
+	}
+}
+
+// TestBranchBirth_FIFOLogIsNotBorn (#2414 fix round 5): a FIFO in place of
+// the branch's log is no birth, read at once without blocking; a regular
+// log still is.
+func TestBranchBirth_FIFOLogIsNotBorn(t *testing.T) {
+	t.Parallel()
+	common := t.TempDir()
+	heads := filepath.Join(common, "logs", "refs", "heads")
+	if err := os.MkdirAll(heads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(heads, "fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(heads, "plain"),
+		strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" a <a@example.com> 1577836800 +0000\tbranch: Created from main\n")
+	if err := os.Symlink(filepath.Join(heads, "plain"), filepath.Join(heads, "link")); err != nil {
+		t.Fatal(err)
+	}
+	r := &repoState{commonDir: common}
+	if _, ok := r.branchBirth("fifo"); ok {
+		t.Fatal("a FIFO log was a birth")
+	}
+	if _, ok := r.branchBirth("link"); ok {
+		t.Fatal("a symlinked log was a birth")
+	}
+	if at, ok := r.branchBirth("plain"); !ok || at.Unix() != 1577836800 {
+		t.Fatalf("plain log: %v %v", at, ok)
 	}
 }
