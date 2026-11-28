@@ -1,6 +1,6 @@
-# Inbox redesign — one action feed on the Mac and the iPhone, Tune, Home's new top row (design)
+# Inbox redesign — a Workbench-style list and card on the Mac and the iPhone, Tune, Home's new top row (design)
 
-**Target:** #2427. **Mockups:** the chosen design is [`final.html`](../../design/mockups/inbox-redesign/final.html) (feed, Earlier, opened card, Tune, iPhone, Home H2); the compared variants A/B/C and H1/H2 are in [`index.html`](../../design/mockups/inbox-redesign/index.html). Sample data only.
+**Target:** #2427. **Mockups:** the approved design is [`final.html`](../../design/mockups/inbox-redesign/final.html) (list and card, the brief, the All ▾ menu, Tune, iPhone, Home H2; owner approval ask #1898); the compared variants A/B/C and H1/H2 are in [`index.html`](../../design/mockups/inbox-redesign/index.html). Sample data only.
 
 Builds on: [inbox-folders.md](../../features/inbox-folders.md) (sub-project B), [inbox-card-blocks.md](../../features/inbox-card-blocks.md) (sub-project A), the phone Inbox spec [2026-11-15-mobile-inbox-design.md](2026-11-15-mobile-inbox-design.md) (one Go feed, `inbox.act`), [tuning-chat.md](../../features/tuning-chat.md), and Home zones ([first-run.md](../../features/first-run.md), [2026-10-19-home-zones-design.md](2026-10-19-home-zones-design.md)).
 
@@ -13,10 +13,13 @@ Builds on: [inbox-folders.md](../../features/inbox-folders.md) (sub-project B), 
 | D3 | A **Tune** button opens a chat panel on the right, as on a workbench's Analytics pane. | ask #1882 |
 | D4 | Home's Inbox block shows what waits for action (3–5 rows), the brief of the day, and a link into the Inbox. History and read items never reach Home. | ask #1882 |
 | D5 | Home's current two columns are lopsided (a short left column and a long right one). This is fixed in the same work. | ask #1882 (note) |
-| D6 | Variant **B**: a single column on the Mac. Entries that wait carry their own buttons. The past folds under "Earlier". Folders become filter chips. Four columns are rejected. | conversation |
-| D11 | Every entry is **one line**, not a card ("Б, только с синглой"), on the Mac, the iPhone (one line plus one context line, the platform norm) and Home. | ask #1892 |
-| D7 | The iPhone uses the same single-column feed. | conversation |
-| D8 | An opened card fills the Inbox area, and **‹ Inbox** goes back to the feed. There is no reading pane and no detail side panel. | ask #1890 |
+| D6 | Four columns are rejected (the app sidebar, folders, list and card). The past folds under "Earlier". | conversation |
+| D7 | The iPhone draws the same design as the Mac. | conversation |
+| ~~D8~~ | ~~An opened card fills the Inbox area with ‹ Inbox~~ (ask #1890). **Superseded by D12.** | — |
+| ~~D11~~ | ~~One-line entries with inline buttons~~ (ask #1892). **Superseded by D12** ("too dense"). | — |
+| D12 | **Like the Workbench**, not one column: on the left a list whose entries look like the workbench sessions panel's rows. Each row has a state dot, the title with the time, a coloured status line, and one short description line. On the right is the opened card, with its buttons. Folders and filters go into an **All ▾** menu above the list; there is no folder column. The iPhone looks like the workbench sessions list on the phone. | conversation ("по примеру веркбенчей"), approved in ask #1898 |
+| D13 | Every control and every piece of UI copy is in English. | conversation |
+| D14 | Panel toggles sit where the Workbench has them: the app sidebar's toggle in its top-left corner, and the list's hide/show toggle at the left of the card's header. | conversation (screenshot), ask #1898 |
 | D9 | Home **H2**: a full-width top row with "Waiting for you" (about 60%) and "Brief of the day" (about 40%), then three tiles of one height: Workbench, Watchman, Numbers. This keeps ask #432's "fills the whole width" and replaces its 60/40 columns. | ask #1890 |
 | D10 | Colour is muted but not grey. Each automation has a tinted glyph on a soft tile of the same hue. People get soft tinted avatars. Blue is used only for the unread dot and one prominent button per card. Red is used only for `high`. | conversation ("слишком пестро", then "сильно серо") |
 
@@ -29,13 +32,13 @@ Today the Inbox is unusable, for four reasons:
 3. **The badge means nothing.** The Mac badge sums `count`, which includes unread plain cards, so it read 213.
 4. **The Inbox is buried.** It sits in the FOCUS group, even though it is the place most automations write to.
 
-The owner sees the Inbox as the main surface of the app and the home of automation output. The redesign makes it a place where you **act**: whatever waits on you sits on top with its buttons, today's reports sit below as summaries, and the past stays out of the way. Tuning stays one sentence away, in the Tune panel.
+The owner sees the Inbox as the main surface of the app and the home of automation output. The redesign makes it work like the Workbench, which the owner uses all day. Whatever waits on you sits on top of the list with a coloured status. A click opens it on the right with its buttons. Today's reports sit below, and the past stays folded out of the way. Tuning stays one sentence away, in the Tune panel.
 
 ## Goals
 
 1. **G1 — Feed truth in Go.** Each card says whether it waits on the owner, and how many of its rows wait. The brief card carries its history. Root grouping is one rule shared by the Mac and the phone. The badge counts only what waits, on both clients.
-2. **G2 — Mac single-column feed** (D6, D8). It has a chips bar, groups (Waiting for you / Today / Earlier), one-line entries with buttons on waiting ones (D11), a folded Earlier, a full-screen card with ‹ Inbox, and keyboard navigation.
-3. **G3 — iPhone feed** (D7). It has the same groups and inline buttons, chips in place of folder rows, and the existing push detail.
+2. **G2 — Mac list and card** (D6, D12, D14). The list panel works like the workbench sessions panel and has an All ▾ menu, groups (Waiting for you / Today / Earlier) and a folded Earlier. The card pane carries the buttons. The panel toggles, keyboard navigation and English copy (D13) come with it.
+3. **G3 — iPhone list** (D7, D12). It looks like the workbench sessions list on the phone, with the same groups, swipe actions, the All ▾ menu in place of folder rows, and the existing push detail.
 4. **G4 — Sidebar** (D1). Inbox sits at the root under Home, and its badge counts only what waits.
 5. **G5 — Tune panel** (D3). A chat proposes Inbox changes: an automation's schedule, filter or Look, a folder move, or hiding a kind of card. Each change is applied only by the owner's Accept.
 6. **G6 — Home H2** (D4, D5, D9).
@@ -44,27 +47,27 @@ The owner sees the Inbox as the main surface of the app and the home of automati
 
 - A new triage AI that ranks or filters cards. What waits is decided by the data the feed already holds.
 - Changing what any automation writes, other than through Tune on the owner's Accept.
-- Folder CRUD UI beyond chips. Create, rename and delete stay in the root ⋯ menu as sub-project B built them.
+- Folder CRUD UI beyond the All ▾ menu. Create, rename and delete stay in the root ⋯ menu as sub-project B built them.
 - Catch Up. It stays as it is.
 
 ## Anti-goals (a failure even if it works)
 
 - A waiting item hidden or delayed by the redesign: approvals, Waiting-for-me rows, due reminders.
 - A badge that grows with things that do not need the owner.
-- A Home that still has an empty corner, or an Inbox that needs a second screen to approve something.
+- A Home that still has an empty corner, or an Inbox where approving something takes more than selecting it and pressing Approve.
 - A Tune edit that changes anything without Accept (COACH-01 spirit).
 
 ## Approaches considered
 
-| | A · Mail (three panes) | **B · Action feed (picked)** | C · By automation (channels) |
-|---|---|---|---|
-| Act on a waiting item | open the row, then press | **press in the feed** | open the channel, then the row, then press |
-| Rows on screen | ~14 | ~16 (one-line entries, D11) | ~12 channels |
-| Brief history | paging inside the card | "History ›" plus the folded Earlier | the channel's timeline |
-| iPhone | list → card | **the same feed** | channels → timeline → card |
-| Cost | lowest | medium | highest (a new folder model) |
+| | A · Mail (three panes) | B · Action feed (one column) | C · By automation (channels) | **W · Workbench-style (picked)** |
+|---|---|---|---|---|
+| Layout | folders, list, card | one column, cards or lines | channels, timeline, card | **list, card** |
+| Act on a waiting item | select, then press | press in the feed | channel, then row, then press | **select, then press** |
+| What a row says | title, preview | title, context | the channel's last line | **state dot, title, coloured status, description** |
+| iPhone | list → card | the same feed | channels → timeline → card | **sessions-style list → card** |
+| Cost | lowest | medium | highest | **low: the list/reading split exists today** |
 
-The owner rejected A because four columns are too many (D6). C has no "what's new" feed, and Waiting for me and approvals are not automations. B lets you act without opening anything, and the phone draws the same thing.
+The owner rejected A because four columns are too many (D6). C has no "what's new" feed, and Waiting for me and approvals are not automations. B was tried in two forms: big cards were too loose, and one-line entries were too dense; a single column felt wrong (D12). W matches the screen the owner already lives in, and it reuses today's list/reading-pane split without the folder column.
 
 ## Design
 
@@ -108,60 +111,74 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 - **Counts** (`counts.go`).
   - `Folder.Waiting` is unchanged: it is `waitingCounts()` as today, and it equals the sum of `Card.Waiting` over the folder's cards (the test above). The briefing never was in `waiting`.
   - The one count change: past unread brief days leave `Folder.Count`. Only today's brief adds 1 while unread (C2 under "Calls I made").
-  - `Folder.Count` is kept for the folder chips' secondary number. It is unread cards that do not wait, and it no longer includes past brief days.
+  - `Folder.Count` is kept for the All ▾ menu's secondary number. It is unread cards that do not wait, and it no longer includes past brief days.
 - **Hub projection** (`internal/hub/slices/sources/inbox*`). `Waiting`, `Group` and `History` are carried into the `inbox_card-<id>` records. History adds at most 30 × ~80 B per brief card, far under the 900 KB record cap.
 
 ### 2. Mac Inbox — G2, G4
 
-- **Layout.** `ActionStripView` drops its `HSplitView`, the folder column and the reading-pane `PanelSplit`. The Inbox area is a navigation of two states:
-  - **Feed** (the default) and **Card** (an opened card), held in `InboxCenter` as `openCardID` and restored on return (D8).
-  - Tune is a `PanelSplit` on the right of either state (`inbox.tunePanelWidth`, 360–720, ideal 460, the Analytics values).
-- **Header** in the feed state: the title "Inbox", the date, **Tune** (the toggle, with the selected look while open), and the root ⋯ (Learned Rules, Assistant Profile, Show Hidden Folders, New Folder, kept under INBOX-05 as amended by ask #451).
-- **Chips bar**: All · Needs approval · Waiting for me · each shown owner folder (icon and title) · ＋ New Folder.
-  - A chip's number is the folder's `Waiting`, or its `Count` in the secondary style when nothing waits.
-  - Choosing a chip filters the feed to that folder's cards. It is the same `folder` request as today.
-  - Drag a card onto a chip to move it, which keeps sub-project B's drop through `InboxFoldersCLI` and its revision conflict copy.
-  - Hidden folders show only with Show Hidden Folders.
-- **Feed column**: the style guide's readable width (760 pt, the Chat column), centred. No new token. The three groups have section headers, and the header of the waiting group carries the count.
-- **Every entry is one line (D11)**: its height comes from `.callout` text plus `Spacing.regular` above and below, with no new token, in every group. There are no multi-line cards in the feed. Left to right:
-  - the unread dot;
-  - a tinted glyph tile or person avatar (D10);
-  - the title, semibold while unread, at most ~44% of the width;
-  - the context in tertiary colour, truncated. For an approval it is its source and reason, for a message its quote, for a report its summary (a brief: meetings, what burns, conflicts; an artifact: the first `text`/`list` block flattened, or else `Preview`);
-  - the time, right-aligned in a fixed column;
-  - for a waiting entry only, its buttons: the primary, plus Reject for an approval. Further actions are in the opened card and on hover ⋯. Only the **first** waiting entry's primary button is prominent (`.kitPrimary`). Every other inline button is `.kitQuiet`, so the screen keeps one prominent action (style guide).
+- **Layout** (D6, D12). `ActionStripView` drops the folder column (`InboxFolderMenuColumn`) and keeps one `PanelSplit`: the **list panel** on the left and the **card pane** on the right.
+  - The list panel is 340 pt by default (`inbox.listPanelWidth`, 280–480, the same range as the workbench sessions panel).
+  - The card pane is today's `InboxReadingPane`.
+  - Tune is a second `PanelSplit` that takes the card pane's place while it is open (`inbox.tunePanelWidth` for its width when the window is wide; it uses the Analytics values).
+- **Panel toggles** (D14).
+  - The app sidebar's toggle is in the sidebar's top-left corner, as it is today.
+  - The list's toggle is at the **left of the card pane's header**, before the card's title, as the Workbench puts its sessions-panel toggle at the left of the session header. It hides or shows the list; the state is remembered (`inbox.listPanelHidden`).
+  - The list header has no toggle.
+- **List header**: "Inbox", then **All ▾**.
+- **All ▾ menu**: All, Needs approval, Waiting for me, a divider, the shown owner folders (icon, title, count), a divider, New Folder…, and the root ⋯ items (Learned Rules, Assistant Profile, Show Hidden Folders; INBOX-05 as amended by ask #451).
+  - A folder's count is its `Waiting`, or its `Count` in the secondary style when nothing waits.
+  - Choosing an item filters the list to that folder. It is the same `folder` request as today, and the header shows the folder's name in place of "All".
+  - A card is moved to a folder through its ⋯ (Move to Folder ▸). Drag a list row onto a menu item to move it there; this keeps sub-project B's drop through `InboxFoldersCLI` and its revision conflict copy.
+- **Groups**: WAITING FOR YOU, TODAY and EARLIER, each a section header with its count on the right, as the sessions panel's groups have. EARLIER starts folded, like the sessions panel's Finished group, and its fold state is remembered.
+- **Row** (D12). A row is built like `TerminalSessionRow`: three lines inside a rounded row with the selected fill.
+  1. A **state dot**, then the **title** (semibold; regular and secondary once read), then the **time** on the right.
+     - The dot is **amber** when the card waits (`Card.Waiting > 0`).
+     - It is the **accent colour** when the card is unread.
+     - It is **hollow** when the card is read.
+  2. The **status line**: a small SF Symbol and a short status, in the colour of its kind.
+     - Waiting kinds are amber: "Needs approval · agent", "Needs approval · from chat", "Needs review · Confluence", "Waiting for your reply", "Reminder · today 4:00 PM".
+     - The brief is blue: "Daily brief".
+     - Watchman is purple: "Journal · 1 unsure".
+     - A read card is tertiary: "Read".
 
-  A click anywhere else on the line opens the card.
-  - **Earlier** folds to its section header with "Show ›". Show expands it into the same one-line entries, and Hide folds it again.
-  - **Read state**: a read entry's title is regular weight and secondary colour. The unread dot is the only blue mark in the line.
-- **Inline buttons** by kind, all through the existing `inbox.act` verbs and the existing view-only `InboxCardButtons` / `InboxCommonRow` / approval card. No new verbs.
+     The colours come from `Tone`, with the same hues as the glyph tints in D10.
+  3. The **description**: one tertiary line, truncated. For an approval it is the reason, for a message the quote, for a report its summary (a brief: meetings, what is urgent, conflicts; an artifact: the first `text`/`list` block flattened, or else `Preview`).
+
+  Rows carry **no buttons**: actions live in the card pane (and on the row's context menu: the card's primary action, Mark as Read/Unread, Move to Folder ▸, Done).
+- **Card pane**:
+  - The header has the list toggle, the glyph, the title, the stamp, the kind's trailing buttons (Done, ⋯) and **Tune**.
+  - Under it is the status line again, then the per-kind content (`InboxReadingPane`'s switch, in `InboxCardColumn`, filling the pane up to the readable width), and the kind's buttons under the content.
+  - The brief adds ‹ previous day and **History ▾** (a menu of `History` that opens a past day).
+  - With nothing selected, the pane opens the first waiting card; with nothing at all, it shows the empty state (`ContentAwareEmptyState` with the existing copy keys).
+- **Buttons** by kind, all through the existing `inbox.act` verbs and today's view-only `InboxCardButtons` / `InboxCommonRow` / approval card. There are no new verbs. The primary button is the pane's one prominent action (`.kitPrimary`).
 
   | Card | Primary | Others |
   |---|---|---|
-  | Approval whose content the line can show (a target, a save, a reminder) | Approve | Reject, More |
-  | Approval whose content the line cannot show (a Confluence page edit, a claude.ai connector call, anything `edit_on_mac`) | **Review** (opens the card; Approve is only in the opened card, where the content is drawn) | — |
+  | Approval | Approve | Reject, More. An approval whose content the card cannot draw keeps today's rule and is approved on the Mac with the content shown. |
   | Waiting-for-me row | Reply | Snooze ▾, Open in Slack/Mail, Done |
   | Reminder (due) | Done | Snooze ▾ |
   | Idea to judge | Approve | Not now, Reject |
   | Notice (built-in can't run) | Turn On | Open automation |
-  | Artifact with own actions | its first action | its other actions (max 3 inline, rest under ⋯) |
-- **Card state (full screen)**: a bar with ‹ Inbox, the glyph, the title, the stamp, the kind's trailing buttons (Done, ⋯), and Tune. Under the bar is today's per-kind content view (`InboxReadingPane`'s switch, hosted at full width in `InboxCardColumn`).
-  - The brief card adds ‹ previous day and History. History is a popover list of `History` that opens a past day.
-  - The keys:
-    - ↑/↓ open the neighbouring card in the current filter;
-    - Esc or ⌘[ goes back;
-    - ⌘↩ presses the primary button;
-    - Space marks a card read in the feed.
+  | Artifact with its own actions | its first action | its other actions (max 3, the rest under ⋯) |
+- **Keys**:
+  - ↑/↓ move the selection in the list and open the card;
+  - ⌘↩ presses the primary button;
+  - Space toggles read;
+  - ⌥⌘S hides or shows the list (the Workbench's key for its sessions panel).
 - **Sidebar** (`SidebarDestination.rootItems`): `[.home, .inbox, .targets, .workbench, .automations, .calendar]`. FOCUS becomes `[.catchUp]`. A stale `inbox` id in `sidebar.hiddenItems` is ignored, the same way Calendar's is. The badge reads `InboxRootModel.badge` (waiting) instead of `countBadge`.
-- **Removed**: `InboxFolderMenu`/`InboxFolderMenuColumn` as a column, the `inbox.readingPaneWidth` pane, and the "Select a card" empty state. The empty feed uses `ContentAwareEmptyState` with the existing copy keys.
+- **English copy** (D13): every label, menu item, status and empty state in the mockup is the copy to ship, subject to `docs/guide/WRITING.md`.
+- **Removed**: the folder column (`InboxFolderMenu`/`InboxFolderMenuColumn` as a column; its model feeds the All ▾ menu), the full-width Needs approval pane (it becomes a filter of the same list), and the legacy split's separate list (one list for every kind).
 
 ### 3. iPhone Inbox — G3
 
-- `InboxRootScreen` becomes the same feed: a horizontal chips row under the large title, the three groups and a folded Earlier. Each entry is a list row: the glyph, the title with the time on the right, one context line under it, and for a waiting entry its primary button on the right (D11).
-- The owner folder rows (`InboxFolderLink`) are replaced by chips. `InboxRoute.folder` stays for a deep link and opens the feed with that chip chosen.
-- `InboxRoute.card` and `InboxCardDetailView` stay as the push detail; this is D8 on the phone. A brief detail gets a History section from `History`.
-- Inline buttons use `InboxCenter.press` and the existing outbox, with the same buttons table, except that mac-only actions show disabled with their existing note. Swipe actions on compact rows stay.
-- **Tune on the phone** (phase 6): a **Tune** button in the navigation bar opens a sheet with the same `inbox_tuning` conversation through the unified chat engine (`chat.sock`, [unified-chat.md](../../features/unified-chat.md)). Proposals show as the phone's existing approval cards. The phone already approves `save_automation` only on the Mac (#2288), so that card shows "Approve on the Mac". `inbox_route` approves on the phone.
+- `InboxRootScreen` becomes the workbench-style list (D7, D12):
+  - a large title "Inbox" with **All ▾** on the right;
+  - section headers WAITING FOR YOU / TODAY / EARLIER with their counts;
+  - rows in inset grouped plates, like the workbench sessions list on the phone. Each row has the state dot, the title with the time on the right, the coloured status line and one description line.
+  - EARLIER is folded.
+- The owner folder rows (`InboxFolderLink`) go into the All ▾ menu. `InboxRoute.folder` stays for a deep link and opens the list with that filter chosen.
+- **Swipe actions** on a row: the card's primary action (Approve, Reply, Done) on a leading full swipe, and Later (Snooze) on the trailing side. Mac-only actions are not offered in a swipe, and the card says why (the existing note).
+- A tap pushes `InboxCardDetailView` (`InboxRoute.card`) with the buttons at the bottom. A brief detail has a History section from `History`.
 - The tab badge already counts `waiting` and keeps doing so.
 
 ### 4. Tune panel — G5
@@ -220,10 +237,11 @@ Each failure mode below has its test in the plan.
 | Brief history | a briefing row has no parseable time | the day is listed with `Stamp` = its date at 00:00 local, never epoch 0 | `TestLegacy_HistoryUnparseableTime` |
 | Brief history | the owner opens a past day that was deleted meanwhile | the existing "nothing for this day" state; back returns to the feed | Swift `InboxCardStateTests` |
 | Limit tiers | more than 300 waiting cards on the phone | the newest 300 waiting cards are kept, `More` says how many waiting were cut, and the phone shows "N more waiting — open on the Mac" | `TestLimit_WaitingNeverCutBeforeOthers` |
-| Inline press | the press is sent, then the tower restarts mid-act | existing `inbox.act` idempotency: the client retries the same idempotency key; the card shows its pressed state until the feed says otherwise | existing `TestInboxActIdempotencyMatchesTheContract` + Swift `InboxFeedInlinePressTests` |
-| Inline press while the card changed | `ContentHash` mismatch | the existing changed-card refusal; the card redraws with "This card changed — check it again" | existing STRIP-02 set |
-| Full-screen card | the opened card leaves the feed (done on the phone) | the card state shows "This card is gone" with ‹ Inbox; no automatic jump | `InboxCardStateTests.cardGone` |
-| Chip drag-move | stale folder revision | sub-project B's conflict copy; no retry by itself | existing `InboxFolderDropTests` |
+| Card or swipe press | the press is sent, then the tower restarts mid-act | existing `inbox.act` idempotency: the client retries the same idempotency key; the card shows its pressed state until the feed says otherwise | existing `TestInboxActIdempotencyMatchesTheContract` + Swift `InboxListPressTests` |
+| Press while the card changed | `ContentHash` mismatch | the existing changed-card refusal; the card redraws with "This card changed — check it again" | existing STRIP-02 set |
+| Card pane | the selected card leaves the list (done on the phone) | the pane shows "This card is gone"; the selection does not jump by itself | `InboxCardPaneTests.cardGone` |
+| List toggle | the list is hidden and the shown card leaves | the pane shows "This card is gone" with Show List | `InboxCardPaneTests.cardGoneWithListHidden` |
+| Drag-move onto the All ▾ menu | stale folder revision | sub-project B's conflict copy; no retry by itself | existing `InboxFolderDropTests` |
 | Tune `inbox_route` | the revision moved between propose and approve | the action fails with the conflict copy; Retry re-reads the revision and re-runs | `TestInboxRouteAction_StaleRevision` |
 | Tune `inbox_route` | the tool is called, nobody approves | nothing changes; the proposal expires like other agent actions | `TestFolder02_RouteRunsOnlyOnApprove` |
 | Tune `save_automation` | the automation was edited since the draft | the existing save compare-and-set refuses; the card says so | existing automations save tests |
@@ -235,7 +253,7 @@ Each failure mode below has its test in the plan.
 - `inbox.act` from the Mac and from the phone (through the hub) both write output/approval/reminder state. Today's rule holds: the first act wins, and the second gets the changed or closed result.
 - Folder routes are written by the Desktop drag (CLI), Tune's `inbox_route` (CLI) and the phone (no folder writes). The compare-and-set on `inbox_folder_state.revision` decides, and the loser gets the conflict copy.
 - Automation recipes are written by the automation editor's Save and Tune's `save_automation`. The save's compare-and-set decides.
-- Brief read state is written by the Mac card state, the phone detail, Home's "Whole brief ›" (opening marks it read) and `act read`. The read state is idempotent, so the last read wins with the same value.
+- Brief read state is written by the Mac card pane, the phone detail, Home's "Whole brief ›" (opening marks it read) and `act read`. The read state is idempotent, so the last read wins with the same value.
 
 ## Guard tests touched (grep done; fix named)
 
@@ -251,10 +269,10 @@ Each failure mode below has its test in the plan.
   - `SidebarSectionTests` (`today.items`, `rootItems`) **fails by design**. It is updated to the D1 order.
   - `InboxRouteTests` keeps "never gated".
   - `HomeViewTests` (the 60/40 columns, the feed waiting/NOW/later order, the "N more" paging) **fails by design**. It is rewritten for H2 (D9).
-  - `ActionStripFolderPaneTests`, `InboxFolderViewsTests`, `InboxReadingPaneTests` are rewritten for the feed and card states. Per-kind pane tests (`InboxMessagePaneTests`, `InboxDayPaneTests`, …) keep passing, because the content views are reused.
+  - `ActionStripFolderPaneTests` and `InboxFolderViewsTests` are rewritten for the list panel and the All ▾ menu. `InboxReadingPaneTests` and the per-kind pane tests (`InboxMessagePaneTests`, `InboxDayPaneTests`, …) keep passing, because the card pane is today's reading pane.
   - `TuningPanelViewTests` is untouched, and the new `InboxTuningPanelTests` mirror it.
   - The DesignShots `inbox-*` and `home-*` shots are re-shot and compared with the mockup.
-  - Phone `ScreenshotTourTests+Inbox` slugs `inbox-root` and `inbox-owner-folder` change (chips). The others keep passing.
+  - Phone `ScreenshotTourTests+Inbox` slugs `inbox-root` and `inbox-owner-folder` change (the list style, the All ▾ menu). The others keep passing.
   - The WatchtowerInterface `InboxFolderModelTests` move from `waitsOnTheOwner` to `Card.Waiting`/`Group`.
 - **Inventory**
   - INBOX-05 stays reachable from the root ⋯ (unchanged).
@@ -268,7 +286,7 @@ Each failure mode below has its test in the plan.
 
 Pages updated in the same work:
 
-- `docs/guide/features/inbox.md`: the feed, chips, opened card, Tune; the card blocks `nav:inbox`/`replaces` are kept valid for `cards_test.go`.
+- `docs/guide/features/inbox.md`: the list, the All ▾ menu, the card pane, the panel toggle, Tune; the card blocks `nav:inbox`/`replaces` are kept valid for `cards_test.go`.
 - `docs/guide/features/home.md`: H2, and the sidebar order.
 - `docs/guide/features/iphone.md` (the Inbox section).
 - `docs/guide/features/tuning-chat.md` (Tune in the Inbox).
@@ -280,8 +298,8 @@ Feature notes: `inbox-core.md`, `inbox-folders.md`, `tuning-chat.md`, `first-run
 ## Phases (the plan will break these into tasks)
 
 1. **Feed truth (Go)**: `Waiting`, `Group`, `TZ`, brief `History`, Limit tiers, counts, hub projection, gen-interface, goldens.
-2. **Mac feed and card state**, with the sidebar move and the badge.
-3. **iPhone feed.**
+2. **Mac list and card pane**, with the All ▾ menu, the toggles, the sidebar move and the badge.
+3. **iPhone list.**
 4. **Home H2.**
 5. **Tune panel (Mac)**: the surface, `propose_inbox_route`, the `inbox_route` action kind with FOLDER-02, the panel.
 6. **Tune on the phone** (C1).
@@ -290,5 +308,6 @@ Phase 1 comes first. Phases 2, 3 and 4 depend only on 1 and may run in parallel 
 
 ## Left to the builder
 
+- The status line's exact wording per kind (the mockup's are the defaults).
 - Exact glyph/tint per built-in and the fallback for owner automations, which get their own icon from the recipe or else `bolt`, with a hue from a stable hash of the automation id over the six tints.
 - Copy, in the guide's voice (`docs/guide/WRITING.md`).
