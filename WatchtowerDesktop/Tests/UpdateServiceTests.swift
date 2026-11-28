@@ -818,7 +818,9 @@ struct UpdateServiceInstallMechanicsTests {
         let script = args[1]
         #expect(script.contains("kill -0 4242"))
         #expect(script.contains("-ge \(UpdateService.relaunchWaiterTicks) ]"))
-        #expect(script.contains(#"/usr/bin/open "/Apps/We\"ird \$App\`.app" || /usr/bin/logger -t watchtower-update"#))
+        #expect(script.contains(#"until /usr/bin/open "/Apps/We\"ird \$App\`.app"; do"#))
+        #expect(script.contains("-ge \(UpdateService.relaunchOpenAttempts) ]"))
+        #expect(script.contains("sleep \(UpdateService.relaunchOpenRetryDelay); done"))
         #expect(script.contains("/usr/bin/logger -t watchtower-update \"relaunch waiter gave up"))
         // Never touches files: the waiter only waits, opens and logs.
         for forbidden in ["rm ", "mv ", "cp ", "xattr", "codesign"] {
@@ -831,27 +833,57 @@ struct UpdateServiceInstallMechanicsTests {
         // `open` swapped for `echo` so the test launches nothing; the pid never exists.
         let args = UpdateService.relaunchWaiterArguments(pid: 0x7fff_fffe, appPath: "/nonexistent/X.app")
         let script = args[1].replacingOccurrences(of: "/usr/bin/open", with: "echo")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script]
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
-        #expect(String(data: data, encoding: .utf8) == "/nonexistent/X.app\n")
+        let (status, output) = try runWaiterScript(script)
+        #expect(status == 0)
+        #expect(output == "/nonexistent/X.app\n")
     }
 
-    @Test("a failed open is logged, not swallowed")
+    @Test("an open that keeps failing is retried, each failure logged, then given up")
     func waiterLogsFailedOpen() throws {
         // `open` swapped for `false` (always fails), `logger` for `echo` so the
-        // log line lands on stdout.
+        // log lines land on stdout, the retry delay for a no-op (no real wait).
         let args = UpdateService.relaunchWaiterArguments(pid: 0x7fff_fffe, appPath: "/nonexistent/X.app")
         let script = args[1]
             .replacingOccurrences(of: "/usr/bin/open", with: "false")
             .replacingOccurrences(of: "/usr/bin/logger", with: "echo")
+            .replacingOccurrences(of: "sleep \(UpdateService.relaunchOpenRetryDelay)", with: ":")
+        let (status, output) = try runWaiterScript(script)
+        let attempts = UpdateService.relaunchOpenAttempts
+        let retries = Array(repeating: "-t watchtower-update relaunch: open exited 1, retrying", count: attempts - 1)
+        let expected = retries + ["-t watchtower-update relaunch failed: open exited 1 after \(attempts) attempts"]
+        #expect(status == 0)
+        #expect(output == expected.joined(separator: "\n") + "\n")
+    }
+
+    @Test("an open refused while LaunchServices still lists the old process succeeds on a retry")
+    func waiterRetriesOpenUntilItSucceeds() throws {
+        // A fake `open` that fails twice (the -600 window) and then succeeds.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let counter = dir.appendingPathComponent("count").path
+        let fakeOpen = dir.appendingPathComponent("open").path
+        let body = "#!/bin/sh\nn=$(cat \"\(counter)\" 2>/dev/null || echo 0); n=$((n+1)); "
+            + "echo \"$n\" > \"\(counter)\"; [ \"$n\" -ge 3 ] || exit 1; echo \"opened $1\"\n"
+        try body.write(toFile: fakeOpen, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeOpen)
+
+        let args = UpdateService.relaunchWaiterArguments(pid: 0x7fff_fffe, appPath: "/nonexistent/X.app")
+        let script = args[1]
+            .replacingOccurrences(of: "/usr/bin/open", with: "\"\(UpdateService.shellEscape(fakeOpen))\"")
+            .replacingOccurrences(of: "/usr/bin/logger", with: "echo")
+            .replacingOccurrences(of: "sleep \(UpdateService.relaunchOpenRetryDelay)", with: ":")
+        let (status, output) = try runWaiterScript(script)
+        #expect(status == 0)
+        #expect(output == """
+            -t watchtower-update relaunch: open exited 1, retrying
+            -t watchtower-update relaunch: open exited 1, retrying
+            opened /nonexistent/X.app
+
+            """)
+    }
+
+    private func runWaiterScript(_ script: String) throws -> (Int32, String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script]
@@ -861,7 +893,7 @@ struct UpdateServiceInstallMechanicsTests {
         try process.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        #expect(String(data: data, encoding: .utf8) == "-t watchtower-update relaunch failed: open exited 1\n")
+        return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 }
 
