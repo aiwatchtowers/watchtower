@@ -287,25 +287,33 @@ const reflogCopyPrefix = "Branch: copied "
 // rewritingSubject: the reflog entry rewrote the branch's commits, judged
 // by its action — the subject before the first ": ". A rebase (`rebase
 // (finish)`, `rebase -i (finish)`, an older `rebase finished`) or a pull
-// that ran one: a `pull …` action ending in a step in parentheses (`pull -q
-// --rebase (finish)`, `pull (finish)` under pull.rebase=true, `(start)`,
-// `(pick)`). A pull without a step (`pull --rebase: Fast-forward`) moved
-// the branch onto commits made elsewhere, and any other action — a reset
-// whose target text names a rebase included — is no rewrite.
+// that ran one: a `pull …` action ending in a rebase step in parentheses
+// (rebaseSteps: `pull -q --rebase (finish)`, `pull (finish)` under
+// pull.rebase=true), unless it fast-forwarded. A pull without such a step
+// — `pull --rebase: Fast-forward`, `pull origin (release): Fast-forward`
+// from a branch named "(release)" — moved the branch onto commits made
+// elsewhere, and any other action, a reset whose target text names a
+// rebase included, is no rewrite.
 func rewritingSubject(subject string) bool {
-	action, _, _ := strings.Cut(subject, ": ")
+	action, msg, _ := strings.Cut(subject, ": ")
 	if strings.HasPrefix(action, "rebase") {
 		return true
 	}
-	return (action == "pull" || strings.HasPrefix(action, "pull ")) &&
-		strings.HasSuffix(action, ")") && strings.Contains(action, " (")
+	if action != "pull" && !strings.HasPrefix(action, "pull ") || msg == "Fast-forward" {
+		return false
+	}
+	i := strings.LastIndex(action, " (")
+	return i >= 0 && strings.HasSuffix(action, ")") && rebaseSteps[action[i+2:len(action)-1]]
 }
 
-// reflogCreationPrefixes start the oldest entry of a reflog that reaches
-// the branch's creation: anything else as the oldest entry (an expired
-// log, one begun by a fetch or a clone) leaves the branch's early history
-// unread.
-var reflogCreationPrefixes = []string{"branch: Created from ", "commit (initial): "}
+// rebaseSteps are the steps git's rebase names in parentheses in the
+// reflog entries it writes (sequencer: the start, each picked, squashed,
+// fixed-up, reworded or edited commit, a merge or reset of a
+// --rebase-merges todo, and the finish after a continue, skip or abort).
+var rebaseSteps = map[string]bool{
+	"start": true, "pick": true, "finish": true, "continue": true, "skip": true, "abort": true,
+	"squash": true, "fixup": true, "reword": true, "edit": true, "merge": true, "reset": true,
+}
 
 // maxOwnCommitAncestryChecks bounds the `merge-base --is-ancestor` runs of
 // one reflog reading; past it the reflog is no evidence (reachability
@@ -325,15 +333,18 @@ const maxOwnCommitAncestryChecks = 64
 // the checks run past maxOwnCommitAncestryChecks, or the reading reaches a
 // copy (reflogCopyPrefix) with no own commit after it: what lies beyond is
 // the source branch's. With no own commit found, a reflog whose oldest
-// entry is not the branch's creation (reflogCreationPrefixes; read past
-// any rename) is unknown too: its early history expired. Every unknown
-// falls back to reachability.
+// entry is not the branch's creation is unknown too: its early history
+// expired. The creation is the one branchBirth (inventory.go) reads from
+// the locked common dir's log file — an all-zero old object id, whatever
+// made the branch (`branch: Created from …`, `fetch …: storing head`); a
+// rename moves the log, its creation entry included. Every unknown falls
+// back to reachability.
 func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
 	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)
 	if err != nil {
 		return false, false
 	}
-	rebased, rewritten, checks, oldest := false, false, 0, ""
+	rebased, rewritten, checks := false, false, 0
 	for line := range strings.Lines(string(out)) {
 		line = strings.TrimRight(line, "\n")
 		if line == "" {
@@ -341,7 +352,6 @@ func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, kn
 		}
 		known = true
 		sha, subject, _ := strings.Cut(line, " ")
-		oldest = subject
 		hasPrefix := func(p string) bool { return strings.HasPrefix(subject, p) }
 		switch {
 		case strings.HasPrefix(subject, reflogCopyPrefix):
@@ -364,7 +374,10 @@ func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, kn
 			rebased = true
 		}
 	}
-	if rewritten || known && !slices.ContainsFunc(reflogCreationPrefixes, func(p string) bool { return strings.HasPrefix(oldest, p) }) {
+	if rewritten {
+		return false, false
+	}
+	if _, created := b.repo.branchBirth(branch); known && !created {
 		return false, false
 	}
 	return false, known

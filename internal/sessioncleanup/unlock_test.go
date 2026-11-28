@@ -1124,7 +1124,8 @@ func dropReflog(t *testing.T, f *fixture, branch string) {
 // run, enough for hasOwnCommit.
 func ownCommitJudge(t *testing.T, f *fixture, run GitRunner) *builder {
 	t.Helper()
-	return &builder{repo: &repoState{git: gitCmd{run: run, bin: gitBinOrSkip(t)}, folder: f.repo, defaultBranch: "main"}}
+	return &builder{repo: &repoState{git: gitCmd{run: run, bin: gitBinOrSkip(t)}, folder: f.repo,
+		commonDir: filepath.Join(f.repo, ".git"), defaultBranch: "main"}}
 }
 
 // TestOwnReflogRead_IsARepositoryWideRead (#2414 item 9): the reflog read
@@ -1280,23 +1281,26 @@ func TestOwnCommitInReflog_PullRebaseIsARewrite(t *testing.T) {
 func TestRewritingSubject(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]bool{
-		"rebase (finish): refs/heads/x onto 0123":           true,
-		"rebase -i (finish): refs/heads/x onto 0123":        true,
-		"rebase finished: refs/heads/x onto 0123":           true,
-		"pull --rebase (finish): refs/heads/x onto 0123":    true,
-		"pull -q --rebase (pick): change":                   true,
-		"pull -r origin x (finish): refs/heads/x onto 0123": true,
-		"pull --rebase=merges (start): checkout 0123":       true,
-		"pull (finish): refs/heads/x onto 0123":             true,
-		"pull -q --rebase: Fast-forward":                    false,
-		"reset: moving to t(rebase)":                        false,
-		"commit: rebase the thing":                          false,
-		"checkout (rebase-step): something":                 false,
-		"pull: Fast-forward":                                false,
-		"pull origin x: Merge made by the 'ort' strategy.":  false,
-		"reset: moving to main":                             false,
-		"Branch: renamed refs/heads/a to refs/heads/b":      false,
-		"merge main: Fast-forward":                          false,
+		"rebase (finish): refs/heads/x onto 0123":            true,
+		"rebase -i (finish): refs/heads/x onto 0123":         true,
+		"rebase finished: refs/heads/x onto 0123":            true,
+		"pull --rebase (finish): refs/heads/x onto 0123":     true,
+		"pull -q --rebase (pick): change":                    true,
+		"pull -r origin x (finish): refs/heads/x onto 0123":  true,
+		"pull --rebase=merges (start): checkout 0123":        true,
+		"pull (finish): refs/heads/x onto 0123":              true,
+		"pull -q --rebase: Fast-forward":                     false,
+		"pull origin (release): Fast-forward":                false,
+		"pull -q --rebase (finish): Fast-forward":            false,
+		"pull origin (wip) (finish): refs/heads/x onto 0123": true,
+		"reset: moving to t(rebase)":                         false,
+		"commit: rebase the thing":                           false,
+		"checkout (rebase-step): something":                  false,
+		"pull: Fast-forward":                                 false,
+		"pull origin x: Merge made by the 'ort' strategy.":   false,
+		"reset: moving to main":                              false,
+		"Branch: renamed refs/heads/a to refs/heads/b":       false,
+		"merge main: Fast-forward":                           false,
 	} {
 		if got := rewritingSubject(subject); got != want {
 			t.Errorf("rewritingSubject(%q) = %v, want %v", subject, got, want)
@@ -1406,4 +1410,62 @@ func newestSubject(t *testing.T, f *fixture, branch string) string {
 	t.Helper()
 	newest, _, _ := strings.Cut(gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/"+branch, "--"), "\n")
 	return newest
+}
+
+// TestProj18_FetchCreatedChildOfASquashedParentIsKept (#2414 item 9, fix
+// round 4): a branch made by `git fetch origin <parent>:<child>` starts its
+// reflog with `fetch …: storing head`, not `branch: Created from`. Its
+// creation is still read — the entry's all-zero old object id, as
+// branchBirth reads it — so a commit-less child of a squash-merged, deleted
+// parent is known to have no commit of its own, and its idle locked
+// worktree stays.
+func TestProj18_FetchCreatedChildOfASquashedParentIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	parent := f.worktree("wt-parent", "feat/parent")
+	f.commit(parent, "a.txt", "a\n")
+	gitIn(t, parent, "push", "-q", "origin", "feat/parent")
+	gitIn(t, f.repo, "fetch", "-q", "origin", "feat/parent:feat/child")
+	root := filepath.Join(f.base, "wt-child")
+	gitIn(t, f.repo, "worktree", "add", "-q", root, "feat/child")
+	gitIn(t, root, "push", "-q", "origin", "feat/child")
+	gitIn(t, f.repo, "merge", "-q", "--squash", "feat/parent")
+	gitIn(t, f.repo, "commit", "-q", "-m", "feat/parent squashed")
+	gitIn(t, f.repo, "push", "-q", "origin", "main")
+	gitIn(t, f.repo, "worktree", "remove", parent)
+	gitIn(t, f.repo, "branch", "-q", "-D", "feat/parent")
+	gitIn(t, f.repo, "push", "-q", "origin", "--delete", "feat/parent")
+	if out := gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/feat/child", "--"); !strings.HasPrefix(out, "fetch ") {
+		t.Fatalf("reflog %q, want the fetch's entry", out)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/child"); own || !known {
+		t.Fatalf("own=%v known=%v, want known and not own", own, known)
+	}
+	f.record(root, "feat/child")
+	f.lock(root)
+	f.clock = idleLater()
+
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonLocked, false)
+	wantLocked(t, root)
+}
+
+// TestOwnCommitInReflog_PullOfAParenthesisedBranchIsNoRewrite (#2414 item
+// 9, fix round 4): a fast-forward pull of a branch named "(release)" writes
+// `pull -q origin (release): Fast-forward` — parentheses that are no rebase
+// step: not a rewrite, not own work.
+func TestOwnCommitInReflog_PullOfAParenthesisedBranchIsNoRewrite(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	pushElsewhere(t, f, "(release)")
+	gitIn(t, root, "pull", "-q", "origin", "(release)")
+	if newest := newestSubject(t, f, "feat/x"); newest != "pull -q origin (release): Fast-forward" || rewritingSubject(newest) {
+		t.Fatalf("newest entry %q", newest)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("own=%v known=%v, want known and not own", own, known)
+	}
 }
