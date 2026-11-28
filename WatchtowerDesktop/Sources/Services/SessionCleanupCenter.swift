@@ -76,7 +76,7 @@ struct SessionCleanupProgress: Equatable {
     var items: [SessionCleanupItem] = []
     /// Keys still waiting for their `checked` event.
     var checking: Set<String> = []
-    /// Removable worktrees checked and waiting for their size.
+    /// Removable worktrees and leftovers checked and waiting for their size.
     var sizing: Set<String> = []
     /// Keys the running apply is removing now.
     var removing: Set<String> = []
@@ -93,7 +93,7 @@ struct SessionCleanupProgress: Equatable {
         case let .checked(item):
             upsert(item)
             checking.remove(item.key)
-            if item.kind == .worktree, item.action == .remove, !item.bytesKnown { sizing.insert(item.key) }
+            if item.kind.isSized, item.action == .remove, !item.bytesKnown { sizing.insert(item.key) }
         case let .sized(key, bytes, known):
             if let index = items.firstIndex(where: { $0.key == key }) {
                 items[index].bytes = bytes
@@ -148,11 +148,11 @@ struct SessionCleanupProgress: Equatable {
     }
 
     /// Checking N of M worktrees until every worktree is checked, then
-    /// sizing N of M removable worktrees.
+    /// sizing N of M removable worktrees and leftovers.
     private var planStage: CleanupStage {
         let worktrees = items.filter { $0.kind == .worktree }
         let unchecked = worktrees.filter { checking.contains($0.key) }.count
-        let toSize = worktrees.filter { $0.action == .remove && !checking.contains($0.key) }.count
+        let toSize = items.filter { $0.kind.isSized && $0.action == .remove && !checking.contains($0.key) }.count
         if unchecked == 0, !sizing.isEmpty {
             return .sizing(done: toSize - sizing.count, of: toSize)
         }

@@ -11,6 +11,7 @@ struct CleanupScreenView: View {
     let project: Workbench
     @State private var keptFolded = true
     @State private var canGoFolded = false
+    @State private var leftoversFolded = false
     /// The empty state's **Show kept**: the list shows although nothing can go.
     @State private var showsKept = false
     @State private var confirming = false
@@ -92,7 +93,10 @@ struct CleanupScreenView: View {
                 if empty {
                     emptyState(model)
                 } else {
-                    CleanupToolbar(vm: vm, projectID: projectID, state: state, filters: binding(\.filters)) {
+                    CleanupToolbar(
+                        vm: vm, projectID: projectID, state: state, filters: binding(\.filters),
+                        showsLeftovers: model.hasLeftovers
+                    ) {
                         searchFocused = $0
                     }
                     .padding(.bottom, Spacing.cozy)
@@ -110,7 +114,9 @@ struct CleanupScreenView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .sheet(isPresented: $confirming) {
-            CleanupConfirmSheet(title: model.confirmationTitle(for: model.liveTicks(state.ticks))) {
+            let live = model.liveTicks(state.ticks)
+            CleanupConfirmSheet(title: model.confirmationTitle(for: live),
+                                leftovers: model.tickedLeftoverNames(for: live)) {
                 Task { await vm.applyCleanupScreen(projectID: projectID) }
             }
         }
@@ -128,9 +134,10 @@ struct CleanupScreenView: View {
         }
     }
 
-    /// Mockup G: a fresh plan where nothing can go, until **Show kept**.
+    /// Mockup G: a fresh plan where nothing can go and no leftover is
+    /// listed, until **Show kept**.
     private func showsEmptyState(_ model: CleanupScreenModel, progress: SessionCleanupProgress?) -> Bool {
-        guard !showsKept, case .ready = progress?.stage else { return false }
+        guard !showsKept, !model.hasLeftovers, case .ready = progress?.stage else { return false }
         return model.rows(filters: CleanupFilters(), sort: .size, ascending: false).canGo.isEmpty
     }
 
@@ -156,21 +163,42 @@ struct CleanupScreenView: View {
 
     private func list(_ model: CleanupScreenModel) -> some View {
         let rows = model.rows(filters: state.filters, sort: state.sort, ascending: state.ascending)
+        let leftovers = model.leftoverRows(filters: state.filters, sort: state.sort, ascending: state.ascending)
         let shown = (canGoFolded ? [] : rows.canGo) + (keptFolded ? [] : rows.kept)
+            + (leftoversFolded ? [] : leftovers)
+        // The Leftovers filter shows the Not worktrees section alone.
+        let worktreeGroups = state.filters.kind != .leftovers
+        let leftoverSection = model.hasLeftovers && (state.filters.kind == .all || state.filters.kind == .leftovers)
         return VStack(spacing: 0) {
             CleanupColumnHeader(sort: binding(\.sort), ascending: binding(\.ascending))
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    groupHeader("Can go", count: rows.canGo.count, summary: nil, folded: $canGoFolded)
-                    if !canGoFolded {
-                        ForEach(rows.canGo) { row in rowView(row, model: model, shown: shown) }
+                    if worktreeGroups {
+                        groupHeader("Can go", count: rows.canGo.count, summary: nil, folded: $canGoFolded)
+                        if !canGoFolded {
+                            ForEach(rows.canGo) { row in rowView(row, model: model, shown: shown) }
+                        }
+                        // Nothing kept: no Kept group (mockup E); Can go always shows.
+                        if !rows.kept.isEmpty {
+                            groupHeader("Kept", count: rows.kept.count, summary: model.keptSummary(), folded: $keptFolded)
+                        }
+                        if !keptFolded {
+                            ForEach(rows.kept) { row in rowView(row, model: model, shown: shown) }
+                        }
                     }
-                    // Nothing kept: no Kept group (mockup E); Can go always shows.
-                    if !rows.kept.isEmpty {
-                        groupHeader("Kept", count: rows.kept.count, summary: model.keptSummary(), folded: $keptFolded)
-                    }
-                    if !keptFolded {
-                        ForEach(rows.kept) { row in rowView(row, model: model, shown: shown) }
+                    if leftoverSection {
+                        groupHeader(CleanupScreenModel.leftoverSectionTitle, count: leftovers.count,
+                                    summary: CleanupScreenModel.leftoverSectionSubtitle, folded: $leftoversFolded)
+                        if !leftoversFolded {
+                            ForEach(leftovers) { row in rowView(row, model: model, shown: shown) }
+                            if leftovers.isEmpty {
+                                Text(CleanupScreenModel.noLeftoversMatch)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, Spacing.regular)
+                                    .frame(minHeight: ListLayout.rowMinHeight)
+                            }
+                        }
                     }
                 }
                 .padding(.bottom, Spacing.regular)

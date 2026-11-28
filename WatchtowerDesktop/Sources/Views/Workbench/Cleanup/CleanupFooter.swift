@@ -84,8 +84,10 @@ struct CleanupFooter: View {
 
 /// **Clean Up…**'s one question (spec §5): what goes, and that each item is
 /// checked again right before it goes.
+/// Ticked leftovers are listed by name with the not-worktrees line.
 struct CleanupConfirmSheet: View {
     let title: String
+    var leftovers: [String] = []
     let onRemove: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -95,6 +97,17 @@ struct CleanupConfirmSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             Text(title).font(.headline)
+            if !leftovers.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    ForEach(leftovers, id: \.self) { name in
+                        Text(name).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Text(CleanupScreenModel.leftoverWarning)
+                    .font(.callout)
+                    .foregroundStyle(Tone.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(Self.message)
                 .font(.callout)
                 .foregroundStyle(.secondary)

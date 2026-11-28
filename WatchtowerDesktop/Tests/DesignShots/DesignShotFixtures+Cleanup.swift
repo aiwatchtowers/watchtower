@@ -11,10 +11,17 @@ import WatchtowerTestSupport
 /// app reaches it: the screen is opened and a scripted `--stream` run feeds
 /// it the CLI's lines (`ScriptedCleanupStreamer`), so nothing is spawned.
 /// The row counts follow these rows, not the mockup's 69 worktrees.
+/// Frames H–M (and K's busy moment) are the leftovers' section of spec
+/// 2026-11-28-cleanup-orphans-and-followups §1, committed under
+/// `docs/design/mockups/worktree-cleanup/leftovers/`.
 @MainActor
 enum CleanupShotFixtures {
     enum Frame: String, CaseIterable {
         case a, b, c, d, e, f, g
+        case h, i, j, k
+        /// K's apply while it runs: the ticked leftovers being removed.
+        case kBusy = "k-busy"
+        case l, m
 
         /// The frame's height in the mockup (title row included).
         var height: CGFloat {
@@ -26,6 +33,13 @@ enum CleanupShotFixtures {
             case .e: 380
             case .f: 360
             case .g: 340
+            case .h: 560
+            case .i: 520
+            case .j: 620
+            case .k: 540
+            case .kBusy: 520
+            case .l: 340
+            case .m: 400
             }
         }
     }
@@ -35,6 +49,8 @@ enum CleanupShotFixtures {
         let project: Workbench
         /// Frame B: the confirmation's title, drawn over the screen.
         var confirmation: String?
+        /// Frame I: the ticked leftovers the confirmation lists.
+        var confirmationLeftovers: [String] = []
     }
 
     private static var poolPaths: [String] = []
@@ -84,7 +100,7 @@ enum CleanupShotFixtures {
             if let title = state.confirmation {
                 ZStack(alignment: .top) {
                     Color.black.opacity(0.18)
-                    CleanupConfirmSheet(title: title) {}
+                    CleanupConfirmSheet(title: title, leftovers: state.confirmationLeftovers) {}
                         .background(Surface.detail, in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
                         .shadow(color: .black.opacity(0.3), radius: 20, y: 6)
                         .padding(.top, 90)
@@ -106,7 +122,139 @@ enum CleanupShotFixtures {
         case .e: try failed()
         case .f: try anotherRunning()
         case .g: try nothingToCleanUp()
+        case .h: try leftoversMeasuring()
+        case .i: try leftoversTicked()
+        case .j: try leftoversKept()
+        case .k: try leftoversResult()
+        case .kBusy: try leftoversRemoving()
+        case .l: try planFailed()
+        case .m: try noLeftoversMatch()
         }
+    }
+
+    // MARK: - Leftovers (frames H–M)
+
+    /// The worktrees above the section in H–K and M.
+    private static let leftoverWorktrees: [[String: Any]] = [
+        wt("search-filters", branch: "wt/search-filters", origin: "placed", bytes: 12_400_000_000, days: 9, merged: true),
+        branch("wt/search-filters", days: 9, merged: true),
+        wt("billing-retry", branch: "wt/billing-retry", origin: "session", bytes: 11_000_000_000, days: 9, merged: true,
+           owner: ["session_id": 7, "title": "Billing retry", "last_active": iso(days: 9)]),
+        branch("wt/billing-retry", days: 9, merged: true),
+        wt("pricing-draft", branch: "wt/pricing-draft", origin: "placed", bytes: 2_000_000_000, days: 4,
+           action: "keep", reason: "unpushed_commits")
+    ]
+
+    /// Leftovers that can go, measured.
+    private static let removableLeftovers: [[String: Any]] = [
+        leftover("release-0.31.0", bytes: 1_900_000_000, days: 12),
+        leftover("agent-9d1e44a0b7c2f513", bytes: 640_000_000, days: 6),
+        leftover("wt-merge.log", detail: "file", bytes: 48_000_000, days: 3)
+    ]
+
+    /// H: the leftovers listed with the worktrees, their sizes still on the way.
+    private static func leftoversMeasuring() throws -> Built {
+        let setup = try Setup()
+        let measuring = [
+            leftover("release-0.31.0", days: 12),
+            leftover("agent-9d1e44a0b7c2f513", days: 6),
+            leftover("scratch-build", days: 21)
+        ]
+        let all = leftoverWorktrees + measuring + [leftover("wt-merge.log", detail: "file", bytes: 48_000_000, days: 3)]
+        try setup.open()
+        let run = try setup.run(0)
+        run.send(listed(all))
+        for item in all { run.send(event("checked", item: item)) }
+        try setup.spin("H's sizes") { setup.progress?.sizing.count == measuring.count }
+        return setup.built
+    }
+
+    /// I: a folder and a file ticked, then Clean Up….
+    private static func leftoversTicked() throws -> Built {
+        let setup = try Setup(checkedAgo: 60)
+        try setup.plan(leftoverWorktrees + removableLeftovers)
+        let ticks: Set<String> = [leftoverKey("release-0.31.0"), leftoverKey("wt-merge.log")]
+        setup.vm.cleanupScreens[setup.projectID]?.ticks = ticks
+        let model = try XCTUnwrap(setup.vm.cleanupScreenModel(projectID: setup.projectID))
+        var built = setup.built
+        built.confirmation = model.confirmationTitle(for: model.liveTicks(ticks))
+        built.confirmationLeftovers = model.tickedLeftoverNames(for: model.liveTicks(ticks))
+        return built
+    }
+
+    /// J: leftovers kept with their reasons, one that can go beside them.
+    private static func leftoversKept() throws -> Built {
+        let setup = try Setup()
+        try setup.plan(leftoverWorktrees + [
+            leftover("release-0.31.0", bytes: 1_900_000_000, days: 12),
+            leftover("old-clone", bytes: 3_200_000_000, days: 40, action: "keep", reason: "leftover_git_data"),
+            leftover("agent-run-2", bytes: 640_000_000, days: 2, action: "keep", reason: "process_running"),
+            leftover("nightly-build", bytes: 1_100_000_000, days: 20.0 / 1440, action: "keep", reason: "leftover_recent"),
+            leftover("latest", detail: "file", days: 30, action: "keep", reason: "leftover_symlink")
+        ])
+        return setup.built
+    }
+
+    /// The two leftovers K removes, ticked and applied.
+    private static func applyLeftovers(_ setup: Setup) throws -> ScriptedCleanupStreamer.Run {
+        try setup.plan(leftoverWorktrees + removableLeftovers)
+        let vm = setup.vm, projectID = setup.projectID
+        vm.cleanupScreens[projectID]?.ticks = [leftoverKey("release-0.31.0"), leftoverKey("agent-9d1e44a0b7c2f513")]
+        Task { await vm.applyCleanupScreen(projectID: projectID) }
+        try setup.spin("K's apply") { setup.streamer.runs.count == 2 }
+        let apply = try setup.run(1)
+        for name in ["release-0.31.0", "agent-9d1e44a0b7c2f513"] {
+            apply.send(#"{"event":"removing","key":"\#(leftoverKey(name))"}"#)
+        }
+        return apply
+    }
+
+    /// K, while it runs: both ticked leftovers being removed.
+    private static func leftoversRemoving() throws -> Built {
+        let setup = try Setup()
+        _ = try applyLeftovers(setup)
+        try setup.spin("K's removing") { setup.progress?.removing.count == 2 }
+        return setup.built
+    }
+
+    /// K: one leftover removed, one failed with its error.
+    private static func leftoversResult() throws -> Built {
+        let setup = try Setup()
+        let apply = try applyLeftovers(setup)
+        let failed = "remove scratch: permission denied"
+        let items: [[String: Any]] = (leftoverWorktrees + removableLeftovers).map { item in
+            switch item["key"] as? String {
+            case leftoverKey("release-0.31.0"): item.merging(["done": true]) { $1 }
+            case leftoverKey("agent-9d1e44a0b7c2f513"): item.merging(["error": failed]) { $1 }
+            default: item
+            }
+        }
+        apply.send(done(items, mode: "apply", removed: 1_900_000_000))
+        apply.finish()
+        let vm = setup.vm, projectID = setup.projectID
+        try setup.spin("K's result") { vm.sweepRuns[projectID] == nil }
+        return setup.built
+    }
+
+    /// L: the plan itself failed; the screen's error with Retry, no section.
+    private static func planFailed() throws -> Built {
+        let setup = try Setup()
+        try setup.open()
+        try setup.run(0).finish(status: 1, message: "git worktree list failed (exit 128). Nothing was touched.")
+        let vm = setup.vm, projectID = setup.projectID
+        try setup.spin("L's failure") { vm.sweepRuns[projectID] == nil }
+        return setup.built
+    }
+
+    /// M: the Leftovers filter with a search that matches none.
+    private static func noLeftoversMatch() throws -> Built {
+        let setup = try Setup()
+        try setup.plan(leftoverWorktrees + removableLeftovers)
+        var filters = CleanupFilters()
+        filters.kind = .leftovers
+        filters.search = "node_modules"
+        setup.vm.cleanupScreens[setup.projectID]?.filters = filters
+        return setup.built
     }
 
     /// A: rows listed at once, checks and sizes filling in.
@@ -363,6 +511,28 @@ enum CleanupShotFixtures {
 
     private static func key(_ name: String, kind: String = "worktree") -> String {
         kind == "worktree" ? "worktree:\(root)\(name)" : "branch:\(name)"
+    }
+
+    private static func leftoverKey(_ name: String) -> String { "leftover:\(root)\(name)" }
+
+    /// A leftover under `.claude/worktrees/`: `detail` is Go's `dir`/`file`.
+    private static func leftover(
+        _ name: String,
+        detail: String = "dir",
+        bytes: Int64? = nil,
+        days: Double,
+        action: String = "remove",
+        reason: String = "leftover"
+    ) -> [String: Any] {
+        var item: [String: Any] = [
+            "key": leftoverKey(name), "kind": "leftover", "name": name, "detail": detail,
+            "action": action, "reason": reason, "modified_at": iso(days: days)
+        ]
+        if let bytes {
+            item["bytes"] = bytes
+            item["bytes_known"] = true
+        }
+        return item
     }
 
     private static func iso(days: Double) -> String {
