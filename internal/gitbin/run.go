@@ -238,8 +238,9 @@ func absIn(dir, path string) string {
 // unmounted checkout — is never removed on the strength of a stale record.
 // So is a target two records name (which config would git use?), and a
 // record in an admin dir that is not a small regular file
-// (readGitdirRecord): fail closed. An entry of worktrees/ that is not a
-// directory (.DS_Store) is no admin dir and is skipped.
+// (readGitdirRecord), and any entry of worktrees/ that is neither a
+// directory nor a regular file (a symlink): fail closed. A regular file
+// there (.DS_Store) is no admin dir and is skipped.
 func pinnedAdminDir(gitDir, target string) (string, error) {
 	want, err := filepath.EvalSymlinks(target)
 	if err != nil {
@@ -252,8 +253,13 @@ func pinnedAdminDir(gitDir, target string) (string, error) {
 	}
 	found := ""
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue // a file beside the admin dirs (.DS_Store), or a symlink: no admin dir
+		switch {
+		case e.Type().IsRegular():
+			continue // a file beside the admin dirs (.DS_Store): no admin dir
+		case !e.IsDir():
+			// A symlink (or FIFO, socket) where an admin dir could be:
+			// which admin dir git reads through it is not ours to guess.
+			return "", fmt.Errorf("%w: %s is not a directory", ErrFilterGuard, filepath.Join(base, e.Name()))
 		}
 		admin := filepath.Join(base, e.Name())
 		b, err := readGitdirRecord(filepath.Join(admin, "gitdir"))

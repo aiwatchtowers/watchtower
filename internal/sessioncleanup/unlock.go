@@ -284,23 +284,28 @@ func ownReflogArgs(branch string) []string {
 // no boundary: it moves the branch's own reflog, so the reading goes on.
 const reflogCopyPrefix = "Branch: copied "
 
-// rewritingSubject: the reflog entry rewrote the branch's commits — a
-// rebase (`rebase (finish): …`, `rebase -i (finish)`, an older `rebase
-// finished`), one a pull ran (`pull --rebase (finish): …`, its options
-// included: `pull -q --rebase (finish)`), or any subject naming a rebase
-// step in parentheses.
+// rewritingSubject: the reflog entry rewrote the branch's commits, judged
+// by its action — the subject before the first ": ". A rebase (`rebase
+// (finish)`, `rebase -i (finish)`, an older `rebase finished`) or a pull
+// that ran one: a `pull …` action ending in a step in parentheses (`pull -q
+// --rebase (finish)`, `pull (finish)` under pull.rebase=true, `(start)`,
+// `(pick)`). A pull without a step (`pull --rebase: Fast-forward`) moved
+// the branch onto commits made elsewhere, and any other action — a reset
+// whose target text names a rebase included — is no rewrite.
 func rewritingSubject(subject string) bool {
-	if strings.HasPrefix(subject, "rebase") || strings.Contains(subject, "(rebase") {
+	action, _, _ := strings.Cut(subject, ": ")
+	if strings.HasPrefix(action, "rebase") {
 		return true
 	}
-	cmd, _, _ := strings.Cut(subject, " (")
-	if !strings.HasPrefix(cmd, "pull") {
-		return false
-	}
-	return slices.ContainsFunc(strings.Fields(cmd), func(f string) bool {
-		return f == "-r" || f == "--rebase" || strings.HasPrefix(f, "--rebase=")
-	})
+	return (action == "pull" || strings.HasPrefix(action, "pull ")) &&
+		strings.HasSuffix(action, ")") && strings.Contains(action, " (")
 }
+
+// reflogCreationPrefixes start the oldest entry of a reflog that reaches
+// the branch's creation: anything else as the oldest entry (an expired
+// log, one begun by a fetch or a clone) leaves the branch's early history
+// unread.
+var reflogCreationPrefixes = []string{"branch: Created from ", "commit (initial): "}
 
 // maxOwnCommitAncestryChecks bounds the `merge-base --is-ancestor` runs of
 // one reflog reading; past it the reflog is no evidence (reachability
@@ -319,13 +324,16 @@ const maxOwnCommitAncestryChecks = 64
 // too when git cannot read the reflog or an ancestry, the reflog is empty,
 // the checks run past maxOwnCommitAncestryChecks, or the reading reaches a
 // copy (reflogCopyPrefix) with no own commit after it: what lies beyond is
-// the source branch's. Every unknown falls back to reachability.
+// the source branch's. With no own commit found, a reflog whose oldest
+// entry is not the branch's creation (reflogCreationPrefixes; read past
+// any rename) is unknown too: its early history expired. Every unknown
+// falls back to reachability.
 func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
 	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)
 	if err != nil {
 		return false, false
 	}
-	rebased, rewritten, checks := false, false, 0
+	rebased, rewritten, checks, oldest := false, false, 0, ""
 	for line := range strings.Lines(string(out)) {
 		line = strings.TrimRight(line, "\n")
 		if line == "" {
@@ -333,6 +341,7 @@ func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, kn
 		}
 		known = true
 		sha, subject, _ := strings.Cut(line, " ")
+		oldest = subject
 		hasPrefix := func(p string) bool { return strings.HasPrefix(subject, p) }
 		switch {
 		case strings.HasPrefix(subject, reflogCopyPrefix):
@@ -355,7 +364,7 @@ func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, kn
 			rebased = true
 		}
 	}
-	if rewritten {
+	if rewritten || known && !slices.ContainsFunc(reflogCreationPrefixes, func(p string) bool { return strings.HasPrefix(oldest, p) }) {
 		return false, false
 	}
 	return false, known

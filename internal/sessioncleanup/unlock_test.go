@@ -1287,7 +1287,11 @@ func TestRewritingSubject(t *testing.T) {
 		"pull -q --rebase (pick): change":                   true,
 		"pull -r origin x (finish): refs/heads/x onto 0123": true,
 		"pull --rebase=merges (start): checkout 0123":       true,
-		"checkout (rebase-step): something":                 true,
+		"pull (finish): refs/heads/x onto 0123":             true,
+		"pull -q --rebase: Fast-forward":                    false,
+		"reset: moving to t(rebase)":                        false,
+		"commit: rebase the thing":                          false,
+		"checkout (rebase-step): something":                 false,
 		"pull: Fast-forward":                                false,
 		"pull origin x: Merge made by the 'ort' strategy.":  false,
 		"reset: moving to main":                             false,
@@ -1298,4 +1302,108 @@ func TestRewritingSubject(t *testing.T) {
 			t.Errorf("rewritingSubject(%q) = %v, want %v", subject, got, want)
 		}
 	}
+}
+
+// TestOwnCommitInReflog_PullActions (#2414 item 9, fix round 3): entries
+// are judged by their action, as real git writes them. A pull under
+// pull.rebase=true that rebases (`pull (finish)`) is a rewrite (unknown); a
+// `pull --rebase` that fast-forwards is neither a rewrite nor own work.
+func TestOwnCommitInReflog_PullActions(t *testing.T) {
+	t.Parallel()
+	t.Run("pull.rebase=true rebases", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		pushElsewhere(t, f, "feat/x")
+		f.commit(root, "b.txt", "b\n")
+		gitIn(t, root, "-c", "pull.rebase=true", "pull", "-q", "origin", "feat/x")
+		newest := newestSubject(t, f, "feat/x")
+		if !strings.HasPrefix(newest, "pull") || strings.Contains(newest, "--rebase") || !rewritingSubject(newest) {
+			t.Fatalf("newest entry %q is not taken for pull.rebase's rewrite", newest)
+		}
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || known {
+			t.Fatalf("own=%v known=%v, want unknown", own, known)
+		}
+	})
+	t.Run("--rebase fast-forward", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		pushElsewhere(t, f, "feat/x")
+		gitIn(t, root, "pull", "-q", "--rebase", "origin", "feat/x")
+		newest := newestSubject(t, f, "feat/x")
+		if !strings.HasSuffix(newest, ": Fast-forward") || rewritingSubject(newest) {
+			t.Fatalf("newest entry %q", newest)
+		}
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+			t.Fatalf("own=%v known=%v, want known and not own", own, known)
+		}
+	})
+}
+
+// TestOwnCommitInReflog_ActionNotText (#2414 item 9, fix round 3): a reset
+// whose target names a rebase is a reset — the commit it dropped is not
+// own work — and a commit whose message says "rebase" is a commit.
+func TestOwnCommitInReflog_ActionNotText(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, f.repo, "tag", "t(rebase)", "main")
+	gitIn(t, root, "reset", "-q", "--hard", "t(rebase)")
+	if newest := newestSubject(t, f, "feat/x"); !strings.HasPrefix(newest, "reset: ") || !strings.Contains(newest, "(rebase") {
+		t.Fatalf("newest entry %q", newest)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("reset: own=%v known=%v, want known and not own", own, known)
+	}
+	writeFile(t, filepath.Join(root, "b.txt"), "b\n")
+	gitIn(t, root, "add", "b.txt")
+	gitIn(t, root, "commit", "-q", "-m", "rebase the thing")
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); !own || !known {
+		t.Fatalf("commit: own=%v known=%v, want own", own, known)
+	}
+}
+
+// TestOwnCommitInReflog_ExpiredHistoryIsUnknown (#2414 item 9, fix round
+// 3): a reflog that does not reach the branch's creation — expired down to
+// the one entry a later rename wrote — cannot say the branch has no commit
+// of its own: unknown, reachability decides.
+func TestOwnCommitInReflog_ExpiredHistoryIsUnknown(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, f.repo, "reflog", "expire", "--expire=now", "refs/heads/feat/x")
+	gitIn(t, f.repo, "branch", "-m", "feat/x", "feat/y")
+	if out := gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/feat/y", "--"); !strings.HasPrefix(out, "Branch: renamed ") ||
+		strings.Contains(out, "\n") {
+		t.Fatalf("reflog %q, want the rename alone", out)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/y"); own || known {
+		t.Fatalf("own=%v known=%v, want unknown", own, known)
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/y") {
+		t.Fatal("reachability did not decide")
+	}
+}
+
+// pushElsewhere moves origin's branch to a new commit on main made
+// elsewhere.
+func pushElsewhere(t *testing.T, f *fixture, branch string) {
+	t.Helper()
+	remote := gitIn(t, f.repo, "-c", "user.name=a", "-c", "user.email=a@example.com",
+		"commit-tree", "main^{tree}", "-p", "main", "-m", "pushed elsewhere")
+	gitIn(t, f.repo, "push", "-q", "origin", remote+":refs/heads/"+branch)
+}
+
+// newestSubject is the newest reflog subject of branch.
+func newestSubject(t *testing.T, f *fixture, branch string) string {
+	t.Helper()
+	newest, _, _ := strings.Cut(gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/"+branch, "--"), "\n")
+	return newest
 }

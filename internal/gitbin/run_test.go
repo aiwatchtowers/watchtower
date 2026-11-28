@@ -704,9 +704,10 @@ func TestPinnedAdminDir_FIFORecordRefusesWithoutBlocking(t *testing.T) {
 }
 
 // TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir (#2414 item 10, fix
-// round 2): a file or symlink beside the admin dirs (.DS_Store) is no admin
-// dir and never refuses the pinned write; a real admin dir whose gitdir
-// record is malformed (a directory) still does.
+// rounds 2–3): a regular file beside the admin dirs (.DS_Store) is no admin
+// dir and never refuses the pinned write; a symlink there does (which admin
+// dir would git read through it?), and so does a real admin dir whose
+// gitdir record is malformed (a directory).
 func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
 	bin, ok := Locate()
 	if !ok {
@@ -718,7 +719,6 @@ func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
 	gitDir := filepath.Join(dir, ".git")
 	worktrees := filepath.Join(gitDir, "worktrees")
 	mustNoErr(t, os.WriteFile(filepath.Join(worktrees, ".DS_Store"), []byte("finder\n"), 0o644))
-	mustNoErr(t, os.Symlink(t.TempDir(), filepath.Join(worktrees, "link")))
 
 	argv, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt)
 	if err != nil {
@@ -727,6 +727,13 @@ func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
 	if !strings.Contains(strings.Join(argv, " "), "-c filter.planted.clean=") {
 		t.Fatalf("argv %q", argv)
 	}
+	link := filepath.Join(worktrees, "link")
+	mustNoErr(t, os.Symlink(t.TempDir(), link))
+	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, ErrFilterGuard) ||
+		!strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("a symlink under worktrees/: err = %v, want refused", err)
+	}
+	mustNoErr(t, os.Remove(link))
 	mustNoErr(t, os.MkdirAll(filepath.Join(worktrees, "odd", "gitdir"), 0o755))
 	if _, err := BackgroundWriteArgsIn(context.Background(), bin, dir, gitDir, "worktree", "remove", wt); !errors.Is(err, errNotGitdirRecord) {
 		t.Fatalf("a malformed record in an admin dir: err = %v, want refused", err)
