@@ -191,3 +191,60 @@ func TestRefFacts_UnreadableDocumentHasNoFacts(t *testing.T) {
 		t.Errorf("facts %+v, want none", facts)
 	}
 }
+
+// seedWithDoc is refCardSeed's automation and run with doc as the card's
+// block document.
+func seedWithDoc(doc string) []string {
+	return []string{
+		"INSERT INTO automations (id, slug, scope, path, name) VALUES (1, 'watch', 'personal', '/recipes/watch.md', 'Watch')",
+		"INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')",
+		"INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, created_at, blocks_json) " +
+			"VALUES (1, 1, 1, 'inbox', 'Rows', 'Rows.', '2026-11-16T08:00:00Z', '" + doc + "')",
+	}
+}
+
+func TestRowTexts_ATableBlockDoesNotBlankTheListRows(t *testing.T) {
+	doc := `{"v":1,"blocks":[{"type":"table","columns":["a","b"],"rows":[["x","y"],["z","w"]]},` +
+		`{"type":"list","rows":[{"title":"Colleague A · #release-acme","subtitle":"Look?","ref":{"kind":"inbox_item","id":1}}]}]}`
+	got := rowTexts(doc)
+	want := rowText{Title: "Colleague A · #release-acme", Subtitle: "Look?"}
+	if got[ref{api.RefInboxItem, 1}] != want {
+		t.Errorf("rowTexts = %+v, want %+v", got, want)
+	}
+	facts := rowFacts(t, seedWithDoc(doc))
+	if len(facts) != 1 || facts[0].Title != want.Title {
+		t.Errorf("facts %+v", facts)
+	}
+}
+
+func TestRowTexts_ABadRowDoesNotBlankTheOthers(t *testing.T) {
+	doc := `{"v":1,"blocks":[{"type":"list","rows":[` +
+		`{"title":"First","subtitle":7,"ref":{"kind":"inbox_item","id":1}},` +
+		`{"title":"Second","subtitle":"ok","ref":{"kind":"inbox_item","id":2}}]}]}`
+	got := rowTexts(doc)
+	if _, bad := got[ref{api.RefInboxItem, 1}]; bad {
+		t.Errorf("the bad row kept words: %+v", got)
+	}
+	if got[ref{api.RefInboxItem, 2}] != (rowText{Title: "Second", Subtitle: "ok"}) {
+		t.Errorf("the good row lost its words: %+v", got)
+	}
+}
+
+func TestRefFacts_OversizeDocumentSendsNoWords(t *testing.T) {
+	doc := `{"v":1,"blocks":[{"type":"list","rows":[{"title":"Long","subtitle":"` + strings.Repeat("x", MaxBlocksBytes) +
+		`","ref":{"kind":"inbox_item","id":1}}]}]}`
+	feed := buildFeed(t, seedWithDoc(doc), Options{})
+	for _, c := range feed.Cards {
+		if c.ID != OutputCardID(1) {
+			continue
+		}
+		if c.CardKind != api.CardNotice || len(c.RefFacts) != 1 {
+			t.Fatalf("card %s facts %d", c.CardKind, len(c.RefFacts))
+		}
+		if c.RefFacts[0].Title != "" || c.RefFacts[0].Subtitle != "" {
+			t.Errorf("the notice carries the row's words: %.40q", c.RefFacts[0].Subtitle)
+		}
+		return
+	}
+	t.Fatal("no card o1")
+}

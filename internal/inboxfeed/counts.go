@@ -267,12 +267,8 @@ type rowText struct{ Title, Subtitle string }
 func rowTexts(blocksJSON string) map[ref]rowText {
 	var doc struct {
 		Blocks []struct {
-			Type string `json:"type"`
-			Rows []struct {
-				Title    string          `json:"title"`
-				Subtitle string          `json:"subtitle"`
-				Ref      json.RawMessage `json:"ref"`
-			} `json:"rows"`
+			Type string          `json:"type"`
+			Rows json.RawMessage `json:"rows"`
 		} `json:"blocks"`
 	}
 	if blocksJSON == "" || json.Unmarshal([]byte(blocksJSON), &doc) != nil {
@@ -283,27 +279,28 @@ func rowTexts(blocksJSON string) map[ref]rowText {
 		if b.Type != "list" {
 			continue
 		}
-		for _, row := range b.Rows {
-			r, ok, valid := rowRef(rowJSON(row.Title, row.Ref))
+		var rows []json.RawMessage
+		if json.Unmarshal(b.Rows, &rows) != nil {
+			continue
+		}
+		for _, raw := range rows {
+			r, ok, valid := rowRef(raw)
 			if !ok || !valid {
 				continue
 			}
+			var words struct {
+				Title    string `json:"title"`
+				Subtitle string `json:"subtitle"`
+			}
+			if json.Unmarshal(raw, &words) != nil {
+				continue
+			}
 			if _, dup := out[r]; !dup {
-				out[r] = rowText{Title: row.Title, Subtitle: row.Subtitle}
+				out[r] = rowText{Title: words.Title, Subtitle: words.Subtitle}
 			}
 		}
 	}
 	return out
-}
-
-// rowJSON rebuilds the part of a row rowRef reads.
-func rowJSON(title string, ref json.RawMessage) json.RawMessage {
-	t, _ := json.Marshal(title)
-	out := `{"title":` + string(t)
-	if len(ref) > 0 {
-		out += `,"ref":` + string(ref)
-	}
-	return json.RawMessage(out + `}`)
 }
 
 // rowRef reads one list row: its ref (ok false for none) and whether the
