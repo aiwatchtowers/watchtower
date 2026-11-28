@@ -5,6 +5,14 @@
 
 Go + Swift. One migration (an index, T4). No Tower interface change (Clean Up is a CLI subprocess).
 
+## Order (lanes)
+
+Tasks that edit the same Go files never run in parallel:
+
+- **Wave 1 (parallel):** T1 (`plan.go`, `apply.go`, `result.go`, new `leftovers.go`), T4 (`internal/db` only), T5 (`nested.go`, `unlock.go` `hasOwnCommit`, `internal/gitbin`). No file is shared between them.
+- **Wave 2 (parallel), after T1 and T5 are merged:** T2 (Swift only) and T3 (`repopass.go`, `auto.go`, `apply.go`, `plan.go`, `unlock.go`/`inventory.go` — cut from the umbrella after T1 and T5, so it edits their merged code rather than racing it).
+- **Wave 3:** T6.
+
 ## Rules for every task
 
 - Read `docs/inventory/workbench.md` PROJ-18 before touching `internal/sessioncleanup` or the Clean Up screen. No existing `TestProj18_*` (Go) or `testProj18_*` (Swift) assertion is relaxed, renamed or split; new guards carry the names the spec lists.
@@ -18,13 +26,13 @@ Go + Swift. One migration (an index, T4). No Tower interface change (Clean Up is
 
 **Depends on:** none · **Spec:** §1 "Go: what a leftover is", "Go: removing a ticked leftover", Failure modes (leftover rows), Contract change
 
-Files: new `internal/sessioncleanup/leftovers.go` (+ `leftovers_test.go`), `result.go` (`KindLeftover`, `Identity` on the item if needed, reason phrases), `reasons.go` + `testdata/reason_codes.json` (`leftover`, `leftover_symlink`, `leftover_git_data`, `leftover_recent`, `leftover_special`), `plan.go` (sweep path reads leftovers per loaded repository; `measureAll` measures `leftover:` keys via the item's path), `apply.go` (re-check + rename-to-trash + marker + `RemoveAll`; `kindOfKey` knows `leftover:`), `cmd/workbench_cleanup.go` (text line for a leftover), `cmd/workbench_cleanup_golden_test.go` if the JSON shape changes (new optional fields only).
+Files: new `internal/sessioncleanup/leftovers.go` (+ `leftovers_test.go`), `result.go` (`KindLeftover`, the item's `identity` — device and inode, recorded on every leftover item, required by the apply's re-check — and reason phrases), `reasons.go` + `testdata/reason_codes.json` (`leftover`, `leftover_symlink`, `leftover_git_data`, `leftover_recent`, `leftover_special`), `plan.go` (sweep path reads leftovers per loaded repository; `measureAll` measures `leftover:` keys via the item's path), `apply.go` (re-check + rename-to-trash + marker + `RemoveAll`; `kindOfKey` knows `leftover:`), `cmd/workbench_cleanup.go` (text line for a leftover), `cmd/workbench_cleanup_golden_test.go` (the golden gains leftover items: one removable folder, one former worktree, one interrupted removal, one kept per catch L1–L5), and a new shared fixture `internal/sessioncleanup/testdata/leftover_plan.json` written by a Go golden test from a real sweep plan over a test repository (`-update` regenerates it) — the Go↔Swift contract T2 decodes, the same way the Desktop already reads `testdata/reason_codes.json`.
 
 Steps:
 1. Leftover read (sweep only): one `ReadDir` of `<main checkout>/.claude/worktrees/`, `Lstat` per entry, catches L1–L5 with `leftoverQuiet = 1 h` on the deps clock; L3 through the existing W1 builder (`Procs.Scan`, `OrphansIn`) and the live set; former worktree and interrupted-removal detection exactly as the spec says (interrupted removal exempt from L4; a trash name without the leftover marker is an ordinary leftover).
 2. Apply for named `leftover:` keys under the repository's cleanup lock: re-check identity (dev+inode recorded on the plan item), fresh `git worktree list`, L1–L5, parent resolution; `rename` to `<name>.removing-by-watchtower-<random>`; then (directory) write `.watchtower-leftover-trash` with body `a leftover Watchtower's Clean Up is deleting\n`; `os.RemoveAll`. The builds' `trashMarker` and its recovery stay untouched.
 3. Never in a session plan, `AutoRun` or the repository pass.
-4. Tests: every `TestLeftovers_*` and `TestProj18_*Leftover*` / `TestProj18_FormerWorktreeIsOffered` the spec names, `TestLeftovers_BuildTrashIsNotALeftoverTrash`, `TestReasonCodesFixture` passing.
+4. Tests: `TestLeftoverPlanFixture` (the shared fixture is current), every `TestLeftovers_*` and `TestProj18_*Leftover*` / `TestProj18_FormerWorktreeIsOffered` the spec names, `TestLeftovers_BuildTrashIsNotALeftoverTrash`, `TestReasonCodesFixture` passing.
 
 ## Task 2 — The Clean Up section (Swift)
 
@@ -35,14 +43,14 @@ Start from branch `feature/cleanup-orphans-followups-mock` (commits `050792de6`,
 Files: `WatchtowerDesktop/Sources/WatchtowerCore/Models/SessionCleanup.swift` (`.leftover`, `modifiedAt`, `SessionCleanupReason.Code` gains the five `leftover*` codes — replacing the mock's string matching), `Sources/WatchtowerCore/Services/CleanupScreenModel.swift`, `Sources/WatchtowerCore/Services/SessionCleanupProgress.swift` (if the mock touched it), `Sources/Views/Workbench/Cleanup/*`, `Tests/Core/CleanupScreenModelLeftoverTests.swift`, `Tests/DesignShots/DesignShotFixtures+Cleanup.swift`, `DesignShotCatalog.swift`, the Desktop's `SessionAutoCleanupOutcome` groups if `TestReasonCodesFixture` needs them.
 
 Steps:
-1. Merge the mock branch; replace string-matched `leftover_*` codes with `SessionCleanupReason.Code` cases; decode against the T1 JSON (a fixture from T1's golden output).
+1. Merge the mock branch; replace string-matched `leftover_*` codes with `SessionCleanupReason.Code` cases; a new test decodes `internal/sessioncleanup/testdata/leftover_plan.json` (T1's shared fixture, read by path like `SessionAutoCleanupOutcomeTests` reads `reason_codes.json`) and builds the screen model from it — no hand-written leftover JSON in the Swift tests.
 2. Every text in the model with a test; `testProj18_LeftoverNeedsItsOwnTick`.
 3. Render frames a–m (+k-busy) and compare with `docs/design/mockups/worktree-cleanup/leftovers/` and frames a–g on main: a–g unchanged, h–m match the mockups; attach the comparison in the report.
-4. Tests: `make test-swift FILTER='CleanupScreen|SessionCleanup|DesignShots'`, `make lint-swift`.
+4. Tests and Swift guard suites: `make test-swift FILTER='CleanupScreen|SessionCleanup|SessionAutoCleanup|WorkbenchSessionDelete|WorkbenchesViewModel.*Cleanup|DesignShots'` (covers every `testProj18_*` class: `WorkbenchSessionDeleteTests`, and `SessionAutoCleanupOutcomeTests` for the reason codes), `make lint-swift`.
 
 ## Task 3 — Repository pass follow-ups (#2414 items 1, 2, 3-liveClear, 6, 7, 8)
 
-**Depends on:** none · **Spec:** §2 items 1, 2, 3 (liveClear part), 6, 7, 8
+**Depends on:** Task 1, Task 5 (same files; see Order) · **Spec:** §2 items 1, 2, 3 (liveClear part), 6, 7, 8
 
 Files: `internal/sessioncleanup/repopass.go`, `auto.go` (rotation offset), `apply.go` (`lockRepositories` nil scope), `plan.go` (`loadRepo` re-resolve after the lock wait), `unlock.go`/`inventory.go` (`readLocksBefore` non-regular `locked` → skip before git), new `pending.go` (+ test) for `<workspace>/cleanup/pending-branches/<sha256 of resolved common dir>` (temp + rename), `cmd/workbench_cleanup_auto.go` (the workspace dir into deps).
 
