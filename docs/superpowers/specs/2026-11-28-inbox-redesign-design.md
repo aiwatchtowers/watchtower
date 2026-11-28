@@ -20,6 +20,7 @@ Builds on: [inbox-folders.md](../../features/inbox-folders.md) (sub-project B), 
 | D12 | **Like the Workbench**, not one column: on the left a list whose entries look like the workbench sessions panel's rows. Each row has a state dot, the title with the time, a coloured status line, and one short description line. On the right is the opened card, with its buttons. Folders and filters go into an **All ▾** menu above the list; there is no folder column. The iPhone looks like the workbench sessions list on the phone. | conversation ("по примеру веркбенчей"), approved in ask #1898 |
 | D13 | Every control and every piece of UI copy is in English. | conversation |
 | D14 | Panel toggles sit where the Workbench has them: the app sidebar's toggle in its top-left corner, and the list's hide/show toggle at the left of the card's header. | conversation (screenshot), ask #1898 |
+| D15 | **Built on the Workbench's own layout and components** (owner's screenshots): the list header is the workbench switcher pattern, the "Waiting for you" rows are the sessions panel's ask rows, the other rows are session rows, and the card pane has the session view's header (segmented control, icon buttons) and status bar (bordered buttons). The working area (the card pane, Tune) is **black** like the session view. Where the mockup's buttons differ from the Workbench's, the Workbench wins. | conversation, ask #1905 |
 | D9 | Home **H2**: a full-width top row with "Waiting for you" (about 60%) and "Brief of the day" (about 40%), then three tiles of one height: Workbench, Watchman, Numbers. This keeps ask #432's "fills the whole width" and replaces its 60/40 columns. | ask #1890 |
 | D10 | Colour is muted but not grey. Each automation has a tinted glyph on a soft tile of the same hue. People get soft tinted avatars. Blue is used only for the unread dot and one prominent button per card. Red is used only for `high`. | conversation ("слишком пестро", then "сильно серо") |
 
@@ -124,13 +125,22 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - The app sidebar's toggle is in the sidebar's top-left corner, as it is today.
   - The list's toggle is at the **left of the card pane's header**, before the card's title, as the Workbench puts its sessions-panel toggle at the left of the session header. It hides or shows the list; the state is remembered (`inbox.listPanelHidden`).
   - The list header has no toggle.
-- **List header**: "Inbox", then **All ▾**.
+- **List header** (D15): the workbench switcher pattern. **Inbox ⌄** opens the folder menu below, and its current filter name sits next to it. **＋** on the right is New Automation.
 - **All ▾ menu**: All, Needs approval, Waiting for me, a divider, the shown owner folders (icon, title, count), a divider, New Folder…, and the root ⋯ items (Learned Rules, Assistant Profile, Show Hidden Folders; INBOX-05 as amended by ask #451).
   - A folder's count is its `Waiting`, or its `Count` in the secondary style when nothing waits.
   - Choosing an item filters the list to that folder. It is the same `folder` request as today, and the header shows the folder's name in place of "All".
   - A card is moved to a folder through its ⋯ (Move to Folder ▸). Drag a list row onto a menu item to move it there; this keeps sub-project B's drop through `InboxFoldersCLI` and its revision conflict copy.
 - **Groups**: WAITING FOR YOU, TODAY and EARLIER, each a section header with its count on the right, as the sessions panel's groups have. EARLIER starts folded, like the sessions panel's Finished group, and its fold state is remembered.
-- **Row** (D12). A row is built like `TerminalSessionRow`: three lines inside a rounded row with the selected fill.
+- **Waiting for you (N)** rows (D15) are the sessions panel's **ask rows**, reused, not imitated.
+  - Each row has a kind icon (amber check for an approval, blue quote for a reply, clock for a reminder), the title, and a grey meta (source · age).
+  - The second line is a coloured action link: "Approve or reject", "Reply", "Review the edit" or "Done". The context follows it.
+  - The **selected** waiting row shows its buttons inline, as the workbench's selected ask does:
+    - Approve / Reject / Discuss… / Dismiss for an approval;
+    - Reply… / Snooze / Done for a message;
+    - Done / Snooze for a reminder.
+
+    An approval whose content the row cannot show (a Confluence edit, a connector call) has no inline Approve; its link is "Review the edit".
+- **Other rows** (TODAY, EARLIER) are built like `TerminalSessionRow`: three lines inside a rounded row with the selected fill.
   1. A **state dot**, then the **title** (semibold; regular and secondary once read), then the **time** on the right.
      - The dot is **amber** when the card waits (`Card.Waiting > 0`).
      - It is the **accent colour** when the card is unread.
@@ -144,8 +154,13 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
      The colours come from `Tone`, with the same hues as the glyph tints in D10.
   3. The **description**: one tertiary line, truncated. For an approval it is the reason, for a message the quote, for a report its summary (a brief: meetings, what is urgent, conflicts; an artifact: the first `text`/`list` block flattened, or else `Preview`).
 
-  Rows carry **no buttons**: actions live in the card pane (and on the row's context menu: the card's primary action, Mark as Read/Unread, Move to Folder ▸, Done).
-- **Card pane**:
+  Apart from the selected waiting row's inline buttons, actions live in the card pane and on the row's context menu (the card's primary action, Mark as Read/Unread, Move to Folder ▸, Done). A session-style row may end with a history link ("▸ 30 days" on the brief, "▸ 6 nights" on Watchman), the way a session row ends with "▸ N closed".
+- **Card pane** (D15). It reuses the session view's header and status bar, and its background is black.
+  - Header: the list toggle, the title, a segmented control, then on the right the icon buttons Tune (⚲), ⋯ and Go to… ⌘K.
+    - The segmented control is Card | Automation for most cards, and Today | History | Automation for the brief. Automation shows the automation's own settings, as the automation editor would.
+  - Status bar: a state dot and the status breadcrumb, then the bordered buttons on the right with the primary last (for example Discuss in Chat · Reject · Approve).
+  - If those views are workbench-only today, a task first extracts their shared parts (header icon buttons, segmented control, status bar buttons) into DesignKit with design shots, and the Workbench switches to them in the same task.
+- **Card pane details**:
   - The header has the list toggle, the glyph, the title, the stamp, the kind's trailing buttons (Done, ⋯) and **Tune**.
   - Under it is the status line again, then the per-kind content (`InboxReadingPane`'s switch, in `InboxCardColumn`, filling the pane up to the readable width), and the kind's buttons under the content.
   - The brief adds ‹ previous day and **History ▾** (a menu of `History` that opens a past day).
