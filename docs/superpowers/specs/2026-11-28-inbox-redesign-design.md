@@ -93,6 +93,11 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 
   `Stamp` becomes the sort key for every card. Root sorting today uses `ChangedAt` for artifacts. A living artifact's Stamp is already its last write, so the only change is that a sort and its group can no longer disagree.
 - **Brief history.** `rootDays` keeps **only today's** day card, or the newest day when today has none yet. Past days are never root cards again. The brief card gains `LegacySection.History []BriefDay{Date, Stamp, Unread, Title}`: the last 30 days from `readDays`, newest first. **Older…** at the end of the list asks for the next 30 with a new `FeedRequest.HistoryBefore` (a date), so no day becomes unreachable. A past day still opens through the existing `FeedRequest.Day`. Unread past days no longer count anywhere (see Counts, and C2).
+  - **On the phone**, the hub carries only the root feed, so `Day` and `HistoryBefore` never reach it. The hub projection therefore adds one record `inbox_brief_day-<date>` for each of the **last 7 days** (the full day card, the same shape as today's, about 5–20 KB each). The phone's History lists the 30 days from `History`:
+    - the last 7 open from their records;
+    - older ones show their one-line title and "Open on the Mac", with no Older… on the phone.
+
+    Test `TestInboxSource_BriefDaysLastSevenOnly` pins the 7 records and their removal when a day ages out.
 - **Earlier fold.** `FeedRequest.EarlierLimit int` (new, default 0 = no cap). Cards of group `earlier` beyond the cap go to `Feed.More` with a new `More.Group = "earlier"`. The Mac and the phone ask with `EarlierLimit = 0` and fold on the client (the fold is a view state). The field exists for the hub's 300-card phone limit, see Limit.
 - **Limit** (`limit.go`). The tiers become:
   - tier 0: `Waiting > 0` (approvals included);
@@ -190,8 +195,10 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - Links and Learn move under row 2 as one full-width quiet line of links (C4). Getting ready and banners stay above row 1.
   - Below `twoColumnWidth` (900 pt) everything stacks in one column, in the same order.
 - **Waiting for you** reads the **Inbox feed's `waiting` group**, the same data as the badge, not `HomeFeedQueries.inboxRows`. It shows up to 5 rows with their primary button, then "N more ›", which opens the Inbox. With nothing waiting it shows one line, "All clear", and row 1 shrinks to that line's height plus Brief of the day.
-  - The NOW/later lines of today's feed zone (calendar NOW, targets due) leave Home's waiting block (C3). The next meeting and targets due today appear in Brief of the day, which reads them from the brief and, before the brief exists, from the calendar and targets directly.
-- **Brief of the day**: today's brief card's summary (meetings with their times, the conflicts, what burns), plus "Whole brief ›", which opens the Inbox with that card open. Before the first brief of the day it shows the Getting ready / scheduled copy from `FeatureReadiness`.
+  - The NOW/later lines of today's feed zone (calendar NOW, targets due) leave Home's waiting block (C3). The next meeting and targets due today appear in Brief of the day, which reads them from the brief and, before the brief exists, from the calendar and targets directly (see Brief of the day below).
+- **Brief of the day**: today's brief card's summary (meetings with their times, the conflicts, what burns), plus "Whole brief ›", which opens the Inbox with that card open.
+  - **Before today's brief exists**, it shows one line from `FeatureReadiness` ("Brief at 08:00", or the Getting ready / turned-off copy), and under it today's meetings and the targets due today. These are read directly with the queries Home already uses (`HomeFeedQueries` events and targets).
+  - **A failed read** of the brief, the calendar or the targets shows "Couldn't read today's plan" with Retry for that part. It never shows an empty day (failed ≠ all-clear, PROJ-01). Test `HomeViewTests.briefOfTheDayBeforeBriefAndOnReadFailure`.
 - **Watchman tile**: the current `WatchmanHomeRow` content. It still opens the journal in the Inbox. With Watchman off, the tile is the Connections-style "Turn on" empty state.
 - The Home feed's Done/Hide hover actions on `inbox_items` rows go away with the old feed zone, because the Waiting-for-you rows press `inbox.act` instead.
 
