@@ -271,30 +271,73 @@ func (b *builder) hasOwnCommit(ctx context.Context, branch string) bool {
 var ownCommitSubjects = []string{"commit: ", "commit (initial): ", "commit (amend): ", "cherry-pick: "}
 
 // ownReflogArgs is ownCommitInReflog's read of branch's reflog (spec
-// #2414 item 9's command as written).
+// #2414 item 9's command, with `--` after the ref as the merge check's
+// reflogOf has it, so a file of that name in the folder is never taken for
+// a path).
 func ownReflogArgs(branch string) []string {
-	return []string{"reflog", "show", "--format=%H %gs", "refs/heads/" + branch}
+	return []string{"reflog", "show", "--format=%H %gs", "refs/heads/" + branch, "--"}
 }
 
-// ownCommitInReflog reads branch's reflog (`git reflog show`, a
-// repository-wide read: hooks off, and in the repository pass pinned to
-// the locked common dir by gitArgv). known is false when git cannot read
-// it or it is empty — the caller then falls back to reachability.
+// reflogInheritedPrefixes start the entry `git branch -c` / `-m` writes on
+// top of the source branch's reflog it copies: every entry older than it
+// is the source's history, not this branch's.
+var reflogInheritedPrefixes = []string{"Branch: copied ", "Branch: renamed "}
+
+// maxOwnCommitAncestryChecks bounds the `merge-base --is-ancestor` runs of
+// one reflog reading; past it the reflog is no evidence (reachability
+// decides).
+const maxOwnCommitAncestryChecks = 64
+
+// ownCommitInReflog reads branch's reflog, newest entry first (`git reflog
+// show`, a repository-wide read: hooks off, and in the repository pass
+// pinned to the locked common dir by gitArgv). own: an own-commit entry
+// (ownCommitSubjects) whose commit is still in the branch (an ancestor of
+// or equal to its tip). An own-commit entry whose commit is no longer in
+// the branch counts only as rewritten — a rebase entry newer than it — and
+// then the reflog cannot name the rewritten commits: known is false. One
+// dropped since without a rebase (a reset) is not own work. known is false
+// too when git cannot read the reflog or an ancestry, the reflog is empty,
+// the checks run past maxOwnCommitAncestryChecks, or the reading reaches a
+// copy or rename boundary (reflogInheritedPrefixes) with no own commit
+// after it: what lies beyond is another branch's or this one's under an old
+// name, which the reflog cannot tell apart. Every unknown falls back to
+// reachability.
 func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
 	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)
 	if err != nil {
 		return false, false
 	}
+	rebased, rewritten, checks := false, false, 0
 	for line := range strings.Lines(string(out)) {
 		line = strings.TrimRight(line, "\n")
 		if line == "" {
 			continue
 		}
 		known = true
-		_, subject, _ := strings.Cut(line, " ")
-		if slices.ContainsFunc(ownCommitSubjects, func(p string) bool { return strings.HasPrefix(subject, p) }) {
-			return true, true
+		sha, subject, _ := strings.Cut(line, " ")
+		hasPrefix := func(p string) bool { return strings.HasPrefix(subject, p) }
+		switch {
+		case slices.ContainsFunc(reflogInheritedPrefixes, hasPrefix):
+			return false, false
+		case strings.HasPrefix(subject, "rebase"):
+			rebased = true
+		case slices.ContainsFunc(ownCommitSubjects, hasPrefix):
+			if checks++; checks > maxOwnCommitAncestryChecks {
+				return false, false
+			}
+			_, code, err := b.repo.git.exitCode(ctx, b.repo.folder, "merge-base", "--is-ancestor", sha, "refs/heads/"+branch)
+			switch {
+			case err != nil:
+				return false, false
+			case code == 0:
+				return true, true
+			case rebased:
+				rewritten = true
+			}
 		}
+	}
+	if rewritten {
+		return false, false
 	}
 	return false, known
 }

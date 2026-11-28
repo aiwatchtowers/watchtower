@@ -888,10 +888,11 @@ func TestLocked_OwnCommitCheckFailureKeepsTheLock(t *testing.T) {
 	f.record(root, "feat/x")
 	f.lock(root)
 	f.clock = idleLater()
-	// Both readings fail: the reflog (#2414 item 9, read first) and the
-	// reachability it falls back to.
+	// Both readings fail: the reflog's (#2414 item 9, read first: its
+	// ancestry check of the commit entry) and the reachability it falls
+	// back to.
 	f.git = &loggingGit{log: &opLog{}, before: func(args []string) *gitAnswer {
-		if slices.Equal(args, ownReflogArgs("feat/x")) ||
+		if len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor" && args[3] == "refs/heads/feat/x" ||
 			len(args) >= 3 && slices.Equal(args[:3], []string{"rev-list", "-1", "refs/heads/feat/x"}) {
 			return &gitAnswer{code: 128, err: &GitError{Args: args, Code: 128, Stderr: "fatal: injected failure"}}
 		}
@@ -1142,5 +1143,75 @@ func TestOwnReflogRead_IsARepositoryWideRead(t *testing.T) {
 	if !strings.Contains(joined, "-c core.hooksPath=/dev/null") ||
 		!strings.HasSuffix(joined, " --git-dir=/locked/.git "+strings.Join(ownReflogArgs("feat/x"), " ")) {
 		t.Fatalf("argv %q", joined)
+	}
+}
+
+// TestOwnCommitInReflog_CopiedBranchIsNotItsSourcesWork (#2414 item 9, fix
+// round 1): `git branch -c` copies the source's reflog, its commit entries
+// included. Those are the source's: the reading stops at the copy and,
+// with the squash-merged source still there to reach the commits, the copy
+// has no commit of its own.
+func TestOwnCommitInReflog_CopiedBranchIsNotItsSourcesWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, root, "push", "-q", "origin", "feat/x")
+	gitIn(t, f.repo, "merge", "-q", "--squash", "feat/x")
+	gitIn(t, f.repo, "commit", "-q", "-m", "feat/x squashed")
+	gitIn(t, f.repo, "branch", "-c", "feat/x", "feat/copy")
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/copy"); own || known {
+		t.Fatalf("the copy's inherited entries: own=%v known=%v, want neither", own, known)
+	}
+	if b.hasOwnCommit(context.Background(), "feat/copy") {
+		t.Fatal("the copy of a squash-merged branch has a commit of its own")
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/x") {
+		t.Fatal("the source lost its own commit")
+	}
+}
+
+// TestOwnCommitInReflog_CommitResetAwayIsNotOwnWork (#2414 item 9, fix
+// round 1): a commit entry counts only while its commit is in the branch.
+// One reset away is not own work; one rewritten by a rebase leaves the
+// reflog unable to tell (reachability decides).
+func TestOwnCommitInReflog_CommitResetAwayIsNotOwnWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, root, "reset", "-q", "--hard", "main")
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("reset away: own=%v known=%v, want known and not own", own, known)
+	}
+
+	f.commit(root, "b.txt", "b\n")
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); !own || !known {
+		t.Fatalf("a commit in the branch: own=%v known=%v", own, known)
+	}
+	f.commit(f.repo, "m.txt", "m\n")
+	gitIn(t, root, "rebase", "-q", "main")
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || known {
+		t.Fatalf("rebased: own=%v known=%v, want unknown", own, known)
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/x") {
+		t.Fatal("a rebased branch's own commit was not found by reachability")
+	}
+}
+
+// TestOwnCommitInReflog_PathNamedLikeTheRefIsNotAPath (#2414 item 9, fix
+// round 1): the read ends with `--`, so a file named refs/heads/<branch> in
+// the folder never makes the ref ambiguous.
+func TestOwnCommitInReflog_PathNamedLikeTheRefIsNotAPath(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	writeFile(t, filepath.Join(f.repo, "refs", "heads", "feat", "x"), "not a ref\n")
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); !own || !known {
+		t.Fatalf("own=%v known=%v with a path named like the ref", own, known)
 	}
 }

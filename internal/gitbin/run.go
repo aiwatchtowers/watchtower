@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -62,14 +63,34 @@ var ErrFilterGuard = errors.New("the folder's filter drivers could not be switch
 // lfs file whose stat changed may read as modified. Listing config runs no
 // filter. An error fails the read rather than run it unprotected.
 func ReadArgsIn(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
-	if !readsContent(args) {
-		return ReadArgs(args...), nil
+	return readArgsPinned(ctx, bin, dir, "", args)
+}
+
+// ReadArgsInGitDir is ReadArgsIn for a read that names its repository
+// (#2414 item 10): git runs with --git-dir=gitDir after the guard, and the
+// filter drivers it blanks are listed from that very git dir — its config,
+// config.worktree included — not from whatever repository dir is in.
+func ReadArgsInGitDir(ctx context.Context, bin, dir, gitDir string, args ...string) ([]string, error) {
+	if gitDir == "" {
+		return nil, fmt.Errorf("%w: a pinned read names no git dir", ErrFilterGuard)
 	}
-	overrides, err := filterOverrides(ctx, bin, dir, "")
-	if err != nil {
-		return nil, err
+	return readArgsPinned(ctx, bin, dir, gitDir, args)
+}
+
+// readArgsPinned is the guard, the filter overrides when args read content,
+// then --git-dir=gitDir when set, then args.
+func readArgsPinned(ctx context.Context, bin, dir, gitDir string, args []string) ([]string, error) {
+	argv := slices.Clone(readConfig)
+	if readsContent(args) {
+		overrides, err := filterOverrides(ctx, bin, dir, gitDir)
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, overrides...)
 	}
-	argv := append(slices.Clone(readConfig), overrides...)
+	if gitDir != "" {
+		argv = append(argv, "--git-dir="+gitDir)
+	}
 	return append(argv, args...), nil
 }
 
@@ -215,6 +236,8 @@ func absIn(dir, path string) string {
 // is gone, cannot be resolved, or that no record names is an error (the
 // write is refused): a target that vanished since the caller's check — an
 // unmounted checkout — is never removed on the strength of a stale record.
+// So is a target two records name (which config would git use?), and a
+// record that is not a small regular file (readGitdirRecord): fail closed.
 func pinnedAdminDir(gitDir, target string) (string, error) {
 	want, err := filepath.EvalSymlinks(target)
 	if err != nil {
@@ -225,18 +248,71 @@ func pinnedAdminDir(gitDir, target string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: reading %s: %w", ErrFilterGuard, base, err)
 	}
+	found := ""
 	for _, e := range entries {
 		admin := filepath.Join(base, e.Name())
-		b, err := os.ReadFile(filepath.Join(admin, "gitdir"))
-		if err != nil {
-			continue // not an admin dir, or a broken one: not the target's
+		b, err := readGitdirRecord(filepath.Join(admin, "gitdir"))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue // not an admin dir: no record
+		case err != nil:
+			return "", fmt.Errorf("%w: reading %s: %w", ErrFilterGuard, filepath.Join(admin, "gitdir"), err)
 		}
 		dotGit := absIn(admin, strings.TrimSpace(string(b)))
-		if root, err := filepath.EvalSymlinks(filepath.Dir(dotGit)); err == nil && root == want {
-			return admin, nil
+		root, err := filepath.EvalSymlinks(filepath.Dir(dotGit))
+		if err != nil || root != want {
+			continue // a broken (prunable) record, or another worktree's
 		}
+		if found != "" {
+			return "", fmt.Errorf("%w: two worktree records of %s name %s: %s and %s", ErrFilterGuard, gitDir, target, found, admin)
+		}
+		found = admin
 	}
-	return "", fmt.Errorf("%w: no worktree of %s is recorded at %s", ErrFilterGuard, gitDir, target)
+	if found == "" {
+		return "", fmt.Errorf("%w: no worktree of %s is recorded at %s", ErrFilterGuard, gitDir, target)
+	}
+	return found, nil
+}
+
+// maxGitdirRecord bounds a gitdir record: a path and a newline.
+const maxGitdirRecord = 64 << 10
+
+// errNotGitdirRecord: the gitdir entry is not a regular file of at most
+// maxGitdirRecord bytes.
+var errNotGitdirRecord = errors.New("not a small regular file")
+
+// readGitdirRecord reads path only when it is a regular file of at most
+// maxGitdirRecord bytes, opened without following a symlink and without
+// blocking (a FIFO in its place never stalls the read), and still the file
+// Lstat saw. A missing file is fs.ErrNotExist.
+func readGitdirRecord(path string) ([]byte, error) {
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the file
+	}
+	if !lfi.Mode().IsRegular() || lfi.Size() > maxGitdirRecord {
+		return nil, errNotGitdirRecord
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the file
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the file
+	}
+	if !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
+		return nil, errNotGitdirRecord
+	}
+	body, err := io.ReadAll(io.LimitReader(f, maxGitdirRecord+1))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the file
+	}
+	if len(body) > maxGitdirRecord {
+		return nil, errNotGitdirRecord
+	}
+	return body, nil
 }
 
 // OwnerArgs is the argv of a command the owner asked for (a branch switch):

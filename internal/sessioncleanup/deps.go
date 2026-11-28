@@ -92,16 +92,15 @@ func (SystemGit) RunGitInput(ctx context.Context, dir, bin string, stdin []byte,
 func gitArgv(ctx context.Context, dir, bin string, args []string) ([]string, error) {
 	gitDir, on := backgroundWrites(ctx)
 	if !ownerWrite(args) {
-		argv, err := gitbin.ReadArgsIn(ctx, bin, dir, args...)
-		if err != nil || !on || gitDir == "" || !repositoryWideRead(args) {
-			return argv, err //nolint:wrapcheck // the caller names the command
+		if on && gitDir != "" && repositoryWideRead(args) {
+			// The repository pass decides its deletes on these: they read
+			// the repository whose lock is held, never one found from dir
+			// (#2402 fix rounds 3–4, R3-1, R4-2) — under the same read
+			// guard, the filter drivers blanked for a diff listed from that
+			// same git dir (#2414 item 10).
+			return gitbin.ReadArgsInGitDir(ctx, bin, dir, gitDir, args...) //nolint:wrapcheck // the caller names the command
 		}
-		// The repository pass decides its deletes on these: they read the
-		// repository whose lock is held, never one found from dir (#2402
-		// fix rounds 3–4, R3-1, R4-2) — under the same read guard, the
-		// filter drivers blanked for a diff included.
-		guard := argv[:len(argv)-len(args)]
-		return slices.Concat(guard, []string{"--git-dir=" + gitDir}, args), nil
+		return gitbin.ReadArgsIn(ctx, bin, dir, args...) //nolint:wrapcheck // the caller names the command
 	}
 	if !on {
 		return gitbin.OwnerArgs(args...), nil
