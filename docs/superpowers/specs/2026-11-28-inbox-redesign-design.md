@@ -180,7 +180,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - ↑/↓ move the selection in the list and open the card;
   - ⌘↩ presses the primary button;
   - Space toggles read;
-  - ⌥⌘S hides or shows the list. It is the **same View-menu item** the Workbench uses today (`WorkbenchCommands`, "Show/Hide Sessions Panel"). Its title and target follow the page in front: "Show/Hide List Panel" on the Inbox, the sessions panel on a workbench, disabled elsewhere. There is one item and one shortcut, so nothing clashes. Test `WorkbenchCommandsTests.panelToggleFollowsThePage`.
+  - ⌥⌘S hides or shows the list. It is the **same Workbench-menu item** the Workbench uses today (`CommandMenu("Workbench")`) (`WorkbenchCommands`, "Show/Hide Sessions Panel"). Its title and target follow the page in front: "Show/Hide List Panel" on the Inbox, the sessions panel on a workbench, disabled elsewhere. There is one item and one shortcut, so nothing clashes. Test `WorkbenchCommandsTests.panelToggleFollowsThePage`.
 - **Sidebar** (`SidebarDestination.rootItems`): `[.home, .inbox, .targets, .workbench, .automations, .calendar]`. FOCUS becomes `[.catchUp]`. A stale `inbox` id in `sidebar.hiddenItems` is ignored, the same way Calendar's is. The badge reads `InboxRootModel.badge` (waiting) instead of `countBadge`.
 - **English copy** (D13): every label, menu item, status and empty state in the mockup is the copy to ship, subject to `docs/guide/WRITING.md`.
 - **Removed**: the folder column (`InboxFolderMenu`/`InboxFolderMenuColumn` as a column; its model feeds the All ▾ menu), the full-width Needs approval pane (it becomes a filter of the same list), and the legacy split's separate list (one list for every kind).
@@ -212,7 +212,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 - **What the chat reads**: the current feed (titles, kinds, groups, the automations behind them), the automations' recipes (`automations list/show`), the folder tree and routes, and the last 14 days of read/done/dismiss presses per automation (from the existing outputs' read and close times).
 - **What the chat proposes** uses **existing approval paths only**:
   - An automation change (schedule, filter, the Look, turn off) is `save_automation`. It is AlwaysAsk already, so it lands as the existing *Save automation* approval card (`SaveAutomationCardModel`), drawn inline in the Tune panel with **Accept** (= Approve) and **Edit…** (opens the automation editor on that draft).
-  - A folder move or route is a new tool `propose_inbox_route {automation_id, folder_id | new_folder_title}`. It creates an `agent_actions` proposal with a new action kind `inbox_route`. Approving it runs the existing `watchtower inbox folders route` with the current `--expect-revision`. A stale revision fails the action with sub-project B's conflict copy, and Retry re-reads. A route moves the automation's past cards too, unless a recipe set an explicit `folder` on them: the folder of an output is explicit ?? route ?? root (`inbox_artifact_folders`). The proposal card says how many past cards move.
+  - A folder move or route is a new tool `propose_inbox_route {automation_id, folder_id | new_folder_title}`. It creates an `agent_actions` proposal (its `tool` is `propose_inbox_route`; there is no separate kind column) — called the `inbox_route` action below. Approving it runs the existing `watchtower inbox folders route` with the current `--expect-revision`. A stale revision fails the action with sub-project B's conflict copy, and Retry re-reads. A route moves the automation's past cards too, unless a recipe set an explicit `folder` on them: the folder of an output is explicit ?? route ?? root (`inbox_artifact_folders`). The proposal card says how many past cards move.
   - **Hide this kind of card** is an automation change (turn off, or the recipe's `folder` set to a hidden folder), so it is `save_automation`.
 
   Nothing is applied by the chat. Every proposal also appears in Needs approval, so Tune adds no new place a proposal can hide.
@@ -224,7 +224,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 
   Guards:
   - `TestFolder02_RouteToolWritesNothing`: the tool call leaves `inbox_folder_routes` and the revision unchanged;
-  - `TestFolder02_RouteRunsOnlyOnApprove`: a pending, rejected or expired action never routes;
+  - `TestFolder02_RouteRunsOnlyOnApprove`: a pending, rejected or failed action never routes;
   - `TestFolder02_RouteRefusedUnderAgent`: the CLI under an agent marker is refused.
 
   COACH-01 gets an amendment line pointing at FOLDER-02 for the Inbox Tune panel.
@@ -269,7 +269,7 @@ Each failure mode below has its test in the plan.
 | List toggle | the list is hidden and the shown card leaves | the pane shows "This card is gone" with Show List | `InboxCardPaneTests.cardGoneWithListHidden` |
 | Drag-move onto the All ▾ menu | stale folder revision | sub-project B's conflict copy; no retry by itself | existing `InboxFolderDropTests` |
 | Tune `inbox_route` | the revision moved between propose and approve | the action fails with the conflict copy; Retry re-reads the revision and re-runs | `TestInboxRouteAction_StaleRevision` |
-| Tune `inbox_route` | the tool is called, nobody approves | nothing changes; the proposal expires like other agent actions | `TestFolder02_RouteRunsOnlyOnApprove` |
+| Tune `inbox_route` | the tool is called, nobody approves | nothing changes; the proposal stays pending until approved or rejected | `TestFolder02_RouteRunsOnlyOnApprove` |
 | Tune `save_automation` | the automation was edited since the draft | the existing save compare-and-set refuses; the card says so | existing automations save tests |
 | Home waiting row | the feed read fails | the zone shows "Couldn't read the Inbox" with Retry, never "All clear" (failed ≠ all-clear, PROJ-01) | `HomeViewTests.waitingReadFailed` |
 | Sidebar move | a stale hidden `inbox` id | ignored; the Inbox shows | `SidebarSectionTests.staleHiddenInboxIgnored` |
@@ -286,9 +286,9 @@ Each failure mode below has its test in the plan.
 - **Go**
   - `internal/inboxfeed/legacy_test.go` `TestLegacy_MorningBriefPerDateUnderTheUnreadRule` **fails by design**: past unread days are no longer root cards. It is rewritten as `TestLegacy_MorningBriefTodayOnlyWithHistory`.   The rule changes on the owner's approval of the design with one brief entry per day and its History (ask #1898, G1, C2); this spec is the record.
   - `TestLegacy_OpenDayListedOnlyWithARecord` keeps passing, because `Day` opens a past day.
-  - `strip_test.go` `TestStrip01_SectionsAreProposalsTodayEarlier` **changes**: sections come from `Card.Group`. Its assertions are kept, now read from Go. STRIP-01/02/03 are otherwise unchanged: no verb changes.
-  - `limit_test.go` (tier tests) **fails**: the tiers are rewritten (waiting / today / earlier). This is a behaviour change, and the new tests pin it.
-  - `counts_test.go` **changes**: the briefing no longer counts.
+  - STRIP-01/02/03 are unchanged: no verb changes, and `TestStrip01_SectionsAreProposalsTodayEarlier` asserts no sections.
+  - The Limit tiers change (waiting / today / earlier); the feed cases that pin the old tiers change, and a new `limit_test.go` pins the new ones.
+  - Counts are pinned by the feed cases (`testdata/inbox_feed_cases.json`): the brief counts 1 only while the latest briefing is today's (plan P7).
   - `TestApproval01_*` pass unchanged.
   - `TestInboxFeedCases`, hub `TestInboxSource_RecordsMatchTheGoGolden`, `api/testdata/Feed.json` regenerate with the additive fields (`-update`), and `make gen-interface` regenerates the Swift types.
 - **Swift**
