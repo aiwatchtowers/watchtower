@@ -262,3 +262,28 @@ func TestFeed_ClientZoneOnlyGroups(t *testing.T) {
 		}
 	}
 }
+
+// TestFeed_PlaceholderBriefTodayAcrossAMidnightDSTJump: in America/Santiago
+// 2026-09-06 has no 00:00 (clocks go to 01:00), so today's placeholder
+// Morning brief is stamped at the day's first instant, 01:00 -03, and groups
+// today, not at 23:00 -04 the day before.
+func TestFeed_PlaceholderBriefTodayAcrossAMidnightDSTJump(t *testing.T) {
+	if _, err := time.LoadLocation("America/Santiago"); err != nil {
+		t.Skipf("no zone data: %v", err)
+	}
+	d := seeded(t, []string{"INSERT INTO email_accounts (id, provider, email_address) VALUES (1, 'imap', 'owner@example.com')"})
+	now := time.Date(2026, 9, 6, 15, 0, 0, 0, time.UTC) // 12:00 -03 in Santiago
+	feed, err := Build(context.Background(), d, Options{Now: now, TZ: "America/Santiago"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range feed.Cards {
+		if c.ID == BriefCardID("2026-09-06") {
+			if c.Stamp != "2026-09-06T04:00:00Z" || c.Group != api.GroupToday {
+				t.Fatalf("placeholder brief stamp %s group %q, want 2026-09-06T04:00:00Z today", c.Stamp, c.Group)
+			}
+			return
+		}
+	}
+	t.Fatalf("no placeholder brief for 2026-09-06 in %v", waitGroups(feed))
+}

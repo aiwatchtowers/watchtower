@@ -140,9 +140,10 @@ func (c *collector) fields(t reflect.Type, owner string) ([]field, error) {
 		if typ.Kind() == reflect.Pointer {
 			typ, optional = typ.Elem(), true
 		}
-		omits := false
-		if o := "," + opts + ","; strings.Contains(o, ",omitempty,") || strings.Contains(o, ",omitzero,") {
-			optional, omits = true, true
+		o := "," + opts + ","
+		omitempty := strings.Contains(o, ",omitempty,")
+		if omitempty || strings.Contains(o, ",omitzero,") {
+			optional = true
 		}
 		swift, err := c.swiftType(typ, path)
 		if err != nil {
@@ -150,7 +151,7 @@ func (c *collector) fields(t reflect.Type, owner string) ([]field, error) {
 		}
 		f := field{name: swiftIdent(lowerCamel(sf.Name)), key: name, swift: swift, optional: optional}
 		if sf.Tag.Get("swift") == "zero" {
-			if f.zero, err = zeroLiteral(typ, swift, omits, sf.Type.Kind() == reflect.Pointer); err != nil {
+			if f.zero, err = zeroLiteral(typ, swift, omitempty, sf.Type.Kind() == reflect.Pointer); err != nil {
 				return nil, fmt.Errorf("%s: %w", path, err)
 			}
 			f.optional = false
@@ -168,8 +169,9 @@ func (c *collector) fields(t reflect.Type, owner string) ([]field, error) {
 
 // zeroLiteral is the Swift zero of a swift:"zero" field of Go type t (Swift
 // type swift): only an omitempty, non-pointer scalar or string enum has one.
-func zeroLiteral(t reflect.Type, swift string, omits, pointer bool) (string, error) {
-	if !omits || pointer {
+// omitzero alone is refused: Go's IsZero may disagree with the literal.
+func zeroLiteral(t reflect.Type, swift string, omitempty, pointer bool) (string, error) {
+	if !omitempty || pointer {
 		return "", fmt.Errorf(`swift:"zero" needs an omitempty non-pointer field`)
 	}
 	switch t.Kind() {

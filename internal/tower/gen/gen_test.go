@@ -79,7 +79,12 @@ func TestGenerate_ZeroTagNeedsAnOmitemptyScalar(t *testing.T) {
 	type Slice struct {
 		S []string `json:"s,omitempty" swift:"zero"`
 	}
-	for _, typ := range []reflect.Type{reflect.TypeFor[NoOmit](), reflect.TypeFor[Pointer](), reflect.TypeFor[Slice]()} {
+	type OmitZero struct {
+		N int `json:"n,omitzero" swift:"zero"`
+	}
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[NoOmit](), reflect.TypeFor[Pointer](), reflect.TypeFor[Slice](), reflect.TypeFor[OmitZero](),
+	} {
 		if _, err := swiftTypes([]reflect.Type{typ}); err == nil || !strings.Contains(err.Error(), typ.Name()+".") {
 			t.Errorf("%s: err = %v, want one naming the field", typ.Name(), err)
 		}

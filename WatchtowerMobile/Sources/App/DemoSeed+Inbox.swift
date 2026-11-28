@@ -252,8 +252,7 @@ extension DemoSeed {
         // MARK: Needs approval
 
         static func approvalCards(now: Date) -> [InboxCard] {
-            let day = Calendar.current.startOfDay(for: now)
-            return [
+            [
                 card(
                     slackProposal, approvalsID, .approvalNative, "Send a Slack message", source: "to #acme-release · ϟ Release notes · run #4",
                     at: now.addingTimeInterval(-1_800), waiting: 1, hash: "args-101",
@@ -277,7 +276,7 @@ extension DemoSeed {
                         args: #"{"team": "ACME", "title": "Checklist link broken on the release page"}"#)
                 ),
                 card(
-                    "r104", approvalsID, .reminder, "Answer colleague A about the budget", source: "Reminder", at: day.addingTimeInterval(14 * 3_600),
+                    "r104", approvalsID, .reminder, "Answer colleague A about the budget", source: "Reminder", at: now.addingTimeInterval(-3_600),
                     waiting: 1, preview: "Answer colleague A about the budget", link: "https://example.com/acme/thread/budget",
                     refs: [ref(.reminder, 104, waits: true)]
                 )

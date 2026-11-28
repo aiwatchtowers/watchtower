@@ -92,8 +92,7 @@ type message struct {
 // turned off.
 func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled func(string) bool, standIn bool) (legacy, error) {
 	var l legacy
-	y, m, d := day.Date()
-	l.startOfDay = time.Date(y, m, d, 0, 0, 0, 0, day.Location())
+	l.startOfDay = startOfLocalDay(day)
 	l.today = day.Format("2006-01-02")
 	var err error
 	if l.days, err = readDays(ctx, tx); err != nil {
@@ -136,6 +135,19 @@ func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled fu
 		l.placeholder = known
 	}
 	return l, nil
+}
+
+// startOfLocalDay is the first instant of day's date in day's zone. Where a
+// DST change skips midnight (America/Santiago on 2026-09-06 starts at 01:00)
+// time.Date normalises 00:00 into the day before; step forward by the hour
+// until the date is day's own.
+func startOfLocalDay(day time.Time) time.Time {
+	y, m, d := day.Date()
+	t := time.Date(y, m, d, 0, 0, 0, 0, day.Location())
+	for t.Day() != d {
+		t = t.Add(time.Hour)
+	}
+	return t
 }
 
 // readDays reads the Morning brief's dates (BriefingQueries.fetchDayCards,
