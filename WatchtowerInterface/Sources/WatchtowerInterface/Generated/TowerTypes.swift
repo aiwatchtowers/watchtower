@@ -2063,6 +2063,8 @@ public struct RefFacts: Codable, Hashable, Sendable {
     public var linkedTargetID: Int64
     public var ideaKind: String
     public var ideaStatus: String
+    public var title: String
+    public var subtitle: String
 
     public init(
         kind: RefKind,
@@ -2076,7 +2078,9 @@ public struct RefFacts: Codable, Hashable, Sendable {
         custom: Bool,
         linkedTargetID: Int64,
         ideaKind: String,
-        ideaStatus: String
+        ideaStatus: String,
+        title: String,
+        subtitle: String
     ) {
         self.kind = kind
         self.id = id
@@ -2090,6 +2094,8 @@ public struct RefFacts: Codable, Hashable, Sendable {
         self.linkedTargetID = linkedTargetID
         self.ideaKind = ideaKind
         self.ideaStatus = ideaStatus
+        self.title = title
+        self.subtitle = subtitle
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2105,6 +2111,48 @@ public struct RefFacts: Codable, Hashable, Sendable {
         case linkedTargetID = "linked_target_id"
         case ideaKind = "idea_kind"
         case ideaStatus = "idea_status"
+        case title
+        case subtitle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try container.decode(RefKind.self, forKey: .kind)
+        self.id = try container.decode(Int64.self, forKey: .id)
+        self.open = try container.decode(Bool.self, forKey: .open)
+        self.waits = try container.decode(Bool.self, forKey: .waits)
+        self.reply = try container.decode(Bool.self, forKey: .reply)
+        self.replyWaiting = try container.decode(Bool.self, forKey: .replyWaiting)
+        self.link = try container.decode(String.self, forKey: .link)
+        self.triggerType = try container.decode(String.self, forKey: .triggerType)
+        self.custom = try container.decode(Bool.self, forKey: .custom)
+        self.linkedTargetID = try container.decode(Int64.self, forKey: .linkedTargetID)
+        self.ideaKind = try container.decode(String.self, forKey: .ideaKind)
+        self.ideaStatus = try container.decode(String.self, forKey: .ideaStatus)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.open, forKey: .open)
+        try container.encode(self.waits, forKey: .waits)
+        try container.encode(self.reply, forKey: .reply)
+        try container.encode(self.replyWaiting, forKey: .replyWaiting)
+        try container.encode(self.link, forKey: .link)
+        try container.encode(self.triggerType, forKey: .triggerType)
+        try container.encode(self.custom, forKey: .custom)
+        try container.encode(self.linkedTargetID, forKey: .linkedTargetID)
+        try container.encode(self.ideaKind, forKey: .ideaKind)
+        try container.encode(self.ideaStatus, forKey: .ideaStatus)
+        if self.title != "" {
+            try container.encode(self.title, forKey: .title)
+        }
+        if self.subtitle != "" {
+            try container.encode(self.subtitle, forKey: .subtitle)
+        }
     }
 }
 

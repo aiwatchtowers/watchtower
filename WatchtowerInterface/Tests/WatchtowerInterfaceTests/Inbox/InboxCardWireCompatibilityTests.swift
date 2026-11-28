@@ -29,4 +29,19 @@ final class InboxCardWireCompatibilityTests: XCTestCase {
         XCTAssertNil(object["waiting"])
         XCTAssertNil(object["group"])
     }
+
+    /// A ref fact from a tower that predates the row's own words: `title` and
+    /// `subtitle` read as "" and are left out on encode when empty.
+    func testARefFactWithoutTheRowsWordsDecodes() throws {
+        let json = """
+        {"kind":"inbox_item","id":1,"open":true,"waits":true,"reply":false,"reply_waiting":false,"link":"",\
+        "trigger_type":"","custom":false,"linked_target_id":0,"idea_kind":"","idea_status":""}
+        """
+        let facts = try JSONDecoder().decode(RefFacts.self, from: Data(json.utf8))
+        XCTAssertEqual(facts.title, "")
+        XCTAssertEqual(facts.subtitle, "")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(facts)) as? [String: Any])
+        XCTAssertNil(object["title"])
+        XCTAssertNil(object["subtitle"])
+    }
 }

@@ -257,6 +257,55 @@ func refsOf(blocksJSON string) []ref {
 	return out
 }
 
+// rowText is a list row's own words.
+type rowText struct{ Title, Subtitle string }
+
+// rowTexts is the title and subtitle of every list row that carries a ref,
+// the first row winning for a ref listed twice. It reads leniently: a
+// document refsOf calls unreadable has no refs, so none of its texts is
+// ever looked up.
+func rowTexts(blocksJSON string) map[ref]rowText {
+	var doc struct {
+		Blocks []struct {
+			Type string `json:"type"`
+			Rows []struct {
+				Title    string          `json:"title"`
+				Subtitle string          `json:"subtitle"`
+				Ref      json.RawMessage `json:"ref"`
+			} `json:"rows"`
+		} `json:"blocks"`
+	}
+	if blocksJSON == "" || json.Unmarshal([]byte(blocksJSON), &doc) != nil {
+		return nil
+	}
+	out := map[ref]rowText{}
+	for _, b := range doc.Blocks {
+		if b.Type != "list" {
+			continue
+		}
+		for _, row := range b.Rows {
+			r, ok, valid := rowRef(rowJSON(row.Title, row.Ref))
+			if !ok || !valid {
+				continue
+			}
+			if _, dup := out[r]; !dup {
+				out[r] = rowText{Title: row.Title, Subtitle: row.Subtitle}
+			}
+		}
+	}
+	return out
+}
+
+// rowJSON rebuilds the part of a row rowRef reads.
+func rowJSON(title string, ref json.RawMessage) json.RawMessage {
+	t, _ := json.Marshal(title)
+	out := `{"title":` + string(t)
+	if len(ref) > 0 {
+		out += `,"ref":` + string(ref)
+	}
+	return json.RawMessage(out + `}`)
+}
+
 // rowRef reads one list row: its ref (ok false for none) and whether the
 // row is readable at all.
 func rowRef(raw json.RawMessage) (r ref, ok, valid bool) {

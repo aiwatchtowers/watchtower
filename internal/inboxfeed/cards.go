@@ -257,7 +257,7 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 		Pinned:     s.waitingForMe.automationID != 0 && o.AutomationID == s.waitingForMe.automationID && waiting > 0,
 		Automation: &api.CardAutomation{ID: o.AutomationID, Name: o.Name, BuiltinID: o.BuiltinID, RunID: o.RunID},
 		Blocks:     o.BlocksJSON, Body: o.Body, Link: o.Link, ContentHash: o.ContentHash,
-		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs),
+		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs, rowTexts(o.BlocksJSON)),
 	}
 	if len(c.Blocks) > MaxBlocksBytes {
 		c.CardKind, c.Blocks, c.Actions = api.CardNotice, "", []api.CardAction{}

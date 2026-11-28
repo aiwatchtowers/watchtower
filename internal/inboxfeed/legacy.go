@@ -641,7 +641,7 @@ func messagesCard(l legacy, folder int64, st refState) api.Card {
 	card := legacyCard(MessagesCardID, folder, "Messages", "Mentions, DMs and replies",
 		strconv.Itoa(len(msgs))+" waiting", at, unread, api.LegacySection{Kind: api.LegacyMessages, Items: items})
 	// Each item's facts, in item order: the Mac's Reply… reads them, as on an artifact's rows.
-	card.RefFacts = st.refFacts(refs)
+	card.RefFacts = st.refFacts(refs, nil)
 	return card
 }
 

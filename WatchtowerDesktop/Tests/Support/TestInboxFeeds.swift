@@ -45,7 +45,7 @@ package enum TestInboxFeeds {
     /// A ref row's facts: shown, and waiting when `waits`.
     package static func ref(_ kind: RefKind, _ id: Int64, waits: Bool = true, reply: Bool = false) -> RefFacts {
         RefFacts(kind: kind, id: id, open: true, waits: waits, reply: reply, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
     }
 
     private static func card(_ entry: Entry, folder: Int64) -> Card {

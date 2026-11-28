@@ -409,7 +409,7 @@ extension DemoSeed {
         ) -> RefFacts {
             RefFacts(
                 kind: kind, id: id, open: true, waits: waits, reply: reply, replyWaiting: false, link: link, triggerType: trigger,
-                custom: false, linkedTargetID: 0, ideaKind: ideaKind, ideaStatus: ideaStatus
+                custom: false, linkedTargetID: 0, ideaKind: ideaKind, ideaStatus: ideaStatus, title: "", subtitle: ""
             )
         }
 

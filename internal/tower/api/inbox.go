@@ -268,6 +268,11 @@ type RefFacts struct {
 	LinkedTargetID int64  `json:"linked_target_id"`
 	IdeaKind       string `json:"idea_kind"`
 	IdeaStatus     string `json:"idea_status"`
+	// The row's own words from the block document (a waiting thread row's
+	// "Colleague A · #release-acme" and its first line); "" for the
+	// Messages card's items and for an older payload.
+	Title    string `json:"title,omitempty" swift:"zero"`
+	Subtitle string `json:"subtitle,omitempty" swift:"zero"`
 }
 
 // Approval is an approval card's proposal.

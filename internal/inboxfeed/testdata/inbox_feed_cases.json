@@ -519,7 +519,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Message from colleague A"
             },
             {
               "kind": "track",
@@ -533,7 +534,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Track still open"
             },
             {
               "kind": "track",
@@ -547,7 +549,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Track already read"
             },
             {
               "kind": "reminder",
@@ -561,7 +564,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Reminder due"
             },
             {
               "kind": "reminder",
@@ -575,7 +579,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Reminder later"
             },
             {
               "kind": "track",
@@ -589,7 +594,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Gone record"
             }
           ]
         },
@@ -631,7 +637,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Track already read"
             }
           ]
         },
@@ -1252,7 +1259,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Answer colleague A"
             }
           ]
         },
@@ -1979,7 +1987,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "r1"
             },
             {
               "kind": "idea",
@@ -1993,7 +2002,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "r2"
             },
             {
               "kind": "idea",
@@ -2007,7 +2017,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "r3"
             },
             {
               "kind": "idea",
@@ -2021,7 +2032,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "r4"
             },
             {
               "kind": "idea",
@@ -2035,7 +2047,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "active"
+              "idea_status": "active",
+              "title": "r5"
             },
             {
               "kind": "idea",
@@ -2049,7 +2062,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "decision",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "r6"
             },
             {
               "kind": "idea",
@@ -2063,7 +2077,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "r7"
             }
           ]
         },
@@ -2498,7 +2513,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 0"
             }
           ],
           "approval": {
@@ -2560,7 +2576,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 0"
             }
           ]
         },
@@ -2908,7 +2925,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 0"
             },
             {
               "kind": "idea",
@@ -2922,7 +2940,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "Row 1"
             },
             {
               "kind": "track",
@@ -2936,7 +2955,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 2"
             }
           ]
         },
@@ -3398,7 +3418,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 0"
             },
             {
               "kind": "inbox_item",
@@ -3412,7 +3433,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 1"
             },
             {
               "kind": "inbox_item",
@@ -3426,7 +3448,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 2"
             },
             {
               "kind": "idea",
@@ -3440,7 +3463,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "Row 3"
             },
             {
               "kind": "idea",
@@ -3454,7 +3478,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "active"
+              "idea_status": "active",
+              "title": "Row 4"
             },
             {
               "kind": "reminder",
@@ -3468,7 +3493,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 5"
             },
             {
               "kind": "action",
@@ -3482,7 +3508,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 6"
             }
           ]
         },
@@ -3755,7 +3782,8 @@
               "custom": true,
               "linked_target_id": 4,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 0"
             },
             {
               "kind": "track",
@@ -3769,7 +3797,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 1"
             },
             {
               "kind": "idea",
@@ -3783,7 +3812,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "note",
-              "idea_status": "active"
+              "idea_status": "active",
+              "title": "Row 2"
             },
             {
               "kind": "idea",
@@ -3797,7 +3827,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "decision",
-              "idea_status": "rejected"
+              "idea_status": "rejected",
+              "title": "Row 3"
             },
             {
               "kind": "inbox_item",
@@ -3811,7 +3842,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 4"
             }
           ]
         },
@@ -14459,7 +14491,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "proposed"
+              "idea_status": "proposed",
+              "title": "Row 0"
             },
             {
               "kind": "idea",
@@ -14473,7 +14506,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "idea",
-              "idea_status": "active"
+              "idea_status": "active",
+              "title": "Row 1"
             }
           ]
         },
@@ -16075,7 +16109,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "colleague A"
             }
           ]
         }
@@ -16545,7 +16580,9 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "ACME · “Checklist link broken on the release page”",
+              "subtitle": "from your :ticket: reaction"
             }
           ],
           "approval": {
@@ -17067,7 +17104,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "“Answer colleague A about the budget”"
             }
           ]
         },
@@ -17110,7 +17148,9 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "ACME · “Checklist link broken on the release page”",
+              "subtitle": "from your :ticket: reaction"
             }
           ],
           "approval": {
@@ -17263,7 +17303,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "“Answer colleague A about the budget”"
             }
           ]
         },
@@ -17306,7 +17347,9 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "ACME · “Checklist link broken on the release page”",
+              "subtitle": "from your :ticket: reaction"
             }
           ],
           "approval": {
@@ -17938,7 +17981,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "row 1"
             },
             {
               "kind": "inbox_item",
@@ -17952,7 +17996,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "row 2"
             },
             {
               "kind": "inbox_item",
@@ -17966,7 +18011,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "row 3"
             },
             {
               "kind": "inbox_item",
@@ -17980,7 +18026,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "row 4"
             }
           ]
         },
@@ -18375,7 +18422,8 @@
                   "custom": false,
                   "linked_target_id": 0,
                   "idea_kind": "",
-                  "idea_status": ""
+                  "idea_status": "",
+                  "title": "row 1"
                 },
                 {
                   "kind": "inbox_item",
@@ -18389,7 +18437,8 @@
                   "custom": false,
                   "linked_target_id": 0,
                   "idea_kind": "",
-                  "idea_status": ""
+                  "idea_status": "",
+                  "title": "row 2"
                 },
                 {
                   "kind": "inbox_item",
@@ -18403,7 +18452,8 @@
                   "custom": false,
                   "linked_target_id": 0,
                   "idea_kind": "",
-                  "idea_status": ""
+                  "idea_status": "",
+                  "title": "row 3"
                 },
                 {
                   "kind": "inbox_item",
@@ -18417,7 +18467,8 @@
                   "custom": false,
                   "linked_target_id": 0,
                   "idea_kind": "",
-                  "idea_status": ""
+                  "idea_status": "",
+                  "title": "row 4"
                 }
               ]
             },
@@ -23723,7 +23774,8 @@
               "custom": false,
               "linked_target_id": 0,
               "idea_kind": "",
-              "idea_status": ""
+              "idea_status": "",
+              "title": "Row 0"
             }
           ]
         }

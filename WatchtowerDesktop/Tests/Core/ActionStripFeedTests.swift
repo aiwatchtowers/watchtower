@@ -50,7 +50,7 @@ final class ActionStripFeedTests: XCTestCase {
 
     private func waitingRef(_ id: Int64) -> RefFacts {
         RefFacts(kind: .inboxItem, id: id, open: true, waits: true, reply: false, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
     }
 
     /// Two outputs in GRDB (the records), a VM over them with a loader on
