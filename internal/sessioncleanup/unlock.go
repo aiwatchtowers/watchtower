@@ -677,11 +677,20 @@ func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, 
 	// last live check below is followed by nothing but the unlock and the
 	// removal (#2414 fix round 2). A record that cannot be made keeps the
 	// worktree this pass; an entry for a worktree that then stays is
-	// harmless (it stays registered: the entry is kept, nothing replayed).
-	if err := a.notePending(it, root); err != nil {
+	// harmless (it stays registered), and one for a worktree kept before
+	// `git worktree remove` ran is taken back (#2414 fix round 3); once the
+	// removal ran, or may have, it stays.
+	undo, err := a.notePending(it, root)
+	if err != nil {
 		keepItem(it, ReasonCheckFailed, err.Error())
 		return
 	}
+	removing := false
+	defer func() {
+		if !removing && undo != nil {
+			undo()
+		}
+	}()
 	// The repository pass: the live runs read once more, after the final
 	// re-check's walks (#2402 fix round 1).
 	switch err := a.liveClear(ctx, root); {
@@ -710,6 +719,7 @@ func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, 
 		a.fail(it, err)
 		return
 	}
+	removing = true
 	rctx, cancel := context.WithTimeout(ctx, worktreeRemoveTimeout)
 	_, code, err := a.git.run.RunGit(rctx, a.folder, a.git.bin, "worktree", "remove", root)
 	cancel()

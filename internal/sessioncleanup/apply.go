@@ -181,6 +181,25 @@ type repoScope struct {
 	// the wait must read that very repository (loadRepo), not merely one of
 	// the locked ones (#2414 fix round 2).
 	keyOf map[string]string
+	// keyID is each key's directory as Stat saw it right before the wait:
+	// after it, the evaluated common dir must be that very directory
+	// (os.SameFile), not merely one at the same path (#2414 fix round 3).
+	keyID map[string]os.FileInfo
+}
+
+// sameKeyDir: commonDir is the directory its key named right before the
+// lock wait; true when no identity was taken (no lock, or Stat failed then
+// — the path check alone).
+func (s *repoScope) sameKeyDir(commonDir string) bool {
+	if s == nil {
+		return true
+	}
+	before, ok := s.keyID[commonDir]
+	if !ok {
+		return true
+	}
+	now, err := os.Stat(commonDir)
+	return err == nil && os.SameFile(before, now)
 }
 
 // errFolderMoved: a folder resolves elsewhere than it did right before the
@@ -288,7 +307,14 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 	// The keys come from those same resolutions; every evaluation then
 	// checks its repository is one of the locked ones (newBuilder).
 	keys, unlocked, keyOf := keysOfResolved(ctx, d, resolved)
-	r.scope.keyOf = keyOf
+	r.scope.keyOf, r.scope.keyID = keyOf, map[string]os.FileInfo{}
+	for _, k := range keys {
+		// The common dir as a file, before the wait: a directory of the same
+		// path made since (a repository swapped in) is not the one locked.
+		if fi, err := os.Stat(k); err == nil {
+			r.scope.keyID[k] = fi
+		}
+	}
 	// A folder whose repository could not be told is never evaluated: its
 	// lock is not held. A sweep of several folders leaves it out with a
 	// note; anywhere else the apply fails, nothing done.
@@ -529,17 +555,18 @@ func (a *applier) act(ctx context.Context, i int) {
 // notePending records, in the repository pass, the branch that is to go
 // with it — its branch item selected for removal — right before the
 // worktree's removal (#2414 item 1): a stop between the two leaves the
-// entry for the next pass. An error: the entry could not be recorded.
-func (a *applier) notePending(it *Item, root string) error {
+// entry for the next pass. undo takes the record back (nil = nothing was
+// recorded); an error: the entry could not be recorded.
+func (a *applier) notePending(it *Item, root string) (undo func(), err error) {
 	if a.req.recordPending == nil || it.Branch == "" {
-		return nil
+		return nil, nil
 	}
 	for _, br := range a.items {
 		if br.Kind == KindBranch && br.Name == it.Branch && br.Action == ActionRemove {
 			return a.req.recordPending(pendingEntry{Branch: it.Branch, Tip: a.tips[it.Branch], Root: root})
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // worktreeRemovedOn: a worktree item of this apply whose branch was branch

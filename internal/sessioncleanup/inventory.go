@@ -169,7 +169,9 @@ func (w *worktree) setField(key, val string) {
 }
 
 func readBranches(ctx context.Context, g gitCmd, folder string) ([]branchRef, error) {
-	out, err := g.output(ctx, folder, "for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads")
+	// The full ref name, its prefix cut here: `%(refname:short)` would say
+	// "heads/foo" for a branch a same-named tag shadows (#2414 fix round 3).
+	out, err := g.output(ctx, folder, "for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads")
 	if err != nil {
 		return nil, fmt.Errorf("listing branches: %w", err)
 	}
@@ -177,7 +179,8 @@ func readBranches(ctx context.Context, g gitCmd, folder string) ([]branchRef, er
 	// Only the final newline goes: a name may start or end with Unicode
 	// whitespace, which git allows.
 	for line := range strings.SplitSeq(strings.TrimRight(string(out), "\n"), "\n") {
-		if name, sha, ok := strings.Cut(line, "\x00"); ok && name != "" {
+		ref, sha, ok := strings.Cut(line, "\x00")
+		if name, isBranch := strings.CutPrefix(ref, "refs/heads/"); ok && isBranch && name != "" {
 			list = append(list, branchRef{Name: name, Sha: sha})
 		}
 	}

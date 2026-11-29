@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/gitbin"
 )
 
 // TestAutoRun_RepositoryPassRotatesTheStart (#2414 item 2): each pass
@@ -592,7 +594,7 @@ func TestPending_UnicodeWhitespaceNameIsNotMissing(t *testing.T) {
 	if got := a.pendingNames(); !slices.Equal(got, []string{name}) {
 		t.Fatalf("pending %q, want the entry kept (not reported missing)", got)
 	}
-	refs, err := readBranches(context.Background(), gitCmd{run: SystemGit{}, bin: "git"}, a.repo)
+	refs, err := readBranches(context.Background(), systemGitCmd(t), a.repo)
 	if err != nil || !slices.ContainsFunc(refs, func(r branchRef) bool { return r.Name == name }) {
 		t.Fatalf("listing %v, %v", refs, err)
 	}
@@ -621,5 +623,145 @@ func TestLiveClear_FreshLookupErrorRefusesTheRemoval(t *testing.T) {
 	}
 	if !exists(root) || !p.branchExists("worktree-agent-1") {
 		t.Fatal("removed a tree whose owners could not be read")
+	}
+}
+
+// systemGitCmd is the real git as the fixture locates it.
+func systemGitCmd(t *testing.T) gitCmd {
+	t.Helper()
+	bin, ok := gitbin.Locate()
+	if !ok {
+		t.Skip("git is not available")
+	}
+	return gitCmd{run: SystemGit{}, bin: bin}
+}
+
+// TestApply_CommonDirReplacedAtTheSamePathFailsClosed (#2414 fix round
+// 3): the main checkout renamed aside and another repository's main
+// checkout moved to its path during the lock wait — the same folder path,
+// the same common dir path, another directory: the apply fails closed.
+func TestApply_CommonDirReplacedAtTheSamePathFailsClosed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	mine := f.pushedWork("wt-a", "feat/a")
+	f.record(mine, "feat/a")
+	other := f.otherRepo("other")
+	gitIn(t, other, "branch", "feat/a", "main")
+	d := f.deps()
+	d.Lock = func(context.Context, string) (func(), error) {
+		if err := os.Rename(f.repo, filepath.Join(f.base, "aside")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(other, f.repo); err != nil {
+			t.Error(err)
+		}
+		return func() {}, nil
+	}
+	_, err := Apply(context.Background(), d, Request{SessionID: testSession, WorkbenchID: testWorkbench}, nil)
+	if !errors.Is(err, errRepositoryMoved) || !strings.Contains(err.Error(), "not the directory locked") {
+		t.Fatalf("err %v", err)
+	}
+	if !exists(mine) || gitIn(t, f.repo, "for-each-ref", "--format=%(refname)", "refs/heads/feat/a") == "" {
+		t.Fatal("removed something after the repository was swapped")
+	}
+}
+
+// TestRepoPass_PendingRecordTakenBackWhenKeptBeforeTheRemove (#2414 fix
+// round 3): a worktree kept by the final live check (here: its owners
+// could not be read) never reached `git worktree remove`, so its entry is
+// taken back; one whose removal ran and failed keeps its entry.
+func TestRepoPass_PendingRecordTakenBackWhenKeptBeforeTheRemove(t *testing.T) {
+	t.Parallel()
+	t.Run("kept before the remove", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+		a.live = map[int64]bool{31: true}
+		a.store.activity = []SessionActivity{{ID: 31, WorkbenchID: 99, AgentCwd: filepath.Join(a.base, "elsewhere")}}
+		a.store.ownersOfErr = errors.New("database is locked")
+		if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 {
+			t.Fatalf("res %+v, err %v", res, err)
+		}
+		if !exists(root) {
+			t.Fatal("the tree went")
+		}
+		if _, err := os.Lstat(a.pendingPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the entry of a tree kept before its removal stays: %v", a.pendingNames())
+		}
+	})
+	t.Run("the remove failed", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+		a.git = &removeFails{}
+		if _, err := a.run(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(root) || !slices.Equal(a.pendingNames(), []string{"worktree-agent-1"}) {
+			t.Fatalf("exists %v, pending %v: a removal that ran keeps its entry", exists(root), a.pendingNames())
+		}
+	})
+}
+
+// removeFails is the real git whose `git worktree remove` fails without a
+// refusal of git's (it could not run).
+type removeFails struct{ SystemGit }
+
+func (g *removeFails) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
+	if len(args) >= 2 && args[0] == "worktree" && args[1] == "remove" {
+		return nil, -1, errors.New("git could not run")
+	}
+	return g.SystemGit.RunGit(ctx, dir, bin, args...)
+}
+
+// TestPending_BranchShadowedByATagIsStillFound (#2414 fix round 3): a tag
+// of the same name never makes the pending branch read as gone: it is
+// listed by its full ref and replayed.
+func TestPending_BranchShadowedByATagIsStillFound(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.mergedClaudeWork("agent-1", "foo")
+	a.setPending(a.entryOf(root, "foo"))
+	a.removeWorktreeByHand(root)
+	gitIn(t, a.repo, "tag", "foo", "main")
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := readBranches(context.Background(), systemGitCmd(t), a.repo)
+	if err != nil || slices.ContainsFunc(refs, func(r branchRef) bool { return r.Name == "heads/foo" }) {
+		t.Fatalf("listing %v, %v", refs, err)
+	}
+	if a.branchExists("foo") && len(a.pendingNames()) == 0 {
+		t.Fatal("the entry was dropped as if the branch were gone")
+	}
+}
+
+// TestExactTip_MissingIsNotUnreadable (#2414 fix round 3): no such ref is
+// "not found"; a ref there whose tip is no commit is an error, and its
+// pending entry stays.
+func TestExactTip_MissingIsNotUnreadable(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	r := &repoState{git: systemGitCmd(t), folder: a.repo}
+	main := gitIn(t, a.repo, "rev-parse", "main")
+	if tip, found, err := r.exactTip(context.Background(), "main"); err != nil || !found || tip != main {
+		t.Fatalf("main: %q %v %v", tip, found, err)
+	}
+	if _, found, err := r.exactTip(context.Background(), "none"); err != nil || found {
+		t.Fatalf("none: %v %v", found, err)
+	}
+	blob := gitIn(t, a.repo, "rev-parse", "main:README.md")
+	// git refuses a branch to a blob; the ref file written by hand.
+	writeFile(t, filepath.Join(a.repo, ".git", "refs", "heads", "blobby"), blob+"\n")
+	if _, _, err := r.exactTip(context.Background(), "blobby"); err == nil {
+		t.Fatal("a ref to a blob read as a tip")
+	}
+	a.setPending(pendingEntry{Branch: "blobby", Tip: blob, Root: filepath.Join(a.repo, ".claude", "worktrees", "gone")})
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.pendingNames(), []string{"blobby"}) || !a.branchExists("blobby") {
+		t.Fatalf("pending %v: an unreadable tip settled the entry", a.pendingNames())
 	}
 }

@@ -132,7 +132,9 @@ type Request struct {
 	// recordPending, in the repository pass's batches, records a branch
 	// that is to go with its worktree right before that worktree's removal
 	// (applier.notePending, pending.go); nil = nothing recorded.
-	recordPending func(pendingEntry) error
+	// It returns the undo of that record, for a worktree kept before its
+	// removal ran.
+	recordPending func(pendingEntry) (undo func(), err error)
 	// passOwners, in the repository pass, is the ledger's owners as the pass
 	// first read them, which liveClear adds to a fresh lookup of each root
 	// right before every destructive step (passOwners.of); nil = the whole
@@ -329,6 +331,11 @@ func (b *builder) loadRepo(ctx context.Context, g gitCmd) error {
 		// Another repository than the one locked for this folder — even one
 		// the apply locked for another folder (#2414 fix round 2).
 		return fmt.Errorf("%w: %s leads to %s, locked as %s", errRepositoryMoved, folder, b.repo.commonDir, k)
+	}
+	if !b.req.scope.sameKeyDir(b.repo.commonDir) {
+		// Same path, another directory: a repository swapped in during the
+		// wait (#2414 fix round 3).
+		return fmt.Errorf("%w: %s is not the directory locked under that path", errRepositoryMoved, b.repo.commonDir)
 	}
 	return nil
 }

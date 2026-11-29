@@ -167,20 +167,42 @@ func writePending(path string, entries []pendingEntry) error {
 // before e's worktree is removed (applier.notePending). It fails closed —
 // the caller then keeps the worktree this pass — when the file is there
 // but cannot be read (it is never overwritten: its entries may still be
-// pending) or the write fails or would exceed pendingFileMax.
-func (ad AutoDeps) addPending(rp passRepo, e pendingEntry) error {
+// pending) or the write fails or would exceed pendingFileMax. undo puts
+// back what the file held for e's branch before (nothing, or an older
+// entry) while e is still the entry there; a write that fails is logged
+// and leaves e (still guarded: its worktree stays registered).
+func (ad AutoDeps) addPending(rp passRepo, e pendingEntry) (undo func(), err error) {
 	path := ad.pendingFile(rp.key)
 	if path == "" {
-		return nil
+		return nil, nil
 	}
 	entries, _, err := readPending(path)
 	if err != nil {
-		return fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
+		return nil, fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
+	}
+	prev, hadPrev := pendingEntry{}, false
+	if i := slices.IndexFunc(entries, func(o pendingEntry) bool { return o.Branch == e.Branch }); i >= 0 {
+		prev, hadPrev = entries[i], true
 	}
 	if err := writePending(path, putPending(entries, e)); err != nil {
-		return fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
+		return nil, fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
 	}
-	return nil
+	return func() {
+		now, _, err := readPending(path)
+		if err == nil {
+			if !slices.Contains(now, e) {
+				return
+			}
+			now = slices.DeleteFunc(now, func(o pendingEntry) bool { return o == e })
+			if hadPrev {
+				now = putPending(now, prev)
+			}
+			err = writePending(path, now)
+		}
+		if err != nil {
+			ad.logf("session cleanup: repository %s: taking back the pending branch %s: %v", rp.key, e.Branch, err)
+		}
+	}, nil
 }
 
 // settlePending drops from the repository's pending file every entry whose
@@ -319,22 +341,33 @@ func catchPendingIdentity(ctx context.Context, b *builder, br branchRef) (string
 		return "", "", err
 	case !found:
 		return ReasonNotABranch, "gone since it was recorded", nil
-	case tip != e.Tip || br.Sha != e.Tip:
+	case tip != e.Tip:
 		return ReasonMoved, fmt.Sprintf("recorded at %s, now %s", short(e.Tip), short(tip)), nil
+	case br.Sha != e.Tip:
+		return ReasonMoved, fmt.Sprintf("recorded at %s, listed at %s", short(e.Tip), short(br.Sha)), nil
 	}
 	return "", "", nil
 }
 
-// exactTip is the commit refs/heads/<name> points at, read with
-// `rev-parse --verify` (a repository-wide read: pinned in the repository
-// pass); found false when there is no such branch.
+// exactTip is the commit refs/heads/<name> points at (repository-wide
+// reads: pinned in the repository pass). found false only when the ref is
+// not there (`show-ref --verify` says so); a ref that is there but whose
+// commit cannot be read is an error — no verdict, the entry stays.
 func (r *repoState) exactTip(ctx context.Context, name string) (string, bool, error) {
-	out, code, err := r.git.exitCode(ctx, r.folder, "rev-parse", "--verify", "--quiet", "refs/heads/"+name+"^{commit}")
+	ref := "refs/heads/" + name
+	_, code, err := r.git.exitCode(ctx, r.folder, "show-ref", "--verify", "--quiet", ref)
+	switch {
+	case err != nil:
+		return "", false, fmt.Errorf("reading the branch %s: %w", name, err)
+	case code != 0:
+		return "", false, nil
+	}
+	out, code, err := r.git.exitCode(ctx, r.folder, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if err == nil && code != 0 {
+		err = errors.New("its tip is no commit git can read")
+	}
 	if err != nil {
 		return "", false, fmt.Errorf("reading the branch %s: %w", name, err)
-	}
-	if code != 0 {
-		return "", false, nil
 	}
 	return strings.TrimRight(string(out), "\n"), true, nil
 }
