@@ -133,29 +133,29 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(entries.map(\.canDecideInline), [false, false])
     }
 
-    /// The phone's thread row (mockup final.html §5): the person as the title, the message as the description, no
-    /// time of its own. The Mac keeps the whole "<who> · <where>" (§1).
-    func testPhoneThreadRowTitleIsThePerson() throws {
+    /// A thread row's title is Go's row title whole, on the phone as on the Mac: no client parses Go's display
+    /// strings. The message is the description; a ref row has no age.
+    func testThreadRowTitleIsTheWholeRefTitle() throws {
         let refs = [
             Fix.ref(.inboxItem, 7, reply: true) {
-                $0.title = "Colleague A · #release-acme"
+                $0.title = "Colleague A in #release-acme"
                 $0.subtitle = "Can you look at the release review before tonight?"
                 $0.triggerType = "mention"
             },
             Fix.ref(.inboxItem, 8) {
-                $0.title = "Colleague B in a DM"
-                $0.subtitle = "Quick one"
-                $0.triggerType = "dm"
+                $0.title = "partner@example.com — Contract renewal"
+                $0.subtitle = "Need your answer this week"
+                $0.triggerType = "email_received"
             }
         ]
         let card = try Fix.artifact("o1", stamp: "2026-11-16T11:35:00Z", unread: true, waiting: 2, group: .waiting, refs: refs)
         let feed = Fix.feed(folders: [Fix.root], cards: [card])
-        let phone = try XCTUnwrap(try model(feed, platform: .phone).groups.first?.entries)
-        XCTAssertEqual(phone.map(\.title), ["Colleague A", "Colleague B in a DM"], "a title with no \" · \" stays whole")
-        XCTAssertEqual(phone.map(\.detail), ["Can you look at the release review before tonight?", "Quick one"])
-        XCTAssertEqual(phone.map(\.meta), ["Slack", "Slack"], "no age on a ref row")
-        let mac = try XCTUnwrap(try model(feed).groups.first?.entries)
-        XCTAssertEqual(mac.map(\.title), ["Colleague A · #release-acme", "Colleague B in a DM"])
+        for platform in [Platform.phone, .mac] {
+            let entries = try XCTUnwrap(try model(feed, platform: platform).groups.first?.entries)
+            XCTAssertEqual(entries.map(\.title), ["Colleague A in #release-acme", "partner@example.com — Contract renewal"])
+            XCTAssertEqual(entries.map(\.detail), ["Can you look at the release review before tonight?", "Need your answer this week"])
+            XCTAssertEqual(entries.map(\.meta), ["Slack", "Mail"], "no age on a ref row")
+        }
     }
 
     func testExplodedRowHiddenOnOKLeavesTheGroupAndItsCount() throws {

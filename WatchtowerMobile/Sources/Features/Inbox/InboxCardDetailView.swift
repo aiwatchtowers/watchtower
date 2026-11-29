@@ -44,6 +44,12 @@ struct InboxCardDetailView: View {
 
     private static let historyAnchor = "history"
 
+    /// Opening an unread card the tower marks read sends `read` once (its drawn hash): an artifact, today's brief
+    /// or a past brief day (spec "Brief history"), as the list's Mark as Read swipe does.
+    static func marksReadOnOpen(_ card: InboxCard) -> Bool {
+        card.unread && InboxSwipeActions.marksRead(card)
+    }
+
     /// A past brief day whose record the hub deleted meanwhile has nothing for this day (spec failure table); back
     /// returns to the brief. Any other gone card leaves its screen.
     static func goneLine(_ route: InboxRoute) -> String? {
@@ -86,7 +92,7 @@ struct InboxCardDetailView: View {
             }
         }
         .sheet(item: $replying) { row in
-            InboxReplySheet(center: center, cardID: model.id, row: row, place: InboxRowDetailModel(row: row, document: document(model)).place)
+            InboxReplySheet(center: center, cardID: model.id, row: row)
         }
     }
 
@@ -185,7 +191,7 @@ struct InboxCardDetailView: View {
     // MARK: - Presses
 
     private func markRead(_ model: InboxCardModel) {
-        guard !markedRead, model.card.unread, model.card.cardKind == .artifact, shot == nil else { return }
+        guard !markedRead, Self.marksReadOnOpen(model.card), shot == nil else { return }
         markedRead = true
         Task {
             await center.press { model.request(.read, requestID: $0) }

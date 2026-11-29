@@ -309,7 +309,7 @@ struct InboxRootList: View {
 /// you; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders). A card row
 /// whose press the hub could not confirm shows Didn't confirm with Refresh in its place. Each row swipes
 /// (`InboxSwipeActions`; the same presses in its context menu and to VoiceOver) and shows its last press: dimmed
-/// with no swipes while it goes, the refusal in its meta line.
+/// while it goes, the refusal in its meta line; a blocked row swipes only to its way out (Refresh or its named Retry).
 struct InboxListView: View {
     @Environment(AppEnvironment.self) private var env
     let center: InboxCenter
@@ -326,12 +326,13 @@ struct InboxListView: View {
     var body: some View {
         content
             .sheet(item: $replying) { reply in
-                InboxReplySheet(center: center, cardID: reply.cardID, row: reply.row, place: reply.place)
+                InboxReplySheet(center: center, cardID: reply.cardID, row: reply.row)
             }
     }
 
     @ViewBuilder
     private var content: some View {
+        let models = Self.models(for: list, feed: feed, grants: inputs.grants, now: inputs.now, hidden: center.hidden)
         if showsEmpty, list.sections.isEmpty, list.waitingMoreLine == nil {
             InboxFootnote(text: InboxPhoneText.filterEmpty).padding(.top, Spacing.large)
         }
@@ -344,7 +345,7 @@ struct InboxListView: View {
                 SectionHeader(section.title, count: section.count, tone: section.tone)
             }
             if !section.items.isEmpty {
-                plate(section)
+                plate(section, models: models)
             }
             if section.group == .waiting, let more = list.waitingMoreLine {
                 InboxFootnote(text: more)
@@ -355,7 +356,7 @@ struct InboxListView: View {
         }
     }
 
-    private func plate(_ section: InboxPhoneList.Section) -> some View {
+    private func plate(_ section: InboxPhoneList.Section, models: [String: InboxCardModel]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
                 if index > 0 {
@@ -363,7 +364,7 @@ struct InboxListView: View {
                 }
                 switch item {
                 case let .row(row):
-                    self.row(row)
+                    self.row(row, models: models)
                 case let .fold(fold):
                     Button(fold.label) {
                         let ids = Set(feed.cards.map(\.id))
@@ -382,20 +383,22 @@ struct InboxListView: View {
     }
 
     @ViewBuilder
-    private func row(_ row: InboxPhoneRow) -> some View {
-        if let card = model(row.entry.cardID) {
-            if case .card = row.route, Self.showsUnconfirmed(card.card, center.rowState(card.id)) {
-                InboxUnconfirmedCard(center: center, card: card, framed: false)
-            } else {
-                swipeRow(row, card)
-            }
+    private func row(_ row: InboxPhoneRow, models: [String: InboxCardModel]) -> some View {
+        // The cheap check first: the unconfirmed card only for a card row whose own press is unknown.
+        if case let .card(id) = row.route, center.rowState(id) == .unknown, let card = models[id], Self.showsUnconfirmed(card.card, .unknown) {
+            InboxUnconfirmedCard(center: center, card: card, framed: false)
+        } else if let card = models[row.entry.cardID] {
+            swipeRow(row, card)
         }
     }
 
     private func swipeRow(_ row: InboxPhoneRow, _ card: InboxCardModel) -> some View {
         let state = InboxSwipeActions.state(InboxSwipeActions.pressRows(row.entry, card: card), center: center)
-        let leading = swipes(InboxSwipeActions.leading(row.entry, card: card), row, card, state: state)
-        let trailing = swipes(InboxSwipeActions.trailing(row.entry, card: card), row, card, state: state)
+        // A blocked row's table swipes are off; its trailing edge (and menu) holds the way out.
+        let recovery = InboxSwipeActions.recovery(state)
+        let leading = recovery == nil ? swipes(InboxSwipeActions.leading(row.entry, card: card), row, card) : []
+        let trailing = recovery.map { recovery in [SwipeAction(title: recovery.title, tone: .blue) { recover(recovery) }] }
+            ?? swipes(InboxSwipeActions.trailing(row.entry, card: card), row, card)
         return SwipeRow(leading: leading, trailing: trailing, revealed: revealed[row.id]) {
             NavigationLink(value: row.route) {
                 PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems(pressed: state), time: row.time, detail: row.detail)
@@ -410,11 +413,9 @@ struct InboxListView: View {
         }
     }
 
-    /// The row's swipes as buttons; none while a press on it goes, could not be confirmed, or was not delivered
-    /// (its screen's named Retry is then its one action).
-    private func swipes(_ kinds: [InboxSwipe], _ row: InboxPhoneRow, _ card: InboxCardModel, state: InboxRowState?) -> [SwipeAction] {
-        if state.isPressBusy || state == .unknown || state?.isUndelivered == true { return [] }
-        return kinds.compactMap { kind in
+    /// The row's table swipes as buttons.
+    private func swipes(_ kinds: [InboxSwipe], _ row: InboxPhoneRow, _ card: InboxCardModel) -> [SwipeAction] {
+        kinds.compactMap { kind in
             guard let press = InboxSwipeActions.press(kind, row.entry, card: card, now: inputs.now) else { return nil }
             return SwipeAction(title: InboxSwipeActions.title(kind), tone: InboxSwipeActions.tone(kind)) { run(press, card) }
         }
@@ -425,20 +426,33 @@ struct InboxListView: View {
         case let .open(route):
             env.navigation.inboxPath.append(route)
         case let .reply(row):
-            let document: ArtifactDocument? = if case let .document(document) = InboxCardDocument.decode(card.card) { document } else { nil }
-            replying = InboxListReply(cardID: card.id, row: row, place: InboxRowDetailModel(row: row, document: document).place)
+            replying = InboxListReply(cardID: card.id, row: row)
         case let .send(build):
             Task { await center.press(build) }
         }
     }
 
-    private func model(_ id: String) -> InboxCardModel? {
-        feed.cards.first { $0.id == id }.map { card in
-            InboxCardModel(
-                card: card, platform: .phone, grants: inputs.grants, blocksReadable: InboxCardDocument.readable(card), now: inputs.now,
-                hidden: center.hidden
-            )
+    private func recover(_ recovery: InboxRowRecovery) {
+        switch recovery {
+        case .refresh: Task { await center.refresh() }
+        case let .retry(_, retry): Task { await center.retry(retry) }
         }
+    }
+
+    /// One card model per card the list draws, built once per render. Blocks are not decoded: a row draws no
+    /// unsupported banner, and only a press reads them.
+    static func models(
+        for list: InboxPhoneList, feed: Feed, grants: Grants, now: Date, hidden: InboxHiddenRows
+    ) -> [String: InboxCardModel] {
+        let ids = Set(list.sections.flatMap(\.items).compactMap { item -> String? in
+            if case let .row(row) = item { return row.entry.cardID }
+            return nil
+        })
+        var models: [String: InboxCardModel] = [:]
+        for card in feed.cards where ids.contains(card.id) && models[card.id] == nil {
+            models[card.id] = InboxCardModel(card: card, platform: .phone, grants: grants, blocksReadable: true, now: now, hidden: hidden)
+        }
+        return models
     }
 
     /// Didn't confirm (with Refresh) for a press on the card itself (Run now) the hub could not confirm, `state`
@@ -463,11 +477,10 @@ struct InboxListView: View {
     }
 }
 
-/// A Reply swipe's sheet: the row it answers on its card, and where the reply goes.
+/// A Reply swipe's sheet: the row it answers on its card.
 struct InboxListReply: Identifiable {
     let cardID: String
     let row: InboxRefRowModel
-    let place: String
 
     var id: String { "\(cardID)#\(row.key)" }
 }

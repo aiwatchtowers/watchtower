@@ -28,6 +28,9 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     /// The card id, or "<card id>#<ref kind>:<ref id>" for an exploded row (P3).
     public let id: String
     public let cardID: String
+    /// The card's class as the list ranks it (P4): an approval, a reminder, or
+    /// the rest; the phone's swipes read it.
+    public let cardClass: InboxCardClass
     /// `InboxRefRowModel.key` of an exploded row; nil for a card's own row.
     public let refKey: String?
     public let style: Style
@@ -89,7 +92,8 @@ extension InboxListEntry {
     ) {
         let key = ref.map(InboxRefRowModel.key)
         self.init(
-            id: key.map { "\(card.id)#\($0)" } ?? card.id, cardID: card.id, refKey: key, style: .ask, dot: .waiting,
+            id: key.map { "\(card.id)#\($0)" } ?? card.id, cardID: card.id, cardClass: InboxCardClass(card), refKey: key, style: .ask,
+            dot: .waiting,
             symbol: symbol, tint: tint, title: title, meta: meta, nextStep: nextStep, status: nil, statusTone: tint,
             detail: detail, historyLink: nil, canDecideInline: canDecideInline, ref: ref
         )
@@ -158,14 +162,12 @@ extension InboxListEntry {
     /// One waiting ref row of a card (P3): its own words and its source
     /// ("Slack"). The meta carries no age: a ref row has no time of its own
     /// on the wire, and the card's last write would put one age on every row.
-    /// The phone's title is the person alone, the part before " · "
-    /// ("Colleague A", mockup final.html §5); the Mac keeps "<who> · <where>"
-    /// (§1).
-    static func thread(_ card: Card, ref: RefFacts, platform: Platform) -> Self {
-        let title = nonEmpty(ref.title, card.title)
-        return Self(
+    /// The title is Go's row title whole ("Colleague A in #release-acme"):
+    /// a client never parses Go's display strings.
+    static func thread(_ card: Card, ref: RefFacts) -> Self {
+        Self(
             waiting: card, ref: ref, symbol: ref.kind == .idea ? "sparkles" : ref.reply ? "quote.bubble" : "bolt", tint: .blue,
-            title: platform == .phone ? person(title) : title,
+            title: nonEmpty(ref.title, card.title),
             meta: TowerText.sourceName(trigger: ref.triggerType),
             nextStep: threadStep(ref), detail: ref.subtitle
         )
@@ -196,7 +198,8 @@ extension InboxListEntry {
     static func session(_ card: Card, now: Date, timeZone: TimeZone) -> Self {
         let words = sessionWords(card)
         return Self(
-            id: card.id, cardID: card.id, refKey: nil, style: .session, dot: card.unread ? .unread : .read,
+            id: card.id, cardID: card.id, cardClass: InboxCardClass(card), refKey: nil, style: .session,
+            dot: card.unread ? .unread : .read,
             symbol: symbol(card), tint: tint(card), title: card.title,
             meta: InboxTime.parse(card.stamp).map { InboxTime.stamped($0, now: now, timeZone: timeZone) } ?? "",
             nextStep: nil, status: words.status, statusTone: words.tone, detail: words.detail,
@@ -268,12 +271,6 @@ extension InboxListEntry {
     /// "12 min", "2 h" since the card's stamp; "" without one.
     private static func age(_ card: Card, now: Date) -> String {
         InboxTime.parse(card.stamp).map { InboxTime.relative(now.timeIntervalSince($0)) } ?? ""
-    }
-
-    /// "Colleague A" of "Colleague A · #release-acme"; a title with no
-    /// " · " whole.
-    private static func person(_ title: String) -> String {
-        title.components(separatedBy: " · ").first.flatMap { $0.isEmpty ? nil : $0 } ?? title
     }
 
     private static func joined(_ parts: String...) -> String {

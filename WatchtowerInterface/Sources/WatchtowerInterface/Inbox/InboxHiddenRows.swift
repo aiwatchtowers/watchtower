@@ -12,7 +12,7 @@ public struct InboxHiddenRows: Equatable, Sendable {
     private var seen: [String: Int] = [:]
 
     /// Feeds that may still hold a hidden key before it shows again.
-    static let maxFeeds = 2
+    public static let maxFeeds = 2
 
     public init() {}
 

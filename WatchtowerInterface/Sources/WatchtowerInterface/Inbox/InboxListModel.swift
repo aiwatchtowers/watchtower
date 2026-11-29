@@ -46,8 +46,7 @@ public struct InboxListModel: Equatable, Sendable {
         }
         groups = [
             Self.waitingGroup(
-                byGroup[.waiting] ?? [], ranked: filter == .all, platform: platform, hidden: hidden, now: now, timeZone: timeZone,
-                expanding: expanding
+                byGroup[.waiting] ?? [], ranked: filter == .all, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding
             ),
             Self.sessionGroup(.today, byGroup[.today] ?? [], now: now, timeZone: timeZone),
             Self.sessionGroup(.earlier, byGroup[.earlier] ?? [], now: now, timeZone: timeZone)
@@ -75,7 +74,6 @@ public struct InboxListModel: Equatable, Sendable {
     private static func waitingGroup(
         _ cards: [Card],
         ranked: Bool,
-        platform: Platform,
         hidden: InboxHiddenRows,
         now: Date,
         timeZone: TimeZone,
@@ -112,7 +110,7 @@ public struct InboxListModel: Equatable, Sendable {
             }
             let rows = waitingRefs.filter { !hidden.isHidden(InboxRefRowModel.key($0)) }
             let shown = expanding.contains(card.id) ? rows : Array(rows.prefix(threadRowsShown))
-            entries += shown.map { InboxListEntry.thread(card, ref: $0, platform: platform) }
+            entries += shown.map { InboxListEntry.thread(card, ref: $0) }
             if shown.count < rows.count { folds.append(InboxThreadFold(cardID: card.id, hidden: rows.count - shown.count)) }
             count += rows.count < waitingRefs.count ? rows.count : card.waiting
         }
@@ -160,11 +158,12 @@ public struct InboxThreadFold: Equatable, Sendable {
 /// (native, or a Needs approval recipe card with no proposal: Go's
 /// `approvalCard` gives the recipe's card an `Approval` when it draws an
 /// action, so one without is a reminder by construction, ref fact or not),
-/// or the rest.
-enum InboxCardClass: Equatable {
+/// or the rest. Each row carries its card's (`InboxListEntry.cardClass`), so
+/// a client never re-derives it.
+public enum InboxCardClass: Equatable, Sendable {
     case approval, reminder, other
 
-    init(_ card: Card) {
+    public init(_ card: Card) {
         if card.approval != nil || card.cardKind == .approvalNative {
             self = .approval
         } else if card.cardKind == .reminder || card.automation?.builtinID == "needs-approval" {

@@ -5,7 +5,8 @@ import XCTest
 @testable import WatchtowerMobile
 
 /// A swipe press on a list row across a tower restart (Inbox redesign spec, failure table "Card or swipe press"):
-/// the client re-sends the same idempotency key, and the row shows pressed until the feed says otherwise.
+/// the client re-sends the same idempotency key, and the row shows pressed until its own card says otherwise —
+/// read, gone or redrawn, or two card publishes that still draw it unread; never on another card's change.
 @MainActor
 final class InboxListPressTests: XCTestCase {
     typealias Seed = DemoSeed.Inbox
@@ -16,16 +17,19 @@ final class InboxListPressTests: XCTestCase {
         return Calendar.current.date(from: parts) ?? Date(timeIntervalSince1970: 1_795_000_000)
     }()
 
-    /// The client's link to the hub: the first `inbox.act` drops the connection before it is sent (the tower
-    /// restarting mid-act); every request_id the client sent is kept.
+    /// The client's link to the hub: the first `inbox.act` drops the connection (the tower restarting mid-act),
+    /// before it is sent or — with `afterSend` — once the hub has recorded it, its answer lost; every request_id
+    /// the client sent is kept.
     final class DroppingLink: TowerTransport, @unchecked Sendable {
         private let inner: HubTransport
+        private let afterSend: (@Sendable () -> Bool)?
         private let lock = NSLock()
         private var sent: [String] = []
         private var drops = 1
 
-        init(_ inner: HubTransport) {
+        init(_ inner: HubTransport, afterSend: (@Sendable () -> Bool)? = nil) {
             self.inner = inner
+            self.afterSend = afterSend
         }
 
         var actRequestIDs: [String] { lock.withLock { sent } }
@@ -37,6 +41,18 @@ final class InboxListPressTests: XCTestCase {
                     sent.append(id)
                     drops -= 1
                     return drops >= 0
+                }
+                if drop, let afterSend {
+                    // The hub records the act; the connection drops before its answer (the call's task ends).
+                    let inner = inner
+                    let call = Task { try await inner.call(request) }
+                    var spins = 0
+                    while !afterSend(), spins < 100_000 {
+                        spins += 1
+                        await Task.yield()
+                    }
+                    call.cancel()
+                    throw TowerTransportError.down
                 }
                 if drop { throw TowerTransportError.down }
             }
@@ -53,7 +69,41 @@ final class InboxListPressTests: XCTestCase {
         return false
     }
 
+    /// The tower recorded the act, then dropped before answering: the re-send carries the same request_id, waits for
+    /// that same action, and the hub holds one action.
     func testPressRetriesSameIdempotencyKeyAfterRestart() async throws {
+        let feed = Seed.feed(now: now)
+        let clock = ManualTestClock()
+        let hub = FakeInboxHub(feed: feed)
+        let link = DroppingLink(hub.transport) { hub.requests.count == 1 }
+        let center = InboxCenter(transport: hub.transport, clock: clock, link: link)
+        center.start()
+        addTeardownBlock { @MainActor in center.stop() }
+        try await pollBounded({ center.feed != nil }, "the first feed read")
+        let (entry, model) = try roundup(feed)
+        let rows = InboxSwipeActions.pressRows(entry, card: model)
+        guard case let .send(build)? = InboxSwipeActions.press(.markRead, entry, card: model, now: now) else {
+            return XCTFail("Mark as Read sends")
+        }
+        let press = Task { await center.press(build) }
+
+        try await pollBounded({ link.actRequestIDs.count == 1 && hub.requests.count == 1 }, "the hub recorded it, its answer lost")
+        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)), "pressed while the tower is away")
+        try await pollBounded({ clock.hasSleeper(within: .seconds(1)) }, "the client waits to reconnect")
+        clock.advance(by: .seconds(1))
+        try await pollBounded({ link.actRequestIDs.count == 2 }, "the re-send")
+        XCTAssertEqual(link.actRequestIDs[0], link.actRequestIDs[1], "the same idempotency key")
+        XCTAssertEqual(hub.requests.count, 1, "the re-send waits for the recorded action: one action")
+        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)))
+
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        await press.value
+        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)), "pressed until its card says otherwise")
+        XCTAssertEqual(hub.requests.count, 1, "never a second action")
+    }
+
+    /// The connection dropped before the act left: the re-send after the reconnect carries the same request_id.
+    func testPressDroppedBeforeTheHubRetriesSameIdempotencyKey() async throws {
         let feed = Seed.feed(now: now)
         let clock = ManualTestClock()
         let hub = FakeInboxHub(feed: feed)
@@ -63,12 +113,7 @@ final class InboxListPressTests: XCTestCase {
         addTeardownBlock { @MainActor in center.stop() }
         try await pollBounded({ center.feed != nil }, "the first feed read")
 
-        let entry = try XCTUnwrap(
-            InboxListModel(feed: feed, filter: .all, platform: .phone, hidden: InboxHiddenRows(), now: now)
-                .groups.flatMap(\.entries).first { $0.id == Seed.roundup }
-        )
-        let card = try XCTUnwrap(feed.cards.first { $0.id == Seed.roundup })
-        let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let (entry, model) = try roundup(feed)
         let rows = InboxSwipeActions.pressRows(entry, card: model)
         guard case let .send(build)? = InboxSwipeActions.press(.markRead, entry, card: model, now: now) else {
             return XCTFail("Mark as Read sends")
@@ -90,14 +135,14 @@ final class InboxListPressTests: XCTestCase {
         XCTAssertEqual(hub.requests[0].verb, .read)
         XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)))
 
-        // Applied: the row stays pressed until the feed changes; the same feed again changes nothing.
+        // Applied: the row stays pressed; one card publish that still draws it unread changes nothing.
         hub.transport.settle(actionID: "act-1", .applied(result: nil))
         await press.value
         XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)), "pressed until the feed says otherwise")
         var reads = center.reads
         center.cardsPublished()
         try await pollBounded({ center.reads > reads }, "the same feed read again")
-        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)), "an unchanged feed does not settle it")
+        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)), "one publish still drawing it unread keeps it")
 
         var read = feed
         if let index = read.cards.firstIndex(where: { $0.id == Seed.roundup }) { read.cards[index].unread = false }
@@ -106,5 +151,87 @@ final class InboxListPressTests: XCTestCase {
         try await pollBounded({ center.feed?.cards.first { $0.id == Seed.roundup }?.unread == false }, "the changed feed read")
         XCTAssertNil(InboxSwipeActions.state(rows, center: center), "the feed says it is read")
         XCTAssertEqual(hub.requests.count, 1, "never a second action")
+    }
+
+    // MARK: - Settling a read on its own card
+
+    private func roundup(_ feed: Feed) throws -> (InboxListEntry, InboxCardModel) {
+        let entry = try XCTUnwrap(
+            InboxListModel(feed: feed, filter: .all, platform: .phone, hidden: InboxHiddenRows(), now: now)
+                .groups.flatMap(\.entries).first { $0.id == Seed.roundup }
+        )
+        let card = try XCTUnwrap(feed.cards.first { $0.id == Seed.roundup })
+        return (entry, InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now))
+    }
+
+    /// A center whose Mark as Read on the unread roundup the hub applied with `result`; the row's press rows.
+    private func appliedRead(result: String = "{}") async throws -> (InboxCenter, FakeInboxHub, [String]) {
+        let feed = Seed.feed(now: now)
+        let hub = FakeInboxHub(feed: feed)
+        // The center's transport holds the hub weakly: it lives as long as the test.
+        addTeardownBlock { withExtendedLifetime(hub) {} }
+        let center = try await startedInboxCenter(hub)
+        let (entry, model) = try roundup(feed)
+        guard case let .send(build)? = InboxSwipeActions.press(.markRead, entry, card: model, now: now) else {
+            XCTFail("Mark as Read sends")
+            throw CancellationError()
+        }
+        let press = Task { await center.press(build) }
+        try await pollBounded({ hub.requests.count == 1 }, "the read queued")
+        hub.transport.settle(actionID: "act-1", .applied(result: Data(result.utf8)))
+        await press.value
+        return (center, hub, InboxSwipeActions.pressRows(entry, card: model))
+    }
+
+    private func feed(_ change: (inout InboxCard) -> Void, card id: String = Seed.roundup) -> Feed {
+        var feed = Seed.feed(now: now)
+        if let index = feed.cards.firstIndex(where: { $0.id == id }) { change(&feed.cards[index]) }
+        return feed
+    }
+
+    func testAlreadyReadDoesNotWait() async throws {
+        let (center, _, rows) = try await appliedRead(result: #"{"already": true}"#)
+        XCTAssertNil(InboxSwipeActions.state(rows, center: center), "read already: nothing will change, nothing to wait for")
+    }
+
+    func testAnotherCardsChangeKeepsTheWait() async throws {
+        let (center, _, rows) = try await appliedRead()
+        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)))
+        center.apply(feed({ $0.unread = false }, card: Seed.brief))
+        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)), "the brief changed, not this card")
+    }
+
+    func testItsCardReadGoneOrRedrawnClearsTheWait() async throws {
+        let (read, _, rows) = try await appliedRead()
+        read.apply(feed { $0.unread = false })
+        XCTAssertNil(InboxSwipeActions.state(rows, center: read), "the card reads as read")
+
+        let (gone, _, _) = try await appliedRead()
+        var without = Seed.feed(now: now)
+        without.cards.removeAll { $0.id == Seed.roundup }
+        gone.apply(without)
+        XCTAssertNil(InboxSwipeActions.state(rows, center: gone), "the card is gone")
+
+        let (redrawn, _, _) = try await appliedRead()
+        redrawn.apply(feed { $0.contentHash = "hash-o205-v2" })
+        XCTAssertNil(InboxSwipeActions.state(rows, center: redrawn), "a new version: the hub drew it again")
+    }
+
+    func testTwoPublishesStillUnreadClearTheWait() async throws {
+        let (center, _, rows) = try await appliedRead()
+        var reads = center.reads
+        center.cardsPublished()
+        try await pollBounded({ center.reads > reads }, "the first publish read")
+        XCTAssertTrue(isBusy(InboxSwipeActions.state(rows, center: center)), "one publish still drawing it unread keeps it")
+        reads = center.reads
+        center.cardsPublished()
+        try await pollBounded({ center.reads > reads }, "the second publish read")
+        XCTAssertNil(InboxSwipeActions.state(rows, center: center), "two publishes still draw it unread: the hub wins")
+    }
+
+    func testRefreshDropsTheWait() async throws {
+        let (center, _, rows) = try await appliedRead()
+        await center.refresh()
+        XCTAssertNil(InboxSwipeActions.state(rows, center: center), "the row's Refresh is a way out")
     }
 }

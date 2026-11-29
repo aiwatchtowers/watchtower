@@ -9,6 +9,7 @@ import XCTest
 final class FakeInboxHub: @unchecked Sendable {
     private let lock = NSLock()
     private var held = InboxRecords()
+    private var heldDays: [Data] = []
     private var sent: [ActRequest] = []
     private var failing = false
 
@@ -23,9 +24,12 @@ final class FakeInboxHub: @unchecked Sendable {
 
     /// Replaces the records with `feed`'s (each folder with its `more`) and the past brief days' `briefDays`.
     func publish(_ feed: Feed, briefDays: [InboxCard] = []) {
-        var records = (try? Self.records(feed)) ?? InboxRecords()
-        records.briefDays = briefDays.compactMap { try? JSONEncoder().encode($0) }
-        lock.withLock { held = records }
+        let records = (try? Self.records(feed)) ?? InboxRecords()
+        let days = briefDays.compactMap { try? JSONEncoder().encode($0) }
+        lock.withLock {
+            held = records
+            heldDays = days
+        }
     }
 
     var requests: [ActRequest] { lock.withLock { sent } }
@@ -36,6 +40,13 @@ final class FakeInboxHub: @unchecked Sendable {
             return try lock.withLock {
                 if self.failing { throw CocoaError(.fileReadCorruptFile) }
                 return self.held
+            }
+        },
+        briefDays: { [weak self] in
+            guard let self else { return [] }
+            return try lock.withLock {
+                if self.failing { throw CocoaError(.fileReadCorruptFile) }
+                return self.heldDays
             }
         },
         enqueue: { [weak self] request in

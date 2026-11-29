@@ -119,7 +119,8 @@ public extension TowerText {
     static let whyItMatters = "Why it matters"
     static let thread = "Thread"
     static let cancel = "Cancel"
-    static func replyIn(_ place: String) -> String { "Reply in \(place)" }
+    /// "Reply in #acme-release"; plain "Reply" with no place.
+    static func replyIn(_ place: String) -> String { place.isEmpty ? replyStep : "Reply in \(place)" }
     static let replyNote = "The reply goes to Needs approval. Nothing is sent until you approve it there, on this phone or on the Mac."
 
     // §3: Needs approval.

@@ -85,7 +85,8 @@ final class InboxCenter {
     nonisolated static let feedRequest = FeedRequest(limit: 300, clip: true)
 
     private(set) var feed: Feed?
-    /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date, read with each feed.
+    /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date: read off the main actor at
+    /// start and whenever that kind's version moves, never with the feed.
     private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
     /// The presses on their way, by key.
@@ -98,9 +99,18 @@ final class InboxCenter {
     private(set) var outbox = InboxOutboxModel()
     /// The screenshot tour's row states.
     private(set) var tourRows: [String: InboxRowState] = [:]
-    /// A mark-read the hub applied, shown pressed on its row until a feed that differs lands (the card still drew
-    /// unread when it was applied).
-    private(set) var awaitingFeed: [String: ActRequest] = [:]
+    /// A mark-read the hub applied (not `already`), shown pressed on its row until its own card settles it: read,
+    /// gone, or redrawn (a new `contentHash`); after two card publishes that still draw it unread the hub wins, as
+    /// `InboxHiddenRows` does. A change to any other card leaves it.
+    private(set) var awaitingFeed: [String: AwaitingRead] = [:]
+
+    struct AwaitingRead: Equatable {
+        let request: ActRequest
+        /// The version it marked.
+        let contentHash: String
+        /// Card publishes that still drew it unread since.
+        var publishes = 0
+    }
 
     struct Answer: Equatable {
         let request: ActRequest
@@ -154,7 +164,7 @@ final class InboxCenter {
     func rowState(_ row: String) -> InboxRowState? {
         if let tour = tourRows[row] { return tour }
         if let request = inflight.values.first(where: { InboxPress.row(of: $0) == row }) { return .busy(request) }
-        if let request = awaitingFeed[row] { return .busy(request) }
+        if let wait = awaitingFeed[row] { return .busy(wait.request) }
         if let newest = actions.filter({ InboxPress.row(of: $0) == row }).max(by: { $0.createdAt < $1.createdAt }),
            let request = InboxPress.request(of: newest) {
             switch newest.state {
@@ -184,6 +194,7 @@ final class InboxCenter {
     /// unknown) land here too.
     func start() {
         guard tasks.isEmpty else { return }
+        tasks.append(Task { [weak self] in await self?.reloadBriefDays() })
         let client = client
         tasks.append(Task { [weak self] in
             for await _ in await client.watch(.inboxWatch) {
@@ -214,10 +225,17 @@ final class InboxCenter {
         }
     }
 
-    /// Didn't confirm's Refresh: the unconfirmed presses forgotten (the owner looks first, then may press again),
-    /// and the feed again.
+    /// The past brief days, read off the main actor.
+    func reloadBriefDays() async {
+        let transport = transport
+        briefDays = await Task.detached { transport.briefDays() }.value
+    }
+
+    /// Didn't confirm's Refresh (also a row's, while a press on it seems stuck): the unconfirmed presses forgotten
+    /// (the owner looks first, then may press again), a read's wait dropped, and the feed again.
     func refresh() async {
         answered = answered.filter { $0.value.state != .unknown }
+        awaitingFeed = [:]
         for row in actions where row.state == .failed && row.reason == .outcomeUnknown {
             dismissRow(row.id)
         }
@@ -228,13 +246,31 @@ final class InboxCenter {
     /// A feed as read. A card publish since the last one counts once toward the optimistic hide.
     func apply(_ feed: Feed) {
         reads += 1
-        if unseenPublishes > 0 {
+        let published = unseenPublishes > 0
+        if published {
             hidden.observe(feed: feed)
             unseenPublishes = 0
         }
-        if feed != self.feed { awaitingFeed = [:] }
+        settleReads(feed, published: published)
         self.feed = feed
-        briefDays = transport.briefDays()
+    }
+
+    /// Each awaited read against `feed`: settled when its card reads as read, is gone or was redrawn; counted when
+    /// `published` (a card publish) still draws it unread, and dropped at the second.
+    private func settleReads(_ feed: Feed, published: Bool) {
+        for (row, wait) in awaitingFeed {
+            let card = feed.cards.first { $0.id == wait.request.target }
+            guard let card, card.unread, card.contentHash == wait.contentHash else {
+                awaitingFeed[row] = nil
+                continue
+            }
+            guard published else { continue }
+            if wait.publishes + 1 >= InboxHiddenRows.maxFeeds {
+                awaitingFeed[row] = nil
+            } else {
+                awaitingFeed[row]?.publishes += 1
+            }
+        }
     }
 
     /// The hub published the cards: the watch re-reads, and the next feed counts toward the hide.
@@ -271,8 +307,8 @@ final class InboxCenter {
         let outcome: TowerActOutcome<RawJSON> = await client.act(.inboxAct, key: key, params: request)
         inflight[key] = nil
         switch outcome {
-        case .ok:
-            succeeded(probe)
+        case let .ok(result):
+            succeeded(probe, already: InboxPress.already(result.data))
         case let .refused(refusal):
             answer(key, probe, .refused(refusal.sentence))
         case .unknown:
@@ -320,7 +356,7 @@ final class InboxCenter {
     }
 
     /// An `ok`: the row's earlier failures go (from the replica too), and a hiding verb hides it.
-    private func succeeded(_ request: ActRequest) {
+    private func succeeded(_ request: ActRequest, already: Bool) {
         let row = InboxPress.row(of: request)
         answered = answered.filter { InboxPress.row(of: $0.value.request) != row }
         for failed in actions where failed.state == .failed && InboxPress.row(of: failed) == row {
@@ -331,8 +367,8 @@ final class InboxCenter {
         // `InboxHiddenRows.isHidden(card:)` resolves the card through its target, feed read or not.
         if InboxPress.hides(request) {
             hidden.hideOnOK(row)
-        } else if request.verb == .read, feed?.cards.first(where: { $0.id == request.target })?.unread == true {
-            awaitingFeed[row] = request
+        } else if request.verb == .read, !already, let card = feed?.cards.first(where: { $0.id == request.target }), card.unread {
+            awaitingFeed[row] = AwaitingRead(request: request, contentHash: card.contentHash)
         }
     }
 
@@ -373,8 +409,11 @@ final class InboxCenter {
         replica = value
         if value.cardVersion != previous.cardVersion {
             cardsPublished()
-        } else if value.folderVersion != previous.folderVersion || value.briefDayVersion != previous.briefDayVersion {
+        } else if value.folderVersion != previous.folderVersion {
             transport.published()
+        }
+        if value.briefDayVersion != previous.briefDayVersion {
+            Task { [weak self] in await self?.reloadBriefDays() }
         }
         actions = value.actions
         outbox = InboxOutboxModel(
@@ -396,7 +435,7 @@ final class InboxCenter {
         transport.settle(actionID: action.id, .applied(result: result))
         if let request = InboxPress.request(params: action.params),
            !inflight.values.contains(where: { $0.requestID == request.requestID }) {
-            succeeded(request)
+            succeeded(request, already: InboxPress.already(result))
         }
     }
 
@@ -456,6 +495,12 @@ enum InboxPress {
 
     static func row(of action: PendingAction) -> String? {
         request(of: action).map(row(of:))
+    }
+
+    /// The act's result says it was so already (`ActResult.already`): nothing changed, nothing to wait for.
+    static func already(_ result: Data?) -> Bool {
+        guard let result else { return false }
+        return (try? JSONDecoder().decode(ActResult.self, from: result))?.already == true
     }
 
     static func hides(_ request: ActRequest) -> Bool {

@@ -44,6 +44,7 @@ final class InboxSwipeActionsTests: XCTestCase {
         let feed = Seed.feed(now: now)
         for id in [Seed.slackProposal, Seed.replyProposal, "a103"] {
             let row = try entry(id, in: feed)
+            XCTAssertEqual(row.cardClass, .approval, "the class comes from the shared model, never re-derived here")
             let model = try card(id, in: feed)
             XCTAssertEqual(InboxSwipeActions.leading(row, card: model), [.open], id)
             XCTAssertEqual(InboxSwipeActions.trailing(row, card: model), [], id)
@@ -112,6 +113,7 @@ final class InboxSwipeActionsTests: XCTestCase {
     func testReminderSwipes() throws {
         let feed = Seed.feed(now: now)
         let row = try entry("r104", in: feed)
+        XCTAssertEqual(row.cardClass, .reminder)
         let model = try card("r104", in: feed)
         XCTAssertEqual(InboxSwipeActions.leading(row, card: model), [.done])
         XCTAssertEqual(InboxSwipeActions.trailing(row, card: model), [.snooze])
@@ -128,7 +130,7 @@ final class InboxSwipeActionsTests: XCTestCase {
 
     /// A card that is neither an approval, a thread row nor a reminder: Mark as Read while unread (the tower has
     /// no unread verb, so a read card offers no Mark as Unread), Done only where the card's screen has Done.
-    func testReadCardOffersMarkUnread() throws {
+    func testReadCardOffersNoMarkUnread() throws {
         let feed = Seed.feed(now: now)
         let roundup = try entry(Seed.roundup, in: feed)
         let roundupCard = try card(Seed.roundup, in: feed)
@@ -205,6 +207,19 @@ final class InboxSwipeActionsTests: XCTestCase {
             entries(feed).filter { $0.cardID == Seed.waitingForMe }.contains { InboxSwipeActions.leading($0, card: noTyping).contains(.reply) },
             "Reply needs the typing grant"
         )
+    }
+
+    /// A row whose press is stuck keeps a way out on the row: Refresh while it goes or could not be confirmed, the
+    /// named Retry of the same action when it was not delivered; a refusal leaves the table's swipes live.
+    func testBlockedRowOffersItsWayOut() {
+        let done = ActRequest(requestID: "r", target: "o1", verb: .ref, params: ActParams(refKind: .inboxItem, refID: 7, refVerb: .resolve))
+        XCTAssertEqual(InboxSwipeActions.recovery(.busy(done)), .refresh)
+        XCTAssertEqual(InboxSwipeActions.recovery(.unknown), .refresh)
+        XCTAssertEqual(InboxSwipeActions.recovery(.refused("Not delivered", .outbox(actionID: "a1", done))),
+                       .retry(title: "Retry Done", .outbox(actionID: "a1", done)))
+        XCTAssertNil(InboxSwipeActions.recovery(.refused("Refused", .resend(done, dismiss: nil))))
+        XCTAssertNil(InboxSwipeActions.recovery(nil))
+        XCTAssertEqual(InboxRowRecovery.refresh.title, "Refresh")
     }
 
     func testSwipeTitlesAndTones() {

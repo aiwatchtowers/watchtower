@@ -109,7 +109,7 @@ extension ScreenshotTourTests {
             let model = card.map { InboxCardModel(card: $0, platform: .phone, grants: .all, blocksReadable: true, now: now) }
             if let row = model?.refRows.first {
                 frame.alone = AnyView(InboxReplySheet(
-                    center: center, cardID: waiting, row: row, place: "#acme-release",
+                    center: center, cardID: waiting, row: row,
                     text: "Signing off now — docs link is the only open item, fine to tag after colleague C's fix."
                 ))
             }

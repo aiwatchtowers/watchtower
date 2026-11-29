@@ -148,8 +148,7 @@ final class InboxTabWiringTests: XCTestCase {
         hub.transport.settle(actionID: "act-1", .applied(result: nil))
         await send.value
         XCTAssertFalse(center.hidden.isHidden(row.key), "a proposal keeps the row: it waits for the approval")
-        let detail = InboxRowDetailModel(row: row, document: try XCTUnwrap(Self.document(card)))
-        XCTAssertEqual(InboxText.replyIn(detail.place), "Reply in #acme-release")
+        XCTAssertEqual(InboxText.replyIn(""), "Reply", "the feed names no place: never \"Reply in \"")
     }
 
     func testMacOnlyActionsShowOnYourMac() throws {

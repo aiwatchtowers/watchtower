@@ -64,9 +64,9 @@ final class InboxListScreenTests: XCTestCase {
             MetaItem(text: "assistant · 30 min", tone: .secondary, role: .info)
         ])
         XCTAssertNil(approval.time, "an ask row's age is in its meta line")
-        // A thread row (mockup §5): the person as its title, the message as its description, no time of its own.
+        // A thread row (mockup §5): Go's row title whole, the message as its description, no time of its own.
         let thread = rows(waiting)[4]
-        XCTAssertEqual(thread.title, "Colleague A")
+        XCTAssertEqual(thread.title, "Colleague A in #acme-release")
         XCTAssertNil(thread.time)
         // Every waiting row's step is the waiting tone (mockup §5), the model's words kept.
         XCTAssertEqual(thread.metaItems, [

@@ -8,8 +8,6 @@ import WatchtowerSync
 struct InboxRecords: Sendable {
     var folders: [Data] = []
     var cards: [Data] = []
-    /// `inbox_brief_day-<date>`: the 7 newest past brief days, each the full day card (Inbox redesign C7).
-    var briefDays: [Data] = []
 }
 
 /// Where one `inbox_act` left the outbox (mobile Inbox spec §7): the hub applied it (its result), the hub refused it
@@ -73,6 +71,9 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     typealias Enqueue = @Sendable (_ request: ActRequest) async throws -> String
 
     private let records: @Sendable () throws -> InboxRecords
+    /// The `inbox_brief_day-<date>` payloads: the 7 newest past brief days, each the full day card (Inbox redesign
+    /// C7). Read on their own, never with the feed.
+    private let briefDayRecords: @Sendable () throws -> [Data]
     private let enqueue: Enqueue
     private let lock = NSLock()
     /// The press waiting for each action id.
@@ -86,8 +87,13 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     private var watchers: [UUID: AsyncThrowingStream<ChangedEvent, Error>.Continuation] = [:]
     private static let logger = Logger(subsystem: "WatchtowerMobile", category: "HubTransport")
 
-    init(records: @escaping @Sendable () throws -> InboxRecords, enqueue: @escaping Enqueue) {
+    init(
+        records: @escaping @Sendable () throws -> InboxRecords,
+        briefDays: @escaping @Sendable () throws -> [Data] = { [] },
+        enqueue: @escaping Enqueue
+    ) {
         self.records = records
+        briefDayRecords = briefDays
         self.enqueue = enqueue
     }
 
@@ -95,6 +101,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     convenience init(store: ReplicaStore, outbox: ActionOutbox) {
         self.init(
             records: { try Self.read(store) },
+            briefDays: { try store.reader.read { db in try store.payloads(of: .inboxBriefDay, from: db) } },
             enqueue: { request in
                 try await outbox.enqueue(kind: .inboxAct, entityRecordName: nil, params: try Self.wireParams(request))
             }
@@ -297,17 +304,21 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     /// Every Inbox record of `store`.
     static func read(_ store: ReplicaStore) throws -> InboxRecords {
         try store.reader.read { db in
-            InboxRecords(
-                folders: try store.payloads(of: .inboxFolder, from: db), cards: try store.payloads(of: .inboxCard, from: db),
-                briefDays: try store.payloads(of: .inboxBriefDay, from: db)
-            )
+            InboxRecords(folders: try store.payloads(of: .inboxFolder, from: db), cards: try store.payloads(of: .inboxCard, from: db))
         }
     }
 
     /// The past brief days the hub keeps for the phone, by date ("2026-11-27" of `brief-2026-11-27`). Records that
-    /// do not decode, or are not a day's card, are left out; nothing when the replica cannot be read.
+    /// do not decode, or are not a day's card, are left out and logged; a replica that cannot be read is logged and
+    /// gives none.
     func briefDays() -> [String: InboxCard] {
-        guard let payloads = try? records().briefDays else { return [:] }
+        let payloads: [Data]
+        do {
+            payloads = try briefDayRecords()
+        } catch {
+            Self.logger.error("inbox brief days not read: \(String(describing: type(of: error)), privacy: .public)")
+            return [:]
+        }
         var days: [String: InboxCard] = [:]
         for payload in payloads {
             guard let card = try? JSONDecoder().decode(InboxCard.self, from: payload), let date = InboxBriefHistory.date(of: card.id) else {

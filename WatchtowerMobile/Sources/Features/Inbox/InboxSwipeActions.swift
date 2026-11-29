@@ -15,6 +15,20 @@ enum InboxSwipePress {
     case send(@Sendable (String) -> ActRequest)
 }
 
+/// The way out of a row whose press is stuck (it goes, could not be confirmed, or was not delivered): Refresh, or
+/// the named Retry of that same action ("Retry Done", one request_id).
+enum InboxRowRecovery: Equatable {
+    case refresh
+    case retry(title: String, InboxRetry)
+
+    var title: String {
+        switch self {
+        case .refresh: InboxText.refresh
+        case let .retry(title, _): title
+        }
+    }
+}
+
 /// The list's swipe table (spec §3):
 ///
 /// | Row | leading | trailing |
@@ -96,6 +110,17 @@ enum InboxSwipeActions {
         rows.lazy.compactMap(center.rowState).first
     }
 
+    /// A blocked row's recovery (`InboxRowRecovery`), from its own press state: Refresh while a press goes or
+    /// could not be confirmed, the named Retry when it was not delivered; nil when the row's swipes are live (a
+    /// refusal included: a new press supersedes it).
+    static func recovery(_ state: InboxRowState?) -> InboxRowRecovery? {
+        switch state {
+        case .busy?, .unknown?: .refresh
+        case let .refused(_, retry)? where state?.isUndelivered == true: .retry(title: state?.retryTitle ?? InboxText.retry, retry)
+        case .refused?, nil: nil
+        }
+    }
+
     static func title(_ swipe: InboxSwipe) -> String {
         switch swipe {
         case .open: InboxText.openStep
@@ -115,18 +140,17 @@ enum InboxSwipeActions {
         }
     }
 
-    /// The entry's kind, read as the list model groups it: an exploded row is its ref row (nil once that row is
-    /// gone from the card); an approval or a proposal-carrying recipe card, then a due reminder, then any card.
+    /// The entry's kind: an exploded row is its ref row (nil once that row is gone from the card); else the class
+    /// the list model gave its card (`InboxListEntry.cardClass`).
     private static func row(_ entry: InboxListEntry, _ card: InboxCardModel) -> Row? {
         if let key = entry.refKey {
             return card.refRows.first { $0.key == key }.map(Row.thread)
         }
-        let raw = card.card
-        if raw.approval != nil || raw.cardKind == .approvalNative { return .approval }
-        if raw.cardKind == .reminder || raw.automation?.builtinID == "needs-approval" {
-            return .reminder(card.refRows.first { $0.facts.kind == .reminder })
+        switch entry.cardClass {
+        case .approval: return .approval
+        case .reminder: return .reminder(card.refRows.first { $0.facts.kind == .reminder })
+        case .other: return .card
         }
-        return .card
     }
 
     /// A reminder row's Done verb, when its menu has it.
@@ -135,8 +159,9 @@ enum InboxSwipeActions {
     }
 
     /// The tower marks it read: an artifact (`o<id>`) or a brief day. Opening a Watchman night or a legacy list
-    /// writes nothing there, so a read swipe would be refused.
-    private static func marksRead(_ card: InboxCard) -> Bool {
+    /// writes nothing there, so a read swipe would be refused. Opening such a card marks it read too
+    /// (`InboxCardDetailView.marksReadOnOpen`).
+    static func marksRead(_ card: InboxCard) -> Bool {
         card.cardKind == .artifact || card.legacy?.kind == .morningBrief
     }
 }

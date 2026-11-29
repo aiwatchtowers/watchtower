@@ -143,6 +143,7 @@ final class TowerTextInboxTests: XCTestCase {
         XCTAssertEqual(TowerText.thread, "Thread")
         XCTAssertEqual(TowerText.cancel, "Cancel")
         XCTAssertEqual(TowerText.replyIn("#acme-release"), "Reply in #acme-release")
+        XCTAssertEqual(TowerText.replyIn(""), "Reply", "never \"Reply in \" with no place")
         XCTAssertEqual(
             TowerText.replyNote,
             "The reply goes to Needs approval. Nothing is sent until you approve it there, on this phone or on the Mac."

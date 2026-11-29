@@ -132,22 +132,23 @@ extension DemoSeed {
 
         static let waitingRows = [
             WaitingRow(
-                id: 301, who: "Colleague A · #acme-release", text: "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.",
+                id: 301, who: "Colleague A in #acme-release", text: "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.",
                 age: "26 h", tone: "warning", trigger: "mention"),
             WaitingRow(
-                id: 302, who: "Colleague B · DM", text: "Quick one: are we keeping the old login page after 2.0?", age: "5 h", tone: "neutral",
+                id: 302, who: "Colleague B in a DM", text: "Quick one: are we keeping the old login page after 2.0?", age: "5 h", tone: "neutral",
                 trigger: "dm"),
             WaitingRow(
-                id: 303, who: "ACME-412 · Jira · mentioned you", text: "@owner which build fixed the login loop?", age: "3 h", tone: "neutral",
+                id: 303, who: "ACME-412 — mentioned you", text: "@owner which build fixed the login loop?", age: "3 h", tone: "neutral",
                 trigger: "jira_comment_mention"),
             WaitingRow(
-                id: 304, who: "partner@example.com · mail", text: "Contract renewal — need your answer this week", age: "1 h", tone: "neutral",
+                id: 304, who: "partner@example.com — Contract renewal", text: "Need your answer this week", age: "1 h", tone: "neutral",
                 trigger: "email_received")
         ]
 
         static var waitingBlocks: [[String: Any]] {
             [list(rows: waitingRows.map { row in
-                // As the Waiting for me recipe writes a row: who and where as its title, the message as its subtitle.
+                // As the Waiting for me recipe writes a row (`titleOf`): "<who> in #channel", "<who> in a DM", "<key> — …",
+                // "<address> — <subject>" as its title, the message as its subtitle.
                 ["title": row.who, "subtitle": row.text, "badge": ["text": row.age, "tone": row.tone], "link": "", "actions": [],
                  "ref": ["kind": "inbox_item", "id": row.id]]
             })]
