@@ -1,10 +1,12 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -33,6 +35,11 @@ const inboxRecordBudget = secure.MaxEnvelopeBytes - 4096
 // inboxFeedReuse is how long one build serves the other kinds: the kinds of
 // one cycle, never a later retry.
 const inboxFeedReuse = 5 * time.Second
+
+// briefDaysMaxAge is the oldest the remembered inbox_brief_day items may be
+// served at: a past day's plan or attention edited without moving the
+// History row is published within it.
+const briefDaysMaxAge = 10 * time.Minute
 
 // fallbackTitleChars caps the title of a card published in its fallback
 // form.
@@ -96,6 +103,19 @@ type inboxFeedCache struct {
 	feed    *api.Feed
 	builtAt time.Time
 	served  map[slices.Kind]bool
+
+	days briefDaysMemo
+}
+
+// briefDaysMemo is the last inbox_brief_day items and what they were built
+// for: the full diff every minute serves them again without a Day build
+// while the key holds and they are younger than briefDaysMaxAge. A failed
+// build leaves it empty.
+type briefDaysMemo struct {
+	mu      sync.Mutex
+	key     string
+	builtAt time.Time
+	items   []slices.Item
 }
 
 // take is the cycle's feed for k and the moment it was built at.
@@ -133,24 +153,47 @@ func (s inboxKindSource) Items(ctx context.Context) ([]slices.Item, error) {
 	case slices.KindInboxFolder:
 		return folderItems(feed)
 	case slices.KindInboxBriefDay:
-		return briefDayItems(ctx, s.c.build, feed, at)
+		return s.c.briefDayItems(ctx, feed, at)
 	default:
 		return cardItems(feed)
 	}
 }
 
-// briefDayItems are the inbox_brief_day records under root: one Day build
-// per date, outside any lock, at the root build's moment, so the days agree
-// with the root card's History. A date gone between the two reads is left
-// out; a failed build fails the kind.
-func briefDayItems(ctx context.Context, build InboxFeed, root *api.Feed, at time.Time) ([]slices.Item, error) {
+// briefDayItems are the inbox_brief_day records under root, the cycle's
+// root feed built at at: the remembered items while their key (at's date and
+// the History rows they cover, each date and read flag) holds and they are
+// younger than briefDaysMaxAge, else one Day build per date. A date gone
+// between the two reads is left out; a failed build fails the kind and
+// forgets the memo, so the next cycle builds again.
+func (c *inboxFeedCache) briefDayItems(ctx context.Context, root *api.Feed, at time.Time) ([]slices.Item, error) {
+	m := &c.days
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	brief, ok := rootBriefCard(root)
 	if !ok {
+		m.key, m.items = "", nil
 		return []slices.Item{}, nil
 	}
 	history := brief.Legacy.History
 	history = history[:min(len(history), PhoneBriefDays)]
-	folder := brief.FolderID
+	key := briefDaysKey(at, brief, history)
+	if age := at.Sub(m.builtAt); m.items != nil && m.key == key && age >= 0 && age < briefDaysMaxAge {
+		return cloneItems(m.items), nil
+	}
+	m.key, m.items = "", nil
+	items, err := buildBriefDays(ctx, c.build, brief.FolderID, history, at)
+	if err != nil {
+		return nil, err
+	}
+	m.key, m.builtAt, m.items = key, at, items
+	return cloneItems(items), nil
+}
+
+// buildBriefDays is one Day build per History date, narrowed to the brief
+// card's folder. The tower reads at its own clock and zone (towerInboxFeed
+// sends no Now and no TZ), as for the root feed, so the days agree with the
+// root card's History; Now is at for a builder that reads it.
+func buildBriefDays(ctx context.Context, build InboxFeed, folder int64, history []api.BriefDay, at time.Time) ([]slices.Item, error) {
 	var dates []string
 	cards := make([]api.Card, 0, len(history))
 	for _, h := range history {
@@ -175,6 +218,30 @@ func briefDayItems(ctx context.Context, build InboxFeed, root *api.Feed, at time
 		items[i].ID = dates[i]
 	}
 	return items, nil
+}
+
+// briefDaysKey is what the brief days were built for: at's date (the
+// hub's clock, the tower's zone in the daemon), the brief card's folder and
+// each History row's date and read flag.
+func briefDaysKey(at time.Time, brief api.Card, history []api.BriefDay) string {
+	var b strings.Builder
+	b.WriteString(at.Format("2006-01-02"))
+	b.WriteString("|" + strconv.FormatInt(brief.FolderID, 10))
+	for _, h := range history {
+		b.WriteString("|" + h.Date + ":" + strconv.FormatBool(h.Unread))
+	}
+	return b.String()
+}
+
+// cloneItems copies items and their payloads: the publisher owns what Items
+// returns, the memo keeps its own.
+func cloneItems(items []slices.Item) []slices.Item {
+	out := make([]slices.Item, len(items))
+	for i, it := range items {
+		it.Payload = bytes.Clone(it.Payload)
+		out[i] = it
+	}
+	return out
 }
 
 // rootBriefCard is the feed's Morning brief card: the root one (a root
@@ -226,8 +293,11 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 			return nil, err
 		}
 		if len(payload) > inboxRecordBudget && c.Legacy != nil {
-			// A long legacy list: its document (capped) stands alone.
-			c.Legacy = &api.LegacySection{Kind: c.Legacy.Kind, Items: []api.LegacyItem{}, Attention: []api.LegacyAttention{}}
+			// A long legacy list: its document (capped) stands alone. The
+			// brief's History page (at most 30 small rows) stays: the phone
+			// opens the inbox_brief_day records from it.
+			c.Legacy = &api.LegacySection{Kind: c.Legacy.Kind, Items: []api.LegacyItem{}, Attention: []api.LegacyAttention{},
+				History: c.Legacy.History, HistoryMore: c.Legacy.HistoryMore}
 			if payload, err = wire.Marshal(c); err != nil {
 				return nil, err
 			}

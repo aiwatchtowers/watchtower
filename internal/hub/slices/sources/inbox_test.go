@@ -305,6 +305,21 @@ func TestInboxSource_EveryRecordUnder900KB(t *testing.T) {
 			t.Fatalf("brief day %s: %s (%v)", date, c.ID, err)
 		}
 	}
+	// Today's card is past the budget too: trimmed, it still lists the
+	// History dates, the first seven being exactly the inbox_brief_day ones.
+	var today api.Card
+	if err := json.Unmarshal(briefCards["brief-2026-11-16"], &today); err != nil || today.Legacy == nil {
+		t.Fatalf("today's brief card: %v", err)
+	}
+	if len(today.Legacy.Items) != 0 || len(today.Legacy.Attention) != 0 || len(today.Legacy.History) != 8 {
+		t.Fatalf("today's trimmed card: %d items, %d attention, %d history",
+			len(today.Legacy.Items), len(today.Legacy.Attention), len(today.Legacy.History))
+	}
+	for _, h := range today.Legacy.History[:PhoneBriefDays] {
+		if days[h.Date] == nil {
+			t.Errorf("History lists %s, which has no inbox_brief_day record", h.Date)
+		}
+	}
 	if len(cards) < 40 || cards["ideas"] == nil || cards["tracks"] == nil {
 		t.Fatalf("%d cards, ideas %v, tracks %v", len(cards), cards["ideas"] != nil, cards["tracks"] != nil)
 	}

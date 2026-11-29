@@ -167,8 +167,9 @@ func TestInboxSource_ADayBuildFailureKeepsTheBriefDays(t *testing.T) {
 
 // TestInboxSource_BriefDaysAskThroughTheFeed: each day is inbox.feed's Day
 // request narrowed to the brief card's folder, clipped, without the Mac-only
-// card, at the root build's moment; one root build serves the cycle's three
-// kinds.
+// card, at the root build's moment (for a builder that reads Now; the
+// tower's own clock otherwise); one root build serves the cycle's three
+// kinds, and the next cycle with the same key builds no day.
 func TestInboxSource_BriefDaysAskThroughTheFeed(t *testing.T) {
 	d := db.OpenTestDB(t)
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
@@ -178,7 +179,8 @@ func TestInboxSource_BriefDaysAskThroughTheFeed(t *testing.T) {
 		asked = append(asked, o)
 		return inboxfeed.Build(ctx, d, o)
 	}
-	briefDayIDs(t, InboxSource(build, func() time.Time { return now }))
+	srcs := InboxSource(build, func() time.Time { return now })
+	briefDayIDs(t, srcs)
 	if len(asked) != 1+PhoneBriefDays {
 		t.Fatalf("%d builds, want one root and %d days", len(asked), PhoneBriefDays)
 	}
@@ -191,6 +193,77 @@ func TestInboxSource_BriefDaysAskThroughTheFeed(t *testing.T) {
 			t.Fatalf("day build %d: %+v", i, o)
 		}
 	}
+	asked = nil
+	if got := briefDayIDs(t, srcs); len(got) != PhoneBriefDays || len(asked) != 1 || asked[0].Day != "" {
+		t.Fatalf("second cycle: %d records, builds %+v", len(got), asked)
+	}
+}
+
+// dayBuildCounter is a builder over d that counts the Day builds and fails
+// those of the date fail names.
+type dayBuildCounter struct {
+	d    *db.DB
+	days int
+	fail string
+}
+
+func (b *dayBuildCounter) build(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
+	if o.Day != "" {
+		b.days++
+		if o.Day == b.fail {
+			return api.Feed{}, errors.New("database is locked")
+		}
+	}
+	return inboxfeed.Build(ctx, b.d, o)
+}
+
+// TestInboxSource_BriefDaysRememberedWhileTheKeyHolds: the minute's full
+// diff with nothing changed builds no day; a day's read flag flipping, the
+// memo passing briefDaysMaxAge, a failed build and the date changing at
+// midnight each build the seven again.
+func TestInboxSource_BriefDaysRememberedWhileTheKeyHolds(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	b := &dayBuildCounter{d: d}
+	srcs := InboxSource(b.build, func() time.Time { return now })
+	cycle := func(wantDays int, why string) {
+		t.Helper()
+		b.days = 0
+		if got := briefDayIDs(t, srcs); len(got) != PhoneBriefDays {
+			t.Fatalf("%s: records %v", why, got)
+		}
+		if b.days != wantDays {
+			t.Fatalf("%s: %d day builds, want %d", why, b.days, wantDays)
+		}
+	}
+	cycle(PhoneBriefDays, "first cycle")
+	now = now.Add(time.Minute)
+	cycle(0, "same key a minute later")
+
+	exec(t, d, `UPDATE briefings SET read_at = '2026-11-16T12:01:00Z' WHERE date = '2026-11-13'`)
+	cycle(PhoneBriefDays, "a read flag flipped")
+	now = now.Add(briefDaysMaxAge - 2*time.Minute)
+	cycle(0, "younger than the max age")
+	now = now.Add(2 * time.Minute)
+	cycle(PhoneBriefDays, "past the max age")
+
+	// A rebuild (another day read) that fails is not remembered: the next
+	// cycle, with the same key, builds again.
+	exec(t, d, `UPDATE briefings SET read_at = '2026-11-16T12:12:00Z' WHERE date = '2026-11-11'`)
+	b.fail = "2026-11-12"
+	if _, err := srcs[2].Items(context.Background()); err == nil {
+		t.Fatal("a failed day build answered")
+	}
+	b.fail = ""
+	cycle(PhoneBriefDays, "after a failed build")
+	cycle(0, "after the retry")
+
+	// Midnight with no write and no new root: the newest day stays the root
+	// card (no owner known, no placeholder), its History unchanged; the date
+	// alone moves the key.
+	now = time.Date(2026, 11, 17, 0, 0, 30, 0, time.UTC)
+	cycle(PhoneBriefDays, "midnight")
 }
 
 // TestInboxSource_BriefDaysRebuiltAfterRestart: a new source (the hub
