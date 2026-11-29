@@ -27,6 +27,17 @@ package enum CleanupRowState: Equatable, Sendable {
 /// LaunchServices entries and (session scope) its orphan processes, a
 /// branch with no worktree, a stale LaunchServices entry (§4.2), or a
 /// leftover git does not know (spec 2026-11-28 §1: one row per item).
+/// A line identified by an item's key (two leftovers may share a name).
+package struct CleanupNamedLine: Identifiable, Equatable, Sendable {
+    package var id: String
+    package var text: String
+
+    package init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
 package struct CleanupRow: Identifiable, Equatable, Sendable {
     /// The lead item's key (the worktree's, or the branch's).
     package var id: String
@@ -107,6 +118,9 @@ package struct CleanupScreenModel {
         /// orphans: what the footer counts.
         var counted: [Item]
         var keptReason: SessionCleanupReason?
+        /// The confirmation's name for a leftover: its name, with its
+        /// folder when leftovers need one to tell them apart.
+        var label = ""
     }
 
     private let entries: [Entry]
@@ -139,7 +153,11 @@ package struct CleanupScreenModel {
             extras.forEach { claimed.insert($0.key) }
             pairs[wt.key] = (branch, extras)
         }
-        let context = BuildContext(checking: checking, sizing: sizing, removing: removing, now: now)
+        let leftovers = live.filter { $0.kind == .leftover }
+        let context = BuildContext(
+            checking: checking, sizing: sizing, removing: removing, now: now,
+            qualifiesLeftovers: Self.qualifiesLeftovers(leftovers)
+        )
         entries = live.compactMap { item in
             if item.kind == .worktree {
                 let pair = pairs[item.key]
@@ -150,6 +168,13 @@ package struct CleanupScreenModel {
             if item.kind == .process || claimed.contains(item.key) { return nil }
             return context.entry(item, branch: nil, extras: [])
         }
+    }
+
+    /// Leftovers carry their folder (the repository they lie in) when two
+    /// share a name or they come from more than one folder of the bench.
+    private static func qualifiesLeftovers(_ leftovers: [Item]) -> Bool {
+        let folders = Set(leftovers.map(\.leftoverFolder).filter { !$0.isEmpty })
+        return folders.count > 1 || Set(leftovers.map(\.name)).count < leftovers.count
     }
 
     // MARK: Rows
@@ -191,6 +216,37 @@ package struct CleanupScreenModel {
         filters.kind != .leftovers
     }
 
+    /// The filters the screen shows: the **Leftovers** filter falls back to
+    /// **All** once a plan has no leftover (its segment is gone).
+    package func shownFilters(_ filters: CleanupFilters) -> CleanupFilters {
+        guard filters.kind == .leftovers, !hasLeftovers else { return filters }
+        var shown = filters
+        shown.kind = .all
+        return shown
+    }
+
+    /// **Select All That Can Go** (and ⌘A) works: not under the
+    /// **Leftovers** filter, where it could tick nothing (each leftover is
+    /// ticked by itself).
+    package static func canSelectAll(filters: CleanupFilters) -> Bool {
+        filters.kind != .leftovers
+    }
+
+    /// The plan's notes as the screen shows them, Go's words as they are
+    /// ("Couldn't read .claude/worktrees: …"), so a scan that could not
+    /// read a folder never looks like an ordinary empty list. Go's
+    /// subagent-records marker reads in words; blank notes are dropped.
+    package static func noteLines(_ notes: [String]) -> [String] {
+        notes.compactMap { note in
+            if note == SessionCleanupPlan.subagentRecordsUnreadableNote { return subagentRecordsNote }
+            let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+    }
+
+    package static let subagentRecordsNote =
+        "Claude Code's subagent records could not be read; nothing was adopted from them."
+
     package static let leftoverSectionTitle = "Not worktrees"
     package static let leftoverSectionSubtitle = "Folders and files git does not know"
     /// The section's line when the filters leave none of its rows.
@@ -202,11 +258,47 @@ package struct CleanupScreenModel {
     package static let formerWorktreeWarning =
         "Former worktrees have lost their git record; uncommitted changes in them cannot be checked."
 
-    /// The ticked leftovers' names, in plan order: the confirmation lists
-    /// them.
-    package func tickedLeftoverNames(for ticks: Set<String>) -> [String] {
-        chosen(ticks).filter { $0.row.kind == .leftover }.map(\.row.title)
+    /// The ticked leftovers' names, in plan order, with their folder when
+    /// names alone cannot tell them apart: the confirmation lists the first
+    /// `confirmationNameLimit`, then "and N more" (`more`), so Cancel and
+    /// Remove stay on screen. Each line is identified by its item's key.
+    package func tickedLeftovers(for ticks: Set<String>) -> (names: [CleanupNamedLine], more: String?) {
+        let all = chosen(ticks).filter { $0.row.kind == .leftover }
+            .map { CleanupNamedLine(id: $0.row.id, text: $0.label) }
+        let shown = Array(all.prefix(Self.confirmationNameLimit))
+        let rest = all.count - shown.count
+        return (shown, rest > 0 ? "and \(rest) more" : nil)
     }
+
+    /// The ticked rows that are leftovers and can be chosen.
+    package func tickedLeftoverIDs(_ ticks: Set<String>) -> Set<String> {
+        Set(chosen(ticks).filter { $0.row.kind == .leftover }.map(\.row.id))
+    }
+
+    /// How many ticked leftovers the confirmation names.
+    package static let confirmationNameLimit = 8
+
+    /// The confirmation's closing line. Each ticked item is checked again
+    /// right before it goes; the unsaved/unpushed guarantee is a worktree's
+    /// and a branch's only — a leftover's contents are unknown to git (a
+    /// former worktree's uncommitted changes cannot be checked).
+    package func confirmationMessage(for ticks: Set<String>) -> String {
+        let kinds = Set(chosen(ticks).map(\.row.kind))
+        let leftovers = kinds.contains(.leftover)
+        let gitItems = !kinds.subtracting([.leftover]).isEmpty
+        switch (leftovers, gitItems) {
+        case (true, false): return Self.leftoverOnlyMessage
+        case (true, true): return Self.mixedMessage
+        default: return Self.worktreeMessage
+        }
+    }
+
+    package static let worktreeMessage = "Each one is checked again right before it goes: anything with unsaved or "
+        + "unpushed work, or that changed since the check, is kept."
+    package static let leftoverOnlyMessage =
+        "Each one is checked again right before it goes: anything that changed since the check is kept."
+    package static let mixedMessage = "Each one is checked again right before it goes: anything that changed since "
+        + "the check is kept, and so is any worktree or branch with unsaved or unpushed work."
 
     /// The confirmation's warning lines under those names: the
     /// not-worktrees line when a leftover is ticked, then the former
@@ -338,7 +430,7 @@ package struct CleanupScreenModel {
             $0.action == .keep && sent.contains($0.key)
         }
         guard !kept.isEmpty else { return (freed, nil) }
-        let groups = grouped(kept.map { words($0) })
+        let groups = grouped(kept.map { words($0, applied: true) })
         let reasons = groups.count == 1
             ? groups[0].key
             : groups.map { "\($0.count) \($0.key)" }.joined(separator: ", ")
@@ -500,10 +592,10 @@ package struct CleanupScreenModel {
     /// The ticked worktrees' and leftovers' size: "~25 GB", "~12 GB, some
     /// sizes unknown", "size unknown"; nil when neither is ticked.
     private static func sizePart(_ chosen: [Entry]) -> String? {
-        let worktrees = chosen.filter { $0.row.kind.isSized }
-        guard !worktrees.isEmpty else { return nil }
-        let total = worktrees.reduce(Int64(0)) { $0 + ($1.row.bytes ?? 0) }
-        let unknown = worktrees.contains { $0.row.bytes == nil }
+        let sized = chosen.filter { $0.row.kind.isSized }
+        guard !sized.isEmpty else { return nil }
+        let total = sized.reduce(Int64(0)) { $0 + ($1.row.bytes ?? 0) }
+        let unknown = sized.contains { $0.row.bytes == nil }
         switch (unknown, total) {
         case (true, 0): return "size unknown"
         case (true, _): return "~\(Presentation.byteText(total)), some sizes unknown"
@@ -521,15 +613,16 @@ package struct CleanupScreenModel {
     }
 
     /// An item's reason in this screen's words. A leftover the apply's
-    /// re-check kept (`check_failed`: replaced, gone, listed as a worktree
-    /// now, its parent moved) reads "changed since the check" too.
-    static func words(_ item: SessionCleanupItem) -> String {
-        isRecheckedLeftover(item) ? words(.known(.moved)) : words(item.reason)
+    /// re-check kept (`check_failed` on a result row: replaced, gone,
+    /// listed as a worktree now, its parent moved) reads "changed since
+    /// the check"; a plan-time `check_failed` keeps "could not be checked".
+    static func words(_ item: SessionCleanupItem, applied: Bool) -> String {
+        isRecheckedLeftover(item, applied: applied) ? words(.known(.moved)) : words(item.reason)
     }
 
     /// A leftover kept by the apply's re-check: the changed state.
-    private static func isRecheckedLeftover(_ item: SessionCleanupItem) -> Bool {
-        item.kind == .leftover && item.reason == .known(.checkFailed)
+    private static func isRecheckedLeftover(_ item: SessionCleanupItem, applied: Bool) -> Bool {
+        applied && item.kind == .leftover && item.reason == .known(.checkFailed)
     }
 
     private static func summaryGroup(_ entry: Entry) -> String {
@@ -569,6 +662,7 @@ package struct CleanupScreenModel {
         var sizing: Set<String>
         var removing: Set<String>
         var now: Date
+        var qualifiesLeftovers: Bool
 
         private static let applyTimeReasons: Set<SessionCleanupReason.Code> = [
             .moved, .gitRefused, .notInPlan, .notAttempted, .worktreeKept, .bundleExists
@@ -615,11 +709,14 @@ package struct CleanupScreenModel {
             let state = state(item)
             let canChoose = state == .leftover && Self.sendable(item)
             let pending = checking.contains(item.key) || sizing.contains(item.key)
+            let title = item.name.isEmpty ? item.key : item.name
+            let folder = qualifiesLeftovers ? item.leftoverFolder : ""
             let row = CleanupRow(
                 id: item.key,
                 kind: .leftover,
-                title: item.name.isEmpty ? item.key : item.name,
-                subtitle: Self.leftoverTag(item.detail),
+                title: title,
+                subtitle: [Self.leftoverTag(item.detail), folder.isEmpty ? "" : "in \(folder)"]
+                    .filter { !$0.isEmpty }.joined(separator: " · "),
                 ownerText: Self.noOwner,
                 hasOwner: false,
                 origin: .none,
@@ -634,11 +731,13 @@ package struct CleanupScreenModel {
                 canChoose: canChoose,
                 applyKeys: canChoose ? [item.key] : []
             )
-            return Entry(row: row, counted: canChoose ? [item] : [], keptReason: item.reason)
+            let label = folder.isEmpty ? title : "\(title) (\(folder))"
+            return Entry(row: row, counted: canChoose ? [item] : [], keptReason: item.reason, label: label)
         }
 
         /// The row's tag: "folder", "file", "link", "former worktree",
-        /// "interrupted removal"; an unknown detail in words.
+        /// "interrupted removal"; none for a detail this build does not know
+        /// (never Go's words: a result row's detail is the re-check's).
         static func leftoverTag(_ detail: String) -> String {
             switch detail {
             case CleanupScreenModel.leftoverDir: "folder"
@@ -646,7 +745,7 @@ package struct CleanupScreenModel {
             case CleanupScreenModel.leftoverLink: "link"
             case CleanupScreenModel.leftoverFormerWorktree: "former worktree"
             case CleanupScreenModel.leftoverInterruptedRemoval: "interrupted removal"
-            default: detail.replacingOccurrences(of: "_", with: " ")
+            default: ""
             }
         }
 
@@ -661,11 +760,13 @@ package struct CleanupScreenModel {
                 if item.kind == .leftover { return .leftover }
                 return item.merged ? .merged : .pushed
             case .keep:
-                let chip = Self.capitalized(CleanupScreenModel.words(item))
+                let chip = Self.capitalized(CleanupScreenModel.words(item, applied: item.settledByApply))
                 if case let .known(code)? = item.reason, Self.applyTimeReasons.contains(code) {
                     return .changedSinceCheck(chip)
                 }
-                if CleanupScreenModel.isRecheckedLeftover(item) { return .changedSinceCheck(chip) }
+                if CleanupScreenModel.isRecheckedLeftover(item, applied: item.settledByApply) {
+                    return .changedSinceCheck(chip)
+                }
                 return .kept(chip)
             case .unknown:
                 return .kept("Unknown item")

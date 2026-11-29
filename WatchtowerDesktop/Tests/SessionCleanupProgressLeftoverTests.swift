@@ -70,4 +70,31 @@ final class SessionCleanupProgressLeftoverTests: XCTestCase {
         XCTAssertEqual(progress.removing.count, 1)
         XCTAssertTrue(progress.removing.allSatisfy { $0.hasPrefix("leftover:") })
     }
+
+    /// The ended run's notes reach the screen; a new listing clears them.
+    func testTheDonePlansNotesAreKept() throws {
+        let url = Self.fixture.deletingLastPathComponent().appendingPathComponent("leftover_plan.json")
+        var plan = try JSONDecoder().decode(SessionCleanupPlan.self, from: Data(contentsOf: url))
+        plan.notes = ["Couldn't read .claude/worktrees: permission denied"]
+        var progress = SessionCleanupProgress(runID: 1)
+        progress.absorbPlan(.done(plan), now: now)
+        XCTAssertEqual(progress.notes, plan.notes)
+        progress.absorbPlan(.listed([]), now: now)
+        XCTAssertEqual(progress.notes, [])
+        progress.absorbApply(.done(plan), applied: [])
+        XCTAssertEqual(progress.notes, plan.notes)
+    }
+
+    func testASettledLeftoverIsMarked() throws {
+        let events = try events()
+        guard case let .done(result)? = events.last else { return XCTFail("no done line") }
+        let ticked = try XCTUnwrap(result.items.first { $0.reason == .known(.checkFailed) })
+        var plan = ticked
+        plan.detail = "dir"
+        var progress = SessionCleanupProgress(runID: 1)
+        progress.items = [plan]
+        progress.absorbApply(.done(result), applied: [ticked.key])
+        XCTAssertEqual(progress.items.first?.settledByApply, true)
+        XCTAssertEqual(progress.items.first?.detail, "dir")
+    }
 }

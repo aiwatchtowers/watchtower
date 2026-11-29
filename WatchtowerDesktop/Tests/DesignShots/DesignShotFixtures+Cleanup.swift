@@ -22,6 +22,8 @@ enum CleanupShotFixtures {
         /// K's apply while it runs: the ticked leftovers being removed.
         case kBusy = "k-busy"
         case l, m
+        /// N: the leftover read failed; Go's note shows above the list.
+        case n
 
         /// The frame's height in the mockup (title row included).
         var height: CGFloat {
@@ -40,6 +42,7 @@ enum CleanupShotFixtures {
             case .kBusy: 520
             case .l: 340
             case .m: 400
+            case .n: 400
             }
         }
     }
@@ -50,8 +53,10 @@ enum CleanupShotFixtures {
         /// Frame B: the confirmation's title, drawn over the screen.
         var confirmation: String?
         /// Frame I: the ticked leftovers the confirmation lists.
-        var confirmationLeftovers: [String] = []
+        var confirmationLeftovers: [CleanupNamedLine] = []
+        var confirmationMore: String?
         var confirmationWarnings: [String] = []
+        var confirmationMessage = CleanupScreenModel.worktreeMessage
     }
 
     private static var poolPaths: [String] = []
@@ -102,7 +107,9 @@ enum CleanupShotFixtures {
                 ZStack(alignment: .top) {
                     Color.black.opacity(0.18)
                     CleanupConfirmSheet(title: title, leftovers: state.confirmationLeftovers,
-                                        warnings: state.confirmationWarnings) {}
+                                        moreLeftovers: state.confirmationMore,
+                                        warnings: state.confirmationWarnings,
+                                        message: state.confirmationMessage) {}
                         .background(Surface.detail, in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
                         .shadow(color: .black.opacity(0.3), radius: 20, y: 6)
                         .padding(.top, 90)
@@ -131,6 +138,7 @@ enum CleanupShotFixtures {
         case .kBusy: try leftoversRemoving()
         case .l: try planFailed()
         case .m: try noLeftoversMatch()
+        case .n: try leftoverReadFailed()
         }
     }
 
@@ -186,8 +194,12 @@ enum CleanupShotFixtures {
         let model = try XCTUnwrap(setup.vm.cleanupScreenModel(projectID: setup.projectID))
         var built = setup.built
         built.confirmation = model.confirmationTitle(for: model.liveTicks(ticks))
-        built.confirmationLeftovers = model.tickedLeftoverNames(for: model.liveTicks(ticks))
-        built.confirmationWarnings = model.leftoverWarnings(for: model.liveTicks(ticks))
+        let live = model.liveTicks(ticks)
+        let leftovers = model.tickedLeftovers(for: live)
+        built.confirmationLeftovers = leftovers.names
+        built.confirmationMore = leftovers.more
+        built.confirmationWarnings = model.leftoverWarnings(for: live)
+        built.confirmationMessage = model.confirmationMessage(for: live)
         return built
     }
 
@@ -266,6 +278,16 @@ enum CleanupShotFixtures {
         filters.kind = .leftovers
         filters.search = "node_modules"
         setup.vm.cleanupScreens[setup.projectID]?.filters = filters
+        return setup.built
+    }
+
+    /// N: `.claude/worktrees` could not be read: no section, Go's note
+    /// above the list.
+    private static func leftoverReadFailed() throws -> Built {
+        let setup = try Setup()
+        try setup.plan(leftoverWorktrees, notes: [
+            "Couldn't read .claude/worktrees: open \(root.dropLast()): permission denied"
+        ])
         return setup.built
     }
 
@@ -490,11 +512,11 @@ enum CleanupShotFixtures {
         }
 
         /// Opens the screen and lands a ready plan of `items`.
-        func plan(_ items: [[String: Any]], sessionID: Int64? = nil) throws {
+        func plan(_ items: [[String: Any]], sessionID: Int64? = nil, notes: [String] = []) throws {
             try open(sessionID: sessionID)
             let run = try run(0)
             run.send(listed(items))
-            run.send(done(items, mode: "plan"))
+            run.send(done(items, mode: "plan", notes: notes))
             run.finish()
             try spin("the plan") {
                 if case .ready = progress?.stage { return true }
@@ -525,7 +547,12 @@ enum CleanupShotFixtures {
         kind == "worktree" ? "worktree:\(root)\(name)" : "branch:\(name)"
     }
 
-    private static func leftoverKey(_ name: String) -> String { "leftover:\(root)\(name)" }
+    /// Go's shape, `leftover:<device>:<inode>:<path>`: a fixed device and an
+    /// inode made from the name (stable across runs, unlike `hashValue`).
+    private static func leftoverKey(_ name: String) -> String {
+        let inode = name.utf8.reduce(UInt32(7)) { $0 &* 31 &+ UInt32($1) }
+        return "leftover:16777232:\(inode):\(root)\(name)"
+    }
 
     /// A leftover under `.claude/worktrees/`: `detail` is Go's `dir`, `file`,
     /// `link` or `former_worktree`.
@@ -619,9 +646,10 @@ enum CleanupShotFixtures {
         line(["event": name, "item": item])
     }
 
-    private static func done(_ items: [[String: Any]], mode: String, removed: Int64 = 0) -> String {
+    private static func done(_ items: [[String: Any]], mode: String, removed: Int64 = 0, notes: [String] = []) -> String {
         line(["event": "done", "plan": [
-            "mode": mode, "sweep": true, "items": items, "removed_bytes": removed, "removed_bytes_known": true
+            "mode": mode, "sweep": true, "items": items, "removed_bytes": removed, "removed_bytes_known": true,
+            "notes": notes
         ] as [String: Any]])
     }
 }

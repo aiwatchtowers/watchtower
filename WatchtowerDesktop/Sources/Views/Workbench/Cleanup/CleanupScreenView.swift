@@ -90,6 +90,7 @@ struct CleanupScreenView: View {
                 )
                 .padding(.top, Spacing.cozy)
                 .padding(.bottom, Spacing.medium)
+                notes(progress)
                 if empty {
                     emptyState(model)
                 } else {
@@ -115,11 +116,41 @@ struct CleanupScreenView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .sheet(isPresented: $confirming) {
             let live = model.liveTicks(state.ticks)
+            let leftovers = model.tickedLeftovers(for: live)
             CleanupConfirmSheet(title: model.confirmationTitle(for: live),
-                                leftovers: model.tickedLeftoverNames(for: live),
-                                warnings: model.leftoverWarnings(for: live)) {
+                                leftovers: leftovers.names, moreLeftovers: leftovers.more,
+                                warnings: model.leftoverWarnings(for: live),
+                                message: model.confirmationMessage(for: live)) {
                 Task { await vm.applyCleanupScreen(projectID: projectID) }
             }
+        }
+        .onChange(of: state.needsConfirmation) { _, ask in
+            // Retry with a leftover ticked since the last confirmation.
+            guard ask else { return }
+            vm.cleanupScreens[projectID]?.needsConfirmation = false
+            confirming = true
+        }
+        .onChange(of: model.hasLeftovers) { _, has in
+            // A plan without leftovers: the Leftovers filter goes back to All.
+            if !has, state.filters.kind == .leftovers { vm.cleanupScreens[projectID]?.filters.kind = .all }
+        }
+    }
+
+    /// The run's notes (Go's words): a folder it could not read shows here,
+    /// above the list or the empty state.
+    @ViewBuilder
+    private func notes(_ progress: SessionCleanupProgress?) -> some View {
+        let lines = CleanupScreenModel.noteLines(progress?.notes ?? [])
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Label(line, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(Tone.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.bottom, Spacing.cozy)
         }
     }
 
@@ -163,12 +194,13 @@ struct CleanupScreenView: View {
     static let emptyCopyKey = "workbenchCleanup"
 
     private func list(_ model: CleanupScreenModel) -> some View {
-        let rows = model.rows(filters: state.filters, sort: state.sort, ascending: state.ascending)
-        let leftovers = model.leftoverRows(filters: state.filters, sort: state.sort, ascending: state.ascending)
+        let filters = model.shownFilters(state.filters)
+        let rows = model.rows(filters: filters, sort: state.sort, ascending: state.ascending)
+        let leftovers = model.leftoverRows(filters: filters, sort: state.sort, ascending: state.ascending)
         let shown = (canGoFolded ? [] : rows.canGo) + (keptFolded ? [] : rows.kept)
             + (leftoversFolded ? [] : leftovers)
-        let worktreeGroups = CleanupScreenModel.showsWorktreeGroups(filters: state.filters)
-        let leftoverSection = model.showsLeftoverSection(filters: state.filters)
+        let worktreeGroups = CleanupScreenModel.showsWorktreeGroups(filters: filters)
+        let leftoverSection = model.showsLeftoverSection(filters: filters)
         return VStack(spacing: 0) {
             CleanupColumnHeader(sort: binding(\.sort), ascending: binding(\.ascending))
             ScrollView {

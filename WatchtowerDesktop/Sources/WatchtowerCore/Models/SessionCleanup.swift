@@ -181,8 +181,30 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     package var branchKey: String
     /// A leftover's newest change (`modified_at`); nil when unknown.
     package var modifiedAt: Date?
+    /// The row is an apply's result laid over the plan row the owner saw
+    /// (`settled(over:)`); never decoded. A leftover kept by the apply's
+    /// re-check reads "changed since the check" only then — a plan-time
+    /// `check_failed` stays "could not be checked".
+    package var settledByApply = false
 
     package var id: String { key }
+
+    /// A leftover's absolute path, from its key
+    /// (`leftover:<device>:<inode>:<path>`); "" for any other kind or shape.
+    package var leftoverPath: String {
+        guard kind == .leftover, key.hasPrefix("leftover:") else { return "" }
+        let parts = key.dropFirst("leftover:".count).split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        return parts.count == 3 ? String(parts[2]) : ""
+    }
+
+    /// The folder (repository main checkout) a leftover lies in: the path
+    /// component before `.claude/worktrees`; "" when the key has none.
+    package var leftoverFolder: String {
+        let components = leftoverPath.split(separator: "/").map(String.init)
+        guard let at = components.lastIndex(of: ".claude"), at > 0,
+              at + 1 < components.count, components[at + 1] == "worktrees" else { return "" }
+        return components[at - 1]
+    }
 
     /// The key of the branch item this worktree goes with: `branchKey`, or
     /// from a CLI without it the one-folder key `branch:<branch>`. Never
@@ -203,13 +225,17 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     private static let worktreeKeyPrefix = "worktree:"
 
     /// An apply's result row over the row the owner saw (`plan`, same key).
-    /// A leftover's result keeps the plan row's tag, change time and (when
-    /// the result has none) size: on a result row Go's `detail` carries the
-    /// re-check's words ("replaced since the check"), and a kept leftover
-    /// is not measured again. Any other kind is the result row as it is.
+    /// A row Go names by its key (`not_in_plan`: the apply's evaluation
+    /// does not list it) keeps the plan row's name. A leftover's result
+    /// also keeps the plan row's tag, change time and (when the result has
+    /// none) size: on a result row Go's `detail` carries the re-check's
+    /// words ("replaced since the check"), and a kept leftover is not
+    /// measured again; it is marked `settledByApply`.
     package func settled(over plan: Self) -> Self {
-        guard kind == .leftover, plan.kind == .leftover else { return self }
         var item = self
+        if name.isEmpty || name == key { item.name = plan.name }
+        guard kind == .leftover, plan.kind == .leftover else { return item }
+        item.settledByApply = true
         item.detail = plan.detail
         item.modifiedAt = modifiedAt ?? plan.modifiedAt
         if !bytesKnown, plan.bytesKnown {

@@ -254,8 +254,10 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
     func testTheConfirmationListsTickedLeftoversWithTheWarning() throws {
         let m = model(try items())
         let worktree = try key("agent-live"), scratch = try key("scratch"), log = try key("build.log")
-        XCTAssertEqual(m.tickedLeftoverNames(for: [worktree, scratch, log]), ["build.log", "scratch"])
-        XCTAssertEqual(m.tickedLeftoverNames(for: [worktree]), [])
+        let ticked = m.tickedLeftovers(for: [worktree, scratch, log])
+        XCTAssertEqual(ticked.names, [CleanupNamedLine(id: log, text: "build.log"), CleanupNamedLine(id: scratch, text: "scratch")])
+        XCTAssertNil(ticked.more)
+        XCTAssertTrue(m.tickedLeftovers(for: [worktree]).names.isEmpty)
         XCTAssertEqual(m.leftoverWarnings(for: [worktree]), [])
         XCTAssertEqual(m.leftoverWarnings(for: [scratch, log]), ["These are not worktrees; their contents are deleted."])
         XCTAssertEqual(Model.leftoverWarning, "These are not worktrees; their contents are deleted.")
@@ -305,11 +307,132 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
         guard case let .done(result)? = try Self.goApplyStream().last else { return XCTFail("no done line") }
         let recheck = try XCTUnwrap(result.items.first { $0.reason == .known(.checkFailed) })
         let removed = try XCTUnwrap(result.items.first(where: \.done))
-        let row = leftovers(model([recheck])).first
+        var plan = try item("scratch")
+        plan.key = recheck.key
+        let row = leftovers(model([recheck.settled(over: plan)])).first
         XCTAssertEqual(row?.state, .changedSinceCheck("Changed since the check"))
         XCTAssertEqual(row?.canChoose, false)
         let text = Model.resultText(result, sent: [recheck.key, removed.key])
         XCTAssertEqual(text.freed, "Freed ~4.1 KB · removed 1 folder")
         XCTAssertEqual(text.kept, "kept 1 — changed since the check")
+    }
+
+    // MARK: Fix round 1
+
+    /// A plan-time `check_failed` (Go could not read a child) is a plain
+    /// keep; only an apply's settled result reads "changed since the check".
+    func testAPlanTimeCheckFailedLeftoverIsKeptNotChanged() throws {
+        var unreadable = try item("scratch")
+        unreadable.action = .keep
+        unreadable.reason = .known(.checkFailed)
+        XCTAssertEqual(leftovers(model([unreadable])).first?.state, .kept("Could not be checked"))
+        XCTAssertFalse(unreadable.settledByApply)
+        let settled = unreadable.settled(over: try item("scratch"))
+        XCTAssertTrue(settled.settledByApply)
+        XCTAssertEqual(leftovers(model([settled])).first?.state, .changedSinceCheck("Changed since the check"))
+    }
+
+    /// Two folders' leftovers of one name: identified by key, each row and
+    /// confirmation line carries its folder.
+    func testSameNamedLeftoversCarryTheirFolder() throws {
+        let scratch = try item("scratch")
+        XCTAssertEqual(scratch.leftoverFolder, "repo")
+        XCTAssertTrue(scratch.leftoverPath.hasSuffix("/repo/.claude/worktrees/scratch"))
+        var other = scratch
+        other.key = scratch.key.replacingOccurrences(of: "<ino9>", with: "<ino10>")
+            .replacingOccurrences(of: "/repo/", with: "/billing/")
+        let m = model([scratch, other])
+        let rows = leftovers(m)
+        XCTAssertEqual(rows.map(\.title), ["scratch", "scratch"])
+        XCTAssertEqual(Set(rows.map(\.subtitle)), ["folder · in repo", "folder · in billing"])
+        let ticked = m.tickedLeftovers(for: [scratch.key, other.key]).names
+        XCTAssertEqual(ticked.map(\.id), [scratch.key, other.key])
+        XCTAssertEqual(ticked.map(\.text), ["scratch (repo)", "scratch (billing)"])
+        // Different names in two folders of the bench: the folder shows too.
+        var log = try item("build.log")
+        log.key = log.key.replacingOccurrences(of: "/repo/", with: "/billing/")
+        XCTAssertEqual(leftovers(model([scratch, log])).map(\.subtitle), ["file · in billing", "folder · in repo"])
+        // One folder, distinct names: no qualifier (the Go fixture).
+        XCTAssertFalse(leftovers(model(try items())).contains { $0.subtitle.contains(" in ") })
+        // A key of another shape has no path and no folder.
+        XCTAssertEqual(try item("agent-live").leftoverPath, "")
+    }
+
+    func testTheConfirmationMessageKeepsTheGitGuaranteeForGitItemsOnly() throws {
+        let m = model(try items())
+        let worktree = try key("agent-live"), scratch = try key("scratch")
+        XCTAssertEqual(m.confirmationMessage(for: [worktree]),
+                       "Each one is checked again right before it goes: anything with unsaved or unpushed work, "
+                       + "or that changed since the check, is kept.")
+        XCTAssertEqual(m.confirmationMessage(for: [scratch]),
+                       "Each one is checked again right before it goes: anything that changed since the check is kept.")
+        XCTAssertEqual(m.confirmationMessage(for: [worktree, scratch]),
+                       "Each one is checked again right before it goes: anything that changed since the check is kept, "
+                       + "and so is any worktree or branch with unsaved or unpushed work.")
+        XCTAssertEqual(m.confirmationMessage(for: []), Model.worktreeMessage)
+    }
+
+    func testTheConfirmationNamesAtMostEightLeftovers() throws {
+        let base = try item("scratch")
+        let many = (1...11).map { index -> Item in
+            var copy = base
+            copy.key = base.key.replacingOccurrences(of: "scratch", with: "scratch-\(index)")
+            copy.name = "scratch-\(index)"
+            return copy
+        }
+        let ticked = model(many).tickedLeftovers(for: Set(many.map(\.key)))
+        XCTAssertEqual(ticked.names.count, 8)
+        XCTAssertEqual(ticked.names.map(\.text), (1...8).map { "scratch-\($0)" })
+        XCTAssertEqual(ticked.more, "and 3 more")
+        XCTAssertEqual(Model.confirmationNameLimit, 8)
+        XCTAssertNil(model(Array(many.prefix(8))).tickedLeftovers(for: Set(many.map(\.key))).more)
+    }
+
+    func testTheLeftoversFilterFallsBackToAllWithoutLeftovers() throws {
+        let none = model(try items().filter { $0.kind != .leftover })
+        XCTAssertEqual(none.shownFilters(filters(.leftovers, search: "x")), filters(.all, search: "x"))
+        let some = model(try items())
+        XCTAssertEqual(some.shownFilters(filters(.leftovers)), filters(.leftovers))
+        XCTAssertEqual(none.shownFilters(filters(.worktrees)), filters(.worktrees))
+    }
+
+    func testSelectAllIsOffUnderTheLeftoversFilter() {
+        XCTAssertFalse(Model.canSelectAll(filters: filters(.leftovers)))
+        XCTAssertTrue(Model.canSelectAll(filters: filters(.all)))
+        XCTAssertTrue(Model.canSelectAll(filters: filters(.worktrees)))
+    }
+
+    func testPlanNotesShowInGosWords() {
+        XCTAssertEqual(Model.noteLines([
+            "Couldn't read .claude/worktrees: permission denied", " ", SessionCleanupPlan.subagentRecordsUnreadableNote
+        ]), [
+            "Couldn't read .claude/worktrees: permission denied",
+            "Claude Code's subagent records could not be read; nothing was adopted from them."
+        ])
+        XCTAssertEqual(Model.noteLines([]), [])
+    }
+
+    /// Go names a `not_in_plan` row by its key: the plan row's name stays.
+    func testANotInPlanResultKeepsThePlanRowsName() throws {
+        let plan = try item("scratch")
+        var result = plan
+        result.name = plan.key
+        result.action = .keep
+        result.reason = .known(.notInPlan)
+        result.detail = ""
+        let settled = result.settled(over: plan)
+        XCTAssertEqual(settled.name, "scratch")
+        XCTAssertEqual(leftovers(model([settled])).first?.title, "scratch")
+        // A worktree row named by its key too.
+        let worktree = try item("agent-live")
+        var gone = worktree
+        gone.name = worktree.key
+        XCTAssertEqual(gone.settled(over: worktree).name, "agent-live")
+    }
+
+    func testAnUnknownDetailHasNoTag() throws {
+        var odd = try item("scratch")
+        odd.detail = "git lists a worktree there now"
+        XCTAssertEqual(leftovers(model([odd])).first?.subtitle, "")
     }
 }

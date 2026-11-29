@@ -81,6 +81,8 @@ struct SessionCleanupProgress: Equatable {
     /// Keys the running apply is removing now.
     var removing: Set<String> = []
     var stage: CleanupStage = .listing
+    /// The ended run's notes (`done.plan.notes`): what it could not read.
+    var notes: [String] = []
 
     /// A plan's event. `checked` of a key `listed` never named (a stale
     /// LaunchServices entry, a sweep's branch) is a new row.
@@ -90,6 +92,7 @@ struct SessionCleanupProgress: Equatable {
             items = listed
             checking = Set(listed.map(\.key))
             sizing = []
+            notes = []
         case let .checked(item):
             upsert(item)
             checking.remove(item.key)
@@ -102,6 +105,7 @@ struct SessionCleanupProgress: Equatable {
             sizing.remove(key)
         case let .done(plan):
             items = plan.items
+            notes = plan.notes
             checking = []
             sizing = []
             stage = .ready(at: now)
@@ -124,6 +128,7 @@ struct SessionCleanupProgress: Equatable {
             settle(item)
         case let .done(result):
             for item in result.items where item.done || applied.contains(item.key) { settle(item) }
+            notes = result.notes
             removing = []
             stage = .done(result)
         case .listed, .checked, .sized:

@@ -33,15 +33,15 @@ struct CleanupToolbar: View {
         .controlSize(.small)
     }
 
-    /// All, Worktrees, Branches, and Leftovers while the plan has one (or
-    /// the filter is still on it).
+    /// All, Worktrees, Branches, and Leftovers while the plan has one (the
+    /// filter falls back to All otherwise, `CleanupScreenModel.shownFilters`).
     private var kinds: [KitSegment<CleanupFilters.Kind>] {
         var segments = [
             KitSegment(value: CleanupFilters.Kind.all, title: "All"),
             KitSegment(value: .worktrees, title: "Worktrees"),
             KitSegment(value: .branches, title: "Branches")
         ]
-        if showsLeftovers || filters.kind == .leftovers {
+        if showsLeftovers {
             segments.append(KitSegment(value: .leftovers, title: "Leftovers"))
         }
         return segments

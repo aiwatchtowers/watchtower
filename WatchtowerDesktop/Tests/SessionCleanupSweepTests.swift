@@ -392,6 +392,70 @@ final class SessionCleanupSweepTests: XCTestCase {
         XCTAssertEqual(try readyPlan(cleanup).items.count, 4)
     }
 
+    // MARK: - Retry with leftovers (spec 2026-11-28 §1)
+
+    /// Go's own sweep plan with leftovers (`TestLeftoverPlanFixture`).
+    private func goLeftoverPlan() throws -> (data: Data, keys: [String: String]) {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repository root
+            .appendingPathComponent("internal/sessioncleanup/testdata/leftover_plan.json")
+        let data = try Data(contentsOf: url)
+        let plan = try JSONDecoder().decode(SessionCleanupPlan.self, from: data)
+        return (data, Dictionary(uniqueKeysWithValues: plan.items.filter { $0.kind != .branch }.map { ($0.name, $0.key) }))
+    }
+
+    /// A leftover ticked after a failed apply was never confirmed: Retry
+    /// opens the confirmation again instead of deleting it.
+    func testRetryAsksAgainForALeftoverTickedSinceTheConfirmation() async throws {
+        let (plan, keys) = try goLeftoverPlan()
+        let runner = RepliedCleanupStreamer(replies: [
+            .success(plan), .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "git missing")),
+            .success(SweepFixture.applied)
+        ])
+        let (vm, cleanup) = makeVM(runner)
+        await vm.openCleanupScreen(projectID: workbenchID).value
+        let scratch = try XCTUnwrap(keys["scratch"]), log = try XCTUnwrap(keys["build.log"])
+        tick(vm, [scratch])
+        let failed = await vm.applyCleanupScreen(projectID: workbenchID)
+        XCTAssertFalse(failed)
+        guard case .failed = cleanup.cleanupPhase(for: .workbench(workbenchID)) else { return XCTFail("expected a failure") }
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.confirmedTicks, [scratch])
+
+        tick(vm, [scratch, log])
+        vm.retryCleanup(projectID: workbenchID)
+
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, true)
+        XCTAssertEqual(applyCalls(runner).count, 1, "nothing applied without the owner's confirmation")
+    }
+
+    /// Retry sends the confirmed ticks only: a worktree ticked since stays.
+    func testRetrySendsOnlyTheConfirmedTicks() async throws {
+        let (plan, keys) = try goLeftoverPlan()
+        let runner = RepliedCleanupStreamer(replies: [
+            .success(plan), .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "git missing")),
+            .success(SweepFixture.applied)
+        ])
+        let (vm, cleanup) = makeVM(runner)
+        await vm.openCleanupScreen(projectID: workbenchID).value
+        let scratch = try XCTUnwrap(keys["scratch"]), worktree = try XCTUnwrap(keys["agent-live"])
+        tick(vm, [scratch])
+        _ = await vm.applyCleanupScreen(projectID: workbenchID)
+        tick(vm, [scratch, worktree])
+
+        vm.retryCleanup(projectID: workbenchID)
+        await until("the second apply") {
+            if case .done = cleanup.cleanupPhase(for: .workbench(self.workbenchID)) { return true }
+            return false
+        }
+
+        XCTAssertEqual(applyCalls(runner).count, 2)
+        XCTAssertEqual(applyCalls(runner)[1], applyCalls(runner)[0], "the confirmed leftover alone, again")
+        XCTAssertFalse(applyCalls(runner)[1].contains(worktree))
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
+    }
+
     // MARK: - Leaving the page
 
     /// The screen starts the plan, the page goes away: the plan runs on;
