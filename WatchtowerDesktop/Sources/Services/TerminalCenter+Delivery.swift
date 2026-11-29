@@ -305,10 +305,13 @@ extension TerminalCenter {
     /// Claude Code's spinner word on the session's screen now (`ClaudeSpinnerVerb`),
     /// for the Workchat live line (#2466). Display only. nil without a terminal,
     /// without the spinner, while the owner has scrolled the terminal back, or
-    /// while the session host's link is reconnecting or lost (`hostLinks`): the
-    /// screen is frozen then and must not name a later turn.
+    /// while the session host's link is reconnecting or lost (`hostLinks`), or
+    /// once the process no longer owns a live terminal (pid 0: not started, or
+    /// another window took the run over, which reports neither an exit nor a
+    /// lost link): the screen is frozen then and must not name a later turn.
     func spinnerVerb(sessionID: Int64) -> String? {
-        guard hostLinks[sessionID] == nil, let view = processes[sessionID]?.view as? PalettedTerminalView,
+        guard hostLinks[sessionID] == nil, let process = processes[sessionID], process.pid != 0,
+              let view = process.view as? PalettedTerminalView,
               let rows = view.screenRowsText() else { return nil }
         return ClaudeSpinnerVerb.verb(in: rows)
     }

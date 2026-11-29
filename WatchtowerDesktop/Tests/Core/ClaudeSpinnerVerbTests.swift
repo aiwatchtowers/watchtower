@@ -30,7 +30,10 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
             (" ✻ Brewing… (2h 1m · esc to interrupt)", "Brewing…"), // column 1
             ("✻ Pondering…", "Pondering…"), // the early-turn form, no status yet
             ("✻ Pondering…   ", "Pondering…"),
-            ("✻ Pondering… (12s", "Pondering…") // a narrow pane cuts the status
+            ("✻ Pondering… (12s", "Pondering…"), // a narrow pane cuts the status
+            ("✻ Pondering… (thinking)", "Pondering…"), // a narrow pane's status
+            ("✻ Pondering… (thinking · 12s)", "Pondering…"),
+            ("✻ Pondering… (12s · esc to…", "Pondering…") // cut after the status's own ellipsis
         ]
         for (line, verb) in samples {
             XCTAssertEqual(ClaudeSpinnerVerb.verb(line: line), verb, line)
@@ -44,6 +47,11 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
         XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Вжух… (esc to interrupt)"), "Вжух…")
         XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Checking (tests)… (12s · esc to interrupt)"), "Checking (tests)…")
         XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Checking (tests)…"), "Checking (tests)…")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Wait... for it… (3s)"), "Wait... for it…", "an ellipsis inside the word")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Wait… for it…"), "Wait… for it…")
+        XCTAssertNil(ClaudeSpinnerVerb.verb(line: "✻ Wait... for " + String(repeating: "a", count: ClaudeSpinnerVerb.maxLength) + "… (3s)"),
+                     "the length cap holds for a word with an inner ellipsis")
+        XCTAssertNil(ClaudeSpinnerVerb.verb(line: "✻ Wait... for it… (done)"), "and so does the status check")
     }
 
     func testOtherLinesAreNotTheSpinner() {
@@ -87,6 +95,28 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
         XCTAssertNil(ClaudeSpinnerVerb.verb(in: []), "an empty screen")
         XCTAssertNil(ClaudeSpinnerVerb.verb(in: promptBox), "the prompt box alone")
         XCTAssertNil(ClaudeSpinnerVerb.verb(in: ["• Working (3s • esc to interrupt)", "› ", ""]), "a Codex screen")
+    }
+
+    func testOnlyTheLiveBoxAtTheBottomAnchorsTheStatusArea() {
+        // A prompt box quoted earlier in the transcript, a stale spinner above it.
+        let quoted = ["✻ Stale… (1s · esc to interrupt)", ""] + promptBox.prefix(3) + [
+            "",
+            "⏺ That was the old prompt.",
+            "  ⎿  Read 3 lines",
+            "  ⎿  Read 4 lines",
+            "  ⎿  Read 5 lines",
+            "  ⎿  Read 6 lines",
+            ""
+        ]
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: quoted + ["✽ Noodling… (41s · esc to interrupt)", ""] + rulePrompt),
+                       "Noodling…", "the live spinner above the real box")
+        XCTAssertNil(ClaudeSpinnerVerb.verb(in: quoted + ["⏺ Done.", ""] + rulePrompt), "no live spinner")
+        XCTAssertNil(ClaudeSpinnerVerb.verb(in: quoted), "an old box and no live one: the last rows rule, no spinner there")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: quoted + ["✻ Pondering… (2s · esc to interrupt)"]), "Pondering…",
+                       "no live box: the last rows still count")
+        let footer = ["  ? for shortcuts", "  Context left until auto-compact: 9%", "  ⧉ In SessionFeed.swift", "  ✓ Update installed"]
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: ["✻ Pondering… (3s · esc to interrupt)", ""] + promptBox.prefix(3) + footer),
+                       "Pondering…", "hint rows under the live box")
     }
 
     func testTranscriptLinesHigherUpAreNeverTheWord() {

@@ -16,7 +16,7 @@ final class TerminalSpinnerVerbTests: XCTestCase {
 
     func testScreenRowsGiveTheSpinnerWordAndNoneWhenScrolledBack() {
         let history = (1...80).map { "line \($0)\r\n" }.joined()
-        let view = view(history + "✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> ")
+        let view = view(history + "✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────")
 
         XCTAssertEqual(view.screenRowsText().flatMap(ClaudeSpinnerVerb.verb(in:)), "Pondering…")
         view.scrollUp(lines: 10)

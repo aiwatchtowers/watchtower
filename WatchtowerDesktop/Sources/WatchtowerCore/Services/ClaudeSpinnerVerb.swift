@@ -6,13 +6,18 @@ import Foundation
 /// counts: the rows just above the prompt box (`statusArea`), never the
 /// transcript higher up. A line there counts with a spinner glyph in column 0
 /// or 1, a word ending in "…" (or "..."), and either nothing after it (the
-/// early-turn form) or a parenthesised status that names the interrupt key
-/// or starts with a time; anything else (the prompt box, a Codex screen) gives nil.
+/// early-turn form) or a parenthesised status that names the interrupt key,
+/// starts with a time or with "thinking" (a narrow pane's status); anything
+/// else (the prompt box, a Codex screen) gives nil.
 package enum ClaudeSpinnerVerb {
     /// A longer word is not a spinner verb: nil, the line keeps "Working…".
     package static let maxLength = 40
     /// Without a prompt box on screen, only this many bottom rows of the last block count.
     package static let fallbackRows = 3
+    /// The live prompt box is the input area: at most this many non-blank
+    /// rows (hints, mode, context left) may follow its bottom border. A box
+    /// with more under it is one quoted higher up in the transcript.
+    package static let footerRows = 4
     /// The glyphs Claude Code's spinner cycles through (macOS and other
     /// terminals), and `●`, its reduced-motion spinner.
     private static let glyphs: Set<Character> = ["·", "✢", "✳", "✶", "✻", "✽", "*", "∗", "✺", "✹", "✸", "✷", "●"]
@@ -25,9 +30,9 @@ package enum ClaudeSpinnerVerb {
     }
 
     /// The rows the spinner can be on: the block of non-blank rows directly
-    /// above Claude Code's prompt box (its top border or rule, then the `>`
-    /// line), blank rows between them skipped. Without a box, the last
-    /// `fallbackRows` rows of the bottom block.
+    /// above Claude Code's live prompt box (`promptBoxTop`), blank rows
+    /// between them skipped. Without a live box, the last `fallbackRows` rows
+    /// of the bottom block.
     package static func statusArea(_ lines: [String]) -> ArraySlice<String> {
         let top = promptBoxTop(lines)
         var end = top ?? lines.endIndex
@@ -55,9 +60,11 @@ package enum ClaudeSpinnerVerb {
         return verb + "…"
     }
 
-    /// The text before the first ellipsis and the text after it; nil unless
-    /// that ellipsis ends the word (the line ends, or its status opens, after it).
-    /// A word may hold parentheses: `Checking (tests)… (12s)`.
+    /// The text before the ellipsis that ends the word and the text after
+    /// it: the first ellipsis the line's end or its status ("(") follows. A
+    /// word may hold parentheses (`Checking (tests)… (12s)`) and an ellipsis
+    /// of its own (`Wait... for it… (3s)`). The first such one, not the last:
+    /// a status cut off after its own ellipsis (`(12s · esc to…`) stays the status.
     private static func splitAtEllipsis(_ text: Substring) -> (Substring, Substring)? {
         var index = text.startIndex
         while index < text.endIndex {
@@ -66,34 +73,47 @@ package enum ClaudeSpinnerVerb {
             if length > 0 {
                 let after = tail.dropFirst(length)
                 let next = after.drop(while: \.isWhitespace).first
-                return next == nil || next == "(" ? (text[..<index], after) : nil
+                if next == nil || next == "(" { return (text[..<index], after) }
             }
             index = text.index(after: index)
         }
         return nil
     }
 
-    /// The status after the word: "esc to interrupt" (any key) or a leading time ("12s", "1m 3s").
+    /// The status after the word: "esc to interrupt" (any key), a leading
+    /// time ("12s", "1m 3s") or a leading "thinking" (`(thinking)` in a narrow pane).
     private static func liveStatus(_ status: Substring) -> Bool {
         let text = status.trimmingCharacters(in: .whitespaces)
-        if text.lowercased().contains("to interrupt") { return true }
+        let lower = text.lowercased()
+        if lower.contains("to interrupt") || lower.hasPrefix("thinking") { return true }
         let digits = text.prefix(while: \.isNumber)
         guard !digits.isEmpty, let unit = text.dropFirst(digits.count).first else { return false }
         return "smh".contains(unit)
     }
 
-    /// The index of the prompt box's top row, bottom-most first: a border
-    /// (`╭…`) or a rule (`───`) with the `>` prompt line right under it.
+    /// The index of the live prompt box's top row: a border (`╭…`) or a
+    /// rule (`───`) with the `>` prompt line right under it, whose bottom
+    /// border (`╰…` or a rule) has at most `footerRows` non-blank rows after
+    /// it. nil when no box sits at the bottom of the screen.
     private static func promptBoxTop(_ lines: [String]) -> Int? {
         lines.indices.dropLast().last { index in
-            isBoxTop(lines[index]) && isPromptLine(lines[index + 1])
+            guard isBoxTop(lines[index]), isPromptLine(lines[index + 1]),
+                  let bottom = lines[(index + 2)...].firstIndex(where: isBoxBottom) else { return false }
+            return lines[(bottom + 1)...].filter { !isBlank($0) }.count <= footerRows
         }
     }
 
     private static func isBoxTop(_ line: String) -> Bool {
         let text = line.trimmingCharacters(in: .whitespaces)
-        return text.hasPrefix("╭") || (text.count >= 3 && text.allSatisfy(rule.contains))
+        return text.hasPrefix("╭") || isRule(text)
     }
+
+    private static func isBoxBottom(_ line: String) -> Bool {
+        let text = line.trimmingCharacters(in: .whitespaces)
+        return text.hasPrefix("╰") || isRule(text)
+    }
+
+    private static func isRule(_ text: String) -> Bool { text.count >= 3 && text.allSatisfy(rule.contains) }
 
     private static func isPromptLine(_ line: String) -> Bool {
         let text = line.trimmingCharacters(in: CharacterSet(charactersIn: "│┃").union(.whitespaces))

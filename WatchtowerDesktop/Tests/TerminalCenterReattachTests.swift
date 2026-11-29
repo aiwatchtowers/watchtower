@@ -684,7 +684,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         let (hosted, info) = try await attachedRun(row)
         await vm.loadSessions(projectID: row.projectID)
         let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
-        view.feedOutput(Array("✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> ".utf8)[...])
+        view.feedOutput(Array("✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────".utf8)[...])
         XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Pondering…")
         XCTAssertEqual(vm.spinnerVerb(sessionID: row.id), "Pondering…", "the store's reader for a Claude row")
         XCTAssertNil(center.spinnerVerb(sessionID: row.id + 1), "another session has no terminal")
@@ -703,8 +703,27 @@ final class TerminalCenterReattachTests: XCTestCase {
         try XCTUnwrap(transports.last).push(.json(.attached, info))
         XCTAssertNil(center.hostLinks[row.id])
         // The reattach repaints the screen; the agent's next frame names the word again.
-        view.feedOutput(Array("✻ Noodling… (14s · esc to interrupt)\r\n\r\n───────\r\n> ".utf8)[...])
+        view.feedOutput(Array("✻ Noodling… (14s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────".utf8)[...])
         XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Noodling…", "reattached")
+        hosted.detachFromHost()
+    }
+
+    /// #2466 verify round: another window taking the run over reports neither
+    /// an exit nor a lost link, but the screen left here is frozen: no word.
+    func testSpinnerWordIsNoneOnceAnotherWindowTookTheRunOver() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        let frame = "✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────\r\n"
+        view.feedOutput(Array(frame.utf8)[...])
+        XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Pondering…")
+
+        try XCTUnwrap(transports.last).push(.json(.error, SessionHostErrorMessage(message: SessionHostErrorMessage.takenOver)))
+        XCTAssertEqual(hosted.pid, 0, "taken over")
+        XCTAssertNil(center.hostLinks[row.id], "no lost link is reported")
+        XCTAssertTrue(exits.isEmpty, "nor an exit")
+        view.feedOutput(Array(frame.utf8)[...]) // the frozen screen still shows a spinner
+        XCTAssertNil(center.spinnerVerb(sessionID: row.id))
         hosted.detachFromHost()
     }
 
