@@ -221,10 +221,17 @@ func startOfLocalDay(day time.Time) time.Time {
 // localMidnight is the first instant of the date y-m-d in loc. Where a DST
 // change skips midnight (America/Santiago on 2026-09-06 starts at 01:00)
 // time.Date normalises 00:00 into the day before; step forward by the hour
-// until the date is the requested one.
+// until the civil date is the requested one. A date loc never had
+// (Pacific/Apia skipped 2011-12-30) gives the next day's first instant: the
+// first step past the requested date stops the walk.
 func localMidnight(y int, m time.Month, d int, loc *time.Location) time.Time {
+	want := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
-	for t.Day() != d {
+	for range 48 {
+		ty, tm, td := t.Date()
+		if !time.Date(ty, tm, td, 0, 0, 0, 0, time.UTC).Before(want) {
+			break
+		}
 		t = t.Add(time.Hour)
 	}
 	return t

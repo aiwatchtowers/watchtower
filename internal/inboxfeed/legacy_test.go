@@ -183,6 +183,21 @@ func TestLegacy_HistoryUnparseableTime(t *testing.T) {
 	}
 }
 
+// A date the zone never had (Pacific/Apia skipped 2011-12-30 moving to
+// UTC+14) starts at the next day's first instant, never a month later.
+func TestLocalMidnight_SkippedDate(t *testing.T) {
+	apia, err := time.LoadLocation("Pacific/Apia")
+	if err != nil {
+		t.Skipf("no zone data: %v", err)
+	}
+	if got := localMidnight(2011, time.December, 30, apia).UTC(); !got.Equal(time.Date(2011, 12, 30, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("Apia's 2011-12-30 starts at %s, want 2011-12-31 00:00 local (2011-12-30T10:00:00Z)", got)
+	}
+	if got := localMidnight(2011, time.December, 29, apia).UTC(); !got.Equal(time.Date(2011, 12, 29, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("Apia's 2011-12-29 starts at %s", got)
+	}
+}
+
 // History pages by HistoryBefore: 30 days a page, HistoryMore while an
 // older page exists, the boundary day never repeated (Review Focus 5).
 func TestLegacy_HistoryBeforePagesWithoutRepeat(t *testing.T) {
