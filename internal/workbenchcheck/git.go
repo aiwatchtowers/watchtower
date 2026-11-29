@@ -339,31 +339,34 @@ type branchTip struct {
 }
 
 // tipOf resolves ref to its commit; "" with known=true when ref does not
-// exist, known=false when git failed otherwise. A local branch whose ref
-// names no commit itself (an annotated tag written by hand) counts as not
-// existing, as the batch read always left it: never peeled toward a
-// verdict (#2484 review round 2). A remote-tracking ref is peeled.
+// exist, known=false when git failed otherwise. The ref is read once and
+// only that object id is peeled (an id never changes what it names, so a
+// branch moving in between cannot pass for a non-commit). A local branch
+// whose ref names no commit itself (an annotated tag written by hand) is
+// there yet no commit: known=false, so readBranchTip says unknown and never
+// falls back to origin's copy (#2484 review rounds 2–3). A remote-tracking
+// ref is peeled to its commit; one naming no commit at all is missing.
 func (g *gitState) tipOf(ctx context.Context, ref string) (sha string, known bool) {
-	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", ref)
 	switch {
 	case err == nil:
-		sha = strings.TrimSpace(out)
 	case code == 1 && ctx.Err() == nil: // --quiet: a missing ref exits 1
 		return "", true
 	default:
 		return "", false
 	}
-	if !strings.HasPrefix(ref, "refs/heads/") {
-		return sha, true
-	}
-	raw, _, err := g.git(ctx, "rev-parse", "--verify", "--quiet", ref)
+	id := strings.TrimSpace(out)
+	peeled, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", id+"^{commit}")
+	local := strings.HasPrefix(ref, "refs/heads/")
 	switch {
-	case err != nil:
-		return "", false
-	case strings.TrimSpace(raw) != sha:
-		return "", true
+	case err == nil && (!local || strings.TrimSpace(peeled) == id):
+		return strings.TrimSpace(peeled), true
+	case err == nil, code == 1 && ctx.Err() == nil && local:
+		return "", false // a local branch naming no commit
+	case code == 1 && ctx.Err() == nil:
+		return "", true // a remote-tracking ref naming no commit
 	}
-	return sha, true
+	return "", false
 }
 
 // branchRefs reads every local and origin branch — its commit, commit time

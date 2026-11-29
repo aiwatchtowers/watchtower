@@ -693,12 +693,14 @@ func TestNoLooseRef_Shapes(t *testing.T) {
 	// The extension counts only in a repository of format 1: a git that
 	// reads a format-0 repository ignores it, and the refs are files.
 	for config, wantErr := range map[string]bool{
-		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files\n":    true,
-		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = reftable\n": false,
-		"[core]\n\trepositoryformatversion = 0\n[extensions]\n\trefStorage = reftable\n": true,
-		"[extensions]\n\trefStorage = reftable\n":                                        true,
-		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = fancy\n":    true,
-		"[core]\n\trepositoryformatversion = x\n[extensions]\n\trefStorage = reftable\n": true,
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files\n":     true,
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = reftable\n":  false,
+		"[core]\n\trepositoryformatversion = 0\n[extensions]\n\trefStorage = reftable\n":  true,
+		"[extensions]\n\trefStorage = reftable\n":                                         true,
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = fancy\n":     true,
+		"[core]\n\trepositoryformatversion = x\n[extensions]\n\trefStorage = reftable\n":  true,
+		"[core]\n\trepositoryformatversion = 01\n[extensions]\n\trefStorage = reftable\n": false,
+		"[core]\n\trepositoryformatversion = +1\n[extensions]\n\trefStorage = reftable\n": false,
 	} {
 		writeFile(t, filepath.Join(common, "config"), config)
 		if err := r.noLooseRef(ctx, "refs/heads/file"); (err != nil) != wantErr {

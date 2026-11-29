@@ -282,28 +282,37 @@ func TestBranchMerge_RefToATagObject(t *testing.T) {
 }
 
 // A local branch whose ref names an annotated tag (the ref file written by
-// hand; git refuses such a branch) is missing in every read mode, as the
-// batch read always left it: it never moves toward a verdict a deletion
-// could follow (#2484 review round 2).
-func TestBranchMerge_LocalBranchToATagObjectIsMissing(t *testing.T) {
+// hand; git refuses such a branch) is there but is no commit: unknown in
+// every read mode, never read as absent — so origin's copy, merged, never
+// stands in for it (#2484 review rounds 2–3).
+func TestBranchMerge_LocalBranchToATagObjectIsUnknown(t *testing.T) {
 	dir := newFeatureRepo(t)
-	gitRun(t, dir, "tag", "-a", "-m", "t", "tg", "wt/merge")
+	gitRun(t, dir, "tag", "-a", "-m", "t", "tg", "wt/open")
 	tag := strings.TrimSpace(gitOut(t, dir, "rev-parse", "tg"))
 	if err := os.WriteFile(filepath.Join(dir, ".git", "refs", "heads", "tagged"), []byte(tag+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	for mode, refuse := range readModes() {
-		run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
-			if n == "git" && len(args) > 0 && refuse(args) {
-				return nil, 128, os.ErrPermission
+	check := func(when string) {
+		t.Helper()
+		for mode, refuse := range readModes() {
+			run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
+				if n == "git" && len(args) > 0 && refuse(args) {
+					return nil, 128, os.ErrPermission
+				}
+				return ExecRunner(ctx, d, in, n, args...)
 			}
-			return ExecRunner(ctx, d, in, n, args...)
-		}
-		if got := OpenRepositoryAgainst(ctx, dir, "feature", run).BranchMerge(ctx, "tagged"); got != BranchMissing {
-			t.Errorf("%s: %v, want missing", mode, got)
+			if got := OpenRepositoryAgainst(ctx, dir, "feature", run).BranchMerge(ctx, "tagged"); got != BranchUnknown {
+				t.Errorf("%s, %s: %v, want unknown", when, mode, got)
+			}
 		}
 	}
+	check("no origin copy")
+	gitRun(t, dir, "update-ref", "refs/remotes/origin/tagged", "wt/merge")
+	if got := OpenRepositoryAgainst(ctx, dir, "feature", nil).BranchMerge(ctx, "wt/merge"); got != BranchMerged {
+		t.Fatalf("origin's copy's commit: %v, want merged", got)
+	}
+	check("origin's copy merged")
 }
 
 // readModes are the three ways the merge check reads the branches: the

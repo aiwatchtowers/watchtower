@@ -525,7 +525,9 @@ func (r *repoState) refStorageIsReftable(ctx context.Context) (bool, error) {
 	case storage != "reftable":
 		return false, fmt.Errorf("unknown extensions.refStorage %q", storage)
 	}
-	format, set, err := r.configValue(ctx, "core.repositoryformatversion")
+	// As an integer, as git reads it ("01", "+1" are 1); a value git
+	// cannot read as one fails git: an error.
+	format, set, err := r.configValue(ctx, "core.repositoryformatversion", "--type=int")
 	switch {
 	case err != nil:
 		return false, err
@@ -538,9 +540,11 @@ func (r *repoState) refStorageIsReftable(ctx context.Context) (bool, error) {
 }
 
 // configValue is key's value in the common dir's own config file (`git
-// config --file`, no other scope); set false when git finds none (exit 1).
-func (r *repoState) configValue(ctx context.Context, key string) (string, bool, error) {
-	out, code, err := r.git.exitCode(ctx, r.folder, "config", "--file", filepath.Join(r.commonDir, "config"), "--get", key)
+// config --file`, no other scope, typed by flags); set false when git
+// finds none (exit 1).
+func (r *repoState) configValue(ctx context.Context, key string, flags ...string) (string, bool, error) {
+	args := append([]string{"config", "--file", filepath.Join(r.commonDir, "config")}, flags...)
+	out, code, err := r.git.exitCode(ctx, r.folder, append(args, "--get", key)...)
 	if err != nil || code == 1 {
 		return "", false, err
 	}

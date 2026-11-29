@@ -28,6 +28,12 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Files refs whatever the environment names: tests write loose refs
+	// and the repository format by hand, and a git before 2.45 has no
+	// --ref-format to ask for.
+	if err := os.Unsetenv("GIT_DEFAULT_REF_FORMAT"); err != nil {
+		panic(err)
+	}
 	gittest.DisableBackgroundGit()
 	if err := db.InitTestTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
