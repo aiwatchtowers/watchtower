@@ -42,7 +42,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-A plain new session, or **Work on It** on a card, starts in the folder. If a live agent already works in the folder, it starts in a new worktree instead. A worktree is a branch named `wt/<name>` under `.claude/worktrees/`, made from the folder's current commit without its uncommitted changes. The session shows at once and reads **Starting…** while its worktree is made.
+A plain new session, or **Work on It** on a card, starts in the folder, or in a new worktree if a live agent already works there. A worktree is a branch named `wt/<name>` under `.claude/worktrees/`, made from the folder's current commit without its uncommitted changes. The session shows at once and reads **Starting…** while its worktree is made.
 
 The new-session and **Work on It** menus offer **In This Folder** and **In Its Own Worktree**. If git cannot make a worktree, the session starts in the folder and says why.
 
@@ -81,7 +81,7 @@ A kept item shows its reason. Nothing is forced.
 
 ### What a delete cleans up
 
-Every session delete cleans up once its **Undo** bar goes away: the worktrees and branches the session and its agents created that are merged or pushed are removed without asking. The panel reads **Cleaning up 2 sessions…**, then a notice such as **Cleaned up “Fix login flow”: removed 3 worktrees and 12 branches (~2.1 GB).** shows for six seconds.
+Once a deleted session's **Undo** bar goes away, the merged or pushed worktrees and branches it and its agents created are removed without asking. The panel reads **Cleaning up 2 sessions…**, then a notice such as **Cleaned up “Fix login flow”: removed 3 worktrees and 12 branches (~2.1 GB).** shows for six seconds.
 
 - Kept on purpose, and named in the notice: uncommitted changes, unsaved ignored files, unpushed commits, a locked worktree (unless merged and idle 3 days), a git operation in progress, and branches when the default branch is unknown ("default branch unknown"). The session still goes.
 - If Claude Code's subagent records are unreadable, the notice says **Could not read the subagent records of “T” — check the Clean Up screen.**
@@ -105,7 +105,7 @@ changed: Idle worktrees outside any session now clean up too, locked merged ones
 action: nav:projects
 -->
 
-Within an hour after a session finishes, the daemon removes its merged or pushed worktrees and branches; it stops no process. One that ends without **finish_session** counts as finished after 24 hours idle. It retries hourly for 14 days. A session Watchtower put in a worktree cleans it up as soon as it exits on its own.
+Within an hour of a session's finish, the daemon removes its merged or pushed worktrees and branches; it stops no process. One that ends without **finish_session** counts as finished after 24 hours idle. It retries hourly for 14 days. A session Watchtower put in a worktree cleans it up as soon as it exits on its own.
 
 Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no session uses and nothing touched for 3 days is checked hourly and removed only when every cleanup check passes (a workbench folder, or a locked branch with no commits of its own, stays), at most 20 per repository an hour. A locked merged worktree goes too: it is unlocked just before removal and relocked if that fails. Half-removed ones are left to the Clean Up screen.
 
@@ -135,12 +135,12 @@ since: next
 action: nav:projects
 -->
 - Deleting a session (**Delete…**, the ✕ or ⌘⌫) cleans it up once its **Undo** bar goes away ([What a delete cleans up](#what-a-delete-cleans-up)).
-- **Clean Up…** in the row menu, or **Clean Up Old Worktrees…** in the title row's **…** menu, opens the **Clean Up** screen, which you can leave while a cleanup keeps working. From a row it shows that session's worktrees and branches under a "Session: …" chip; its ✕ widens it to the whole repository. From the menu it lists every worktree and branch, with an owner hint.
+- **Clean Up…** in the row menu, or **Clean Up Old Worktrees…** in the title row's **…** menu, opens the **Clean Up** screen; you can leave it while a cleanup runs. From a row it shows that session's worktrees and branches under a "Session: …" chip; its ✕ widens it to the whole repository. From the menu it lists every worktree and branch, with an owner hint.
 - Nothing is ticked at first. Tick rows, **⇧-click** for a range, or choose **Select All That Can Go** (⌘A, except in the search box); Esc clears the ticks. Narrow the list with search, **All / Worktrees / Branches / Leftovers**, an age, an owner and **Merged only**. A worktree's row includes its branch when that can go too.
-- **Not worktrees** lists folders and files in `.claude/worktrees/` that git does not know, with their size. Only you remove them, one tick each: **Select All That Can Go** skips them. A **former worktree** lost its git record, so its uncommitted changes cannot be checked; an **interrupted removal** is one a cleanup began. A link, a folder with its own git data, one in use or one changed in the last hour is kept.
+- **Clean Up Old Worktrees…** also lists, under **Not worktrees**, folders and files in `.claude/worktrees/` that git does not know, with their size; a session's Clean Up does not. Only you remove them, a tick each: **Select All That Can Go** skips them. A **former worktree** lost its git record, so its uncommitted changes can't be checked; an **interrupted removal** is one a cleanup began. A link, a folder with its own git data, one in use or one changed in the last hour is kept.
 - **Clean Up…** waits until every row is checked, asks once, then removes in the background: rows leave as they go, a bar reports "Freed ~X · removed …", and kept rows fold away with their reason.
 - Close it with **Clean Up ✕** or by picking a session. One cleanup runs per workbench at a time.
-- Once removable worktrees exceed 1 GB, a banner "Old worktrees use ~N GB." appears once, after the page has stayed open 30 seconds; its **Clean Up…** opens the screen.
+- Once removable worktrees exceed 1 GB, a banner "Old worktrees use ~N GB." appears once, after 30 seconds on the page; its **Clean Up…** opens the screen.
 
 ## When it's empty or wrong
 
