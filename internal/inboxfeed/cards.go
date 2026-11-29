@@ -249,6 +249,10 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 	if o.Living {
 		stamp = o.WrittenAt
 	}
+	var texts map[ref]rowText
+	if len(o.BlocksJSON) <= MaxBlocksBytes {
+		texts = rowTexts(o.BlocksJSON) // an oversized document sends none of its words
+	}
 	c := api.Card{
 		ID: OutputCardID(o.ID), FolderID: folder, CardKind: api.CardArtifact,
 		Title: cardTitle(o), SourceLine: sourceLine(o), Preview: Preview(o.Body),
@@ -257,7 +261,7 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 		Pinned:     s.waitingForMe.automationID != 0 && o.AutomationID == s.waitingForMe.automationID && waiting > 0,
 		Automation: &api.CardAutomation{ID: o.AutomationID, Name: o.Name, BuiltinID: o.BuiltinID, RunID: o.RunID},
 		Blocks:     o.BlocksJSON, Body: o.Body, Link: o.Link, ContentHash: o.ContentHash,
-		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs),
+		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs, texts),
 	}
 	if len(c.Blocks) > MaxBlocksBytes {
 		c.CardKind, c.Blocks, c.Actions = api.CardNotice, "", []api.CardAction{}

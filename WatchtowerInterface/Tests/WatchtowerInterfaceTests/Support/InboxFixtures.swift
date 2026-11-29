@@ -95,7 +95,7 @@ enum InboxFixtures {
     ) -> RefFacts {
         var facts = RefFacts(
             kind: kind, id: id, open: open, waits: waits, reply: reply, replyWaiting: false, link: "",
-            triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: ""
+            triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: ""
         )
         edit(&facts)
         return facts

@@ -143,7 +143,7 @@ extension DemoSeed {
         static var waitingRefs: [RefFacts] {
             waitingRows.map { row in
                 ref(.inboxItem, row.id, waits: row.id != 304, reply: row.id != 304, link: "https://example.com/acme/thread/\(row.id)",
-                    trigger: row.trigger)
+                    trigger: row.trigger, title: row.text, subtitle: row.who)
             }
         }
 
@@ -405,11 +405,13 @@ extension DemoSeed {
             link: String = "",
             trigger: String = "",
             ideaKind: String = "",
-            ideaStatus: String = ""
+            ideaStatus: String = "",
+            title: String = "",
+            subtitle: String = ""
         ) -> RefFacts {
             RefFacts(
                 kind: kind, id: id, open: true, waits: waits, reply: reply, replyWaiting: false, link: link, triggerType: trigger,
-                custom: false, linkedTargetID: 0, ideaKind: ideaKind, ideaStatus: ideaStatus
+                custom: false, linkedTargetID: 0, ideaKind: ideaKind, ideaStatus: ideaStatus, title: title, subtitle: subtitle
             )
         }
 

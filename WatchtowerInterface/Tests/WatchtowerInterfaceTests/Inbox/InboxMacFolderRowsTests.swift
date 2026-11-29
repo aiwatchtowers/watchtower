@@ -9,7 +9,7 @@ final class InboxMacFolderRowsTests: XCTestCase {
 
     private func ref(_ id: Int64, open: Bool = true, waits: Bool = true) -> RefFacts {
         RefFacts(kind: .inboxItem, id: id, open: open, waits: waits, reply: false, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
     }
 
     private func legacy(
