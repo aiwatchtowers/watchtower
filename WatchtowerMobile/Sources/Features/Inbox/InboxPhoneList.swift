@@ -1,0 +1,270 @@
+import Foundation
+import WatchtowerInterface
+
+/// The phone's Inbox list (Inbox redesign plan Task 13, mockup `final.html` §5): `InboxListModel`'s groups as the
+/// workbench's sessions list draws them — a caps header with its count over one plate of rows, Earlier folded
+/// until opened, a card's "▸ N more threads" after its fifth thread row. Groups, order, counts and words are the
+/// shared model's; this only lays them out for the phone.
+struct InboxPhoneList: Equatable {
+    /// Where the Earlier fold is remembered (`@AppStorage`).
+    static let earlierFoldedKey = "inbox.earlierFolded"
+
+    struct Section: Equatable, Identifiable {
+        let group: CardGroup
+        /// "Waiting for you", "Today", "Earlier".
+        let title: String
+        /// The header's number, folded rows included (`InboxListGroup.count`).
+        let count: Int
+        let tone: PhoneTone
+        /// Earlier under another group: its header opens and closes it.
+        let isFoldable: Bool
+        let isFolded: Bool
+        /// Empty while folded.
+        let items: [Item]
+
+        var id: String { title }
+    }
+
+    enum Item: Equatable, Identifiable {
+        case row(InboxPhoneRow)
+        case fold(Fold)
+
+        var id: String {
+            switch self {
+            case let .row(row): row.id
+            case let .fold(fold): "fold-\(fold.cardID)"
+            }
+        }
+    }
+
+    /// A card's thread fold (P3a): drawn after its last shown thread row; open, it stays to close the rows again.
+    struct Fold: Equatable {
+        let cardID: String
+        /// The rows past the fifth.
+        let count: Int
+        let isFolded: Bool
+
+        /// "▸ 3 more threads"; ▾ while open (the Mac's `PanelFoldButton`).
+        var label: String {
+            InboxPhoneText.threadFold(count, isFolded: isFolded)
+        }
+    }
+
+    let filter: InboxListFilter
+    /// The filter's name: "All", "Needs approval", a folder's title.
+    let title: String
+    let sections: [Section]
+    /// "4 more waiting — open on the Mac": waiting cards the hub's limit cut (`FolderMore.waiting`).
+    let waitingMoreLine: String?
+
+    /// `expanding`: the cards whose thread fold is open; `earlierFolded`: the remembered Earlier fold.
+    init(
+        feed: Feed,
+        filter: InboxListFilter,
+        hidden: InboxHiddenRows,
+        now: Date,
+        timeZone: TimeZone = .current,
+        expanding: Set<String>,
+        earlierFolded: Bool
+    ) {
+        let model = InboxListModel(
+            feed: feed, filter: filter, platform: .phone, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding
+        )
+        self.filter = filter
+        title = model.title
+        waitingMoreLine = model.waitingMoreLine
+        sections = model.groups.map { group in
+            // Earlier alone (a folder of old cards) stays open: a fold over everything would show an empty screen.
+            let foldable = group.group == .earlier && model.groups.count > 1
+            let folded = foldable && earlierFolded
+            return Section(
+                group: group.group, title: group.title, count: group.count,
+                tone: group.group == .waiting ? .waitingForYou : .secondary,
+                isFoldable: foldable, isFolded: folded,
+                items: folded ? [] : Self.items(group, expanding: expanding)
+            )
+        }
+    }
+
+    /// The rows in order, each card's fold after its last thread row: folded with the count it hides, or open
+    /// (the card in `expanding` with more than five thread rows) with the count it would hide.
+    private static func items(_ group: InboxListGroup, expanding: Set<String>) -> [Item] {
+        var items: [Item] = []
+        for (index, entry) in group.entries.enumerated() {
+            items.append(.row(InboxPhoneRow(entry)))
+            let next = group.entries.indices.contains(index + 1) ? group.entries[index + 1] : nil
+            guard entry.refKey != nil, next?.cardID != entry.cardID else { continue }
+            if let fold = group.folds.first(where: { $0.cardID == entry.cardID }) {
+                items.append(.fold(Fold(cardID: fold.cardID, count: fold.hidden, isFolded: true)))
+            } else if expanding.contains(entry.cardID) {
+                let threads = group.entries.filter { $0.cardID == entry.cardID && $0.refKey != nil }.count
+                if threads > InboxListModel.threadRowsShown {
+                    items.append(.fold(Fold(cardID: entry.cardID, count: threads - InboxListModel.threadRowsShown, isFolded: false)))
+                }
+            }
+        }
+        return items
+    }
+
+    var toneUses: [ToneUse] {
+        sections.flatMap { section in
+            [ToneUse(element: "inbox \(section.title) header", tone: section.tone, role: section.group == .waiting ? .waiting : .info)]
+                + section.items.flatMap { item -> [ToneUse] in
+                    guard case let .row(row) = item else { return [] }
+                    return row.toneUses
+                }
+        }
+    }
+}
+
+/// One row of the phone's list, in the sessions list's look (mockup §5): the dot (amber while it waits, filled
+/// blue unread, hollow read), the title, one meta line — the coloured next step or status first — the
+/// description, and a session row's time trailing.
+struct InboxPhoneRow: Equatable, Identifiable {
+    let id: String
+    let icon: FlatRowIcon
+    let title: String
+    let metaItems: [MetaItem]
+    /// A Today or Earlier row's "08:00" / "Nov 14"; nil on a waiting row, whose age is in its meta.
+    let time: String?
+    let detail: String
+    /// A thread row opens its row (P3), any other row its card.
+    let route: InboxRoute
+    private let isWaiting: Bool
+
+    init(_ entry: InboxListEntry) {
+        id = entry.id
+        title = entry.title
+        detail = entry.detail
+        isWaiting = entry.style == .ask
+        route = entry.refKey.map { .row(cardID: entry.cardID, row: $0) } ?? .card(entry.cardID)
+        switch entry.dot {
+        case .waiting: icon = .session(tone: .waitingForYou, isRing: false)
+        case .unread: icon = .session(tone: .blue, isRing: false)
+        case .read: icon = .session(tone: .secondary, isRing: true)
+        }
+        let tone = PhoneTone(entry.statusTone)
+        switch entry.style {
+        case .ask:
+            metaItems = [entry.nextStep.map { MetaItem(text: $0, tone: tone, role: .waiting) }, Self.secondary(entry.meta)]
+                .compactMap { $0 }
+            time = nil
+        case .session:
+            metaItems = [entry.status.flatMap { $0.isEmpty ? nil : MetaItem(text: $0, tone: tone, role: .status) }, Self.secondary(entry.historyLink)]
+                .compactMap { $0 }
+            time = entry.meta.isEmpty ? nil : entry.meta
+        }
+    }
+
+    private static func secondary(_ text: String?) -> MetaItem? {
+        guard let text, !text.isEmpty else { return nil }
+        return MetaItem(text: text, tone: .secondary, role: .info)
+    }
+
+    var toneUses: [ToneUse] {
+        var uses: [ToneUse] = []
+        if case let .session(tone, _) = icon {
+            uses.append(ToneUse(element: "inbox row \(id) dot", tone: tone, role: isWaiting ? .waiting : .status))
+        }
+        uses += metaItems.map { ToneUse(element: "inbox row \(id) \($0.text)", tone: $0.tone, role: $0.role) }
+        return uses
+    }
+}
+
+extension PhoneTone {
+    /// A shared Inbox hue (`InboxTone`, D10) on the phone: amber is the waiting orange; pink, which the phone has
+    /// not, reads purple.
+    init(_ tone: InboxTone) {
+        switch tone {
+        case .amber: self = .waitingForYou
+        case .blue: self = .blue
+        case .purple, .pink: self = .purple
+        case .green: self = .green
+        case .teal: self = .teal
+        case .tertiary: self = .secondary
+        }
+    }
+}
+
+/// The "All ▾" menu (mockup §5): All, Needs approval, Waiting for me, then the owner's shown folders three levels
+/// deep, each with its number — the waiting one (amber) while something waits, else the folder's cards.
+struct InboxFilterMenu: Equatable {
+    struct Item: Equatable, Identifiable {
+        let filter: InboxListFilter
+        let title: String
+        let symbol: String
+        /// The waiting rows while something waits, else the folder's cards.
+        let number: Int
+        let waits: Bool
+        /// 0 for the filters and the top folders; a subfolder is indented.
+        let depth: Int
+
+        var id: InboxListFilter { filter }
+    }
+
+    let items: [Item]
+
+    init(feed: Feed, hidden: InboxHiddenRows, now: Date) {
+        let root = InboxRootModel(feed: feed, platform: .phone)
+        func waiting(_ filter: InboxListFilter) -> Int {
+            InboxListModel(feed: feed, filter: filter, platform: .phone, hidden: hidden, now: now)
+                .groups.first { $0.group == .waiting }?.count ?? 0
+        }
+        let all = waiting(.all)
+        let mine = waiting(.waitingForMe)
+        var items = [
+            Item(filter: .all, title: InboxText.filterAll, symbol: "tray", number: all, waits: all > 0, depth: 0)
+        ]
+        if let approvals = root.rows.first(where: { $0.folder.kind == .approvals }) {
+            items.append(Self.item(approvals, filter: .needsApproval, symbol: "checkmark.circle"))
+        }
+        items.append(Item(filter: .waitingForMe, title: InboxText.waitingForMe, symbol: "quote.bubble", number: mine, waits: mine > 0, depth: 0))
+        func add(_ rows: [InboxFolderRow]) {
+            for row in rows where row.folder.kind != .approvals {
+                items.append(Self.item(row, filter: .folder(row.folder.id), symbol: row.folder.icon.isEmpty ? "folder" : row.folder.icon))
+                add(row.children)
+            }
+        }
+        add(root.rows)
+        self.items = items
+    }
+
+    /// `filter` while the menu still offers it; All once its folder is gone or hidden.
+    func shown(_ filter: InboxListFilter) -> InboxListFilter {
+        items.contains { $0.filter == filter } ? filter : .all
+    }
+
+    private static func item(_ row: InboxFolderRow, filter: InboxListFilter, symbol: String) -> Item {
+        let title = filter == .needsApproval ? InboxText.needsApproval : row.folder.title
+        return Item(
+            filter: filter, title: title, symbol: symbol, number: row.waiting > 0 ? row.waiting : row.count, waits: row.waiting > 0,
+            depth: row.depth
+        )
+    }
+}
+
+/// The cards whose thread fold is open (P3a), remembered on the phone as one string (`@AppStorage`): card ids, one
+/// per line. A card that left the feed drops out on the next change.
+enum InboxThreadFolds {
+    static let key = "inbox.expandedThreadFolds"
+
+    static func decode(_ raw: String) -> Set<String> {
+        Set(raw.split(separator: "\n").map(String.init))
+    }
+
+    static func encode(_ ids: Set<String>) -> String {
+        ids.sorted().joined(separator: "\n")
+    }
+
+    /// The open folds of cards still in the feed.
+    static func expanding(_ raw: String, feedIDs: Set<String>) -> Set<String> {
+        decode(raw).intersection(feedIDs)
+    }
+
+    /// `raw` with `cardID`'s fold opened or closed, and the cards no longer in the feed dropped.
+    static func toggled(_ cardID: String, in raw: String, feedIDs: Set<String>) -> String {
+        var ids = expanding(raw, feedIDs: feedIDs)
+        if ids.remove(cardID) == nil { ids.insert(cardID) }
+        return encode(ids)
+    }
+}

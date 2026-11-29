@@ -80,7 +80,11 @@ struct InboxCardDetailView: View {
 
     @ViewBuilder
     private func content(_ model: InboxCardModel) -> some View {
-        if let banner = model.unsupportedBanner {
+        if InboxCardRowModel.isDecision(model.card) {
+            // An approval or a reminder opened from the list (mockup final.html §5 "Card"): its decision card, with
+            // Approve and Reject (or Done and Snooze) as Needs approval draws them.
+            InboxApprovalCard(center: center, card: model, inputs: inputs).padding(.horizontal, Spacing.small)
+        } else if let banner = model.unsupportedBanner {
             Text(banner)
                 .font(TypeScale.meta)
                 .card()

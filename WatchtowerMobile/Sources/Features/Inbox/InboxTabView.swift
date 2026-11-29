@@ -150,16 +150,20 @@ struct InboxDestination: View {
     }
 }
 
-/// The root over one state (mockup §6): loading, empty, an older hub, the organization's policy, or the list.
+/// The root over one state (mockup §6): loading, empty, an older hub, the organization's policy, or the list
+/// with the "All ▾" menu trailing the title (Inbox redesign mockup final.html §5).
 struct InboxRootScreen: View {
     let center: InboxCenter
     let inputs: InboxInputs
+    @State private var filter: InboxListFilter = .all
 
     var body: some View {
         let state = InboxTabState.resolve(
             capability: inputs.capability, fetched: center.fetched, feed: center.feed, hubName: TowerText.label(inputs.hubName),
             macAway: inputs.macAway
         )
+        let menu = center.feed.map { InboxFilterMenu(feed: $0, hidden: center.hidden, now: inputs.now) }
+        let shown = menu?.shown(filter) ?? .all
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HubSwitcherChip(now: inputs.now).padding(.horizontal, Spacing.large)
@@ -173,7 +177,7 @@ struct InboxRootScreen: View {
                 switch state {
                 case .ready, .macAway:
                     if let feed = center.feed {
-                        InboxRootList(center: center, feed: feed, inputs: inputs)
+                        InboxRootList(center: center, feed: feed, inputs: inputs, filter: shown)
                     }
                 case .loading:
                     InboxStateMessage(state: state, spinner: true)
@@ -183,6 +187,51 @@ struct InboxRootScreen: View {
             }
             .padding(.bottom, Spacing.large)
         }
+        .toolbar {
+            if let menu, state.showsList {
+                ToolbarItem(placement: .topBarTrailing) {
+                    InboxFilterPicker(menu: menu, filter: Binding { shown } set: { filter = $0 })
+                }
+            }
+        }
+    }
+}
+
+extension InboxTabState {
+    /// The states that draw the list (and so its menu).
+    var showsList: Bool {
+        switch self {
+        case .ready, .macAway: true
+        default: false
+        }
+    }
+}
+
+/// "All ▾" (mockup final.html §5): the filters and the folders (a subfolder indented), each with its number, the
+/// chosen one checked.
+struct InboxFilterPicker: View {
+    let menu: InboxFilterMenu
+    @Binding var filter: InboxListFilter
+
+    var body: some View {
+        Menu {
+            Picker(selection: $filter) {
+                ForEach(menu.items) { item in
+                    Label(Self.title(item), systemImage: item.symbol).tag(item.filter)
+                }
+            } label: {
+                EmptyView()
+            }
+        } label: {
+            Text(InboxPhoneText.filterMenuLabel(menu.items.first { $0.filter == filter }?.title ?? InboxText.filterAll))
+                .font(TypeScale.rowTitle)
+        }
+    }
+
+    /// "Needs approval  4", "   QA".
+    static func title(_ item: InboxFilterMenu.Item) -> String {
+        let indent = String(repeating: "   ", count: item.depth)
+        return item.number > 0 ? "\(indent)\(item.title)  \(item.number)" : "\(indent)\(item.title)"
     }
 }
 
@@ -217,66 +266,155 @@ struct InboxStateMessage: View {
     }
 }
 
-/// The root's list (mockup §1, §6 Mac away): the outbox's Inbox lines, Needs approval, the owner's folders, then
-/// "Inbox" over the root's own entries.
+/// The root's list (mockup final.html §5, mobile Inbox mockup §6 Mac away): the outbox's Inbox lines, then the
+/// list under the chosen filter, and the line counting the cards that stayed on the Mac.
 struct InboxRootList: View {
     let center: InboxCenter
     let feed: Feed
     let inputs: InboxInputs
+    let filter: InboxListFilter
+    @AppStorage(InboxPhoneList.earlierFoldedKey) private var earlierFolded = true
+    @AppStorage(InboxThreadFolds.key) private var threadFolds = ""
 
     var body: some View {
-        let root = InboxRootModel(feed: feed, platform: .phone)
+        let list = InboxPhoneList(
+            feed: feed, filter: filter, hidden: center.hidden, now: inputs.now,
+            expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded
+        )
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
-            ForEach(root.rows, id: \.folder.id) { row in
-                if row.folder.kind == .approvals {
-                    NavigationLink(value: InboxRoute.folder(row.folder.id)) {
-                        InboxApprovalsRow(row: row, titles: approvalTitles(row.folder.id))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, Spacing.regular)
-                } else {
-                    InboxFolderLink(row: row)
-                }
+            if list.sections.isEmpty, list.waitingMoreLine == nil {
+                InboxFootnote(text: InboxPhoneText.filterEmpty).padding(.top, Spacing.large)
             }
-            if let rootID = root.rootFolderID {
-                let folder = InboxFolderModel(
-                    feed: feed, folderID: rootID, platform: .phone, hidden: center.hidden, now: inputs.now, grants: inputs.grants,
-                    blocksReadable: InboxCardDocument.readable
-                )
-                if !folder.cards.isEmpty {
-                    SectionHeader(InboxPhoneText.rootHeader)
-                }
-                InboxCardList(center: center, cards: folder.cards, inputs: inputs, showsPreview: false)
-                if let older = folder.olderLine {
-                    InboxFootnote(text: older)
-                }
+            InboxListView(center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds)
+            if let older = InboxListView.olderLine(feed: feed, filter: filter, hidden: center.hidden, now: inputs.now) {
+                InboxFootnote(text: older)
             }
         }
         .padding(.horizontal, Spacing.small)
     }
-
-    private func approvalTitles(_ folderID: Int64) -> [String] {
-        feed.cards.filter { $0.folderID == folderID && !center.hidden.isHidden($0.id) }.map { $0.approval?.title ?? $0.title }
-    }
 }
 
-/// Needs approval on the root (mockup §1): a waiting card with the first proposals and the orange count.
-struct InboxApprovalsRow: View {
-    let row: InboxFolderRow
-    let titles: [String]
+/// The list's groups (mockup final.html §5), as the workbench's sessions list draws its sections: a caps header
+/// with its count over one plate of rows; Earlier's header folds it; the hub's waiting cut line under Waiting for
+/// you. A row whose press the hub could not confirm shows Didn't confirm with Refresh in its place.
+struct InboxListView: View {
+    let center: InboxCenter
+    let feed: Feed
+    let list: InboxPhoneList
+    let inputs: InboxInputs
+    @Binding var earlierFolded: Bool
+    @Binding var threadFolds: String
 
     var body: some View {
-        FlatRow(icon: .symbol("checkmark", tone: PhoneTone.waitingForYou), title: InboxPhoneText.needsApproval, insets: EdgeInsets()) {
-            Text(InboxPhoneText.approvalsSummary(titles))
-        } trailing: {
-            InboxCount(number: row.waiting > 0 ? row.waiting : row.count, waits: true)
+        ForEach(list.sections) { section in
+            if section.isFoldable {
+                InboxFoldHeader(section: section) {
+                    withAnimation(Motion.toggle) { earlierFolded.toggle() }
+                }
+            } else {
+                SectionHeader(section.title, count: section.count, tone: section.tone)
+            }
+            if !section.items.isEmpty {
+                plate(section)
+            }
+            if section.group == .waiting, let more = list.waitingMoreLine {
+                InboxFootnote(text: more)
+            }
         }
-        .card(.waiting)
+        if !list.sections.contains(where: { $0.group == .waiting }), let more = list.waitingMoreLine {
+            InboxFootnote(text: more)
+        }
+    }
+
+    private func plate(_ section: InboxPhoneList.Section) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    CardRowDivider()
+                }
+                switch item {
+                case let .row(row):
+                    self.row(row)
+                case let .fold(fold):
+                    Button(fold.label) {
+                        let ids = Set(feed.cards.map(\.id))
+                        withAnimation(Motion.toggle) { threadFolds = InboxThreadFolds.toggled(fold.cardID, in: threadFolds, feedIDs: ids) }
+                    }
+                    .font(TypeScale.meta)
+                    .foregroundStyle(PhoneTone.blue.color)
+                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
+                    .padding(.leading, PhoneMetrics.iconColumn + Spacing.cozy)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .card(section.group == .waiting ? .waiting : .plain, padding: PhoneStateRow.plateInsets)
+    }
+
+    @ViewBuilder
+    private func row(_ row: InboxPhoneRow) -> some View {
+        if case let .card(id) = row.route, center.rowState(id) == .unknown, let card = model(id) {
+            InboxUnconfirmedCard(center: center, card: card, framed: false)
+        } else {
+            NavigationLink(value: row.route) {
+                PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems, time: row.time, detail: row.detail)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func model(_ id: String) -> InboxCardModel? {
+        feed.cards.first { $0.id == id }.map { card in
+            InboxCardModel(
+                card: card, platform: .phone, grants: inputs.grants, blocksReadable: InboxCardDocument.readable(card), now: inputs.now,
+                hidden: center.hidden
+            )
+        }
+    }
+
+    /// "42 older cards are on your Mac." under All (the root's) or a folder (its own); none under the other filters.
+    static func olderLine(feed: Feed, filter: InboxListFilter, hidden: InboxHiddenRows, now: Date) -> String? {
+        let folderID: Int64? = switch filter {
+        case .all: InboxRootModel(feed: feed, platform: .phone).rootFolderID
+        case let .folder(id): id
+        case .needsApproval, .waitingForMe: nil
+        }
+        return folderID.flatMap { InboxFolderModel(feed: feed, folderID: $0, platform: .phone, hidden: hidden, now: now).olderLine }
     }
 }
 
-/// An owner folder as a flat row: its icon, title, own count and a chevron.
+/// Earlier's header (mockup final.html §5 "EARLIER ▸ 9"): the caps title, and the count with the fold arrow; a tap
+/// opens or closes the group.
+struct InboxFoldHeader: View {
+    let section: InboxPhoneList.Section
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                Text(SectionHeader.displayText(section.title, style: .caps))
+                    .tracking(Tracking.caps)
+                    .foregroundStyle(section.tone.color)
+                Spacer(minLength: Spacing.regular)
+                Text(InboxPhoneText.earlierFold(section.count, isFolded: section.isFolded))
+                    .monospacedDigit()
+                    .fontWeight(.medium)
+                    .foregroundStyle(.secondary)
+            }
+            .font(TypeScale.capsHeader)
+            .padding(SectionHeader.insets)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(SectionHeader.spokenLabel(section.title, count: section.count))
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// An owner folder as a flat row: its icon, title, own count and a chevron (a folder's subfolders, mockup §1).
 struct InboxFolderLink: View {
     let row: InboxFolderRow
 
@@ -378,9 +516,11 @@ struct InboxCardRow: View {
 struct InboxUnconfirmedCard: View {
     let center: InboxCenter
     let card: InboxCardModel
+    /// On its own card; false inside a list's plate, which is the card.
+    var framed = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.compact) {
+        let content = VStack(alignment: .leading, spacing: Spacing.compact) {
             Text(InboxPhoneText.runNowTitle(card.card.automation?.name ?? card.title)).font(TypeScale.rowEmphasis)
             Text(card.sourceLine).font(TypeScale.meta).foregroundStyle(.secondary)
             Text(InboxText.didntConfirmPhone).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
@@ -388,8 +528,11 @@ struct InboxUnconfirmedCard: View {
                 .buttonStyle(PhoneArtifactButtonStyle(primary: false))
                 .padding(.top, Spacing.compact)
         }
-        .card()
-        .padding(.vertical, Spacing.compact)
+        if framed {
+            content.card().padding(.vertical, Spacing.compact)
+        } else {
+            content.frame(maxWidth: .infinity, alignment: .leading).padding(PhoneStateRow.insets)
+        }
     }
 }
 

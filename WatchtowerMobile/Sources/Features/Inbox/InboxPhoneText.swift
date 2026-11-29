@@ -12,8 +12,6 @@ typealias InboxCard = WatchtowerInterface.Card
 /// the shared models and `InboxText`. `InboxPhoneTextTests` pins each one.
 enum InboxPhoneText {
     static let tabTitle = "Inbox"
-    /// The root's caps header over its own entries.
-    static let rootHeader = "Inbox"
     static let needsApproval = "Needs approval"
     /// An `inbox_act` the outbox could not deliver.
     static func notDelivered(hub: String) -> String {
@@ -150,12 +148,23 @@ enum InboxPhoneText {
         }
     }
 
-    /// Needs approval's line on the root: the first two proposals, then how many more.
-    static func approvalsSummary(_ titles: [String]) -> String {
-        let shown = titles.prefix(2)
-        let rest = titles.count - shown.count
-        return (shown + (rest > 0 ? ["\(rest) more"] : [])).joined(separator: " · ")
+    /// The list's filter menu (mockup final.html §5): "All ▾", "Release acme 2.0 ▾".
+    static func filterMenuLabel(_ title: String) -> String {
+        "\(title) ▾"
     }
+
+    /// A card's thread fold (P3a): "▸ 3 more threads", "▸ 1 more thread"; ▾ while open.
+    static func threadFold(_ count: Int, isFolded: Bool) -> String {
+        "\(isFolded ? "▸" : "▾") \(count) \(count == 1 ? "more thread" : "more threads")"
+    }
+
+    /// The Earlier header's fold: "▸ 9"; ▾ while open.
+    static func earlierFold(_ count: Int, isFolded: Bool) -> String {
+        "\(isFolded ? "▸" : "▾") \(count)"
+    }
+
+    /// A filter that lists nothing (Needs approval or Waiting for me with nothing in them).
+    static let filterEmpty = "Nothing here right now."
 }
 
 /// How long a snooze lasts (the Mac's `InboxMessagePane.snoozeChoices`, the reminder's hour) and its `until`.

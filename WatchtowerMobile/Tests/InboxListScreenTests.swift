@@ -1,0 +1,217 @@
+import Foundation
+import WatchtowerInterface
+@testable import WatchtowerSync
+import XCTest
+@testable import WatchtowerMobile
+
+/// The phone's Inbox list (Inbox redesign plan Task 13, mockup `final.html` §5): the sessions-style groups over
+/// `InboxListModel`, the "All ▾" menu, an owner folder as the same list with a fixed filter, the hub's waiting cut
+/// line, the thread fold, and the routes the rows push.
+@MainActor
+final class InboxListScreenTests: XCTestCase {
+    typealias Seed = DemoSeed.Inbox
+
+    /// A fixed afternoon, so Today and Earlier never depend on when the test runs.
+    private let now: Date = {
+        var parts = DateComponents(year: 2026, month: 11, day: 28, hour: 15)
+        parts.timeZone = .current
+        return Calendar.current.date(from: parts) ?? Date(timeIntervalSince1970: 1_795_000_000)
+    }()
+
+    private func list(
+        _ feed: Feed,
+        _ filter: InboxListFilter = .all,
+        expanding: Set<String> = [],
+        earlierFolded: Bool = true
+    ) -> InboxPhoneList {
+        InboxPhoneList(feed: feed, filter: filter, hidden: InboxHiddenRows(), now: now, expanding: expanding, earlierFolded: earlierFolded)
+    }
+
+    /// The demo feed plus one root card from three days ago (Earlier).
+    private func feedWithEarlier() -> Feed {
+        var feed = Seed.feed(now: now)
+        let old = Seed.card(
+            "o950", Seed.rootID, .artifact, "Quarterly planning notes", source: "Planning notes", at: now.addingTimeInterval(-3 * 86_400),
+            preview: "Three goals for Q1"
+        )
+        feed.cards.append(old)
+        return feed
+    }
+
+    private func rows(_ section: InboxPhoneList.Section) -> [InboxPhoneRow] {
+        section.items.compactMap { if case let .row(row) = $0 { row } else { nil } }
+    }
+
+    func testRootDrawsGroupsAndFoldedEarlier() throws {
+        let folded = list(feedWithEarlier())
+        XCTAssertEqual(folded.sections.map(\.title), ["Waiting for you", "Today", "Earlier"])
+        XCTAssertEqual(folded.sections.map(\.count), [7, 4, 1], "4 approvals + 3 Waiting for me threads; the root's 4 cards of today")
+        XCTAssertEqual(folded.sections.map(\.tone), [.waitingForYou, .secondary, .secondary])
+
+        // P4: approvals, then the reminder, then the rest; a Waiting for me card is one row per waiting thread (P3).
+        let waiting = try XCTUnwrap(folded.sections.first)
+        XCTAssertEqual(rows(waiting).map(\.id), [
+            Seed.slackProposal, Seed.replyProposal, "a103", "r104",
+            "\(Seed.waitingForMe)#inbox_item:301", "\(Seed.waitingForMe)#inbox_item:302", "\(Seed.waitingForMe)#inbox_item:303"
+        ])
+        // The sessions look: dot, title, the coloured status line, the description; a session row's time trailing.
+        let approval = try XCTUnwrap(rows(waiting).first)
+        XCTAssertEqual(approval.icon, .session(tone: .waitingForYou, isRing: false))
+        XCTAssertEqual(approval.title, "Send a Slack message")
+        XCTAssertEqual(approval.metaItems, [
+            MetaItem(text: InboxText.approveOrReject, tone: .waitingForYou, role: .waiting),
+            MetaItem(text: "assistant · 30 min", tone: .secondary, role: .info)
+        ])
+        XCTAssertNil(approval.time, "an ask row's age is in its meta line")
+        let thread = rows(waiting)[4]
+        XCTAssertEqual(thread.title, "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.")
+        XCTAssertEqual(thread.metaItems.map(\.text), [InboxText.replyStep, "Slack"])
+        XCTAssertEqual(thread.detail, "Colleague A · #acme-release")
+
+        let today = folded.sections[1]
+        XCTAssertFalse(today.isFoldable)
+        let brief = try XCTUnwrap(rows(today).first { $0.id == Seed.brief })
+        XCTAssertEqual(brief.icon, .session(tone: .blue, isRing: false), "unread: a filled dot")
+        XCTAssertEqual(brief.metaItems, [MetaItem(text: InboxText.dailyBrief, tone: .blue, role: .status)])
+        XCTAssertEqual(brief.time, "08:02")
+        XCTAssertEqual(brief.detail, "2 meetings · 1 urgent")
+        let tracks = try XCTUnwrap(rows(today).first { $0.id == Seed.tracks })
+        XCTAssertEqual(tracks.icon, .session(tone: .secondary, isRing: true), "read: a hollow dot")
+
+        // Earlier is folded with its count shown ("EARLIER 1"); unfolded it lists its row.
+        let earlier = folded.sections[2]
+        XCTAssertTrue(earlier.isFoldable)
+        XCTAssertTrue(earlier.isFolded)
+        XCTAssertEqual(earlier.items, [])
+        let open = list(feedWithEarlier(), earlierFolded: false).sections[2]
+        XCTAssertFalse(open.isFolded)
+        XCTAssertEqual(rows(open).map(\.id), ["o950"])
+        XCTAssertEqual(InboxPhoneList.earlierFoldedKey, "inbox.earlierFolded")
+        // Earlier alone (a folder of old reports) is never folded away: the screen would be empty.
+        let reports = list(Seed.reportsFeed(now: now, more: 0), .folder(Seed.reportsID))
+        XCTAssertEqual(reports.sections.map(\.title), ["Earlier"])
+        XCTAssertEqual(reports.sections.map(\.isFolded), [false])
+        XCTAssertEqual(reports.sections.first.map { rows($0).map(\.id) }, [Seed.weeklyReport, "o902"])
+        XCTAssertFalse(folded.toneUses.contains { $0.tone == .waitingForYou && !$0.isWaitingOrAsk }, "orange only on waiting rows")
+    }
+
+    func testAllMenuNamesFiltersAndFolders() {
+        var feed = Seed.feed(now: now)
+        // Go's Waiting for me card carries its built-in automation (P2).
+        feed.cards = feed.cards.map { card in
+            var card = card
+            if card.id == Seed.waitingForMe {
+                card.automation = CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 0)
+            }
+            return card
+        }
+        let menu = InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now)
+        XCTAssertEqual(menu.items.map(\.title), ["All", "Needs approval", "Waiting for me", "Release acme 2.0", "QA", "Blockers", "Team"])
+        XCTAssertEqual(menu.items.map(\.filter), [
+            .all, .needsApproval, .waitingForMe, .folder(Seed.releaseID), .folder(Seed.qaID), .folder(Seed.blockersID), .folder(Seed.teamID)
+        ])
+        XCTAssertEqual(menu.items.map(\.number), [7, 4, 3, 2, 0, 1, 0])
+        XCTAssertEqual(menu.items.map(\.waits), [true, true, true, false, false, false, false], "amber only for what waits")
+        XCTAssertEqual(menu.items.map(\.depth), [0, 0, 0, 0, 1, 0, 0])
+        XCTAssertEqual(menu.items.map(\.symbol), ["tray", "checkmark.circle", "quote.bubble", "flag", "testtube.2", "shippingbox", "person.2"])
+        XCTAssertEqual(InboxPhoneText.filterMenuLabel("All"), "All ▾")
+
+        // A hidden folder (and what is under it) is not on the menu.
+        var hidden = feed
+        hidden.folders = hidden.folders.map { folder in
+            var folder = folder
+            if folder.id == Seed.releaseID { folder.hidden = true }
+            return folder
+        }
+        let hiddenMenu = InboxFilterMenu(feed: hidden, hidden: InboxHiddenRows(), now: now)
+        XCTAssertEqual(hiddenMenu.items.map(\.title), ["All", "Needs approval", "Waiting for me", "Blockers", "Team"])
+        XCTAssertEqual(hiddenMenu.shown(.folder(Seed.releaseID)), .all, "a chosen folder that went hidden falls back to All")
+        XCTAssertEqual(hiddenMenu.shown(.folder(Seed.blockersID)), .folder(Seed.blockersID))
+        XCTAssertEqual(InboxFilterPicker.title(menu.items[1]), "Needs approval  4")
+        XCTAssertEqual(InboxFilterPicker.title(menu.items[4]), "   QA")
+    }
+
+    func testFolderRouteOpensFilteredList() {
+        let feed = Seed.feed(now: now)
+        let routed = InboxFolderView.list(
+            feed: feed, folderID: Seed.releaseID, hidden: InboxHiddenRows(), now: now, expanding: [], earlierFolded: true
+        )
+        XCTAssertEqual(routed.filter, .folder(Seed.releaseID))
+        XCTAssertEqual(routed.title, "Release acme 2.0")
+        XCTAssertEqual(routed.sections.map(\.title), ["Today"])
+        XCTAssertEqual(routed.sections.first.map { rows($0).map(\.id) }, [Seed.checklist, "o207"])
+        XCTAssertEqual(routed, list(feed, .folder(Seed.releaseID)), "the route draws what the menu's folder draws")
+        // A folder lists only its own cards: the root's are not there.
+        XCTAssertFalse(routed.sections.flatMap { rows($0) }.contains { $0.id == Seed.brief })
+        // Needs approval keeps its decision cards (mockup §3), drawn by the folder screen rather than the list.
+        XCTAssertTrue(InboxFolderView.drawsDecisionCards(feed: feed, folderID: Seed.approvalsID))
+        XCTAssertFalse(InboxFolderView.drawsDecisionCards(feed: feed, folderID: Seed.releaseID))
+    }
+
+    func testWaitingMoreLine() throws {
+        // The hub's 300-card limit cut 290 of the root's cards, 4 of which wait.
+        var feed = Seed.feed(now: now)
+        feed.more = [FolderMore(folderID: Seed.rootID, count: 290, group: "", waiting: 4)]
+        let assembled = try HubTransport.assemble(try FakeInboxHub.records(feed))
+        XCTAssertEqual(assembled.more, [FolderMore(folderID: Seed.rootID, count: 290, group: "", waiting: 4)])
+        XCTAssertEqual(list(assembled).waitingMoreLine, "4 more waiting — open on the Mac")
+        XCTAssertEqual(list(assembled, .waitingForMe).waitingMoreLine, "More waiting items not shown — open on the Mac")
+        XCTAssertNil(list(assembled, .folder(Seed.releaseID)).waitingMoreLine, "the cut is the root's, not this folder's")
+        XCTAssertNil(list(Seed.feed(now: now)).waitingMoreLine, "nothing cut, no line")
+    }
+
+    /// One Waiting for me card with `count` waiting threads.
+    private func threadsFeed(_ count: Int) -> Feed {
+        let refs = (1...count).map { n in
+            Seed.ref(
+                .inboxItem, Int64(n), waits: true, reply: true, trigger: "mention", title: "Question \(n)", subtitle: "Colleague A · #acme"
+            )
+        }
+        let card = Seed.card(
+            "o1", Seed.rootID, .artifact, "Waiting for me", source: "Waiting for me", at: now.addingTimeInterval(-600), waiting: count, refs: refs
+        )
+        let root = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 1, waiting: count)
+        return Feed(v: 1, builtAt: "", folders: [root], cards: [card])
+    }
+
+    func testThreadFoldOnThePhone() throws {
+        let feed = threadsFeed(8)
+        let folded = try XCTUnwrap(list(feed).sections.first)
+        XCTAssertEqual(folded.count, 8)
+        XCTAssertEqual(folded.items.count, 6, "5 thread rows, then the fold")
+        XCTAssertEqual(rows(folded).map(\.title), (1...5).map { "Question \($0)" })
+        let fold = InboxPhoneList.Fold(cardID: "o1", count: 3, isFolded: true)
+        XCTAssertEqual(folded.items.last, .fold(fold))
+        XCTAssertEqual(fold.label, "▸ 3 more threads")
+
+        // Expanded in place: every row, then the fold to close it again; the header count is unchanged.
+        let expanded = try XCTUnwrap(list(feed, expanding: ["o1"]).sections.first)
+        XCTAssertEqual(expanded.count, 8)
+        XCTAssertEqual(rows(expanded).map(\.title), (1...8).map { "Question \($0)" })
+        XCTAssertEqual(expanded.items.last, .fold(InboxPhoneList.Fold(cardID: "o1", count: 3, isFolded: false)))
+        XCTAssertEqual(InboxPhoneList.Fold(cardID: "o1", count: 3, isFolded: false).label, "▾ 3 more threads")
+        XCTAssertEqual(InboxPhoneList.Fold(cardID: "o1", count: 1, isFolded: true).label, "▸ 1 more thread")
+        XCTAssertNil(try XCTUnwrap(list(threadsFeed(5)).sections.first).items.first { if case .fold = $0 { true } else { false } })
+
+        // The open folds are remembered per card (`inbox.expandedThreadFolds`); a card that left the feed drops out.
+        XCTAssertEqual(InboxThreadFolds.key, "inbox.expandedThreadFolds")
+        let opened = InboxThreadFolds.toggled("o1", in: InboxThreadFolds.encode(["gone"]), feedIDs: ["o1"])
+        XCTAssertEqual(InboxThreadFolds.decode(opened), ["o1"])
+        XCTAssertEqual(InboxThreadFolds.decode(InboxThreadFolds.toggled("o1", in: opened, feedIDs: ["o1"])), [])
+        XCTAssertEqual(InboxThreadFolds.expanding(InboxThreadFolds.encode(["o1", "gone"]), feedIDs: ["o1"]), ["o1"])
+    }
+
+    func testExplodedRowPushesRowRoute() throws {
+        var feed = threadsFeed(1)
+        feed.cards[0].refFacts = [
+            Seed.ref(.inboxItem, 7, waits: true, reply: true, trigger: "dm", title: "Are we keeping the old page?", subtitle: "Colleague B · DM")
+        ]
+        feed.cards[0].waiting = 1
+        let waiting = try XCTUnwrap(list(feed).sections.first)
+        let row = try XCTUnwrap(rows(waiting).first { $0.id == "o1#inbox_item:7" })
+        XCTAssertEqual(row.route, .row(cardID: "o1", row: "inbox_item:7"))
+        // A card's own row opens the card.
+        let today = try XCTUnwrap(list(Seed.feed(now: now)).sections.first { $0.title == "Today" })
+        XCTAssertEqual(rows(today).first { $0.id == Seed.brief }?.route, .card(Seed.brief))
+    }
+}
