@@ -741,16 +741,16 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertNil(center.spinnerVerb(sessionID: row.id), "the spinner is still drawn, the run is over")
     }
 
-    /// A Codex row gets no word from the view model's reader, whatever its screen shows.
-    func testSpinnerWordIsNoneForANonClaudeSession() async throws {
+    /// A Codex session's own status line gives no word through the view
+    /// model's reader: its live line keeps "Working…".
+    func testSpinnerWordIsNoneForACodexScreen() async throws {
         let row = try await sessionRow(kind: .codex)
         let (hosted, _) = try await attachedRun(row)
         await vm.loadSessions(projectID: row.projectID)
         XCTAssertEqual(vm.terminalSession(id: row.id)?.kind, .codex)
         let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
-        view.feedOutput(Array("✻ Pondering… (12s · esc to interrupt)\r\n".utf8)[...])
-        XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Pondering…", "the screen has it")
-        XCTAssertNil(vm.spinnerVerb(sessionID: row.id), "but the row is not Claude's")
+        view.feedOutput(Array("• Working (12s • esc to interrupt)\r\n\r\n› Ask Codex\r\n".utf8)[...])
+        XCTAssertNil(vm.spinnerVerb(sessionID: row.id))
         hosted.detachFromHost()
     }
 

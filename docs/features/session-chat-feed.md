@@ -140,7 +140,8 @@ transcript line higher up never becomes the word. `SessionFeedStore` reads it fr
 show it (`WorkchatLivePresentation.showsVerb`), no extra loop, and keeps it for the turn
 (`SpinnerVerbMemory`: a read that finds none keeps the word, a new or ended turn drops it). No
 terminal, a scrolled-back view, a host link reconnecting or lost, a run taken over by another
-window (pid 0), a changed status-line shape or a Codex session leave `Working…`. VoiceOver reads it as "Working: Pondering…".
+window (pid 0), a changed status-line shape or a Codex session (no agent check, LLMTRANSPORT-01:
+its status line simply does not parse) leave `Working…`. VoiceOver reads it as "Working: Pondering…".
 
 The compact `person.2` count opens a click-only popover of flat agent rows; selecting one opens its
 existing read-only chat in place. No extra panel, tool entries, database copies or mobile

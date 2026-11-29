@@ -448,12 +448,12 @@ extension WorkbenchesViewModel {
         return store
     }
 
-    /// Claude Code's spinner word on a Claude session's terminal screen
-    /// (`TerminalCenter.spinnerVerb`); nil for any other agent, a shell or a
-    /// row not loaded, so their live line keeps "Working…".
+    /// The Workchat store's reader of Claude Code's spinner word on the
+    /// session's terminal screen (`TerminalCenter.spinnerVerb`). No agent
+    /// check (LLMTRANSPORT-01): the parser matches only Claude Code's
+    /// spinner line, so a Codex screen or a shell gives nil and keeps "Working…".
     func spinnerVerb(sessionID: Int64) -> String? {
-        guard terminalSession(id: sessionID)?.kind.agent == .claude else { return nil }
-        return terminalCenter?.spinnerVerb(sessionID: sessionID)
+        terminalCenter?.spinnerVerb(sessionID: sessionID)
     }
 
     /// A Workchat pane came on screen: its store is the most recently shown
