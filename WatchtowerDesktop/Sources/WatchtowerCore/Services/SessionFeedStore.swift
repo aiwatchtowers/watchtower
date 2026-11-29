@@ -36,8 +36,9 @@ package final class SessionFeedStore: ObservableObject {
     @Published package private(set) var liveError: String?
     @Published package private(set) var liveLoaded = false
     /// Claude Code's spinner word for the running turn (`ClaudeSpinnerVerb`),
-    /// read from the session's terminal screen on each poll and kept for the
-    /// turn (`SpinnerVerbMemory`); nil: the live line says "Working…".
+    /// read from the session's terminal screen on each poll that could show it
+    /// (`WorkchatLivePresentation.showsVerb`) and kept for the turn
+    /// (`SpinnerVerbMemory`); nil: the live line says "Working…".
     @Published package private(set) var spinnerVerb: String?
     private var spinnerMemory = SpinnerVerbMemory()
     /// The session's terminal screen word now (`TerminalCenter.spinnerVerb`), nil without one.
@@ -80,9 +81,9 @@ package final class SessionFeedStore: ObservableObject {
     private var lastRead: Task<Void, Never>?
 
     /// `runner` nil: the CLI binary is missing (`runnerMissing`).
-    package init(sessionID: Int64, runner: CLIRunnerProtocol?, spinnerVerb: @escaping @MainActor () -> String? = { nil }) {
+    package init(sessionID: Int64, runner: CLIRunnerProtocol?, readSpinnerVerb: @escaping @MainActor () -> String? = { nil }) {
         self.sessionID = sessionID
-        readSpinnerVerb = spinnerVerb
+        self.readSpinnerVerb = readSpinnerVerb
         self.runner = runner ?? UnavailableRunner()
         runnerMissing = runner == nil
         beginOpenTrace(reopen: false)
@@ -160,7 +161,8 @@ package final class SessionFeedStore: ObservableObject {
                 if payload.liveOK == true, let snapshot = payload.live {
                     live = snapshot
                     liveError = nil
-                    spinnerMemory.update(read: snapshot.turnActive ? readSpinnerVerb() : nil, live: snapshot)
+                    let read = WorkchatLivePresentation.showsVerb(snapshot) ? readSpinnerVerb() : nil
+                    spinnerMemory.update(read: read, live: snapshot)
                     if spinnerVerb != spinnerMemory.verb { spinnerVerb = spinnerMemory.verb }
                 } else {
                     liveError = payload.liveError ?? WorkchatLivePresentation.unavailable

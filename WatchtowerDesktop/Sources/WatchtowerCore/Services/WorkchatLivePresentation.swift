@@ -8,8 +8,17 @@ package enum WorkchatLivePresentation {
     package static let agentsHelp = "Show running agents"
     package static let unknownAgents = "Agent status unavailable"
     package static let working = "Working…"
-    /// VoiceOver's reading of a line that shows Claude Code's spinner word, which alone says nothing.
-    package static func verbAccessibility(_ verb: String) -> String { "Working: \(verb)" }
+    /// VoiceOver's reading of the line's text: "Working: Pondering…" when it
+    /// shows Claude Code's spinner word `verb` (the word alone says nothing), else the text.
+    package static func textLabel(_ row: Row, verb: String?) -> String {
+        guard let verb, row.text == verb else { return row.text }
+        return "Working: \(verb)"
+    }
+    /// The line can show the spinner word for this snapshot: the turn runs
+    /// with no open or last tool and no steps, so `Working…` would show.
+    package static func showsVerb(_ snapshot: SessionFeedLive) -> Bool {
+        snapshot.turnActive && snapshot.current?.startedAt == nil && snapshot.latest == nil && snapshot.steps.isEmpty
+    }
     package static let loading = "Loading activity…"
     package static let unavailable = "Activity unavailable"
     // The 👥 list (#2065 spec §2).
@@ -53,8 +62,6 @@ package enum WorkchatLivePresentation {
         package var stepSummary: String?
         /// The running step's own timer, beside `stepSummary`.
         package var stepElapsed: String?
-        /// VoiceOver's label for `text` when it differs from it (the spinner word); nil reads `text`.
-        package var accessibilityText: String?
     }
     package struct StepRow: Equatable, Identifiable, Sendable {
         package var id: String
@@ -144,7 +151,6 @@ package enum WorkchatLivePresentation {
             // The line sums up the turn; closed, it also names the running step and its timer.
             result.symbol = nil
             result.text = slot.title
-            result.accessibilityText = nil
             result.elapsed = elapsed(from: snapshot.turnAt ?? stateAt, now: now)
             result.pulse = false
             // The open call is the snapshot's `current`, never a row that merely lacks its end time.
@@ -235,8 +241,6 @@ package enum WorkchatLivePresentation {
         } else if snapshot.turnActive, let latest = snapshot.latest {
             result.symbol = WorkchatActivityPresenter.symbol(for: latest.tool)
             result.text = "Last · \(latest.summary)"
-        } else if let word {
-            result.accessibilityText = verbAccessibility(word)
         }
         return result
     }

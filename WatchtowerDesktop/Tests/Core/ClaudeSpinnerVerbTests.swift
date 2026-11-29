@@ -9,6 +9,14 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
         "  ? for shortcuts                ⏵⏵ accept edits on"
     ]
 
+    /// Claude Code's newer prompt: rules above and below the `>` line.
+    private let rulePrompt = [
+        "────────────────────────────────────────────────",
+        "> ",
+        "────────────────────────────────────────────────",
+        "  ⏵⏵ accept edits on (shift+tab to cycle)"
+    ]
+
     func testEveryGlyphAndStatusShape() {
         let samples: [(String, String)] = [
             ("✻ Pondering… (12s · ↑ 1.2k tokens · esc to interrupt)", "Pondering…"),
@@ -18,7 +26,10 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
             ("✽ Clauding… (3s · esc to interrupt · ctrl+t to show todos)", "Clauding…"),
             ("· Thinking… (0s · esc to interrupt)", "Thinking…"),
             ("* Puttering… (5s · esc to interrupt)", "Puttering…"),
-            ("   ✻ Brewing… (2h 1m · esc to interrupt)", "Brewing…"),
+            ("● Pondering… (3s · esc to interrupt)", "Pondering…"), // reduced motion
+            (" ✻ Brewing… (2h 1m · esc to interrupt)", "Brewing…"), // column 1
+            ("✻ Pondering…", "Pondering…"), // the early-turn form, no status yet
+            ("✻ Pondering…   ", "Pondering…"),
             ("✻ Pondering… (12s", "Pondering…") // a narrow pane cuts the status
         ]
         for (line, verb) in samples {
@@ -26,21 +37,25 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
         }
     }
 
-    func testCustomCyrillicAndThreeDotVerbs() {
+    func testCustomCyrillicParenthesisedAndThreeDotVerbs() {
         XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Размышляю… (4s · esc to interrupt)"), "Размышляю…")
         XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✶ Shipping the fix… (8s · esc to interrupt)"), "Shipping the fix…")
         XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Pondering... (12s · esc to interrupt)"), "Pondering…", "three dots read as one ellipsis")
         XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Вжух… (esc to interrupt)"), "Вжух…")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Checking (tests)… (12s · esc to interrupt)"), "Checking (tests)…")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(line: "✻ Checking (tests)…"), "Checking (tests)…")
     }
 
     func testOtherLinesAreNotTheSpinner() {
         let lines = [
             "",
             "Loading… (12s · esc to interrupt)", // no glyph
-            "✻ Pondering…", // no status
             "✻ Pondering… (done)", // a status that is neither a time nor the interrupt key
+            "✻ Pondering… and more", // text after the word
+            "✻ Pondering…. (1s · esc to interrupt)",
             "✻ Worked for 1m 3s", // the finished turn's line
             "✻Pondering… (12s · esc to interrupt)", // glyph glued to the word
+            "   ✻ Brewing… (2h · esc to interrupt)", // indented past column 1
             "⏺ I'm looking… (12s · esc to interrupt)", // the agent's text bullet
             "- item… (5s)", // a list item
             "• Working (3s • esc to interrupt)", // Codex
@@ -55,21 +70,41 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
                                                   + "… (1s · esc to interrupt)")?.count, ClaudeSpinnerVerb.maxLength + 1)
     }
 
-    func testScreenReadsTheBottomSpinnerAboveThePromptBox() {
+    func testScreenReadsTheSpinnerJustAboveThePromptBox() {
         let screen = [
-            "⏺ Earlier output: ✻ Fake… (1s · esc to interrupt)",
-            "✻ Stale… (1s · esc to interrupt)",
             "⏺ Read(SessionFeed.swift)",
             "  ⎿  Read 120 lines",
             "",
             "✽ Noodling… (41s · ↑ 3.4k tokens · esc to interrupt)",
-            "  ⎿  Tip: press shift+tab to switch modes",
+            "  ⎿  ☐ Write the parser",
+            "     ☐ Wire the store",
             ""
-        ] + promptBox
-        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: screen), "Noodling…")
+        ]
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: screen + promptBox), "Noodling…")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: screen + rulePrompt), "Noodling…", "the rule-drawn prompt")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: ["⏺ Sure.", "", "✻ Pondering…", ""] + rulePrompt), "Pondering…",
+                       "the early-turn form in the status area")
         XCTAssertNil(ClaudeSpinnerVerb.verb(in: []), "an empty screen")
         XCTAssertNil(ClaudeSpinnerVerb.verb(in: promptBox), "the prompt box alone")
         XCTAssertNil(ClaudeSpinnerVerb.verb(in: ["• Working (3s • esc to interrupt)", "› ", ""]), "a Codex screen")
+    }
+
+    func testTranscriptLinesHigherUpAreNeverTheWord() {
+        let transcript = [
+            "✻ Stale… (1s · esc to interrupt)",
+            "✻ Pondering…",
+            "",
+            "⏺ Done. The build passes.",
+            ""
+        ]
+        XCTAssertNil(ClaudeSpinnerVerb.verb(in: transcript + promptBox), "no live spinner above the box")
+        XCTAssertNil(ClaudeSpinnerVerb.verb(in: transcript + rulePrompt))
+        // No prompt box on screen: only the last rows of the bottom block count.
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: ["⏺ Sure.", "", "✻ Pondering… (2s · esc to interrupt)", ""]), "Pondering…")
+        XCTAssertNil(ClaudeSpinnerVerb.verb(in: ["✻ Stale… (1s · esc to interrupt)", "a", "b", "c", ""]),
+                     "past the fallback rows")
+        XCTAssertNil(ClaudeSpinnerVerb.verb(in: ["✻ Stale… (1s · esc to interrupt)", "", "⏺ Later output", ""]),
+                     "an earlier block")
     }
 
     // MARK: - Kept for the turn
@@ -111,13 +146,15 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
     func testLineShowsTheWordElseWorking() throws {
         let word = try XCTUnwrap(row(live(start), verb: "Pondering…"))
         XCTAssertEqual(word.text, "Pondering…")
-        XCTAssertEqual(word.accessibilityText, "Working: Pondering…")
+        XCTAssertEqual(WorkchatLivePresentation.textLabel(word, verb: "Pondering…"), "Working: Pondering…")
         XCTAssertEqual(word.elapsed, "0:01", "the turn timer stays")
         let fallback = try XCTUnwrap(row(live(start), verb: nil))
         XCTAssertEqual(fallback.text, WorkchatLivePresentation.working)
-        XCTAssertNil(fallback.accessibilityText)
+        XCTAssertEqual(WorkchatLivePresentation.textLabel(fallback, verb: nil), WorkchatLivePresentation.working)
         XCTAssertEqual(row(live(start, active: false), verb: "Pondering…")?.text, WorkchatLivePresentation.working,
                        "no word once the turn is over")
+        XCTAssertTrue(WorkchatLivePresentation.showsVerb(live(start)))
+        XCTAssertFalse(WorkchatLivePresentation.showsVerb(live(start, active: false)))
     }
 
     func testToolAndStepsTextWinOverTheWord() throws {
@@ -126,20 +163,24 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
         snapshot.current = action
         let current = try XCTUnwrap(row(snapshot, verb: "Pondering…"))
         XCTAssertEqual(current.text, "a.swift")
-        XCTAssertNil(current.accessibilityText)
+        XCTAssertEqual(WorkchatLivePresentation.textLabel(current, verb: "Pondering…"), "a.swift")
+        XCTAssertFalse(WorkchatLivePresentation.showsVerb(snapshot), "no screen read while a tool runs")
         snapshot.current = nil
         snapshot.latest = action
         XCTAssertEqual(row(snapshot, verb: "Pondering…")?.text, "Last · a.swift")
+        XCTAssertFalse(WorkchatLivePresentation.showsVerb(snapshot))
         snapshot.steps = [action]
         let steps = try XCTUnwrap(row(snapshot, verb: "Pondering…"))
         XCTAssertEqual(steps.text, WorkchatLivePresentation.turnSummary(1))
-        XCTAssertNil(steps.accessibilityText)
+        XCTAssertEqual(WorkchatLivePresentation.textLabel(steps, verb: "Pondering…"), steps.text)
+        snapshot.latest = nil
+        XCTAssertFalse(WorkchatLivePresentation.showsVerb(snapshot), "steps show instead")
     }
 
-    func testFailedReadShowsUnavailableNotTheWord() {
-        let failed = WorkchatLivePresentation.row(snapshot: live(start), error: "boom", loaded: true, working: true,
-                                                  stateAt: start, now: start + 1, verb: "Pondering…")
-        XCTAssertEqual(failed?.text, WorkchatLivePresentation.unavailable)
-        XCTAssertNil(failed?.accessibilityText)
+    func testFailedReadShowsUnavailableNotTheWord() throws {
+        let failed = try XCTUnwrap(WorkchatLivePresentation.row(snapshot: live(start), error: "boom", loaded: true, working: true,
+                                                                stateAt: start, now: start + 1, verb: "Pondering…"))
+        XCTAssertEqual(failed.text, WorkchatLivePresentation.unavailable)
+        XCTAssertEqual(WorkchatLivePresentation.textLabel(failed, verb: "Pondering…"), WorkchatLivePresentation.unavailable)
     }
 }

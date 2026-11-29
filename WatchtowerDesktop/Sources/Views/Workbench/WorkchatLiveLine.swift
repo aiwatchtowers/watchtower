@@ -122,7 +122,7 @@ struct WorkchatLiveLine: View {
                 .truncationMode(row.stepSummary == nil ? .middle : .tail)
                 .fixedSize(horizontal: row.stepSummary != nil, vertical: false)
                 .help(row.text)
-                .accessibilityLabel(row.accessibilityText ?? row.text)
+                .accessibilityLabel(WorkchatLivePresentation.textLabel(row, verb: verb))
             if let step = row.stepSummary {
                 Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
                 ProgressView().controlSize(.mini)

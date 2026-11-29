@@ -423,9 +423,7 @@ extension WorkbenchesViewModel {
         guard let sessionControl else { return nil }
         let model = WorkchatModel(
             sessionID: sessionID, control: sessionControl, lineDelivery: lineDelivery, attachmentStore: attachmentStore,
-            kind: { [weak self] in
-                self?.terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == sessionID }?.kind
-            },
+            kind: { [weak self] in self?.terminalSession(id: sessionID)?.kind },
             promptPreview: { [weak self] in self?.terminalCenter?.promptPreview(sessionID: $0) }
         )
         workchatModels[sessionID] = model
@@ -442,15 +440,20 @@ extension WorkbenchesViewModel {
             store.beginOpenTrace(reopen: !store.entries.isEmpty)
             return store
         }
-        // Claude Code's spinner word, off the session's terminal screen; other agents keep "Working…".
         let store = SessionFeedStore(sessionID: sessionID, runner: cli?.runner) { [weak self] in
-            guard let self, terminalSessions.values.lazy.flatMap({ $0 }).first(where: { $0.id == sessionID })?.kind.agent == .claude
-            else { return nil }
-            return terminalCenter?.spinnerVerb(sessionID: sessionID)
+            self?.spinnerVerb(sessionID: sessionID)
         }
         feedStores[sessionID] = store
         trimFeedStores()
         return store
+    }
+
+    /// Claude Code's spinner word on a Claude session's terminal screen
+    /// (`TerminalCenter.spinnerVerb`); nil for any other agent, a shell or a
+    /// row not loaded, so their live line keeps "Working…".
+    func spinnerVerb(sessionID: Int64) -> String? {
+        guard terminalSession(id: sessionID)?.kind.agent == .claude else { return nil }
+        return terminalCenter?.spinnerVerb(sessionID: sessionID)
     }
 
     /// A Workchat pane came on screen: its store is the most recently shown

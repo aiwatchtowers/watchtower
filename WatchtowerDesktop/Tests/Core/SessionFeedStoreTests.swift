@@ -756,35 +756,44 @@ final class SessionFeedStoreTests: XCTestCase {
     }
 
     func testSpinnerVerbReadOnEachPollAndKeptForTheTurn() async {
-        func live(_ turnAt: String, active: Bool = true) -> String {
-            #"{"live_ok":true,"live":{"observed_at":"2026-11-02T12:00:00Z","turn_at":""# + turnAt
-                + #"","turn_active":\#(active),"agents":[],"agents_state":"known"},"entries":[],"cursor":"c"}"#
+        func live(_ turnAt: String, active: Bool = true, current: Bool = false) -> String {
+            let tool = current ? #","current":{"id":"t","tool":"Read","summary":"a.swift","started_at":"2026-11-02T12:00:00Z"}"# : ""
+            return #"{"live_ok":true,"live":{"observed_at":"2026-11-02T12:00:00Z","turn_at":""# + turnAt
+                + #"","turn_active":\#(active)\#(tool),"agents":[],"agents_state":"known"},"entries":[],"cursor":"c"}"#
         }
         let runner = FakeRunner([
             .success(live("2026-11-02T11:59:00Z")),
             .success(live("2026-11-02T11:59:00Z")),
             .success(#"{"live_ok":false,"live_error":"Activity unavailable","entries":[],"cursor":"c"}"#),
+            .success(live("2026-11-02T11:59:00Z", current: true)),
             .success(live("2026-11-02T12:00:00Z")),
             .success(live("2026-11-02T12:00:00Z", active: false))
         ])
-        var screen: [String?] = ["Pondering…", nil, nil, "Stale…"]
+        var screen: String? = "Pondering…"
         var reads = 0
         let store = SessionFeedStore(sessionID: 7, runner: runner) {
             reads += 1
-            return screen.isEmpty ? nil : screen.removeFirst()
+            return screen
         }
         await store.refresh()
         XCTAssertEqual(store.spinnerVerb, "Pondering…")
+        screen = nil
         await store.refresh()
         XCTAssertEqual(store.spinnerVerb, "Pondering…", "a missed screen read keeps the turn's word")
+        screen = "Ignored…"
         await store.refresh()
         XCTAssertEqual(store.spinnerVerb, "Pondering…", "a failed live read does not read the screen")
+        await store.refresh()
+        XCTAssertEqual(store.spinnerVerb, "Pondering…", "a running tool's line shows no word: no read")
         XCTAssertEqual(reads, 2)
+        screen = nil
         await store.refresh()
         XCTAssertNil(store.spinnerVerb, "a new turn starts without the old word")
+        XCTAssertEqual(reads, 3)
+        screen = "Stale…"
         await store.refresh()
-        XCTAssertNil(store.spinnerVerb, "an ended turn reads no word")
-        XCTAssertEqual(reads, 3, "the screen is read only while the turn runs")
+        XCTAssertNil(store.spinnerVerb, "an ended turn ignores the screen's word")
+        XCTAssertEqual(reads, 3, "the screen is read only while the word could show")
         store.clearActivity()
         XCTAssertNil(store.spinnerVerb)
     }

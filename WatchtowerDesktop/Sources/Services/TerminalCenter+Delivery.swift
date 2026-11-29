@@ -304,9 +304,11 @@ extension TerminalCenter {
 
     /// Claude Code's spinner word on the session's screen now (`ClaudeSpinnerVerb`),
     /// for the Workchat live line (#2466). Display only. nil without a terminal,
-    /// without the spinner, or while the owner has scrolled the terminal back.
+    /// without the spinner, while the owner has scrolled the terminal back, or
+    /// while the session host's link is reconnecting or lost (`hostLinks`): the
+    /// screen is frozen then and must not name a later turn.
     func spinnerVerb(sessionID: Int64) -> String? {
-        guard let view = processes[sessionID]?.view as? PalettedTerminalView,
+        guard hostLinks[sessionID] == nil, let view = processes[sessionID]?.view as? PalettedTerminalView,
               let rows = view.screenRowsText() else { return nil }
         return ClaudeSpinnerVerb.verb(in: rows)
     }
@@ -333,12 +335,17 @@ extension PalettedTerminalView {
         return (0..<getTerminal().rows).compactMap(rowText)
     }
 
+    /// A screen row as text: a never-written cell (a column the program
+    /// skipped with cursor moves) reads as a space, a wide character's
+    /// continuation cell adds nothing; trailing blanks dropped.
     private func rowText(_ row: Int) -> String? {
         let terminal = getTerminal()
         guard let line = terminal.getLine(row: row) else { return nil }
-        return (0..<line.count).reduce(into: "") { text, col in
+        let text = (0..<line.count).reduce(into: "") { text, col in
             let cell = line[col]
-            if cell.getCharacter() != "\u{0}" { text.append(terminal.getCharacter(for: cell)) }
+            guard cell.width > 0 else { return }
+            text.append(cell.getCharacter() == "\u{0}" ? " " : terminal.getCharacter(for: cell))
         }
+        return String(text.reversed().drop(while: \.isWhitespace).reversed())
     }
 }
