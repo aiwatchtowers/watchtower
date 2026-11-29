@@ -53,7 +53,7 @@ A brand-new iPhone without a Relay subscription that scans it hits a dead end:
   a code lives while its sheet is open) — the retry's hello is refused and the existing closed-code screen
   (`LinkingViewModelTests+ClosedCode`) asks for a new code. The owner then scans a new one; the phone, now paying,
   links. Hint text of `.needsRelay` becomes "Subscribe to Relay on this iPhone to link
-  it, or turn on iCloud on the tower"; `.macOnRelay` keeps its sentence and gains the button.
+  it, or turn on iCloud on the tower"; `.macOnRelay` with the button says "Subscribe to Relay on this iPhone to link it, or link it when the tower is back on iCloud"; a dark build keeps both old sentences. Subscribe shows only while a code is kept to reopen; the retry follows the account center reaching paying, whether or not the sheet is still open.
 - Dark builds (App Store, no origin): no button; screens unchanged.
 
 **Failures.** App killed mid-purchase: StoreKit's unfinished transaction is confirmed by the center's next pass
@@ -62,7 +62,7 @@ Purchase cancelled / pending (Ask to Buy) / refused: the sheet shows its state, 
 refusal with Subscribe still there; no retry fires. Relay unreachable after payment (`boughtNotConfirmed`): no
 retry until the center confirms; closing the sheet returns to the refusal; Scan again works once confirmed.
 Registration races the center's own registration (a press in Settings at the same moment): both go through
-`HostedRelayAccount.accountID()` on the one shared session; the stored device id wins, the second call is a no-op.
+the one shared session, which runs a single registration in flight for every caller; the stored account id wins.
 
 **Writers.** The relay identity / device id in the Keychain: `KeychainRelayIdentity` via `HostedRelayAccount`
 (link flow and account center both — one session, serialized by it). `retryCode`: `LinkingViewModel` only.
