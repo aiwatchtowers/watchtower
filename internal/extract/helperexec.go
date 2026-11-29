@@ -24,7 +24,7 @@ var helperDeadline = context.WithTimeout
 // RunHelper runs a helper subprocess (the PDF parser, the OCR helper) like
 // cmd.Run, at nice helperNice from its first instruction: when this
 // process runs below helperNice, cmd is started as
-// `nice -n <helperNice-own> -- <cmd.Path> <cmd.Args[1:]…>` — RunHelper
+// `nice -n <helperNice-own> <cmd.Path> <cmd.Args[1:]…>` — RunHelper
 // rewrites cmd.Path and cmd.Args for that and nothing else (the helper's
 // argv[0] becomes cmd.Path; Env, Dir, SysProcAttr stay; nice execs the
 // helper in place, so the pid and a Setpgid process group are the
@@ -63,7 +63,7 @@ func niceArgv(own int, path string, args []string) (string, []string, bool) {
 	if d <= 0 {
 		return path, args, false
 	}
-	argv := []string{nicePath, "-n", strconv.Itoa(d), "--", path}
+	argv := []string{nicePath, "-n", strconv.Itoa(d), path}
 	if len(args) > 1 {
 		argv = append(argv, args[1:]...)
 	}

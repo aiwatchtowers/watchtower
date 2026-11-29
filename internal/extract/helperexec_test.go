@@ -51,11 +51,11 @@ func TestNiceArgv(t *testing.T) {
 	path, argv, wrap := niceArgv(0, "/opt/helper", args)
 	assert.True(t, wrap)
 	assert.Equal(t, nicePath, path)
-	assert.Equal(t, []string{nicePath, "-n", "10", "--", "/opt/helper", "a", "b"}, argv)
+	assert.Equal(t, []string{nicePath, "-n", "10", "/opt/helper", "a", "b"}, argv)
 
 	_, argv, wrap = niceArgv(4, "/opt/helper", []string{"/opt/helper"})
 	assert.True(t, wrap)
-	assert.Equal(t, []string{nicePath, "-n", "6", "--", "/opt/helper"}, argv)
+	assert.Equal(t, []string{nicePath, "-n", "6", "/opt/helper"}, argv)
 
 	for _, own := range []int{10, 15} {
 		path, argv, wrap := niceArgv(own, "/opt/helper", args)
