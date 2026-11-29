@@ -52,13 +52,18 @@ public struct InboxListModel: Equatable, Sendable {
         waitingMoreLine = platform == .phone ? scope.cutLine(feed.more ?? []) : nil
     }
 
-    /// Approvals, then reminders, then the rest (P4, Go's `waitingKindRank`
-    /// through `InboxCardClass`), each rank in the feed's order. A card with
-    /// waiting ref rows becomes one row per row (P3), five at most before its
-    /// fold unless it is in `expanding` (P3a). The count is the rows that
-    /// wait, folded or not: `Σ Card.waiting` (Go's `waitingRows`, which
-    /// counts each document row, so two rows of one record count two) less
-    /// the rows hidden on `ok`.
+    /// The waiting cards in the feed's order: Go already ranks them
+    /// (approvals, then reminders, then the rest: `sortRoot`,
+    /// `waitingKindRank`, P4) and `Limit` keeps that order, so the client
+    /// never re-ranks. A card with waiting ref rows becomes one row per row
+    /// in its own slot (P3), five at most before its fold unless it is in
+    /// `expanding` (P3a). The count is the rows that wait, folded or not:
+    /// `Card.waiting` (Go's `waitingRows`, which counts each document row, so
+    /// two rows of one record count two). Once one of a card's waiting refs
+    /// is hidden on `ok` the client cannot know how many document rows it
+    /// stood for, so the card counts its shown rows: a lower bound the next
+    /// feed corrects (a brief under-count after the owner's own press beats
+    /// claiming something still waits).
     private static func waitingGroup(
         _ cards: [Card],
         hidden: InboxHiddenRows,
@@ -66,11 +71,10 @@ public struct InboxListModel: Equatable, Sendable {
         timeZone: TimeZone,
         expanding: Set<String>
     ) -> InboxListGroup? {
-        let ranked = [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
         var entries: [InboxListEntry] = []
         var folds: [InboxThreadFold] = []
         var count = 0
-        for card in ranked {
+        for card in cards {
             switch InboxCardClass(card) {
             case .approval:
                 entries.append(.approval(card, now: now))
@@ -97,7 +101,7 @@ public struct InboxListModel: Equatable, Sendable {
             let shown = expanding.contains(card.id) ? rows : Array(rows.prefix(threadRowsShown))
             entries += shown.map { InboxListEntry.thread(card, ref: $0) }
             if shown.count < rows.count { folds.append(InboxThreadFold(cardID: card.id, hidden: rows.count - shown.count)) }
-            count += rows.isEmpty ? 0 : max(rows.count, card.waiting - (waitingRefs.count - rows.count))
+            count += rows.count < waitingRefs.count ? rows.count : card.waiting
         }
         guard !entries.isEmpty else { return nil }
         return InboxListGroup(group: .waiting, title: TowerText.waitingForYou, count: count, entries: entries, folds: folds)
@@ -138,10 +142,11 @@ public struct InboxThreadFold: Equatable, Sendable {
     }
 }
 
-/// A waiting card's rank and row (Go's `waitingKindRank`): an approval
-/// (native or the recipe's card with its proposal), a reminder (native, or
-/// the Needs approval recipe's card drawing one, which has no kind or
-/// proposal of its own), or the rest.
+/// A waiting card's row style, symbol and tint, by Go's `waitingKindRank`
+/// classes (the order itself is Go's): an approval (native or the recipe's
+/// card with its proposal), a reminder (native, or the Needs approval
+/// recipe's card that carries a reminder ref; one with no such fact draws as
+/// a plain waiting row), or the rest.
 enum InboxCardClass: Equatable {
     case approval, reminder, other
 
@@ -185,9 +190,12 @@ enum InboxGrouping {
 
     /// An older tower's card's waiting, from what the card carries: 1 for an
     /// open approval (pending or failed, the states that wait) or a due
-    /// reminder, else its waiting ref rows.
+    /// reminder; 0 for a legacy card (Go never makes Messages or Idea finder
+    /// wait: `legacyCard`, `counts.go`'s "count but do not wait"); else its
+    /// waiting ref rows.
     private static func waiting(of card: Card) -> Int {
         if card.waiting > 0 { return card.waiting }
+        if card.cardKind == .legacy || card.legacy != nil { return 0 }
         switch InboxCardClass(card) {
         case .approval: return ["pending", "failed"].contains(card.approval?.status ?? "") ? 1 : 0
         case .reminder: return 1
@@ -231,7 +239,9 @@ private struct InboxListScope {
     /// The line for waiting cards the limit cut (`FolderMore` of Limit's
     /// cut, group ""; the Earlier fold never waits) from the listed folders;
     /// under Waiting for me, whose cut cards are not named, a line with no
-    /// count while any shown folder had some cut.
+    /// count while any shown folder had some cut. On the phone it shows only
+    /// once `HubTransport` reads the folder record's `more_waiting` (Task 13,
+    /// ruling C6); until then the phone's `FolderMore.waiting` is 0.
     func cutLine(_ more: [FolderMore]) -> String? {
         let cut = more.filter { $0.group != "earlier" && $0.waiting > 0 }
             .compactMap { entry in tree.drawnID(of: entry.folderID).map { (drawn: $0, waiting: entry.waiting) } }

@@ -155,6 +155,18 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(try model(Fix.feed(folders: [Fix.root], cards: [card]), hidden: hidden).groups, [])
     }
 
+    /// Rows A, A, B (Go counts 3) with A hidden on `ok`: the client cannot
+    /// know A's multiplicity, so the card counts its shown rows (1), a lower
+    /// bound the next feed corrects.
+    func testPartialHideCountsTheShownRows() throws {
+        let card = try Fix.artifact("o1", waiting: 3, group: .waiting, refs: [Fix.ref(.inboxItem, 1), Fix.ref(.inboxItem, 2)])
+        var hidden = InboxHiddenRows()
+        hidden.hideOnOK("inbox_item:1")
+        let waiting = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [card]), hidden: hidden).groups.first)
+        XCTAssertEqual(waiting.entries.map(\.id), ["o1#inbox_item:2"])
+        XCTAssertEqual(waiting.count, 1)
+    }
+
     /// A ref row's next step follows the buttons it offers: Reply only while
     /// no reply waits, an idea's verdicts, Done, else Open.
     func testThreadNextStepByRefKind() throws {
@@ -228,37 +240,57 @@ final class InboxListModelTests: XCTestCase {
 
     // MARK: - P4: approvals, reminders, then the rest
 
-    func testWaitingOrderApprovalsRemindersRest() throws {
+    /// The client keeps Go's order (Go ranks the root, `sortRoot` and
+    /// `waitingKindRank`, P4): even an order Go would never send is drawn as
+    /// sent, each exploded card's rows in its own slot.
+    func testWaitingKeepsTheFeedOrder() throws {
         let feed = Fix.feed(folders: [Fix.root, Self.approvals, Fix.folder(10, position: 1)], cards: [
-            try waitingForMe("o1", folder: 10, threads: 1),
+            try waitingForMe("o1", folder: 10, threads: 2),
             try Fix.reminder("r1"),
             try Fix.approval("a6", folder: 10),
             try waitingForMe("o2", folder: 1, threads: 1),
-            try Fix.approval("a5", folder: 2),
-            try Fix.reminder("r2", folder: 10)
+            try Fix.approval("a5", folder: 2)
         ])
         XCTAssertEqual(ids(try model(feed), .waiting), [
-            "a6", "a5", "r1", "r2", "o1#inbox_item:1", "o2#inbox_item:1"
+            "o1#inbox_item:1", "o1#inbox_item:2", "r1", "a6", "o2#inbox_item:1", "a5"
         ])
     }
 
-    /// The Needs approval recipe's card drawing a due reminder (an artifact
-    /// with no proposal and no kind of its own) ranks and reads as a
-    /// reminder, as Go's `waitingKindRank` does
-    /// (`TestFeed_RootOrderGroupThenKindThenStamp`: a1, o102, r1, o1).
-    func testRecipeReminderRanksAndReadsAsAReminder() throws {
-        var recipe = try Fix.artifact("o102", unread: true, waiting: 1, group: .waiting, refs: [Fix.ref(.reminder, 2)])
+    /// Go's root order (`TestFeed_RootOrderGroupThenKindThenStamp`: a1, o102,
+    /// r1, o1) is kept; the Needs approval recipe's card drawing a due
+    /// reminder (an artifact with a reminder ref, no proposal and no kind of
+    /// its own) reads as a reminder, its time the output's age, never a due
+    /// time; a native reminder keeps its due time.
+    func testGoOrderKeptAndRecipeReminderReadsAsAReminder() throws {
+        var recipe = try Fix.artifact(
+            "o102", stamp: "2026-11-16T11:40:00Z", unread: true, waiting: 1, group: .waiting, refs: [Fix.ref(.reminder, 2)]
+        )
         recipe.automation?.builtinID = "needs-approval"
         recipe.title = "Recipe due"
         let feed = Fix.feed(folders: [Fix.root], cards: [
-            try waitingForMe(threads: 1), recipe, try Fix.reminder("r1"), try Fix.approval("a1", folder: 1)
+            try Fix.approval("a1", folder: 1), recipe, try Fix.reminder("r1"), try waitingForMe(threads: 1)
         ])
         let entries = try XCTUnwrap(try model(feed).groups.first?.entries)
         XCTAssertEqual(entries.map(\.id), ["a1", "o102", "r1", "o1#inbox_item:1"])
         XCTAssertEqual(entries[1].symbol, "clock")
         XCTAssertEqual(entries[1].nextStep, "Done")
         XCTAssertEqual(entries[1].detail, "reminder")
+        XCTAssertEqual(entries[1].meta, "20 min", "the output's write, as an age")
+        XCTAssertEqual(entries[2].meta, "today 4:00 PM", "a native reminder's due time")
         XCTAssertNil(entries[1].refKey, "a reminder is one row, not an exploded ref")
+    }
+
+    /// A recipe card with neither a reminder ref nor a proposal (Go's
+    /// `TestNeedsApproval_MixedOrderMatchesSwift` o102) has nothing naming
+    /// it a reminder: a plain waiting row with no next step.
+    func testRecipeCardWithoutAReminderFactIsAPlainWaitingRow() throws {
+        var recipe = try Fix.artifact("o102", unread: true, waiting: 1, group: .waiting)
+        recipe.automation?.builtinID = "needs-approval"
+        let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [recipe])).groups.first?.entries.first)
+        XCTAssertEqual(entry.id, "o102")
+        XCTAssertEqual(entry.style, .ask)
+        XCTAssertNil(entry.nextStep)
+        XCTAssertNotEqual(entry.symbol, "clock")
     }
 
     /// Done or Snooze on a reminder hides its ref row (`reminder:<id>`) on
@@ -375,6 +407,25 @@ final class InboxListModelTests: XCTestCase {
             InboxApprovalModel(card: failed, platform: .mac, grants: .all).canRetry, true,
             "the card's own decision row offers the same Retry"
         )
+    }
+
+    /// A connector call is applied by its session: once failed it is never
+    /// retried, and one whose session ended mid-call waits for the owner's
+    /// Dismiss (`ConnectorCallProposal.awaitsDismissal`).
+    func testFailedConnectorCallIsDismissedNotRetried() throws {
+        let unknown = try Fix.approval("a5", folder: 1) {
+            $0.tool = "claude_ai_connector_call"
+            $0.status = "failed"
+            $0.error = "session ended while the call ran; outcome unknown"
+        }
+        let other = try Fix.approval("a6", folder: 1) {
+            $0.tool = "claude_ai_connector_call"
+            $0.status = "failed"
+            $0.error = "stopped"
+        }
+        let entries = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [unknown, other])).groups.first?.entries)
+        XCTAssertEqual(entries.map(\.nextStep), ["Dismiss", nil])
+        XCTAssertEqual(entries.map(\.canDecideInline), [false, false])
     }
 
     func testReminderRowWords() throws {
@@ -529,12 +580,20 @@ final class InboxListModelTests: XCTestCase {
         approval.stamp = "2026-11-14T09:00:00Z"
         let reminder = try older(try Fix.reminder("r1", stamp: "2026-11-14T16:00:00Z"))
         let settled = try older(try Fix.approval("a7", folder: 1) { $0.status = "approved" })
+        // Go never makes Messages or Idea finder wait, whatever refs they carry.
+        let messages = try older(try Fix.legacy("messages", kind: .messages, stamp: "2026-11-16T09:00:00Z") {
+            $0.refFacts = [Fix.ref(.inboxItem, 5)]
+        })
+        let ideas = try older(try Fix.legacy("ideas", kind: .ideas, stamp: "2026-11-14T09:00:00Z") {
+            $0.refFacts = [Fix.ref(.idea, 6)]
+        })
         XCTAssertEqual(approval.waiting, 0)
-        let list = try model(Fix.feed(folders: [Fix.root], cards: [approval, reminder, settled]))
+        let list = try model(Fix.feed(folders: [Fix.root], cards: [approval, reminder, settled, messages, ideas]))
         let waiting = try XCTUnwrap(list.groups.first { $0.group == .waiting })
         XCTAssertEqual(waiting.entries.map(\.id), ["a5", "r1"])
         XCTAssertEqual(waiting.count, 2)
-        XCTAssertEqual(ids(list, .today), ["a7"])
+        XCTAssertEqual(ids(list, .today), ["a7", "messages"])
+        XCTAssertEqual(ids(list, .earlier), ["ideas"])
     }
 
     /// The stamp fallback across a day change: a card from yesterday 23:59

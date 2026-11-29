@@ -188,7 +188,9 @@ extension DemoSeed {
             return card(
                 brief, rootID, .legacy, InboxText.legacyBriefTitle, source: "Plan: 2 of 4 done", at: at(8, 2), unread: true,
                 blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false) },
-                legacy: LegacySection(kind: .morningBrief, items: items, attention: [], history: [], historyMore: false, dayTitle: "")
+                legacy: LegacySection(
+                    kind: .morningBrief, items: items, attention: [], history: [], historyMore: false, dayTitle: "2 meetings · 1 urgent"
+                )
             )
         }
 

@@ -50,8 +50,10 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     public let detail: String
     /// The brief's "30 days"; nil when there is no history to open.
     public let historyLink: String?
-    /// Approve and Reject may be drawn in the row: false for an approval
-    /// whose content must be seen first (a Confluence edit) and for every
+    /// Approve and Reject may be drawn in the row: true only for a pending
+    /// approval whose content need not be seen first; false for a Confluence
+    /// edit or a claude.ai connector call (`contentMustBeSeen`), for an
+    /// approval that is not pending (failed, settled) and for every
     /// non-approval.
     public let canDecideInline: Bool
     /// An exploded row's ref.
@@ -60,7 +62,7 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     /// The tools whose proposal is approved only with its content in view (a
     /// Confluence edit, a claude.ai connector call): their rows read "Review
     /// the edit" and offer no inline Approve.
-    static let contentMustBeSeen: Set = ["edit_confluence_page", "claude_ai_connector_call"]
+    static let contentMustBeSeen: Set = ["edit_confluence_page", connectorCallTool]
 
     /// The ref `inbox.act` request of `verb` on an exploded row's ref (P3b):
     /// a thread row's Reply, Snooze, Done and Dismiss act on that row only,
@@ -104,7 +106,7 @@ extension InboxListEntry {
         let inline = pending && approval.map { !contentMustBeSeen.contains($0.tool) } == true
         let nextStep: String? = switch approval?.status {
         case "pending"?: inline ? TowerText.approveOrReject : TowerText.reviewTheEdit
-        case "failed"?: approval?.superseded == true ? nil : TowerText.retry
+        case "failed"?: failedStep(approval)
         default: nil
         }
         let proposer = approval?.proposer ?? ""
@@ -118,14 +120,37 @@ extension InboxListEntry {
         )
     }
 
-    /// A due reminder, native or the Needs approval recipe's card: "today
-    /// 4:00 PM" (the card's stamp: a native reminder's due time), "Done",
-    /// "reminder".
+    /// A failed approval's step, as the Mac's card offers it
+    /// (`ChatUI.AgentActionCard.settledOffer`, mirrored: WatchtowerChat is not
+    /// a dependency here): a session-applied connector call whose session
+    /// ended mid-call (`ConnectorCallProposal.awaitsDismissal`; the feed lists
+    /// it only until dismissed) is dismissed, never retried; another
+    /// connector call has no step; any other tool retries unless superseded.
+    private static func failedStep(_ approval: Approval?) -> String? {
+        guard let approval else { return nil }
+        if approval.tool == connectorCallTool {
+            return approval.error == sessionEndedWhileRunning ? TowerText.dismiss : nil
+        }
+        return approval.superseded ? nil : TowerText.retry
+    }
+
+    /// `ConnectorCallProposal.tool` and `.sessionEndedWhileRunning` (WatchtowerChat).
+    static let connectorCallTool = "claude_ai_connector_call"
+    static let sessionEndedWhileRunning = "session ended while the call ran; outcome unknown"
+
+    /// A due reminder: "Done", "reminder". A native reminder's stamp is its
+    /// due time ("today 4:00 PM"); the Needs approval recipe's card is stamped
+    /// with its output's write, so it shows that age instead, as other cards do.
     static func reminder(_ card: Card, now: Date, timeZone: TimeZone) -> Self {
-        Self(
+        let meta: String
+        if card.cardKind == .reminder {
+            meta = InboxTime.parse(card.stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? ""
+        } else {
+            meta = age(card, now: now)
+        }
+        return Self(
             waiting: card, symbol: "clock", tint: .blue, title: card.title,
-            meta: InboxTime.parse(card.stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? "",
-            nextStep: TowerText.done, detail: TowerText.reminderDetail
+            meta: meta, nextStep: TowerText.done, detail: TowerText.reminderDetail
         )
     }
 
