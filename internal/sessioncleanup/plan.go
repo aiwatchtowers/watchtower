@@ -863,6 +863,17 @@ func (b *builder) branchItems(ctx context.Context, worktreeItems []Item) []Item 
 	var items []Item
 	for _, name := range b.branchCandidates(worktreeItems) {
 		sha, ok := b.repo.branchTip(name)
+		if len(b.req.pendingBranches) > 0 {
+			// A pending branch is gone only when that is confirmed (exactTip),
+			// never because a listing missed it (#2414 fix round 4).
+			var err error
+			if sha, ok, err = b.repo.exactTip(ctx, name); err != nil {
+				items = append(items, Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name,
+					Action: ActionKeep, Reason: ReasonCheckFailed, Detail: err.Error()})
+				b.report.checked(items[len(items)-1])
+				continue
+			}
+		}
 		if !ok {
 			items = append(items, Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name,
 				Action: ActionKeep, Reason: ReasonNotABranch})

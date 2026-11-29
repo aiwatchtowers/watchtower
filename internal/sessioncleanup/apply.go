@@ -115,6 +115,17 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 		return res, fmt.Errorf("session cleanup: %w", err)
 	}
 	defer unlock()
+	// A repository replaced at its path during the wait is touched by
+	// nothing, the restore below included (#2414 fix round 4): the apply
+	// fails, or a sweep of several folders leaves its folders out (their
+	// evaluation then fails sameKeyDir and is skipped with a note).
+	if replaced := r.scope.replacedKeys(); len(replaced) > 0 {
+		if !r.Sweep || len(r.scope.folders(true)) <= 1 {
+			return res, fmt.Errorf("session cleanup: %w: %s is not the directory locked under that path",
+				errRepositoryMoved, strings.Join(replaced, ", "))
+		}
+		r.scope.locked = slices.DeleteFunc(r.scope.locked, func(k string) bool { return slices.Contains(replaced, k) })
+	}
 	// Undo an unlock an interrupted apply left (#2402 §3), under the
 	// repository locks taken above, before any fact is loaded.
 	restored := restoreScope(ctx, d, r)
@@ -188,18 +199,35 @@ type repoScope struct {
 }
 
 // sameKeyDir: commonDir is the directory its key named right before the
-// lock wait; true when no identity was taken (no lock, or Stat failed then
-// — the path check alone).
+// lock wait. True only with no identity taken at all (no Deps.Lock: the
+// caller holds the locks); a key without a recorded identity never passes.
 func (s *repoScope) sameKeyDir(commonDir string) bool {
-	if s == nil {
+	if s == nil || s.keyID == nil {
 		return true
 	}
 	before, ok := s.keyID[commonDir]
 	if !ok {
-		return true
+		return false
 	}
 	now, err := os.Stat(commonDir)
 	return err == nil && os.SameFile(before, now)
+}
+
+// replacedKeys are the locked keys whose directory is no longer the one
+// Stat saw before the wait (sameKeyDir): checked right after the locks
+// are taken, before anything — an interrupted unlock's restore included —
+// runs in them.
+func (s *repoScope) replacedKeys() []string {
+	if s == nil || s.keyID == nil {
+		return nil
+	}
+	var out []string
+	for _, k := range s.locked {
+		if !s.sameKeyDir(k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // errFolderMoved: a folder resolves elsewhere than it did right before the
@@ -308,13 +336,23 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 	// checks its repository is one of the locked ones (newBuilder).
 	keys, unlocked, keyOf := keysOfResolved(ctx, d, resolved)
 	r.scope.keyOf, r.scope.keyID = keyOf, map[string]os.FileInfo{}
-	for _, k := range keys {
+	keys = slices.DeleteFunc(keys, func(k string) bool {
 		// The common dir as a file, before the wait: a directory of the same
 		// path made since (a repository swapped in) is not the one locked.
-		if fi, err := os.Stat(k); err == nil {
+		// One that cannot be stat'ed is a repository that cannot be read:
+		// its folders are not evaluated (#2414 fix round 4).
+		fi, err := os.Stat(k)
+		if err == nil {
 			r.scope.keyID[k] = fi
+			return false
 		}
-	}
+		for f, fk := range keyOf {
+			if fk == k {
+				unlocked[f] = fmt.Sprintf("%s: its repository could not be read (%v), not cleaned up", f, err)
+			}
+		}
+		return true
+	})
 	// A folder whose repository could not be told is never evaluated: its
 	// lock is not held. A sweep of several folders leaves it out with a
 	// note; anywhere else the apply fails, nothing done.
@@ -988,6 +1026,13 @@ func (a *applier) recheckBranch(ctx context.Context, it *Item) (string, bool) {
 		return "", false
 	}
 	tip, ok := b.repo.branchTip(it.Name)
+	if len(a.req.pendingBranches) > 0 {
+		var err error
+		if tip, ok, err = b.repo.exactTip(ctx, it.Name); err != nil {
+			keepItem(it, ReasonCheckFailed, err.Error()) // no verdict: the entry stays
+			return "", false
+		}
+	}
 	switch {
 	case !ok:
 		keepItem(it, ReasonNotABranch, "gone since the check")

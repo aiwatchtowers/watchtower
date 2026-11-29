@@ -732,8 +732,11 @@ func TestPending_BranchShadowedByATagIsStillFound(t *testing.T) {
 	if err != nil || slices.ContainsFunc(refs, func(r branchRef) bool { return r.Name == "heads/foo" }) {
 		t.Fatalf("listing %v, %v", refs, err)
 	}
-	if a.branchExists("foo") && len(a.pendingNames()) == 0 {
-		t.Fatal("the entry was dropped as if the branch were gone")
+	if gitIn(t, a.repo, "for-each-ref", "--format=%(refname)", "refs/heads/foo") != "" || len(a.pendingNames()) != 0 {
+		t.Fatalf("refs/heads/foo stayed or its entry did (%v)", a.pendingNames())
+	}
+	if gitIn(t, a.repo, "for-each-ref", "--format=%(refname)", "refs/tags/foo") == "" {
+		t.Fatal("the tag went")
 	}
 }
 
@@ -764,4 +767,171 @@ func TestExactTip_MissingIsNotUnreadable(t *testing.T) {
 	if !slices.Equal(a.pendingNames(), []string{"blobby"}) || !a.branchExists("blobby") {
 		t.Fatalf("pending %v: an unreadable tip settled the entry", a.pendingNames())
 	}
+}
+
+// commonDirAt is the real git that reports bogus as the common dir of
+// folder: a repository whose common dir cannot be stat'ed.
+type commonDirAt struct {
+	SystemGit
+	folder, bogus string
+}
+
+func (g *commonDirAt) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
+	if dir == g.folder && slices.Contains(args, "--git-common-dir") {
+		return []byte(g.bogus + "\n"), 0, nil
+	}
+	return g.SystemGit.RunGit(ctx, dir, bin, args...)
+}
+
+// TestLockRepositories_UnstatableCommonDirIsUnreadable (#2414 fix round
+// 4): a key whose directory cannot be stat'ed is never locked or judged:
+// its folder is left out with a note (a sweep of several folders) or the
+// apply fails; and a key with no recorded identity never passes.
+func TestLockRepositories_UnstatableCommonDirIsUnreadable(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other := f.otherRepo("other")
+	d := f.deps()
+	d.Git = &commonDirAt{folder: other, bogus: filepath.Join(f.base, "gone", ".git")}
+	var took []string
+	d.Lock = func(_ context.Context, k string) (func(), error) { took = append(took, k); return func() {}, nil }
+
+	sweep := Request{Sweep: true, scope: &repoScope{bench: []string{f.repo, other}}}
+	if _, err := lockRepositories(context.Background(), d, sweep); err != nil {
+		t.Fatal(err)
+	}
+	if note, ok := sweep.scope.unlocked[other]; !ok || !strings.Contains(note, "could not be read") {
+		t.Fatalf("unlocked %v", sweep.scope.unlocked)
+	}
+	if !slices.Equal(took, []string{filepath.Join(f.repo, ".git")}) {
+		t.Fatalf("locked %v", took)
+	}
+	if sweep.scope.sameKeyDir(filepath.Join(f.base, "gone", ".git")) {
+		t.Fatal("a key with no recorded identity passed")
+	}
+	one := Request{Sweep: true, scope: &repoScope{bench: []string{other}}}
+	if _, err := lockRepositories(context.Background(), d, one); err == nil {
+		t.Fatal("a one-folder apply went on with an unreadable repository")
+	}
+}
+
+// TestRepoPass_CheckoutReplacedAfterDiscoveryDeletesNothing (#2414 fix
+// round 4): the main checkout replaced by another repository at the same
+// path between discovery and a hold of the lock — the pending replay's or
+// a later batch's — makes the pass touch nothing there.
+func TestRepoPass_CheckoutReplacedAfterDiscoveryDeletesNothing(t *testing.T) {
+	t.Parallel()
+	for _, at := range []int{1, 2} {
+		t.Run(fmt.Sprintf("at hold %d", at), func(t *testing.T) {
+			t.Parallel()
+			a := newRepoPassFixture(t)
+			a.mergedClaudeWork("agent-1", "worktree-agent-1")
+			// The replacement: a merged branch with a commit of its own and
+			// no worktree, named by a pending entry under the same key.
+			other := a.otherRepo("other")
+			wt := filepath.Join(a.base, "wt-x")
+			gitIn(t, other, "worktree", "add", "-q", "-b", "feat/x", wt, "main")
+			a.commit(wt, "x.txt", "x\n")
+			gitIn(t, wt, "push", "-q", "origin", "feat/x")
+			gitIn(t, other, "merge", "-q", "--no-ff", "-m", "merge", "feat/x")
+			gitIn(t, other, "push", "-q", "origin", "main")
+			gitIn(t, other, "worktree", "remove", wt)
+			tip := gitIn(t, other, "rev-parse", "refs/heads/feat/x")
+			a.setPending(pendingEntry{Branch: "feat/x", Tip: tip, Root: wt})
+			g := &dirLog{}
+			a.git = g
+			swapped := -1
+			a.onTryLock = func(n int) {
+				if n != at {
+					return
+				}
+				if err := os.Rename(a.repo, filepath.Join(a.base, "aside")); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(other, a.repo); err != nil {
+					t.Error(err)
+				}
+				swapped = len(g.list())
+			}
+
+			res, _ := a.run(time.Now())
+			if swapped < 0 || res.RepoChanged != 0 {
+				t.Fatalf("res %+v, swapped at %d", res, swapped)
+			}
+			if gitIn(t, a.repo, "for-each-ref", "--format=%(refname)", "refs/heads/feat/x") == "" {
+				t.Fatal("the replacement's branch went")
+			}
+			for _, op := range g.list()[swapped:] {
+				if strings.Contains(op, "update-ref") || strings.Contains(op, "worktree remove") ||
+					strings.Contains(op, "worktree lock") {
+					t.Fatalf("wrote in the replacement: %s", op)
+				}
+			}
+		})
+	}
+}
+
+// TestApply_ReplacedRepositoryIsNotRestored (#2414 fix round 4): the
+// identity check runs before the restore of interrupted unlocks, so a
+// repository swapped in during the wait gets no relock from its markers.
+func TestApply_ReplacedRepositoryIsNotRestored(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	mine := f.pushedWork("wt-a", "feat/a")
+	f.record(mine, "feat/a")
+	other := f.otherRepo("other")
+	theirs := f.pushedWorkIn(other, "wt-b", "feat/b")
+	writeFile(t, filepath.Join(adminOf(t, theirs), unlockMarker), planReason)
+	d := f.deps()
+	d.Lock = func(context.Context, string) (func(), error) {
+		if err := os.Rename(f.repo, filepath.Join(f.base, "aside")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(other, f.repo); err != nil {
+			t.Error(err)
+		}
+		return func() {}, nil
+	}
+	_, err := Apply(context.Background(), d, Request{SessionID: testSession, WorkbenchID: testWorkbench}, nil)
+	if !errors.Is(err, errRepositoryMoved) {
+		t.Fatalf("err %v", err)
+	}
+	admin := filepath.Join(f.repo, ".git", "worktrees", "wt-b")
+	if !exists(filepath.Join(admin, unlockMarker)) || exists(filepath.Join(admin, lockFile)) {
+		t.Fatal("the replacement's marker was restored")
+	}
+}
+
+// TestPending_UnconfirmedAbsenceKeepsTheEntry (#2414 fix round 4): a
+// branch git ignores as broken (a malformed loose ref) is not confirmed
+// absent, and a show-ref that fails (exit 128) says nothing: the entry
+// stays either way.
+func TestPending_UnconfirmedAbsenceKeepsTheEntry(t *testing.T) {
+	t.Parallel()
+	t.Run("malformed loose ref", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		writeFile(t, filepath.Join(a.repo, ".git", "refs", "heads", "broken"), "garbage\n")
+		a.setPending(pendingEntry{Branch: "broken", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")})
+		if _, err := a.run(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(a.pendingNames(), []string{"broken"}) || !exists(filepath.Join(a.repo, ".git", "refs", "heads", "broken")) {
+			t.Fatalf("pending %v", a.pendingNames())
+		}
+	})
+	t.Run("show-ref fails", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+		a.setPending(a.entryOf(root, "worktree-agent-1"))
+		a.removeWorktreeByHand(root)
+		a.git = failGitOn("show-ref")
+		if _, err := a.run(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(a.pendingNames(), []string{"worktree-agent-1"}) || !a.branchExists("worktree-agent-1") {
+			t.Fatalf("pending %v", a.pendingNames())
+		}
+	})
 }

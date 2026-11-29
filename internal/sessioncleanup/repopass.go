@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,6 +50,10 @@ type passRepo struct {
 	// them, and a re-check fails once the folder left that bench.
 	folder      string
 	workbenchID int64
+	// id is the common dir's directory as Stat saw it at discovery: every
+	// hold of the lock checks the repository is still that one (#2414 fix
+	// round 4).
+	id os.FileInfo
 }
 
 // repositoryPass is AutoRun's second part: the repository pass of every
@@ -207,7 +212,13 @@ func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) 
 				continue
 			}
 			seen[keys[0]] = true
-			repos = append(repos, passRepo{key: keys[0], folder: resolvePath(f), workbenchID: wb})
+			id, err := os.Stat(keys[0])
+			if err != nil {
+				out.RepoFailed++
+				ad.logf("session cleanup: workbench %d: its repository %s could not be read: %v", wb, keys[0], err)
+				continue
+			}
+			repos = append(repos, passRepo{key: keys[0], folder: resolvePath(f), workbenchID: wb, id: id})
 		}
 	}
 	return repos
@@ -270,7 +281,8 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 	d := ad.tryingDeps()
 	r := Request{Sweep: true, WorkbenchID: rp.workbenchID, LiveSessions: live, NoSize: true, NoTerminate: true,
 		PruneBuilds: true, repoPass: true, folder: rp.folder, allOwners: true, liveNow: ad.liveIDs,
-		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key}},
+		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key},
+			keyID: map[string]os.FileInfo{rp.key: rp.id}},
 		passOwners: &st.owners, recordPending: func(e pendingEntry) (func(), error) { return ad.addPending(rp, e) }}
 	var pending []Item
 	if !st.measured {
@@ -280,6 +292,10 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 		// next pass, as a busy batch does.
 		release, err := d.Lock(ctx, rp.key)
 		if err != nil {
+			return nil, false, err
+		}
+		if err := heldRepoIsTheOne(r); err != nil {
+			release()
 			return nil, false, err
 		}
 		for _, note := range restoreScope(ctx, d, r) {
@@ -314,6 +330,9 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 		return pending, false, err
 	}
 	defer unlock()
+	if err := heldRepoIsTheOne(r); err != nil {
+		return pending, false, err
+	}
 	for _, note := range restoreScope(ctx, d, r) {
 		ad.logf("session cleanup: repository %s: %s", rp.key, note)
 	}
@@ -352,6 +371,16 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 		return items, false, fmt.Errorf("stopped: %w", a.halt)
 	}
 	return items, st.next < len(st.order) && st.removed < sweepBatch, ctx.Err()
+}
+
+// heldRepoIsTheOne checks, right after a hold of the lock and before
+// anything runs in the repository (the restore included), that its common
+// dir is the directory found at discovery, not one put at that path since.
+func heldRepoIsTheOne(r Request) error {
+	if replaced := r.scope.replacedKeys(); len(replaced) > 0 {
+		return fmt.Errorf("%w: %s is not the directory locked under that path", errRepositoryMoved, replaced[0])
+	}
+	return nil
 }
 
 // take is the next batch of st.order: at most sweepBatch roots still
