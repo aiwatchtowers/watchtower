@@ -38,6 +38,14 @@ package enum WorkchatStartPresentation {
         return up ? .none : .waitingInTerminal
     }
 
+    /// Whether the Workchat keeps its 3 s feed follow going: the agent is
+    /// busy, or the terminal may still wait — then the agent's first line
+    /// of the run is read and ends the notice in a folder whose hooks never
+    /// report. It stops once the agent is up and idle.
+    package static func followsFeed(busy: Bool, phase: Phase) -> Bool {
+        busy || phase == .waitingInTerminal
+    }
+
     /// Whether `entries` hold an agent line dated at or after the run's
     /// start. No start known, or an undated line: no (the notice stays).
     package static func agentSpoke(in entries: [SessionFeedEntry], since runStart: Date?) -> Bool {

@@ -1484,6 +1484,15 @@ extension WorkbenchesViewModel {
         // row) keeps the mode the session is shown in.
         if newRow, freshModeRecorded.insert(row.id).inserted || isLatest { updated.setFreshMode(sessionID: row.id) }
         if isLatest { updated = placing(row.id, placement, in: updated) }
+        // An owner's choice of mode becomes the preferred one with the
+        // placement that shows exactly its pane (#2465): not after the
+        // open's bookkeeping, where a later switch would drop it.
+        if isLatest, let ticket, let choice = pendingModeChoice[projectID], choice.ticket == ticket,
+           choice.sessionID == row.id,
+           updated.visiblePanes.contains(choice.workchat ? .sessionChat(row.id) : .session(row.id)) {
+            updated.prefersWorkchat = choice.workchat
+            pendingModeChoice[projectID] = nil
+        }
         // A session put on screen closes the page screen over it: no
         // session is on screen while one is open (spec 2026-10-26 §3.1).
         if isLatest, placement != .background { closePageScreen(projectID: projectID) }

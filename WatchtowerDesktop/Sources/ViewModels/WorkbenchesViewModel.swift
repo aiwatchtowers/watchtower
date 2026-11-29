@@ -418,6 +418,12 @@ final class WorkbenchesViewModel {
     /// mode (#2465): a later placement of a start no longer the latest
     /// switch leaves the row's mode to the owner.
     @ObservationIgnored var freshModeRecorded: Set<Int64> = []
+    /// An owner's choice of mode (Open in Terminal / Open in Workchat, the
+    /// strip over a report) waiting for its open's placement, by workbench
+    /// (#2465): `placeInLayout` makes it the preferred mode in the same
+    /// write that puts exactly that pane on screen under the open's ticket.
+    struct ModeChoice { let ticket: Int; let sessionID: Int64; let workchat: Bool }
+    @ObservationIgnored var pendingModeChoice: [Int64: ModeChoice] = [:]
     /// Set (by AppState): new workbench agent sessions start in Go —
     /// `workbench session start`, then the pane attaches to the run Go
     /// launched (Go hub 3 Task 8, `startInGo`). Unset (no CLI), the Swift

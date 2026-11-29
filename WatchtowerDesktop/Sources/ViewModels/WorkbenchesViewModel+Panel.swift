@@ -62,11 +62,22 @@ extension WorkbenchesViewModel {
         )
     }
 
-    /// Why session `id`'s run was refused or could not launch — the line its
-    /// terminal pane shows (`TerminalCenter.State.unavailable`); nil otherwise.
-    func launchRefusal(sessionID id: Int64) -> String? {
-        if case let .unavailable(reason)? = terminalCenter?.states[id] { return reason }
-        return nil
+    /// Why session `id`'s run was refused, could not launch or failed —
+    /// the line its terminal pane shows; nil otherwise (`launchProblem`).
+    func launchProblem(sessionID id: Int64, projectID: Int64) -> String? {
+        Self.launchProblem(terminalCenter?.states[id], agent: session(id, projectID: projectID)?.kind.agent)
+    }
+
+    /// `.unavailable(reason)`: the reason. A non-zero exit: the terminal
+    /// pane's exit line (`TerminalLaunch.exitMessage`, 127 names the agent
+    /// not found). A normal exit (0), an unknown code or a live run: nil —
+    /// the Workchat's own finished line stands.
+    static func launchProblem(_ state: TerminalCenter.State?, agent: AgentKind?) -> String? {
+        switch state {
+        case let .unavailable(reason)?: reason
+        case let .exited(code?)? where code != 0: TerminalLaunch.exitMessage(code: code, agent: agent)
+        default: nil
+        }
     }
 
     /// Whether a live session's agent sits at its prompt after a turn of
@@ -356,26 +367,20 @@ extension WorkbenchesViewModel {
         let previous = updated.pane(forSession: id).isWorkchat
         updated.setMode(workchat, sessionID: id)
         setLayout(updated, projectID: projectID)
+        pendingModeChoice[projectID] = .init(ticket: ticket, sessionID: id, workchat: workchat)
         await showInPane(slot, item: .session(id), projectID: projectID, ticket: ticket)
+        endModeChoice(ticket: ticket, projectID: projectID)
         var after = layout(projectID: projectID)
-        if after.showsSession(id) {
-            preferIfShown(id, workchat: workchat, ticket: ticket, projectID: projectID)
-            return
-        }
+        if after.showsSession(id) { return }
         guard after.pane(forSession: id).isWorkchat == workchat else { return }
         after.setMode(previous, sessionID: id)
         setLayout(after, projectID: projectID)
     }
 
-    /// The owner's choice of mode for session `id` became the workbench's
-    /// preferred one (#2465) — once the open that made it shows the session
-    /// in that mode, and only when no later switch began since `ticket`.
-    private func preferIfShown(_ id: Int64, workchat: Bool, ticket: Int, projectID: Int64) {
-        var after = layout(projectID: projectID)
-        guard isLatestSwitch(ticket, projectID: projectID), after.showsSession(id),
-              after.pane(forSession: id).isWorkchat == workchat, after.prefersWorkchat != workchat else { return }
-        after.prefersWorkchat = workchat
-        setLayout(after, projectID: projectID)
+    /// An open's choice is over: placed (`placeInLayout` committed it) or
+    /// not; a later open's own choice is left alone.
+    private func endModeChoice(ticket: Int, projectID: Int64) {
+        if pendingModeChoice[projectID]?.ticket == ticket { pendingModeChoice[projectID] = nil }
     }
 
     /// A session row's Open in Workchat (#711): its workbench on screen and
@@ -393,8 +398,10 @@ extension WorkbenchesViewModel {
     /// The Workchat's Show in Terminal (#711), its start notice's and the
     /// prompt notice's (#2465): the session's terminal on screen, recorded as
     /// its mode — a detour, so the workbench's preferred mode stays. A Workchat
-    /// in a slot swaps to it in place; a terminal already on screen stays;
-    /// otherwise the session opens like a panel click.
+    /// in a slot swaps to it in place; one hidden under another pane's
+    /// expansion swaps too and the expansion moves to the terminal; a
+    /// terminal already on screen stays; otherwise the session opens like a
+    /// panel click.
     func showTerminalFromWorkchat(sessionID id: Int64, projectID: Int64) async {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
@@ -403,21 +410,25 @@ extension WorkbenchesViewModel {
             await showSession(id, workchat: false, projectID: projectID, remembered: false)
             return
         }
+        let hidden = !updated.visiblePanes.contains(.sessionChat(id))
         updated.toggleMode(sessionID: id, remembered: false)
+        if hidden { updated.expanded = .session(id) }
         setLayout(updated, projectID: projectID)
     }
 
     /// `remembered`: the owner chose the mode (Open in Terminal / Open in
-    /// Workchat), so it becomes the workbench's preferred one too once the
-    /// session is on screen in it (#2465, `preferIfShown`).
+    /// Workchat), so it becomes the workbench's preferred one too — in the
+    /// same write as the open's placement of exactly that pane (#2465,
+    /// `pendingModeChoice`).
     private func showSession(_ id: Int64, workchat: Bool, projectID: Int64, remembered: Bool = true) async {
         if selectedWorkbenchID != projectID { selectedWorkbenchID = projectID }
         let ticket = beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.setMode(workchat, sessionID: id)
         setLayout(updated, projectID: projectID)
+        if remembered { pendingModeChoice[projectID] = .init(ticket: ticket, sessionID: id, workchat: workchat) }
         await showSession(id: id, ticket: ticket)
-        if remembered { preferIfShown(id, workchat: workchat, ticket: ticket, projectID: projectID) }
+        endModeChoice(ticket: ticket, projectID: projectID)
     }
 
     /// The session ⌃` acts on: the one on screen, when the toggle would

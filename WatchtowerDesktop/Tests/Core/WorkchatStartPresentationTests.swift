@@ -50,4 +50,14 @@ final class WorkchatStartPresentationTests: XCTestCase {
         XCTAssertEqual(WorkchatStartPresentation.phase(preparing: false, live: true, status: nil,
                                                        agentSpokeThisRun: false), .waitingInTerminal)
     }
+
+    /// Round 3, item 3: the feed keeps its 3 s follow while the terminal
+    /// may wait (the agent's first line ends the notice), and stops once
+    /// the agent is up and idle.
+    func testTheFeedIsFollowedWhileTheTerminalMayWait() {
+        XCTAssertTrue(WorkchatStartPresentation.followsFeed(busy: false, phase: .waitingInTerminal))
+        XCTAssertTrue(WorkchatStartPresentation.followsFeed(busy: true, phase: .none))
+        XCTAssertFalse(WorkchatStartPresentation.followsFeed(busy: false, phase: .none))
+        XCTAssertFalse(WorkchatStartPresentation.followsFeed(busy: false, phase: .starting), "no run to read yet")
+    }
 }

@@ -194,4 +194,81 @@ final class WorkbenchSessionOpenModeTests: XCTestCase {
                        "refused")
         XCTAssertEqual(SessionChatView.endedLine(kind: .claude, finishedShown: true), SessionChatView.finishedLine)
     }
+
+    /// Round 3, item 1: an open refused while the session's terminal is on
+    /// screen never makes the requested Workchat the preferred mode.
+    func testARefusedOpenNeverPrefers() async throws {
+        let p = try await workbench()
+        let one = try await session(p, "one")
+        let vm = makeVM()
+        await vm.reload()
+        vm.drill(into: p)
+        var layout = vm.layout
+        layout.show(.session(one.id))
+        vm.layout = layout
+        vm.managedPolicy = { ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]) }
+        await vm.showWorkchat(sessionID: one.id, projectID: p)
+        XCTAssertEqual(vm.layout.visiblePanes, [.session(one.id)])
+        XCTAssertFalse(vm.layout.prefersWorkchat)
+    }
+
+    /// Round 3, item 2: the choice is committed with the placement, so a
+    /// switch that begins during the open's bookkeeping (here, the title
+    /// refresh of the session focused before) does not drop it.
+    func testAChoiceSurvivesASwitchDuringItsOpensBookkeeping() async throws {
+        let p = try await workbench()
+        let one = try await session(p, "one")
+        let two = try await session(p, "two")
+        let vm = makeVM()
+        await vm.reload()
+        vm.drill(into: p)
+        await vm.showSession(id: two.id)
+        var switched = false
+        vm.titleService = { [weak vm] _ in
+            if !switched {
+                switched = true
+                vm?.beginSwitch(projectID: p) // a new session's switch begins
+            }
+            return .init(title: "", written: false)
+        }
+        await vm.showWorkchat(sessionID: one.id, projectID: p)
+        XCTAssertTrue(switched, "the later switch ran during the open")
+        XCTAssertEqual(vm.layout.visiblePanes, [.sessionChat(one.id)])
+        XCTAssertTrue(vm.layout.prefersWorkchat)
+    }
+
+    /// Round 3, item 4: Show in Terminal over a Workchat hidden under another
+    /// pane's expansion puts the terminal on screen, and stays a detour.
+    func testShowInTerminalUnderAnotherPanesExpansion() async throws {
+        let p = try await workbench()
+        let one = try await session(p, "one")
+        let vm = makeVM()
+        await vm.reload()
+        vm.drill(into: p)
+        var layout = WorkspaceLayout.default // the Board
+        layout.split(with: .sessionChat(one.id))
+        layout.toggleExpand(.board)
+        XCTAssertEqual(layout.visiblePanes, [.board], "the Workchat is hidden under the Board's expansion")
+        layout.chooseMode(true, sessionID: one.id)
+        vm.layout = layout
+        await vm.showTerminalFromWorkchat(sessionID: one.id, projectID: p)
+        XCTAssertEqual(vm.layout.visiblePanes, [.session(one.id)])
+        XCTAssertEqual(vm.layout.secondary, .session(one.id))
+        XCTAssertTrue(vm.layout.prefersWorkchat, "a detour")
+    }
+
+    /// Round 3, item 5: a launch that ended with a non-zero code shows the
+    /// terminal pane's exit line in the Workchat; a normal exit keeps the
+    /// finished line.
+    func testLaunchProblemFollowsTheTerminalPane() {
+        let problem = WorkbenchesViewModel.launchProblem
+        XCTAssertEqual(problem(.exited(127), .claude), TerminalLaunch.exitMessage(code: 127, agent: .claude))
+        XCTAssertEqual(problem(.exited(1), .codex), TerminalLaunch.exitMessage(code: 1, agent: .codex))
+        XCTAssertNil(problem(.exited(0), .claude))
+        XCTAssertNil(problem(.exited(nil), .claude))
+        XCTAssertNil(problem(.running, .claude))
+        XCTAssertEqual(problem(.unavailable("refused"), .claude), "refused")
+        XCTAssertEqual(SessionChatView.endedLine(kind: .claude, finishedShown: true, launchRefusal: problem(.exited(0), .claude)),
+                       SessionChatView.finishedLine)
+    }
 }

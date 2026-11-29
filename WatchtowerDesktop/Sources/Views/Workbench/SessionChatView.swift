@@ -70,10 +70,14 @@ struct SessionChatView: View {
         _store = StateObject(wrappedValue: vm.feedStore(sessionID: sessionID))
     }
 
-    /// The agent works or has background subagents running: poll every 3 s.
+    /// The agent works or has background subagents running — or the
+    /// terminal may still wait before the agent is up (#2465), so its first
+    /// line can end the notice: poll every 3 s.
     private var isActive: Bool {
         guard let session = vm.session(sessionID, projectID: projectID) else { return false }
-        return WorkchatLivePresentation.busy(vm.sessionState(session))
+        return WorkchatStartPresentation.followsFeed(
+            busy: WorkchatLivePresentation.busy(vm.sessionState(session)), phase: startPhase
+        )
     }
 
     private var stateKind: SessionSwitcherPresentation.State.Kind? {
@@ -105,7 +109,8 @@ struct SessionChatView: View {
 
     /// The line where the composer would be once it is gone: a kind this
     /// build does not know says so (never the finished line, A7b); a launch
-    /// refused or failed gives its reason, the terminal pane's line (#2465);
+    /// refused, failed or ended with a non-zero code gives the terminal
+    /// pane's line (#2465, `WorkbenchesViewModel.launchProblem`);
     /// a session still starting says so; a known session that ended keeps
     /// its history readable; nil otherwise.
     static func endedLine(
@@ -179,7 +184,8 @@ struct SessionChatView: View {
             }
             let ended = path.isRoot ? Self.endedLine(
                 kind: vm.session(sessionID, projectID: projectID)?.kind, finishedShown: finishedShown,
-                starting: phase == .starting, launchRefusal: composerShown ? nil : vm.launchRefusal(sessionID: sessionID)
+                starting: phase == .starting,
+                launchRefusal: composerShown ? nil : vm.launchProblem(sessionID: sessionID, projectID: projectID)
             ) : nil
             if let ended {
                 // No composer and no Stop once the session ended, or for a

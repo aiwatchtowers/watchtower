@@ -184,9 +184,9 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionChat(id)])
         let line = "[Watchtower] launch refused: no shell"
         XCTAssertEqual(center.states[id], .unavailable(line))
-        XCTAssertEqual(vm.launchRefusal(sessionID: id), line)
+        XCTAssertEqual(vm.launchProblem(sessionID: id, projectID: projectID), line)
         XCTAssertEqual(SessionChatView.endedLine(kind: .claude, finishedShown: true,
-                                                 launchRefusal: vm.launchRefusal(sessionID: id)), line)
+                                                 launchRefusal: vm.launchProblem(sessionID: id, projectID: projectID)), line)
         XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .none, "no start notice over it")
     }
 
