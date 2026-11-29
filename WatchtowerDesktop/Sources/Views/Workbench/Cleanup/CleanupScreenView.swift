@@ -388,7 +388,8 @@ struct CleanupStatusLine: View {
             Spacer(minLength: Spacing.regular)
             Button("Retry") { vm.retryCleanup(projectID: projectID) }
                 .buttonStyle(.kitQuiet)
-                .disabled(!vm.canRefreshCleanup(projectID: projectID))
+                // After a failed apply with nothing ticked there is nothing to retry.
+                .disabled(!vm.canRefreshCleanup(projectID: projectID) || !vm.canRetryCleanup(projectID: projectID))
             dismiss
         }
     }

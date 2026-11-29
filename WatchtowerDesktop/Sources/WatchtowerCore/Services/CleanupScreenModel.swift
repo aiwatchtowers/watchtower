@@ -319,22 +319,31 @@ package struct CleanupScreenModel {
         let kinds = Set(chosen(ticks).map(\.row.kind))
         let leftovers = kinds.contains(.leftover)
         let gitItems = !kinds.subtracting([.leftover]).isEmpty
+        let interrupted = chosen(ticks).contains {
+            $0.row.kind == .leftover && $0.counted.contains { $0.detail == Self.leftoverInterruptedRemoval }
+        }
+        let message: String
         switch (leftovers, gitItems) {
-        case (true, false): return Self.leftoverOnlyMessage
-        case (true, true): return Self.mixedMessage
+        case (true, false): message = Self.leftoverOnlyMessage
+        case (true, true): message = Self.mixedMessage
         default: return Self.worktreeMessage
         }
+        return interrupted ? message + " " + Self.interruptedRemovalLine : message
     }
 
     package static let worktreeMessage = "Each one is checked again right before it goes: anything with unsaved or "
         + "unpushed work, or that changed since the check, is kept."
-    /// Go re-checks a leftover's identity, use and top level (the entry and
-    /// its direct children) only: a deeper edit is not seen.
-    package static let leftoverOnlyMessage = "Each one is checked again right before it goes; a folder or file that "
-        + "was replaced, is in use, or changed at its top level is kept."
+    /// What Go re-checks for a leftover: its identity (replaced), its use,
+    /// and the one-hour quiet window (L4) — not every change since the
+    /// check.
+    package static let leftoverOnlyMessage = "Each one is checked again right before it goes: one that was replaced, "
+        + "is in use, or changed in the last hour is kept."
     package static let mixedMessage = "Each one is checked again right before it goes. A worktree or branch with "
         + "unsaved or unpushed work, or that changed since the check, is kept; so is a folder or file that was "
-        + "replaced, is in use, or changed at its top level."
+        + "replaced, is in use, or changed in the last hour."
+    /// Added when an interrupted removal is ticked: it is exempt from the
+    /// one-hour window (its marker is Watchtower's own write).
+    package static let interruptedRemovalLine = "An interrupted removal is finished as it is."
 
     /// The confirmation's warning lines under those names: the
     /// not-worktrees line when a leftover is ticked, then the former

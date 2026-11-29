@@ -144,6 +144,8 @@ extension WorkbenchesViewModel {
             return
         }
         let live = cleanupScreenModel(projectID: projectID)?.liveTicks(state.ticks) ?? []
+        // Nothing ticked: nothing to confirm or send (Retry is disabled then).
+        guard !live.isEmpty else { return }
         let confirmed = live.intersection(state.confirmedTicks)
         guard !confirmed.isEmpty, live.subtracting(state.confirmedTicks).isEmpty else {
             cleanupScreens[projectID]?.needsConfirmation = true
@@ -155,11 +157,22 @@ extension WorkbenchesViewModel {
     /// The **Leftovers** filter goes back to **All** once the screen's plan
     /// lists no leftover (its segment is gone): run when the screen
     /// appears and on every update of its run.
+    /// A cheap check over the run's items (no screen model is built per
+    /// streamed update): the same rows `CleanupScreenModel.hasLeftovers` sees.
     func normalizeCleanupFilters(projectID: Int64) {
-        guard let state = cleanupScreens[projectID], state.filters.kind == .leftovers,
-              let model = cleanupScreenModel(projectID: projectID) else { return }
-        let shown = model.shownFilters(state.filters)
-        if shown != state.filters { cleanupScreens[projectID]?.filters = shown }
+        guard cleanupScreens[projectID]?.filters.kind == .leftovers,
+              let items = cleanupScreenProgress(projectID: projectID)?.items,
+              !items.contains(where: { $0.kind == .leftover && !$0.done }) else { return }
+        cleanupScreens[projectID]?.filters.kind = .all
+    }
+
+    /// **Retry** can act: after a failed plan always; after a failed apply
+    /// only while a row is ticked (with none it would ask to remove
+    /// nothing).
+    func canRetryCleanup(projectID: Int64) -> Bool {
+        guard let state = cleanupScreens[projectID] else { return false }
+        if state.sentKeys.isEmpty { return true }
+        return !(cleanupScreenModel(projectID: projectID)?.liveTicks(state.ticks) ?? []).isEmpty
     }
 
     /// The confirmation Retry asked for, taken once by the screen (on

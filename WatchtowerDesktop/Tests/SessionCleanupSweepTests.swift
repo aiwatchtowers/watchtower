@@ -450,12 +450,22 @@ final class SessionCleanupSweepTests: XCTestCase {
         XCTAssertTrue(vm.takeCleanupConfirmationRequest(projectID: workbenchID))
         XCTAssertFalse(vm.takeCleanupConfirmationRequest(projectID: workbenchID), "taken once, never sticks")
 
-        tick(vm, [])
+        // A leftover other than the confirmed one: still asks.
+        tick(vm, [try XCTUnwrap(keys["build.log"])])
         vm.retryCleanup(projectID: workbenchID)
         XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, true, "nothing confirmed is still ticked")
+        _ = vm.takeCleanupConfirmationRequest(projectID: workbenchID)
+
+        // Nothing ticked: Retry is off and does nothing (no empty sheet).
+        tick(vm, [])
+        XCTAssertFalse(vm.canRetryCleanup(projectID: workbenchID))
+        vm.retryCleanup(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
+        XCTAssertEqual(applyCalls(runner).count, 1)
 
         // Back to exactly what was confirmed: Retry resets the request and applies.
         tick(vm, [scratch])
+        XCTAssertTrue(vm.canRetryCleanup(projectID: workbenchID))
         vm.retryCleanup(projectID: workbenchID)
         XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
         await until("the second apply") { self.applyCalls(runner).count == 2 }

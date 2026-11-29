@@ -365,12 +365,19 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
                        "Each one is checked again right before it goes: anything with unsaved or unpushed work, "
                        + "or that changed since the check, is kept.")
         XCTAssertEqual(m.confirmationMessage(for: [scratch]),
-                       "Each one is checked again right before it goes; a folder or file that was replaced, "
-                       + "is in use, or changed at its top level is kept.")
+                       "Each one is checked again right before it goes: one that was replaced, is in use, "
+                       + "or changed in the last hour is kept.")
         XCTAssertEqual(m.confirmationMessage(for: [worktree, scratch]),
                        "Each one is checked again right before it goes. A worktree or branch with unsaved or "
                        + "unpushed work, or that changed since the check, is kept; so is a folder or file that was "
-                       + "replaced, is in use, or changed at its top level.")
+                       + "replaced, is in use, or changed in the last hour.")
+        // An interrupted removal is exempt from the hour: one more sentence.
+        let interrupted = try key(Self.interrupted)
+        XCTAssertEqual(m.confirmationMessage(for: [scratch, interrupted]),
+                       "Each one is checked again right before it goes: one that was replaced, is in use, "
+                       + "or changed in the last hour is kept. An interrupted removal is finished as it is.")
+        XCTAssertEqual(m.confirmationMessage(for: [worktree, interrupted]),
+                       Model.mixedMessage + " An interrupted removal is finished as it is.")
         XCTAssertEqual(m.confirmationMessage(for: []), Model.worktreeMessage)
     }
 
