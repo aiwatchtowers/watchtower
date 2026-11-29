@@ -370,8 +370,12 @@ const maxOwnCommitAncestryChecks = 64
 // the branch's creation (creationSubject) is unknown too: its early
 // history expired. A rename moves the log, its creation entry included;
 // an all-zero old id alone is no creation (`reflog expire --rewrite` gives
-// one to whatever entry is left first). Every unknown falls back to
-// reachability.
+// one to whatever entry is left first), and neither is an update-ref's
+// empty subject with it: a branch `git update-ref` made without -m starts
+// so, and so does one whose update-ref without -m mid-history became its
+// first entry after such an expiry, its own commits before it dropped —
+// git's output tells the two apart in neither ref backend (#2484). Every
+// unknown falls back to reachability.
 func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
 	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)
 	if err != nil {

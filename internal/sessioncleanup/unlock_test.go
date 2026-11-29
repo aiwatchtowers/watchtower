@@ -1546,3 +1546,63 @@ func TestBranchBirth_FIFOLogIsNotBorn(t *testing.T) {
 		t.Fatalf("plain log: %v %v", at, ok)
 	}
 }
+
+// TestOwnCommitInReflog_UpdateRefWithoutMessageIsUnknown (#2484 case 1, a
+// limit kept on purpose): `git update-ref refs/heads/x <sha>` with no -m
+// starts the branch's reflog with an empty subject and an all-zero old id.
+// An update-ref with no -m in the middle of a branch's history, once
+// `reflog expire --rewrite` drops the entries before it, leaves the same
+// entry first — the same subject, the same zero old id — although a commit
+// of the branch's own was made before it. git's reflog output (both ref
+// backends) cannot tell the two apart, so neither is read as a creation:
+// unknown, and reachability decides, which finds the own commit of the
+// second.
+func TestOwnCommitInReflog_UpdateRefWithoutMessageIsUnknown(t *testing.T) {
+	t.Parallel()
+	bin := gitBinOrSkip(t)
+	// files: git's default, so a git older than --ref-format runs it too.
+	for format, flags := range map[string][]string{"files": nil, "reftable": {"--ref-format=reftable"}} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			repo := t.TempDir()
+			args := append([]string{"init", "-q", "-b", "main"}, flags...)
+			if out, err := exec.Command(bin, append(args, repo)...).CombinedOutput(); err != nil {
+				t.Skipf("this git cannot make a %s repository (%v): %s", format, err, out)
+			}
+			gitAt(t, repo, time.Unix(1577836800, 0), "commit", "-q", "--allow-empty", "-m", "i")
+			main := gitIn(t, repo, "rev-parse", "main")
+			b := &builder{repo: &repoState{git: gitCmd{run: SystemGit{}, bin: bin}, folder: repo,
+				commonDir: filepath.Join(repo, ".git"), defaultBranch: "main"}}
+			oldest := func(branch string) string {
+				out := gitIn(t, repo, "reflog", "show", "--format=%H [%gs]", "refs/heads/"+branch, "--")
+				return out[strings.LastIndex(out, "\n")+1:]
+			}
+
+			gitAt(t, repo, time.Unix(1577923200, 0), "update-ref", "refs/heads/made", main)
+			if got := oldest("made"); got != main+" []" {
+				t.Fatalf("made: oldest entry %q", got)
+			}
+			if own, known := b.ownCommitInReflog(context.Background(), "made"); own || known {
+				t.Fatalf("made: own=%v known=%v, want unknown", own, known)
+			}
+
+			gitAt(t, repo, time.Unix(1577836800, 0), "branch", "worked", "main")
+			gitAt(t, repo, time.Unix(1577836800, 0), "switch", "-q", "worked")
+			gitAt(t, repo, time.Unix(1577836800, 0), "commit", "-q", "--allow-empty", "-m", "own work")
+			own := gitIn(t, repo, "rev-parse", "worked")
+			gitAt(t, repo, time.Unix(1577836800, 0), "switch", "-q", "main")
+			gitAt(t, repo, time.Unix(1577923200, 0), "update-ref", "refs/heads/worked", main)
+			gitAt(t, repo, time.Unix(1578009600, 0), "update-ref", "-m", "reset: moving to "+own, "refs/heads/worked", own)
+			gitIn(t, repo, "reflog", "expire", "--rewrite", "--expire=2020-01-01T12:00:00Z", "refs/heads/worked")
+			if got := oldest("worked"); got != main+" []" {
+				t.Fatalf("worked: oldest entry %q, want the same shape as made's", got)
+			}
+			if own, known := b.ownCommitInReflog(context.Background(), "worked"); own || known {
+				t.Fatalf("worked: own=%v known=%v, want unknown", own, known)
+			}
+			if !b.hasOwnCommit(context.Background(), "worked") {
+				t.Fatal("reachability did not find the own commit")
+			}
+		})
+	}
+}
