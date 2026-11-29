@@ -415,16 +415,40 @@ func (b *builder) homeOrFolderInLeftover(e leftoverEntry) (string, string) {
 		return ReasonCheckFailed, "locating the home directory: " + b.homeErr.Error()
 	}
 	for _, dir := range b.claudeHome {
-		if pathWithin(e.path, dir) || heldInside(dir, resolvePath(dir), e.path, e.info) {
+		if underByIdentity(e.path, dir) || heldInside(dir, resolvePath(dir), e.path, e.info) {
 			return ReasonClaudeHome, dir
 		}
 	}
-	for _, f := range b.folders {
-		if heldInside(f, f, e.path, e.info) {
+	for i, f := range b.folders {
+		if heldInside(b.folderSpellings[i], f, e.path, e.info) {
 			return ReasonWorkbenchFolder, f
 		}
 	}
 	return "", ""
+}
+
+// underByIdentity: path is dir or inside it — by spelling, by a spelling
+// equal but for case and Unicode normalisation (foldName), or because one
+// of path's ancestors (path itself included) is dir's directory by
+// identity (Stat: dir reached through a symlink counts). What cannot be
+// read is simply not that directory; the spellings still decide.
+func underByIdentity(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	if pathWithin(path, dir) || pathWithin(foldName(path), foldName(dir)) {
+		return true
+	}
+	dfi, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for p := filepath.Clean(path); elements(p) > 0; p = filepath.Dir(p) {
+		if fi, err := os.Stat(p); err == nil && os.SameFile(fi, dfi) {
+			return true
+		}
+	}
+	return false
 }
 
 // heldInside: p (resolved: resolvePath(p)) is path or inside it by
@@ -443,10 +467,17 @@ func heldInside(p, resolved, path string, fi fs.FileInfo) bool {
 }
 
 // sessionInLeftover is L3's session half: W6's rule over the agents' cwd
-// (sessionWorkingIn), or a live session opened (folder_path) inside path —
-// both by heldInside, never by spelling alone.
+// (sessionWorkingIn: the cwd as reported and resolved), or a live session
+// opened (folder_path) inside path — both by heldInside, never by spelling
+// alone.
 func (b *builder) sessionInLeftover(_ context.Context, path string, fi fs.FileInfo) (string, string) {
-	if reason, detail := b.sessionWorkingIn(func(cwd string) bool { return heldInside(cwd, cwd, path, fi) }); reason != "" {
+	if reason, detail := b.sessionWorkingIn(func(a SessionActivity) bool {
+		spelled := b.agentCwdSpellings[a.ID]
+		if spelled == "" {
+			spelled = a.AgentCwd
+		}
+		return heldInside(spelled, a.AgentCwd, path, fi) || heldInside(a.AgentCwd, resolvePath(a.AgentCwd), path, fi)
+	}); reason != "" {
 		return reason, detail
 	}
 	for id, a := range b.activity {

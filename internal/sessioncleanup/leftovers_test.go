@@ -1855,3 +1855,70 @@ func TestLeftovers_UnmarkableTrashIsPutBack(t *testing.T) {
 		t.Fatal("the entry was not put back")
 	}
 }
+
+// TestLeftovers_ClaudeHomeInAnotherSpellingIsKept (residual R2): ~/.claude
+// spelled in another case, or reached through a link to such a spelling,
+// still holds the leftovers under it.
+func TestLeftovers_ClaudeHomeInAnotherSpellingIsKept(t *testing.T) {
+	t.Parallel()
+	upper := func(f *fixture) string { return filepath.Join(f.base, strings.ToUpper(filepath.Base(f.repo))) }
+	t.Run("another case", func(t *testing.T) {
+		t.Parallel()
+		f, dir := newLeftoverFixture(t)
+		leftoverDirAt(t, dir, "scratch", leftoverOld)
+		f.home = func() (string, error) { return upper(f), nil }
+		wantLeftover(t, sweepPlan(t, f), "scratch", ActionKeep, ReasonClaudeHome, leftoverDir)
+	})
+	t.Run("a link to another case", func(t *testing.T) {
+		t.Parallel()
+		f, dir := newLeftoverFixture(t)
+		leftoverDirAt(t, dir, "scratch", leftoverOld)
+		home := filepath.Join(f.base, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(upper(f), ".claude"), filepath.Join(home, ".claude")); err != nil {
+			t.Fatal(err)
+		}
+		f.home = func() (string, error) { return home, nil }
+		wantLeftover(t, sweepPlan(t, f), "scratch", ActionKeep, ReasonClaudeHome, leftoverDir)
+	})
+}
+
+// TestLeftovers_WorkbenchFolderNowALinkIsKept (residual R3): a workbench
+// folder inside a leftover that was moved away and replaced by a link
+// keeps the leftover by its stored spelling.
+func TestLeftovers_WorkbenchFolderNowALinkIsKept(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "lane", leftoverOld)
+	moved := filepath.Join(f.base, "moved-proj")
+	writeFile(t, filepath.Join(moved, "main.go"), "package main\n")
+	if err := os.Symlink(moved, filepath.Join(path, "proj")); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, path, leftoverOld)
+	f.store.extraFolders = []string{filepath.Join(path, "proj")}
+	wantLeftover(t, sweepPlan(t, f), "lane", ActionKeep, ReasonWorkbenchFolder, leftoverDir)
+}
+
+// TestLeftovers_AgentCwdThroughALinkIsInside (residual R4): an agent cwd
+// reported inside a leftover through a link that leads out of it keeps the
+// leftover by the spelling it reported.
+func TestLeftovers_AgentCwdThroughALinkIsInside(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	path := leftoverDirAt(t, dir, "lane", leftoverOld)
+	out := filepath.Join(f.base, "out", "deep", "er")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(out, filepath.Join(path, "link")); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, path, leftoverOld)
+	f.store.activity = []SessionActivity{
+		{ID: 41, Title: "agent", AgentCwd: filepath.Join(path, "link"), ReportedAt: leftoverNow.Add(-time.Minute)},
+	}
+	wantLeftover(t, sweepPlan(t, f), "lane", ActionKeep, ReasonSessionInIt, leftoverDir)
+}

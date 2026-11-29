@@ -484,3 +484,44 @@ func TestPending_RepositoryReplacedAtThePathDeletesNothing(t *testing.T) {
 		t.Fatalf("the entry of another repository stays: %v", err)
 	}
 }
+
+// TestPending_RepositoryReplacedBeforeTheRecordIsRefused (residual R1): the
+// entry records the identity the pass checked; a common dir replaced
+// between the final re-check and the record refuses the write (the caller
+// keeps the worktree), so no entry names the replacement.
+func TestPending_RepositoryReplacedBeforeTheRecordIsRefused(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	common := filepath.Join(a.repo, ".git")
+	checked, err := os.Stat(common)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad := AutoDeps{StateDir: a.stateDir}
+	rp := passRepo{key: common, id: checked}
+	e := pendingEntry{Branch: "topic", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")}
+	undo, err := ad.addPending(rp, e)
+	if err != nil || undo == nil {
+		t.Fatalf("same repository: err %v", err)
+	}
+	if got := a.pendingEntries(); len(got) != 1 || got[0].Repo != a.repoID() {
+		t.Fatalf("pending %v", got)
+	}
+	undo()
+
+	if err := os.Rename(common, common+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cp", "-Rp", common+"-old", common).CombinedOutput(); err != nil {
+		t.Fatalf("copying the repository: %v\n%s", err, out)
+	}
+	if _, err := ad.addPending(rp, e); !errors.Is(err, errPendingRepoChanged) {
+		t.Fatalf("replaced repository: err %v", err)
+	}
+	if _, err := os.Lstat(a.pendingPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an entry was written for the replacement: %v", err)
+	}
+	if _, err := ad.addPending(passRepo{key: common}, e); !errors.Is(err, errPendingRepoChanged) {
+		t.Fatalf("no identity taken: err %v", err)
+	}
+}

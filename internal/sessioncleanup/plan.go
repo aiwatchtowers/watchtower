@@ -158,13 +158,21 @@ type builder struct {
 	// ledgerRoots are the roots the session's own cwd ledger recorded
 	// (session mode): when its folder left the bench, only these can go.
 	ledgerRoots map[string]bool
-	folders     []string
+	folders     []string // the workbench folders, symlink-resolved
 	claudeHome  []string // ~/.claude as given and symlink-resolved
 	homeErr     error    // the home directory is unknown: every worktree is kept
 	procs       []Proc
 	activity    map[int64]SessionActivity
 	live        map[int64]bool
 	rootOwners  map[string][]int64 // sweep
+
+	// folderSpellings are the workbench folders as stored (folders[i] is
+	// folderSpellings[i] resolved) and agentCwdSpellings the agents' cwd as
+	// reported, by session id (activity holds them resolved): a leftover
+	// check matches either spelling.
+	folderSpellings   []string
+	agentCwdSpellings map[int64]string
+
 	// walked caches W9's walk per worktree root (nil = walk every time).
 	// Apply shares one map between its evaluation and the early re-checks,
 	// so a worktree is walked once there and once more right before
@@ -348,6 +356,7 @@ func (b *builder) loadFacts(ctx context.Context) error {
 	}
 	for _, f := range folders {
 		b.folders = append(b.folders, resolvePath(f))
+		b.folderSpellings = append(b.folderSpellings, f)
 	}
 	b.loadClaudeHome()
 	acts, err := b.deps.DB.AllSessionActivity(ctx)
@@ -357,8 +366,10 @@ func (b *builder) loadFacts(ctx context.Context) error {
 		return fmt.Errorf("reading the terminal sessions: %w: %w", errLiveUnreadable, err)
 	}
 	b.activity = map[int64]SessionActivity{}
+	b.agentCwdSpellings = map[int64]string{}
 	for _, a := range acts {
 		if a.AgentCwd != "" {
+			b.agentCwdSpellings[a.ID] = a.AgentCwd
 			a.AgentCwd = resolvePath(a.AgentCwd)
 		}
 		b.activity[a.ID] = a

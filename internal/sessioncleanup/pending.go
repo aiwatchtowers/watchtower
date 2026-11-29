@@ -76,6 +76,32 @@ func parsePendingLine(line string) (pendingEntry, bool) {
 	return pendingEntry{Branch: fields[0], Tip: fields[1], Root: string(root), Repo: [2]uint64{dev, ino}}, true
 }
 
+// errPendingRepoChanged: the common dir at rp.key is not the directory the
+// pass checked (rp.id) — replaced since: no entry is written for it.
+var errPendingRepoChanged = errors.New("the repository is not the one this pass checked")
+
+// checkedRepoIdentity is the identity the pass checked (rp.id), the one an
+// entry records, once a fresh Stat of rp.key confirms it is still that
+// directory; none checked, or another one there now, is an error (the
+// caller keeps the worktree this pass).
+func checkedRepoIdentity(rp passRepo) ([2]uint64, error) {
+	if rp.id == nil {
+		return [2]uint64{}, fmt.Errorf("%w: no identity was taken", errPendingRepoChanged)
+	}
+	dev, ino, ok := identity(rp.id)
+	if !ok {
+		return [2]uint64{}, fmt.Errorf("%s has no device and inode here", rp.key)
+	}
+	now, err := repoIdentity(rp.key)
+	if err != nil {
+		return [2]uint64{}, err
+	}
+	if now != [2]uint64{dev, ino} {
+		return [2]uint64{}, fmt.Errorf("%w: %s", errPendingRepoChanged, rp.key)
+	}
+	return now, nil
+}
+
 // repoIdentity is the device and inode of the git common dir commonDir.
 func repoIdentity(commonDir string) ([2]uint64, error) {
 	fi, err := os.Stat(commonDir)
@@ -204,7 +230,7 @@ func (ad AutoDeps) addPending(rp passRepo, e pendingEntry) (undo func(), err err
 	if path == "" {
 		return nil, nil
 	}
-	if e.Repo, err = repoIdentity(rp.key); err != nil {
+	if e.Repo, err = checkedRepoIdentity(rp); err != nil {
 		return nil, fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
 	}
 	entries, _, err := readPending(path)

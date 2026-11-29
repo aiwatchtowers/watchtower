@@ -1,3 +1,5 @@
+import DesignKit
+import ViewInspector
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -104,6 +106,7 @@ final class SessionCleanupProgressLeftoverTests: XCTestCase {
     /// Final review F8: a ticked leftover the re-check kept shows the
     /// plan's tag and Go's own cause as the kept text; a result row without
     /// words falls back to "Changed since the check".
+    @MainActor
     func testARecheckedLeftoverShowsGosCause() throws {
         let events = try events()
         guard case let .done(result)? = events.last else { return XCTFail("no done line") }
@@ -117,6 +120,10 @@ final class SessionCleanupProgressLeftoverTests: XCTestCase {
         let row = try XCTUnwrap(model.leftoverRows(filters: CleanupFilters(), sort: .size, ascending: false).first)
         XCTAssertEqual(row.subtitle, "folder")
         XCTAssertEqual(row.state, .changedSinceCheck("Process in use: zsh pid 900"))
+        // Residual R5: the chip keeps one line and shows the whole on hover.
+        let chip = try CleanupRowView(row: row, ticked: false) { _ in }.inspect().find(Chip.self)
+        XCTAssertEqual(try chip.help().string(), "Process in use: zsh pid 900")
+        XCTAssertEqual(try chip.lineLimit(), 1)
 
         ticked.detail = ""
         let wordless = CleanupScreenModel(items: [ticked.settled(over: plan)], checking: [], sizing: [], removing: [],
