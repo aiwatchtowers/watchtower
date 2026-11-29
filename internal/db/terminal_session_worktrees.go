@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // MaxSessionWorktrees caps the terminal_session_worktrees rows of one
@@ -180,6 +183,70 @@ func (db *DB) WorkbenchSessionWorktrees(ctx context.Context, workbenchID int64) 
 	return out, nil
 }
 
+// SessionWorktreeOwners maps each worktree root any session recorded, of
+// any workbench, to those sessions' ids, ascending; never nil. The
+// cleanup's repository pass reads it (#2402): a tree a session of another
+// workbench, or of a folder that left its bench, saw lately is still that
+// session's. Rows marked for deletion (delete_requested_at) are included
+// on purpose: until such a row goes, what it recorded stays protected
+// (fail closed).
+func (db *DB) SessionWorktreeOwners(ctx context.Context) (map[string][]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT root, session_id
+		FROM terminal_session_worktrees ORDER BY root, session_id`)
+	if err != nil {
+		return nil, fmt.Errorf("reading session worktree owners: %w", err)
+	}
+	defer rows.Close()
+	out := map[string][]int64{}
+	for rows.Next() {
+		var root string
+		var id int64
+		if err := rows.Scan(&root, &id); err != nil {
+			return nil, fmt.Errorf("reading session worktree owners: %w", err)
+		}
+		out[root] = append(out[root], id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading session worktree owners: %w", err)
+	}
+	return out, nil
+}
+
+// SessionWorktreeOwnersOf are the sessions, of any workbench, that
+// recorded any of roots (spelled exactly as stored), ascending and
+// distinct; nil for none. The repository pass reads it right before each
+// removal and build delete (#2414): one indexed lookup
+// (terminal_session_worktrees_root_idx) instead of the whole ledger.
+// Rows marked for deletion count, as in SessionWorktreeOwners.
+func (db *DB) SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(roots))
+	for i, r := range roots {
+		args[i] = r
+	}
+	q := `SELECT DISTINCT session_id FROM terminal_session_worktrees WHERE root IN (?` +
+		strings.Repeat(", ?", len(roots)-1) + `) ORDER BY session_id`
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+	}
+	return out, nil
+}
+
 // SaveCleanupResult stores the JSON of session sessionID's last cleanup
 // apply and its time at (agent_state_at format). Only that row changes;
 // ErrTerminalSessionNotFound when there is none.
@@ -255,6 +322,14 @@ type TerminalSessionActivity struct {
 	AgentStateAt string // agent_state_at
 	LastActiveAt string // last_active_at
 	Finished     bool   // finished_at is set
+	// DeleteRequested is delete_requested_at set: the row is being deleted
+	// (board #1716); the read stays unfiltered, the catches decide.
+	DeleteRequested bool
+	// Kind is the row's kind (claude, codex, shell) and Folder its
+	// folder_path: a shell never reports AgentCwd, so where it was opened
+	// is all the cleanup knows of it (#2402).
+	Kind   string
+	Folder string
 }
 
 // ListTerminalSessionActivity is every terminal session of every workbench
@@ -266,7 +341,8 @@ func (db *DB) ListTerminalSessionActivity(ctx context.Context) ([]TerminalSessio
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(project_id, 0), title, COALESCE(agent_cwd, ''),
-		COALESCE(agent_state_at, ''), last_active_at, finished_at IS NOT NULL
+		COALESCE(agent_state_at, ''), last_active_at, finished_at IS NOT NULL,
+		delete_requested_at IS NOT NULL, COALESCE(kind, ''), COALESCE(folder_path, '')
 		FROM terminal_sessions ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("reading terminal session activity: %w", err)
@@ -276,7 +352,7 @@ func (db *DB) ListTerminalSessionActivity(ctx context.Context) ([]TerminalSessio
 	for rows.Next() {
 		var a TerminalSessionActivity
 		if err := rows.Scan(&a.ID, &a.WorkbenchID, &a.Title, &a.AgentCwd, &a.AgentStateAt,
-			&a.LastActiveAt, &a.Finished); err != nil {
+			&a.LastActiveAt, &a.Finished, &a.DeleteRequested, &a.Kind, &a.Folder); err != nil {
 			return nil, fmt.Errorf("reading terminal session activity: %w", err)
 		}
 		out = append(out, a)
@@ -285,4 +361,122 @@ func (db *DB) ListTerminalSessionActivity(ctx context.Context) ([]TerminalSessio
 		return nil, fmt.Errorf("reading terminal session activity: %w", err)
 	}
 	return out, nil
+}
+
+// TerminalSessionActivityOf is the activity row of one session (the columns
+// ListTerminalSessionActivity reads); false when there is no such row.
+func (db *DB) TerminalSessionActivityOf(ctx context.Context, id int64) (TerminalSessionActivity, bool, error) {
+	var a TerminalSessionActivity
+	err := db.QueryRowContext(ctx, `SELECT id, COALESCE(project_id, 0), title, COALESCE(agent_cwd, ''),
+		COALESCE(agent_state_at, ''), last_active_at, finished_at IS NOT NULL,
+		delete_requested_at IS NOT NULL, COALESCE(kind, ''), COALESCE(folder_path, '')
+		FROM terminal_sessions WHERE id = ?`, id).Scan(&a.ID, &a.WorkbenchID, &a.Title, &a.AgentCwd,
+		&a.AgentStateAt, &a.LastActiveAt, &a.Finished, &a.DeleteRequested, &a.Kind, &a.Folder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, false, nil
+	}
+	if err != nil {
+		return a, false, fmt.Errorf("reading terminal session %d activity: %w", id, err)
+	}
+	return a, true, nil
+}
+
+// FinishedSessionForCleanup is one session the automatic cleanup may apply
+// (board #2131, #2402): its workbench, when it ended, whether it ended by
+// going quiet rather than by finish_session, its finish (zero for a quiet
+// row) and last cleanup (zero / "" = none). The name is kept from before
+// quiet sessions counted; EndedAt is finished_at, else the last activity.
+type FinishedSessionForCleanup struct {
+	SessionID, WorkbenchID int64
+	EndedAt                time.Time
+	// Quiet: finished_at is NULL and the row has been idle since EndedAt.
+	Quiet                 bool
+	FinishedAt, CleanupAt time.Time
+	CleanupResult         string
+}
+
+// EndedSessionsForCleanup is every agent session of a workbench that ended
+// at or after since and is not being deleted (the Desktop's background
+// cleanup owns those): finished (finish_session), or never finished but
+// quiet — its newest of last_active_at, agent_state_at and closed_at is at
+// or before quietBefore. The never-cleaned first, then by last cleanup,
+// oldest first. The stamps have different layouts (last_active_at has
+// whole seconds, agent_state_at milliseconds), so quietness is decided in
+// Go, not by string order. SQL only drops the rows no stamp of which
+// reaches since, comparing the first 19 characters (to the second, the
+// layouts' common part; every writer stores UTC with a Z), so it never
+// drops a row Go would keep, and a long-quiet history is not read. A stamp
+// that does not parse skips its row (it is not known to have ended), an
+// unreadable cleanup_at reads as never.
+func (db *DB) EndedSessionsForCleanup(ctx context.Context, since, quietBefore time.Time) ([]FinishedSessionForCleanup, error) {
+	sinceStamp := AgentStateStamp(since)
+	rows, err := db.QueryContext(ctx, `SELECT id, project_id, COALESCE(finished_at, ''), COALESCE(last_active_at, ''),
+		COALESCE(agent_state_at, ''), COALESCE(closed_at, ''), COALESCE(cleanup_at, ''), COALESCE(cleanup_result, '')
+		FROM terminal_sessions
+		WHERE project_id IS NOT NULL AND kind IN `+agentkind.SQLKinds()+`
+		AND (finished_at IS NULL OR finished_at >= ?) AND `+NotDeletingSQL+`
+		AND (finished_at IS NOT NULL OR substr(last_active_at, 1, 19) >= ?
+			OR substr(agent_state_at, 1, 19) >= ? OR substr(closed_at, 1, 19) >= ?)
+		ORDER BY cleanup_at IS NOT NULL, cleanup_at, id`, sinceStamp, sinceStamp[:19], sinceStamp[:19], sinceStamp[:19])
+	if err != nil {
+		return nil, fmt.Errorf("reading ended sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []FinishedSessionForCleanup
+	for rows.Next() {
+		var s FinishedSessionForCleanup
+		var finished, active, state, closed, cleaned string
+		if err := rows.Scan(&s.SessionID, &s.WorkbenchID, &finished, &active, &state, &closed, &cleaned, &s.CleanupResult); err != nil {
+			return nil, fmt.Errorf("reading ended sessions: %w", err)
+		}
+		if finished != "" {
+			at, ok := ParseAgentStateStamp(finished)
+			if !ok {
+				continue
+			}
+			s.FinishedAt, s.EndedAt = at, at
+		} else {
+			at, ok := lastActivity(active, state, closed)
+			if !ok || at.After(quietBefore) || at.Before(since) {
+				continue
+			}
+			s.EndedAt, s.Quiet = at, true
+		}
+		s.CleanupAt, _ = ParseAgentStateStamp(cleaned)
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading ended sessions: %w", err)
+	}
+	return out, nil
+}
+
+// ParseActivityStamp reads one of the stamps that say a session was active
+// (last_active_at: whole seconds; agent_state_at: milliseconds): RFC 3339
+// with or without a fraction. The quiet-session listing and the cleanup's
+// re-check both read their stamps through it, so they cannot disagree on
+// which stamps parse; false when s is not one.
+func ParseActivityStamp(s string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, s)
+	return at, err == nil
+}
+
+// lastActivity is the newest of the given stamps (RFC 3339, whole seconds
+// or fractions; "" = absent); false when none is present or one does not
+// parse.
+func lastActivity(stamps ...string) (time.Time, bool) {
+	var newest time.Time
+	for _, st := range stamps {
+		if st == "" {
+			continue
+		}
+		at, ok := ParseActivityStamp(st)
+		if !ok {
+			return time.Time{}, false
+		}
+		if at.After(newest) {
+			newest = at
+		}
+	}
+	return newest, !newest.IsZero()
 }

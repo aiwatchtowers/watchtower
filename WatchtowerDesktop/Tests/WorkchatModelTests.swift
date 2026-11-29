@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import XCTest
 @testable import WatchtowerDesktop
+import WatchtowerChatText
 import WatchtowerCore
 import WatchtowerTestSupport
 
@@ -19,6 +20,8 @@ final class WorkchatModelTests: XCTestCase {
     private var statuses: [Int64: SessionAgentStatus] = [:]
     private var clock: LinkTestClock!
     private var workbenchID: Int64 = 0
+    /// The row `liveSession` made last.
+    private var lastRow: TerminalSession?
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -65,12 +68,15 @@ final class WorkchatModelTests: XCTestCase {
         )
     }
 
-    private func makeModel(_ sessionID: Int64, control: (any WorkchatControl)? = nil) throws -> WorkchatModel {
+    private func makeModel(
+        _ sessionID: Int64, control: (any WorkchatControl)? = nil, promptPreview: @escaping (Int64) -> String? = { _ in nil }
+    ) throws -> WorkchatModel {
         let clock = try XCTUnwrap(clock)
         let control = try control ?? makeControl()
         return WorkchatModel(
             sessionID: sessionID, control: control, lineDelivery: delivery,
-            attachmentStore: WorkchatAttachmentStore(root: folder.appendingPathComponent("att")), kind: { .claude }, now: { clock.now }
+            attachmentStore: WorkchatAttachmentStore(root: folder.appendingPathComponent("att")), kind: { .claude },
+            now: { clock.now }, promptPreview: promptPreview
         )
     }
 
@@ -131,7 +137,30 @@ final class WorkchatModelTests: XCTestCase {
         func wait() async {
             guard !reached else { return }
             reached = true
+            settle(parked: true)
             await withCheckedContinuation { continuation = $0 }
+        }
+
+        /// Whoever awaits `parked()`, and how it ended (`nil`: not yet).
+        private var parkWaiter: CheckedContinuation<Bool, Never>?
+        private var parkOutcome: Bool? // swiftlint:disable:this discouraged_optional_boolean
+
+        /// True once a call parks here; false when the work that should
+        /// park ends first (`ended`). No yield count and no clock bound it:
+        /// one of the two always comes.
+        func parked() async -> Bool {
+            if let parkOutcome { return parkOutcome }
+            return await withCheckedContinuation { parkWaiter = $0 }
+        }
+
+        /// The work meant to park here is over.
+        func ended() { settle(parked: false) }
+
+        private func settle(parked: Bool) {
+            guard parkOutcome == nil else { return }
+            parkOutcome = parked
+            parkWaiter?.resume(returning: parked)
+            parkWaiter = nil
         }
 
         func release() {
@@ -155,6 +184,7 @@ final class WorkchatModelTests: XCTestCase {
             ))
         }
         workbenchID = try XCTUnwrap(session.projectID)
+        lastRow = session
         // A Codex session needs its binary to start; the permission read
         // does not care whether it runs.
         guard kind == .claude else { return session.id }
@@ -236,6 +266,23 @@ final class WorkchatModelTests: XCTestCase {
             .replacingOccurrences(of: "\"", with: "\\\"")
         XCTAssertEqual(model.outgoing.first?.text, "\"\(escaped)\"")
         XCTAssertTrue(escaped.contains(#"\"hi\""#) && escaped.contains(#"\\x"#))
+    }
+
+    /// A question card's answers go as a line of their own: the owner's draft and its files stay (unified chat T12).
+    func testSendLineLeavesTheDraftAndFilesAlone() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let file = folder.appendingPathComponent("a.png")
+        try Data([9]).write(to: file)
+        model.attach(files: [file])
+        model.draft = "half a thought"
+
+        await model.sendLine("Ship it?\r\n- Yes\n")
+
+        XCTAssertEqual(model.outgoing.first?.text, "Ship it?\n- Yes")
+        XCTAssertEqual(model.draft, "half a thought")
+        XCTAssertEqual(model.attachments.count, 1)
     }
 
     func testPathWithLineBreakIsRefused() async throws {
@@ -363,8 +410,53 @@ final class WorkchatModelTests: XCTestCase {
     }
 
     func testQueuedCaptionFollowsTheAgentKind() {
-        XCTAssertEqual(WorkchatOutgoingBubble.queuedCaption(holdsUntilIdle: true), "Queued · sends when the agent stops ·")
-        XCTAssertEqual(WorkchatOutgoingBubble.queuedCaption(holdsUntilIdle: false), "Queued · sends in a moment ·")
+        XCTAssertEqual(WorkchatOutgoing.caption(state: .queued, working: true, holdsUntilIdle: true),
+                       "Queued · sends when the agent stops ·")
+        XCTAssertEqual(WorkchatOutgoing.caption(state: .queued, working: true, holdsUntilIdle: false),
+                       "Queued · sends in a moment ·")
+    }
+
+    /// #2065 §5: a working Codex session keeps its hold — the line waits with
+    /// "sends when the agent stops" and Cancel drops it.
+    func testCodexHoldShowsQueuedCaptionWithCancel() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let clock = try XCTUnwrap(clock)
+        let model = WorkchatModel(
+            sessionID: session, control: try makeControl(), lineDelivery: delivery, kind: { .codex }, now: { clock.now }
+        )
+        model.draft = "Also add the fixture"
+
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.last)
+        XCTAssertEqual(line.state, .queued)
+        XCTAssertTrue(model.holdsUntilIdle)
+        XCTAssertEqual(WorkchatOutgoing.caption(state: line.state, working: true, holdsUntilIdle: model.holdsUntilIdle),
+                       "Queued · sends when the agent stops ·")
+        model.cancel(line.id)
+        XCTAssertTrue(model.outgoing.isEmpty)
+    }
+
+    /// #2065 §5: background agents run, the main turn is over — the line is
+    /// submitted at once and reads as queued for the agent's next step.
+    func testBackgroundSendSubmitsAtOnce() async throws {
+        let session = try await liveSession()
+        setState(session, .background)
+        let model = try makeModel(session)
+        model.draft = "Also check the docs"
+
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertEqual(line.state, .sent)
+        XCTAssertTrue(line.sentWhileBusy)
+        XCTAssertTrue(typedText.contains("Also check the docs"))
+        XCTAssertEqual(
+            WorkchatOutgoing.caption(state: line.state, working: true, holdsUntilIdle: model.holdsUntilIdle,
+                                     sentWhileBusy: line.sentWhileBusy),
+            "Queued · the agent reads it at its next step"
+        )
     }
 
     func testUnknownKindKeepsTheBusyHold() async throws {
@@ -519,6 +611,319 @@ final class WorkchatModelTests: XCTestCase {
         await delivery.deliverHeld()
         XCTAssertEqual(model.outgoing.first?.state, .queued, "still held while the draft is there")
         XCTAssertFalse(typedText.contains("Run the linter"))
+    }
+
+    /// Spec §6.3: a held line says why it waits — the check that held it.
+    func testHeldLineCarriesItsHoldReason() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval)
+        let model = try makeModel(session)
+        model.draft = "Approve first"
+        await model.send()
+        XCTAssertEqual(model.outgoing.first?.holdReason, .needsApproval)
+
+        setState(session, .stopped)
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        await delivery.deliverHeld()
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        XCTAssertEqual(model.outgoing.first?.holdReason, .promptHasText)
+
+        processes[0].onOwnerInput?(Array("\r".utf8))
+        await delivery.deliverHeld()
+        XCTAssertEqual(model.outgoing.first?.state, .sent)
+        XCTAssertNil(model.outgoing.first?.holdReason, "a line that went waits for nothing")
+    }
+
+    /// Spec §6.3: the prompt's line shows under a line held for its text,
+    /// as the screen shows it; nothing for another hold or no line.
+    func testHoldPreviewInCaption() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].onOwnerInput?(Array("look at the window test again".utf8))
+        var preview: String? = "> look at the window test again "
+        let model = try makeModel(session) { _ in preview }
+        model.draft = "Run the gate."
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+
+        XCTAssertEqual(model.outgoing.first?.holdReason, .promptHasText)
+        XCTAssertEqual(model.holdPreview(for: id), "> look at the window test again")
+        preview = nil
+        XCTAssertNil(model.holdPreview(for: id), "no line on screen: the caption alone")
+        preview = "   "
+        XCTAssertNil(model.holdPreview(for: id))
+        XCTAssertEqual(TerminalCenter.promptPreview(row: "│ > look at it        │"), "> look at it")
+        XCTAssertNil(TerminalCenter.promptPreview(row: "╰──────╯"))
+
+        setState(session, .needsApproval)
+        await delivery.deliverHeld()
+        preview = "> look"
+        XCTAssertNil(model.holdPreview(for: id), "held for the permission prompt, not the text")
+    }
+
+    /// Spec §6.3: Send together types the held line beside the prompt's
+    /// text without a Return of the app's; the owner's one Return sends both.
+    func testSendTogether() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].host.tracksDrafts = true
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+        XCTAssertEqual(model.outgoing.first?.holdReason, .promptHasText)
+
+        await model.sendTogether(id)
+
+        XCTAssertEqual(model.outgoing.first?.state, .typed)
+        XCTAssertTrue(typedText.contains("Run the linter"), "pasted beside the owner's text")
+        XCTAssertFalse(processes[0].inputs.contains([0x0D]), "no Return of the app's over the owner's text")
+        XCTAssertTrue(delivery.heldKeys(sessionID: session).isEmpty)
+        XCTAssertTrue(center.sharedPrompts.contains(session), "the pane says one Return sends both")
+        processes[0].onOwnerInput?([0x0D])
+        XCTAssertFalse(center.promptHoldsText(session), "the owner's one Return sent them")
+    }
+
+    /// Fix round 1 (codex P1): Send together keeps the held line's run. A
+    /// relaunch between the hold and the click starts another run: the line
+    /// is not sent, its text back in the field, nothing typed into the new run.
+    func testSendTogetherAfterARelaunchIsNotSent() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+        XCTAssertEqual(model.outgoing.first?.holdReason, .promptHasText)
+
+        processes[0].onExit?(0)
+        center.start(try XCTUnwrap(lastRow), fresh: false)
+        XCTAssertTrue(center.liveIDs.contains(session))
+        await model.sendTogether(id)
+
+        XCTAssertEqual(model.outgoing.first?.state, .notSent)
+        XCTAssertEqual(model.draft, "Run the linter", "back in the field")
+        XCTAssertFalse(typedText.contains("Run the linter"), "never typed into the new run")
+        XCTAssertTrue(delivery.heldKeys(sessionID: session).isEmpty)
+    }
+
+    /// Fix round 1 (codex P2): the transcript records the prompt's text and the
+    /// line sent together as one owner entry; it is the line's echo.
+    func testSendTogetherEchoIsTheCombinedEntry() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].host.tracksDrafts = true
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+        await model.sendTogether(id)
+        XCTAssertEqual(model.outgoing.first?.state, .typed)
+
+        model.reconcile(with: [owner("fix theRun the linter", after: 3)])
+
+        XCTAssertTrue(model.outgoing.isEmpty, "the combined entry is its echo")
+    }
+
+    /// Final review: Send together on a line that is held again (a permission prompt came) writes nothing, so it
+    /// is not "sent together" yet — the looser echo match stays off and an owner entry ending in its text is not
+    /// taken for its echo. Once a later try writes it beside the text, the combined entry is its echo.
+    func testSendTogetherHeldAgainArmsTheEchoOnlyOnceWritten() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].host.tracksDrafts = true
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+        XCTAssertEqual(model.outgoing.first?.holdReason, .promptHasText)
+
+        setState(session, .needsApproval)
+        await model.sendTogether(id)
+        XCTAssertEqual(model.outgoing.first?.state, .queued, "held again for the permission prompt")
+        XCTAssertNil(model.outgoing.first?.sentTogetherAt, "nothing written: not sent together")
+        model.reconcile(with: [owner("fix theRun the linter", after: 3)])
+        XCTAssertEqual(model.outgoing.count, 1, "an earlier entry ending in its text is not its echo")
+        model.reconcile(with: [])
+
+        setState(session, .stopped)
+        await delivery.deliverHeld()
+        await delivery.settled()
+        XCTAssertEqual(model.outgoing.first?.state, .typed, "written beside the text by the later try")
+        XCTAssertNotNil(model.outgoing.first?.sentTogetherAt)
+        model.reconcile(with: [owner("fix theRun the linter", after: 3)])
+        XCTAssertTrue(model.outgoing.isEmpty, "the combined entry is its echo")
+    }
+
+    /// #2386 (N3): the looser echo match counts from the try that wrote the line, not from the click — an owner
+    /// entry ending in its text, dated between the click and that try, is not its echo.
+    func testSendTogetherEchoIsBoundedByTheTryThatWroteIt() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].host.tracksDrafts = true
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+
+        setState(session, .needsApproval)
+        let clicked = clock.now
+        await model.sendTogether(id)
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+
+        clock.advance(30)
+        setState(session, .stopped)
+        await delivery.deliverHeld()
+        await delivery.settled()
+        XCTAssertEqual(model.outgoing.first?.state, .typed)
+        XCTAssertEqual(model.outgoing.first?.sentTogetherAt, clock.now, "the time of the try that wrote it")
+
+        let between = SessionFeedEntry(id: UUID().uuidString, kind: "owner", at: clicked.addingTimeInterval(10),
+                                       text: "fix theRun the linter")
+        model.reconcile(with: [between])
+        XCTAssertEqual(model.outgoing.count, 1, "an entry from before the write is not its echo")
+        model.reconcile(with: [owner("fix theRun the linter", after: 1)])
+        XCTAssertTrue(model.outgoing.isEmpty)
+    }
+
+    /// #2386 (N7): a line Send together tried while held again, then cancelled, leaves no attempt behind.
+    func testCancelledSendTogetherLineLeavesNoAttempt() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+
+        setState(session, .needsApproval)
+        await model.sendTogether(id)
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        model.cancel(id)
+
+        XCTAssertTrue(model.outgoing.isEmpty)
+        XCTAssertTrue(model.togetherAttempts.isEmpty, "no entry outlives the line")
+    }
+
+    /// Fix round 2 (codex N1): Send together on line B while a sweep of the held
+    /// lines is delivering line A. The sweep's copy of B is stale; B is tried as
+    /// the live queue holds it — under Send together's gate — and goes beside the
+    /// prompt's text instead of being held again.
+    func testSendTogetherDuringASweepIsNotUndoneByIt() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].host.tracksDrafts = true
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "First"
+        await model.send()
+        model.draft = "Second"
+        await model.send()
+        let second = try XCTUnwrap(model.outgoing.last?.id)
+        XCTAssertEqual(model.outgoing.map(\.holdReason), [.promptHasText, .promptHasText])
+
+        let gate = Gate()
+        delivery.refreshStates = { await gate.wait(); return true }
+        let lines = try XCTUnwrap(delivery)
+        let sweep = Task {
+            await lines.deliverHeld()
+            gate.ended()
+        }
+        guard await gate.parked() else {
+            XCTFail("the sweep never reached its state read")
+            return
+        }
+        await model.sendTogether(second)
+        XCTAssertEqual(model.outgoing.last?.state, .queued, "behind the first, which is on its way")
+        gate.release()
+        await sweep.value
+        await delivery.settled()
+
+        XCTAssertEqual(model.outgoing.first?.state, .queued, "the first is still held for the text")
+        XCTAssertEqual(model.outgoing.last?.state, .typed, "the second went beside the text")
+        XCTAssertTrue(typedText.contains("Second"))
+        XCTAssertFalse(typedText.contains("First"))
+    }
+
+    /// Fix round 1 (codex P2): the hold reason is the try's own. A failed state
+    /// read holds the line for no known reason — the generic caption, no Send
+    /// together — even while the prompt holds text.
+    func testAFailedStateReadGivesNoHoldReason() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        delivery.refreshStates = { false }
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        XCTAssertNil(model.outgoing.first?.holdReason)
+        await model.sendTogether(id)
+        XCTAssertEqual(model.outgoing.first?.state, .queued, "no Send together for an unknown hold")
+        XCTAssertFalse(typedText.contains("Run the linter"))
+    }
+
+    /// Fix round 1 (claude minor 6): an agent that holds lines until idle and
+    /// works holds the line as busy.
+    func testAWorkingHoldUntilIdleAgentGivesAgentBusy() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let clock = try XCTUnwrap(clock)
+        let model = WorkchatModel(
+            sessionID: session, control: try makeControl(), lineDelivery: delivery, kind: { .codex }, now: { clock.now }
+        )
+        model.draft = "After this turn"
+
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertEqual(line.holdReason, .agentBusy)
+        XCTAssertEqual(WorkchatOutgoing.caption(state: line.state, working: true, holdsUntilIdle: model.holdsUntilIdle,
+                                                holdReason: line.holdReason),
+                       "Queued · sends when the agent stops")
+    }
+
+    /// Send together is only for a line held for the prompt's text: a line
+    /// held for a permission prompt stays held.
+    func testSendTogetherIgnoresOtherHolds() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval)
+        let model = try makeModel(session)
+        model.draft = "Wait for it"
+        await model.send()
+        let id = try XCTUnwrap(model.outgoing.first?.id)
+
+        await model.sendTogether(id)
+
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        XCTAssertEqual(delivery.heldKeys(sessionID: session), [.workchat(id)])
+        XCTAssertEqual(typedText, "")
+    }
+
+    /// Failure and races: a line held for the prompt's text whose session
+    /// ends is not sent, its text back in the field.
+    func testHeldThenSessionGone() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        let model = try makeModel(session)
+        model.draft = "Run the linter"
+        await model.send()
+        XCTAssertEqual(model.outgoing.first?.holdReason, .promptHasText)
+
+        processes[0].onExit?(0)
+        await delivery.deliverHeld()
+
+        XCTAssertEqual(model.outgoing.first?.state, .notSent)
+        XCTAssertNil(model.outgoing.first?.holdReason)
+        XCTAssertEqual(model.draft, "Run the linter", "back in the field")
     }
 
     func testCancelDropsHeldLine() async throws {
@@ -1116,5 +1521,389 @@ final class WorkchatModelTests: XCTestCase {
         await model.refreshPermission()
 
         XCTAssertNil(model.permission)
+    }
+
+    // MARK: - Paste tokens (#2065 §6)
+
+    private func imagePath(_ model: WorkchatModel, _ number: Int) throws -> String {
+        guard case let .image(path)? = model.pastes[number] else {
+            XCTFail("no image payload #\(number)")
+            throw CancellationError()
+        }
+        return path
+    }
+
+    func testPasteTokensNumberUpPerDraft() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let long = (1...42).map { "line \($0)" }.joined(separator: "\n")
+
+        let image = await model.paste(.image(Data([1, 2]), name: "Pasted image.png"))
+        let text = await model.paste(.text(long))
+
+        XCTAssertEqual(image, "[Image #1]")
+        XCTAssertEqual(text, "[Pasted text #2 +42 lines]")
+        XCTAssertTrue(model.attachments.isEmpty, "a pasted image is a token, not a chip")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try imagePath(model, 1)), "saved at paste time")
+        XCTAssertEqual(model.pastes[2], .text(long))
+
+        model.draft = "see \(image ?? "") and \(text ?? "")"
+        await model.send()
+
+        XCTAssertTrue(model.pastes.isEmpty, "the send takes the payloads")
+        let next = await model.paste(.text("x"))
+        XCTAssertEqual(next, "[Pasted text #1 +1 lines]", "numbering starts again with a new draft")
+    }
+
+    func testPasteNumberSkipsHandTypedNumbers() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        model.draft = "like [Image #1] here "
+
+        let pasted = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        let label = try XCTUnwrap(pasted)
+        XCTAssertEqual(label, "[Image #2]")
+        model.draft += label
+        let path = try imagePath(model, 2)
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.text, "like [Image #1] here \(WorkchatOutgoing.quoted(path))",
+                       "the hand-typed bracket text stays as typed")
+    }
+
+    func testPasteImageSaveFailureInsertsNoToken() async throws {
+        let session = try await liveSession()
+        let blocker = folder.appendingPathComponent("not-a-folder")
+        try Data([0]).write(to: blocker)
+        let clock = try XCTUnwrap(clock)
+        let model = WorkchatModel(
+            sessionID: session, control: try makeControl(), lineDelivery: delivery,
+            attachmentStore: WorkchatAttachmentStore(root: blocker), kind: { .claude }, now: { clock.now }
+        )
+
+        let label = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+
+        XCTAssertNil(label)
+        XCTAssertTrue(model.pastes.isEmpty)
+        XCTAssertTrue(model.attachments.isEmpty)
+        let error = try XCTUnwrap(model.attachmentError)
+        XCTAssertTrue(error.hasPrefix("Could not save the pasted file: "), error)
+    }
+
+    func testSendExpandsTokens() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        _ = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        _ = await model.paste(.text("x\r\ny"))
+        let path = try imagePath(model, 1)
+        let draft = "fix [Image #1] see [Pasted text #2 +2 lines]"
+        model.draft = draft
+
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertEqual(line.text, "fix \(WorkchatOutgoing.quoted(path)) see x\ny")
+        XCTAssertEqual(line.typedText, draft, "the tokenized draft")
+        XCTAssertEqual(line.attachmentPaths, [path])
+        XCTAssertEqual(line.state, .sent)
+        XCTAssertTrue(typedText.contains("see x"), "the expanded text goes to the terminal")
+    }
+
+    /// Two image tokens with nothing between them, or one glued to a word, go as paths of their own: the agent gets
+    /// two files, not one long path (review round 1).
+    func testSendSpacesGluedImagePaths() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        _ = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        _ = await model.paste(.image(Data([2]), name: "Pasted image.png"))
+        let (first, second) = (try imagePath(model, 1), try imagePath(model, 2))
+        model.draft = "compare[Image #1][Image #2]."
+
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertEqual(line.text, "compare \(WorkchatOutgoing.quoted(first)) \(WorkchatOutgoing.quoted(second)).")
+        let echo = SessionFeedEntry(id: "o1", kind: "owner", at: line.sentAt, text: line.text)
+        XCTAssertTrue(WorkchatOutgoing.matches(echo, line: line), "the echo still matches")
+    }
+
+    func testDroppedImageStaysChip() async throws {
+        let model = try makeModel(try await liveSession())
+        let file = folder.appendingPathComponent("shot.png")
+        try Data([9]).write(to: file)
+
+        model.attach(files: [file])
+
+        XCTAssertEqual(model.attachments.map(\.path), [file.path], "a dropped or picked image is a chip")
+        XCTAssertTrue(model.pastes.isEmpty, "no token")
+    }
+
+    func testDeletedTokenDropsItsPayload() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval)
+        let model = try makeModel(session)
+        _ = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        _ = await model.paste(.text("secret\nstuff"))
+        model.draft = "only [Image #1] [Pasted text #2 +2 lines]"
+        model.draft = "only [Image #1]"
+
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertFalse(line.text.contains("secret"), line.text)
+        model.cancel(line.id)
+        XCTAssertEqual(model.draft, "only [Image #1]")
+        XCTAssertEqual(Set(model.pastes.keys), [1], "the deleted token's payload is gone")
+    }
+
+    func testImageGoneRefusesSendKeepsDraft() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        _ = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        try FileManager.default.removeItem(atPath: try imagePath(model, 1))
+        model.draft = "fix [Image #1]"
+
+        await model.send()
+
+        XCTAssertTrue(model.outgoing.isEmpty)
+        XCTAssertEqual(typedText, "")
+        XCTAssertEqual(model.attachmentError, "Pasted image #1 is gone — paste it again")
+        XCTAssertEqual(WorkchatModel.imageGone(1), "Pasted image #1 is gone — paste it again")
+        XCTAssertEqual(model.draft, "fix [Image #1]")
+        XCTAssertNotNil(model.pastes[1])
+    }
+
+    func testNotSentRestoresTokenizedDraftAndPayloads() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval)
+        let model = try makeModel(session)
+        _ = await model.paste(.text("x\ny"))
+        model.draft = "a [Pasted text #1 +2 lines]"
+        await model.send()
+        XCTAssertEqual(model.draft, "")
+        XCTAssertTrue(model.pastes.isEmpty)
+
+        processes[0].onExit?(0)
+        statuses[session] = nil
+        await delivery.deliverHeld()
+
+        XCTAssertEqual(model.outgoing.first?.state, .notSent)
+        XCTAssertEqual(model.draft, "a [Pasted text #1 +2 lines]")
+        XCTAssertEqual(model.pastes, [1: .text("x\ny")])
+    }
+
+    func testCancelRestoresTokenizedDraftAndPayloads() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval)
+        let model = try makeModel(session)
+        _ = await model.paste(.text("x\ny"))
+        model.draft = "a [Pasted text #1 +2 lines]"
+        await model.send()
+        let first = try XCTUnwrap(model.outgoing.first?.id)
+
+        model.cancel(first)
+
+        XCTAssertTrue(model.outgoing.isEmpty)
+        XCTAssertEqual(model.draft, "a [Pasted text #1 +2 lines]")
+        XCTAssertEqual(model.pastes, [1: .text("x\ny")])
+
+        // A newer draft is kept.
+        await model.send()
+        let second = try XCTUnwrap(model.outgoing.first?.id)
+        model.draft = "newer"
+        model.cancel(second)
+        XCTAssertEqual(model.draft, "newer")
+        XCTAssertTrue(model.pastes.isEmpty)
+    }
+
+    /// Review Focus 4: a bracket text the owner typed has no payload: Backspace takes one character and it goes as
+    /// typed.
+    func testHandTypedTokenIsPlainText() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        model.draft = "[Image #1]"
+
+        XCTAssertNil(PasteTokens.deletionRange(backwardFrom: 10, in: model.draft, live: Set(model.pastes.keys)))
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.text, "[Image #1]")
+        XCTAssertNil(model.attachmentError)
+    }
+
+    // MARK: - Paste tokens, fix round 1
+
+    /// Backspace takes the token and its payload; the same text typed again by hand is plain text (spec §6).
+    func testDeletedTokenPayloadDoesNotComeBack() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let labelPasted = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        let label = try XCTUnwrap(labelPasted)
+        model.draft = "fix \(label)"
+        XCTAssertNotNil(model.pastes[1])
+
+        model.draft = "fix "
+        XCTAssertTrue(model.pastes.isEmpty, "the payload leaves with its token")
+        model.draft = "fix [Image #1]"
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.text, "fix [Image #1]", "a retyped token is plain text")
+        XCTAssertEqual(model.outgoing.first?.attachmentPaths, [])
+        model.draft = "again "
+        let next = await model.paste(.text("x"))
+        XCTAssertEqual(next, "[Pasted text #1 +1 lines]")
+    }
+
+    /// A pruned number is not given out again within the draft.
+    func testPrunedNumberIsNotReused() async throws {
+        let model = try makeModel(try await liveSession())
+        let firstPasted = await model.paste(.text("a"))
+        let first = try XCTUnwrap(firstPasted)
+        model.draft = first
+        model.draft = ""
+        let second = await model.paste(.text("b"))
+        XCTAssertEqual(second, "[Pasted text #2 +1 lines]")
+    }
+
+    /// A hand-typed token of the other kind does not keep a payload of the same number live.
+    func testLiveNumbersAreKindAware() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let labelPasted = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        let label = try XCTUnwrap(labelPasted)
+        model.draft = label
+
+        model.draft = "[Pasted text #1 +3 lines]"
+        XCTAssertTrue(model.pastes.isEmpty, "image #1 has no token of its kind left")
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.text, "[Pasted text #1 +3 lines]")
+    }
+
+    /// A label typed by hand beside the live token of the same number is plain text: the draft cannot tell the
+    /// copies apart, so neither expands and the payload goes (final fix, spec §6 "hand-typed stays literal").
+    func testHandTypedDuplicateOfALiveTokenStaysLiteral() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let pasted = await model.paste(.image(Data([1]), name: "Pasted image.png"))
+        let label = try XCTUnwrap(pasted)
+        model.draft = "fix \(label)"
+        XCTAssertNotNil(model.pastes[1])
+
+        model.draft = "fix \(label) like [Image #1]"
+        XCTAssertTrue(model.pastes.isEmpty, "a duplicated label holds no payload")
+        XCTAssertEqual(model.attachmentError, "Pasted image #1 appears twice — paste it again", "the drop is not silent")
+        XCTAssertEqual(WorkchatModel.pasteDuplicated(1, kind: .image), "Pasted image #1 appears twice — paste it again")
+        XCTAssertEqual(WorkchatModel.pasteDuplicated(2, kind: .text), "Pasted text #2 appears twice — paste it again")
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.text, "fix [Image #1] like [Image #1]")
+        XCTAssertEqual(model.outgoing.first?.attachmentPaths, [])
+    }
+
+    /// Deleting the pasted token while a typed copy stays leaves the copy literal, not holding the payload.
+    func testDeletingTheRealTokenDropsThePayloadEvenWithATypedCopy() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let pasted = await model.paste(.text("secret\nstuff"))
+        let label = try XCTUnwrap(pasted)
+        model.draft = "\(label) copy: [Pasted text #1 +2 lines]"
+
+        XCTAssertEqual(model.attachmentError, "Pasted text #1 appears twice — paste it again")
+        model.draft = " copy: [Pasted text #1 +2 lines]"
+        XCTAssertTrue(model.pastes.isEmpty)
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertEqual(line.text, "copy: [Pasted text #1 +2 lines]")
+        XCTAssertFalse(line.text.contains("secret"))
+    }
+
+    /// A Return in the hop between the paste and its token landing does not send: the draft and the payload stay
+    /// for the token (final fix).
+    func testSendWaitsForAPendingPasteToken() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        model.draft = "see "
+        let pasted = await model.paste(.text("x\ny"))
+        let label = try XCTUnwrap(pasted)
+
+        await model.send()
+        XCTAssertTrue(model.outgoing.isEmpty, "the token has not landed yet")
+        XCTAssertEqual(model.draft, "see ")
+        XCTAssertEqual(model.pastes, [1: .text("x\ny")])
+
+        model.draft += label
+        await model.send()
+        XCTAssertEqual(model.outgoing.first?.text, "see x\ny")
+    }
+
+    /// A token the field could not insert (edit refused, field gone) does not hold Send: the paste is let go
+    /// (final fix follow-up).
+    func testSendWorksAgainAfterARefusedInsert() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        model.draft = "hi"
+        let pasted = await model.paste(.text("x\ny"))
+        let label = try XCTUnwrap(pasted)
+        await model.send()
+        XCTAssertTrue(model.outgoing.isEmpty, "held while the token may still land")
+
+        model.pasteNotInserted(label)
+        XCTAssertTrue(model.pastes.isEmpty, "the payload goes with the token")
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.text, "hi")
+    }
+
+    func testPasteNumberIgnoresHugeHandTypedNumber() async throws {
+        let model = try makeModel(try await liveSession())
+        model.draft = "[Image #\(Int.max)] [Pasted text #2000000 +1 lines] [Image #4]"
+
+        let label = await model.paste(.text("x"))
+
+        XCTAssertEqual(label, "[Pasted text #5 +1 lines]")
+    }
+
+    /// The draft is trimmed around its tokens, not inside a pasted text.
+    func testPastedTextKeepsItsWhitespace() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let code = "    indented()\n        deeper()\n\n"
+        let labelPasted = await model.paste(.text(code))
+        let label = try XCTUnwrap(labelPasted)
+        model.draft = "  \(label)  "
+
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.text, code)
+    }
+
+    /// A draft holding only a whitespace paste is refused like an empty one.
+    func testWhitespaceOnlyPasteNotSent() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let labelPasted = await model.paste(.text(" \n\t\n"))
+        let label = try XCTUnwrap(labelPasted)
+        model.draft = label
+
+        await model.send()
+
+        XCTAssertTrue(model.outgoing.isEmpty)
+        XCTAssertEqual(typedText, "")
+        XCTAssertEqual(model.draft, label)
     }
 }

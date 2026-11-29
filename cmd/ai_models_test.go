@@ -178,6 +178,7 @@ func TestAIModels_JSONCarriesCapabilities(t *testing.T) {
 			DisplayName  string          `json:"display_name"`
 			Kind         string          `json:"kind"`
 			Capabilities json.RawMessage `json:"capabilities"`
+			Subscription json.RawMessage `json:"subscription,omitempty"`
 		} `json:"providers"`
 	}
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed), "output: %s", buf.String())
@@ -187,13 +188,14 @@ func TestAIModels_JSONCarriesCapabilities(t *testing.T) {
 		DisplayName  string          `json:"display_name"`
 		Kind         string          `json:"kind"`
 		Capabilities json.RawMessage `json:"capabilities"`
+		Subscription json.RawMessage `json:"subscription,omitempty"`
 	}
 	rows := make([]row, 0, len(parsed.Providers))
 	for _, p := range parsed.Providers {
 		require.NotEmpty(t, p.Capabilities, p.ID)
 		var keys map[string]any
 		require.NoError(t, json.Unmarshal(p.Capabilities, &keys))
-		assert.Len(t, keys, 15, "%s: every capability key", p.ID)
+		assert.Len(t, keys, 16, "%s: every capability key", p.ID)
 		rows = append(rows, row(p))
 	}
 	got, err := json.MarshalIndent(map[string]any{"providers": rows}, "", "  ")

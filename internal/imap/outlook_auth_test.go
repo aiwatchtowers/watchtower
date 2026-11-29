@@ -8,37 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"watchtower/internal/oauthpage"
+
+	"watchtower/internal/oauthpage/oauthpagetest"
 
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// syncBuffer is a mutex-guarded io.Writer, used where a goroutine writes
-// (LoginOutlook's progress output) while the test goroutine concurrently
-// reads — mirrors gmail's test helper of the same name/shape.
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf strings.Builder
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 // TestValidateGrantedScopes_MissingIMAPScopeRejected covers fix #10: a token
 // response that DOES have a refresh_token but whose granted scope string
@@ -113,6 +92,14 @@ func TestBuildMicrosoftAuthURL(t *testing.T) {
 	assert.Empty(t, q.Get("client_secret"))
 }
 
+// The dry check's URL is the sign-in's, on the first callback port, against
+// the tenant.
+func TestMicrosoftDryAuthorizeURL_IsTheSignInURL(t *testing.T) {
+	cfg := MicrosoftOAuthConfig{ClientID: "client-123", TenantID: "acme.example.com"}
+	assert.Equal(t, buildMicrosoftAuthURL(cfg, "http://127.0.0.1:18531/callback", "st", "chal"),
+		MicrosoftDryAuthorizeURL(cfg, "st", "chal"))
+}
+
 func TestExchangeMicrosoftCode_Success(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.NoError(t, r.ParseForm())
@@ -129,9 +116,9 @@ func TestExchangeMicrosoftCode_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = srv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = srv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	tok, err := exchangeMicrosoftCode(context.Background(), MicrosoftOAuthConfig{ClientID: "cid"}, "code-123", "http://localhost/cb", "verifier-abc")
 	require.NoError(t, err)
@@ -145,9 +132,9 @@ func TestExchangeMicrosoftCode_HTTPError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = srv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = srv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	_, err := exchangeMicrosoftCode(context.Background(), MicrosoftOAuthConfig{}, "x", "http://localhost/cb", "v")
 	require.Error(t, err)
@@ -160,9 +147,9 @@ func TestExchangeMicrosoftCode_BadJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = srv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = srv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	_, err := exchangeMicrosoftCode(context.Background(), MicrosoftOAuthConfig{}, "x", "http://localhost/cb", "v")
 	require.Error(t, err)
@@ -186,9 +173,9 @@ func TestRefreshAccessToken_RotatesRefreshToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = srv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = srv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	accessToken, newRefreshToken, err := RefreshAccessToken(context.Background(), MicrosoftOAuthConfig{ClientID: "cid"}, "old-rt")
 	require.NoError(t, err)
@@ -206,9 +193,9 @@ func TestRefreshAccessToken_NoRotation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = srv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = srv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	accessToken, newRefreshToken, err := RefreshAccessToken(context.Background(), MicrosoftOAuthConfig{ClientID: "cid"}, "old-rt")
 	require.NoError(t, err)
@@ -222,9 +209,9 @@ func TestRefreshAccessToken_HTTPError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = srv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = srv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	_, _, err := RefreshAccessToken(context.Background(), MicrosoftOAuthConfig{}, "old-rt")
 	require.Error(t, err)
@@ -302,9 +289,9 @@ func TestLoginOutlook_SkipBrowserOpen_ResolvesEmail(t *testing.T) {
 	}))
 	defer tokenSrv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = tokenSrv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = tokenSrv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	type result struct {
 		tok   *MicrosoftOAuthToken
@@ -313,7 +300,7 @@ func TestLoginOutlook_SkipBrowserOpen_ResolvesEmail(t *testing.T) {
 	resCh := make(chan result, 1)
 	errCh := make(chan error, 1)
 
-	out := &syncBuffer{}
+	out := &oauthpagetest.Output{}
 	go func() {
 		tok, email, err := LoginOutlook(context.Background(), MicrosoftOAuthConfig{ClientID: "cid"}, out, OutlookLoginOptions{SkipBrowserOpen: true, AppReturn: true})
 		if err != nil {
@@ -323,20 +310,7 @@ func TestLoginOutlook_SkipBrowserOpen_ResolvesEmail(t *testing.T) {
 		resCh <- result{tok: tok, email: email}
 	}()
 
-	var authorizeURL string
-	require.Eventually(t, func() bool {
-		s := out.String()
-		idx := strings.Index(s, "http")
-		if idx == -1 {
-			return false
-		}
-		end := strings.IndexAny(s[idx:], "\n ")
-		if end == -1 {
-			end = len(s) - idx
-		}
-		authorizeURL = s[idx : idx+end]
-		return authorizeURL != ""
-	}, 2*time.Second, 10*time.Millisecond)
+	authorizeURL := out.WaitURL("http")
 
 	u, err := url.Parse(authorizeURL)
 	require.NoError(t, err)
@@ -366,8 +340,6 @@ func TestLoginOutlook_SkipBrowserOpen_ResolvesEmail(t *testing.T) {
 		assert.Equal(t, "me@outlook.com", r.email)
 	case err := <-errCh:
 		t.Fatalf("LoginOutlook returned error: %v", err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for LoginOutlook to complete")
 	}
 }
 
@@ -377,31 +349,18 @@ func TestLoginOutlook_WrongStateCallbackIsIgnored(t *testing.T) {
 	}))
 	defer tokenSrv.Close()
 
-	prev := microsoftTokenEndpoint
-	microsoftTokenEndpoint = tokenSrv.URL
-	defer func() { microsoftTokenEndpoint = prev }()
+	prev := microsoftLoginBase
+	microsoftLoginBase = tokenSrv.URL
+	defer func() { microsoftLoginBase = prev }()
 
 	errCh := make(chan error, 1)
-	out := &syncBuffer{}
+	out := &oauthpagetest.Output{}
 	go func() {
 		_, _, err := LoginOutlook(context.Background(), MicrosoftOAuthConfig{ClientID: "cid"}, out, OutlookLoginOptions{SkipBrowserOpen: true})
 		errCh <- err
 	}()
 
-	var authorizeURL string
-	require.Eventually(t, func() bool {
-		s := out.String()
-		idx := strings.Index(s, "http")
-		if idx == -1 {
-			return false
-		}
-		end := strings.IndexAny(s[idx:], "\n ")
-		if end == -1 {
-			end = len(s) - idx
-		}
-		authorizeURL = s[idx : idx+end]
-		return authorizeURL != ""
-	}, 2*time.Second, 10*time.Millisecond)
+	authorizeURL := out.WaitURL("http")
 
 	u, err := url.Parse(authorizeURL)
 	require.NoError(t, err)
@@ -417,11 +376,8 @@ func TestLoginOutlook_WrongStateCallbackIsIgnored(t *testing.T) {
 	resp.Body.Close()
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 
-	select {
-	case err := <-errCh:
-		t.Fatalf("LoginOutlook ended on a wrong-state callback: %v", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	// The 400 is the stale-callback answer: the handler returned before
+	// delivering anything, so the login is still waiting.
 
 	// The real redirect still gets through and ends the login.
 	q.Set("state", u.Query().Get("state"))
@@ -429,14 +385,11 @@ func TestLoginOutlook_WrongStateCallbackIsIgnored(t *testing.T) {
 	resp, err = http.Get(cbURL.String())
 	require.NoError(t, err)
 	resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "the real redirect is the one the login takes (a login the stray had ended answers otherwise)")
 
-	select {
-	case err := <-errCh:
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "access_denied")
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for LoginOutlook to complete")
-	}
+	err = <-errCh
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "access_denied")
 }
 
 // --- RefreshingXOAUTH2Auth ---

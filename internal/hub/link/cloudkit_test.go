@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 
@@ -411,6 +412,47 @@ func TestIssueOnCloudKitOpensThePublicLinkAndCarriesShares(t *testing.T) {
 		len(bridge.ParticipantsOf(cloudkit.RelayZoneName(hub))) != 0 {
 		t.Errorf("after the close: link %v participants %v %v", bridge.PublicLink(),
 			bridge.ParticipantsOf(cloudkit.DataZoneName(hub)), bridge.ParticipantsOf(cloudkit.RelayZoneName(hub)))
+	}
+}
+
+// A CloudKit code offers relay only when the hub has a relay: a Mac
+// without one never sends a paying phone to a relay that is not there. The
+// relay identity stays on the code either way (spec §1).
+func TestIssueCloudKitTransportsFollowTheHost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		host []string
+		want []string
+	}{
+		{"with a relay", []string{wire.TransportCloudKit, wire.TransportRelay},
+			[]string{wire.TransportCloudKit, wire.TransportRelay}},
+		{"without a relay", []string{wire.TransportCloudKit}, []string{wire.TransportCloudKit}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCKRig(t)
+			r.c = NewCenter(Config{
+				Store: r.st, Keys: r.kr, Opener: secure.NewOpener(r.kr, r.kr),
+				Host: HostInfo{Name: "acme-host", RelayDeviceID: testRelayID, RelayAuthPub: testRelayPub,
+					Transports: tc.host},
+				Clock: r.clock, Publish: func(...string) {}, Sweep: DefaultSweep,
+			})
+			p, url, err := r.c.IssueCloudKit(r.ctx, r.s)
+			if err != nil {
+				t.Fatalf("IssueCloudKit: %v", err)
+			}
+			parsed, err := wire.ParseLinkURL(url)
+			if err != nil {
+				t.Fatalf("ParseLinkURL: %v", err)
+			}
+			for _, lp := range []wire.LinkPayload{p, parsed} {
+				if lp.Transport != wire.TransportCloudKit || !slices.Equal(lp.Transports, tc.want) {
+					t.Errorf("transport %q transports %v, want cloudkit %v", lp.Transport, lp.Transports, tc.want)
+				}
+				if lp.RelayDeviceID != testRelayID || lp.RelayAuthPub != testRelayPub {
+					t.Errorf("relay identity %q %q", lp.RelayDeviceID, lp.RelayAuthPub)
+				}
+			}
+		})
 	}
 }
 
@@ -859,18 +901,226 @@ func TestALinkLeftOpenByAnEarlierRunIsClosedAtTheNextBuild(t *testing.T) {
 	r := newCKRig(t)
 	r.issueCK()
 	next := r.ckCenter(DefaultSweep)
-	if err := next.CloseLink(r.ctx, r.s, CloseRestart); err != nil {
+	if err := next.CloseOnStart(r.ctx, r.s); err != nil {
 		t.Fatal(err)
 	}
 	if r.s.isOpen() {
 		t.Error("left open")
 	}
 	r.s.takeCalls()
-	if err := next.CloseLink(r.ctx, r.s, CloseRestart); err != nil {
+	if err := next.CloseOnStart(r.ctx, r.s); err != nil {
 		t.Fatal(err)
 	}
 	if calls := r.s.takeCalls(); len(calls) != 0 {
 		t.Errorf("a closed link needs no share call: %v", calls)
+	}
+}
+
+// A code issued before the start's close ran (a pairing that came first)
+// is this run's: the start's close leaves its public link open, the code on
+// screen and the sweep marked, so its own close (or the stop's) closes it.
+func TestTheStartsCloseLeavesACodeThisRunIssued(t *testing.T) {
+	r := newCKRig(t)
+	p := r.issueCK()
+	r.s.takeCalls()
+	if err := r.c.CloseOnStart(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.s.takeCalls(); len(calls) != 0 {
+		t.Errorf("the start's close made share calls: %v", calls)
+	}
+	if !r.s.isOpen() || !r.c.LinkUrgent() || r.sweepMark() != "1" {
+		t.Fatalf("open %v urgent %v mark %q: the start's close shut this run's code", r.s.isOpen(), r.c.LinkUrgent(), r.sweepMark())
+	}
+	if err := r.c.CloseOnStop(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.isOpen() {
+		t.Errorf("the stop left code %s's link open", p.Nonce)
+	}
+}
+
+// This run's first code got no share URLs (EnsureShares failed: a
+// private-only QR): the public link is still the earlier run's, so the
+// start's close shuts it and sweeps, while the code stays on screen.
+func TestTheStartsCloseShutsAnInheritedLinkThisRunsCodeDidNotOpen(t *testing.T) {
+	r := newCKRig(t)
+	r.issueCK() // the earlier run's code: its public link open, the sweep marked
+	r.c = r.ckCenter(DefaultSweep)
+	r.s.setFailing("ensure_shares")
+	p := r.issueCK()
+	r.s.setFailing()
+	if p.DataShare != nil || !r.s.isOpen() {
+		t.Fatalf("share URLs %v, open %v: want a private-only code over the inherited open link", p.DataShare, r.s.isOpen())
+	}
+	if err := r.c.CloseOnStart(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.isOpen() || r.sweepMark() != "0" {
+		t.Errorf("open %v mark %q: the inherited public link outlived the start's close", r.s.isOpen(), r.sweepMark())
+	}
+	if !r.c.LinkUrgent() {
+		t.Error("the start's close took this run's code off screen")
+	}
+	if got, err := r.ckHello(newPhone(t), p.Nonce); err != nil || got.Code == "" {
+		t.Errorf("this run's code no longer links: %+v %v", got, err)
+	}
+}
+
+// A start's close cut short while an issue holds the center (the worker's
+// context ended) leaves a deferred sweep due, so the earlier run's link is
+// still closed by a later pass.
+func TestAStartsCloseCutShortLeavesTheSweepDue(t *testing.T) {
+	r := newCKRig(t)
+	r.issueCK()
+	r.c = r.ckCenter(DefaultSweep)
+	r.c.issueSem <- struct{}{} // an issue in flight
+	ctx, cancel := context.WithCancel(r.ctx)
+	cancel()
+	if err := r.c.CloseOnStart(ctx, r.s); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CloseOnStart: %v", err)
+	}
+	<-r.c.issueSem
+	if !r.s.isOpen() {
+		t.Fatal("closed without the start's close")
+	}
+	r.advance(sweepRetryDelays[0])
+	if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.isOpen() || r.sweepMark() != "0" {
+		t.Errorf("open %v mark %q: nothing retried the start's close", r.s.isOpen(), r.sweepMark())
+	}
+}
+
+// After a code of this run, the start's close still refuses the requests
+// the earlier run left waiting (not_confirmed, as CloseRestart did), and
+// only those: a request under this run's code keeps waiting.
+func TestTheStartsCloseRefusesOnlyTheEarlierRunsWaitingRequests(t *testing.T) {
+	r := newCKRig(t)
+	old := r.issueCK()
+	a := newPhone(t)
+	if got, err := r.ckHello(a, old.Nonce); err != nil || got.Code == "" {
+		t.Fatalf("not waiting: %+v %v", got, err)
+	}
+	r.c = r.ckCenter(DefaultSweep)
+	code := r.issueCK()
+	b := newPhone(t)
+	if got, err := r.ckHello(b, code.Nonce); err != nil || got.Code == "" {
+		t.Fatalf("not waiting: %+v %v", got, err)
+	}
+	pairEvents(r.c) // this run's code's own events
+	if err := r.c.CloseOnStart(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	// A pair stream with no phone bound yet ends at any refused event (the
+	// CLI's hub pair): the earlier run's refusals never reach this run's.
+	if evs := pairEvents(r.c); evs[EventRefused] != 0 {
+		t.Errorf("the earlier run's refusal reached this run's pair streams: %v", evs)
+	}
+	if kb := r.mustKeybox(a); refusal(kb) != wire.RefusedNotConfirmed || kb.Keys != nil {
+		t.Errorf("the earlier run's request: %+v", kb.Grant)
+	}
+	if ids := pendingIDs(t, r.c); !slices.Equal(ids, sortedIDs(b)) {
+		t.Errorf("pending %v, want only this run's request", ids)
+	}
+	if !r.s.isOpen() {
+		t.Error("the start's close shut this run's public link")
+	}
+}
+
+// Before any code of this run (a pair stream may already wait for its
+// issue behind the start's close), the earlier run's requests are refused
+// in their keyboxes without a pair event, and its link is closed.
+func TestTheStartsCloseRefusesTheEarlierRunsRequestsSilently(t *testing.T) {
+	r := newCKRig(t)
+	old := r.issueCK()
+	a := newPhone(t)
+	if got, err := r.ckHello(a, old.Nonce); err != nil || got.Code == "" {
+		t.Fatalf("not waiting: %+v %v", got, err)
+	}
+	r.c = r.ckCenter(DefaultSweep)
+	if err := r.c.CloseOnStart(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if evs := pairEvents(r.c); evs[EventRefused] != 0 {
+		t.Errorf("the earlier run's refusal reached this run's pair streams: %v", evs)
+	}
+	if kb := r.mustKeybox(a); refusal(kb) != wire.RefusedNotConfirmed || kb.Keys != nil {
+		t.Errorf("the earlier run's request: %+v", kb.Grant)
+	}
+	if ids := pendingIDs(t, r.c); len(ids) != 0 {
+		t.Errorf("pending %v", ids)
+	}
+	if r.s.isOpen() || r.sweepMark() != "0" {
+		t.Errorf("open %v mark %q: the earlier run's link outlived the start's close", r.s.isOpen(), r.sweepMark())
+	}
+}
+
+// A relay code issued while the start's close runs (Issue takes no
+// issueSem) is this run's too: a request under it is never refused as the
+// earlier run's.
+func TestTheStartsCloseKeepsARequestUnderACodeIssuedMeanwhile(t *testing.T) {
+	r := newCKRig(t)
+	r.issueCK() // the earlier run's code
+	r.c = r.ckCenter(DefaultSweep)
+	r.issueCK()
+	b := newPhone(t)
+	r.c.beforeStartRefusal = func() {
+		relay := r.issue()
+		if got, err := r.ckHello(b, relay.Nonce); err != nil || got.Code == "" {
+			t.Fatalf("not waiting: %+v %v", got, err)
+		}
+	}
+	if err := r.c.CloseOnStart(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if ids := pendingIDs(t, r.c); !slices.Equal(ids, sortedIDs(b)) {
+		t.Errorf("pending %v: the request under the code issued meanwhile was refused", ids)
+	}
+}
+
+// The own codes are kept only until the start's close ran or gave up: a
+// hub issuing codes for days keeps no growing set.
+func TestTheOwnCodesAreDroppedOnceTheStartsCloseRan(t *testing.T) {
+	ownCodes := func(c *Center) int {
+		c.ck.mu.Lock()
+		defer c.ck.mu.Unlock()
+		return len(c.ck.ownCodes)
+	}
+	r := newCKRig(t)
+	r.issueCK()
+	if err := r.c.CloseOnStart(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	r.issueCK()
+	r.issue()
+	if n := ownCodes(r.c); n != 0 {
+		t.Errorf("%d own codes kept after the start's close", n)
+	}
+	// Given up (the worker's context ended while an issue held the center).
+	gaveUp := r.ckCenter(DefaultSweep)
+	r.c = gaveUp
+	r.issue()
+	gaveUp.issueSem <- struct{}{}
+	ctx, cancel := context.WithCancel(r.ctx)
+	cancel()
+	_ = gaveUp.CloseOnStart(ctx, r.s)
+	<-gaveUp.issueSem
+	r.issue()
+	if n := ownCodes(gaveUp); n != 0 {
+		t.Errorf("%d own codes kept after the start's close gave up", n)
+	}
+	// Skipped: a run with no CloudKit shares (the relay transport) never
+	// runs the start's close.
+	relayRun := r.ckCenter(DefaultSweep)
+	r.c = relayRun
+	r.issue()
+	relayRun.SkipStartClose()
+	r.issue()
+	r.issue()
+	if n := ownCodes(relayRun); n != 0 {
+		t.Errorf("%d own codes kept on a run without the start's close", n)
 	}
 }
 
@@ -1005,18 +1255,24 @@ func TestCloudKitLinkingMatchesTheSwiftHub(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	var want []string
-	for _, c := range fixture.LinkPayload {
-		if c.Name == "v4_desktop" {
-			for k := range c.Expect {
-				want = append(want, k)
+	keysOf := func(name string) []string {
+		var keys []string
+		for _, c := range fixture.LinkPayload {
+			if c.Name == name {
+				for k := range c.Expect {
+					keys = append(keys, k)
+				}
 			}
 		}
+		slices.Sort(keys)
+		return keys
 	}
-	slices.Sort(want)
-	if len(want) == 0 || !slices.Equal(got, want) {
-		t.Errorf("QR keys %v, the fixture's v4_desktop %v", got, want)
+	// The Mac's codes carry relay_switch (#2191): the fixture's
+	// v4_desktop_relay_switch, which is v4_desktop plus that key.
+	if issued := keysOf("v4_desktop_relay_switch"); len(issued) == 0 || !slices.Equal(got, issued) {
+		t.Errorf("QR keys %v, the fixture's v4_desktop_relay_switch %v", got, issued)
 	}
+	want := keysOf("v4_desktop")
 
 	// Every key of a v3 LinkPayload is there, and the container is the Kit's.
 	kitKeys := []string{"container", "data_share", "exp", "hub_id", "hub_kx", "hub_sig", "iat", "mac_name", "nonce", "owner_user", "relay_share", "v"}
@@ -1039,9 +1295,11 @@ func TestCloudKitLinkingMatchesTheSwiftHub(t *testing.T) {
 		swiftKeys = append(swiftKeys, key)
 	}
 	slices.Sort(swiftKeys)
-	// Since relay client Phase 3a the Kit reads v4 codes: its keys are the fixture's v4 Desktop code's.
-	if !slices.Equal(swiftKeys, want) {
-		t.Errorf("the Kit's LinkPayload keys are %v, the fixture's v4_desktop %v", swiftKeys, want)
+	// Since relay client Phase 3a the Kit reads v4 codes: its keys are the fixture's v4 Desktop code's,
+	// every one of them, plus at most the optional relay_switch (#2191), which a Kit that predates it
+	// does not decode.
+	if kitKeys := slices.DeleteFunc(slices.Clone(swiftKeys), func(k string) bool { return k == "relay_switch" }); !slices.Equal(kitKeys, want) {
+		t.Errorf("the Kit's LinkPayload keys are %v, the fixture's v4_desktop %v (plus an optional relay_switch)", swiftKeys, want)
 	}
 	if src := readSource(t, "../../../WatchtowerKit/Sources/WatchtowerSync/Relay/RelayRecordKind.swift"); !strings.Contains(string(src),
 		`containerID = "`+CloudKitContainer+`"`) {
@@ -1248,11 +1506,7 @@ func TestShareStateNeverWaitsOnTheBridge(t *testing.T) {
 			_, _ = r.c.Sharing(), r.c.LinkUrgent()
 			close(done)
 		}()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatalf("Sharing/LinkUrgent waited on the bridge during %s", what)
-		}
+		<-done // a wait on the bridge here hangs the run (go test -timeout)
 	}
 	for _, op := range []string{"ensure_shares", "set_public_link"} {
 		arrived, release := bridge.Block(op)
@@ -1308,6 +1562,392 @@ func TestAnAccountChangeClosesTheOpenCodeAndItsLink(t *testing.T) {
 	}
 	if next := r.issueCK(); next.OwnerUser != "_new-owner" {
 		t.Errorf("the next code names %q: the cached owner was kept", next.OwnerUser)
+	}
+}
+
+// An account change ends the old account's link, not a relay code's pairing
+// slot: a request waiting under a relay code (the no-iCloud fallback) is
+// kept for the owner to decide.
+func TestAnAccountChangeSparesARelayCodesRequest(t *testing.T) {
+	r := newCKRig(t)
+	r.issueCK()
+	relayCode := r.issue()
+	b := newPhone(t)
+	if got := r.handle(b, relayCode.Nonce); got.Code == "" {
+		t.Fatalf("relay request not waiting: %+v", got)
+	}
+	if err := r.c.AccountChanged(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if ids := pendingIDs(t, r.c); !slices.Equal(ids, []string{b.id.String()}) {
+		t.Fatalf("pending %v, want the relay code's request", ids)
+	}
+}
+
+// A relay code that replaces a CloudKit code on screen closes it as an
+// answering close does: the public link at the next pass, the participants
+// after the answer grace — also when no pass ran for long (an iCloud hold
+// skips them) — and the stop closes the link of a code replaced just now.
+func TestARelayCodeClosesTheCloudKitCodeItReplaces(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		r := newCKRig(t)
+		r.issueCK()
+		r.s.join("_stranger")
+		r.issue()
+		if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+			t.Fatal(err)
+		}
+		if r.s.isOpen() {
+			t.Fatal("the replaced code's public link is still open")
+		}
+		if got := r.s.names(ckZones[1]); len(got) != 1 {
+			t.Fatalf("swept inside the grace: %v", got)
+		}
+		r.advance(DefaultSweep.AnswerGrace)
+		if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+			t.Fatal(err)
+		}
+		for _, z := range ckZones {
+			if got := r.s.names(z); len(got) != 0 {
+				t.Errorf("%s: %v not swept", z, got)
+			}
+		}
+		if r.sweepMark() != "0" {
+			t.Errorf("mark %q", r.sweepMark())
+		}
+	})
+	t.Run("held", func(t *testing.T) {
+		r := newCKRig(t)
+		r.issueCK()
+		r.s.join("_stranger")
+		r.issue()
+		r.advance(24 * time.Hour) // no pass while iCloud is held
+		if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+			t.Fatal(err)
+		}
+		if r.s.isOpen() || len(r.s.names(ckZones[0])) != 0 || len(r.s.names(ckZones[1])) != 0 {
+			t.Errorf("after the hold: open %v participants %v %v", r.s.isOpen(), r.s.names(ckZones[0]), r.s.names(ckZones[1]))
+		}
+	})
+	t.Run("stop", func(t *testing.T) {
+		r := newCKRig(t)
+		r.issueCK()
+		r.issue()
+		if err := r.c.CloseOnStop(r.ctx, r.s); err != nil {
+			t.Fatal(err)
+		}
+		if r.s.isOpen() {
+			t.Error("the replaced code's public link outlived the stop")
+		}
+	})
+}
+
+// A phone waiting under a CloudKit code a relay code replaced reads
+// expired_code before any sweep can take its participant away.
+func TestARelayCodeRefusesTheReplacedCodesWaitingPhone(t *testing.T) {
+	r := newCKRig(t)
+	code := r.issueCK()
+	r.s.join("_colleague-a")
+	a := newPhone(t)
+	if got, err := r.ckHello(a, code.Nonce, sharedHello("_colleague-a")); err != nil || got.Code == "" {
+		t.Fatalf("not waiting: %+v %v", got, err)
+	}
+	r.issue()
+	if ids := pendingIDs(t, r.c); len(ids) != 0 {
+		t.Fatalf("still waiting under the replaced code: %v", ids)
+	}
+	if kb, ok := r.keybox(a); !ok || refusal(kb) != wire.RefusedExpiredCode || kb.Keys != nil {
+		t.Fatalf("keybox %v %+v, want expired_code", ok, kb.Grant)
+	}
+}
+
+// Every pair event names its code: a code's qr and waiting carry its nonce
+// and the asking stream's token; the phone's SAS carries the nonce its hello
+// came under; the replaced code's refusal carries the replaced code's nonce,
+// never the new code's or its asking stream's token.
+func TestPairEventsCarryTheirCodeAndAskingStream(t *testing.T) {
+	r := newCKRig(t)
+	code, _, err := r.c.IssueCloudKitFor(r.ctx, r.s, "stream-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{EventQR, EventWaiting} {
+		if ev := <-r.c.Events(); ev.Kind != kind || ev.Nonce != code.Nonce || ev.Token != "stream-a" {
+			t.Fatalf("%s event %+v, want the code's nonce and stream-a", kind, ev)
+		}
+	}
+	a := newPhone(t)
+	if got, err := r.ckHello(a, code.Nonce); err != nil || got.Code == "" {
+		t.Fatalf("not waiting: %+v %v", got, err)
+	}
+	if ev := <-r.c.Events(); ev.Kind != EventSAS || ev.Nonce != code.Nonce || ev.Token != "" {
+		t.Fatalf("sas %+v, want the hello's code nonce", ev)
+	}
+	next, _, err := r.c.IssueFor("stream-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-r.c.Events(); ev.Kind != EventRefused || ev.DeviceID != a.id.String() ||
+		ev.Reason != wire.RefusedExpiredCode || ev.Nonce != code.Nonce || ev.Token != "" {
+		t.Fatalf("refusal %+v, want the replaced code's expired_code", ev)
+	}
+	if ev := <-r.c.Events(); ev.Kind != EventQR || ev.Nonce != next.Nonce || ev.Token != "stream-b" {
+		t.Fatalf("then %+v, want the relay code's qr for stream-b", ev)
+	}
+}
+
+// A close that lands while an open is wanted again (a newer CloudKit code's
+// open, timed out, and a relay code replacing that one meanwhile) leaves the
+// link open: the stop still closes it.
+func TestTheStopClosesAReplacedLinkReopenedBehindALandedClose(t *testing.T) {
+	r := newCKRig(t)
+	r.issueCK()
+	r.issue()
+	r.s.once("set_public_link", func() {
+		r.c.ck.mu.Lock()
+		r.c.ck.linkWanted, r.c.ck.closeAtStop = true, true // the newer open, then its replacement
+		r.c.ck.mu.Unlock()
+	})
+	_ = r.c.SweepShares(r.ctx, r.s) // the replaced link's close lands, then the open is written
+	if !r.s.isOpen() {
+		t.Fatal("the wanted open was not written behind the close")
+	}
+	if err := r.c.CloseOnStop(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.isOpen() {
+		t.Error("the reopened link outlived the stop")
+	}
+}
+
+// An account change's sweep can clear the sweep mark while an issue reopens
+// the link behind it (the issue marks, the sweep snapshots, closes, the issue
+// opens, the sweep clears the unchanged epoch). The stop and the pass's
+// retry still close a replaced code's link: they follow the writer, not the
+// mark.
+func TestTheStopClosesAReplacedLinkWhoseSweepMarkWasCleared(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		r := newCKRig(t)
+		r.issueCK()
+		if err := r.st.SetMeta(MetaShareSweepPending, "0"); err != nil { // the race's outcome
+			t.Fatal(err)
+		}
+		r.issue()
+		var err error
+		if stop {
+			err = r.c.CloseOnStop(r.ctx, r.s)
+		} else {
+			err = r.c.SweepShares(r.ctx, r.s)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.s.isOpen() {
+			t.Errorf("stop %v: the replaced code's link stayed open", stop)
+		}
+	}
+}
+
+// A public link an earlier run left open (its start's close failed: the
+// sweep mark stays) is closed at the stop once a relay code replaced this
+// run's code, though this run never opened it (a private-only code).
+func TestTheStopClosesAnInheritedLinkBehindAReplacedCode(t *testing.T) {
+	r := newCKRig(t)
+	if err := r.st.SetMeta(MetaShareSweepPending, "1"); err != nil {
+		t.Fatal(err)
+	}
+	r.s.mu.Lock()
+	r.s.open = true // left open by the earlier run
+	r.s.mu.Unlock()
+	r.s.setFailing("ensure_shares")
+	r.issueCK() // private-only: no open tried
+	r.s.setFailing()
+	r.issue()
+	if err := r.c.CloseOnStop(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.isOpen() {
+		t.Error("the inherited link outlived the stop")
+	}
+}
+
+// A close's sweep that clears the mark while an issue's open lands behind
+// it (the issue marked, the sweep snapshotted, closed and cleared) leaves
+// the mark set again: a participant who joined after the sweep looked is
+// still swept after the replaced code's grace.
+func TestAReopenBehindASweepKeepsTheSweepMark(t *testing.T) {
+	r := newCKRig(t)
+	r.s.once("set_public_link", func() {
+		// The concurrent sweep's clear, landing during the issue's open.
+		if err := r.st.SetMeta(MetaShareSweepPending, "0"); err != nil {
+			t.Error(err)
+		}
+	})
+	r.issueCK()
+	if m := r.sweepMark(); m != "1" {
+		t.Fatalf("mark %q after the reopen, want 1", m)
+	}
+	r.s.join("_late")
+	r.issue()
+	r.advance(DefaultSweep.AnswerGrace)
+	if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	for _, z := range ckZones {
+		if got := r.s.names(z); len(got) != 0 {
+			t.Errorf("%s: %v not swept", z, got)
+		}
+	}
+}
+
+// An open that lands after its caller gave up (the caller's ctx ended, the
+// writer's did not) still sets the sweep mark: the writer marks every open
+// it lands.
+func TestALateOpenStillSetsTheSweepMark(t *testing.T) {
+	r := newCKRig(t)
+	if err := r.st.SetMeta(MetaShareSweepPending, "0"); err != nil {
+		t.Fatal(err)
+	}
+	entered, gate := make(chan struct{}), make(chan struct{})
+	r.s.once("set_public_link", func() { close(entered); <-gate })
+	ctx, cancel := context.WithCancel(r.ctx)
+	done := make(chan error, 1)
+	go func() { _, err := r.c.setLink(ctx, r.s, true, CloseRestart, closeScope{}); done <- err }()
+	<-entered
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the caller's wait: %v, want its ctx's end", err)
+	}
+	r.c.ck.mu.Lock()
+	writer := r.c.ck.writer
+	r.c.ck.mu.Unlock()
+	close(gate) // the open lands now, the caller long gone
+	if writer != nil {
+		<-writer
+	}
+	if !r.s.isOpen() || r.sweepMark() != "1" {
+		t.Fatalf("open %v mark %q, want the late open marked", r.s.isOpen(), r.sweepMark())
+	}
+}
+
+// A close's sweep whose clear comes after an open landed behind it (and
+// re-marked the sweep) does not clear the mark: the open's epoch bump stops
+// it, so the reopened link's participants are swept later.
+func TestASweepClearAfterAReopenIsStoppedByTheEpoch(t *testing.T) {
+	r := newCKRig(t)
+	r.issueCK()
+	r.s.join("_stranger")
+	r.s.once("participants", func() {
+		// The sweep closed the link and lists the participants: an issue's
+		// open lands now.
+		if _, err := r.c.setLink(r.ctx, r.s, true, CloseRestart, closeScope{}); err != nil {
+			t.Error(err)
+		}
+	})
+	_ = r.c.CloseLink(r.ctx, r.s, CloseAccountChanged)
+	if !r.s.isOpen() || r.sweepMark() != "1" {
+		t.Fatalf("open %v mark %q: the sweep cleared the mark behind the reopen", r.s.isOpen(), r.sweepMark())
+	}
+}
+
+// A replaced CloudKit code whose shares never opened (no sweep mark: the
+// open was never tried) makes the stop no share call.
+func TestTheStopMakesNoShareCallForAReplacedCodeThatNeverOpened(t *testing.T) {
+	r := newCKRig(t)
+	r.s.setFailing("ensure_shares")
+	r.issueCK()
+	r.issue()
+	if m := r.sweepMark(); m == "1" {
+		t.Fatalf("sweep mark %q: the open was tried", m)
+	}
+	r.s.takeCalls()
+	if err := r.c.CloseOnStop(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.s.takeCalls(); r.s.count(calls, "set_public_link") != 0 {
+		t.Errorf("share calls at the stop: %v", calls)
+	}
+}
+
+// At one account change, a request under a relay code is spared and one
+// under the open CloudKit code is refused.
+func TestAnAccountChangeSparesTheRelayRequestAndRefusesTheCloudKitOne(t *testing.T) {
+	r := newCKRig(t)
+	relayCode := r.issue()
+	b := newPhone(t)
+	if got := r.handle(b, relayCode.Nonce); got.Code == "" {
+		t.Fatalf("relay request not waiting: %+v", got)
+	}
+	ckCode := r.issueCK()
+	a := newPhone(t)
+	if got, err := r.ckHello(a, ckCode.Nonce); err != nil || got.Code == "" {
+		t.Fatalf("CloudKit request not waiting: %+v %v", got, err)
+	}
+	if err := r.c.AccountChanged(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if ids := pendingIDs(t, r.c); !slices.Equal(ids, []string{b.id.String()}) {
+		t.Fatalf("pending %v, want the relay code's request alone", ids)
+	}
+	if kb := r.mustKeybox(a); refusal(kb) != wire.RefusedNotConfirmed {
+		t.Errorf("the CloudKit code's request %+v", kb.Grant)
+	}
+}
+
+// An unlink inside a replaced code's answer grace never sweeps early: a
+// phone that accepted the share and has not read its answer yet keeps its
+// participant until the grace ends.
+func TestAnUnlinkInsideAReplacedCodesGraceWaitsForIt(t *testing.T) {
+	r := newCKRig(t)
+	code := r.issueCK()
+	r.s.join("_colleague-a")
+	a := newPhone(t)
+	r.linkCK(a, code.Nonce, sharedHello("_colleague-a"))
+	r.s.join("_late")
+	r.issue()
+	if err := r.c.Unlink(a.id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.s.names(ckZones[1]); !slices.Contains(got, "_late") {
+		t.Fatalf("swept inside the grace: %v", got)
+	}
+	r.advance(DefaultSweep.AnswerGrace)
+	if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	for _, z := range ckZones {
+		if got := r.s.names(z); len(got) != 0 {
+			t.Errorf("%s: %v after the grace", z, got)
+		}
+	}
+}
+
+// A replaced code's public link whose close retries ran out is still closed
+// at the stop.
+func TestTheStopClosesAReplacedCodesLinkAfterItsRetriesRanOut(t *testing.T) {
+	r := newCKRig(t)
+	r.issueCK()
+	r.s.setFailing("set_public_link")
+	r.issue()
+	for range 20 {
+		r.advance(time.Hour)
+		_ = r.c.SweepShares(r.ctx, r.s)
+	}
+	r.c.ck.mu.Lock()
+	exhausted := r.c.ck.linkCloseAt.IsZero() && r.c.ck.sweepAt.IsZero()
+	r.c.ck.mu.Unlock()
+	if !exhausted || !r.s.isOpen() {
+		t.Fatalf("retries not run out (exhausted %v) or the link closed (open %v)", exhausted, r.s.isOpen())
+	}
+	r.s.setFailing()
+	if err := r.c.CloseOnStop(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.isOpen() {
+		t.Error("the replaced code's public link outlived the stop")
 	}
 }
 
@@ -1446,95 +2086,99 @@ func TestAnUnlinkRightAfterASweepCommitsKeepsItDue(t *testing.T) {
 // Verify round (2): overlapping issues run one at a time; the second waits
 // for the first and its code is the one on screen (the newest links).
 func TestOverlappingIssuesRunOneAtATime(t *testing.T) {
-	r := newCKRig(t)
-	entered, release := make(chan struct{}), make(chan struct{})
-	r.s.once("ensure_shares", func() {
-		close(entered)
-		<-release
+	synctest.Test(t, func(t *testing.T) {
+		r := newCKRig(t)
+		entered, release := make(chan struct{}), make(chan struct{})
+		r.s.once("ensure_shares", func() {
+			close(entered)
+			<-release
+		})
+		type result struct {
+			p   wire.LinkPayload
+			err error
+		}
+		first, second := make(chan result, 1), make(chan result, 1)
+		go func() {
+			p, _, err := r.c.IssueCloudKit(r.ctx, r.s)
+			first <- result{p, err}
+		}()
+		<-entered
+		go func() {
+			p, _, err := r.c.IssueCloudKit(r.ctx, r.s)
+			second <- result{p, err}
+		}()
+		synctest.Wait() // the second issue waits on the first (a durable block), the first on release
+		if n := r.s.count(r.s.takeCalls(), "account_status"); n != 1 {
+			t.Errorf("%d account reads while the first issue is in flight: the second did not wait", n)
+		}
+		close(release)
+		one, two := <-first, <-second
+		if one.err != nil || two.err != nil {
+			t.Fatalf("issues: %v %v", one.err, two.err)
+		}
+		if !r.s.isOpen() || !r.c.LinkUrgent() {
+			t.Error("the second code's link is not open")
+		}
+		r.c.ck.mu.Lock()
+		onScreen := r.c.ck.open.nonce
+		r.c.ck.mu.Unlock()
+		if onScreen != two.p.Nonce {
+			t.Error("the code on screen is not the newest")
+		}
+		a, b := newPhone(t), newPhone(t)
+		if _, err := r.ckHello(a, one.p.Nonce); err != nil {
+			t.Fatal(err)
+		}
+		if got := refusal(r.mustKeybox(a)); got != wire.RefusedExpiredCode {
+			t.Errorf("the first code reads %q, want expired_code", got)
+		}
+		if got, err := r.ckHello(b, two.p.Nonce); err != nil || got.Code == "" {
+			t.Errorf("the newest code does not link: %+v %v", got, err)
+		}
 	})
-	type result struct {
-		p   wire.LinkPayload
-		err error
-	}
-	first, second := make(chan result, 1), make(chan result, 1)
-	go func() {
-		p, _, err := r.c.IssueCloudKit(r.ctx, r.s)
-		first <- result{p, err}
-	}()
-	<-entered
-	go func() {
-		p, _, err := r.c.IssueCloudKit(r.ctx, r.s)
-		second <- result{p, err}
-	}()
-	time.Sleep(100 * time.Millisecond)
-	if n := r.s.count(r.s.takeCalls(), "account_status"); n != 1 {
-		t.Errorf("%d account reads while the first issue is in flight: the second did not wait", n)
-	}
-	close(release)
-	one, two := <-first, <-second
-	if one.err != nil || two.err != nil {
-		t.Fatalf("issues: %v %v", one.err, two.err)
-	}
-	if !r.s.isOpen() || !r.c.LinkUrgent() {
-		t.Error("the second code's link is not open")
-	}
-	r.c.ck.mu.Lock()
-	onScreen := r.c.ck.open.nonce
-	r.c.ck.mu.Unlock()
-	if onScreen != two.p.Nonce {
-		t.Error("the code on screen is not the newest")
-	}
-	a, b := newPhone(t), newPhone(t)
-	if _, err := r.ckHello(a, one.p.Nonce); err != nil {
-		t.Fatal(err)
-	}
-	if got := refusal(r.mustKeybox(a)); got != wire.RefusedExpiredCode {
-		t.Errorf("the first code reads %q, want expired_code", got)
-	}
-	if got, err := r.ckHello(b, two.p.Nonce); err != nil || got.Code == "" {
-		t.Errorf("the newest code does not link: %+v %v", got, err)
-	}
 }
 
 // Verify round (2): an issue whose code cannot be stored closes only the
 // link it opened, never the link of the issue that waited behind it.
 func TestAFailedIssueNeverClosesAnotherIssuesLink(t *testing.T) {
-	r := newCKRig(t)
-	entered, release := make(chan struct{}), make(chan struct{})
-	failed := false
-	r.c.beforeIssueStore = func() error {
-		if failed {
-			return nil
+	synctest.Test(t, func(t *testing.T) {
+		r := newCKRig(t)
+		entered, release := make(chan struct{}), make(chan struct{})
+		failed := false
+		r.c.beforeIssueStore = func() error {
+			if failed {
+				return nil
+			}
+			failed = true
+			close(entered)
+			<-release
+			return errors.New("store full")
 		}
-		failed = true
-		close(entered)
-		<-release
-		return errors.New("store full")
-	}
-	first, second := make(chan error, 1), make(chan error, 1)
-	go func() { _, _, err := r.c.IssueCloudKit(r.ctx, r.s); first <- err }()
-	<-entered
-	var p wire.LinkPayload
-	go func() {
-		var err error
-		p, _, err = r.c.IssueCloudKit(r.ctx, r.s)
-		second <- err
-	}()
-	time.Sleep(100 * time.Millisecond) // an unserialised second issue would open and store its code now
-	close(release)
-	if err := <-first; err == nil {
-		t.Error("the failed store was not reported")
-	}
-	if err := <-second; err != nil {
-		t.Fatalf("second issue: %v", err)
-	}
-	if !r.s.isOpen() || !r.c.LinkUrgent() {
-		t.Error("the failed issue's close shut the second issue's link")
-	}
-	a := newPhone(t)
-	if got, err := r.ckHello(a, p.Nonce); err != nil || got.Code == "" {
-		t.Errorf("the second code does not link: %+v %v", got, err)
-	}
+		first, second := make(chan error, 1), make(chan error, 1)
+		go func() { _, _, err := r.c.IssueCloudKit(r.ctx, r.s); first <- err }()
+		<-entered
+		var p wire.LinkPayload
+		go func() {
+			var err error
+			p, _, err = r.c.IssueCloudKit(r.ctx, r.s)
+			second <- err
+		}()
+		synctest.Wait() // an unserialised second issue would have opened and stored its code by now
+		close(release)
+		if err := <-first; err == nil {
+			t.Error("the failed store was not reported")
+		}
+		if err := <-second; err != nil {
+			t.Fatalf("second issue: %v", err)
+		}
+		if !r.s.isOpen() || !r.c.LinkUrgent() {
+			t.Error("the failed issue's close shut the second issue's link")
+		}
+		a := newPhone(t)
+		if got, err := r.ckHello(a, p.Nonce); err != nil || got.Code == "" {
+			t.Errorf("the second code does not link: %+v %v", got, err)
+		}
+	})
 }
 
 // A shared phone's own unlink (its device record, unlinked: true) on
@@ -1706,5 +2350,102 @@ func TestAPrivateHelloOnAnUnreadableOwnerIsRetried(t *testing.T) {
 	_, err := r.ckHelloAs("_stranger", b, code.Nonce)
 	if !errors.Is(err, ErrHelloDropped) || errors.Is(err, ErrOwnerUnreadable) {
 		t.Fatalf("a real stranger: %v", err)
+	}
+}
+
+// #1127: a CloudKit code refused for the account changes nothing of the code
+// before it: the closed code's late hello still reads the close's refusal,
+// and the close's grace sweep still runs at the grace's end.
+func TestARefusedCloudKitCodeKeepsTheLastClose(t *testing.T) {
+	r := newCKRig(t)
+	code := r.issueCK()
+	r.s.join("_colleague-b")
+	if err := r.c.CloseLink(r.ctx, r.s, CloseSheetClosed); err != nil {
+		t.Fatal(err)
+	}
+	r.s.mu.Lock()
+	r.s.account = transport.AccountNoAccount
+	r.s.mu.Unlock()
+	if _, _, err := r.c.IssueCloudKit(r.ctx, r.s); err == nil {
+		t.Fatal("a code issued without an iCloud account")
+	}
+	b := newPhone(t)
+	if _, err := r.ckHello(b, code.Nonce, sharedHello("_colleague-b")); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusal(r.mustKeybox(b)); got != wire.RefusedNotConfirmed {
+		t.Errorf("late hello after a refused code: %q, want %q", got, wire.RefusedNotConfirmed)
+	}
+	r.advance(DefaultSweep.AnswerGrace)
+	if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.s.names(ckZones[0]); len(got) != 0 {
+		t.Errorf("the grace sweep was cancelled by the refused code: %v", got)
+	}
+}
+
+// #1127 review: an abandoned stream's close of its code, interleaved with a
+// newer CloudKit code issued between taking the old code and closing its
+// link, leaves the newer code alone: its public link stays open and the
+// phone waiting under it is not refused.
+func TestAStaleCodeCloseLeavesANewerCloudKitCode(t *testing.T) {
+	r := newCKRig(t)
+	old := r.issueCK()
+	closed, scope, ok := r.c.takeCode(old.Nonce)
+	if !ok {
+		t.Fatal("the old code is not on screen")
+	}
+	newer := r.issueCK() // lands between the take and the close
+	b := newPhone(t)
+	if got, err := r.ckHello(b, newer.Nonce); err != nil || got.Code == "" {
+		t.Fatalf("hello under the newer code: %+v, %v", got, err)
+	}
+	r.c.ck.mu.Lock()
+	graceEnd, sweepAt := r.c.ck.graceEnd, r.c.ck.sweepAt
+	r.c.ck.mu.Unlock()
+	if err := r.c.closeLink(r.ctx, r.s, CloseSheetClosed, closed, scope); err != nil {
+		t.Fatal(err)
+	}
+	if !r.s.isOpen() {
+		t.Error("the stale close shut the newer code's public link")
+	}
+	r.c.ck.mu.Lock()
+	if !r.c.ck.graceEnd.Equal(graceEnd) || !r.c.ck.sweepAt.Equal(sweepAt) {
+		t.Errorf("the stale close moved the newer code's grace/sweep: %v/%v → %v/%v",
+			graceEnd, sweepAt, r.c.ck.graceEnd, r.c.ck.sweepAt)
+	}
+	r.c.ck.mu.Unlock()
+	if ids := pendingIDs(t, r.c); !slices.Equal(ids, sortedIDs(b)) {
+		t.Errorf("waiting after the stale close: %v", ids)
+	}
+}
+
+// #1127 review: a relay code issued after a CloudKit one replaces it: the
+// CloudKit code is off screen (an abandoned stream's close of it refuses
+// nobody waiting on the relay code), and its public link still closes at the
+// next share sweep.
+func TestARelayCodeReplacesTheCloudKitCodeOnScreen(t *testing.T) {
+	r := newCKRig(t)
+	ck := r.issueCK()
+	relayCode := r.issue()
+	b := newPhone(t)
+	if got := r.handle(b, relayCode.Nonce); got.Code == "" {
+		t.Fatalf("hello under the relay code: %+v", got)
+	}
+	if err := r.c.CloseCode(r.ctx, r.s, ck.Nonce, CloseSheetClosed); err != nil {
+		t.Fatal(err)
+	}
+	if ids := pendingIDs(t, r.c); !slices.Equal(ids, sortedIDs(b)) {
+		t.Fatalf("the old CloudKit code's close refused the relay code's request: %v", ids)
+	}
+	if err := r.c.SweepShares(r.ctx, r.s); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.isOpen() {
+		t.Error("the replaced CloudKit code's public link stayed open")
+	}
+	if ids := pendingIDs(t, r.c); !slices.Equal(ids, sortedIDs(b)) {
+		t.Fatalf("the sweep refused the relay code's request: %v", ids)
 	}
 }

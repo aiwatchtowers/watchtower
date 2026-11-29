@@ -139,6 +139,9 @@ final class OwnerAsksViewModel {
     let reviewDocuments = OwnerAskReviewDocuments()
     /// Each workbench's open asks, oldest first, as last read.
     private(set) var openAsks: [Int64: [OwnerAsk]] = [:]
+    /// Each workbench's folders as the last read of its asks saw them: a
+    /// review's `doc_path` is relative to its `doc_folder_id` (#2003).
+    private(set) var benchFolders: [Int64: BenchFolders] = [:]
     /// The last answer's outcome per ask id, until dismissed.
     private(set) var answerNotices: [Int64: AnswerNotice] = [:]
     /// The asks answered (or found withdrawn) from a Quick ask's row, as
@@ -149,6 +152,28 @@ final class OwnerAsksViewModel {
     /// Why the last answer to an ask failed, apart from the reads: a good
     /// reload never hides it; the next answer that saves clears it.
     private(set) var answerErrors: [Int64: String] = [:]
+    /// A folder suggestion card's phase by ask id (#2003, spec §6.7): busy
+    /// while its add runs, failed with its line until `OK`. Absent = ready.
+    private(set) var folderPhases: [Int64: FolderSuggestionPresentation.Phase] = [:]
+    /// Folder asks answered with a failed add, as they were: their card
+    /// stays on screen with the reason until `OK` (`folderCardDone`).
+    private(set) var heldFolderAsks: [Int64: OwnerAsk] = [:]
+    /// Folder cards with an action running (Put on Bench, Not Now, Never,
+    /// Retry), claimed before its first await: one action per card at a time.
+    private(set) var folderWorking: Set<Int64> = []
+    /// `workbench folder quiet|decline` for the folder cards (Go writes
+    /// `session_outside_touches.quiet` and `workbench_folder_declines`; the
+    /// Desktop never does). Set by `WorkbenchesViewModel`.
+    @ObservationIgnored var folderCLI: WorkbenchCLI?
+    /// Put on Bench's `workbench folder add` (`agent_suggestion`), which also
+    /// refreshes FILES; set by `WorkbenchesViewModel`.
+    @ObservationIgnored var addSuggestedFolder: ((_ path: String, _ projectID: Int64) async throws -> FolderResult)?
+    /// The bench a card's folder turned out to be on when Put on Bench ran
+    /// (F14, spec §7 "suggestion"): the card switches to the merge variant.
+    private(set) var folderMergeBench: [Int64: FolderSuggestionPayload.OtherBench] = [:]
+    /// Merge Benches… on a card: opens the merge confirmation for that
+    /// bench into the ask's; set by `WorkbenchesViewModel`.
+    @ObservationIgnored var offerMerge: ((_ ask: OwnerAsk, _ bench: FolderSuggestionPayload.OtherBench, _ path: String) async -> Void)?
     /// Each workbench's open asks the app saw bound to a session that has
     /// since been deleted (board #542): in the DB they are session-less like
     /// one filed outside the app; only this run of the app tells them apart.
@@ -167,7 +192,29 @@ final class OwnerAsksViewModel {
     private(set) var replacements: [Int64: [Int64: Int64]] = [:]
     /// The read-only lists behind "N closed", read when one opens.
     private(set) var closedLists: [ClosedListKey: [OwnerAsk]] = [:]
+    /// Why the last read of a list failed: the first read's error, or a
+    /// reload's over the list kept on screen (`ClosedAskListCopy`). The
+    /// next good read clears it.
     private(set) var closedErrors: [ClosedListKey: String] = [:]
+    /// The rows of a list's last good read that could not be decoded.
+    private(set) var closedUnreadable: [ClosedListKey: String] = [:]
+    /// When each list was last read without an error.
+    private(set) var closedReadAt: [ClosedListKey: Date] = [:]
+    /// Lists being read: the header's spinner.
+    private(set) var closedLoading: Set<ClosedListKey> = []
+    /// A row's ask was gone when clicked; cleared by the next open of the list.
+    var closedListNotices: [ClosedListKey: String] = [:]
+    /// Each list's newest started read; an older read that finishes later is dropped.
+    @ObservationIgnored private var closedGenerations: [ClosedListKey: Int] = [:]
+    /// The closed list each workbench's drawer shows in place of an ask
+    /// (#1713); never set together with `drawerAskIDs`.
+    private(set) var drawerClosedLists: [Int64: ClosedListKey] = [:]
+    /// The list the drawer's ask was opened from: it draws the back row,
+    /// and Esc goes back. Any other way of opening an ask clears it.
+    private(set) var closedListOrigins: [Int64: ClosedListKey] = [:]
+    /// Each list's search text and keyboard cursor, for the app run.
+    var closedListQueries: [ClosedListKey: String] = [:]
+    var closedListCursors: [ClosedListKey: Int64] = [:]
     /// The asks a drawer shows that are no longer open (answered, withdrawn
     /// meanwhile, or picked from a closed list), as last read.
     private(set) var shownAsks: [Int64: OwnerAsk] = [:]
@@ -189,6 +236,47 @@ final class OwnerAsksViewModel {
     @ObservationIgnored private(set) var roomySessions: Set<Int64> = []
     /// The drawer takes the whole session pane; closing it resets this.
     var drawerExpanded = false
+    /// The item whose "Not clear?" chat each ask's drawer shows in place of
+    /// the question (specs 2026-11-24 "The chat view", 2026-11-27 D10): per
+    /// ask, at most one item, in memory only; closing the drawer forgets it,
+    /// the chats themselves are kept (D5).
+    private(set) var explainOpen: [Int64: AskExplainItem] = [:]
+    /// Each open explain chat's surface by subject (ask + item), once its
+    /// conversation is known: the engine lives in `chats` by its key.
+    /// Dropped on close.
+    private var explainSpecs: [AskExplainSubject: ChatSurfaceSpec] = [:]
+    /// Why an explain chat could not be opened (its conversation or the
+    /// workbench could not be read), by subject; cleared on close and on the
+    /// next open.
+    private(set) var explainErrors: [AskExplainSubject: String] = [:]
+    /// The workbench of each ask in `explainOpen`, so a drawer's close
+    /// forgets its asks' mode only.
+    @ObservationIgnored private var explainProjects: [Int64: Int64] = [:]
+    /// Failed opens Retry cannot mend (the workbench is gone), by subject:
+    /// their failure shows without Retry. Cleared on close and on the next open.
+    private(set) var explainFinal: Set<AskExplainSubject> = []
+    /// Subjects whose `openExplain` is running, claimed before its first
+    /// await: a second open meanwhile starts no second hidden turn.
+    @ObservationIgnored private var explainStarting: Set<AskExplainSubject> = []
+    /// An open asked while one of the same subject was running (Back, then
+    /// reopen before `chat.new` answered), with that open's ask: the running
+    /// open reads the surface again for it, so the latest open's read wins.
+    @ObservationIgnored private var explainReopened: [AskExplainSubject: OwnerAsk] = [:]
+    /// The sessions waiting in the Undo window of a session delete
+    /// (`WorkbenchesViewModel.pendingDeletes`, PROJ-17): deleted as far as
+    /// the owner can tell, so an explain chat never reads their folder.
+    @ObservationIgnored var hiddenSessions: @MainActor () -> Set<Int64> = { [] }
+    /// The app's embedded chats, set only where a CLI can run the assistant
+    /// (AppState); nil: no "Not clear?" chat.
+    @ObservationIgnored var chats: EmbeddedChatCenter?
+    @ObservationIgnored var chatWrites: ChatWrites = .notReady
+    /// Seams for tests: the provider and capability rows an explain turn's
+    /// folder access follows.
+    @ObservationIgnored var explainConfigProvider: @MainActor () -> String? = { ConfigService().aiProvider }
+    @ObservationIgnored var explainCatalog: AIModelCatalog = .shared
+    /// Each explain engine made again after the center let it go, counted by
+    /// subject: what `explainEngine(for:item:)` observes.
+    private var explainBuilds: [AskExplainSubject: Int] = [:]
     /// A (or ⌃⌘A) on the workbench page (board #412): that workbench's
     /// stack gives its oldest card the keyboard once its
     /// `OwnerAskStackSection` shows it (`takeStackKeyboardRequest`).
@@ -257,6 +345,8 @@ final class OwnerAsksViewModel {
     /// watch never marks a newer hold.
     @ObservationIgnored private var heldSerials: [Int64: Int] = [:]
     @ObservationIgnored private var holdSerial = 0
+    /// Each running hold watch by its serial, until it ends; tests await one.
+    @ObservationIgnored private(set) var holdWatches: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
 
@@ -289,6 +379,7 @@ final class OwnerAsksViewModel {
         /// The drawer's ask when it is no longer open.
         let shown: OwnerAsk?
         let automationLabels: [Int64: String]
+        let folders: BenchFolders
     }
 
     func load(projectID: Int64) async {
@@ -309,11 +400,13 @@ final class OwnerAsksViewModel {
                     closedAutomationCount: try OwnerAskQueries.closedAutomationCount(db, projectID: projectID),
                     replacements: try OwnerAskQueries.replacements(db, projectID: projectID),
                     shown: shown,
-                    automationLabels: try AutomationQueries.askLabels(db, askIDs: automationAsks.map(\.id))
+                    automationLabels: try AutomationQueries.askLabels(db, askIDs: automationAsks.map(\.id)),
+                    folders: try WorkbenchFolderQueries.benchFolders(db, workbenchID: projectID)
                 )
             }
             noteDeletedSessions(projectID: projectID, reread: snapshot.open.asks)
             openAsks[projectID] = snapshot.open.asks
+            benchFolders[projectID] = snapshot.folders
             fingerprints[projectID] = snapshot.fingerprint
             closedCounts[projectID] = snapshot.closedCounts
             closedAutomationCounts[projectID] = snapshot.closedAutomationCount
@@ -324,6 +417,11 @@ final class OwnerAsksViewModel {
             // A row it cannot read is left out of the stack and named here.
             loadErrors[projectID] = snapshot.open.problem
             onLoaded?(projectID)
+            // A list on screen — or behind the ask opened from it, which the
+            // back row returns to — follows every change the fingerprint saw (#1713).
+            if let key = drawerClosedLists[projectID] ?? closedListOrigins[projectID] {
+                await loadClosed(projectID: key.projectID, sessionID: key.sessionID, automations: key.automations)
+            }
         } catch {
             // The last list stays beside the error.
             loadErrors[projectID] = "Could not load the asks: \(error.localizedDescription)"
@@ -396,27 +494,76 @@ final class OwnerAsksViewModel {
     /// "N closed" list.
     func loadClosed(projectID: Int64, sessionID: Int64?, automations: Bool = false) async {
         let key = ClosedListKey(projectID: projectID, sessionID: sessionID, automations: automations)
+        let generation = beginClosedRead(key)
         do {
             // The counts come with the list, so "N closed" matches what it opens.
             let read = try await dbPool.read { db in
                 let asks = try OwnerAskQueries.closedAsks(db, projectID: projectID, sessionID: sessionID,
                                                           automations: automations)
-                return (asks: asks,
-                        replaced: try OwnerAskQueries.replacements(db, projectID: projectID),
-                        counts: try OwnerAskQueries.closedCounts(db, projectID: projectID),
-                        automationCount: try OwnerAskQueries.closedAutomationCount(db, projectID: projectID),
-                        labels: try AutomationQueries.askLabels(
-                            db, askIDs: asks.asks.filter { $0.automationRunID != nil }.map(\.id)))
+                return ClosedRead(
+                    asks: asks,
+                    replaced: try OwnerAskQueries.replacements(db, projectID: projectID),
+                    counts: try OwnerAskQueries.closedCounts(db, projectID: projectID),
+                    automationCount: try OwnerAskQueries.closedAutomationCount(db, projectID: projectID),
+                    labels: try AutomationQueries.askLabels(
+                        db, askIDs: asks.asks.filter { $0.automationRunID != nil }.map(\.id)))
             }
+            finishClosedRead(key, generation: generation, result: .success(read))
+        } catch {
+            finishClosedRead(key, generation: generation, result: .failure(error))
+        }
+    }
+
+    /// One read of a closed list, all in one database snapshot.
+    struct ClosedRead {
+        let asks: OwnerAskRows
+        let replaced: [Int64: Int64]
+        let counts: [Int64?: Int]
+        let automationCount: Int
+        let labels: [Int64: String]
+    }
+
+    /// Starts a read of `key`'s list: the spinner, and the number only its
+    /// result may apply under.
+    func beginClosedRead(_ key: ClosedListKey) -> Int {
+        let generation = (closedGenerations[key] ?? 0) + 1
+        closedGenerations[key] = generation
+        closedLoading.insert(key)
+        return generation
+    }
+
+    /// Applies a read of `key`'s list unless a newer one started since. A
+    /// failure keeps the list last read, if any, under a refresh error.
+    func finishClosedRead(_ key: ClosedListKey, generation: Int, result: Result<ClosedRead, Error>, now: Date = Date()) {
+        guard closedGenerations[key] == generation else { return }
+        closedLoading.remove(key)
+        switch result {
+        case let .success(read):
+            let projectID = key.projectID
             closedLists[key] = read.asks.asks
             replacements[projectID] = read.replaced
             closedCounts[projectID] = read.counts
             closedAutomationCounts[projectID] = read.automationCount
             automationLabels[projectID, default: [:]].merge(read.labels) { $1 }
-            closedErrors[key] = read.asks.problem
-        } catch {
-            closedErrors[key] = "Could not load the closed asks: \(error.localizedDescription)"
+            closedUnreadable[key] = read.asks.problem
+            closedErrors[key] = nil
+            closedReadAt[key] = now
+        case let .failure(error):
+            let reason = error.localizedDescription
+            if closedLists[key] != nil, let readAt = closedReadAt[key] {
+                closedErrors[key] = ClosedAskListCopy.refreshFailed(reason, readAt: Self.clockTime(readAt))
+            } else {
+                closedErrors[key] = ClosedAskListCopy.loadFailed(reason)
+            }
         }
+    }
+
+    /// "14:32", in the Mac's time zone.
+    nonisolated static func clockTime(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
     }
 
     /// Reloads a workbench's asks when anything about them changed since the
@@ -490,7 +637,14 @@ final class OwnerAsksViewModel {
         let answered: String? = row[3]
         let delivered: String? = row[4]
         let unbound: Int? = row[5]
-        return "\(count)|\(maxID ?? 0)|\(open ?? 0)|\(answered ?? "")|\(delivered ?? "")|\(unbound ?? 0)"
+        // The bench's folders and its home (#2003): a review's `<folder>/<rel>`
+        // label follows a folder put on or taken off the bench.
+        let folders = try String.fetchOne(db, sql: """
+            SELECT COALESCE((SELECT group_concat(id || ':' || name || ':' || (removed_at IS NULL), ',')
+                             FROM (SELECT id, name, removed_at FROM workbench_folders WHERE workbench_id = ? ORDER BY id)), '')
+                   || '|' || COALESCE((SELECT folder_path FROM projects WHERE id = ?), '')
+            """, arguments: [projectID, projectID]) ?? ""
+        return "\(count)|\(maxID ?? 0)|\(open ?? 0)|\(answered ?? "")|\(delivered ?? "")|\(unbound ?? 0)|\(folders)"
     }
 
     // MARK: - Keyboard (board #412)
@@ -532,12 +686,14 @@ final class OwnerAsksViewModel {
     // MARK: - Drawer
 
     func openDrawer(askID: Int64, projectID: Int64) {
+        leaveClosedList(projectID: projectID)
         drawerAskIDs[projectID] = askID
     }
 
     /// Opens the drawer on `ask`; a closed one shows read-only.
     func openDrawer(_ ask: OwnerAsk) {
         if !ask.isOpen { shownAsks[ask.id] = ask }
+        leaveClosedList(projectID: ask.projectID)
         drawerAskIDs[ask.projectID] = ask.id
     }
 
@@ -545,12 +701,18 @@ final class OwnerAsksViewModel {
     /// The drawer's session's open asks count as seen — none of them opens
     /// the drawer by itself again (board #364).
     func closeDrawer(projectID: Int64) {
-        // A closed ask looked at from a closed list dismisses nothing.
+        dismissShownOpenAsk(projectID: projectID)
+        hideDrawer(projectID: projectID)
+    }
+
+    /// The owner moved off the drawer's open ask (closed it, or put a
+    /// closed list in its place): its session's open asks count as seen.
+    /// A closed ask looked at from a closed list dismisses nothing.
+    private func dismissShownOpenAsk(projectID: Int64) {
         if let shown = drawerAsk(projectID: projectID), shown.isOpen, let session = shown.sessionID {
             let seen = (openAsks[projectID] ?? []).filter { $0.sessionID == session }.map(\.id)
             dismissedAskIDs[projectID, default: []].formUnion(seen)
         }
-        hideDrawer(projectID: projectID)
     }
 
     /// The drawer's session left the screen: the drawer goes, and opens
@@ -558,8 +720,241 @@ final class OwnerAsksViewModel {
     func hideDrawer(projectID: Int64) {
         if let id = drawerAskIDs[projectID] { shownAsks[id] = nil }
         drawerAskIDs[projectID] = nil
+        leaveClosedList(projectID: projectID)
         drawerKeysActive.remove(projectID)
         drawerExpanded = false
+        for (askID, project) in explainProjects where project == projectID { closeExplain(askID) }
+    }
+
+    // MARK: - Not clear? (specs 2026-11-24, 2026-11-27)
+
+    func isExplaining(_ askID: Int64) -> Bool {
+        explainOpen[askID] != nil
+    }
+
+    /// The item whose chat the ask's drawer shows; nil: the question.
+    func explainItem(_ askID: Int64) -> AskExplainItem? {
+        explainOpen[askID]
+    }
+
+    /// Shows the chat of `item` of `ask`: reads its workbench, finds or
+    /// creates its conversation, then starts the item's hidden first turn
+    /// when the chat's history was read and holds nothing, no turn is busy
+    /// and no other open of this item is under way. A chat whose last reply
+    /// ended partial or in a retryable error offers Retry instead (never a
+    /// second hidden turn on its own), unless the owner stopped it. Nothing
+    /// without a CLI, or for an item the ask does not have (out of range, or
+    /// a kind the entry does not show on). A failure lands in
+    /// `explainErrors`; a gone workbench's also in `explainFinal` (no Retry).
+    ///
+    /// An open asked while one of the same item runs (Back, then reopen
+    /// before `chat.new` answered) adds nothing of its own: the running one
+    /// reads the surface again for it — `chat.new` finds the same
+    /// conversation — so there is one conversation, one engine and one
+    /// hidden turn, carrying the latest read. An open whose item is no longer
+    /// the drawer's (Back, or Back and another item) writes nothing.
+    func openExplain(_ ask: OwnerAsk, item: AskExplainItem) async {
+        guard chats != nil, AskExplainCard.make(ask: ask, item: item) != nil else { return }
+        let subject = AskExplainSubject(askID: ask.id, item: item)
+        // Another item shown without Back: it is left as Back leaves it.
+        if let shown = explainOpen[ask.id], shown != item {
+            forgetExplain(AskExplainSubject(askID: ask.id, item: shown))
+        }
+        explainOpen[ask.id] = item
+        explainProjects[ask.id] = ask.projectID
+        explainErrors[subject] = nil
+        explainFinal.remove(subject)
+        guard explainStarting.insert(subject).inserted else {
+            explainReopened[subject] = ask
+            return
+        }
+        defer {
+            explainStarting.remove(subject)
+            explainReopened[subject] = nil
+        }
+        var current = ask
+        var spec: ChatSurfaceSpec?
+        while spec == nil {
+            do {
+                spec = try await explainSpec(current, item: item)
+            } catch {
+                if let again = explainReopened.removeValue(forKey: subject), explainOpen[ask.id] == item {
+                    current = again
+                    continue
+                }
+                NSLog("OwnerAsksViewModel: opening the explain chat of ask %lld %@: %@",
+                      ask.id, item.token, error.localizedDescription)
+                // Back pressed meanwhile: closing already forgot this item.
+                guard explainOpen[ask.id] == item else { return }
+                explainErrors[subject] = error.localizedDescription
+                // A gone workbench took its chat along: never served or made
+                // again, and a Retry would fail the same way.
+                if error is ExplainWorkbenchGone {
+                    explainSpecs[subject] = nil
+                    explainFinal.insert(subject)
+                }
+                return
+            }
+            // Back and a reopen meanwhile: read again for that open.
+            if let again = explainReopened.removeValue(forKey: subject), explainOpen[ask.id] == item {
+                current = again
+                spec = nil
+            }
+        }
+        // Back pressed (or another item opened) while the conversation was
+        // found: the result is dropped, no engine is made and no turn starts.
+        guard explainOpen[ask.id] == item, let spec else { return }
+        explainSpecs[subject] = spec
+        guard let engine = ensureExplainEngine(current, item: item) else { return }
+        if !engine.startFirstTurnIfEmpty(hidden: AskExplainPrompt.firstTurn(item)) {
+            // The history may have been read only now (its first read failed).
+            offerExplainRetry(engine, item: item)
+        }
+    }
+
+    /// Whether a failed open's line offers Retry: not when the workbench is
+    /// gone (Retry would fail the same way).
+    func explainOffersRetry(_ subject: AskExplainSubject) -> Bool {
+        !explainFinal.contains(subject)
+    }
+
+    /// Back to the question: the chat (and a running turn) stays in `chats`
+    /// by its key (D5); the shown item's surface, error and rebuild count
+    /// are forgotten — the next open reads them again.
+    func closeExplain(_ askID: Int64) {
+        explainProjects[askID] = nil
+        guard let item = explainOpen.removeValue(forKey: askID) else { return }
+        forgetExplain(AskExplainSubject(askID: askID, item: item))
+    }
+
+    private func forgetExplain(_ subject: AskExplainSubject) {
+        explainSpecs[subject] = nil
+        explainErrors[subject] = nil
+        explainFinal.remove(subject)
+        explainBuilds[subject] = nil
+    }
+
+    /// The item's explain chat as the center holds it; nil until its
+    /// conversation is known, without a CLI, or after the center let an idle
+    /// one go (`ensureExplainEngine` makes it again). Only reads: safe in a
+    /// view's body.
+    func explainEngine(for ask: OwnerAsk, item: AskExplainItem) -> EmbeddedChatEngine? {
+        let subject = AskExplainSubject(askID: ask.id, item: item)
+        _ = explainBuilds[subject]  // a rebuild shows
+        guard let chats, let spec = explainSpecs[subject] else { return nil }
+        return chats.loaded(spec.key)
+    }
+
+    /// The item's explain chat, made again from its surface when the center
+    /// let it go while idle (its history reloads): a stored partial or failed
+    /// reply offers Retry, as on open, unless the owner stopped it; nothing
+    /// is sent. An engine still held under the ask's old workbench (a merge
+    /// re-keyed the chat, a turn may still run) is moved to the new key, so
+    /// the chat never has two engines. nil until `openExplain` found the
+    /// conversation. The chat view calls it from `.task`, never from its body.
+    @discardableResult
+    func ensureExplainEngine(_ ask: OwnerAsk, item: AskExplainItem) -> EmbeddedChatEngine? {
+        let subject = AskExplainSubject(askID: ask.id, item: item)
+        guard let chats, let spec = explainSpecs[subject] else { return nil }
+        if chats.loaded(spec.key) == nil, chats.adopt(spec) != nil {
+            explainBuilds[subject, default: 0] += 1
+        }
+        let kept = chats.loaded(spec.key) != nil
+        // A kept engine takes the surface read on this open (its prompt
+        // follows the ask's target as it is now); its history stays.
+        let engine = chats.engine(for: spec)
+        engine.onOwnerStop = { [weak self] turnID in self?.recordExplainStop(turnID) }
+        if kept { return engine }
+        offerExplainRetry(engine, item: item)
+        explainBuilds[subject, default: 0] += 1
+        return engine
+    }
+
+    /// The stored reply's Retry (`offerRetryOfStoredReply`), re-sending the
+    /// item's own first turn, except for a reply the owner stopped: Stop and
+    /// quit store the same `partial` row, so the stop is remembered here
+    /// (D12, ask #1849).
+    private func offerExplainRetry(_ engine: EmbeddedChatEngine, item: AskExplainItem) {
+        if let last = engine.messages.last, stoppedExplainTurns.contains(last.message.turnID) { return }
+        engine.offerRetryOfStoredReply(hiddenPrompt: AskExplainPrompt.firstTurn(item))
+    }
+
+    /// The explain turns the owner stopped, by turn id, newest last, kept
+    /// across launches (only this surface reads them); the oldest go past
+    /// `stoppedExplainRepliesLimit`. A turn id is a random UUID the engine
+    /// gave the turn and wrote into its reply row (`turn_id`), so a marker
+    /// never matches a reply of another item's chat, of another workspace's
+    /// database sharing these preferences, nor of a database recreated since
+    /// (row ids restart, turn ids do not).
+    private var stoppedExplainTurns: [String] {
+        defaults.stringArray(forKey: Self.stoppedExplainRepliesKey) ?? []
+    }
+
+    private func recordExplainStop(_ turnID: String) {
+        var ids = stoppedExplainTurns.filter { $0 != turnID }
+        ids.append(turnID)
+        defaults.set(Array(ids.suffix(Self.stoppedExplainRepliesLimit)), forKey: Self.stoppedExplainRepliesKey)
+    }
+
+    static let stoppedExplainRepliesKey = "askExplain.stoppedTurnIDs"
+    static let stoppedExplainRepliesLimit = 200
+
+    /// The item's surface: its workbench (gone: no conversation is made),
+    /// the conversation, the ask's folder (`AskExplainSurface.readFolder`)
+    /// and the ask's target. On the ask's only item the same read looks for
+    /// a 0.29.5 whole-ask chat first (spec D4): found, it is the item's chat
+    /// under its own key and no `chat.new` is sent. A workbench deleted
+    /// between the read and `chat.new` is refused there (Go checks it in the
+    /// creating transaction), and the refusal reads as a gone workbench.
+    private func explainSpec(_ ask: OwnerAsk, item: AskExplainItem) async throws -> ChatSurfaceSpec {
+        let hidden = hiddenSessions()
+        let looksForLegacy = AskExplainItem.isOnlyItem(item, of: ask)
+        let (folder, target, legacy) = try await dbPool.read { db -> (String?, Target?, Int64?) in
+            guard let workbench = try WorkbenchQueries.fetch(db, id: ask.projectID) else { return (nil, nil, nil) }
+            let folder = try AskExplainSurface.readFolder(db, ask: ask, homeFolder: workbench.folderPath,
+                                                          hiddenSessions: hidden)
+            let target = try ask.targetID.flatMap { try TargetQueries.fetchByID(db, id: Int($0)) }
+            let legacy = looksForLegacy ? try AskExplainSurface.legacyConversationID(db, ask: ask) : nil
+            return (folder, target, legacy)
+        }
+        guard let folder else { throw ExplainWorkbenchGone() }
+        let contextID: String
+        let conversationID: Int64
+        if let legacy {
+            contextID = AskExplainKey.legacyContextID(workbenchID: ask.projectID, askID: ask.id)
+            conversationID = legacy
+        } else {
+            contextID = AskExplainKey.contextID(workbenchID: ask.projectID, askID: ask.id, item: item)
+            conversationID = try await newExplainConversation(ask, item: item)
+        }
+        return AskExplainSurface.spec(ask: ask, item: item, contextID: contextID, conversationID: conversationID,
+                                      folder: folder, target: target.map { (title: $0.text, intent: $0.intent) },
+                                      configProvider: explainConfigProvider, catalog: explainCatalog)
+    }
+
+    /// The item's conversation through `chat.new`; a refusal because the
+    /// workbench went meanwhile reads as a gone workbench. A failed re-read
+    /// keeps the original error (logged; Retry stays).
+    private func newExplainConversation(_ ask: OwnerAsk, item: AskExplainItem) async throws -> Int64 {
+        do {
+            return try await AskExplainSurface.conversationID(ask: ask, item: item, dbPool: dbPool, writes: chatWrites)
+        } catch {
+            do {
+                if try await dbPool.read({ try WorkbenchQueries.fetch($0, id: ask.projectID) == nil }) {
+                    throw ExplainWorkbenchGone()
+                }
+            } catch let gone as ExplainWorkbenchGone {
+                throw gone
+            } catch {
+                NSLog("OwnerAsksViewModel: re-reading workbench %lld after a failed chat.new: %@",
+                      ask.projectID, error.localizedDescription)
+            }
+            throw error
+        }
+    }
+
+    private struct ExplainWorkbenchGone: LocalizedError {
+        var errorDescription: String? { "This workbench no longer exists." }
     }
 
     /// The ask the workbench's drawer shows: open, or as last read once
@@ -796,6 +1191,177 @@ final class OwnerAsksViewModel {
         return result
     }
 
+    // MARK: - Folder suggestions (#2003, spec §6.7)
+
+    /// Put on Bench on a folder card: Open Folder…'s TCC-sensitive location
+    /// asks first, unchanged (`PutOnBenchStep.confirmLocation`); any other
+    /// folder is added now (`putSuggestedFolderOnBench`).
+    @discardableResult
+    func putOnBench(
+        _ ask: OwnerAsk,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+    ) async -> PutOnBenchStep {
+        guard let suggestion = ask.folderSuggestion else { return .done }
+        if let location = WorkbenchFolderPolicy.tccSensitiveLocation(path: suggestion.path, home: home) {
+            return .confirmLocation(location)
+        }
+        await putSuggestedFolderOnBench(ask)
+        return .done
+    }
+
+    /// `workbench folder add --added-by agent_suggestion` as the owner's
+    /// action (§6.1), then the answer: the folder's stored name and how to
+    /// start there. A folder that turned out to be on another bench switches
+    /// the card to the merge variant (F14; the agent hears how it ends: the
+    /// merge's added answer, or Not Now). Any other refused or failed add
+    /// answers the agent with the reason (`sendFolderFailure`).
+    func putSuggestedFolderOnBench(_ ask: OwnerAsk) async {
+        guard ask.folderSuggestion != nil, claimFolderCard(ask.id) else { return }
+        defer { folderWorking.remove(ask.id) }
+        await resolveAndAdd(ask, offeringMerge: false)
+    }
+
+    /// The add behind Put on Bench and Merge Benches…, on a claimed card. On
+    /// another bench, `offeringMerge` opens the merge confirmation for the
+    /// bench the add names now; otherwise the card becomes the merge variant.
+    private func resolveAndAdd(_ ask: OwnerAsk, offeringMerge: Bool) async {
+        guard let suggestion = ask.folderSuggestion else { return }
+        let name = FolderSuggestionPresentation.folderName(suggestion.path)
+        folderPhases[ask.id] = .busy
+        let reason: String
+        do {
+            guard let addSuggestedFolder else { throw FolderSuggestionError.noCLI }
+            let result = try await addSuggestedFolder(suggestion.path, ask.projectID)
+            if result.ok || result.code == .alreadyHere {
+                folderPhases[ask.id] = nil
+                folderMergeBench[ask.id] = nil
+                let stored = result.folder?.name ?? name
+                await answer(ask, with: OwnerAskAnswer(note: FolderSuggestionPresentation.addedAnswer(name: stored)))
+                return
+            }
+            if result.code == .otherBench, let other = result.otherBench {
+                folderPhases[ask.id] = nil
+                let bench = FolderSuggestionPayload.OtherBench(id: other.id, name: other.name)
+                folderMergeBench[ask.id] = bench
+                if offeringMerge { await offerMerge?(ask, bench, suggestion.path) }
+                return
+            }
+            reason = result.reason
+        } catch {
+            if error is CancellationError { folderPhases[ask.id] = nil; return }
+            NSLog("OwnerAsks: putting %@ on bench %lld failed: %@", suggestion.path, ask.projectID, error.localizedDescription)
+            reason = error.localizedDescription
+        }
+        await sendFolderFailure(ask, line: FolderSuggestionPresentation.failed(name: name, reason: reason))
+    }
+
+    /// Retry on a card whose failure answer was not saved: that answer again.
+    func retryFolderAnswer(_ ask: OwnerAsk) async {
+        guard case let .unsent(line) = folderPhases[ask.id], claimFolderCard(ask.id) else { return }
+        defer { folderWorking.remove(ask.id) }
+        await sendFolderFailure(ask, line: line)
+    }
+
+    /// The failure line as the agent's answer. Saved (or the ask closed
+    /// meanwhile): the card shows the line with `OK` until dismissed. Not
+    /// saved: the card keeps the line with an answer-only Retry.
+    private func sendFolderFailure(_ ask: OwnerAsk, line: String) async {
+        switch await answer(ask, with: OwnerAskAnswer(note: line)) {
+        case .delivered, .notOpen:
+            folderPhases[ask.id] = .failed(line)
+            heldFolderAsks[ask.id] = ask
+        case .busy, .invalid, .failed:
+            folderPhases[ask.id] = .unsent(line)
+        }
+    }
+
+    /// Not Now: the outside-bench hook stays quiet for the root for the rest
+    /// of the session (`workbench folder quiet`; best effort — the hook
+    /// nudges once per session and root anyway), then the answer.
+    func notNow(_ ask: OwnerAsk) async {
+        guard let suggestion = ask.folderSuggestion, claimFolderCard(ask.id) else { return }
+        defer { folderWorking.remove(ask.id) }
+        if let sessionID = ask.sessionID, let folderCLI {
+            let root = suggestion.repoRoot.isEmpty ? suggestion.path : suggestion.repoRoot
+            do {
+                let ack = try await folderCLI.folderQuiet(sessionID: sessionID, root: root)
+                if !ack.ok { NSLog("OwnerAsks: workbench folder quiet for ask #%lld refused: %@", ask.id, ack.error) }
+            } catch {
+                NSLog("OwnerAsks: workbench folder quiet for ask #%lld failed: %@", ask.id, error.localizedDescription)
+            }
+        }
+        await answer(ask, with: OwnerAskAnswer(note: FolderSuggestionPresentation.notNowAnswer))
+    }
+
+    /// Never for This Folder: `workbench folder decline` writes the decline
+    /// (Go is its only writer), then the answer. A decline that did not
+    /// happen answers nothing: the card says why and stays.
+    func never(_ ask: OwnerAsk) async {
+        guard let suggestion = ask.folderSuggestion, claimFolderCard(ask.id) else { return }
+        defer { folderWorking.remove(ask.id) }
+        let name = FolderSuggestionPresentation.folderName(suggestion.path)
+        do {
+            guard let folderCLI else { throw FolderSuggestionError.noCLI }
+            let ack = try await folderCLI.folderDecline(workbenchID: ask.projectID, path: suggestion.path)
+            guard ack.ok else {
+                answerErrors[ask.id] = WorkbenchRefusalCode.sentence(ack.error, code: ack.errorCode)
+                return
+            }
+        } catch {
+            answerErrors[ask.id] = error.localizedDescription
+            return
+        }
+        await answer(ask, with: OwnerAskAnswer(note: FolderSuggestionPresentation.neverAnswer(name: name)))
+    }
+
+    /// Whether a folder card's buttons wait: one of its actions (or an
+    /// answer to it) is running.
+    func isFolderCardWorking(_ askID: Int64) -> Bool {
+        folderWorking.contains(askID) || isAnswering(askID)
+    }
+
+    /// Takes the card for one action, before any await: a second click —
+    /// Never during Put on Bench, or the reverse — does nothing.
+    private func claimFolderCard(_ askID: Int64) -> Bool {
+        guard !isFolderCardWorking(askID) else { return false }
+        folderWorking.insert(askID)
+        return true
+    }
+
+    /// Merge Benches… on a card's merge variant (§6.13). The bench the card
+    /// names may be stale (the folder moved since it was filed), so the
+    /// folder's bench is resolved again first, through Put on Bench's own
+    /// add: on another bench → the confirmation for that bench into the
+    /// ask's (the card stays until the merge is done, `answerMergedSuggestion`,
+    /// or Not Now); already free or here → it is on the bench now and the
+    /// agent hears so; any other refusal → the card's failure line.
+    func mergeBenches(_ ask: OwnerAsk) async {
+        guard ask.folderSuggestion != nil, claimFolderCard(ask.id) else { return }
+        defer { folderWorking.remove(ask.id) }
+        await resolveAndAdd(ask, offeringMerge: true)
+    }
+
+    /// The merge a card offered is done: the folder is on the ask's bench
+    /// now as `name`, which the agent hears as Put on Bench's answer.
+    func answerMergedSuggestion(askID: Int64, name: String) async {
+        folderMergeBench[askID] = nil
+        guard let ask = openAsks.values.lazy.flatMap({ $0 }).first(where: { $0.id == askID }) else { return }
+        await answer(ask, with: OwnerAskAnswer(note: FolderSuggestionPresentation.addedAnswer(name: name)))
+    }
+
+    /// `OK` on a failed card: it goes (the agent already has the reason).
+    func folderCardDone(_ askID: Int64) {
+        folderPhases[askID] = nil
+        heldFolderAsks[askID] = nil
+    }
+
+    /// The workbench's folder cards answered with a failed add, oldest
+    /// first, shown until `OK`; one still open shows in the stack itself.
+    func heldFolderCards(projectID: Int64) -> [OwnerAsk] {
+        let open = Set((openAsks[projectID] ?? []).map(\.id))
+        return heldFolderAsks.values.filter { $0.projectID == projectID && !open.contains($0.id) }.sorted { $0.id < $1.id }
+    }
+
     /// Whether an answer to `askID` was written (its notice says where the
     /// line went): a Quick ask's row takes no more taps.
     func isAnswered(_ askID: Int64) -> Bool {
@@ -878,9 +1444,11 @@ final class OwnerAsksViewModel {
         let serial = holdSerial
         heldSerials[sessionID] = serial
         let snapshot = heldAskIDs(sessionID: sessionID)
-        Task { [weak self] in
+        holdWatches[serial] = Task { [weak self] in
             await self?.holdSleep(Self.stillHeldAfter)
-            guard let self, heldSerials[sessionID] == serial,
+            guard let self else { return }
+            holdWatches[serial] = nil
+            guard heldSerials[sessionID] == serial,
                   terminalCenter?.answerHints[sessionID] == .held,
                   heldAskIDs(sessionID: sessionID) == snapshot else { return }
             terminalCenter?.showAnswerHint(.stillHeld, sessionID: sessionID)
@@ -889,5 +1457,118 @@ final class OwnerAsksViewModel {
 
     private func heldAskIDs(sessionID: Int64) -> Set<Int64> {
         Set(lineDelivery.heldKeys(sessionID: sessionID).compactMap(\.askID))
+    }
+}
+
+// MARK: - Closed asks list
+
+/// The closed asks list in the ask drawer (#1713 spec): "▸ N closed" shows
+/// it in place of an ask, a row opens its ask read-only with a way back.
+extension OwnerAsksViewModel {
+    /// The workbench's drawer shows nothing: no ask and no closed list.
+    func drawerIsEmpty(projectID: Int64) -> Bool {
+        drawerAskIDs[projectID] == nil && drawerClosedLists[projectID] == nil
+    }
+
+    /// The closed list the workbench's drawer shows, if any.
+    func drawerClosedList(projectID: Int64) -> ClosedListKey? {
+        drawerClosedLists[projectID]
+    }
+
+    /// Shows `key`'s list in the drawer in place of whatever it showed (an
+    /// ask's draft stays in `drafts`), then reads it.
+    func openClosedList(_ key: ClosedListKey) async {
+        let projectID = key.projectID
+        // Like a close: the open ask it replaces does not come back by itself.
+        dismissShownOpenAsk(projectID: projectID)
+        if let id = drawerAskIDs[projectID] { shownAsks[id] = nil }
+        drawerAskIDs[projectID] = nil
+        closedListOrigins[projectID] = nil
+        closedListNotices[key] = nil
+        drawerClosedLists[projectID] = key
+        await loadClosed(projectID: key.projectID, sessionID: key.sessionID, automations: key.automations)
+    }
+
+    /// The drawer's ask came from `key`'s list (its row was opened): the
+    /// back row shows and the list's cursor sits on it.
+    func noteOpenedFromClosedList(_ key: ClosedListKey, askID: Int64) {
+        guard drawerAskIDs[key.projectID] == askID else { return }
+        closedListOrigins[key.projectID] = key
+        closedListCursors[key] = askID
+    }
+
+    /// A clicked row's ask was gone: the list stays and says so, then reads again.
+    func closedAskGone(_ key: ClosedListKey) async {
+        closedListNotices[key] = ClosedAskListCopy.askGone
+        await loadClosed(projectID: key.projectID, sessionID: key.sessionID, automations: key.automations)
+    }
+
+    /// Esc in the drawer (#1713): back to the list its ask came from — only
+    /// with the drawer's keys active, a bare Esc, not a held key's repeat
+    /// (whose next press would reach the list and close the drawer).
+    func escapeInDrawer(projectID: Int64, otherModifiers: Bool, isRepeat: Bool) -> Bool {
+        guard drawerKeysActive.contains(projectID), !otherModifiers, !isRepeat else { return false }
+        return backToClosedList(projectID: projectID)
+    }
+
+    /// The back row, or Esc in an ask opened from a list: that list again,
+    /// with its query and cursor. False when the drawer's ask did not come
+    /// from a list.
+    @discardableResult
+    func backToClosedList(projectID: Int64) -> Bool {
+        guard let key = closedListOrigins[projectID] else { return false }
+        if let id = drawerAskIDs[projectID] { shownAsks[id] = nil }
+        drawerAskIDs[projectID] = nil
+        closedListOrigins[projectID] = nil
+        drawerClosedLists[projectID] = key
+        return true
+    }
+
+    /// Drops the list from the drawer (another ask opened, or the drawer
+    /// closed); the lists' queries and cursors stay for next time.
+    func leaveClosedList(projectID: Int64) {
+        drawerClosedLists[projectID] = nil
+        closedListOrigins[projectID] = nil
+    }
+
+    /// A deleted workbench: its lists, their state and its drawer go.
+    func forgetClosedLists(projectID: Int64) {
+        hideDrawer(projectID: projectID)
+        // Every key any list state holds, a first read still running included.
+        var keys = Set(closedLists.keys)
+        keys.formUnion(closedErrors.keys)
+        keys.formUnion(closedUnreadable.keys)
+        keys.formUnion(closedReadAt.keys)
+        keys.formUnion(closedLoading)
+        keys.formUnion(closedListNotices.keys)
+        keys.formUnion(closedGenerations.keys)
+        keys.formUnion(closedListQueries.keys)
+        keys.formUnion(closedListCursors.keys)
+        for key in keys where key.projectID == projectID { dropClosedListState(key) }
+    }
+
+    private func dropClosedListState(_ key: ClosedListKey) {
+        closedLists[key] = nil
+        closedErrors[key] = nil
+        closedUnreadable[key] = nil
+        closedReadAt[key] = nil
+        closedLoading.remove(key)
+        closedListNotices[key] = nil
+        closedListQueries[key] = nil
+        closedListCursors[key] = nil
+        // A read still in flight for it applies nothing.
+        closedGenerations[key, default: 0] += 1
+    }
+
+    /// Moves the list's cursor one row up or down among `ids` (the rows on
+    /// screen, top to bottom); the first press lands on the first row.
+    func moveClosedListCursor(_ key: ClosedListKey, ids: [Int64], forward: Bool) {
+        guard !ids.isEmpty else { return }
+        guard let current = closedListCursors[key], let index = ids.firstIndex(of: current) else {
+            closedListCursors[key] = forward ? ids.first : ids.last
+            return
+        }
+        let next = forward ? min(index + 1, ids.count - 1) : max(index - 1, 0)
+        closedListCursors[key] = ids[next]
     }
 }

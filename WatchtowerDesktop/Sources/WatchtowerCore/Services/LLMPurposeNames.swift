@@ -31,7 +31,8 @@ package enum LLMPurposeNames {
             ("digest.weekly", "Weekly digest"),
             ("digest.period", "Period summaries"),
             ("analysis.period", "Period analysis"),
-            ("light", "Quick classifications")
+            ("light", "Quick classifications"),
+            ("slack.live_probe", "Live Slack checks")
         ]),
         ("Built-in automations", [
             ("briefing.daily", "Morning brief"),
@@ -104,14 +105,22 @@ package enum LLMPurposeNames {
             ("workbench.review_overview", "Review overviews"),
             ("workbench.review_lessons", "Review lessons"),
             ("workbench.ask_guard", "Ask guard"),
+            ("ask.explain", "Ask explanations"),
             ("review.overview", "Review overviews"),
             ("review.chapters", "Review chapter descriptions"),
             ("review.summary", "Review summaries"),
             ("review.lessons", "Review lessons"),
             ("review.spec", "Spec reviews"),
             ("spec_review.discuss", "Spec review — Discuss"),
+            ("tuning.chat", "Tuning chat"),
             ("review.reviewer", "Branch review — Reviewer"),
             ("terminal.title", "Session titles")
+        ]),
+        ("Watchman", [
+            ("watchman.label", "Watchman — learning labels"),
+            ("watchman.profile", "Watchman — profiles"),
+            ("watchman.decide", "Watchman — decisions"),
+            ("watchman.judge", "Watchman — backtest judge")
         ]),
         ("Assistant", [
             ("chat.title", "Chat titles"),

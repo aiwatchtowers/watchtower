@@ -1,9 +1,13 @@
 # Build output
 watchtower
 build/
+WatchtowerMobile/DerivedData/
 build.next/
 build.old/
 WatchtowerDesktop/.build/
+WatchtowerChatText/.build/
+WatchtowerInterface/.build/
+WatchtowerChat/.build/
 WatchtowerDesktop/*.app
 
 # macOS
@@ -70,3 +74,6 @@ xcuserdata/
 
 # TextMate tokenizer + grammars, fetched by scripts/fetch-textmate.sh (code viewer, board #738)
 WatchtowerDesktop/Sources/CodeEditorWeb/textmate/
+
+# scripts/coverage-gate.sh SHARD=K/N hands internal/db profiles to --merge here.
+/coverage-out/

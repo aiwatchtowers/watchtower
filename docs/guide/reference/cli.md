@@ -22,14 +22,21 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 
 | Command | What it does |
 |---|---|
-| `watchtower slack`, `auth` | Slack workspaces (`slack add` connects another; `auth login` connects the first; `slack backfill --account N --from D --to D` fetches up to 31 past days of one account again, with digests for channel days that had none; on a day that already has a digest for a channel, the fetched messages are saved and searchable but not digested) |
+| `watchtower slack`, `auth` | Slack workspaces (`slack add` connects another; `auth login` connects the first; `slack backfill --account N --from D --to D` fetches up to 31 past days of one account again, with digests for channel days that had none; on a day that already has a digest for a channel, the fetched messages are saved and searchable but not digested; `slack live probe [--provider claude\|codex] [--json]` checks that your Claude or ChatGPT Slack connector can read, for [Live Slack](../concepts/sources-and-accounts.md#live-slack-through-your-claude-or-chatgpt-account); `slack connect --code T…:1234.5678` connects through your workspace's app while the app is not running; `slack app create\|adopt\|link\|pending\|status` runs [the company setup](../features/slack-full.md#set-up-slack-for-your-company), the configuration token read from standard input) |
 | `watchtower google`, `gmail` | Google accounts and Gmail |
 | `watchtower imap`, `outlook` | Other mailboxes |
 | `watchtower calendar`, `caldav` | Calendar events and CalDAV/ICS feeds |
 | `watchtower jira`, `linear`, `confluence` | Trackers and Confluence spaces |
 | `watchtower accounts purges` | Scheduled and finished deletions of a revoked or unreached account's data, newest first; `--json` for scripts. See [Revoked access](../concepts/revoked-access.md) |
 | `watchtower policy show` | The organization policy forced on this Mac; `--json` for scripts. See [Organization policy](organization-policy.md) |
+| `watchtower policy keys` | Every key an organization can force, with type, default and effect; `--json` for scripts |
 | `watchtower connections` | [Quick Connections](../features/quick-connections.md); `connections import` brings in your codex and Claude Code MCP servers |
+| `watchtower jira add --api-token-stdin --email <email> --site <site>` | Connects a Jira Cloud site with your own Atlassian API token instead of signing in through an app. Pipe the token in on stdin; it is never an argument. Add `--with-confluence` for Confluence. When the token expires or is revoked, the site shows an error and keeps its data: paste a new one with `jira login --account <id> --api-token-stdin` |
+| `watchtower company list`, `inspect`, `confirm` | Your stored [company setups](../start/company-setup.md) (`list`; one set by your organization is marked). `inspect` shows what a link or code on standard input, or a stored company (`--slug`), would connect without storing it; `confirm` stores one (`--source link\|code\|mdm`, `--replace` to accept changed apps) |
+| `watchtower company connect --slug <slug> [--vendors slack,google,…]` | Signs in to a stored company's services one after another, by default those without a working account. While the app runs it holds Slack's port, so connect from **Connections** instead |
+| `watchtower company check`, `draft`, `publish`, `profile --slug <slug>` | What **Set up for my company** runs: a check of one company app, the wizard's draft (`show`, `save`, `discard`, `discover` lists the company apps this Mac knows), publishing the link to the Slack app, and a `.mobileconfig` for IT |
+| `watchtower google add`, `jira add`, `linear add`, `outlook login` with `--company <slug>` | Signs in through that stored company's app and ties the account to the company |
+| `watchtower google add --gmail --calendar --client-id <id> --client-secret-stdin` | Connects Gmail and Calendar through your own Google project; the secret comes on standard input |
 
 Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the others with `list`; `rename <id> <name>` exists on Slack, Jira, Google, IMAP, Outlook and CalDAV; `remove` exists on most (Outlook uses `logout`); `enable` / `disable` exist on Slack, Jira and Linear but not on Google, IMAP or CalDAV. Run `--help` on the group. See [Sources and accounts](../concepts/sources-and-accounts.md).
 
@@ -44,7 +51,8 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 | `watchtower inbox folders` | The Inbox menu: `list`, and `create`, `update`, `move`, `delete`, `route <automation-id>`, each with `--expect-revision` from `list`; a stale one changes nothing ("the Inbox menu changed"). Refused in a coding agent's shell |
 | `watchtower digest`, `decisions`, `ideas` | [Digests](../features/digests.md), decisions, [ideas](../features/ideas-and-decisions.md) |
 | `watchtower targets`, `tracks` | [Targets](../features/targets.md) and [tracks](../features/tracks.md); `tracks start <id>` makes a track's watch, `tracks instruction <id> --text <t>` edits it |
-| `watchtower people`, `trends`, `users`, `channels` | [People](../features/people.md), trends (no weekly digest is generated today), synced users and channels |
+| `watchtower people` (`people exclude --user <id>` and `people include --user <id>` stop and restore a person's card, as in the app), `trends`, `users`, `channels` | [People](../features/people.md), trends (no weekly digest is generated today), synced users and channels |
+| `watchtower channels exclude <name>`, `channels include <name>` | **Stop syncing** and **Sync again** on a Slack channel from the terminal, as in [Statistics](../features/statistics.md); a name (`#` optional) or `--id <id>`, `--json` for scripts |
 | `watchtower meeting-prep [event-id\|next]` | Meeting preparation |
 | `watchtower ask "<question>"` | Ask the assistant a question from the terminal |
 | `watchtower kb search <query>`, `kb status`, `kb reindex` | The [knowledge index](../features/search-and-knowledge.md) |
@@ -82,8 +90,9 @@ This keeps an agent that was talked into running such a command from going ahead
 | `watchtower workbench` | [Workbenches](../features/workbench/README.md): board, comments, sessions, asks, review, cleanup |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
+| `watchtower mcp --connect <service>` | The [connect assistant](../features/connect-with-an-agent.md)'s tools for one service; runs only inside a connect run the app started, and alone (no other `mcp` flag) |
 | `watchtower tools` | Call the read-only data tools from the console |
-| `watchtower agents enable\|disable\|scan\|stats` | [Agent analytics](../features/agent-analytics.md) |
+| `watchtower agents enable\|disable\|scan\|stats\|report` | [Agent analytics](../features/agent-analytics.md) |
 | `watchtower coach status\|proposals\|accept\|decline\|rollback\|run` | [Agent coach](../features/agent-coach.md) |
 | `watchtower code index\|search` | Symbol index and text search for a workbench folder |
 
@@ -100,8 +109,8 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | `watchtower hub status` | The hub's state and reason, its host kind and mode, and the number of phones |
 | `watchtower hub pair` | Link a phone from this terminal: a QR code, a link, then **Confirm code 1234 on your phone? [y/N]**. Scripts use `--json --stream` |
 | `watchtower hub phones` | Linked phones with their device ids and grants |
-| `watchtower hub diagnostics [--days N]` | How long the hub took to apply phone actions and save what they changed, p50 and p90 per step and transport over the last 1–7 days (7 by default), and how many alerts were dropped because too many were waiting. Timings only, kept on this machine; works without a running hub |
-| `watchtower hub allow <device> typing\|permissions\|start_sessions` | Let a phone type into sessions, answer permission prompts or start sessions; `--revoke` takes it back |
+| `watchtower hub diagnostics [--days N]` | How long the hub took to apply phone actions and save what they changed, p50 and p90 per step and transport (and per kind of action) over the last 1–7 days (7 by default), and how many alerts were dropped because too many were waiting. Timings only, kept on this machine; works without a running hub |
+| `watchtower hub allow <device> typing\|permissions\|start_sessions\|chat` | Let a phone type into sessions, answer permission prompts, start sessions or use AI chat; `--revoke` takes it back |
 | `watchtower hub unlink <device>` | Unlink a phone |
 | `watchtower hub name <name>` | The name phones show for this host (the hostname by default) |
 | `watchtower hub enable\|disable` | Turn the hub on or off |
@@ -115,12 +124,19 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | Command | What it does |
 |---|---|
 | `watchtower ai models` | Models per provider and tier |
+| `watchtower ai background status [--json]` | Whether [background AI](../concepts/features-on-and-off.md#paused-is-not-off-background-ai) may run and who decided: you, nobody yet, or your organization (`effective`, `reason`, `answer`, `policy`) |
+| `watchtower ai background allow [--yes]` | Let Watchtower run AI on its own. On a terminal it shows what runs and asks **Allow background AI? [y/N]**; without a terminal it needs `--yes`. Refused when your organization turned background AI off. Wakes the running daemon |
+| `watchtower ai background pause` | Pause it; sync and everything you start yourself keep running |
+| `watchtower ai which --provider claude\|codex --json` | The claude or codex executable Watchtower would run (`provider`, `path`, `found`); the Desktop app asks it, and offers **Connect with Claude** or **Codex** only for one it finds |
+| `watchtower ai query --tools connect --connect-service <service> --connect-mode browser\|words\|probe` | One turn of the [connect assistant](../features/connect-with-an-agent.md), run by the app: only that service's connect tools (and Claude in Chrome in `browser` mode, limited to the playbook's sites); refused for a provider that can't guide a connection or that your organization blocks |
 | `watchtower usage plan` | Claude plan limits (5-hour, weekly) |
 | `watchtower usage plans --json [--now] [--provider all\|claude\|codex]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
 | `watchtower usage llm [--since today\|7d\|30d] [--json]` | AI calls, tokens and cost: Watchtower, your automations, chats, workbenches ([AI providers, models and cost](../concepts/ai-providers-and-cost.md)) |
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
 | `--provider claude\|codex\|ollama` | Per-command provider override |
 
-`terminal`, `dictate` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models`.
+`terminal`, `dictate` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
+
+A daemon started without the app (a [headless host](../features/headless-host.md) included) keeps background AI paused until you run `watchtower ai background allow`; `watchtower status` prints a **Background AI:** line. `config set ai.background_runs` is refused: use `ai background`.
 
 For `usage plans`, `--provider` selects subscriptions, independently of the AI backend. Read-only calls return saved data without creating or migrating a database. Refresh exits 3 when **Subscription plan limits** is off; source/read failures exit 1 with partial JSON, and SIGINT/SIGTERM use 130/143 when a partial response can be written.

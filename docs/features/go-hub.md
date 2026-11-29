@@ -30,10 +30,10 @@ One runtime (`internal/hub`, `Run`) inside the daemon joins these packages:
 | `internal/hub/secure` | The one sealing choke point: envelopes (X25519/Ed25519/HKDF/ChaCha20-Poly1305/HPKE, the Swift `SecureTransport`'s twin), wire record names, keyboxes, asset encryption, the four-digit SAS. Everything that leaves the hub is a `secure.Record` from the `Sealer`; the transports refuse anything else. Pinned by the shared Kit E2E vectors (`make e2e-vectors`). |
 | `internal/hub/state` | The sidecar `hubstate.db` (own goose migrations, below), the hub lock `hub.lock`, the stored rows (devices, ledger, control queue, held actions, zone tokens, slice hashes, milestones, recording jobs). |
 | `internal/hub/identity` | The hub's keys (`hub_sig`, `hub_kx`, wrap key) in a 0600 file `<hub dir>/identity.key` in phase 1; the keyring (epochs, `K_data`/`K_alert`, the per-phone relay keys), wiped when the hub stops. |
-| `internal/hub/transport` | The `Transport` seam (`Write`/`Changes`/`Delete`, `Expect` preconditions, zones), `relay` — the hosted relay client (the relay's Go client and generated proto vendored by `make relay-go`, pinned in `transport/relay/VERSION`) — `memfake`, the in-memory relay/CloudKit stand-in for tests, and `cloudkit` (phase 3) — the client of `WatchtowerCloudBridge.app` over `<hub dir>/bridge.sock` (`bridge.proto`/`bridgepb`, frames pinned by `testdata/frames.json` for the Swift bridge; runtime zone names mapped onto `DataZone-<hub_id>`/`RelayZone-<hub_id>`, every phone on the one shared mailbox `relay/<relay id>/*`; the bridge's generation in `<hub dir>/bridge.generation` so a lost `bridge.db` resets cursors and refuses old tags), its `Supervisor` and the `bridgefake` test bridge. |
+| `internal/hub/transport` | The `Transport` seam (`Write`/`Changes`/`Delete`, `Expect` preconditions, zones), `relay` — the hosted relay client (the relay's Go client and generated proto vendored by `make relay-go`, pinned in `transport/relay/VERSION`, at relay `771a99e` since the live link, #1992; two local changes not in the relay repository sit on the copy and must be put back after a re-pin, which overwrites them: `Conn.Connected` in `client/ws.go` and the non-200-without-an-error rule of `post` in `client/client.go` with its two tests, #1872) — `memfake`, the in-memory relay/CloudKit stand-in for tests, and `cloudkit` (phase 3) — the client of `WatchtowerCloudBridge.app` over `<hub dir>/bridge.sock` (`bridge.proto`/`bridgepb`, frames pinned by `testdata/frames.json` for the Swift bridge; runtime zone names mapped onto `DataZone-<hub_id>`/`RelayZone-<hub_id>`, every phone on the one shared mailbox `relay/<relay id>/*`; the bridge's generation in `<hub dir>/bridge.generation` so a lost `bridge.db` resets cursors and refuses old tags), its `Supervisor` and the `bridgefake` test bridge. |
 | `internal/hub/link` | Linking: link codes, the pair zone hello, the awaiting keybox, the SAS confirmation (`Confirm(device, code, ok)`), grants (`typing`, `permissions`, `start_sessions`), unlink and the revoke hook; a linked phone's `device` record naming its relay id with the `relay_auth` key's proof (`VerifyRelayIDProof`, relay client Phase 3b Task 23) sets `devices.relay_device_id`, takes the id (with its admission stamp and any relay lapse) off any other row (ask #1005; a hello's unproven id is stored only when no other row holds it), clears the phone's own admission stamp, and `OnRelayIDNamed` makes the runtime run the link upkeep (`set_hub_readers`) and read the account state at once. |
 | `internal/hub/actions` | The processor (ordered actions per phone by `action_seq`: hold ahead of a gap, one `resend_from` per gap (asked again once the ask is 10 minutes old and another action is read ahead of it, #1498), `skip_to`, the exactly-once ledger, `received`/final echoes, the legacy unordered path, controls, and the phone's `device-<id>` record through `link.Center.ApplyDeviceRecord`, on CloudKit's shared `RelayZone` and, since G1, in its relay mailbox with no creator check, see `relay-client.md`) and the dispatcher; the hosted relay keeps one mailbox per phone, read drain-then-read per phone as in phase 1 (a zone event reads only the mailbox it names, see Phase 4 → Relay ops per action), while the shared `RelayZone` (`actions/shared.go`) is read once per pass with every record routed to the phone its envelope's sender names (every linked phone with or without a relay id; a name naming another device than its sender is dropped as `sender_mismatch`; the hub's own records go to the phone whose key opens them; `control_queue` keyed `<zone>@<device>`, moved when a phone's mailbox changes shape; a failed phone's records wait for the next pass with the zone token held back; only a record whose own content fails is struck, and it is passed over after `MaxRecordStrikes` = 3 failures over at least `StrikeWindow` = 10 min — a store or transport error never strikes); `actions/handlers` holds every action handler (asks, board, session start/stop, session input and Interrupt, permission answers, chat/report requests, recording uploads). |
-| `internal/hub/slices` | The publisher (hash per record, debounced saves with a 60 s full diff — only the kinds an applied phone action nudges (`PublishNow`) skip the debounce; they are still held by the transport spacing and by a failed save's retry (the backoff, or the relay's `retry_after_s` after RATE_LIMITED, capped at `RetryRateLimitedMax` 60 s); a held kind keeps its time across the periodic full diff and Resume's full diff, which cover only the kinds not held —, the 900 KB guard, heartbeat), the change watch (`data_version` poll: 250 ms while a phone was in touch within the last 10 min (`ActiveWindow`), else 1 s; nudges from handlers and the session-state lane) and `slices/sources`, one source per slice kind. |
+| `internal/hub/slices` | The publisher (hash per record, debounced saves with a 60 s full diff — only the kinds an applied phone action nudges (`PublishNow`) skip the debounce; one that arrives while a cycle runs is taken between its kinds and saved next, not after the cycle; they are still held by the transport spacing and by a failed save's retry (the backoff, or the relay's `retry_after_s` after RATE_LIMITED, capped at `RetryRateLimitedMax` 60 s); a held kind keeps its time across the periodic full diff and Resume's full diff, which cover only the kinds not held, except that a Resume after a transport switch drops the retries (and backoffs) of the old transport, spacing holds kept; one kind's failed save does not stop the cycle (#1761): the later kinds still go and only the failed one is retried, on its own backoff (1 s doubling to 10 s, to 5 min for `record_too_large`/`unsupported_version`), while a transport- or zone-wide refusal (`unavailable`, `hub_quota`, `rate_limited`, `forbidden`, `not_vouched`, `unsupported_version`, `entitlement_inactive`), ctx and an epoch rotation still end the cycle (the kinds it never tried back off by the stopping failure's class, by the plain backoff after an epoch rotation); `last_publish_at` moves unless the cycle tried kinds and finished none —, the 900 KB guard, heartbeat), the change watch (`data_version` poll: 250 ms while a phone was in touch within the last 10 min (`ActiveWindow`), else 1 s; nudges from handlers and the session-state lane) and `slices/sources`, one source per slice kind. |
 | `internal/hub/alerts` (phase 4) | The pusher: work alerts to the paying phones over the relay's `send_alert`, at most once per (alert key, phone), with the `alert_pushes` ledger (below). |
 | `internal/hub/measure` (phase 4) | `Recorder`: content-free latency samples (read → applied → slice saved) into `latency_samples`. |
 | `internal/hub/platform` | Darwin/Linux specifics: the owner-away signal, keeping the machine awake, and `PeerUID` (the unix-socket peer check of the control socket and the bridge client). |
@@ -42,6 +42,7 @@ One runtime (`internal/hub`, `Run`) inside the daemon joins these packages:
 | `internal/sessionstart` | Sessions created in Go: `Begin`/`Finish`/`Start`, placement (folder or own worktree), `Launch` (the Swift `TerminalLaunch` twin) and `Port`, the hub's `handlers.SessionPort` over `session-host`. |
 | `internal/sessionhost` | `watchtower session-host`, protocol v2 (below). |
 | `internal/sessionstate` | The session state resolver shared by the hub's handlers and sources (`Resolve`, `IsIdle(row, state)`, `IsWorking`, `NeedsApproval`, `HooksReported`), pinned to the Swift `SessionControl` by fixtures. |
+| `internal/askanswer` (2026-11-18, Watchman phase 2 Task 4) | The one answer path of owner asks and permission requests, moved out of the hub's handlers (spec `2026-11-16-watchman-design` D17): `Answerer.Answer` (the guarded `status = 'open'` compare-and-set, the caller's `Also` writes in the same transaction, then the line typed through `SessionPort` under PROJ-12's gates, held while the session cannot take it), `ClosePermission` (the `status = 'pending'` CAS with `decided_by`; `ByWatchman` = `watchman`) and `DeliverLine`. The hub's request parsing, scope checks, refusals and phone texts stay in its handlers, and its phone behaviour is unchanged. Two instances, never shared: the hub's (held lines in `hub_meta`, `HeldMetaKey`) and Watchman's twin worker's in the daemon (its own `HeldKey`, held lines in `<workspace>/watchman_held_asks.json`); a double answer is prevented by the CAS, not by a shared instance. |
 
 Seams: `transport.Transport` (relay in production, memfake in tests), `handlers.SessionPort` (the real
 `sessionstart.Port`, or a refusing port — below), `slices.Source`, and the `Options` test seams in `internal/hub/hub.go`.
@@ -74,12 +75,12 @@ checked), so the sidecar never has two writers. Refusals print classes only.
 |---|---|
 | `hub status` | `state` (`off`, `starting`, `running`, `paused`), `reason` (`disabled`, `policy_off`, `locked`, `not_test_workspace`, `sidecar_unreadable`, `not_admitted`, `relay_unreachable`, `start_failed`; phase 2: `desktop_host`, `no_relay_origin`, `run_dir_unusable`, `needs_relay`, `not_vouched`, `vouch_revoked`; phase 3: `no_icloud` with `paused` on a CloudKit desktop host), `hub_id`, `relay_device_id`, `transport`, `impl`, `dir`, `phones`, `host` (`desktop`/`headless`), `mode` (`test`/`live`, empty = off), `recordings` (`on`/`off`); phase 3: `adoption` (`none`, `in_progress`, `failed`, `done`), `bridge` (`running`, `restarting`, `unavailable`; "" off a desktop host), `identity` (`keychain`/`file`, "" = not known), `switched_at` (RFC 3339, "" = never), `switched_by` (a device id or `entitlement_expired`), `off_delete` {`state` (`ok`/`pending`/`failed` while the owner's switch is off, "" while on: the owner's off deletes the records the hub published, as POLICY-03's wipe, through the running transports before the hub stops, then retried while off from 1 min doubling to 1 h while records stay; it removes the staged assets (`<hub dir>/assets` and the `slice_assets` descriptors an adoption brought, also on an iCloud account change; a plain stop keeps them); and it unlinks every phone, as the Swift hub's off did (owner, ask #956): `supervisor.unlinkForOff` runs `hub unlink`'s offline path for each linked phone (row and grants gone, keybox read revoked, epoch rotated) and refuses each waiting one, at every reconcile while the switch is written off (`0`; read again under the lock `hub enable` also takes; one phone failing does not stop the rest), so turning on again needs a fresh pairing; the hub's identity key stays, as the Swift hub's Keychain identity did. The policy's off never unlinks), `at` (last try, RFC 3339)}, `transcriber` (a Desktop heartbeat ever arrived: recordings can go on), `cloudkit` {`account` (bridge account state, "" = not read), `throttled_since` (RFC 3339, "" = not throttled), `signed` (a desktop host's build has the bridge and its entitlement)}, `kept_recordings` (absent at 0), `name` (the name phones show: `hub name`'s value, else the short host name; Settings → Mobile's Mac name row); phase 4: `relay` (below), `paying_phones`, `mailbox_full_phones` |
 | `hub phones` | `device_id`, `name`, `scope`, `linked_at`, `typing_allowed`, `typing_requested`, `permissions_allowed`, `permissions_requested`, `start_sessions_allowed`, `start_sessions_granted`, `ordered`, `last_applied_action_seq`, `transport`; phase 4: `paying` (true, false, or null unless the hub runs on the relay and knows the account state), `undelivered` (this Mac's side: held actions plus 1 for an open gap), `mailbox_full`, `alerts` ("" or the last outcome class of 7 days) — each null when the read behind it failed (a stderr warning; the phones are still listed) |
-| `hub diagnostics [--days 1..7]` (phase 4, `cmd/hub_diagnostics.go`; reads the sidecar through `state.OpenReadOnly`, no hub needed; no sidecar = no rows) | `window_days`, `rows` [{`step` (`read_applied`, `applied_saved`, `read_saved`), `transport` (`cloudkit`, `relay`), `p50_ms`, `p90_ms`, `samples`}] (nearest rank), `push_overflow_expired` |
+| `hub diagnostics [--days 1..7]` (phase 4, `cmd/hub_diagnostics.go`; reads the sidecar through `state.OpenReadOnly`, no hub needed; no sidecar = no rows) | `window_days`, `rows` [{`step` (`read_applied`, `applied_saved`, `read_saved`, `event_read`, `nudge_saved`), `transport` (`cloudkit`, `relay`), `kind` (additive, #1992: '' = the all-kinds row, listed first for each step and transport, then one row per action kind), `p50_ms`, `p90_ms`, `samples`}] (nearest rank), `push_overflow_expired` |
 | `hub unlink <device>` | `device_id`, `unlinked` |
 | `hub allow <device> typing\|permissions\|start_sessions [--revoke]` | `device_id`, `grant`, `allowed` |
 | `hub name <name>` | `name` |
 | `hub enable` / `hub disable` | `enabled` |
-| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code}`, `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false}` on stdin |
+| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code, moves_to_relay, request}` (#2191: `moves_to_relay` always present; `request` names the waiting request), `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false, code?, moves_to_relay?, request?}` on stdin (a line without `confirm`, or not JSON, is a no, `readPairConfirm`; the contract is in "`hub pair --json --stream` and a replaced request" below) |
 | `hub desktop heartbeat` (darwin only) | `desktop_at` (the socket op's answer also carries `phone_contact_at`, RFC 3339, when a hub runs and a phone was ever in touch: this run's last admitted phone contact (an action past the gates, or a linked phone's device record at its `seen_at`, never later than now; a refused action or an unlink is none), else `hub_meta.phone_contact_at` stored each daemon cycle — Desktop's keep-awake input, Task 23) |
 | `hub recordings on\|off` (owner; `on` refused "this host has no transcriber" before any Desktop heartbeat — with `--json` the refusal is exit 0 with `stored: false` and `error: no_transcriber`) | `recordings`, `stored`, `error` (refusals only) |
 | `hub recording claim --upload <id>` (a failed job claims again for the owner's Retry; `done` and `hub_moved` never) | `upload_id`, `audio_path`, `status` |
@@ -144,6 +145,9 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
 - `00013_alert_pushes_settled_index` (phase 4) — index on `alert_pushes.settled_at` for the status reads.
 - `00015_resend_requested_at` — `devices.resend_requested_at` (REAL, NULL when not known; a re-link clears it): when the
   gap was last asked, so an ask lost for good is asked again (#1498).
+- `00018_latency_steps` (live link R7, #1992) — `latency_samples` rebuilt in one transaction: `step` gains
+  `event_read` and `nudge_saved`, and a `kind` column (`TEXT NOT NULL DEFAULT ''`, the action's kind name such as
+  `board_target_create`; '' for `event_read` and for older rows) — still no id and no content.
 
 New columns hold ids, counters, timestamps and error classes only; envelopes stay sealed. The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift
@@ -153,10 +157,11 @@ baseline's own columns, checked by the canary test.
 
 The host (`internal/sessionhost`) answers v1 and v2 hellos; a v2 client refuses a v1 host and never replaces it. v2 adds
 operations that never bind the connection to a session, so the hub never takes a run over from the app's window:
-`List`, `InputTo` (bytes into one run and launch — the phone's Interrupt Esc; never the owner's draft), `Deliver`
+`List`, `InputTo` (bytes into one run and launch — the phone's Interrupt Esc, the Desktop pane's terminal replies and app input (#1743); never the owner's draft), `Deliver`
 (PROJ-12's typed-never-submitted delivery inside the host: bracketed paste, the settle pause, `DeliverCheck` before
 the Return, `hold_if_prompt_text` for PROJ-16 lines; outcomes `submitted`, `typed`, `held`, `no_paste_mode`,
-`no_session`), `PromptHint` and `Stop` (the exit carries `requested`, so no PROJ-18 cleanup follows). Every launch of a
+`no_session`; the attached client's `DeliveryEvent` `left_typed` names the request `id` and the line's
+`ends_in_backslash`, both absent from an older host), `PromptHint` and `Stop` (the exit carries `requested`, so no PROJ-18 cleanup follows). Every launch of a
 row gets the next value of a per-row launch counter; `InputTo`, `Deliver` and `Stop` name it. PROJ-12, PROJ-16, PROJ-20
 and PROJ-21 list the Go guards (`docs/inventory/workbench.md`).
 
@@ -190,7 +195,6 @@ checked against the code named).
 | `internal/workbenchgit` `.worktreeinclude` (`clone_other.go`) | `clonefile` | plain copy |
 | `internal/hub/platform` (`away_linux.go`, `awake_linux.go`) | console lock, input idle and display sleep; keep-awake | always away, no keep-awake (`Hold` does nothing) |
 | `internal/chat` sandbox (`NewChildSandbox`) | `sandbox-exec` profile | refused ("needs macOS"), so claude.ai mode stays off |
-| `internal/planusage` (`DefaultCredentialSource`) | Keychain, then `~/.claude/.credentials.json` | the credentials file only, no Keychain |
 | `internal/daemon` process identity (`procident_other.go`) | `kern.proc.pid` sysctl start time | `ps -o lstart=` under `LC_ALL=C` |
 | Phone line or ask answer the session cannot take (`internal/hub/actions/handlers`: `deps.go` `Clipboard`/`DesktopHost`, `session_input.go`, `ask.go`) | a line: copied to the clipboard (pbcopy) while the Desktop heartbeat is fresh, echo `failed(cannot_type)` saying so; an ask answer: saved, `failed(cannot_type)` | no Desktop heartbeat, so no clipboard: `failed(cannot_type)` with `CannotTypeMessage` (an ask answer still saved) |
 | `internal/sqlcipher` crypto (`wt_cgo.go`) | CommonCrypto | OpenSSL `libcrypto` (dynamic) |
@@ -312,6 +316,11 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   `get_account_state` the hub is `paused`/`needs_relay` — `Publisher.Pause`, `Processor.SetPaused(true)`, state kept,
   no handler run, sessions untouched; re-read every 5 min (`NeedsRelayPoll`) and at once on `ENTITLEMENT_EXPIRED`,
   `SLOT_REMOVED` or `ENTITLEMENT_INACTIVE`; pairing is never paused. Resume publishes one full diff.
+- **A closed pairing slot is dropped** (#1127): the hub answers in a `pair/<slot>` zone for `pairSlotLifetime` (600 s)
+  after it heard of it, rewriting the slot's keyboxes on every link upkeep. Once the relay refuses the slot
+  `FORBIDDEN` (the phone promoted it, or it expired there), the first refused read or write marks the slot closed
+  (`link.Center.pairClosed`, one log line): it is not written or read again, a resync marker or zone event does not
+  open it again, and the refusal is no error. Only the zone's `FORBIDDEN` code (`transport.ErrZoneForbidden`) closes a slot; a refusal of the hub itself (`UNAUTHENTICATED`, attestation: `transport.ErrForbidden` alone) is returned and logged as before and keeps every slot.
 - **Vouched admission** (spec §7, §12a; relay `bcca870` "Vouched hubs"; `internal/hub/admission.go`): the hub registers
   as `DEVICE_KIND_HUB` with an empty attestation in test and live mode alike (the relay treats `DEVICE_KIND_MAC` as the
   same hub kind, so a sidecar an older build registered as a Mac keeps its device) and logs in by Ed25519 only. Until
@@ -331,6 +340,42 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   without `relay_admitted_at`, `relay` with it. `hubtest.Phone.VouchLink` (the copied client's `VouchHub`: VOUCH challenge, then
   `vouch_hub` with no attestation) and `relaytest`'s vouch model (gate incl. open sockets, the relay's refusal order,
   10-minute pending vouch consumed by `promote_pairing`/`add_slot`, best-effort `SLOT_ADDED`, `RemoveSlot`).
+- **Relay ops over the open socket** (live link R2, #1992; `relay.Transport.send`). Once `Connect` opened the
+  WebSocket every op goes over it (`client.Conn.Send`); HTTPS only before `Connect`, after `Close`, and for a request
+  the socket refused before writing it (`client.ErrNotSent`, no socket while it reconnects) or the relay answered
+  `UNAUTHENTICATED` — any op then. A socket lost after the frame went out leaves the outcome unknown: reads
+  (`changes`, `get_account_state`, `get_download`) and saves/deletes whose every item is conditional are sent again
+  over HTTPS (a landed item comes back as a conflict on the hub's own record); any other op returns
+  `transport.ErrUnavailable` and its caller's retry re-reads. An op unanswered for 30 s (`socketOpTimeout`, the HTTPS
+  client's timeout) is such an unknown outcome too; a read or fully conditional write whose caller has a deadline
+  waits on the socket at most half of what is left of it (`socketBound`: the pump's account read, 30 s, gives the
+  socket 15 s), so a socket that never answers `get_account_state` still leaves the HTTPS resend its turn and
+  `SLOT_ADDED` goes out with a fresh account state. A ctx that expires while its frame is being written closes the
+  whole socket (coder/websocket), so the live link reconnects and re-reads its zones. `ErrNotSent` comes from the
+  relay's client (relay PR #10, `771a99e`; set only when no attempt of a `Send` was written). `relaytest` serves every WebSocket request as over HTTPS
+  (`Requests` lists both; `Ops` marks the socket's `ws:<op>`), and `DropAfterNext(op)` cuts a socket after running
+  the op, unanswered.
+- **Relay saves in requests under the relay's cap** (#1760; `relay.Transport.Save`, `transport/relay/save.go`). The
+  relay refuses a record over 1 MiB and an op body over 1 MiB + 64 KiB as a whole (`RECORD_TOO_LARGE`), and the
+  publisher saves a whole kind per call (a thousand-target board failed every cycle). `Save` packs the items, in
+  order, into requests of at most `saveRequestBudget` (960 KiB estimated, 128 KiB under the cap); an envelope over
+  1 MiB is refused alone (`record_too_large`) and never sent; per request the assets are uploaded first (an
+  attachment over the limit refuses its item alone). A request the relay still refuses `RECORD_TOO_LARGE` is halved
+  and each half sent again; a record refused alone gets `record_too_large`. Any other failure — the relay's answer,
+  a dropped connection, the host stopping (ctx) — fails the whole call at any point, as the CloudKit client does:
+  items of the requests that went through before it may already be in the zone, and the next try re-sends the whole
+  batch (a restart leaves the same state). v1 limit, shared with CloudKit: the publisher records none of a failed
+  call's items, so an item removed (or publishing turned off) before the retry leaves its saved record in the zone
+  until the zone is recreated (no sweep lists a zone). Conflict indexes are per request
+  and mapped back to the items; a refused request re-reads its zones. `relaytest` enforces the same two limits
+  (`MaxRecordBytes`, `MaxBodyBytes`).
+- **Zone subscriptions** (`watchZones`, link upkeep): a zone the relay refuses (FORBIDDEN: no phone holds the hub
+  in a slot for it yet) waits `linkEvery` (1 min) doubling to `maxSubBackoff`; the hub turning vouched clears the
+  waits. A phone newly admitted while the hub was already vouched (a new `relay_admitted_at` stamp, or
+  `SLOT_ADDED`) makes the refused zones due at once and kicks a link upkeep (`retryZonesNow`, #1761: a phone that
+  named its relay id had its mailbox, and its `transport_switch`, read a minute late); the failure count stays, so a
+  refusal after that waits the doubled time. A refusal by design while the hub is unvouched (`FORBIDDEN` on the zone,
+  `HUB_NOT_VOUCHED`) is not logged; any other failure logs once per streak (#2192).
 - **Session host under a service manager** (PROJ-20 amended for Linux, ask #827): socket dir `/run/user/<uid>` or
   `<data root>/.run` (see Linux behaviour); on Linux `sessionhost.Ensure` always starts the host as the transient unit
   `watchtower-session-host` (`systemd-run --user --collect --quiet --property=UMask=0077`, `--setenv` of `PATH` and the
@@ -348,6 +393,22 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   `github.com/skip2/go-qrcode`, ask #881) prints a half-block QR, the link and expiry, the pinned SAS prompt
   `Confirm code 1234 on your phone? [y/N] `; needs stdin and stdout terminals (exit 2 otherwise); phone strings pass
   `sanitizeForTerminal`. Copy reviewed in `docs/design/mockups/go-hub/hub-pair-terminal.html` (ask #883).
+  The answer is bound to the request shown (#2384, the terminal side of #2191): a y, an n, Ctrl-D, Ctrl-C and the
+  code's expiry each send the confirm `pairConfirmRequest` builds from the prompt's `sas` (code, `moves_to_relay`,
+  `request`), so the hub refuses it `code_changed` when the phone's request moved on. A prompt whose `sas` has
+  `moves_to_relay` prints the Mac sheet's Relay-move warning over it (`hubPairRelayMove`). A replaced request (another
+  code, `moves_to_relay` or `request`; a new name alone is not one) prints `The phone sent a new code.` and the prompt
+  again while the prompt is open; the line read across that reprint may answer the earlier code, so it is not sent
+  (`The code changed, so that answer was not sent. Check the code on your phone and answer again.`) and the prompt is
+  printed again. A replacement after the answer was sent waits for the hub's `code_changed` (`The phone sent a new code
+  before your answer reached the hub. Nothing was linked.`), which asks about the newer request, or, when its `sas`
+  has not come yet, prints `Waiting for the phone's new code…` with no prompt open until it does (its read deadline is the code's
+  expiry plus `hubPairGrace`, not the after-confirm bound; the code expiring meanwhile ends the pairing expired). Each fresh read starts only after its prompt is printed and the terminal's
+  unread input (`flushTerminalInput`, TCIFLUSH) and the reader's buffer are dropped, so the line it returns was typed
+  after that prompt; a flush that fails prints `Could not clear what was typed before this question, so no answer can
+  be taken.` and the prompt is a no. Ctrl-D is a no whichever code was on screen, bound to the request shown last.
+  `no_request` ends as an expired code; a yes on a hub that names no request ends with `errPairHubTooOld`, nothing sent
+  (a no still goes through).
 - **Recording switch** (protocol §7.7, §9): see v1 limits; a Linux host never has `desktop_seen_at`, so it always
   publishes `capabilities.recordings: "off"` (`hub desktop heartbeat` is refused off darwin).
 - **Builds**: `.github/workflows/linux-build.yml` on native `ubuntu-22.04` / `ubuntu-22.04-arm` (glibc floor 2.35,
@@ -389,7 +450,12 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   with backoff 1 s → 60 s) carries sealed envelopes and metadata over `<hub dir>/bridge.sock` (0600, peer UID
   checked, u32 BE length ‖ protobuf, 4 MiB max); assets travel as file paths only. It holds no hub key and opens no
   envelope. Its CloudKit state is `<hub dir>/cloudkit/`. It keeps running while the hub is on the relay, to poll the
-  CloudKit mailboxes for a switch back (decision 4).
+  CloudKit mailboxes for a switch back (decision 4). One frame's saves or deletes reach CloudKit in modify requests of
+  at most 200 records and about 1 MiB (`CloudKitBridgeCloud.batches`); a request CloudKit still refuses as a whole
+  (`limitExceeded`) is halved and each half sent again, and only a record refused alone is answered
+  `record_too_large`, for that item alone (#1745: a 4 MiB frame in one request failed every publish cycle). A
+  request that fails otherwise after earlier ones went through keeps their results and refuses the rest with its
+  class; a failure before anything went through still fails the whole call.
 - **Adoption** (`hub adopt`). Desktop's `HubAdoptionDriver` reads the state only through `hub adopt --status --json`,
   hands the settings over on stdin (`--settings-stdin`), then the keys on stdin (`--keys-stdin`, a separate call),
   deletes its Keychain items, and confirms (`--confirm-deleted`). Go derives the Swift directory itself and leaves
@@ -398,10 +464,183 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   the Desktop's Keychain items, which Reset All Data does not remove (the guide's privacy page says so).
   **Set up Mobile again** (`hub adopt --set-aside`, after `no_keys`) writes `MOVED` and moves the Swift files into
   `MobileHub/set-aside-<UTC time>/`: kept, never imported or deleted.
-- **Transport switch.** Only a person switches: a paying phone's `transport_switch`, or `entitlement_expired`. A switch
+- **`hub_id` keeps its stored spelling** (#1746). The Swift hub stored `UUID().uuidString.lowercased()`; the Go
+  hub makes an uppercase one. CloudKit zone names are case-sensitive and phones compare a grant's and a heartbeat's
+  `hub_id` with their link's as text, so everything that names the hub in text — the bridge's `DataZone-<hub_id>` /
+  `RelayZone-<hub_id>`, link codes, grants, the heartbeat, switch markers — uses `Keyring.HubIDText()` (hub_id as
+  stored), never `HubID().String()` (controls such as `resend_from` keep `HubID().String()`: a phone parses their
+  `hub_id` as a UUID). Releases up to v0.28.0 used the uppercase form, so an adopted hub published into
+  two new, empty zones its phones never read and read a mailbox no phone wrote: no phone action arrived and phones
+  kept the Swift hub's last grant. At start the hub compares `hub_meta.cloudkit_zones_hub_id` (absent = the uppercase
+  form) with the stored spelling; when they differ it runs the account-change reset once (published state forgotten,
+  CloudKit's mailbox read again from the start, the exactly-once ledger answering repeats) and records the mark.
+  **The uppercase zones are deleted once** (#1750): after that mark, while the iCloud account is available,
+  housekeeping (`retireOldCloudKitZones`) sends the bridge `RetireZones{hub_id: <UPPERCASE>}`, which deletes
+  `DataZone-`/`RelayZone-<UPPERCASE>` and the bridge's `watchtower-bridge-db-<UPPERCASE>` database subscription
+  (the extra silent push per private-database change ends) and forgets its tags and cursors of those zones; zones or
+  a subscription already gone count as done. Only another spelling of the hub's id can be named: the Go client
+  (`cloudkit.OtherSpelling`) and the bridge (`BridgeService.otherSpelling`) both refuse the stored spelling itself or
+  any id that differs other than by ASCII case, before CloudKit is called, and zone names are used exactly as given
+  (CloudKit compares them case-sensitively), so the phones' lowercase zones are never touched. A Go-made hub (stored
+  uppercase) has nothing to retire and never asks. `hub_meta.cloudkit_retired_zones_hub_id` records the deletion only
+  after the bridge answered done; a failure (bridge down, an older bridge that answers `bad_request`, iCloud
+  unavailable) never holds the hub, is logged once per class and run, and is retried after a backoff (10 min doubling
+  to 12 h, and at every start). Writers of those zones: only builds up to v0.28.0 (this Mac, before the update) and a
+  phone that linked to an adopted hub while it ran v0.28.0 — it got an uppercase code and lives in those zones; the
+  deletion wins over such a phone for good (its writes then fail with the zone gone) and it must link again, which it
+  already needed. v1 limits: an iCloud account change before the deletion leaves the uppercase zones in the old
+  account (the deletion then runs in the new one, finds nothing and is recorded).
+- **Transport switch.** Only a person switches: a paying phone's `transport_switch`, `entitlement_expired`, or the
+  owner's **Link** of a paying phone that paired over a Relay pairing slot (#2191, below). A switch
   toward the relay waits at least 5 minutes after the previous one; a switch toward CloudKit is immediate. Every
   accepted switch rotates the keyring. A notice is left in the transport being left (decision 1), and old keys are
   kept for 7 days (decision 2). `hub_meta.transport` is `cloudkit|relay`.
+- **The code `hub pair` issues follows the active transport** (#1127). On a host whose active transport is CloudKit
+  (`hubRuntime.cloudKitCodes`: the switch on CloudKit and the bridge's `transport.Shares`) `OpPair` issues a CloudKit
+  code (`link.Center.IssueCloudKitFor`: v4, `transport: cloudkit`, `transports: ["cloudkit"]` plus `relay` only when
+  the host has a relay, `HostInfo.Transports`, so a Mac without one never sends a paying phone to a relay that is not
+  there (#2191), the container,
+  the Mac's iCloud user, the share URLs, the relay identity kept), so the phone links where the hub publishes; on
+  the relay, and on a headless host, it issues a relay code (`Issue`). Every code also carries `relay_switch: true`
+  (#2191; older Macs never send it, unsigned like the rest of the code): this Mac moves itself to Relay once a
+  paying phone links over a pairing slot (`switcher.checkRelayLink`, `hub_meta.relay_slot_links`). Until #1127 every code was a relay code, and
+  a paying phone that scanned one on a CloudKit Mac linked through a pairing slot onto the relay, where the hub
+  wrote no heartbeat, so the phone showed the Mac offline. The share calls run outside the supervisor's `hubMu`,
+  the hub held by its wait group (stop cancels and waits for them); the `qr` and `waiting` events reach the pair
+  stream that asked for the code as with `Issue`. A refusal answers `no_icloud` (no iCloud account, restricted, or no entitlement),
+  `icloud_unreachable` (the account or the Mac's iCloud user could not be read just now: the bridge failed or timed
+  out, iCloud temporarily unavailable; try again), `icloud_changed` (the account changed while the code was made),
+  `hub_off` (the hub stopped meanwhile) or `failed` (the code could not be stored), worded by the CLI
+  (`hubAnswerError`), whose last stderr line Settings → Mobile shows; nothing is issued. A hub stopped with such a code on screen (Mobile off, the daemon stopping) closes its public link first, while the bridge still runs (`link.Center.CloseOnStop`, bounded 10 s, best effort); the participants' sweep is the next start's close. That start's close (`link.Center.CloseOnStart`, `CloseRestart`) runs one at a time with code issues and never touches a code the new run already issued (a pairing answered before the worker reached it): it refuses (`not_confirmed`, in the keybox only: no pair event, since a `hub pair` stream with no phone bound ends at any refusal) only the requests waiting under the earlier run's codes, and closes the public link and sweeps unless the new run opened that link itself (a code issued without share URLs leaves the inherited link to it). Cut short (the run stopping while an issue holds it, or a failed sweep), it leaves a deferred sweep due. A pairing stream that ends with its code still on screen (the sheet closed, `hub pair` stopped) closes that code's link in the background (`link.Center.CloseCode`, `CloseSheetClosed`: waiting phones read `not_confirmed`); a newer stream's code stays open, and a stream that confirmed leaves the close to `CloseUsed`. The Mac's sheet therefore outlives an occluded Settings window (another app in front, another Space, the display asleep, the window minimised, the app hidden with Cmd-H; #2188): only a closed or ordered-out window, or the tab leaving, ends the stream (`WindowPresence`, WatchtowerCore, read by the Settings view's window observer).
+- **No iCloud: a relay code instead** (#2191, F7: iCloud is not needed for linking, ask #1743). When the CloudKit
+  code is refused `no_icloud` or `icloud_unreachable`, `hubRuntime.relayCodeFallback` decides whether the Mac issues
+  a relay code (`Issue`, under `hubMu`, on the hub that refused; a hub replaced meanwhile answers `hub_off`): only
+  when the hub's relay is connected now (`relayConnected`: the hosted relay's own `Connected()`, else the link upkeep's
+  `relDown` false) and iCloud is really unusable. An account that refuses linking always counts; an unreadable account
+  or Mac iCloud user (`link.ErrOwnerUnknown`) counts only past the bridge's start (`iCloudStarting`: within
+  `bridgeStartGrace`, 30 s, of the runtime's start or of the running bridge's last launch, on the hub's monotonic
+  clock; a clock stepped back counts as outside the grace). An account change and any other failure keep their
+  refusal. Log line: `hub: no iCloud code (<class>): a Relay code instead`. A hub without a relay keeps the old
+  refusal. A relay code that replaces a CloudKit code on screen refuses that code's waiting requests `expired_code`
+  (under the old code's nonce, so only its stream hears it) and closes it as an answering close (the public link at the
+  next pass, the participants after the answer grace, `closeAtStop`). The Mac's side: Settings → Mobile keeps **Link a
+  phone…** on a hub `paused`/`no_icloud` that has a relay (`MobileSettingsModel.canLink`, `accountAllowsLinking(…,
+  hasRelay:)`), and one warning line replaces the hub line and the account line, naming the iCloud reason (ask #1829,
+  `MobileSettingsModel.noICloudRelayLine`): "iCloud is off on this Mac." / "iCloud is restricted by your organization
+  on this Mac." / "iCloud is temporarily unavailable on this Mac.", then "A phone with Relay can still link; linking
+  moves this Mac to Relay." No account, or one not read yet, reads as off.
+- **Pairing events are routed per stream** (#2191). Each pairing stream on the control socket gets a token
+  (`pairListener.token`, `stream-<n>`); every issue path runs for the asking stream's token (`IssueFor`,
+  `IssueCloudKitFor`). The `qr` and `waiting` events carry the token and the code's nonce and go to that stream only,
+  which records the nonce (at most `link.KeptCodes`); a phone's `sas`, `linked` and `refused` carry the nonce of the
+  code its hello came in under. `sas` and `linked` go only to the streams holding it. `refused` (a hello under an old
+  code, `used_code` after another phone linked, an expired or declined request) goes only to the streams that showed
+  that phone's `sas` under that code, or whose newest code it is (`pairListener.refusalFor`, #2385): a stream that asked
+  again (a relay code after its iCloud code) is not ended when a phone it never showed scans the replaced code. A
+  refusal no stream matches, or one without a nonce, is sent to none (logged while a pairing stream is open). Any other
+  event naming neither token nor nonce (an issue no stream asked for) goes to every stream. The center emits a code's
+  `qr` under its lock before any hello under that code can be decided, so a stream always holds the nonce first. A hello
+  under a replaced code is decided after the new code's `qr`, so its refusal finds the asking stream's newest code moved
+  on: it reaches the streams that showed the phone, and any other stream that still shows the replaced code as its
+  newest. The issue of a relay code itself refuses the requests waiting under the CloudKit code it replaces before it emits
+  the new `qr`; those phones had a `sas`, so the stream that showed it hears the refusal, the asking stream included
+  when it asked for both codes.
+- **`hub pair --json --stream` and a replaced request** (#2191). The `sas` line carries `moves_to_relay` (below) and
+  `request` (`link.RequestID`, opaque; a replacement has a new one even when it drew the same four digits). The CLI
+  reads the stream while the owner decides (`pairStream`) and prints the `sas` line again whenever the request of the
+  phone on screen is replaced (a new code, `moves_to_relay` or `request`). The owner's answer may name the line it
+  answers: `{confirm, code, moves_to_relay, request}`. While a single request was printed a yes may leave them out
+  (that line stands in); after a replacement an answer, a yes or a no, without `request` is ambiguous: nothing is sent,
+  the current line is printed again and the owner answers again. The hub binds every answer to the stream's own last
+  `sas` for the phone (`hubRuntime.confirm`): a `code`, `request` or `moves_to_relay` that is not that line's is
+  `code_changed`, and the link center checks that line's request id in the transaction that links or refuses
+  (`Center.ConfirmRequest`, `link.ErrCodeChanged`). The CLI answers `code_changed` by printing the current line again
+  and reading a new answer. A request that moved to another stream's code, or is no longer waiting, is `no_request`
+  (like `no_code`): the CLI prints `{event: refused, reason: expired_code}` and ends. A yes on a running hub that sends
+  no request id (older than the CLI) ends with `errPairHubTooOld` ("the hub is out of date: restart Watchtower, then
+  link again"); a no still goes through. Stdin closing before any answer ends with `errPairNoAnswer` and sends nothing.
+  The stream's end then retires only a CloudKit code it issued (`pairListener.ckNonce`, `hubRuntime.abandonCode`:
+  its link closes, its waiting phones read `not_confirmed`); a relay code is not retired when its stream closes and
+  stays valid until it expires or another code replaces it.
+- **`moves_to_relay` on the `sas` line** (#2191, Q6; local CLI contract, not the phone wire). `link.PairEvent.OverRelay`:
+  the hello came through a Relay pairing slot and proves the relay id it names (#2387). The runtime sets `MovesToRelay`
+  (`hubRuntime.movesToRelay`, on the event goroutine, outside the supervisor's `pairMu`) when the phone paired over
+  Relay, the active transport is CloudKit and another linked phone has an iCloud route (`state.Store.ICloudRoutes`); a
+  failed route read answers true (warn when unsure). The value is fixed at the `sas`: a switch between the `sas` and
+  the confirm can leave it stale (known limit). The Mac's pairing sheet (`MobilePairingModel.relayMoveWarning`,
+  approved copy, ask #1829) shows "Linking this iPhone moves <Mac> to Relay. iPhones linked over iCloud without Relay
+  lose their connection until they subscribe." ("this Mac" for an empty name) under the code, and its **Link** and
+  **Refuse** answer the line drawn (`confirm(_:answering:)`), naming its code, `moves_to_relay` and request.
+- **A Relay link moves a CloudKit Mac to Relay** (#2191; spec
+  `docs/superpowers/specs/2026-11-24-relay-pairing-on-icloud-mac-design.md`; `internal/hub/switcher/relaylink.go`).
+  Every code carries `relay_switch: true` (above); a phone takes an iCloud Mac's code over Relay only when it has that
+  field (relay-client.md, "The link route rule"). Once a phone linked over a pairing slot pays, the hub accepts a switch
+  to Relay through `Switcher.accept`'s path with `by` = that phone (`switched_by` its device id), like a person's
+  request; iCloud phones without Relay then lose their connection until they subscribe.
+  - **`hub_meta.relay_slot_links`** (`internal/hub/state/relay_slot_links.go`, ask #1827) is the positive "linked over
+    Relay" signal, since an empty iCloud user alone cannot tell a slot link from a CloudKit link whose owner was
+    unreadable: JSON `{"v": 2, "linked": {id: devices.link_nonce}, "pending": {id: {"nonce": code nonce, "proven":
+    bool}}}`, ids uppercase (`v` since #2387: a row without it, written by the builds between #2191 and #2387 whose
+    marks never proved a relay id, keeps its pending entries as unproven slot requests, so their route still counts,
+    and loses its linked marks; the next write stores v2 and logs the drop once). Its writers
+    are `internal/hub/link` only, each in the transaction of the change, under the center's lock: a saved hello writes or
+    clears its pending entry, the confirm promotes a proven entry whose nonce matches the linked request (any other link,
+    a CloudKit re-link or an unproven slot link, drops the phone from `linked`), a refusal or expiry drops the pending entry, an unlink both. Every
+    write prunes entries whose `devices`/`pending_devices` row is gone or names another nonce; an undecodable row reads
+    as an error (no candidate) and a writer replaces it with an empty one plus its change. Only phones in `linked` can
+    move the Mac. No migration.
+  - **A slot hello proves its relay id (#2387).** A slot hello is marked (`proven`) only when its `device` part
+    proves the relay id the hello names (`relay_device_id`, `relay_auth_pub`, `relay_id_sig`, the device record's
+    `RelayIDProof` for this hub and device; `link.slotRelayIDProof` = `checkRelayIDProof` plus the proven id equal to
+    the hello's, run for slot hellos only). Anything less (an older phone's hello without a proof, a proof of another
+    id, of another hub or device, a bad signature, no relay id at all) still keeps its slot route in the pending entry
+    and waits and links, keeping a named id as an unproven claim, but it is never a candidate and its `sas` event's
+    `OverRelay` (so `moves_to_relay`) stays false; a newly saved request logs it once by class (`proves no relay id
+    (…): not a Relay link`). Route and mark are apart: `savePending` compares both, so a route change (an unproven
+    slot hello then the same hello over CloudKit, which keeps its verified iCloud user, or the other way round) and a
+    gained or lost proof each replace the request. Released phones (v0.29.3 and earlier) send no proof, but they
+    take a slot only for a code of a Mac already on Relay (their `LinkRoutePolicy` predates #2191), where the mark
+    changes nothing, so they lose nothing user-visible.
+  - **Who writes `devices.relay_device_id` and who wins (#2387).** A proven slot hello at the confirm
+    (`linkPending`, the proven flag read from the request's pending entry) and a proven device record
+    (`takeRelayID`) take the id off any row that holds it (`state.ClearRelayDeviceIDTx`, with its admission stamp
+    and lapse; only the `relay_auth` key's holder can sign, so between two proofs the later one wins). An unproven
+    hello's id is stored only when no other row holds it. An unlink drops the row with its id. Pinned by
+    `link/slot_relay_proof_test.go`, `link/slot_relay_route_test.go`, `switcher`'s
+    `TestRelayLinkALegacySlotRowIsNoCandidate` and the `device_hello` cases' `slot_relay_link` in
+    `hub_contract_cases.json` (Go `TestHelloFixtureRelayIDRule`, Kit `testHelloCasesRoundTrip`).
+  - **The candidate** (`relayLinkCandidates`, in `devices` order): `relay_slot_links.linked[id]` equals the row's
+    `link_nonce`, the row has a relay id and no iCloud route, and `linked_at > max(stored relay_link_since,
+    relayLinkSince(switched_at))`. `relayLinkSince(t)` is the second before `t`'s whole second, and the stored
+    `relay_link_since` was already written as `relayLinkSince(start)`: `linked_at` is written at whole seconds, so a
+    link confirmed in the start's or the switch's second counts. An unset `relay_link_since` means no candidate.
+  - **`hub_meta.relay_link_since`** (spec Q5; RFC 3339, the `switched_at` stamp format) is written once, at the first
+    start of a build with the check (`markRelayLinkSince`, only when unset), so a phone linked over a slot before the
+    update never moves the Mac (only this build writes `relay_slot_links` either). A failed write is logged (`store`)
+    and leaves it unset until a later start. A stamp in the future (the clock ran ahead) is pulled back to
+    `relayLinkSince(now)`, never forward; known limit: a phone linked before the update while the clock ran ahead can
+    count.
+  - **The check** (`checkRelayLink`) runs from `PollOther` (every 30 s, after `checkNoPayer`) only when the switcher
+    has `AccountPhones`, the relay and CloudKit, on CloudKit, with no switch pending and no ask waiting. Its throttle
+    is in memory: due once a `too_soon` wait has ended and either `RelayLinkSoon` asked, `NoPayerPoll` (5 min) has
+    passed since the last read, or a `too_soon` wait ended since it; the first check after a start reads, so a restart
+    finishes a switch a crash cut short. With a candidate it makes one fresh account read (`AccountPhones`, bounded by
+    the old side's timeout). The check's own `rlMu` is held across the read (one check at a time); the switcher's `s.mu`
+    is not, and is taken only for the accept. `ErrNotFresh` is no read and is tried at the next poll; an error, a
+    timeout or a list without the phone never counts as paying and moves nothing. A paying candidate (the first in
+    `devices` order) is accepted in one transaction (`acceptRelayLink`) that checks again: still on CloudKit, no switch
+    pending, no ask, the row still the same link (link nonce, `linked_at`, relay id), still in `relay_slot_links` and
+    after the last switch; anything changed defers it to the next poll. `too_soon` retries once its wait ends. Logs,
+    classes only: `hub: a phone linked over Relay pays: transport switch to relay accepted`, `hub: a phone linked over
+    Relay: switch waits (<class>)` (once per class change).
+  - **The kick** (`Switcher.RelayLinkSoon`: marks the next check due, skipping the `NoPayerPoll` throttle but never an
+    anti-flap wait, then `Kick`). The runtime calls it on a confirm that linked the phone (`afterConfirm(device,
+    linkedNow)`; a refusal or an expired or used code does not) and when an account read newly stamps a linked phone as
+    listed (`admission.go`: a slot-linked phone is listed only after its promote). The iCloud account dying after the
+    code was shown still switches, with CloudKit held (`applyICloudHold`;
+    `TestRelayPairingWhenICloudDiesAfterTheCodeSwitches`).
+  - Tests: `sim_relaylink_test.go` (switcher), `relay_link_switch_test.go`, `pair_cloudkit_test.go`,
+    `link/relay_slot_links_test.go`, `link/confirm_linked_test.go`, `control_test.go`, `cmd/hub_test.go`.
 - **A phone's relay id from its `device` record** (relay client Phase 3b Task 23, R22). An iCloud-linked phone that
   upgrades names its `relay_device_id` in its own `device` record with the `relay_auth` key's proof; the hub stores it
   only when the proof holds, moves the id off any other row that holds it (ask #1005), then counts the phone as paying
@@ -478,7 +717,10 @@ privacy page says so.
   active transport, the publisher publishes nothing and no mailbox pass or share sweep runs. A desktop host on the relay
   goes on publishing there; only CloudKit's mailbox (the switch's standby poll) waits. The next read that finds the
   account available releases it: one full diff and one pass. An account not read yet holds nothing (the bridge
-  starts after the hub, so each pass reads it again until a first answer). While
+  starts after the hub, so each pass reads it again until a first answer). The reads log once per run of failures
+  (again on a class change, and once when an answer ends it); before the first answer a read that finds no bridge
+  listening is silent until the second `houseEvery` tick after the bridge's launch (a relaunch starts that over;
+  a dropped connection logs at once) (#2192). While
   CloudKit is the active transport the status reads `state: paused`, `reason: no_icloud` (the Swift hub showed itself
   unavailable, "No iCloud account is signed in"): `hub status` adds a line saying so and Settings → Mobile shows
   "Paused until iCloud is available on this Mac. It goes on by itself." above the account's own line. On the relay
@@ -526,12 +768,33 @@ re-checked in its Task 0; the plan's Global Constraints, Decisions and Known lim
   cluster at a time with "…", `ErrAlertTooLarge` only when all three are empty and it still does not fit. The final
   bound is `AlertPushMaxEnvelope` = 3021 bytes (relay `MAX_PAYLOAD_BYTES` 4096 − the 67-byte APNs body, base64). The data-zone record keeps the full text (ask #864).
   `secure.WorkAlertFields` is the one JSON shape of the record and the push (the Kit's `WorkAlertPayload` keys).
+- **The `chat_answer` push** (iPhone chat, #1791 T7; `internal/hub/chat_turn_watch.go`). Event `chat_answer`
+  with the optional `conversation_id` field of `WorkAlertFields`; no ask_alert zone record, the push goes straight
+  to `alerts.Pusher.Enqueue` (relay only). Ledger key `chat:<turn_id>:<answer|stopped|approval>`, so each
+  (turn, event) is pushed at most once per phone, across restarts. Title = the conversation title clipped at 60;
+  body fixed (`Answer ready`, `The answer stopped`, `Waiting for your approval`), never answer text. Sources:
+  the runner's `OnTurnEnd` for the hub's own turns (`complete` = answer, `partial`/`error` = stopped), and a
+  check on every `data_version` change (plus the chat timer's 5 s backstop) for the Mac's: a `chat_turn_leases`
+  row with `owner='desktop'` (main chats only, `context_type IS NULL`, as for every chat push) that disappeared with the turn's assistant row present, and a newly pending
+  `agent_actions` row (`trust_at_create='ask'`, chat turn) as the approval case. The first look only records
+  (nothing pushes for what happened before the hub started). No push when an `open` `chat_feed_request` for the
+  conversation arrived in the last 90 s (`ChatWatches.Open`; a prefetch never counts). The pusher's owner-away and
+  paying-slot rules apply as to every work alert.
   `secure.Push` has no exported constructor: only `AlertPush` makes one. Pinned by `go-sealed.json` case `alertPush`
   and the Kit's `GoSealedEnvelopeTests.testGoSealedAlertPushOpensWithAlertOpener`.
 - **`send_alert`** (`transport.Alerts`, implemented by the relay transport only; `memfake` and `cloudkit` have none).
   `relay.Transport.SendAlert(ctx, phoneRelayID, secure.Push)` refuses an unsealed push before any I/O and sends the
   envelope only. On this op `NOT_FOUND` is `transport.ErrNoPushToken` and `UNSPECIFIED` "not implemented"
   `transport.ErrPushOff`; the rest maps through `MapError`; `relay.RetryAfter(err)` reads `retry_after_s`.
+- **Relay answers `MapError` has no code class for** (#1872). `UNSPECIFIED` "internal error" (the relay failed the
+  op: a 200 from the device object's catch around one op, a 500 when the call to the device object threw, a 200 on
+  a public op such as login) is `relay.ErrRelayInternal`, which is `transport.ErrUnavailable` (a mailbox pass and
+  `set_hub_readers` retry later) with two exceptions: the publisher does not take it as cycle-wide (one op may throw
+  alone, so the other kinds still go, #1761), and the alert pusher settles it `expired` (`in_flight`), never resent
+  (the push may already be queued). An HTTP status other than 200 whose body carries no protocol error (an empty 5xx
+  from the edge) is no answer (`client.Do` fails; unavailable), never a success. The publisher's, the hub's, the
+  mailbox processor's and the pusher's log classes name the former `relay_internal` and any other unclassed code
+  `relay_<code>` (`relay.CodeClass`) instead of a bare `error`/`other`.
 - **The pusher** (`internal/hub/alerts`, wired in `alerts_wiring.go`). The publisher calls
   `slices.Config.OnAlertSaved` once per alert key after its first successful save, only while the relay is the active
   transport (republishes and rotations never; on CloudKit the `sig-` signal path runs instead). `Pusher.Enqueue`
@@ -564,8 +827,20 @@ re-checked in its Task 0; the plan's Global Constraints, Decisions and Known lim
 - **Latency samples** (`internal/hub/measure`, RC §10). `Recorder.Applied` for an action applied on its first read
   (a held action measures the phone's gap, not the hub) writes `read_applied`; the first save of one of its slice
   kinds whose read began after the apply, within `SaveWait` (60 s), writes `applied_saved` and `read_saved` together;
-  waiting applies are in memory (256 at most). Batched once a second, never inside a pass transaction; pruned once a
-  minute to 7 days and 20 000 rows. Nothing leaves the device; the 500 ms line reads the relay p50 of `read_saved`.
+  waiting applies are in memory (256 at most). Live link R7 (#1992) adds: `read_applied` is per record (the time the
+  processor reached the record, not its page, so an earlier record's handler time is left out); every sample of an
+  action carries its kind (`latency_samples.kind`); `Recorder.NudgeCycleDone`, called by the publisher at a cycle's
+  end for every kind it handled, written or not, writes `nudge_saved` (apply → that cycle's end) once per apply for
+  the first such cycle whose read of the kind began after the apply; `Recorder.EventRead` writes `event_read`
+  (`transport.Event.ArrivedAt`, stamped by each transport's `emit`, → the start of the read it triggers: the
+  processor's `PassEvent` stamps it after the own-echo check, so the hub's own echoes are not timed, and only when
+  that read reached the mailbox — a page, maybe empty, or the inline record it applies without a read; an event an
+  earlier read already took reads nothing and gives no sample. An event the processor does not narrow to one phone's
+  own mailbox — another zone, or a transport that is not an `EventPuller` — is stamped as its full pass starts). `hub diagnostics` reads both groupings in one read-only transaction; a
+  sidecar not yet at 00018 gives the all-kinds rows only. An
+  apply stops waiting once it has both its save and its cycle end, or after `SaveWait`. Batched once a second, never
+  inside a pass transaction; pruned once a minute to 7 days and 20 000 rows. Nothing leaves the device; the 500 ms
+  line reads the relay p50 of `read_saved` (the all-kinds row).
 - **Desktop.** Settings → Mobile shows the Relay row (connection, push-off, storage-full lines) and per-phone lines
   (mailbox full, free phone on a relay hub, not applied on this Mac's side, notifications not set up / last alert sent
   to relay) from `hub status|phones --json` (`MobileHubCLI`, `MobileSettingsModel+Indicators.swift`), and
@@ -582,16 +857,52 @@ and a burst of 8–10 actions/s ran into `rate_limited`. Now:
   actions next in line first, as Pass does), then writes the queues; an event for any other zone, the shared
   `RelayZone` or a transport that is not an `EventPuller` runs `Pass`. The runtime's 30 s backstop still runs `Pass`
   over every mailbox, and an event pass does not move its timer. So a phone whose mailbox read failed is read again at
-  its own next event or the next backstop pass, not at another phone's event as before.
+  its own next event or the next backstop pass, not at another phone's event as before. An event pass the batch
+  limit stopped goes on with its own mailbox only (`runPass` runs the same event again, which reads on from the
+  stored token, up to 10 times) and kicks the worker's `Pass` for the other mailboxes and queues at once, so the
+  event lane never reads every mailbox and a slow unrelated phone does not delay later mailbox events.
+- **Mailbox events on their own lane (live link R4).** The runtime's `eventLane` goroutine reads the transports'
+  events: a mailbox zone's write (no error, control, resync or CloudKit bridge flag) runs its `PassEvent` there at
+  once, and any other plain zone write (the hub's own data-zone echoes, one per slice save) ends there; the lane
+  also sets the relay's reachability from every event in arrival order (`noteReach`: an error not tied to a zone
+  → unreachable, a zone write or `PullNow` → reachable), so an error still waiting for `work()` never overrides a
+  later write. Link upkeep's resubscription clears an outage only when the relay confirmed it: one the relay
+  client only queued while disconnected (`transport.ErrWatchQueued`) marks the zone watched and says nothing of
+  reach; errors, controls, resyncs, pairing and the bridge's events go to `work()` in order (a
+  64-event hand-off), which keeps the backstop pass, link upkeep, the soon tick and housekeeping. A mailbox write may
+  overtake an event still waiting in the hand-off (a pass reads the current links, so nothing it decides depends on
+  that order). The CloudKit account read and `SweepShares` run with `work()`'s passes only (the sweep acts on its due
+  marks outside its lock); `laneMu` guards `lastPass`, the one runtime field both write. Passes may now run at once,
+  so the processor's locks are split: a mailbox zone's read → apply → token move holds that zone's own lock
+  (`boxLock`), so the lane and the backstop never read one mailbox together and its token only moves forward, while
+  another mailbox's read goes on; `Processor.mu` is held only while a page's records (and the held actions) are
+  applied, never across a mailbox write, nor across a read but the read back of held recording uploads after a
+  restart (`recoverHeld`); each control queue's writes hold that queue's own flush lock (`flushLock`), so one mailbox's
+  write never waits for another's, and an event pass writes its own mailbox's queue only (the passes write the
+  rest). `LateEcho` decides under `mu` and writes with `mu` released but `run` held shared, so `PauseFor` returns
+  only after a late echo already past its pause check has written; that write is bounded by
+  `LateEchoWriteTimeout` (30 s, the transports' per-op bound: a held line's writer has no deadline), an unwritten
+  echo staying queued for the next pass. Lock order: `run` (shared by passes and `FlushControls`, exclusive for
+  `Hygiene` and `PauseFor`'s wait), a mailbox's lock, `mu`, a queue's flush lock. A pass nudges the slice kinds it
+  applied (`PublishNow`) before it writes the queued echoes, so the slices' save starts ahead of the applied echo's.
+  v1 limits: the daily `Hygiene` holds every pass, the lane's included, while it runs (on CloudKit, its RelayZone
+  sweep); CloudKit's shared `RelayZone` is read under one lock for every phone. A claim's `received` echo is
+  written with `mu` released (the action is begun in the ledger and its mailbox's lock is held, so nothing else
+  decides it; the handler still runs after the write), so another mailbox's apply never waits for that write.
 - **No read when the event says it all** (`relay.Transport.PullEvent`; zone seqs grow by one per write, so the seqs
   between the stored token and the event's `seq` are exactly the writes not read yet). Already read (`seq` ≤ token):
   nothing. Every seq after the token is one the hub's own `Save` got (`OwnWrites`; kept per zone in memory, at most
   256, forgotten once the token passes them; a restart forgets them and the hub reads again): the event pass does
   nothing at all (`PassReport.OwnEcho`: no read, no queue write, and the runtime neither stamps a phone contact nor
-  kicks the other transport's poll); the token passes those seqs with the next read. Only the event's own seq is
-  someone else's and the relay carried the record inline (≤ 64 KiB, one-record saves): that one-record page is
-  applied, then the token moves. Anything else — another writer's seq in between, no inline record (a delete, a merged
-  event, a large record), the resync marker (seq 0), a zone never read (token 0) — is `Pull` of that zone. An own
+  kicks the other transport's poll); the token passes those seqs with the next read. The event carries records inline
+  (live link R3, #1992: relay `ZoneChanged.records`, every record of a save within a 256 KiB framed budget, split by
+  record into several events above it; from a relay without the `records_inline` capability only the old single
+  `record`, one-record saves ≤ 64 KiB) and they run without a gap up to its seq from at or before the first seq after
+  the token that is not the hub's own: one page of those records is applied (the hub's own and already read ones left
+  out), then the token moves. Anything else — a seq the records do not cover (an event lost before this one), no
+  inline records (a delete, a merged event, a record over the budget), the resync marker (seq 0), a zone never read
+  (token 0) — is `Pull` of that zone. The hub does not look at `HelloOk.capabilities`: an event without records reads,
+  whichever relay sent it. An own
   write never stands for a write it may hide, and one whose event overtakes its `Save`'s answer is read, never
   skipped. A mailbox whose last read stopped on an error (a claim whose done transaction failed among them) is read
   with `Pull` at its next event, its own writes not skipped (`Processor.unread`), so the hub's own `received` echo of
@@ -607,8 +918,12 @@ and a burst of 8–10 actions/s ran into `rate_limited`. Now:
   (done). A `Save` refused as a whole may have written part of the batch: nothing is settled, the first row is marked
   failed, and the next pass reads the mailbox before it writes again. A whole-batch refusal for good is retried row
   by row so only the refused row is dropped. The `received` echo of a claim still goes out before its handler runs.
-- **relaytest** sends one `ZoneChanged` per write call and zone (the zone's last seq, the record inline only when the
-  call wrote exactly that one record), to the writer too, as the relay does.
+- **relaytest** announces each write call per zone as the relay does (relay `zone.ts` `announce`), to the writer too:
+  the saved records go in `records`, split by record where their framed sizes pass 256 KiB, a record over that alone
+  in a bare event at its seq, a delete as one bare event at the zone's last seq; the old single `record` with an event
+  of one record ≤ 64 KiB; `HelloOk.capabilities` = `records_inline`. The relay's merging of a slow recipient's waiting
+  changes is not modelled. `DisableRecordsInline` makes it a relay before the capability (no capability, only the
+  single `record` of a one-record call).
 
 Measured with `TestMeasure_HubLatencyOverTheStand` (200 actions, local stand, hub ops counted on its HTTP client; the
 1 s run includes the test's 1 s link and backstop cadence, about three reads and two other ops per second):
@@ -638,3 +953,107 @@ Measured with `TestMeasure_HubLatencyOverTheStand` (200 actions, local stand, hu
 ## Relay key rotation (relay client Phase 5, ask #1066/#1067)
 
 On a relay route the keyring rotates every 7 days (`relayRotationAge`; 90 days on iCloud). A phone's `epoch_ack.next_kx` is stored as `devices.kx_offer`/`kx_offer_epoch` (only on the relay, only while not lapsed); at the rotation the hub draws `hub_eph` per offering phone, seals the derived keys as `epoch_relay_keys`, clears `hub_eph`, and sends a keybox sealed to the offer (`KeyboxRecipient`, `relay_kx`/`previous_relay_kx`), in the data zone for timer rotations. A free phone gets a grant and no keys on the relay. Erasure runs only on epochs that began on the relay (`hub_epochs.on_relay`). Each republish after a rotation logs `hub: rotation republish: complete|interrupted|resumed, N records, B asset bytes, E envelope bytes, D s`. Limits: see relay-client.md "Phase 5 limits".
+
+## Hub kind and board columns (2026-11-15, #1783, #1781)
+
+- The heartbeat carries an optional `hub_kind` (`wire.HubKindMac` = `mac` in a desktop host's live mode, else
+  `server`). The phone reads it to word its allow steps: the Mac app's Settings → Mobile for `mac` or a hub that sends
+  no kind, `watchtower hub allow <phone id> typing|start_sessions|permissions` otherwise. A `device_not_allowed`
+  refusal follows the same kind (`handlers.Deps.ServerHost`, from `hubKindOf`). Phone-facing hub messages call the hub
+  "your tower" ("Answered on your tower", "Too late — answer on your tower"; PROJ-21 amended, ask #1322).
+- The workbench record carries an optional `board_columns` (the workbench's Kanban column titles in order, from
+  `workbench_board_columns`) for the phone's board lanes; an older phone ignores it.
+
+## iPhone chat (2026-11-15, board #1791)
+
+**Superseded in part (unified chat, 2026-11-16, [unified-chat.md](unified-chat.md)):** the runner `internal/hub/chatrun` and its pool of 2 are now the daemon's chat engine (`internal/chatengine`, one pool of 3 for the Mac and the phone), the hub calls it in-process as an adapter (`hub.Options.ChatEngine`) and no longer watches `chat_*` tables, and the lease watch, `desktop_too_old` and the heartbeat's `chat_lease` flag are gone (the flag is accepted and ignored for one release). The text below describes the 2026-11-15 design.
+
+The hub runs phone-started chat turns: `internal/chatstore` (the Go turn store) and `internal/hub/chatrun` (a pool of 2 `ai session` processes, started at hub start with a sweep of orphan groups and dead leases, closed first at hub stop). A turn's rows are written by the lease holder's store, Swift or Go (`chat_turn_leases`, migration 00189). The ten `chat_*` kinds and the `chat_attachment` frame are registered in `handlers.Register`; the `chat` grant (`hub allow <device> chat [--revoke]`, sidecar migration 00017) is on by default; the heartbeat carries `capabilities.chat` and `chat_reason`; `hub desktop heartbeat --chat-lease 0|1` and the control socket's `chat_lease` tell the hub the Desktop honours the lease. Full note: [iphone-chat.md](iphone-chat.md); push: the `chat_answer` paragraph in Phase 4 above.
+
+## Phone Inbox (2026-11-16, #1170)
+
+The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features/inbox-core.md` for the feed and its writes), through the daemon's own tower: `runSyncDaemon` builds one `*tower.Tower` (`newDaemonTower`), serves it on the socket and hands it to `startGoHub` (`hub.Options.Tower`).
+
+- **Slices.** `sources.InboxSource` (only under `MobileSync` `allowed`, and only with a tower) builds one feed per cycle — `inbox.feed` through `Tower.Call` as the hub, `limit: 300` (`PhoneInboxLimit`), `clip: true` — outside any write transaction, shared by both kinds of one cycle (a build older than 5 s is not shared): `inbox_folder-<id>` (the `api.Folder` JSON plus `more`, the cards the cap left out, and `card_ids`, its cards' ids in the feed's order — the replica keeps no publish order, and card records stay order-free so a new card changes only its own record and its folder's; hidden folders flagged, the phone's screen models hide them) and `inbox_card-<id>` (the `api.Card` JSON). A card whose payload is past the envelope budget is published as a too-large notice (`inboxfeed.TooLargeSentence`, its ids, title, time and flags; no blocks, actions or approval), so one card never fails the kind. A failed build fails both kinds for the cycle, which keep their last records (the publisher logs the class). `ChangeTables` maps every table of `inboxfeed.ChangeTables` to both kinds. Under `workbench_only` neither kind is built and the switch deletes their records (POLICY-03).
+- **Legacy cards.** A legacy card keeps its typed section (`legacy.items` with UTC `stamp`/`end`: the phone draws plan times in its own zone) and carries it as a block document too; a card past the budget keeps only the document. `inboxlegacy.Project(section)` turns a legacy section into a block document validated with `blocks.Options{BuiltIn: true, PlanItemRefs: true}` (`PlanItemRefs` admits the `plan_item` ref, hub only, never a script): Morning brief as a "Plan · done of all" heading with its items (`plan_item` refs, "✓ " on a done one, no clock time) and an "Attention" heading with its lines (danger when high); Track my threads as the active tracks (`track` refs, "N new" as an accent badge) and a "Stopped · N" list; Idea finder as "To judge · N" and "Recent"; Thread briefs as one row per brief (its `action` ref); Messages as "N waiting · Mentions, DMs and replies" and "On your Mac". A list past the caps keeps its first rows and adds "N more on your Mac"; a section that does not project carries "Open it on your Mac." (`inboxlegacy.Unprojected`).
+- **Capability.** The heartbeat's `capabilities.inbox` is `on` under `allowed`, else `policy_off` with `inbox_reason: policy`; a hub without a tower sends no key (an older hub).
+- **`inbox_act`.** Params are the generated `inbox.act` request. The handler checks the grant `inboxfeed.ActGrant` names (`permissions` → `PermissionsAllowed`, `typing` → `TypingAllowed`, refusals worded through `withServerAllowStep`), then calls `inbox.act` with `Origin{Transport: "hub", Device}` — never the socket's signed-Desktop gate. `ok` is applied with the act's result; `refused` is failed with the tower's sentence and `result.code` (`not_found`; `changed`/`args_changed`/`reply_waiting` → `conflict`; `not_permitted`/`unsupported` → `not_supported`); `unknown` is `outcome_unknown`. It nudges `inbox_card` and `inbox_folder`, and is refused `not_supported` under `workbench_only` or without a tower.
+- **Exactly once.** `actions.KindOptions.NonIdempotentFor` decides per action from its params: `inbox_act` claims approve, retry, every press and Run Now begun before the handler (`inboxfeed.ActIdempotent`), so a hub stopped mid-apply answers `outcome_unknown` and never runs them again; a guarded verb is dispatched again after a restart and the tower's ledger answers its stored result. The table is pinned in `hub_contract_cases.json` (`inbox_act_idempotency`, read by Go and the Kit).
+- **Background applies.** A phone approve answers `applying` after the decision; the tool runs on the daemon's `towerBackground` (`ActDeps.Background`), which the daemon waits for, at most 30 s, after the hub and the socket stopped and before the database closes.
+
+## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
+
+- **The log names the reason.** A failed publish cycle, a kind's source read, a phone's mailbox read and the relay readers sync log a
+  content-free reason after their class (`internal/hub/logreason`): the relay's error code when the chain carries one
+  (`other: relay code CONFLICT`), else the deepest typed Go error (`unavailable: *net.OpError`), else `untyped` —
+  never the error's text. The cycle line lists the kinds it retries (`kinds retried: owner_ask, target`). Each of the
+  lines goes through a `logreason.Limiter` (one per publisher, processor and hub runtime): the first copy is logged,
+  then at most one per `logreason.RepeatEvery` (10 min) with "(repeated N more times over 10m0s)"; a different line
+  logs at once. The cycle line is keyed by its reason alone (the kinds retried vary through one outage), the mailbox
+  line by device and reason, the source line by kind and reason; a line that stops repeating loses its held-back count.
+- **`hub status` text** shows a relay that is not connected: `hub: running, relay unavailable since 15:22 (last saved
+  15:20), 1 phone(s)` (local time, the date when not today; "never saved since the hub started" before the first
+  save). `--json` already carried `relay.state`/`since`/`last_saved_at`; Settings → Mobile's Relay row already reads
+  them ("Relay unavailable for <N> min.", "Connected · last change delivered … ago").
+- **Heartbeat `background_ai`** (optional string, #1886): `allowed`, `paused` (the owner's answer, or none yet) or
+  `organization` (paused by the AllowBackgroundAI policy). `runtime.go`'s `backgroundAIValue(aiconsent.Current())`
+  feeds `HeartbeatFacts.BackgroundAI` (nil or empty = absent); a change restamps the heartbeat at once, as `caps`
+  does. The Kit's `HeartbeatPayload.backgroundAI` is `BackgroundAIStatus?`; an absent key (an older hub) and an
+  unknown value read as nil.
+- **Heartbeat `stuck_since`** (optional Unix seconds): when the oldest kind whose last attempt did not go through
+  whole first failed — a failed save or source read, or a record the cycle skipped (oversized, unsealable, refused by
+  the transport). `Publisher.StuckSince` keeps it per kind (`slices/stuck.go`) until an attempt goes through whole; an
+  epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
+  keeps its meaning (moves when any kind finished). The phone's use of it is in
+  [mobile-companion.md](mobile-companion.md) ("The data's age").
+
+## Live link (2026-11-18, #1992)
+
+The hub's half of the live link — relay ops over the open socket (R2), inline records applied without a read (R3),
+the mailbox event lane, the early nudge and the in-cycle `PublishNow` (R4), and the `event_read`/`nudge_saved`
+timings (R7) — is described in place above; how the parts fit with the relay and the phone, the failure behaviour
+and the stand numbers are in [live-link.md](live-link.md).
+
+## Runners on request (2026-11-19, #1996)
+
+A phone request no longer waits for a runner's background floor. `session_report_request` wakes the report runner
+with `runnerWake.signalNow`, which ends the wait, or the gap a background signal started, at once
+(`TestAnUrgentSignalEndsTheWaitWithoutTheGap`, `TestAnUrgentSignalCutsTheGapABackgroundSignalStarted`,
+`TestSessionReportAPhoneRequestStartsAPassWithoutTheGap`); the requested run already skipped the per-session state
+spacing. A stored requested report also runs its workbench's summaries in the same pass, skipping `SummarySpacing`
+once for that workbench only (`cadence.requestNow`; `TestCadenceAnUrgentRequestSkipsTheSpacingOnceForThatWorkbenchOnly`,
+`TestSessionReportARequestedRunRefreshesTheWorkbenchSummariesInsideTheirSpacing`): gh refreshed the PR cache they read.
+`session_chat_request` opens its watch through `SessionChatSource.RequestWatches`, which wakes the chat loop instead
+of its 2 s tick (`TestSessionChatARequestWakesTheLoopAtOnce`). A background signal — a session state change
+(`SessionStateChanged` of the report runner and the git refresher) — keeps the 5 s minimum gap and the spacings (the
+existing `runner_test.go` twins); a deferred run is no signal, it shortens the wait itself. The other kinds the research
+note lists are not runner-fed: `permission_answer`, `session_input` and `session_start` move
+`permission_request`/`terminal_session`/`session_timeline` through the state lane (kicked by the `data_version` watch,
+nudging at once), and `chat_turn` through the chat engine. After a phone `session_start` or `session_input` the
+record shows at once, but its report fields — `terminal_session`'s `report_*` (`SessionReportRunner.Summary`) and the
+report milestones of `session_timeline` — still follow the state change's `signal()`, with the 5 s gap and
+`SummarySpacing`. That is deliberate: input is frequent and report runs are costly, so these stay background.
+
+- **Bursts.** Requests sent while a pass runs cost exactly one follow-up pass, started at once: the wait that ends
+  takes every pending signal of both kinds (`TestABurstOfUrgentSignalsDuringAPassMakesOneFollowUpPass`). Report
+  requests start passes at most once per 60 s per session (`RequestSpacing`; a refused request sends no signal); a
+  chat pass reads only watches that are due (`Every` 3 s per watch), so a burst of chat requests reads nothing more.
+  A pass in flight is not interrupted: the request waits for it to end (up to its runs' timeouts, 30 s per report).
+- **Failure modes.** The host closing mid-pass (the runner's ctx ends): the run in flight stores nothing and the
+  request stays due with the network for the next pass (`TestSessionReportARequestCutByStopStaysDue`); the ended ctx
+  ends the runner's loop, so signals still pending do not matter (a wait entered with ctx already ended consumes
+  none, `TestAWaitEnteredWithAnEndedContextConsumesNoUrgentSignal`). A
+  requested run that fails or times out keeps the stored report, consumes the request (the phone may ask again after
+  60 s) and leaves the summaries to their cadence (`TestSessionReportAFailedRequestedRunLeavesTheSummariesToTheirCadence`,
+  `TestSessionReportAHungRunTimesOutAndStoresNothing`). A hub restart with a request pending loses it — the wake, the
+  request flags and the chat watches are memory only, and the action is already applied, so it is not replayed: the
+  first pass after the start runs every live session and every session without a stored report (offline, no gh) and
+  republishes the stored reports (`TestSessionReportAChangeWhileTheHubWasOffRunsOnTheFirstPass`); the phone repeats
+  `session_chat_request` every minute and may repeat a report request.
+- **Writers.** The cached report (sidecar `session_reports`) is written only by the report runner's loop
+  (`save`, pruned by `RunDue`), and the session chat payloads only by the chat loop's `run`: background and requested
+  passes are the same loop, serial, so the later pass's value wins. The request state (`reportEntry.networkRequested`,
+  the summary cadence's `requested`/`urgent`) is written by the handler (`RequestReport`), the state lane
+  (`SessionStateChanged`) and the loop (`takeDue`/`restore`/`requestNow`) under the runner's or the cadence's mutex;
+  `restore` ORs a cut run's flags back and skips a run a later pass stamped, so a request that lands during a pass is
+  never lost. The wake tokens are lock-free one-slot channels.

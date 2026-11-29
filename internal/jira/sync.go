@@ -30,12 +30,15 @@ type SyncProgress struct {
 // Syncer performs incremental and full syncs of one Jira account's issues
 // into the local database. Every row it writes carries its accountID.
 type Syncer struct {
-	client           *Client
-	db               *db.DB
-	mapper           *UserMapper
-	logger           *log.Logger
-	boardIDs         []int
-	accountID        int64
+	client    *Client
+	db        *db.DB
+	mapper    *UserMapper
+	logger    *log.Logger
+	boardIDs  []int
+	accountID int64
+	// passClock reads the pass-start watermark's time; nil is time.Now. A
+	// test seam: the watermark test moves it forward during a pass.
+	passClock        func() time.Time
 	boardAnalyzer    *BoardAnalyzer     // optional, for config change detection
 	autoRefresh      bool               // when true, auto re-analyze boards with changed config
 	commentSyncLimit int                // max changed issues fetched for comments per project sync pass (0 = disabled)
@@ -61,6 +64,14 @@ func NewSyncer(client *Client, database *db.DB, mapper *UserMapper, boardIDs []i
 		deletionsDueAt: map[string]time.Time{},
 		deletionsKept:  map[string]map[string]time.Time{},
 	}
+}
+
+// passNow is the moment a project pass starts, in UTC.
+func (s *Syncer) passNow() time.Time {
+	if s.passClock != nil {
+		return s.passClock().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // AccountID returns the Jira account this syncer writes for.
@@ -189,8 +200,8 @@ func (s *Syncer) sync(ctx context.Context) (int, error) {
 	// skipped by the loop above, so these two calls are the only place a
 	// revoked grant surfaces for such an account.)
 	if err := s.SyncSprints(ctx); err != nil {
-		if errors.Is(err, ErrAuthRevoked) {
-			s.logger.Printf("auth revoked during sprint sync, aborting sync: %v", err)
+		if accountLost(err) {
+			s.logger.Printf("account lost (grant revoked or client rejected) during sprint sync, aborting sync: %v", err)
 			return total, err
 		}
 		s.logger.Printf("sprint sync error: %v", err)
@@ -198,8 +209,8 @@ func (s *Syncer) sync(ctx context.Context) (int, error) {
 
 	// Sync releases (fix versions) for selected boards.
 	if err := s.syncReleases(ctx, boards); err != nil {
-		if errors.Is(err, ErrAuthRevoked) {
-			s.logger.Printf("auth revoked during releases sync, aborting sync: %v", err)
+		if accountLost(err) {
+			s.logger.Printf("account lost (grant revoked or client rejected) during releases sync, aborting sync: %v", err)
 			return total, err
 		}
 		s.logger.Printf("releases sync error: %v", err)
@@ -415,7 +426,7 @@ func (s *Syncer) syncProject(ctx context.Context, boardID int, projectKey string
 	// the issue reader, the changelog and the comment pass can take longer
 	// than the JQL's 2-minute overlap, and an issue updated after the reader's
 	// last page but before a finish-time stamp would never be asked for again.
-	passStart := time.Now().UTC()
+	passStart := s.passNow()
 	jql := buildIncrementalJQL(projectKey, lastSyncedAt, passStart)
 
 	n, changedKeys, err := s.syncWithJQL(ctx, jql, boardID)
@@ -423,12 +434,12 @@ func (s *Syncer) syncProject(ctx context.Context, boardID int, projectKey string
 		s.reached = true
 	}
 	if err != nil {
-		if errors.Is(err, ErrAuthRevoked) {
+		if accountLost(err) {
 			// The account's grant is gone — every remaining project would
 			// fail the same way. Abort so the caller records it on the
 			// account row rather than swallowing it per project (the
 			// gmail/calendar precedent).
-			s.logger.Printf("auth revoked, aborting sync: %v", err)
+			s.logger.Printf("account lost (grant revoked or client rejected), aborting sync: %v", err)
 			return 0, err
 		}
 		// Sync keeps going across projects and returns nil, so the daemon
@@ -444,8 +455,8 @@ func (s *Syncer) syncProject(ctx context.Context, boardID int, projectKey string
 	// comment write would never ask for those issues (and their comments)
 	// again until someone edits them.
 	if err := s.syncComments(ctx, changedKeys); err != nil {
-		if errors.Is(err, ErrAuthRevoked) {
-			s.logger.Printf("auth revoked during comment sync, aborting sync: %v", err)
+		if accountLost(err) {
+			s.logger.Printf("account lost (grant revoked or client rejected) during comment sync, aborting sync: %v", err)
 			return n, err
 		}
 		// A lost comment write is a project failure, like a lost issue
@@ -640,7 +651,7 @@ func (s *Syncer) syncComments(ctx context.Context, changedKeys []string) error {
 	for _, key := range keys {
 		comments, complete, total, err := s.client.getIssueComments(ctx, key)
 		if err != nil {
-			if errors.Is(err, ErrAuthRevoked) {
+			if accountLost(err) {
 				return err
 			}
 			s.logger.Printf("comment sync: fetching comments for %s: %v", key, err)
@@ -792,10 +803,12 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 	// Extract the board's mapped custom field values.
 	var storyPoints *float64
 	customFieldsMap := make(map[string]any)
+	pickerPeople := make(map[string][]db.CustomFieldPerson)
+	nonPickerRoles := make(map[string]bool)
 
 	for _, fm := range fieldMap {
 		rawVal, ok := issue.CustomFields[fm.FieldID]
-		if !ok || string(rawVal) == "null" {
+		if !ok || string(rawVal) == "null" || fm.Role == db.CustomFieldPeopleKey {
 			continue
 		}
 
@@ -827,8 +840,27 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 				if displayVal != "" {
 					customFieldsMap[fm.Role] = displayVal
 				}
+				// A user picker keeps its people's account ids too, so
+				// Personal Data Reporting can report and erase them. Fields
+				// sharing a role merge their people, and the role's display
+				// value is then the merged names (what the erase rebuilds).
+				// A role that also holds a non-picker value keeps no people
+				// (either order): the erase must never rewrite that text.
+				switch people := customFieldUsers(val); {
+				case len(people) > 0 && !nonPickerRoles[fm.Role]:
+					pickerPeople[fm.Role] = mergeCustomFieldPeople(pickerPeople[fm.Role], people)
+					if names := customFieldPeopleNames(pickerPeople[fm.Role]); names != "" {
+						customFieldsMap[fm.Role] = names
+					}
+				case len(people) == 0 && displayVal != "":
+					nonPickerRoles[fm.Role] = true
+					delete(pickerPeople, fm.Role)
+				}
 			}
 		}
+	}
+	if len(pickerPeople) > 0 {
+		customFieldsMap[db.CustomFieldPeopleKey] = pickerPeople
 	}
 
 	var customFieldsJSON string
@@ -908,13 +940,29 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 	return dbIssue, links
 }
 
-// ensureUserMap creates a user map entry if it doesn't exist.
+// ensureUserMap creates a user map entry if it doesn't exist, and refreshes
+// the stored name and email of one whose profile Atlassian now answers
+// differently (a profile change, which Personal Data Reporting reports as
+// "updated", #1887 §6). The Slack mapping is kept; an email Atlassian no
+// longer shows is not blanked.
 func (s *Syncer) ensureUserMap(u *User) {
 	if u == nil || u.AccountID == "" {
 		return
 	}
 	existing, _ := s.db.GetJiraUserMapByAccountID(u.AccountID)
 	if existing != nil {
+		fresh := *existing
+		if u.DisplayName != "" {
+			fresh.DisplayName = u.DisplayName
+		}
+		if u.EmailAddress != "" {
+			fresh.Email = u.EmailAddress
+		}
+		if fresh != *existing {
+			if err := s.db.UpsertJiraUserMap(fresh); err != nil {
+				s.logger.Printf("refreshing user map for %s: %v", u.AccountID, err)
+			}
+		}
 		return
 	}
 	_ = s.db.UpsertJiraUserMap(db.JiraUserMap{
@@ -980,7 +1028,7 @@ func (s *Syncer) syncBoardSprints(ctx context.Context, boardID int, state string
 	}
 	s.storeSprints(boardID, sprints, syncedAt)
 	if err != nil {
-		if errors.Is(err, ErrAuthRevoked) {
+		if accountLost(err) {
 			return nil, err
 		}
 		s.logger.Printf("failed to fetch %s sprints for board %d: %v", state, boardID, err)
@@ -1089,7 +1137,7 @@ func (s *Syncer) syncReleases(ctx context.Context, boards []db.JiraBoard) error 
 	for _, projectKey := range projectKeys {
 		versions, err := s.client.GetProjectVersions(ctx, projectKey)
 		if err != nil {
-			if errors.Is(err, ErrAuthRevoked) {
+			if accountLost(err) {
 				return err
 			}
 			s.logger.Printf("failed to fetch versions for project %s: %v", projectKey, err)
@@ -1157,6 +1205,55 @@ func (s *Syncer) normalizeTime(key, field, v string) string {
 		s.logger.Printf("sync: %s: unparseable %s %q, stored verbatim", key, field, v)
 	}
 	return out
+}
+
+// customFieldUsers returns the people a decoded custom field value names
+// — a user object ("accountId") or an array of them — each with its display
+// name (extractDisplayValue, "" when Atlassian hides it). Nil for any other
+// value.
+func customFieldUsers(val any) []db.CustomFieldPerson {
+	items, ok := val.([]any)
+	if !ok {
+		items = []any{val}
+	}
+	var out []db.CustomFieldPerson
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := obj["accountId"].(string); id != "" {
+			out = append(out, db.CustomFieldPerson{ID: id, Name: extractDisplayValue(obj)})
+		}
+	}
+	return out
+}
+
+// mergeCustomFieldPeople appends add to list, skipping an account id
+// already listed.
+func mergeCustomFieldPeople(list, add []db.CustomFieldPerson) []db.CustomFieldPerson {
+	seen := make(map[string]bool, len(list))
+	for _, p := range list {
+		seen[p.ID] = true
+	}
+	for _, p := range add {
+		if !seen[p.ID] {
+			seen[p.ID] = true
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+// customFieldPeopleNames joins the non-empty names of people by ", ".
+func customFieldPeopleNames(people []db.CustomFieldPerson) string {
+	var names []string
+	for _, p := range people {
+		if p.Name != "" {
+			names = append(names, p.Name)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // extractDisplayValue gets a human-readable value from a Jira field value.

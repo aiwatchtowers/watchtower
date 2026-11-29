@@ -5,11 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/auditlog"
+	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -60,6 +67,12 @@ import (
 func TestMain(m *testing.M) {
 	// Read tests' audit lines stay out of the machine's unified log.
 	auditlog.SetSinkForTest(func(string) {})
+	// Background AI reads allowed unless a test injects a consent reader.
+	aiconsenttest.AllowByDefault()
+	// The `ai session --listen` stand-in (sync stop's chat tests).
+	if os.Getenv(listenstub.Env) == "1" {
+		listenstub.Main()
+	}
 	if len(os.Args) == 3 && os.Args[1] == extractPDFTextCmd.Name() {
 		if err := extract.ServePDFHelper(os.Stdout, os.Stderr, os.Args[2]); err != nil {
 			os.Exit(1)
@@ -69,6 +82,11 @@ func TestMain(m *testing.M) {
 	// The test binary as the real CLI (os.Args[1:] are its arguments), for
 	// tests that need a process: signals, stdin EOF, exit codes.
 	if os.Getenv(runCLIEnv) == "1" {
+		// The consent end-to-end test's CLI reads ai.background_runs from
+		// its config.yaml, as the shipped binary does (test binary only).
+		if os.Getenv(realConsentEnv) == "1" {
+			aiconsent.SetCurrentOverrideForTest(nil)
+		}
 		// The owner-confirm argv test's listener is this test binary, not
 		// the signed app: its subprocess trusts the peer (test binary only).
 		if os.Getenv(trustTestPeerEnv) == "1" {
@@ -112,6 +130,14 @@ func TestMain(m *testing.M) {
 	askOwnerDesktop = func(context.Context, string, ownerconfirm.Request) (ownerconfirm.Reply, error) {
 		return ownerconfirm.Reply{Decision: ownerconfirm.Confirmed}, nil
 	}
+	// No cmd test may ask GitHub for a branch protection through a real gh;
+	// the arm tests that want one put a fake gh on PATH (withFakeGh).
+	watchmanProtectionRun = func(context.Context, string, string, ...string) ([]byte, error) {
+		return nil, errors.New("gh is stubbed out in cmd tests")
+	}
+	// No cmd test may call Slack: `slack remove` revokes at a refused local
+	// port unless a test points slackRevokeAPIURL at its own server.
+	slackRevokeAPIURL = "http://127.0.0.1:1/"
 	// No git a cmd test starts may leave maintenance writing into a
 	// t.TempDir repository after it returns.
 	gittest.DisableBackgroundGit()
@@ -123,7 +149,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
-	home, err := os.MkdirTemp("", "watchtower-cmd-tests-home-")
+	testRealHome = os.Getenv("HOME")
+	sweepStaleTestHomes(os.TempDir(), time.Now().Add(-testHomeStaleAge))
+	home, err := os.MkdirTemp("", testHomePrefix)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
@@ -138,6 +166,10 @@ func TestMain(m *testing.M) {
 	// workspace's database under the temp home, which later tests expecting
 	// "no workspace" then auto-pick (order-dependent failures).
 	flagConfig = filepath.Join(home, ".config", "watchtower", "config.yaml")
+	// The flag's default moves with it: a reset to the default (a helper
+	// putting back a --config it parsed) lands on the test home, never on
+	// the owner's real config and database. --workspace's default is "".
+	rootCmd.PersistentFlags().Lookup("config").DefValue = flagConfig
 	// The codex chat disables the servers of every codex config layer; the
 	// machine's own /etc/codex must not leak into a test's argv, and no
 	// test reads the developer's CODEX_HOME.
@@ -154,7 +186,80 @@ func TestMain(m *testing.M) {
 	// Tests calling a command's RunE directly see it guarded, as every
 	// Execute does through cobra's initializers (#608).
 	applySourceGuards()
-	code := m.Run()
-	_ = os.RemoveAll(home)
-	os.Exit(code)
+	os.Exit(finishTestMain(m.Run(), home, os.Stderr))
+}
+
+// testHomePrefix names TestMain's temp HOME under os.TempDir().
+const testHomePrefix = "watchtower-cmd-tests-home-"
+
+// testHomeStaleAge is how old a leftover temp HOME must be before a later
+// run sweeps it: far past any live run, so a concurrent one is never hit.
+const testHomeStaleAge = 24 * time.Hour
+
+// testRealHome is the developer's HOME before TestMain replaced it, for a
+// test that runs the go tool (its module cache lives under the real HOME).
+var testRealHome string
+
+// finishTestMain removes the package's temp HOME after m.Run (os.Exit skips
+// deferred calls) and returns the exit code unchanged: a HOME it cannot
+// remove (a straggling child still writing) is a warning, not a red run
+// (#2130).
+func finishTestMain(code int, home string, stderr io.Writer) int {
+	if err := removeTestHome(home); err != nil {
+		fmt.Fprintf(stderr, "testmain: warning: test HOME left behind: %v\n", err)
+	}
+	return code
+}
+
+// sweepStaleTestHomes removes the temp HOMEs under parent that runs which
+// never reached finishTestMain (a panic, -timeout, a kill) left behind and
+// that were last modified before cutoff. Best effort: errors are ignored.
+func sweepStaleTestHomes(parent string, cutoff time.Time) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), testHomePrefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = removeTestHome(filepath.Join(parent, e.Name()))
+	}
+}
+
+// removeTestHome removes a temp HOME and reports what is left. A read-only
+// subtree (a Go module cache a `go` run downloaded under it) is made
+// writable first: os.RemoveAll alone stops at its files. One retry covers a
+// child that wrote a last file between the walk and the removal.
+func removeTestHome(home string) error {
+	if root, err := os.OpenRoot(home); err == nil {
+		_ = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = root.Chmod(path, 0o700)
+			}
+			return nil
+		})
+		_ = root.Close()
+	}
+	var err error
+	for range 2 {
+		err = os.RemoveAll(home)
+		if _, statErr := os.Lstat(home); errors.Is(statErr, fs.ErrNotExist) {
+			return nil
+		}
+	}
+	left, _ := os.ReadDir(home)
+	names := make([]string, 0, 10)
+	for _, e := range left {
+		if len(names) == 10 {
+			names = append(names, "...")
+			break
+		}
+		names = append(names, e.Name())
+	}
+	return fmt.Errorf("%s still holds %v (%v)", home, names, err)
 }

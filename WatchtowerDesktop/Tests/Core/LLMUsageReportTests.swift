@@ -87,11 +87,18 @@ final class LLMUsageReportTests: XCTestCase {
         XCTAssertEqual(LLMPurposeNames.display(purpose: "briefing.daily").name, "Morning brief")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "ideas.consolidate").name, "Idea finder")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "spec_review.discuss").name, "Spec review — Discuss")
+        let tuning = LLMPurposeNames.display(purpose: "tuning.chat")
+        XCTAssertEqual(tuning.name, "Tuning chat")
+        XCTAssertEqual(tuning.group, "Workbench")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "review.reviewer").name, "Branch review — Reviewer")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "media.describe").name, "Image descriptions")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "instructions.suggest").name, "Agent instruction suggestions")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "jira.boards").group, "Jira")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "probe").name, "Model checks")
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.label").name, "Watchman — learning labels")
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.profile").name, "Watchman — profiles")
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.decide").name, "Watchman — decisions")
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.judge").group, "Watchman")
     }
 
     func testUnknownPurposeFallsBackToTheRawTag() {

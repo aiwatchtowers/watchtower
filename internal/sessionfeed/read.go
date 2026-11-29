@@ -12,8 +12,9 @@ import (
 	"watchtower/internal/rollout"
 )
 
-// maxSubagentDepth bounds FindSubagent's descent into nested subagents.
-const maxSubagentDepth = 8
+// MaxSubagentDepth bounds FindSubagent's descent into nested subagents and
+// the Codex spawn links the analytics importer stores.
+const MaxSubagentDepth = 8
 
 // AskLookupFor resolves the asks of workbench workbenchID only, with the
 // answer rendered as the owner gave it. Reading never marks an ask
@@ -37,7 +38,9 @@ func AskLookupFor(d *db.DB, workbenchID int64) AskLookup {
 
 // FindSubagent finds the subagent started by tool call toolUseID in any
 // conversation of the tab (or nested in another subagent) and returns its
-// feed, nested markers resolved, with the path of its transcript file. A
+// feed, nested markers resolved, with the path of its transcript file. It
+// searches the feed's subagent list, so a marker known only from its sidecar
+// meta file (its launch call not in the parent transcript) opens too. A
 // one-off drill-in: it parses every subagent on the way, correctness over
 // speed.
 func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, error) {
@@ -52,12 +55,13 @@ func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, erro
 			}
 			continue
 		}
-		feed, err := Build([]Conversation{c}, nil, nil)
+		// Only the subagent list is used: no task results to read.
+		feed, _, err := build([]Conversation{c}, nil, nil)
 		if err != nil {
 			return nil, "", err
 		}
 		dir := strings.TrimSuffix(c.Path, ".jsonl")
-		res, path, err := findSubagent(dir, feed.Entries, toolUseID, 0)
+		res, path, err := findSubagent(dir, feed.Subagents, toolUseID, 0)
 		if err != nil {
 			return nil, "", err
 		}
@@ -75,7 +79,7 @@ func findSubagent(sessionDir string, entries []Entry, toolUseID string, depth in
 			continue
 		}
 		match := ref.ToolUseID == toolUseID
-		if !match && depth >= maxSubagentDepth {
+		if !match && depth >= MaxSubagentDepth {
 			continue
 		}
 		path := filepath.Join(sessionDir, "subagents", "agent-"+ref.AgentID+".jsonl")
@@ -98,7 +102,7 @@ func findSubagent(sessionDir string, entries []Entry, toolUseID string, depth in
 }
 
 func findCodexSubagent(c Conversation, selector string, depth int) (*Result, string, error) {
-	if depth >= maxSubagentDepth || !strings.HasPrefix(selector, "codex:") {
+	if depth >= MaxSubagentDepth || !strings.HasPrefix(selector, "codex:") {
 		return nil, "", nil
 	}
 	live, err := LiveOf(c, false, time.Now())

@@ -34,6 +34,53 @@ struct OrganizationPolicyPresentationTests {
         ])
     }
 
+    @Test("PurgeGraceHours: hours, none for 0, the standard notice for a refused value")
+    func graceLine() {
+        let label = "Notice before a revoked or removed account's data is deleted"
+        #expect(text(["PurgeGraceHours": 24]) == ["\(label): 24 hours"])
+        #expect(text(["PurgeGraceHours": 0]) == ["\(label): none (after a later sync)"])
+        #expect(text(["PurgeGraceHours": 1000]) == [
+            "\(label): 72 hours (profile value ignored)",
+            "Profile problems: PurgeGraceHours (unknown value)"
+        ])
+        #expect(text(["PurgeGraceHours": "24"]) == [
+            "\(label): 72 hours (profile value ignored)",
+            "Profile problems: PurgeGraceHours (wrong type)"
+        ])
+    }
+
+    @Test("the company keys: the company's name only, never the bundle; tokens and own projects")
+    func newKeyLines() {
+        let base64 = Data(#"{"v":1,"company":"Acme","linear":{"client_id":"lin-acme-1"}}"#.utf8).base64EncodedString()
+        let wire = base64
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let lines = text([
+            "CompanyBundle": wire,
+            "AllowAtlassianAPIToken": false,
+            "AllowOwnGoogleProject": true
+        ])
+        #expect(lines == [
+            "Company: Acme",
+            "Atlassian API tokens: not allowed",
+            "Own Google projects: allowed"
+        ])
+        #expect(!lines.joined().contains(wire))
+        #expect(!lines.joined().contains("lin-acme-1"))
+    }
+
+    @Test("a refused company bundle shows no company line, only the problem")
+    func refusedBundleHasNoCompanyLine() {
+        #expect(text(["CompanyBundle": "not-a-bundle"]) == ["Profile problems: CompanyBundle (invalid entry)"])
+    }
+
+    @Test("Background AI in plain words")
+    func backgroundAIInPlainWords() {
+        #expect(text(["AllowBackgroundAI": true]) == ["Background AI: Allowed by your organization"])
+        #expect(text(["AllowBackgroundAI": false]) == ["Background AI: Turned off by your organization"])
+    }
+
     @Test("reserved keys and profile problems are listed")
     func problemsAndReservedListed() {
         #expect(text(["RetentionDays": 30, "AllowAutomationShell": 1]) == [
@@ -49,5 +96,16 @@ struct OrganizationPolicyPresentationTests {
             "Sources you can connect: none",
             "AI providers: none — AI features cannot run"
         ])
+    }
+
+    @Test("SlackApps lists the workspaces it sets up")
+    func slackAppsListed() {
+        let apps: [[String: Any]] = [
+            ["team_id": "T0ACME", "client_id": "1111.2222"],
+            ["team_id": "T0BETA", "client_id": "3333.4444"]
+        ]
+        #expect(text(["SlackApps": apps])
+            == ["Slack workspaces set up for you: T0ACME, T0BETA"])
+        #expect(text(["SlackApps": [Any]()]) == ["Slack workspaces set up for you: none"])
     }
 }

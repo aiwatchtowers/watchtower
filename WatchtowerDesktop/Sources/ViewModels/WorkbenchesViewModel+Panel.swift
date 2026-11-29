@@ -193,6 +193,23 @@ extension WorkbenchesViewModel {
         await open(session, ticket: ticket)
     }
 
+    /// A session row's click in the panel: the session opens like any
+    /// panel click, and the keyboard goes into its terminal (ask #195,
+    /// #1150) by an explicit request — a host already showing it (the row
+    /// on screen, a split's other pane) attaches nothing and so moves no
+    /// focus by itself. Only for the latest switch and a terminal on
+    /// screen (a Workchat pane needs nothing); a covered terminal's host
+    /// drops the request like any other.
+    func openSessionRow(id: Int64, since: Int? = nil) async {
+        guard let projectID = selectedWorkbenchID else { return }
+        let ticket = beginSwitch(projectID: projectID)
+        await showSession(id: id, ticket: ticket)
+        guard isLatestSwitch(ticket, projectID: projectID), selectedWorkbenchID == projectID,
+              layout(projectID: projectID).visiblePanes.contains(.session(id)),
+              terminalCenter?.liveIDs.contains(id) == true else { return }
+        terminalCenter?.requestKeyboardFocus(id, since: since)
+    }
+
     // MARK: - Main area (single / split / expand)
 
     /// The page's Split toggle. A split's second pane is Board when the
@@ -405,12 +422,61 @@ extension WorkbenchesViewModel {
         if let model = workchatModels[sessionID] { return model }
         guard let sessionControl else { return nil }
         let model = WorkchatModel(
-            sessionID: sessionID, control: sessionControl, lineDelivery: lineDelivery, attachmentStore: attachmentStore
-        ) { [weak self] in
-            self?.terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == sessionID }?.kind
-        }
+            sessionID: sessionID, control: sessionControl, lineDelivery: lineDelivery, attachmentStore: attachmentStore,
+            kind: { [weak self] in
+                self?.terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == sessionID }?.kind
+            },
+            promptPreview: { [weak self] in self?.terminalCenter?.promptPreview(sessionID: $0) }
+        )
         workchatModels[sessionID] = model
         return model
+    }
+
+    /// The session's Workchat feed store, made once per session and kept
+    /// (`feedStores`); called once per pane open, so a kept store handed to
+    /// a pane starts that open's trace (a reopen when it holds entries).
+    /// Without the watchtower CLI the store is `runnerMissing`.
+    func feedStore(sessionID: Int64) -> SessionFeedStore {
+        touchFeedStore(sessionID)
+        if let store = feedStores[sessionID] {
+            store.beginOpenTrace(reopen: !store.entries.isEmpty)
+            return store
+        }
+        let store = SessionFeedStore(sessionID: sessionID, runner: cli?.runner)
+        feedStores[sessionID] = store
+        trimFeedStores()
+        return store
+    }
+
+    /// A Workchat pane came on screen: its store is the most recently shown
+    /// and is not dropped while the pane stays.
+    func feedPaneAppeared(sessionID: Int64) {
+        feedStorePanes[sessionID, default: 0] += 1
+        touchFeedStore(sessionID)
+    }
+
+    /// A Workchat pane left the screen: its store may be dropped again.
+    func feedPaneDisappeared(sessionID: Int64) {
+        let open = (feedStorePanes[sessionID] ?? 0) - 1
+        feedStorePanes[sessionID] = open > 0 ? open : nil
+        trimFeedStores()
+    }
+
+    private func touchFeedStore(_ sessionID: Int64) {
+        feedStoreOrder.removeAll { $0 == sessionID }
+        feedStoreOrder.append(sessionID)
+    }
+
+    /// Drops the least recently shown stores over `keptFeedStores`, never one
+    /// whose pane is open.
+    private func trimFeedStores() {
+        var over = feedStores.count - Self.keptFeedStores
+        guard over > 0 else { return }
+        for id in feedStoreOrder where over > 0 && feedStores[id] != nil && feedStorePanes[id] == nil {
+            feedStores[id] = nil
+            over -= 1
+        }
+        feedStoreOrder.removeAll { feedStores[$0] == nil }
     }
 
     /// The workbench's Find Repeats model, made once; nil without the watchtower CLI.
@@ -450,6 +516,46 @@ extension WorkbenchesViewModel {
         await codeFiles.pullPending(root)
         codeFiles.open(relPath, root: root, preview: preview)
         showFilesPane(projectID: root.workbenchID)
+    }
+
+    /// A path clicked in a session's Workchat (spec 2026-11-24-workchat-polish §2): the file in a preview tab of the
+    /// session's root. In a split the Files pane goes beside `pane`, the Workchat it was clicked in — so the page's
+    /// session is that one, and a split with another session (or that session's report) never takes the chat's
+    /// place. A single pane opens Files the way a FILES click does. Either way the Files pane works in `root`, not
+    /// a FILES root chosen before. `pane` is the pane hosting the chat (the Workchat's own, or Branch review's for
+    /// its Author chat); one no longer on screen opens nothing. `stillValid` is the click's own lookup, which may
+    /// suspend: it runs before the unsent edits are pulled, so an edit typed into the preview tab meanwhile is
+    /// pulled too and never lost to the preview open (final review F1). After the pull only synchronous checks run
+    /// — `stillCurrent` (the index unchanged since the lookup), the pane still on screen, not cancelled — and the
+    /// open follows with no suspension between. Returns whether the file opened.
+    @discardableResult
+    func openSessionFile(
+        _ relPath: String,
+        root: CodeRoot,
+        pane: WorkspacePane,
+        stillValid: @MainActor () async -> Bool = { true },
+        stillCurrent: @MainActor () -> Bool = { true }
+    ) async -> Bool {
+        let projectID = root.workbenchID
+        guard layout(projectID: projectID).visiblePanes.contains(pane) else { return false }
+        guard await stillValid(), !Task.isCancelled else { return false }
+        await codeFiles.pullPending(root)
+        // The click's chat left, its pane is off screen or its lookup went stale during the pull: nothing opens,
+        // and another session's layout is never changed (review round 3).
+        var updated = layout(projectID: projectID)
+        guard !Task.isCancelled, stillCurrent(), updated.visiblePanes.contains(pane) else { return false }
+        codeFiles.open(relPath, root: root, preview: true)
+        if updated.isSplit {
+            beginSwitch(projectID: projectID)
+            updated.openBeside(.files, keeping: pane)
+            setLayout(updated, projectID: projectID)
+        } else {
+            showFilesPane(projectID: projectID)
+        }
+        if let project = summaries.first(where: { $0.id == projectID })?.project {
+            selectFilesRoot(root, project: project)
+        }
+        return true
     }
 
     /// Open Quickly's ↩ and ⌥↩ (spec §8.1): the file in a preview tab, the
@@ -615,6 +721,15 @@ extension WorkbenchesViewModel {
         var updated = layout(projectID: projectID)
         updated.setDividerFraction(fraction)
         setLayout(updated, projectID: projectID)
+    }
+
+    /// A standalone terminal's row click: like `openSessionRow`, the
+    /// keyboard goes into it by an explicit request weighed from the click
+    /// (`since`) — also when it is on screen already.
+    func openStandaloneRow(_ session: TerminalSession, since: Int? = nil) async {
+        await selectStandalone(session)
+        guard selectedStandaloneID == session.id, terminalCenter?.liveIDs.contains(session.id) == true else { return }
+        terminalCenter?.requestKeyboardFocus(session.id, since: since)
     }
 
     /// A standalone terminal takes the whole page, single pane (spec §3).

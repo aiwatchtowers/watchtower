@@ -16,6 +16,7 @@ import (
 	gosync "sync"
 	"sync/atomic"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/builtin"
 	"watchtower/internal/briefing"
@@ -38,6 +39,7 @@ import (
 	"watchtower/internal/linear"
 	"watchtower/internal/media"
 	"watchtower/internal/memory"
+	"watchtower/internal/oauthclient"
 
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/customtracks"
@@ -129,27 +131,39 @@ type Daemon struct {
 	wakeCh              <-chan time.Duration // WatchWake: how long the machine slept
 	triggerCh           <-chan struct{}
 	automationWakeCh    <-chan struct{}  // AutomationWakeSignal watcher (WatchAutomationWake)
+	watchmanWakeCh      chan struct{}    // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
+	watchmanTwin        WatchmanTwin     // nil = the twin worker is not wired (SetWatchmanTwin)
+	watchmanTwinCycle   chan struct{}    // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
+	watchmanLearnWake   chan struct{}    // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
+	watchmanLearnCycle  chan struct{}    // each cycle's nudge to the learner (nudgeWatchmanLearner)
+	watchmanLearnFailed map[int64]bool   // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
 	automationScheduler AutomationRunner // nil = automations not wired
 	automationExecutor  AutomationRunner
 	automationEvents    AutomationEvents // nil = no event automations
 	cycleEvents         AutomationEvents // this sync cycle's bus, nil = none (beginAutomationEvents); runSync and startupCalendarSync only
 	planUsage           PlanUsageRunner  // nil = Claude plan limits not wired
 	planUsageDisable    func() error
-	specReviewLaunch    func(askID int64) error // nil = the spec review sweep is off
-	pidPath             string
-	db                  *db.DB
-	agentLog            *agentlogdb.DB // nil = agentlog.db did not open; the analytics phase skips
-	agentLogPath        string         // agentLog's file, for the move lock beside it
-	digestPipe          *digest.Pipeline
-	tracksPipe          *tracks.Pipeline
-	peoplePipe          *guide.Pipeline
-	briefingPipe        *briefing.Pipeline
-	inboxPipe           *inbox.Pipeline
-	ideasPipe           *ideas.Pipeline
-	memoryPipe          *memory.Pipeline
-	memoryOpen          func() (*memory.Pipeline, error)
-	memoryOpenFailed    memoryOpenFailure // the last one recorded (recordMemoryOpenFailure)
-	memoryNow           func() time.Time  // its clock, nil = time.Now; a seam for tests
+	messages            MessageDeliverer                             // nil = agent messages not delivered by this daemon
+	specReviewLaunch    func(ctx context.Context, askID int64) error // nil = the spec review sweep is off
+	// sessionCleanup is one automatic session-cleanup pass (#2131,
+	// session_cleanup.go); nil = none.
+	sessionCleanup func(ctx context.Context)
+	// watchmanBacktestLaunch starts a detached backtest child; nil = the weekly backtest is off.
+	watchmanBacktestLaunch func(ctx context.Context, workbenchID int64) error
+	pidPath                string
+	db                     *db.DB
+	agentLog               *agentlogdb.DB // nil = agentlog.db did not open; the analytics phase skips
+	agentLogPath           string         // agentLog's file, for the move lock beside it
+	digestPipe             *digest.Pipeline
+	tracksPipe             *tracks.Pipeline
+	peoplePipe             *guide.Pipeline
+	briefingPipe           *briefing.Pipeline
+	inboxPipe              *inbox.Pipeline
+	ideasPipe              *ideas.Pipeline
+	memoryPipe             *memory.Pipeline
+	memoryOpen             func() (*memory.Pipeline, error)
+	memoryOpenFailed       memoryOpenFailure // the last one recorded (recordMemoryOpenFailure)
+	memoryNow              func() time.Time  // its clock, nil = time.Now; a seam for tests
 	// backfillResume is where a held Gmail/Jira history-backfill chunk's
 	// stage-1 drain got to, so its retry starts there (backfillStreams).
 	// In memory only: a restart re-drains the chunk once. Touched only by
@@ -164,9 +178,20 @@ type Daemon struct {
 	gmailSyncers     []mailSyncer
 	imapSyncers      []mailSyncer
 	jiraSyncers      []jiraAccountSyncer
+	pdrAccounts      []PDRAccount        // Atlassian Personal Data Reporting (atlassian_pdr.go)
+	pdrNow           func() time.Time    // its clock, nil = time.Now; a seam for tests
+	pdrRetryAt       map[int64]time.Time // a failed account's next try, in memory
+	pdrIncomplete    map[int64]int       // incomplete PDR runs in a row per account, in memory
 	externalSync     ExternalSyncRunner
 	mediaPipe        *media.Pipeline
 	dayPlanPipeline  DayPlanRunner
+
+	// consent reads the background-AI consent (SetConsent; nil =
+	// aiconsent.Current); consentLogged is the last state consentNow saw,
+	// for the once-per-change paused line. Read on the cycle's goroutine only.
+	consent       aiconsent.Reader
+	consentLogged aiconsent.State
+
 	// mbMu guards what the Morning brief's gate and primitives read and write
 	// (lastBriefing, the briefing/day-plan attempt counters, lastDayPlanDate,
 	// briefNoDataAt, mbOwner, mbNow): a primitive runs on the script's
@@ -189,6 +214,7 @@ type Daemon struct {
 	lastIdeas           time.Time // when the ideas registry last ran (throttled by ideas.mine_interval_hours); ideasMu
 	lastCoach           time.Time // when the agent coach last ran (weekly, no catch-up)
 	lastCoachFailed     time.Time // when the coach's last run failed (retried a day later)
+	lastCoachCommits    time.Time // when the coach's daily commit check last ran (in memory: a restart checks again)
 	lastLLMPrune        time.Time // when phaseLLMLedger last pruned llm_calls (once per day)
 	lastIdeasLockSkip   time.Time // when phaseIdeas last LOGGED a lock-held skip (GB7 — throttles the log line, not the skip itself)
 	lastStreams         time.Time // when the stage-1 stream digests last ran (throttled by streams.interval_hours, decoupled from ideas.enabled)
@@ -253,11 +279,47 @@ type Daemon struct {
 	cycleSection    atomic.Int32
 	fetchProgressAt atomic.Int64
 	loopMono        func() time.Duration // runLoop's monotonic clock, nil = time.Since(monoEpoch); a seam for tests
+	// cycleEnded, a test seam, runs on the cycle's goroutine after each
+	// cycle's runSync returned, so a test waits for the cycle instead of a
+	// fixed run window; nil outside tests.
+	cycleEnded func()
+	// heartbeatBeat, a test seam, runs on the sync heartbeat's goroutine
+	// after each ticker beat's write, so a test waits for beats instead of
+	// sleeping through them; nil outside tests.
+	heartbeatBeat func()
+	// syncStartClock, a test seam, reads runSync's sync-start instant
+	// (INBOX-09), so a test moves it across a sync instead of sleeping
+	// through one; nil = time.Now.
+	syncStartClock func() time.Time
+	// slackCadences is each Slack account's adaptive cadence (slack_cadence.go),
+	// by account id; in memory, so a restart runs every account at once.
+	// slackCadenceBase is its level-0 interval, the loop's poll interval set
+	// by Run; zero (a test driving a phase directly) makes every run due.
+	// cadenceNow, a test seam, is its clock; nil = time.Now.
+	slackCadences    map[int64]*slackCadence
+	slackCadenceBase time.Duration
+	cadenceNow       func() time.Time
+	// slackTokenFreshener reads an account's token fresh (a rotated token
+	// refreshed when due) for every account at the start of the Slack phase
+	// (SetSlackTokenFreshener); nil = tokens are used as wired.
+	slackTokenFreshener func(ctx context.Context, accountID int64) (accessToken string, err error)
 	// fullWake reports the system capability bits and whether the Mac is in
 	// a full wake rather than a Power Nap DarkWake (SetFullWakeProbe);
 	// runLoop starts no scheduled cycle while it says no. nil = always a
 	// full wake.
 	fullWake func() (caps uint32, full bool)
+	// accountAllowed is the policy's per-account verdict
+	// (SetAccountSyncAllowed); nil allows every account. accountSkipping
+	// holds the accounts the last check found stopped (logs once per change).
+	accountAllowed  func(source string, id int64) bool
+	accountSkipping map[purgeKey]bool
+
+	// watchmanUpkeep is phaseWatchmanUpkeep's state (watchman_upkeep.go).
+	watchmanUpkeep watchmanUpkeepState
+
+	// syncPaused reports whether sync is paused (SetSyncPaused): the owner's
+	// pause or --no-sync. nil = never.
+	syncPaused func() bool
 }
 
 // New creates a Daemon. Slack orchestrators are attached separately via
@@ -303,6 +365,14 @@ func (d *Daemon) wakeState() (caps uint32, full bool) {
 // An empty or nil slice disables the Slack sync phase.
 func (d *Daemon) SetOrchestrators(o []*sync.Orchestrator) {
 	d.orchestrators = o
+}
+
+// SetSlackTokenFreshener sets the per-cycle token read: fresh returns the
+// account's current access token ("" = none), refreshing a rotated one when
+// due. The Slack phase calls it for every account, due or not, and hands the
+// token to the account's client.
+func (d *Daemon) SetSlackTokenFreshener(fresh func(ctx context.Context, accountID int64) (string, error)) {
+	d.slackTokenFreshener = fresh
 }
 
 // SetLogger replaces the daemon's logger.
@@ -507,10 +577,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 			return fmt.Errorf("writing pid file: %w", err)
 		}
 		defer RemovePID(d.pidPath)
-		// The wake watcher is installed above: advertise it — only when the
-		// scheduler and executor will run, so the CLI never signals a daemon
-		// that would drop the wake (or, built before automations, has no
-		// handler for it).
+		// The wake watcher is installed above: advertise it — the automations
+		// wake only when the scheduler and executor will run, so the CLI never
+		// signals a daemon that would drop the wake (or, built before
+		// automations, has no handler for it); the Watchman wake always.
 		defer d.advertiseCaps()()
 	}
 
@@ -525,6 +595,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if pollInterval < minPollInterval {
 		pollInterval = config.DefaultPollInterval
 	}
+	d.slackCadenceBase = pollInterval
 
 	// Always watched, whatever sync.sync_on_wake says: a sleep that
 	// interrupts a cycle cancels it (runLoop). Only when not already wired: a
@@ -551,6 +622,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.reapStalePipelineRuns()
 	d.sweepStaleTemp()
 	d.importLegacyDraftCache()
+	// Once per start, before anything syncs: a forced company bundle that
+	// changed an app marks its accounts Re-login (#1887).
+	d.applyForcedCompany()
+	d.cleanStaleBadDrafts(time.Now())
 
 	d.logger.Printf("daemon started, polling every %s", pollInterval)
 
@@ -563,8 +638,24 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// before Run returns (and before the PID file is removed).
 	stopAutomations := d.startAutomations(ctx)
 	defer stopAutomations()
+	// Stopped before the runners (defers run last-in first-out): it calls
+	// their Wake.
+	stopWakes := d.startWakeForwarder(ctx)
+	defer stopWakes()
+	// The twin worker, woken by the forwarder: stopped (and its deciding
+	// items waited for) before the forwarder.
+	stopTwin := d.startWatchmanTwin(ctx)
+	defer stopTwin()
+	// The learner, woken with the twin: stopped (its pass ended) before the
+	// twin, which it nudges when a workbench is learned.
+	stopLearner := d.startWatchmanLearner(ctx)
+	defer stopLearner()
 	stopPlanUsage := d.startPlanUsage(ctx)
 	defer stopPlanUsage()
+	stopMessages := d.startSessionMessages(ctx)
+	defer stopMessages()
+	stopSessionCleanup := d.startSessionCleanup(ctx)
+	defer stopSessionCleanup()
 
 	// Calendars first on startup: a calendar sync takes seconds, while the
 	// first cycle's Slack sync of a fresh install takes minutes and runSync
@@ -575,7 +666,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// The purge hold first (#601): a purged or half-purged account's
 	// calendar must not be refilled before the first cycle's purge phase.
 	d.refreshPurgeHold()
-	d.startupCalendarSync(ctx)
+	if d.isSyncPaused() {
+		d.logger.Println("sync paused: no startup calendar sync")
+	} else {
+		d.startupCalendarSync(ctx)
+	}
 
 	return d.runLoop(ctx, pollInterval)
 }
@@ -612,6 +707,13 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// First of all: this cycle's AI usage counts the calls other processes
 	// spooled since the last one.
 	d.phaseLLMLedger(ctx)
+	// Every cycle, before the fetches: the keep-awake hold while anything
+	// is handed to Watchman, the arm sidecar, the slept-through gaps.
+	d.phaseWatchmanUpkeep(ctx)
+	// The twin's pass (scan, then lease) and the learner's run on their own
+	// goroutines: the cycle only nudges them.
+	d.nudgeWatchmanTwin()
+	d.nudgeWatchmanLearner()
 	d.setSection(sectionSlackFetch)
 	d.markFetchProgress()
 	d.sampleLockStats(fetchCtx)
@@ -623,6 +725,9 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// Every source sync below starts after this instant, so the data the
 	// inbox scans at the end of the cycle is complete up to it (INBOX-09).
 	syncStart := time.Now()
+	if d.syncStartClock != nil {
+		syncStart = d.syncStartClock()
+	}
 	d.cycleEvents = d.beginAutomationEvents()
 	var syncErr, inboxSyncErr error
 	d.observePhase(fetchCtx, automations.SlackSource(d.db), func() { syncErr, inboxSyncErr = d.phaseSlackSync(fetchCtx) })
@@ -654,9 +759,13 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	d.markFetchProgress()
 	d.observePhase(fetchCtx, automations.ConfluenceSource(d.db), func() { d.phaseExternalSync(fetchCtx) })
 	d.markFetchProgress()
+	// After the Jira and Confluence syncs, so a profile they just re-wrote
+	// for a closed account is erased in the same cycle (#1887 §6).
+	d.phaseAtlassianPDR(fetchCtx)
+	d.markFetchProgress()
 	// Lease purges are scheduled only now, after every source sync had its
 	// chance to prove access this cycle (#601).
-	d.phaseAccountPurgeLeases(fetchCtx)
+	d.phaseAccountPurgeLeases(fetchCtx, syncStart)
 	// Once per cycle, also on a cancelled ctx: it only queues rows.
 	d.flushAutomationEvents(syncStart)
 	d.phaseAgentAnalytics(fetchCtx)
@@ -676,13 +785,15 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 		d.logger.Printf("sync had errors, but running pipelines on existing data")
 	}
 
-	d.phaseChannelDigests(ctx)
+	d.aiPhase(ctx, "digests", d.phaseChannelDigests)
 	d.phaseUnsnooze()
 	d.phaseApprovalSweep(ctx)
 	d.phaseTranscriptAudioCleanup()
 	// Before the index, so this cycle's descriptions are searchable now.
-	d.phaseMediaDescribe(ctx)
+	d.aiPhase(ctx, "media", d.phaseMediaDescribe)
 	d.phaseKnowledgeIndex(ctx)
+	// Watchman's learning, profiles and weekly backtest (background AI).
+	d.phaseWatchmanAI(ctx)
 	// After the knowledge index: the fill is mechanical (no AI) and needs no
 	// fresh sync — Slack sync's own writes already reach the new index
 	// through the triggers — so it runs once the cycle's sync is done.
@@ -694,17 +805,22 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// Phases 2-4 run in parallel where possible:
 	//   Group A: Track my threads → inject track context → Rollups
 	//   Group B: People Cards (only depends on Phase 1 channel digests)
+	// The consent is read once, when the group starts. Paused, People cards
+	// do not start, and Track my threads skips its legacy tracks phase and
+	// the rollups (before any stamp, attempt or file write); only the
+	// built-in's slot runs there, gating itself (a queued Run Now still
+	// runs).
+	tracksCtx, peopleCtx, aiOK := ctx, ctx, d.consentNow().Allowed()
+	if aiOK {
+		tracksCtx = aiconsent.WithAdmitted(ctx, "phase:tracks")
+		peopleCtx = aiconsent.WithAdmitted(ctx, "phase:people")
+	}
 	var phasesWg gosync.WaitGroup
-	phasesWg.Add(2)
 	rollupNow := time.Now()
-	go func() {
-		defer phasesWg.Done()
-		d.phaseTrackMyThreads(ctx, rollupNow)
-	}()
-	go func() {
-		defer phasesWg.Done()
-		d.phasePeopleCards(ctx)
-	}()
+	phasesWg.Go(func() { d.phaseTrackMyThreads(tracksCtx, rollupNow, aiOK) })
+	if aiOK {
+		phasesWg.Go(func() { d.phasePeopleCards(peopleCtx) })
+	}
 	phasesWg.Wait()
 
 	// Auto-mark digests and tracks as read based on Slack read cursors.
@@ -717,22 +833,23 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	}
 	d.phaseInbox(ctx)
 	d.phaseWaitingForMe(ctx)
-	d.phaseStreamDigests(ctx)
+	d.aiPhase(ctx, "stream-digests", d.phaseStreamDigests)
 	d.phaseIdeaFinder(ctx)
-	d.phaseMemory(ctx)
-	d.phaseNextStep(ctx)
+	d.aiPhase(ctx, "memory", d.phaseMemory)
+	d.aiPhase(ctx, "next-step", d.phaseNextStep)
 	d.phaseMorningBrief(ctx, time.Now())
 
 	// Last, and alone: it shares the digest pipeline and the ideas lock with
 	// the forward phases above, so it must stay out of any parallel group.
 	// It fetches, so it runs on fetchCtx: a sleep cancels it (or, detected
 	// during the pipelines, skips it), while a trigger waits for it.
+	// Paused, it holds whole (D12): no fetch, no row change, no strike.
 	if fetchCtx.Err() == nil {
 		d.setSection(sectionBackfill)
-		d.phaseHistoryBackfill(fetchCtx)
+		d.aiPhase(fetchCtx, "history-backfill", d.phaseHistoryBackfill)
 		d.setSection(sectionPipelines)
 	}
-	d.phaseCoach(ctx)
+	d.coachPhases(ctx)
 	d.phaseSpecReviewSweep(ctx)
 }
 
@@ -775,7 +892,11 @@ func (d *Daemon) trackedPipelineRun(name string, fn func() pipelineRunStats) {
 		return
 	}
 	errMsg := ""
-	if stats.err != nil {
+	switch {
+	case errors.Is(stats.err, aiconsent.ErrPaused):
+		// Refused by the backstop: a skip, not a failure.
+		d.logger.Printf("%s: skipped: background AI is paused", name)
+	case stats.err != nil:
 		errMsg = logredact.Full(stats.err)
 	}
 	if err := d.db.CompletePipelineRun(runID, stats.items, stats.inTok, stats.outTok, stats.cost, stats.totalAPI, stats.pFrom, stats.pTo, errMsg); err != nil {
@@ -909,6 +1030,10 @@ func (d *Daemon) reapStalePipelineRuns() {
 // every other account's watermark for good; recordAuthResult marks its
 // status row (revoked, or the mismatch's Re-login error), and the error is
 // still logged and returned as the cycle's sync error.
+//
+// Each account runs only when its adaptive cadence says it is due
+// (slack_cadence.go); a manual trigger runs them all. When none is due the
+// phase writes nothing at all: no pipeline run, no last_sync.json.
 func (d *Daemon) phaseSlackSync(ctx context.Context) (syncErr, inboxErr error) {
 	if len(d.orchestrators) == 0 {
 		return nil, nil
@@ -916,21 +1041,54 @@ func (d *Daemon) phaseSlackSync(ctx context.Context) (syncErr, inboxErr error) {
 	if !d.sourceAllowed("slack") {
 		return nil, nil
 	}
+	relogin := d.freshenSlackTokens(ctx)
+	// The accounts whose Slack run is due (the adaptive cadence). A skipped
+	// account writes nothing, is no sync error and does not freeze the Inbox:
+	// detection reads when a message was stored, so what its later run
+	// stores is still found.
+	manual := isManualSync(ctx)
+	now := d.cadenceClock()
+	due := make([]*sync.Orchestrator, 0, len(d.orchestrators))
+	var skipped []int64
+	for _, o := range d.orchestrators {
+		if relogin[o.AccountID()] {
+			continue // its sign-in is dead (freshenSlackTokens)
+		}
+		if !d.slackCadence(o.AccountID()).due(now, manual) {
+			skipped = append(skipped, o.AccountID())
+			continue
+		}
+		due = append(due, o)
+	}
+	if len(skipped) > 0 {
+		d.logger.Printf("slack accounts %v: not due yet (adaptive cadence), skipping this cycle", skipped)
+	}
+	if len(due) == 0 {
+		return nil, nil
+	}
 	var firstErr error
 	var freezing []error
-	snaps := make([]sync.Snapshot, 0, len(d.orchestrators))
+	snaps := make([]sync.Snapshot, 0, len(due))
 	// Tracked like every other pipeline so the Slack sync finally shows up in
 	// pipeline_runs (and the Desktop's Pipeline Progress window) — it was the
 	// one phase that ran invisibly.
 	d.trackedPipelineRun("slack-sync", func() pipelineRunStats {
 		messages := 0
-		for _, o := range d.orchestrators {
+		for _, o := range due {
 			if d.purgeHeld("slack", o.AccountID()) {
 				continue
 			}
+			cadence := d.slackCadence(o.AccountID())
 			stopBeat := d.startSyncHeartbeat(o)
 			err := o.Run(ctx, sync.SyncOptions{})
 			stopBeat()
+			if out := o.RunOutcome(); err == nil || out.RateLimited {
+				// Anchored at the phase's start, not this account's: a slow
+				// account before it must not push it off the next tick.
+				cadence.after(out, d.slackCadenceBase, now)
+			} else {
+				cadence.retryNextCycle()
+			}
 			if from, ok := o.FirstSyncFrom(); ok {
 				d.startHistoryBackfill("slack", o.AccountID(), from)
 			}
@@ -1001,8 +1159,10 @@ func (d *Daemon) writeSyncProgress(p sync.SyncProgress) {
 // the caller can immediately publish a final state without racing it. A beat
 // whose progress moved, or that sees a Slack API call answered since the last
 // one (the read-state, deletion-sweep and reaction passes move no progress
-// counter), stamps the cycle's fetch progress (markFetchProgress), so a long
-// but moving Slack sync is never taken for a stalled one.
+// counter), or that finds the sync waiting out a Slack Retry-After hold
+// (Snapshot.RateLimitedUntil: no call is answered while it lasts), stamps the
+// cycle's fetch progress (markFetchProgress), so a long but moving Slack sync
+// is never taken for a stalled one.
 func (d *Daemon) startSyncHeartbeat(o *sync.Orchestrator) (stop func()) {
 	// Touched by write only: the call below, then the writer goroutine.
 	var last sync.Snapshot
@@ -1010,7 +1170,8 @@ func (d *Daemon) startSyncHeartbeat(o *sync.Orchestrator) (stop func()) {
 	write := func() {
 		snap := o.Progress().Snapshot()
 		answered := o.SlackCallsAnswered()
-		if snap != last || answered != lastAnswered {
+		held := snap.RateLimitedUntil.After(time.Now())
+		if snap != last || answered != lastAnswered || held {
 			last, lastAnswered = snap, answered
 			d.markFetchProgress()
 		}
@@ -1030,6 +1191,9 @@ func (d *Daemon) startSyncHeartbeat(o *sync.Orchestrator) (stop func()) {
 				return
 			case <-ticker.C:
 				write()
+				if d.heartbeatBeat != nil {
+					d.heartbeatBeat()
+				}
 			}
 		}
 	}()
@@ -1071,7 +1235,7 @@ func (d *Daemon) phaseCalendarSync(ctx context.Context) {
 		return
 	}
 	for _, s := range d.calendarSyncers {
-		if d.purgeHeld("google", s.AccountID()) {
+		if d.purgeHeld("google", s.AccountID()) || !d.accountPhaseAllowed("google", s.AccountID()) {
 			continue
 		}
 		n, err := s.Sync(ctx)
@@ -1111,7 +1275,7 @@ func (d *Daemon) phaseGmailSync(ctx context.Context) {
 		return
 	}
 	for _, s := range d.gmailSyncers {
-		if d.purgeHeld("google", s.AccountID()) {
+		if d.purgeHeld("google", s.AccountID()) || !d.accountPhaseAllowed("google", s.AccountID()) {
 			continue
 		}
 		var n int
@@ -1176,7 +1340,10 @@ func (d *Daemon) phaseImapSync(ctx context.Context) {
 //
 // The one failure a pass DOES persist is jira.ErrAuthRevoked: the grant itself
 // is gone, Sync aborts on it, and the row needs status "revoked" for the
-// Settings Re-login button to appear. Every other Sync error is logged and
+// Settings Re-login button to appear; and jira.ErrClientRejected, recorded as
+// "error" with its client code (recordJiraClientRejected). A dead API token
+// (jira.ErrAPITokenDead) is recorded by its client at the 401 as "error" /
+// api_token_dead (D22: never "revoked") and proves no access here. Every other Sync error is logged and
 // left off the row entirely — a rate limit, a dropped connection or a failing
 // local read says nothing about the grant, and stamping it would strand a red
 // badge that only a re-login could clear. A cancelled context (shutdown, or
@@ -1223,7 +1390,7 @@ func (d *Daemon) phaseJiraSync(ctx context.Context) {
 		// (one board, a later request); a revoked grant never does. No
 		// request (no boards selected) proves nothing. access_ok_at only,
 		// never status: a pass still never writes "ok" (#601, LINEAR-03).
-		if s.ReachedSource() && !errors.Is(err, jira.ErrAuthRevoked) {
+		if s.ReachedSource() && !errors.Is(err, jira.ErrAuthRevoked) && !errors.Is(err, jira.ErrAPITokenDead) {
 			d.markAccessOK("jira", s.AccountID())
 		}
 		if err != nil {
@@ -1243,7 +1410,12 @@ func (d *Daemon) phaseJiraSync(ctx context.Context) {
 						d.logger.Printf("jira: account %d: record auth state: %v", s.AccountID(), dbErr)
 					}
 				}
+			case errors.Is(err, jira.ErrClientRejected):
+				d.recordJiraClientRejected(s.AccountID())
 			}
+			// jira.ErrAPITokenDead is recorded by the client itself, at the
+			// 401 (Client.SetOnAPITokenDead): a write here, after the whole
+			// pass, could mark dead a token a re-auth replaced meanwhile.
 			continue
 		}
 		anyClean = true
@@ -1300,11 +1472,13 @@ func (d *Daemon) phaseJiraSync(ctx context.Context) {
 // phaseLinearSync pulls Linear issues for every connected account respecting
 // the configured interval. One account's error is logged and confined to that
 // account. A pass never writes a blanket "ok" back (a nil error does not prove
-// health; only a login clears the state); the one failure it persists is
-// linear.ErrAuthRevoked, which needs status "revoked" for the Re-login button.
-// Other errors (rate limit, network) say nothing about the grant and are only
-// logged, and a cancelled context (shutdown, or runLoop cancelling the
-// cycle's fetches) is checked first.
+// health; only a login clears the state); the failures it persists are
+// linear.ErrAuthRevoked, which needs status "revoked" for the Re-login button,
+// and oauthclient.ErrClientRejected, recorded as "error" with its client code
+// (recordClientRejected; #1887, never revoked). Other errors (rate limit,
+// network) say nothing about the grant and are only logged, and a cancelled
+// context (shutdown, or runLoop cancelling the cycle's fetches) is checked
+// first.
 func (d *Daemon) phaseLinearSync(ctx context.Context) {
 	if len(d.linearSyncers) == 0 {
 		return
@@ -1345,6 +1519,8 @@ func (d *Daemon) phaseLinearSync(ctx context.Context) {
 						d.logger.Printf("linear: account %d: record auth state: %v", s.AccountID(), dbErr)
 					}
 				}
+			case errors.Is(err, oauthclient.ErrClientRejected):
+				d.recordClientRejected("linear", s.AccountID())
 			}
 			continue
 		}
@@ -1782,10 +1958,29 @@ func (d *Daemon) runRollupPhase(ctx context.Context, now time.Time) {
 		return
 	}
 	if err := d.digestPipe.RunRollups(ctx); err != nil {
-		if !digest.ProviderDeferred(err) {
+		// A provider deferral or a background-AI-paused refusal is not an
+		// attempt.
+		if !digest.ProviderDeferred(err) && !errors.Is(err, aiconsent.ErrPaused) {
 			d.recordRollupAttempt(date)
 		}
 		d.logger.Printf("rollup error: %v", err)
+	}
+}
+
+// prunePreUpgradePeopleCards runs the one-time pass deleting people cards of
+// non-partners. It runs every cycle with no process-wide memo: the per-account
+// people_prune_done_at stamp is the only state, so a finished account costs
+// one SELECT over slack_accounts, and an account that was removed
+// during an earlier pass and reconnected later is pruned in the next cycle
+// (#2019), not after a restart. Accounts without a known owner stay pending.
+func (d *Daemon) prunePreUpgradePeopleCards(ctx context.Context) {
+	if d.db == nil {
+		return
+	}
+	if _, err := guide.PrunePreUpgradeCards(ctx, d.db, d.logger); err != nil {
+		if !isBenignShutdownErr(ctx, err) {
+			d.logger.Printf("people: %v", err)
+		}
 	}
 }
 
@@ -1800,6 +1995,9 @@ func (d *Daemon) runRollupPhase(ctx context.Context, now time.Time) {
 // throttle window instead of skipping outright. Dual path with the Desktop's
 // readiness "Needs Slack Digests" (ReadinessFeature.runsOnlyWithDigests, #575).
 func (d *Daemon) phasePeopleCards(ctx context.Context) {
+	// The one-time upgrade prune runs whatever the generation gates say:
+	// stored cards of non-partners must go even when no card is made (A13).
+	d.prunePreUpgradePeopleCards(ctx)
 	if !d.config.People.Enabled || !d.config.Digest.Enabled {
 		return
 	}
@@ -1835,6 +2033,13 @@ func (d *Daemon) phasePeopleCards(ctx context.Context) {
 	if has, err := d.peoplePipe.HasData(ctx); err != nil {
 		d.logger.Printf("people: data check failed, running anyway: %v", err)
 	} else if !has {
+		// No Slack owner makes no cards, never cards for everyone (A13):
+		// say why, once a day.
+		if known, err := d.peoplePipe.OwnerKnown(); err != nil {
+			d.logger.Printf("people: owner check failed: %v", err)
+		} else if !known {
+			d.logSkipOnce(now, "people", "no Slack account with a known user, so no people cards (people cards are made only for the people you work with)")
+		}
 		// Current source eligibility can remove all input from an old window.
 		// Drop that empty descriptor without claiming success for newer data.
 		if err := d.peoplePipe.AcknowledgeWindow(ctx); err != nil {
@@ -1852,9 +2057,10 @@ func (d *Daemon) phasePeopleCards(ctx context.Context) {
 			if !isBenignShutdownErr(ctx, err) && !digest.ProviderDeferred(err) {
 				d.recordPeopleAttempt(date)
 			}
-		} else if d.peoplePipe.LastOutcome() == guide.OutcomeNoData {
+		} else if o := d.peoplePipe.LastOutcome(); o == guide.OutcomeNoData || o == guide.OutcomeNoOwner {
 			// No data despite the pre-check (a transient pre-check failure,
-			// or the window moved between the two): no stamp, retry.
+			// or the window moved between the two), or no owner yet: no
+			// stamp, retry.
 			d.logger.Printf("people: run found no data; not stamping")
 		} else {
 			if n > 0 {
@@ -2081,6 +2287,10 @@ func (d *Daemon) phaseStreamDigests(ctx context.Context) {
 // ledger, REACT-03), so an in-memory throttle is enough — a restart simply
 // re-polls and re-dispatches nothing already seen.
 func (d *Daemon) phaseReactionCommands(ctx context.Context) {
+	// A reaction from the owner's dictionary is the owner's gesture (D3):
+	// the poll and the runs it dispatches are owner-started, so they run
+	// while background AI is paused.
+	ctx = aiconsent.WithOwnerStarted(ctx)
 	if !d.config.ReactionCommands.Enabled {
 		// Nobody polls, so reactions placed now must not fire when the
 		// feature comes back: clear the event seed stamps (a no-op read when
@@ -2367,8 +2577,11 @@ func (d *Daemon) phaseBriefingAt(ctx context.Context, now time.Time) {
 			// A real failure (AI generate/parse/store error) reached this
 			// point — RunForDate's benign skips (no owner, handled above;
 			// "no data yet", (0, nil)) never consume budget; only a real
-			// error does.
-			d.recordBriefingAttempt(today)
+			// error does. A refusal because background AI is paused is
+			// deferred, not an attempt.
+			if !errors.Is(err, aiconsent.ErrPaused) {
+				d.recordBriefingAttempt(today)
+			}
 			d.logger.Printf("briefing error: %v", err)
 		} else if id > 0 {
 			d.logger.Printf("generated briefing (id=%d)", id)
@@ -2868,8 +3081,11 @@ func (d *Daemon) runDayPlanPhase(ctx context.Context, now time.Time, owner db.Ow
 			// shouldRunDayPlan already filtered out the "no owner"
 			// case before Run was ever called (see its own gate above), so
 			// every Run invocation reaching this point is a real attempt —
-			// any error here is a real failure and consumes budget.
-			d.recordDayPlanAttempt(date)
+			// any error here is a real failure and consumes budget —
+			// except a refusal because background AI is paused (deferred).
+			if !errors.Is(err, aiconsent.ErrPaused) {
+				d.recordDayPlanAttempt(date)
+			}
 			d.logger.Printf("dayplan: generation failed: %v", err)
 		} else {
 			d.lastDayPlanDate = date
@@ -2927,6 +3143,46 @@ func (d *Daemon) markAccessOK(source string, id int64) {
 	}
 	if err := d.db.MarkAccountAccessOK(source, id); err != nil {
 		d.logger.Printf("%s: account %d: record access: %v", source, id, err)
+	}
+}
+
+// recordJiraClientRejected marks a Jira account whose OAuth client Atlassian
+// refused: status 'error' (never 'revoked', so PURGE-01 schedules no purge),
+// code invalid_client for an account tied to a company, unknown_client for
+// one on no company (#1887 P5). Only a new sign-in clears it.
+func (d *Daemon) recordJiraClientRejected(id int64) {
+	if d.db == nil {
+		return
+	}
+	acct, err := d.db.GetJiraAccount(id)
+	if err != nil {
+		d.logger.Printf("jira: account %d: read account: %v", id, err)
+		return
+	}
+	if acct.Status == "revoked" {
+		// A revoked grant stays revoked: its purge notice must not be reset.
+		// (A revocation another process records between this read and the
+		// write below is overwritten — a narrow race, accepted: the account
+		// still shows Re-login needed.)
+		return
+	}
+	if err := d.db.SetJiraAccountAuthState(id, "error", jira.ClientRejectedCode(acct.CompanySlug)); err != nil {
+		d.logger.Printf("jira: account %d: record auth state: %v", id, err)
+	}
+}
+
+// recordClientRejected marks source's account id whose OAuth client the
+// vendor refused (oauthclient.ErrClientRejected): status 'error' with
+// invalid_client (tied to a company) or unknown_client (on none), never
+// 'revoked', so PURGE-01 schedules no purge; a revoked, removed or purged row
+// is left as it is (db.MarkAccountClientRejected). Only a new sign-in clears
+// it.
+func (d *Daemon) recordClientRejected(source string, id int64) {
+	if d.db == nil {
+		return
+	}
+	if _, err := d.db.MarkAccountClientRejected(source, id); err != nil {
+		d.logger.Printf("%s: account %d: record auth state: %v", source, id, err)
 	}
 }
 

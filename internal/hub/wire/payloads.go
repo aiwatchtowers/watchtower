@@ -1,6 +1,9 @@
 package wire
 
-import "encoding/json"
+import (
+	"crypto/ecdh"
+	"encoding/json"
+)
 
 // Action echo statuses (RC §5): final ones end an action, non-final ones are
 // progress.
@@ -45,6 +48,14 @@ const (
 	SharingAvailable = "available"
 	SharingNone      = "none"
 	SharingUnavail   = "unavailable"
+)
+
+// Heartbeat hub kinds (#1783): what the phone calls the hub. "mac" is a hub
+// run beside the Watchtower app (the app's menus exist there); "server" is a
+// headless hub. An older hub sends no kind, which the phone reads as "mac".
+const (
+	HubKindMac    = "mac"
+	HubKindServer = "server"
 )
 
 // FlavorOf is the heartbeat flavor of a build flavor (the build profile's
@@ -149,16 +160,70 @@ type Heartbeat struct {
 	EnabledAt     Time               `json:"enabled_at"`
 	OwnerUser     string             `json:"owner_user"`
 	Sharing       string             `json:"sharing"`
+	// HubKind is HubKindMac or HubKindServer; absent from an older hub.
+	HubKind string `json:"hub_kind,omitempty"`
 	// Capabilities is the host's switches (protocol §9); absent from an
 	// older hub, which the phone reads as every capability on.
 	Capabilities *HeartbeatCapabilities `json:"capabilities,omitempty"`
+	// StuckSince is when the oldest kind still not going through whole
+	// (a failed save, a refused or oversized record) first failed; absent
+	// while every kind goes through and from an older hub (#1873).
+	StuckSince *Time `json:"stuck_since,omitempty"`
+	// BackgroundAI is whether background AI runs on the hub's Mac
+	// (BackgroundAI* values, #1886); absent from an older hub and when the
+	// hub reports none.
+	BackgroundAI string `json:"background_ai,omitempty"`
 }
 
+// The heartbeat's background_ai values: allowed runs; paused is the owner's
+// (or an unanswered) state; organization is a pause the organization forces.
+const (
+	BackgroundAIAllowed      = "allowed"
+	BackgroundAIPaused       = "paused"
+	BackgroundAIOrganization = "organization"
+)
+
 // HeartbeatCapabilities is the heartbeat's capabilities object. Recordings
-// is "on" or "off"; an unknown value reads as not off.
+// is "on" or "off"; an unknown value reads as not off. Chat is the AI chat
+// from the phone (iPhone chat §4.8): "on" only while the hub runs on the
+// relay with the daemon's chat engine; the phone shows chat only on an
+// explicit "on" (an absent key is an older hub). ChatReason says why it is
+// "off": not_relay, runner_down or policy (an older hub may still send
+// desktop_too_old, which the phone keeps reading).
+//
+// Inbox is the phone Inbox (mobile Inbox spec §6): InboxOn, or
+// InboxPolicyOff with InboxReason InboxOffPolicy under the organization's
+// workbench_only policy; an absent key is an older hub, as for chat.
 type HeartbeatCapabilities struct {
 	Recordings string `json:"recordings,omitempty"`
+	Chat       string `json:"chat,omitempty"`
+	ChatReason string `json:"chat_reason,omitempty"`
+	// ChatActions names the chat approval decisions beyond approve and
+	// reject that chat_action_answer takes (mobile Inbox spec §12.9):
+	// ChatActionsRetryDismiss while chat is on; absent from an older hub,
+	// whose phone then offers no Retry or Dismiss in the chat.
+	ChatActions string `json:"chat_actions,omitempty"`
+	Inbox       string `json:"inbox,omitempty"`
+	InboxReason string `json:"inbox_reason,omitempty"`
 }
+
+// The inbox capability's values and its off reason.
+const (
+	InboxOn        = "on"
+	InboxPolicyOff = "policy_off"
+	InboxOffPolicy = "policy"
+)
+
+// ChatActionsRetryDismiss is the chat_actions capability of a hub whose
+// chat_action_answer takes retry and dismiss.
+const ChatActionsRetryDismiss = "retry_dismiss"
+
+// The chat capability's off reasons.
+const (
+	ChatOffNotRelay   = "not_relay"
+	ChatOffRunnerDown = "runner_down"
+	ChatOffPolicy     = "policy"
+)
 
 // RecordingsCapability is the capabilities object for the switch: "on" or
 // "off". The phone offers recording unless it reads "off".
@@ -202,7 +267,11 @@ type DevicePayload struct {
 // RelayDeviceID is the phone's own hosted-relay device id (lower-case
 // unpadded base32 of SHA-256 of its relay_auth key), sent by a phone linking
 // over the hosted relay so the hub can name it in set_hub_readers; absent on
-// the CloudKit route and from phones that predate it.
+// the CloudKit route and from phones that predate it. A phone that sends it
+// also proves it in Device (relay_device_id, relay_auth_pub, relay_id_sig,
+// as in its device record, #2387); only a proven id makes a pairing-slot
+// hello a Relay link (link's slotRelayIDProof), an unproven one links
+// without the move to Relay.
 type DeviceHello struct {
 	Device        DevicePayload `json:"device"`
 	SigningKey    string        `json:"signing_key"`
@@ -241,4 +310,9 @@ type KeyboxRelayKX struct {
 type Keybox struct {
 	Grant DeviceGrant `json:"grant"`
 	Keys  *KeyboxKeys `json:"keys,omitempty"`
+	// To is the key the keybox is sealed to, read with it (never encoded):
+	// a re-link landing between the read and the seal never moves a linked
+	// keybox, keys and all, to the hello's unconfirmed key. nil: looked up
+	// at seal time.
+	To *ecdh.PublicKey `json:"-"`
 }

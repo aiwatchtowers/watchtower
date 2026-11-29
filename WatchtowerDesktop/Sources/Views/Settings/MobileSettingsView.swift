@@ -55,8 +55,9 @@ struct MobileSettingsView: View {
     typealias Copy = MobileSettingsModel
     let model: MobileSettingsModel
     var openDiagnostics: () -> Void = {}
-    /// Whether the Settings window is on screen; the reads repeat only then.
-    @State private var windowVisible = true
+    /// Where the Settings window is; the reads repeat only while it is on
+    /// screen, and an open pairing outlives a covered window.
+    @State private var presence = WindowPresence.onScreen
 
     var body: some View {
         ScrollView {
@@ -72,8 +73,8 @@ struct MobileSettingsView: View {
             .padding(.vertical, Spacing.medium)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(WindowVisibilityReader(isVisible: $windowVisible))
-        .task(id: windowVisible) { await model.windowVisibility(windowVisible) }
+        .background(WindowVisibilityReader(presence: $presence))
+        .task(id: presence) { await model.windowVisibility(presence) }
         .onDisappear { model.disappeared() }
         .sheet(item: Binding(get: { model.pairing }, set: { if $0 == nil { model.pairingDismissed() } })) { sheet in
             MobilePairingSheet(model: sheet) { model.pairingDismissed() }
@@ -224,7 +225,7 @@ private struct MobileHubSection: View {
             SettingRow(title: Copy.macNameTitle, caption: Copy.macNameCaption) {
                 HStack(spacing: Spacing.regular) {
                     if model.busy.contains(.name) { ProgressView().controlSize(.small) }
-                    Button(model.macName) { model.renaming = model.macName }
+                    Button(model.macName) { model.requestRename() }
                         .buttonStyle(.kitSecondary)
                         .disabled(model.busy.contains(.name))
                 }
@@ -341,11 +342,34 @@ private struct MobilePhoneRow: View {
                 grantRow(Copy.permissionsLabel(row), requested: row.permissionsRequested, allowed: row.permissions,
                          onAllow: { model.requestPermissionsAllow(row) },
                          onRevoke: { Task { await model.allow(row.id, Copy.permissionsGrant, false) } })
+                chatRow
             }
             .disabled(busy)
         }
         .kitRow(isSelected: false)
         .onHover { hovered = $0 }
+    }
+
+    /// The `chat` grant as a switch (spec 2026-11-15 §5, mockup 4b): on by
+    /// default, so it asks nothing either way.
+    private var chatRow: some View {
+        GridRow(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                Text(Copy.chatTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(Copy.chatCaption)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle(Copy.chatTitle, isOn: Binding(get: { row.chat }, set: { on in Task { await model.setChat(row, on) } }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .gridColumnAlignment(.trailing)
+        }
+        .controlSize(.small)
     }
 
     private var lines: some View {
@@ -366,8 +390,7 @@ private struct MobilePhoneRow: View {
         Chip(text: row.transportLabel, color: MobileTransportTone.color(row.transport))
         if hovered || model.pendingRemove?.id == row.id {
             Button(Copy.removeTitle) { model.requestRemove(row) }
-                .buttonStyle(.kitQuiet)
-                .foregroundStyle(Tone.error)
+                .buttonStyle(KitQuietButtonStyle(label: Tone.error))
                 .disabled(busy)
         }
     }
@@ -439,8 +462,7 @@ private struct MobileRecordingsSection: View {
                 Button(Copy.retryTitle) { Task { await model.retryRecording(recording.id) } }.buttonStyle(.kitSecondary)
             }
             Button(Copy.discardTitle) { model.requestDiscard(recording) }
-                .buttonStyle(.kitQuiet)
-                .foregroundStyle(Tone.error)
+                .buttonStyle(KitQuietButtonStyle(label: Tone.error))
         }
         .disabled(busy)
     }
@@ -451,76 +473,83 @@ private struct MobileSettingsDialogs: ViewModifier {
     typealias Copy = MobileSettingsModel
     let model: MobileSettingsModel
 
+    // Each action takes the presented value, never `model.pending…`: the
+    // dismissal clears that before the confirm runs (#1163).
     func body(content: Content) -> some View {
         content
             .confirmationDialog(
                 Copy.allowQuestion(name: model.pendingAllow?.name ?? Copy.thisPhone),
-                isPresented: Binding(get: { model.pendingAllow != nil }, set: { if !$0 { model.pendingAllow = nil } })
-            ) {
-                Button(Copy.allowConfirmTitle) { Task { await model.confirmAllow() } }
+                isPresented: Binding(get: { model.pendingAllow != nil }, set: { if !$0 { model.pendingAllow = nil } }),
+                presenting: model.pendingAllow
+            ) { phone in
+                Button(Copy.allowConfirmTitle) { Task { await model.confirmAllow(phone) } }
                 Button(Copy.cancelTitle, role: .cancel) { model.pendingAllow = nil }
-            } message: {
-                Text(Copy.allowMessage(model.pendingAllow))
+            } message: { phone in
+                Text(Copy.allowMessage(phone))
             }
             .confirmationDialog(
                 Copy.startSessionsQuestion(name: model.pendingStartSessionsAllow?.name ?? Copy.thisPhone),
                 isPresented: Binding(
                     get: { model.pendingStartSessionsAllow != nil }, set: { if !$0 { model.pendingStartSessionsAllow = nil } }
-                )
-            ) {
-                Button(Copy.allowConfirmTitle) { Task { await model.confirmStartSessionsAllow() } }
+                ),
+                presenting: model.pendingStartSessionsAllow
+            ) { phone in
+                Button(Copy.allowConfirmTitle) { Task { await model.confirmStartSessionsAllow(phone) } }
                 Button(Copy.cancelTitle, role: .cancel) { model.pendingStartSessionsAllow = nil }
-            } message: {
+            } message: { _ in
                 Text(Copy.startSessionsMessage)
             }
             .confirmationDialog(
                 Copy.permissionsQuestion(name: model.pendingPermissionsAllow?.name ?? Copy.thisPhone),
                 isPresented: Binding(
                     get: { model.pendingPermissionsAllow != nil }, set: { if !$0 { model.pendingPermissionsAllow = nil } }
-                )
-            ) {
-                Button(Copy.allowConfirmTitle) { Task { await model.confirmPermissionsAllow() } }
+                ),
+                presenting: model.pendingPermissionsAllow
+            ) { phone in
+                Button(Copy.allowConfirmTitle) { Task { await model.confirmPermissionsAllow(phone) } }
                 Button(Copy.cancelTitle, role: .cancel) { model.pendingPermissionsAllow = nil }
-            } message: {
+            } message: { _ in
                 Text(Copy.permissionsMessage)
             }
             .confirmationDialog(
                 Copy.removeQuestion(name: model.removeSubject?.name ?? Copy.thisPhone),
-                isPresented: Binding(get: { model.pendingRemove != nil }, set: { if !$0 { model.pendingRemove = nil } })
-            ) {
-                Button(Copy.removeConfirmTitle, role: .destructive) { Task { await model.confirmRemove() } }
+                isPresented: Binding(get: { model.pendingRemove != nil }, set: { if !$0 { model.pendingRemove = nil } }),
+                presenting: model.pendingRemove
+            ) { phone in
+                Button(Copy.removeConfirmTitle, role: .destructive) { Task { await model.confirmRemove(phone) } }
                 Button(Copy.cancelTitle, role: .cancel) { model.pendingRemove = nil }
-            } message: {
+            } message: { _ in
                 Text(model.removeConsequence)
             }
             .confirmationDialog(
                 Copy.discardQuestion,
-                isPresented: Binding(get: { model.pendingDiscard != nil }, set: { if !$0 { model.pendingDiscard = nil } })
-            ) {
-                Button(Copy.discardConfirmTitle, role: .destructive) { Task { await model.confirmDiscard() } }
+                isPresented: Binding(get: { model.pendingDiscard != nil }, set: { if !$0 { model.pendingDiscard = nil } }),
+                presenting: model.pendingDiscard
+            ) { recording in
+                Button(Copy.discardConfirmTitle, role: .destructive) { Task { await model.confirmDiscard(recording) } }
                 Button(Copy.cancelTitle, role: .cancel) { model.pendingDiscard = nil }
-            } message: {
+            } message: { _ in
                 Text(Copy.discardMessage)
             }
-            .alert(Copy.renameTitle, isPresented: Binding(get: { model.renaming != nil }, set: { if !$0 { model.renaming = nil } })) {
+            .alert(Copy.renameTitle, isPresented: Binding(get: { model.renaming }, set: { model.renaming = $0 })) {
                 TextField(Copy.renamePrompt, text: Binding(get: { model.renameText }, set: { model.renameText = $0 }))
                 Button(Copy.saveTitle) { Task { await model.saveRename() } }
-                Button(Copy.cancelTitle, role: .cancel) { model.renaming = nil }
+                Button(Copy.cancelTitle, role: .cancel) { model.renaming = false }
             }
     }
 }
 
-/// Reports whether the hosting window is on screen (shown and not fully
-/// covered): a closed Settings window is ordered out, which SwiftUI does
-/// not always answer with `onDisappear`.
+/// Reports where the hosting window is (on screen, covered, or ordered out):
+/// a closed Settings window is ordered out, which SwiftUI does not always
+/// answer with `onDisappear`.
 private struct WindowVisibilityReader: NSViewRepresentable {
-    @Binding var isVisible: Bool
+    @Binding var presence: WindowPresence
 
     func makeNSView(context: Context) -> WindowVisibilityView {
         let view = WindowVisibilityView()
-        view.onChange = { visible in
+        view.onChange = { next in
             // Off the view update in progress.
-            DispatchQueue.main.async { if isVisible != visible { isVisible = visible } }
+            DispatchQueue.main.async { if presence != next { presence = next } }
         }
         return view
     }
@@ -532,19 +561,23 @@ private struct WindowVisibilityReader: NSViewRepresentable {
     }
 }
 
-private final class WindowVisibilityView: NSView {
-    var onChange: ((Bool) -> Void)?
+final class WindowVisibilityView: NSView {
+    var onChange: ((WindowPresence) -> Void)?
     /// Written on the main actor only; read by `deinit` after every other
     /// reference is gone.
-    nonisolated(unsafe) private var observer: NSObjectProtocol?
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+    /// `orderOut` of an already covered window posts no notification.
+    private var visibleObservation: NSKeyValueObservation?
 
     deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observers.forEach(NotificationCenter.default.removeObserver)
     }
 
     func stopObserving() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        visibleObservation?.invalidate()
+        visibleObservation = nil
     }
 
     override func viewDidMoveToWindow() {
@@ -552,18 +585,41 @@ private final class WindowVisibilityView: NSView {
         // Leaving the window (the view going away) ends the observation.
         stopObserving()
         guard let window else {
-            onChange?(false)
+            onChange?(.gone)
             return
         }
-        observer = NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-        ) { [weak self, weak window] _ in
-            MainActor.assumeIsolated {
-                guard let window else { return }
-                self?.onChange?(window.occlusionState.contains(.visible))
-            }
+        let center = NotificationCenter.default
+        func observe(_ name: Notification.Name, object: Any?, _ react: @escaping @MainActor (WindowVisibilityView) -> Void) {
+            observers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    // A view that is gone with its window reports the window gone.
+                    if let self { react(self) }
+                }
+            })
         }
-        onChange?(window.occlusionState.contains(.visible))
+        // Covered, another Space, display asleep, ordered out.
+        observe(NSWindow.didChangeOcclusionStateNotification, object: window) { $0.report() }
+        observe(NSWindow.didMiniaturizeNotification, object: window) { $0.report() }
+        observe(NSWindow.didDeminiaturizeNotification, object: window) { $0.report() }
+        // Hiding the app (Cmd-H) orders every window out without closing any.
+        observe(NSApplication.didHideNotification, object: nil) { $0.report() }
+        observe(NSApplication.didUnhideNotification, object: nil) { $0.report() }
+        // The window is still `isVisible` while it closes.
+        observe(NSWindow.willCloseNotification, object: window) { $0.onChange?(.gone) }
+        visibleObservation = window.observe(\.isVisible) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.report() }
+        }
+        report()
+    }
+
+    private func report() {
+        onChange?(WindowPresence.of(
+            occlusionVisible: window?.occlusionState.contains(.visible) ?? false,
+            isVisible: window?.isVisible ?? false,
+            isMiniaturized: window?.isMiniaturized ?? false,
+            appHidden: NSApp?.isHidden ?? false,
+            windowExists: window != nil
+        ))
     }
 }
 

@@ -3,6 +3,7 @@ import WatchtowerCore
 import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
+import WatchtowerChatText
 
 /// Board #670 phase 2b-2: the chat stores await the writer instead of
 /// writing on the main thread. Each test holds GRDB's writer queue
@@ -24,43 +25,6 @@ final class ChatStoresAsyncWriteTests: XCTestCase {
 
     private func message(_ id: Int64) async throws -> ChatMessageRecord? {
         try await pool.read { try ChatMessageRecord.fetchOne($0, sql: "SELECT * FROM chat_messages WHERE id = ?", arguments: [id]) }
-    }
-
-    // MARK: - Main chat turn driver
-
-    /// A finished turn stays live (its full text on screen, no longer
-    /// running) while its final write waits; it leaves, and the screen is
-    /// told, once the write landed.
-    func testAFinishedTurnStaysShownUntilItsFinalWriteLanded() async throws {
-        let (conv, msg) = try await pool.write { db in
-            let conv = try TestDatabase.insertChatConversation(db)
-            let msg = try ChatTreeQueries.insertAssistant(db, conversationID: conv, parentID: nil, turnID: "t",
-                                                          provider: "claude", model: "")
-            return (conv, msg.id)
-        }
-        let driver = ChatTurnDriver(conversationID: conv, store: ChatTurnStore(dbPool: pool))
-        var finished = 0
-        driver.onTurnFinished = { _ in finished += 1 }
-        driver.begin(messageID: msg, turnID: "t")
-        let held = HeldWriter(pool)
-        defer { held.release() }
-
-        driver.apply(.textDelta(turnID: "t", text: "the whole answer"))
-        driver.apply(.turnDone(turnID: "t", status: .complete, sessionID: nil))
-        XCTAssertEqual(driver.liveTurn?.fullText, "the whole answer", "still shown while its write waits")
-        XCTAssertEqual(driver.liveTurn?.isRunning, false, "and no longer stoppable")
-        XCTAssertTrue(driver.isFinishing)
-        XCTAssertTrue(driver.isBusy, "no next turn until it landed")
-        XCTAssertEqual(finished, 0)
-
-        held.release()
-        await driver.writesSettled()
-        XCTAssertNil(driver.liveTurn)
-        XCTAssertFalse(driver.isBusy)
-        XCTAssertEqual(finished, 1)
-        let row = try await message(msg)
-        XCTAssertEqual(row?.text, "the whole answer")
-        XCTAssertEqual(row?.status, "complete")
     }
 
     // MARK: - Embedded chat engine
@@ -117,7 +81,9 @@ final class ChatStoresAsyncWriteTests: XCTestCase {
         held.release()
         await engine.finished()
 
-        XCTAssertTrue(ai.calls.isEmpty)
+        // The turn's process saves its rows itself, so it was started; the
+        // quit stops it before anything else is sent.
+        XCTAssertEqual(ai.terminated, [true])
         XCTAssertFalse(engine.isBusy)
         let rows = try await pool.read { try ChatMessageQueries.fetchByConversation($0, conversationID: conv) }
         XCTAssertEqual(rows.map(\.role), ["user", "assistant"])
@@ -181,7 +147,7 @@ final class ChatStoresAsyncWriteTests: XCTestCase {
             return (conv, msg)
         }
         XCTAssertGreaterThan(msg, 0)
-        let model = ArtifactPanelModel(db: pool, conversationID: conv, key: "q3")
+        let model = ArtifactPanelModel(db: pool, writer: DatabaseArtifactWriter(db: pool), conversationID: conv, key: "q3")
         model.beginEdit()
         model.editText = "v1 edited"
         let held = HeldWriter(pool)
@@ -207,24 +173,22 @@ final class ChatStoresAsyncWriteTests: XCTestCase {
     /// buttons wait meanwhile, a second press does nothing, and the card
     /// leaves once the write landed.
     func testAReminderLeavesTheStripOnlyOnceItsDoneLanded() async throws {
-        let id = try await pool.write { db -> Int64 in
-            try db.execute(sql: """
-                INSERT INTO reminders (message_ref, note, remind_at, status)
-                VALUES ('C1@1','call back','2000-01-01T00:00:00Z','pending')
-                """)
-            return db.lastInsertedRowID
-        }
+        // Reminder 1, due; Go's next feed once it is done.
+        let tower = try FeedCaseTransport.seeded("desktop_strip_reminder_done", pool: pool)
+        let id: Int64 = 1
         let strip = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
-        await strip.refresh()
+        await strip.followWriting(tower)
         XCTAssertEqual(strip.reminderRows.map(\.id), [id])
-        let held = HeldWriter(pool)
-        defer { held.release() }
+        // Hold the tower's answer, so the Done waits for it.
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        tower.actGate = { for await _ in gate { return } }
+        defer { open.finish() }
 
         let done = Task { await strip.markReminderDone(id) }
         _ = await eventually { strip.isWriting(reminder: id) }
         XCTAssertEqual(strip.reminderRows.map(\.id), [id], "the card stays while its write waits")
         await strip.markReminderDone(id)
-        held.release()
+        open.yield()
         await done.value
 
         XCTAssertFalse(strip.isWriting(reminder: id))
@@ -235,25 +199,17 @@ final class ChatStoresAsyncWriteTests: XCTestCase {
     /// A Done that cannot be written keeps the card, says why, and gives
     /// the card its buttons back.
     func testAFailedStripWriteKeepsTheCardAndReEnablesIt() async throws {
-        let id = try await pool.write { db -> Int64 in
-            try db.execute(sql: """
-                INSERT INTO reminders (message_ref, note, remind_at, status)
-                VALUES ('C1@1','call back','2000-01-01T00:00:00Z','pending')
-                """)
-            let id = db.lastInsertedRowID
-            try db.execute(sql: """
-                CREATE TRIGGER fail_reminder BEFORE UPDATE ON reminders
-                BEGIN SELECT RAISE(ABORT, 'disk full'); END
-                """)
-            return id
-        }
+        // Reminder 1, due; Go's next feed once it is done (never, here).
+        let tower = try FeedCaseTransport.seeded("desktop_strip_reminder_done", pool: pool)
+        let id: Int64 = 1
         let strip = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
-        await strip.refresh()
+        await strip.followWriting(tower)
+        tower.actRefusal = "Couldn't mark it done: the disk is full."
 
         await strip.markReminderDone(id)
 
         XCTAssertEqual(strip.reminderRows.map(\.id), [id], "the card stays")
-        XCTAssertNotNil(strip.lastError)
+        XCTAssertEqual(strip.rowErrors[.reminder(id)]?.message, "Couldn't mark it done: the disk is full.")
         XCTAssertFalse(strip.isWriting(reminder: id), "its buttons work again")
     }
 }

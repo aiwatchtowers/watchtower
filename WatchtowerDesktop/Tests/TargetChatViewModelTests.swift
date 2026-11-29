@@ -103,7 +103,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let reply = """
         Done — marked it done.
         ```watchtower-action
@@ -146,7 +146,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let draft = """
         Adding it.
         ```watchtower-action
@@ -188,7 +188,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let draft = """
         ```watchtower-action
         { "type": "add_sub_item", "text": "first draft", "mode": "execute", "reason": "owner instructed" }
@@ -222,7 +222,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService()
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
 
@@ -252,7 +252,7 @@ final class TargetChatViewModelTests: XCTestCase {
         defer { TestDatabase.cleanup(path: path) }
         let root = try makeTarget(manager, intent: "x")
         let current = try makeChild(manager, parent: root)
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let reply = """
         Closing the parent.
         ```watchtower-action
@@ -295,7 +295,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let reply = """
         Doing both.
         ```watchtower-action
@@ -342,7 +342,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(error: StubStreamError())
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: mock)
@@ -371,7 +371,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let reply = """
         I suggest we mark it done.
         ```watchtower-action
@@ -401,7 +401,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let reply = """
         Doing it.
         ```watchtower-action
@@ -466,7 +466,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -490,7 +490,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -515,7 +515,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -545,7 +545,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(eventSequence: [
             [.sessionID("s1"), .text("first reply"), .done],
             [.text("second reply"), .done]
@@ -576,15 +576,8 @@ final class TargetChatViewModelTests: XCTestCase {
         }
     }
 
-    private func waitForStreamEnd(_ chat: TargetChatViewModel, timeout: TimeInterval = 5) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while chat.isStreaming {
-            if Date() > deadline {
-                XCTFail("stream did not finish within \(timeout)s")
-                return
-            }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+    private func waitForStreamEnd(_ chat: TargetChatViewModel) async throws {
+        await untilObserved { !chat.isStreaming }
     }
 
     // MARK: - Approve all
@@ -593,7 +586,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -636,7 +629,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -662,7 +655,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -692,7 +685,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -725,7 +718,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService()
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
 
@@ -747,7 +740,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -783,7 +776,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -810,7 +803,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -879,7 +872,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         // The first turn stays open until released: a turn that streamed to
         // its end before the approval would take the follow-up itself.
         let mock = MockClaudeService(eventSequence: [
@@ -927,7 +920,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         // Every turn streams, then hangs until cancelled: the approval's write
         // is awaited (board #670), so a turn that ended on its own meanwhile
         // would take the follow-up itself.
@@ -949,11 +942,12 @@ final class TargetChatViewModelTests: XCTestCase {
         // Cancelling must not auto-start another turn to drain the queue.
         XCTAssertFalse(chat.isStreaming)
 
+        let promptsBefore = mock.prompts.count
         chat.inputText = "what now?"
         chat.send()
         await chat.engine.finished()
-        let asked = await waitForCondition { mock.prompts.contains { $0.hasSuffix("what now?") } }
-        XCTAssertTrue(asked)
+        await mock.untilCalls(promptsBefore + 1)
+        XCTAssertTrue(mock.prompts.contains { $0.hasSuffix("what now?") })
         chat.cancelStream()
         await chat.engine.finished()
 
@@ -967,7 +961,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: MockClaudeService())
 
@@ -994,7 +988,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         addTeardownBlock { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(events: [.text("Hello from Claude"), .done], thenAwaitsRelease: true)
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
         addTeardownBlock { @MainActor in
@@ -1019,7 +1013,7 @@ final class TargetChatViewModelTests: XCTestCase {
 
         XCTAssertEqual(notifications, 1, "the decision reports activity before the held follow-up ends")
         mock.release()
-        await fulfillment(of: [followUpEnded], timeout: 5)
+        await fulfillment(of: [followUpEnded])
         await chat.engine.finished()
         XCTAssertFalse(chat.isStreaming)
         XCTAssertEqual(notifications, 2, "the distinct completed follow-up reports one more activity")
@@ -1031,7 +1025,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         addTeardownBlock { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(events: [.text("Hello from Claude"), .done], thenAwaitsRelease: true)
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
         addTeardownBlock { @MainActor in
@@ -1060,7 +1054,7 @@ final class TargetChatViewModelTests: XCTestCase {
         }
         XCTAssertEqual(notifications, 1, "the decision reports activity before the held follow-up ends")
         mock.release()
-        await fulfillment(of: [followUpEnded], timeout: 5)
+        await fulfillment(of: [followUpEnded])
         await chat.engine.finished()
         XCTAssertFalse(chat.isStreaming)
         XCTAssertEqual(notifications, 2, "the distinct completed follow-up reports one more activity")
@@ -1071,7 +1065,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         addTeardownBlock { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(events: [.text("Hello from Claude"), .done], thenAwaitsRelease: true)
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
         addTeardownBlock { @MainActor in
@@ -1101,7 +1095,7 @@ final class TargetChatViewModelTests: XCTestCase {
 
         XCTAssertEqual(notifications, 1, "the decision reports activity before the held follow-up ends")
         mock.release()
-        await fulfillment(of: [followUpEnded], timeout: 5)
+        await fulfillment(of: [followUpEnded])
         await chat.engine.finished()
         XCTAssertFalse(chat.isStreaming)
         XCTAssertEqual(notifications, 2, "the distinct completed follow-up reports one more activity")
@@ -1113,7 +1107,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(eventSequence: [[.sessionID("s1"), .text("reply"), .done]])
         let chat = try makeChat(target: target, vm: vm, manager: manager,
                                 aiService: mock)
@@ -1146,7 +1140,7 @@ final class TargetChatViewModelTests: XCTestCase {
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
         let child = try makeChild(manager, parent: target)
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager)
 
         let action = ProposedAction(type: .addSubItem, reason: "fill checklist",
@@ -1172,7 +1166,7 @@ final class TargetChatViewModelTests: XCTestCase {
         defer { TestDatabase.cleanup(path: path) }
         let root = try makeTarget(manager, intent: "x")
         let current = try makeChild(manager, parent: root)
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: current, vm: vm, manager: manager)
 
         let action = ProposedAction(type: .updateStatus, reason: "parent done",
@@ -1192,7 +1186,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let root = try makeTarget(manager, intent: "x")
         let current = try makeChild(manager, parent: root)
         let sibling = try makeChild(manager, parent: root, text: "sibling task")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: current, vm: vm, manager: manager)
 
         let action = ProposedAction(type: .addSubItem, reason: "sneak",
@@ -1214,7 +1208,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager)
 
         let action = ProposedAction(type: .updateStatus, reason: "ghost",
@@ -1234,7 +1228,7 @@ final class TargetChatViewModelTests: XCTestCase {
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
         let child = try makeChild(manager, parent: target)
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager)
 
         let action = ProposedAction(type: .createChildTarget, reason: "deeper",
@@ -1257,7 +1251,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let target = try makeTarget(manager, intent: "x")
         let childA = try makeChild(manager, parent: target, text: "child A")
         let childB = try makeChild(manager, parent: target, text: "child B")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let chat = try makeChat(target: target, vm: vm, manager: manager)
 
         let msgID = UUID()
@@ -1287,7 +1281,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let root = try makeTarget(manager, intent: "big goal")
         let current = try makeChild(manager, parent: root, text: "current task")
         let child = try makeChild(manager, parent: current, text: "leaf task")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         await vm.addSubItem(child, text: "leaf item")
 
         let prompt = TargetChatViewModel.buildSystemPrompt(target: current, dbPool: manager.dbPool)
@@ -1384,13 +1378,13 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(events: [.text("ok"), .done])
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
         chat.inputText = "make a ticket"
         chat.send()
         await chat.engine.finished()
-        for _ in 0..<50 where chat.isStreaming { try await Task.sleep(for: .milliseconds(20)) }
+        await untilObserved { !chat.isStreaming }
 
         let firstToolMode = try XCTUnwrap(mock.toolModes.first)
         let mode = try XCTUnwrap(firstToolMode)
@@ -1408,7 +1402,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         // The stream ends only once the test released it: the turn's rows are
         // written off the main thread (board #670), so the proposal goes in
         // while the turn is still running.
@@ -1417,7 +1411,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let convID = try XCTUnwrap(fetchConversationID(manager, targetID: target.id))
         // An earlier row through the app's own pool proves the observation is live.
         try TestDatabase.insertAgentActionSync(manager.dbPool, conversationID: convID, turnID: "earlier")
-        for _ in 0..<50 where chat.actionFeed.rows.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        await untilObserved { !chat.actionFeed.rows.isEmpty }
         XCTAssertEqual(chat.actionFeed.rows.count, 1)
 
         chat.inputText = "file a ticket"
@@ -1427,7 +1421,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let otherPool = try DatabasePool(path: path)
         try TestDatabase.insertAgentActionSync(otherPool, conversationID: convID, turnID: turnID)
         mock.release()
-        for _ in 0..<50 where chat.isStreaming { try await Task.sleep(for: .milliseconds(20)) }
+        await untilObserved { !chat.isStreaming }
 
         XCTAssertEqual(chat.actionFeed.cards(forTurn: turnID).count, 1,
                        "finishStream must refetch — the observation never sees the subprocess's insert")
@@ -1442,13 +1436,13 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(events: [.text("ok"), .done])
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock, toolsAvailable: false)
         chat.inputText = "make a ticket"
         chat.send()
         await chat.engine.finished()
-        for _ in 0..<50 where chat.isStreaming { try await Task.sleep(for: .milliseconds(20)) }
+        await untilObserved { !chat.isStreaming }
 
         XCTAssertEqual(mock.toolModes, [nil])
         let firstSystemPrompt = try XCTUnwrap(mock.systemPrompts.first)
@@ -1468,7 +1462,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let ai = MockClaudeService(events: [], thenHangs: true)
         let center = EmbeddedChatCenter(gate: EmbeddedStreamGate(limit: 1)) { spec, gate in
             makeSurfaceEngine(spec, dbPool: manager.dbPool, ai: ai, gate: gate)
@@ -1507,7 +1501,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(events: [.sessionID("s1"), .text("reply")], thenAwaitsRelease: true)
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
         let card = TargetActionCard(messageID: UUID(),
@@ -1534,7 +1528,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let reply = """
         Here is a step.
         ```watchtower-action
@@ -1559,7 +1553,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let block = """
         ```watchtower-action
         { "type": "update_status", "status": "done", "mode": "execute", "reason": "owner instructed" }
@@ -1609,7 +1603,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(eventSequence: [
             addSubItemReply(reason: "owner instructed"),
             addSubItemReply(reason: "as the owner asked")
@@ -1661,7 +1655,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(eventSequence: [addSubItemReply(reason: "r"), addSubItemReply(reason: "r")])
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
         try await failReplySaves(manager)
@@ -1690,7 +1684,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let reply = """
         ```watchtower-action
         { "type": "update_status", "mode": "execute", "reason": "owner instructed" }
@@ -1716,7 +1710,7 @@ final class TargetChatViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let mock = MockClaudeService(events: [], thenAwaitsRelease: true)
         let chat = try makeChat(target: target, vm: vm, manager: manager, aiService: mock)
         let convID = try XCTUnwrap(fetchConversationID(manager, targetID: target.id))
@@ -1765,7 +1759,7 @@ extension TargetChatViewModelTests {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         defer { ProviderCatalogFixture.seedShared() }
         for (provider, tools) in [("claude", true), ("codex", true), ("ollama", false)] {
             AIModelCatalog.shared.replaceProviders([])
@@ -1794,7 +1788,7 @@ extension TargetChatViewModelTests {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
-        let vm = TargetsViewModel(dbManager: manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         defer { ProviderCatalogFixture.seedShared() }
         AIModelCatalog.shared.replaceProviders([])
         let mock = MockClaudeService(eventSequence: [[.text("one"), .done], [.text("two"), .done]], thenAwaitsRelease: true)
@@ -1810,7 +1804,8 @@ extension TargetChatViewModelTests {
 
         chat.inputText = "first"
         chat.send()
-        let started = await eventually { mock.toolModes.count == 1 }
+        await mock.untilCalls(1)
+        let started = mock.toolModes.count == 1
         XCTAssertTrue(started)
         XCTAssertTrue(chat.isStreaming)
         ProviderCatalogFixture.seedShared() // the read lands mid-turn
@@ -1818,14 +1813,16 @@ extension TargetChatViewModelTests {
         XCTAssertTrue(chat.isStreaming, "the running turn is not touched")
         mock.release()
         await chat.engine.finished()
-        let idle = await eventually { !chat.isStreaming }
+        await untilObserved { !chat.isStreaming }
+        let idle = !chat.isStreaming
         XCTAssertTrue(idle)
         XCTAssertNil(chat.errorMessage)
         XCTAssertNil(mock.toolModes[0], "the first turn ran draft-only")
 
         chat.inputText = "second"
         chat.send()
-        let second = await eventually { mock.toolModes.count == 2 }
+        await mock.untilCalls(2)
+        let second = mock.toolModes.count == 2
         XCTAssertTrue(second, "the second turn reached the provider")
         XCTAssertNotNil(mock.toolModes.count == 2 ? mock.toolModes[1] : nil, "the next turn carries the tools")
         await chat.engine.finished()

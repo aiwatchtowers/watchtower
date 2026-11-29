@@ -167,6 +167,14 @@ type sessionPayload struct {
 	// permission card and Interrupt by it. A record from a Mac older than
 	// the key has none, and the phone keeps that Mac's Claude-only rule.
 	Phone sessionagent.PhoneCaps `json:"phone"`
+	// Folder is the name of the bench folder the session was started in,
+	// only on a bench of more than one live folder (spec 2026-11-18 §6.14);
+	// absent otherwise, and from a Mac older than the key.
+	Folder *string `json:"folder,omitempty"`
+	// ParentSessionID is the session that started this one as a
+	// sub-session; absent for a top-level one. The phone lists
+	// sub-sessions flat, as "from #<id>".
+	ParentSessionID *int64 `json:"parent_session_id,omitempty"`
 }
 
 // publishedSession is one session of the window with its resolved state.
@@ -175,6 +183,8 @@ type publishedSession struct {
 	agent                   agentkind.Kind
 	title                   string
 	targetID                *int64
+	parentID                *int64
+	folder                  *string // the folder's name on a bench of several live folders
 	createdAt, lastActiveAt string
 	finishSummary           string
 	state                   sessionState
@@ -231,7 +241,8 @@ func (s *TerminalSessionSource) payload(p publishedSession, closedAsks int) sess
 		ClosedAsks:    closedAsks,
 		FinishSummary: finish, FinishSummaryClipped: finishClipped,
 		AgentError: agentErr, AgentErrorClipped: agentErrClipped,
-		Phone: sessionagent.CapsOf(string(p.agent)).Phone(),
+		Phone:  sessionagent.CapsOf(string(p.agent)).Phone(),
+		Folder: p.folder, ParentSessionID: p.parentID,
 	}
 	if st.notWatched() {
 		issue, help := st.watchIssue, watchHelp(st.watchIssue)
@@ -255,8 +266,8 @@ func (s *TerminalSessionSource) payload(p publishedSession, closedAsks int) sess
 }
 
 // counts is the workbench slice's session_counts over the published
-// sessions: working counts working, running and agents working (all green),
-// waiting counts waiting on an ask and ready to check, not_running counts
+// sessions: working counts working, running, agents working and spec review
+// (all green, #1945), waiting counts waiting on an ask and ready to check, not_running counts
 // not started.
 func (s *TerminalSessionSource) counts(ctx context.Context, tx *sql.Tx) (map[int64]sessionCounts, error) {
 	published, err := s.published(ctx, tx)
@@ -267,7 +278,7 @@ func (s *TerminalSessionSource) counts(ctx context.Context, tx *sql.Tx) (map[int
 	for _, p := range published {
 		c := out[p.workbenchID]
 		switch p.state.kind {
-		case kindWorking, kindRunning, kindBackground:
+		case kindWorking, kindRunning, kindBackground, kindSpecReview, kindSubSessionsWorking:
 			c.Working++
 		case kindWaitingOnAsk, kindReadyToCheck:
 			c.Waiting++
@@ -299,40 +310,60 @@ func (s *TerminalSessionSource) published(ctx context.Context, tx *sql.Tx) ([]pu
 	for _, r := range refs {
 		workbenches[r.id] = true
 	}
+	folders, err := readBenchFolders(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	live := s.o.Liveness()
 	hidden, over := s.o.View()
 	now := s.o.Now()
 	seen := map[int64]int{}
-	var out []publishedSession
+	// A row is resolved once every row is read: a parent's state needs its
+	// live sub-sessions (Row.LiveChildren, spec 2026-11-18 §6.5), counted
+	// over every agent row of the scan — published or not.
+	type pending struct {
+		p          publishedSession
+		row        sessionstate.Row
+		agentError string
+		watchIssue string
+		oldest     *int64
+	}
+	var rows []pending
+	liveChildren := map[int64]int{}
 	err = scanRows(ctx, tx, `
-SELECT s.id, s.project_id, s.kind, s.title, s.target_id, s.created_at, s.last_active_at,
-       s.agent_state, s.agent_state_at, s.finished_at, s.finish_summary, s.agent_failed_at, s.agent_error,
+SELECT s.id, s.project_id, s.kind, s.title, s.target_id, s.created_at, s.last_active_at, s.parent_session_id,
+       s.workbench_folder_id, s.agent_state, s.agent_state_at, s.finished_at, s.finish_summary, s.agent_failed_at, s.agent_error,
        s.agent_background, s.agent_background_at, s.agent_background_shells, COALESCE(s.agent_watch_issue, ''),
        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND `+askVisible+`),
        (SELECT MIN(a.id) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND `+askVisible+`),
        (SELECT COUNT(*) FROM owner_asks a
         WHERE a.session_id = s.id AND a.status = 'open' AND `+askVisible+` AND a.kind = 'question'),
        (SELECT COUNT(*) FROM owner_asks a
-        WHERE a.session_id = s.id AND a.status = 'open' AND `+askVisible+` AND a.kind = 'review')
+        WHERE a.session_id = s.id AND a.status = 'open' AND `+askVisible+` AND a.kind = 'review'),
+       `+db.SpecLoopRoundSQL("s.id")+`
 FROM terminal_sessions s
-WHERE s.project_id IS NOT NULL AND s.kind IN `+agentkind.SQLKinds()+`
+WHERE s.project_id IS NOT NULL AND s.kind IN `+agentkind.SQLKinds()+` AND s.`+db.NotDeletingSQL+`
 ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		var (
 			p                            publishedSession
 			kind, agentError, watchIssue string
-			target, oldest               sql.NullInt64
+			target, oldest, parent       sql.NullInt64
+			folderID                     sql.NullInt64
 			row                          sessionstate.Row
 		)
-		if err := r.Scan(&p.id, &p.workbenchID, &kind, &p.title, &target, &p.createdAt, &p.lastActiveAt,
-			&row.AgentState, &row.AgentStateAt, &row.FinishedAt, &p.finishSummary, &row.AgentFailedAt, &agentError,
+		if err := r.Scan(&p.id, &p.workbenchID, &kind, &p.title, &target, &p.createdAt, &p.lastActiveAt, &parent,
+			&folderID, &row.AgentState, &row.AgentStateAt, &row.FinishedAt, &p.finishSummary, &row.AgentFailedAt, &agentError,
 			&row.AgentBackground, &row.AgentBackgroundAt, &row.AgentBackgroundShells, &watchIssue,
-			&row.OpenAsks, &oldest, &row.OpenQuestionAsks, &row.OpenReviewAsks); err != nil {
+			&row.OpenAsks, &oldest, &row.OpenQuestionAsks, &row.OpenReviewAsks, &row.SpecReviewRound); err != nil {
 			return err
+		}
+		start, isLive := live.Runs[p.id]
+		if isLive && parent.Valid {
+			liveChildren[parent.Int64]++
 		}
 		if !workbenches[p.workbenchID] || hidden[p.id] {
 			return nil
 		}
-		start, isLive := live.Runs[p.id]
 		rank := seen[p.workbenchID]
 		seen[p.workbenchID] = rank + 1
 		if rank >= newestSessionsPerWorkbench && !isLive {
@@ -340,6 +371,8 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		}
 		p.agent, _ = agentkind.Parse(kind)
 		p.targetID = nullInt(target)
+		p.parentID = nullInt(parent)
+		p.folder = folders.label(p.workbenchID, folderID)
 		row.ID, row.Kind = p.id, kind
 		if so, ok := over[p.id]; ok {
 			row.DisplayOver = so.holds(start, isLive, row.AgentBackgroundAt)
@@ -347,16 +380,79 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		if isLive {
 			row.RunStartedAt = db.AgentStateStamp(start)
 		}
-		p.state = resolveState(row, now, agentError, nullInt(oldest))
-		p.state.watchIssue = watchIssue
-		p.stateAt = stateAt(row, p.state)
-		out = append(out, p)
+		rows = append(rows, pending{p: p, row: row, agentError: agentError, watchIssue: watchIssue, oldest: nullInt(oldest)})
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions: %w", err)
 	}
+	out := make([]publishedSession, 0, len(rows))
+	for _, r := range rows {
+		p := r.p
+		r.row.LiveChildren = liveChildren[p.id]
+		p.state = resolveState(r.row, now, r.agentError, r.oldest)
+		p.state.watchIssue = r.watchIssue
+		p.stateAt = stateAt(r.row, p.state)
+		out = append(out, p)
+	}
 	return out, nil
+}
+
+// benchFolders is every bench's live folders: a session row names its
+// folder only on a bench of more than one (the Desktop's
+// SessionNestingPresentation.folderLabel).
+type benchFolders map[int64]struct {
+	names map[int64]string // live folder id -> name
+	home  string           // the home folder's name: a row with no folder is in it
+}
+
+func readBenchFolders(ctx context.Context, tx *sql.Tx) (benchFolders, error) {
+	out := benchFolders{}
+	// The home folder is the live row at the bench's folder_path; failing
+	// that the lowest position (db.HomeFolder, without a removed one).
+	err := scanRows(ctx, tx, `
+SELECT f.workbench_id, f.id, f.name, (f.folder_path = p.folder_path COLLATE NOCASE)
+FROM workbench_folders f JOIN projects p ON p.id = f.workbench_id
+WHERE f.removed_at IS NULL
+ORDER BY f.workbench_id, f.position, f.id`, nil, func(r *sql.Rows) error {
+		var wb, id int64
+		var name string
+		var isHome bool
+		if err := r.Scan(&wb, &id, &name, &isHome); err != nil {
+			return err
+		}
+		b := out[wb]
+		if b.names == nil {
+			b.names = map[int64]string{}
+		}
+		b.names[id] = name
+		if isHome || b.home == "" {
+			b.home = name
+		}
+		out[wb] = b
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the bench folders: %w", err)
+	}
+	return out, nil
+}
+
+// label is the folder name a session row of workbench wb shows; nil on a
+// bench of one folder, and for a folder the bench no longer holds.
+func (b benchFolders) label(wb int64, folder sql.NullInt64) *string {
+	f := b[wb]
+	if len(f.names) < 2 {
+		return nil
+	}
+	if !folder.Valid {
+		return &f.home
+	}
+	name, ok := f.names[folder.Int64]
+	if !ok {
+		return nil
+	}
+	return &name
 }
 
 // stateAt is TerminalSessionSlice.stateAt: the trusted hook stamp, else a
@@ -378,7 +474,7 @@ func closedAskCounts(ctx context.Context, tx *sql.Tx) (map[int64]int, error) {
 	out := map[int64]int{}
 	err := scanRows(ctx, tx, `
 SELECT a.session_id, COUNT(*) FROM owner_asks a
-JOIN terminal_sessions s ON s.id = a.session_id AND s.project_id = a.project_id
+JOIN terminal_sessions s ON s.id = a.session_id AND s.project_id = a.project_id AND s.`+db.NotDeletingSQL+`
 WHERE a.status != 'open' AND `+askVisible+`
 GROUP BY a.session_id`, nil, func(r *sql.Rows) error {
 		var id int64
@@ -409,6 +505,10 @@ const (
 	kindFinished
 	kindBackground
 	kindReadyToCheck
+	kindSpecReview // an ask in the spec review author loop, turn over (#1945)
+	// kindSubSessionsWorking: turn over while sub-sessions of it are live
+	// (PROJ-11, spec 2026-11-18 §6.5).
+	kindSubSessionsWorking
 )
 
 // sessionState is SessionSwitcherPresentation.State: the resolved kind with
@@ -418,6 +518,7 @@ type sessionState struct {
 	live                     bool
 	openAsks                 int
 	openQuestion, openReview int
+	specRound                int    // spec review round of kindSpecReview
 	err                      string // agent_error of a failed turn
 	oldestAskID              *int64 // nil without open asks
 	agents                   int    // background agents of a background session
@@ -449,7 +550,7 @@ func (st sessionState) notWatched() bool { return st.kind == kindWorking && st.w
 func resolveState(r sessionstate.Row, now time.Time, agentError string, oldest *int64) sessionState {
 	st := sessionState{
 		live: r.RunStartedAt != "", openAsks: r.OpenAsks,
-		openQuestion: r.OpenQuestionAsks, openReview: r.OpenReviewAsks,
+		openQuestion: r.OpenQuestionAsks, openReview: r.OpenReviewAsks, specRound: r.SpecReviewRound,
 	}
 	if r.OpenAsks > 0 {
 		st.oldestAskID = oldest
@@ -480,6 +581,10 @@ func resolveState(r sessionstate.Row, now time.Time, agentError string, oldest *
 		st.kind = kindReadyToCheck
 	case sessionstate.StateFinished:
 		st.kind = kindFinished
+	case sessionstate.StateSpecReview:
+		st.kind = kindSpecReview
+	case sessionstate.StateSubSessionsWorking:
+		st.kind = kindSubSessionsWorking
 	}
 	return st
 }
@@ -493,11 +598,11 @@ func (st sessionState) asksAreOnlyReviews() bool {
 	return st.asksAreOnlyChecks() && st.openReview == st.openAsks
 }
 
-// wireKind is TerminalSessionSlice.wire(kind): agents working has no wire
-// kind of its own and goes out as working.
+// wireKind is TerminalSessionSlice.wire(kind): agents working and
+// sub-sessions working have no wire kind of their own and go out as working.
 func (st sessionState) wireKind() string {
 	switch st.kind {
-	case kindWorking, kindBackground:
+	case kindWorking, kindBackground, kindSubSessionsWorking:
 		return "working"
 	case kindRunning:
 		return "running"
@@ -511,6 +616,8 @@ func (st sessionState) wireKind() string {
 		return "finished"
 	case kindStopped:
 		return "stopped"
+	case kindSpecReview:
+		return "spec_review"
 	case kindFailed:
 		return "failed"
 	case kindNotStarted:
@@ -521,7 +628,7 @@ func (st sessionState) wireKind() string {
 // tone is SessionStatePresentation.color.
 func (st sessionState) tone() string {
 	switch st.kind {
-	case kindWorking, kindRunning, kindBackground:
+	case kindWorking, kindRunning, kindBackground, kindSpecReview, kindSubSessionsWorking:
 		return "green"
 	case kindWaitingOnAsk, kindNeedsApproval:
 		return "orange"
@@ -568,6 +675,10 @@ func (st sessionState) glyph() string {
 		return "checkmark"
 	case kindStopped:
 		return "pause.fill"
+	case kindSpecReview:
+		return "doc.text.magnifyingglass"
+	case kindSubSessionsWorking:
+		return "hourglass"
 	case kindFailed:
 		return "exclamationmark"
 	case kindRunning, kindNotStarted:
@@ -604,6 +715,13 @@ func (st sessionState) caption() string {
 		return "Finished"
 	case kindStopped:
 		return "Idle"
+	case kindSubSessionsWorking:
+		return "Sub-sessions working"
+	case kindSpecReview:
+		if st.specRound > 0 {
+			return "Spec review · round " + strconv.Itoa(st.specRound)
+		}
+		return "Spec review"
 	case kindBackground:
 		agents := "Agents working"
 		switch {

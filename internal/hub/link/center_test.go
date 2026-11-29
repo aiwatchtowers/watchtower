@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,8 @@ import (
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
+	"watchtower/internal/hub/transport"
+	"watchtower/internal/hub/transport/memfake"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/logcanary"
 )
@@ -44,11 +48,23 @@ const (
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigWithHubID(t, "")
+}
+
+// newRigWithHubID is newRig over a sidecar that already stores hubID as its
+// hub_id ("" = none: the keyring makes one), the way an adopted hub does.
+func newRigWithHubID(t *testing.T, hubID string) *rig {
+	t.Helper()
 	st, err := state.Open(filepath.Join(t.TempDir(), "hub"))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	if hubID != "" {
+		if err := st.SetMeta(state.MetaHubID, hubID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	id, err := identity.New()
 	if err != nil {
 		t.Fatal(err)
@@ -193,27 +209,35 @@ func (r *rig) keybox(p phone) (wire.Keybox, bool) {
 		if !strings.EqualFold(kb.Grant.DeviceID, p.id.String()) {
 			continue
 		}
-		payload, err := wire.Marshal(kb)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		rec, err := secure.NewSealer(r.kr).Keybox("data", p.id, payload)
-		if err != nil {
-			r.t.Fatalf("seal keybox: %v", err)
-		}
-		hub := r.kr.HubID()
-		_, f, err := secure.OpenHPKE(rec.Envelope(), secure.ClassKeybox, p.kx, secure.KeyboxInfo(hub, p.id),
-			secure.Context{Zone: secure.ZoneData, WireName: rec.WireName()}, r.kr.Signer().Public().(ed25519.PublicKey))
-		if err != nil {
-			r.t.Fatalf("the phone cannot open its keybox: %v", err)
-		}
-		var out wire.Keybox
-		if err := json.Unmarshal(f.Payload, &out); err != nil {
-			r.t.Fatal(err)
-		}
-		return out, true
+		return r.openAsPhone(p, kb, nil), true
 	}
 	return wire.Keybox{}, false
+}
+
+// openAsPhone seals kb as the hub's Sealer does (to: the recipient, nil
+// looks it up now) and opens it with p's key, the hub's signature checked;
+// the test fails when p cannot open it.
+func (r *rig) openAsPhone(p phone, kb wire.Keybox, to *ecdh.PublicKey) wire.Keybox {
+	r.t.Helper()
+	payload, err := wire.Marshal(kb)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	rec, err := secure.NewSealer(r.kr).KeyboxTo("data", p.id, payload, to)
+	if err != nil {
+		r.t.Fatalf("seal keybox: %v", err)
+	}
+	hub := r.kr.HubID()
+	_, f, err := secure.OpenHPKE(rec.Envelope(), secure.ClassKeybox, p.kx, secure.KeyboxInfo(hub, p.id),
+		secure.Context{Zone: secure.ZoneData, WireName: rec.WireName()}, r.kr.Signer().Public().(ed25519.PublicKey))
+	if err != nil {
+		r.t.Fatalf("the phone cannot open its keybox: %v", err)
+	}
+	var out wire.Keybox
+	if err := json.Unmarshal(f.Payload, &out); err != nil {
+		r.t.Fatal(err)
+	}
+	return out
 }
 
 func (r *rig) mustKeybox(p phone) wire.Keybox {
@@ -908,6 +932,33 @@ func TestEveryGrantAnnouncesOrderedActionsAndTransports(t *testing.T) {
 	}
 }
 
+// TestCodesAndGrantsSpellTheHubIDAsStored (#1746): an adopted hub's phones
+// stored the Swift hub's lowercase hub_id and compare a grant's hub_id with
+// it as text, and a phone linking later names the CloudKit zones after its
+// code's: both carry hub_id as stored, never re-spelled uppercase.
+func TestCodesAndGrantsSpellTheHubIDAsStored(t *testing.T) {
+	const stored = "0a1b2c3d-4e5f-4a6b-8c7d-8e9fa0b1c2d3"
+	r := newRigWithHubID(t, stored)
+	if r.kr.HubIDText() != stored || r.kr.HubID().String() != strings.ToUpper(stored) {
+		t.Fatalf("keyring hub id %q / %s", r.kr.HubIDText(), r.kr.HubID())
+	}
+	p, _, err := r.c.Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.HubID != stored {
+		t.Errorf("the code carries hub_id %q, want %q", p.HubID, stored)
+	}
+	r.confirmLinked(newPhone(t))
+	grants, err := r.c.Grants()
+	if err != nil || len(grants) != 1 {
+		t.Fatalf("grants %+v %v", grants, err)
+	}
+	if grants[0].HubID != stored {
+		t.Errorf("the grant carries hub_id %q, want %q", grants[0].HubID, stored)
+	}
+}
+
 func TestGrantsKeepEveryLinkedPhoneAndCapTheRest(t *testing.T) {
 	r := newRig(t)
 	for range MaxGrantRecords + 2 {
@@ -991,6 +1042,16 @@ func TestConfirmOnAReplacedRequestIsCodeChanged(t *testing.T) {
 	}
 }
 
+// unlinkWaitsOnTheCenter: a goroutine's Center.unlink waits in the
+// center's mutex Lock.
+func unlinkWaitsOnTheCenter() bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	return unlinkWaitRE.Match(buf)
+}
+
+var unlinkWaitRE = regexp.MustCompile(`sync\.\(\*Mutex\)\.Lock[^\n]*\n[^\n]*\nwatchtower/internal/hub/link\.\(\*Center\)\.unlink\(`)
+
 // An Unlink while Keyboxes is between its device read and its key read
 // waits for it: the unlinked phone never gets the epoch its unlink begins.
 func TestKeyboxesNeverSealTheUnlinkEpochToTheUnlinkedPhone(t *testing.T) {
@@ -1002,8 +1063,24 @@ func TestKeyboxesNeverSealTheUnlinkEpochToTheUnlinkedPhone(t *testing.T) {
 	done := make(chan error, 1)
 	r.c.beforeKeys = func() {
 		r.c.beforeKeys = nil
-		go func() { done <- r.c.Unlink(a.id.String()) }()
-		time.Sleep(50 * time.Millisecond) // time enough for an unlocked Unlink to rotate
+		unlinked := make(chan error, 1)
+		go func() { unlinked <- r.c.Unlink(a.id.String()) }()
+		// Until the Unlink either waits on the center's mutex (its first
+		// step: seen in its stack, no clock involved) or, unlocked, has run
+		// to its end (its rotation then shows in the boxes below).
+		for {
+			select {
+			case err := <-unlinked:
+				done <- err
+				return
+			default:
+			}
+			if unlinkWaitsOnTheCenter() {
+				go func() { done <- <-unlinked }()
+				return
+			}
+			runtime.Gosched()
+		}
 	}
 	boxes, err := r.c.Keyboxes()
 	if err != nil {
@@ -1025,10 +1102,11 @@ func TestKeyboxesNeverSealTheUnlinkEpochToTheUnlinkedPhone(t *testing.T) {
 	}
 }
 
-// A linked phone that scans a new QR waits for the owner like any phone, but
-// its keybox stays the linked one (the Swift DeviceGrantSlice: linked rows
-// first, a phone appears once), with its keys and no confirm nonce.
-func TestALinkedPhoneRescanningKeepsItsLinkedKeybox(t *testing.T) {
+// A phone the hub still lists as linked that ended its own link (Forget, a
+// reinstall) and scans a new QR waits for the owner like any phone, and
+// its keybox is the waiting one (#1127: it shows the compare code), with no
+// keys until the owner confirms; a phone still appears once.
+func TestALinkedPhoneRescanningReadsItsWaitingKeybox(t *testing.T) {
 	r := newRig(t)
 	a := newPhone(t)
 	r.confirmLinked(a)
@@ -1040,7 +1118,7 @@ func TestALinkedPhoneRescanningKeepsItsLinkedKeybox(t *testing.T) {
 		t.Fatalf("waiting %v", ids)
 	}
 	kb := r.mustKeybox(a)
-	if !kb.Grant.Linked || kb.Keys == nil || kb.Grant.ConfirmNonce != nil || kb.Grant.AwaitingConfirmation != nil {
+	if kb.Grant.Linked || kb.Keys != nil || kb.Grant.ConfirmNonce == nil || kb.Grant.AwaitingConfirmation == nil {
 		t.Errorf("keybox %+v", kb)
 	}
 	grants, err := r.c.Grants()
@@ -1060,17 +1138,7 @@ func TestPublishCallbackMayReadKeyboxes(t *testing.T) {
 		}
 		reads++
 	}
-	// The pairing runs here; a watchdog only waits. A deadlock never returns,
-	// so the watchdog ends the run with a panic naming it.
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			panic("TestPublishCallbackMayReadKeyboxes: a Publish callback reading Keyboxes deadlocked")
-		}
-	}()
+	// A deadlock never returns: go test -timeout ends the run with its stacks.
 	a, b := newPhone(t), newPhone(t)
 	code := r.issue()
 	r.handle(a, code.Nonce)
@@ -1372,5 +1440,186 @@ func TestSecondPhoneIndependentOffers(t *testing.T) {
 	}
 	if got := r.zoneKeybox(b); got.Keys != nil {
 		t.Fatalf("b out of the zone still has keys: %+v", got.Keys)
+	}
+}
+
+// #1127 review: a linked keybox (with the epoch keys) read before a re-link's
+// hello lands is sealed, after it, to the key it was read with — the link's —
+// never to the hello's unconfirmed key.
+func TestALinkedKeyboxReadBeforeARelinkIsSealedToTheLink(t *testing.T) {
+	r := newRig(t)
+	a := newPhone(t)
+	r.confirmLinked(a)
+	boxes, err := r.c.Keyboxes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb := r.keyboxIn(boxes, a)
+	if !kb.Grant.Linked || kb.Keys == nil || kb.To == nil {
+		t.Fatalf("captured %+v (keys %v, to %v)", kb.Grant, kb.Keys != nil, kb.To != nil)
+	}
+	again := phoneWith(t, a.sig)
+	code := r.issue()
+	if got := r.handle(again, code.Nonce); got.Code == "" { // lands between the read and the seal
+		t.Fatalf("re-link not waiting: %+v", got)
+	}
+	payload, err := wire.Marshal(kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := secure.NewSealer(r.kr).KeyboxTo("data", a.id, payload, kb.To)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := r.kr.HubID()
+	open := func(p phone) error {
+		_, _, err := secure.OpenHPKE(rec.Envelope(), secure.ClassKeybox, p.kx, secure.KeyboxInfo(hub, p.id),
+			secure.Context{Zone: secure.ZoneData, WireName: rec.WireName()}, r.kr.Signer().Public().(ed25519.PublicKey))
+		return err
+	}
+	if err := open(again); err == nil {
+		t.Fatal("the hello's unconfirmed key opens a keybox with the epoch keys")
+	}
+	if err := open(a); err != nil {
+		t.Fatalf("the link's key cannot open it: %v", err)
+	}
+}
+
+// sasEvent drains c's events up to the next sas.
+func sasEvent(t *testing.T, c *Center) PairEvent {
+	t.Helper()
+	for {
+		select {
+		case ev := <-c.Events():
+			if ev.Kind == EventSAS {
+				return ev
+			}
+		default:
+			t.Fatal("no sas event")
+		}
+	}
+}
+
+// #2191: the sas event says whether the hello came through a Relay pairing
+// slot (no iCloud user behind it). A CloudKit hello is never over Relay,
+// even one carrying the phone's relay device id (a paying phone's).
+func TestASASOverAPairingSlotSaysOverRelay(t *testing.T) {
+	t.Run("slot", func(t *testing.T) {
+		r := newRig(t)
+		f := memfake.New(transport.KindRelay, r.clock)
+		code := r.issue()
+		p := newPhone(t)
+		r.writeHello(f, "slot1", p, code.Nonce, withRelayProof(newRelayKey(t), r.kr.HubID(), p))
+		if err := r.c.OnPairingOpened(context.Background(), f, "slot1"); err != nil {
+			t.Fatal(err)
+		}
+		if ev := sasEvent(t, r.c); !ev.OverRelay || ev.MovesToRelay || ev.DeviceID != p.id.String() {
+			t.Fatalf("a slot hello's sas: %+v", ev)
+		}
+	})
+	t.Run("slot without a relay id", func(t *testing.T) {
+		r := newRig(t)
+		f := memfake.New(transport.KindRelay, r.clock)
+		code := r.issue()
+		p := newPhone(t)
+		r.writeHello(f, "slot1", p, code.Nonce)
+		if err := r.c.OnPairingOpened(context.Background(), f, "slot1"); err != nil {
+			t.Fatal(err)
+		}
+		if ev := sasEvent(t, r.c); ev.OverRelay {
+			t.Fatalf("a slot hello without a relay id: %+v", ev)
+		}
+	})
+	for _, scope := range []string{wire.ScopePrivate, wire.ScopeShared} {
+		t.Run("cloudkit "+scope, func(t *testing.T) {
+			r := newCKRig(t)
+			code := r.issueCK()
+			p := newPhone(t)
+			edits := []func(*wire.DeviceHello){withRelayID(relayID(t))}
+			if scope == wire.ScopeShared {
+				r.s.join("_phone-acme")
+				edits = append(edits, sharedHello("_phone-acme"))
+			}
+			if got, err := r.ckHello(p, code.Nonce, edits...); err != nil || got.Code == "" {
+				t.Fatalf("hello not waiting: %+v %v", got, err)
+			}
+			if ev := sasEvent(t, r.c); ev.OverRelay || ev.MovesToRelay {
+				t.Fatalf("a CloudKit hello's sas: %+v", ev)
+			}
+		})
+	}
+}
+
+// #2191 review: a confirm names the request the owner was shown. A
+// replacement keeps its device id but draws a new confirm nonce, so the
+// old request id is refused code_changed even with the code the request
+// shows now (a replacement that drew the same code), and the current one
+// links.
+func TestAConfirmForAReplacedRequestIDIsCodeChanged(t *testing.T) {
+	r := newRig(t)
+	code := r.issue()
+	_, sig, _ := ed25519.GenerateKey(rand.Reader)
+	first, second := phoneWith(t, sig), phoneWith(t, sig)
+	old := r.handle(first, code.Nonce)
+	current := r.handle(second, code.Nonce)
+	if old.Request == "" || current.Request == "" || old.Request == current.Request {
+		t.Fatalf("request ids: %q then %q", old.Request, current.Request)
+	}
+	// The sas events in order: the first request's, then the replacement's.
+	for _, want := range []Pending{old, current} {
+		if ev := sasEvent(t, r.c); ev.Code != want.Code || ev.Request != want.Request {
+			t.Fatalf("sas (%q, %q), want (%q, %q)", ev.Code, ev.Request, want.Code, want.Request)
+		}
+	}
+	// The pending snapshot names the same request the sas carried.
+	pending, err := r.c.PendingLinks()
+	if err != nil || len(pending) != 1 || pending[0].Request != current.Request || pending[0].Code != current.Code {
+		t.Fatalf("pending links %+v, %v: want request %q", pending, err, current.Request)
+	}
+	device := second.id.String()
+	// A stale window's no names the old request: it refuses nothing newer.
+	if _, err := r.c.ConfirmRequest(device, "", old.Request, false); !errors.Is(err, ErrCodeChanged) {
+		t.Fatalf("a no for the replaced request: %v", err)
+	}
+	if pending, err := r.c.PendingLinks(); err != nil || len(pending) != 1 {
+		t.Fatalf("a stale no refused the waiting request: %+v, %v", pending, err)
+	}
+	if _, err := r.c.ConfirmRequest(device, current.Code, old.Request, true); !errors.Is(err, ErrCodeChanged) {
+		t.Fatalf("a yes for the replaced request: %v", err)
+	}
+	if r.linked(second) {
+		t.Fatal("linked a request the owner was not shown")
+	}
+	if _, err := r.c.ConfirmRequest(device, current.Code, current.Request, true); err != nil {
+		t.Fatal(err)
+	}
+	if !r.linked(second) {
+		t.Fatal("not linked on the current request")
+	}
+}
+
+// A no naming the waiting request refuses it; a no naming none refuses
+// whichever request waits, as before request ids.
+func TestANoRefusesTheRequestItNamesOrTheOneWaiting(t *testing.T) {
+	for name, named := range map[string]bool{"named": true, "without request": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			code := r.issue()
+			p := newPhone(t)
+			waiting := r.handle(p, code.Nonce)
+			request := ""
+			if named {
+				request = waiting.Request
+			}
+			if _, err := r.c.ConfirmRequest(p.id.String(), "", request, false); err != nil {
+				t.Fatal(err)
+			}
+			if pending, err := r.c.PendingLinks(); err != nil || len(pending) != 0 {
+				t.Fatalf("the no left %+v, %v", pending, err)
+			}
+			if r.linked(p) {
+				t.Fatal("a no linked the phone")
+			}
+		})
 	}
 }

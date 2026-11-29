@@ -55,6 +55,10 @@ type Message struct {
 	Subtype    string
 	Permalink  string
 	TSUnix     float64
+	// SyncedAt is when the row was first stored (unix seconds), written on
+	// insert only: an upsert of an existing row never moves it. 0 means
+	// unstamped, which the Slack detectors read as the post time (TSUnix).
+	SyncedAt float64
 }
 
 // Reaction represents a reaction on a Slack message.
@@ -407,6 +411,16 @@ type ChannelSettings struct {
 	IsMutedForLLM bool
 	IsFavorite    bool
 	UpdatedAt     string
+	// Stop syncing (SYNCEX-01, SetSyncExcluded): the flag, when it began,
+	// Sync again's pending catch-up window (both NULL when none) and whether
+	// Stop syncing set the AI mute.
+	SyncExcluded     bool
+	ExcludedAt       string
+	CatchupFrom      sql.NullFloat64
+	CatchupTo        sql.NullFloat64
+	MutedByExclusion bool
+	// MutedAt is when the AI mute turned on ("" while not muted).
+	MutedAt string
 }
 
 // Target represents a hierarchical goal at any level (replaces Task).
@@ -442,6 +456,9 @@ type Target struct {
 	WorkbenchID         sql.NullInt64 `json:"ProjectID"` // set = lives only on that workbench's board (migration 00081, PROJ-01); the key stays ProjectID, the `targets list --json`/MCP wire key (spec 2026-10-02 A1)
 	Branch              string        // workbench targets: the git branch carrying the work, "" = none (00089)
 	PR                  string        // workbench targets: the pull request, a number or URL, "" = none (00089)
+	// WorkbenchFolderID is the workbench folder the work is in (00209);
+	// NULL = the home folder. A removed folder still names its row.
+	WorkbenchFolderID sql.NullInt64 `json:"WorkbenchFolderID"`
 }
 
 // TargetNote represents a single note entry in a target's notes JSON array.
@@ -681,9 +698,28 @@ type JiraIssue struct {
 	UpdatedAt               string
 	ResolvedAt              string
 	RawJSON                 string
-	CustomFieldsJSON        string
-	SyncedAt                string
-	IsDeleted               bool
+	// CustomFieldsJSON maps each mapped custom field's role to its display
+	// value; a user-picker role also lists its people, account ids kept,
+	// under CustomFieldPeopleKey (Personal Data Reporting reads them).
+	CustomFieldsJSON string
+	SyncedAt         string
+	IsDeleted        bool
+}
+
+// CustomFieldPeopleKey is the reserved key of jira_issues.custom_fields_json
+// under which the sync keeps, per user-picker role, the people the field
+// names: {"_people": {"<role>": [{"id": "<account id>", "name": "…"}]}}. The
+// role's display value is their names joined by ", ". A row written before
+// the key existed has no ids; the Personal Data Reporting erase then
+// matches its single-name values by the names stored elsewhere.
+const CustomFieldPeopleKey = "_people"
+
+// CustomFieldPerson is one person a user-picker custom field names. Name is
+// "" once Personal Data Reporting erased a closed account (the bare id
+// stays, as on the other person columns).
+type CustomFieldPerson struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // JiraCustomField represents a discovered Jira custom field.

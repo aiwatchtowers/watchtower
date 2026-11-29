@@ -43,6 +43,27 @@ if [ -n "$FLAVOR" ] && ! printf '%s' "$FLAVOR" | grep -Eq '^[A-Za-z0-9._-]+$'; t
 fi
 FLAVOR_SUFFIX="${FLAVOR:+-$FLAVOR}"
 # END profile-selection
+# BEGIN company-name (extracted verbatim by cmd/company_bridge_test.go)
+# A flavored build other than dev stores its baked clients as a company
+# bundle at launch (`watchtower company bridge`, #1887 T11a) under the
+# company BUILD_COMPANY_NAME names; without it the bridge has nothing to store
+# them under and the install could never leave the gated feed. The name goes
+# into ldflags in single quotes, so it may hold spaces but no quote,
+# backslash, $ or backtick.
+BUILD_COMPANY_NAME="${BUILD_COMPANY_NAME:-}"
+if [ -n "$FLAVOR" ] && [ "$FLAVOR" != "dev" ]; then
+    if [ -z "$BUILD_COMPANY_NAME" ]; then
+        echo "ERROR: BUILD_COMPANY_NAME is required for the corp flavor — add BUILD_COMPANY_NAME=\"<company name>\" to the build profile" >&2
+        exit 1
+    fi
+    case "$BUILD_COMPANY_NAME" in
+        *[\'\"\\\$\`]*)
+            echo "ERROR: BUILD_COMPANY_NAME must not contain quotes, backslashes, \$ or backticks — it lands in ldflags" >&2
+            exit 1
+            ;;
+    esac
+fi
+# END company-name
 DESKTOP_DIR="$PROJECT_ROOT/WatchtowerDesktop"
 # Everything is built into STAGE_DIR, a sibling of build/, and promoted to
 # BUILD_DIR by scripts/app-swap.sh only at the very end — so the owner can keep
@@ -179,6 +200,21 @@ if ! $DEV_MODE && [ -z "$RELAY_ORIGIN_DEFAULT" ] \
 fi
 # END relay-origin-check
 
+# BEGIN shared-jira-check (extracted verbatim by scripts/tests/test-build-app-profile.sh)
+# Our shared Atlassian app is retired (#1887 D4): a public release (no
+# BUILD_FLAVOR, a release version as above, not --dev) must not bake
+# WATCHTOWER_JIRA_CLIENT_ID/SECRET — a sign-in goes through a company's own
+# Atlassian app. --dev and non-release builds may keep them (development),
+# and so may a flavoured build until its bridge moves the client into its
+# company bundle.
+if ! $DEV_MODE && [ -z "$FLAVOR" ] \
+    && { [ -n "${WATCHTOWER_JIRA_CLIENT_ID:-}" ] || [ -n "${WATCHTOWER_JIRA_CLIENT_SECRET:-}" ]; } \
+    && printf '%s' "$VERSION" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+'; then
+    echo "ERROR: WATCHTOWER_JIRA_CLIENT_ID/SECRET are set: a public release must not bake the retired shared Atlassian app — remove them from the build profile" >&2
+    exit 1
+fi
+# END shared-jira-check
+
 # NOTARIZE_PROFILE is only read on the release path (dev mode exits before
 # notarization), so one unconditional default suffices.
 NOTARIZE_PROFILE="${NOTARIZE_PROFILE:-}"
@@ -226,6 +262,46 @@ else
     echo "==> Bridge provisioning profile OK: $BRIDGE_APP_ID (CloudKit $CLOUDKIT_ENV)"
 fi
 # END bridge-profile-check
+
+# BEGIN retired-slack-id-check (extracted verbatim by scripts/tests/test-build-app-retired-slack-id.sh)
+# The shared Slack app the public builds used to ship is retired (#1709). A public release (flavor empty or
+# "dev", not --dev, NOTARIZE_PROFILE set: the notarized path) must bake its client id into
+# auth.RetiredSharedClientID so the app recognises accounts still authorised through it. A corp release
+# needs none. The flavor test lives only here, never in app code. Stops before
+# anything is built.
+# Since Task 18 no build bakes a Slack app (A15): any release refuses a Slack client secret, and a public
+# release refuses any WATCHTOWER_OAUTH_CLIENT_ID (review ruling). A corp release may still carry the
+# corp app's client id without a secret: that id only backfills old account rows (A17) and makes no
+# built-in app (auth.BuiltinApp needs id and secret), so Re-login runs the PKCE connect flow.
+RETIRED_SLACK_CLIENT_ID="${RETIRED_SLACK_CLIENT_ID:-}"
+SLACK_RELEASE=false
+SLACK_PUBLIC_RELEASE=false
+if ! $DEV_MODE && [ -n "$NOTARIZE_PROFILE" ]; then
+    SLACK_RELEASE=true
+    if [ -z "$FLAVOR" ] || [ "$FLAVOR" = "dev" ]; then
+        SLACK_PUBLIC_RELEASE=true
+    fi
+fi
+if $SLACK_PUBLIC_RELEASE && [ -z "$RETIRED_SLACK_CLIENT_ID" ]; then
+    echo "ERROR: a public release must set RETIRED_SLACK_CLIENT_ID (recognises accounts on the retired shared Slack app)" >&2
+    exit 1
+fi
+if $SLACK_RELEASE && [ -n "${WATCHTOWER_OAUTH_CLIENT_SECRET:-}" ]; then
+    echo "ERROR: a release must not set WATCHTOWER_OAUTH_CLIENT_SECRET (no build bakes a Slack app any more; drop it from the build profile)" >&2
+    exit 1
+fi
+if $SLACK_PUBLIC_RELEASE && [ -n "${WATCHTOWER_OAUTH_CLIENT_ID:-}" ]; then
+    echo "ERROR: a public release must not set WATCHTOWER_OAUTH_CLIENT_ID (no public build bakes a Slack app; a baked id would become the backfill source for old shared-app rows; drop it from the build profile)" >&2
+    exit 1
+fi
+# The value lands unquoted inside -ldflags, so any build rejects a value with whitespace in it.
+case "$RETIRED_SLACK_CLIENT_ID" in
+    *[[:space:]]*)
+        echo "ERROR: RETIRED_SLACK_CLIENT_ID must be a single token without whitespace (it is passed to -ldflags unquoted)" >&2
+        exit 1
+        ;;
+esac
+# END retired-slack-id-check
 
 # Without create-dmg the DMG silently degrades to a bare hdiutil image (no
 # window layout, opens like a plain folder), so surface that up front.
@@ -326,8 +402,8 @@ LINK_FETCH_DENY_HOSTS="${WATCHTOWER_LINK_FETCH_DENY_HOSTS:-}"
 # store on a desktop host — the real-Mac Keychain check (scripts/hub-keychain-check.sh,
 # docs/features/go-hub.md "Keychain check") failed: a newer build cannot
 # delete the items an older build created.
-GOARCH=arm64 CGO_ENABLED=1 go build -tags codegrammars \
-    -ldflags="-s -w -X watchtower/cmd.Version=${VERSION} -X watchtower/cmd.Commit=${COMMIT} -X watchtower/cmd.BuildDate=${BUILD_DATE} -X watchtower/cmd.BuildFlavor=${FLAVOR} -X watchtower/internal/auth.DefaultClientID=${OAUTH_ID} -X watchtower/internal/auth.DefaultClientSecret=${OAUTH_SECRET} -X watchtower/internal/calendar.DefaultGoogleClientID=${GOOGLE_ID} -X watchtower/internal/calendar.DefaultGoogleClientSecret=${GOOGLE_SECRET} -X watchtower/internal/jira.DefaultJiraClientID=${JIRA_ID} -X watchtower/internal/jira.DefaultJiraClientSecret=${JIRA_SECRET} -X watchtower/internal/linear.DefaultLinearClientID=${LINEAR_ID} -X watchtower/internal/imap.DefaultMicrosoftClientID=${MS_ID} -X watchtower/internal/purge.BuildDefault=${PURGE_DEFAULT} -X watchtower/internal/media.BuildDenyHosts=${LINK_FETCH_DENY_HOSTS} -X watchtower/internal/hub.DefaultRelayOrigin=${RELAY_ORIGIN_DEFAULT} -X watchtower/internal/hub/identity.KeychainBuildFlag=false" \
+GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -tags codegrammars \
+    -ldflags="-s -w -X watchtower/cmd.Version=${VERSION} -X watchtower/cmd.Commit=${COMMIT} -X watchtower/cmd.BuildDate=${BUILD_DATE} -X watchtower/cmd.BuildFlavor=${FLAVOR} -X 'watchtower/cmd.BuildCompanyName=${BUILD_COMPANY_NAME}' -X watchtower/internal/auth.DefaultClientID=${OAUTH_ID} -X watchtower/internal/auth.DefaultClientSecret=${OAUTH_SECRET} -X watchtower/internal/auth.RetiredSharedClientID=${RETIRED_SLACK_CLIENT_ID} -X watchtower/internal/calendar.DefaultGoogleClientID=${GOOGLE_ID} -X watchtower/internal/calendar.DefaultGoogleClientSecret=${GOOGLE_SECRET} -X watchtower/internal/jira.DefaultJiraClientID=${JIRA_ID} -X watchtower/internal/jira.DefaultJiraClientSecret=${JIRA_SECRET} -X watchtower/internal/linear.DefaultLinearClientID=${LINEAR_ID} -X watchtower/internal/imap.DefaultMicrosoftClientID=${MS_ID} -X watchtower/internal/purge.BuildDefault=${PURGE_DEFAULT} -X watchtower/internal/media.BuildDenyHosts=${LINK_FETCH_DENY_HOSTS} -X watchtower/internal/hub.DefaultRelayOrigin=${RELAY_ORIGIN_DEFAULT} -X watchtower/internal/hub/identity.KeychainBuildFlag=false" \
     -o "$STAGE_DIR/watchtower" .
 echo "    Go CLI built ($(du -h "$STAGE_DIR/watchtower" | cut -f1))"
 
@@ -422,8 +498,25 @@ done
 # metallib in Contents/MacOS is NOT an option: codesign --strict treats it as an
 # unsigned subcomponent and verification fails.
 echo "==> Building MLX metallib..."
+# speech-swift's script passes no deployment target, so the Metal compiler builds
+# for the SDK's own macOS (v0.28.1's metallib says macosx26.4); Xcode 27.2's Metal
+# Toolchain (32023.922) then rejects MLX's steel kernels. MLX's own CMake passes
+# -mmacosx-version-min. macOS 15 (Metal 3.2) is the lowest that compiles every
+# kernel: fence.metal needs Metal 3.2, so the app's macOS 14 floor does not. We run
+# a copy of the script with the flag added, and stop if its line has moved.
+METALLIB_SCRIPT="$(mktemp "${TMPDIR:-/tmp}/build_mlx_metallib.XXXXXX")"
+sed 's/^\([[:space:]]*\)-fno-fast-math$/\1-fno-fast-math\
+\1-mmacosx-version-min=15.0/' "$DESKTOP_DIR/.build/checkouts/speech-swift/scripts/build_mlx_metallib.sh" > "$METALLIB_SCRIPT"
+if ! grep -q -- '^[[:space:]]*-mmacosx-version-min=15.0$' "$METALLIB_SCRIPT"; then
+    echo "error: speech-swift's build_mlx_metallib.sh changed; could not add the Metal deployment target" >&2
+    rm -f "$METALLIB_SCRIPT"
+    exit 1
+fi
 # BUILD_DIR here is scoped to the child script only (speech-swift's script reads it); the outer $BUILD_DIR is untouched.
-BUILD_DIR="$DESKTOP_DIR/.build" bash "$DESKTOP_DIR/.build/checkouts/speech-swift/scripts/build_mlx_metallib.sh" release
+METALLIB_RC=0
+BUILD_DIR="$DESKTOP_DIR/.build" bash "$METALLIB_SCRIPT" release || METALLIB_RC=$?
+rm -f "$METALLIB_SCRIPT"
+[ "$METALLIB_RC" -eq 0 ] || exit "$METALLIB_RC"
 MLX_BUNDLE="$APP_BUNDLE/Contents/Resources/mlx-swift_Cmlx.bundle"
 mkdir -p "$MLX_BUNDLE"
 cp "$DESKTOP_DIR/.build/release/mlx.metallib" "$MLX_BUNDLE/default.metallib"

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -25,6 +26,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/digest"
+	"watchtower/internal/watchmanact"
 )
 
 // askToolDenialJSON is the spec's §6.3 output with the away reason
@@ -94,6 +96,11 @@ func TestAskGuard_DeniesAskUserQuestionInALiveWorkbench(t *testing.T) {
 			setOwnerPresence(t, database, row, time.Now())
 			return askToolPayload("AskUserQuestion")
 		}, true},
+		{"armed session, owner present", func(t *testing.T, database *db.DB, _, row int64) string {
+			setOwnerPresence(t, database, row, time.Now())
+			armSessionForGuard(t, database, row)
+			return askToolPayload("AskUserQuestion")
+		}, false},
 		{"no presence row", func(*testing.T, *db.DB, int64, int64) string { return askToolPayload("AskUserQuestion") }, false},
 		{"in no session", func(t *testing.T, database *db.DB, _, _ int64) string {
 			setOwnerPresence(t, database, nil, time.Now())
@@ -408,55 +415,60 @@ func TestProj13_AskGuardNeverRunsAMigration(t *testing.T) {
 }
 
 // A database another process holds exclusively: the guard gives up within
-// its busy timeout and lets the tool run, well inside 2 s.
+// its busy timeout and lets the tool run, well inside 2 s. The locked-database
+// subtests read no clock: a lock costs the hook only SQLite busy waits, each
+// recorded in dblock.jsonl with the busy timeout it waited out, so they
+// count the waits and bound their sum on the constants.
 func TestProj13_AskGuardFinishesFastOnALockedDatabase(t *testing.T) {
 	t.Run("pre-tool-use", func(t *testing.T) {
 		database := writeActionsConfig(t)
 		id, err := database.CreateWorkbench("acme", t.TempDir())
 		require.NoError(t, err)
+		dblock := dblockPath(t)
 		lockDatabase(t, database)
+		before := busyTimeouts(t, dblock)
 
-		start := time.Now()
 		out, errOut, err := runAskGuard(t, strconv.FormatInt(id, 10), strings.NewReader(askToolPayload("AskUserQuestion")))
 
-		assert.Less(t, time.Since(start), 2*time.Second)
 		require.NoError(t, err)
 		assert.Empty(t, out)
 		assert.Empty(t, errOut)
+		assertBusyWaitsFit(t, busyTimeouts(t, dblock)[len(before):])
 	})
 	// Presence reads that stall after the workbench was found: the read
 	// budget cuts them off and the hook denies with the away reason (never
 	// the present one the stalled read would have returned), well inside 2 s.
+	// The hook runs in a synctest bubble: the stall is the only durable wait,
+	// so the bubble's clock moves exactly to the budget's end and the hook's
+	// time is measured on that clock, however loaded the machine is.
 	t.Run("pre-tool-use presence reads stall", func(t *testing.T) {
 		database := writeActionsConfig(t)
 		id, err := database.CreateWorkbench("acme", t.TempDir())
 		require.NoError(t, err)
-		// Without the deadline the stall ends after 3 s with the present
-		// answer, so the assertions below fail rather than hang. The stub
-		// is waited for before the temp dir goes.
-		release, done := make(chan struct{}), make(chan struct{})
-		t.Cleanup(func() { close(release); <-done })
-		orig := askGuardOwnerPresence
-		askGuardOwnerPresence = func(*db.DB, int64, string) bool {
-			defer close(done)
-			select {
-			case <-release:
-			case <-time.After(3 * time.Second):
+		synctest.Test(t, func(t *testing.T) {
+			// The stall ends only when the test ends, with the present answer:
+			// without the budget the hook would never answer. The stub is
+			// waited for before the bubble ends.
+			release, done := make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() { close(release); <-done })
+			orig := askGuardOwnerPresence
+			askGuardOwnerPresence = func(*db.DB, int64, string) bool {
+				defer close(done)
+				<-release
+				return true
 			}
-			return true
-		}
-		t.Cleanup(func() { askGuardOwnerPresence = orig })
+			t.Cleanup(func() { askGuardOwnerPresence = orig })
 
-		start := time.Now()
-		out, errOut, err := runAskGuard(t, strconv.FormatInt(id, 10), strings.NewReader(askToolPayload("AskUserQuestion")))
-		elapsed := time.Since(start)
+			start := time.Now()
+			out, errOut, err := runAskGuard(t, strconv.FormatInt(id, 10), strings.NewReader(askToolPayload("AskUserQuestion")))
+			elapsed := time.Since(start)
 
-		t.Logf("answered in %v", elapsed)
-		assert.Less(t, elapsed, askGuardReadBudget+300*time.Millisecond)
-		assert.Less(t, elapsed, 2*time.Second)
-		require.NoError(t, err)
-		assert.Equal(t, denialWith(t, askToolDenialReasonAway), out)
-		assert.Empty(t, errOut)
+			assert.Equal(t, askGuardReadBudget, elapsed, "the budget's end, and nothing else, ends the wait")
+			assert.Less(t, askGuardInputWait+askGuardReadBudget, 2*time.Second, "PROJ-13: the hook's bounded waits fit in 2 s")
+			require.NoError(t, err)
+			assert.Equal(t, denialWith(t, askToolDenialReasonAway), out)
+			assert.Empty(t, errOut)
+		})
 	})
 	// --stop with a stub model: the locked database reads as the owner being
 	// away, decided within the stub's time plus 2 s.
@@ -464,15 +476,67 @@ func TestProj13_AskGuardFinishesFastOnALockedDatabase(t *testing.T) {
 		database, pid, row := stopGuardFixture(t)
 		setOwnerPresence(t, database, row, time.Now())
 		useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+		dblock := dblockPath(t)
 		lockDatabase(t, database)
+		before := busyTimeouts(t, dblock)
 
-		start := time.Now()
 		out, _, err := runAskGuardStopHook(t, strconv.FormatInt(pid, 10), strings.NewReader(guardPayload(e1Message, false)))
 
-		assert.Less(t, time.Since(start), 2*time.Second)
 		require.NoError(t, err)
 		assert.Equal(t, guardBlock(t, askGuardReasonAway), out)
+		assertBusyWaitsFit(t, busyTimeouts(t, dblock)[len(before):])
 	})
+}
+
+// dblockPath is the dblock.jsonl next to the test's database: every
+// SQLITE_BUSY lands there, whatever its length (db-lock-metrics.md).
+func dblockPath(t *testing.T) string {
+	t.Helper()
+	cfg, err := loadWorkbenchCLIConfig()
+	require.NoError(t, err)
+	return filepath.Join(filepath.Dir(cfg.DBPath()), "dblock.jsonl")
+}
+
+// assertBusyWaitsFit: the hook waited on the lock (at least one busy), each
+// wait was bounded by askGuardBusyTimeout, and the waits with the stdin
+// wait's bound — its worst case, not what this run took — stay within
+// PROJ-13's 2 s.
+func assertBusyWaitsFit(t *testing.T, waits []time.Duration) {
+	t.Helper()
+	require.NotEmpty(t, waits, "the locked database made the hook wait out a busy timeout")
+	total := askGuardInputWait
+	for _, w := range waits {
+		assert.Equal(t, askGuardBusyTimeout, w, "every wait on the lock is bounded by the guard's busy timeout")
+		total += w
+	}
+	assert.LessOrEqual(t, total, 2*time.Second, "PROJ-13: the stdin wait and %d busy waits fit in 2 s", len(waits))
+}
+
+// busyTimeouts is the busy timeout of each busy event in the dblock.jsonl
+// at path, oldest first (none when the file does not exist yet).
+func busyTimeouts(t *testing.T, path string) []time.Duration {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	var out []time.Duration
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return nil
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var e struct {
+			Kind          string `json:"kind"`
+			BusyTimeoutMS int64  `json:"busy_timeout_ms"`
+		}
+		require.NoError(t, json.Unmarshal(line, &e), "dblock.jsonl line %q", line)
+		if e.Kind == "busy" {
+			out = append(out, time.Duration(e.BusyTimeoutMS)*time.Millisecond)
+		}
+	}
+	return out
 }
 
 // lockDatabase makes database's handle hold the file exclusively until the
@@ -812,6 +876,16 @@ func TestProj13_ChatPassesOnlyWhenPresentAndRecorded(t *testing.T) {
 			setOwnerPresence(t, database, row, time.Now())
 			return guardPayload(e1Message, false)
 		}, true},
+		{"R-away armed session, owner present", func(t *testing.T, database *db.DB, _, row int64) string {
+			setOwnerPresence(t, database, row, time.Now())
+			armSessionForGuard(t, database, row)
+			return guardPayload(e1Message, false)
+		}, false},
+		{"R-away armed through a target, owner present", func(t *testing.T, database *db.DB, pid, row int64) string {
+			setOwnerPresence(t, database, row, time.Now())
+			armTargetOverSession(t, database, pid, row)
+			return guardPayload(e1Message, false)
+		}, false},
 		{"E2 no presence row", func(*testing.T, *db.DB, int64, int64) string { return guardPayload(e1Message, false) }, false},
 		{"in no session", func(t *testing.T, database *db.DB, _, _ int64) string {
 			setOwnerPresence(t, database, nil, time.Now())
@@ -1186,7 +1260,7 @@ func cancelledModelCallLeavesNoProcess(t *testing.T, sig syscall.Signal) {
 	script := filepath.Join(dir, "fake-claude")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n"+
 		"echo $$ > '"+dir+"/pid.tmp' && mv '"+dir+"/pid.tmp' '"+dir+"/pid'\n"+
-		"sleep 60 &\n"+
+		"sleep 1800 &\n"+
 		"echo $! > '"+dir+"/child.tmp' && mv '"+dir+"/child.tmp' '"+dir+"/child'\n"+
 		"wait\n"), 0o755))
 	cfgPath := fakeModelConfig(t, dir, "claude", script)
@@ -1200,18 +1274,17 @@ func cancelledModelCallLeavesNoProcess(t *testing.T, sig syscall.Signal) {
 
 	readPID := func(name string) int {
 		t.Helper()
-		deadline := time.Now().Add(20 * time.Second)
-		for {
-			if b, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
-				n, err := strconv.Atoi(strings.TrimSpace(string(b)))
-				require.NoError(t, err)
-				return n
+		var n int
+		waitFor(t, "the fake model's "+name, func() bool {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				return false
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the fake model never wrote %s", name)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			n, err = strconv.Atoi(strings.TrimSpace(string(b)))
+			require.NoError(t, err)
+			return true
+		})
+		return n
 	}
 	group := readPID("pid")
 	// Reap the model's group whatever happens below.
@@ -1220,26 +1293,18 @@ func cancelledModelCallLeavesNoProcess(t *testing.T, sig syscall.Signal) {
 	require.NoError(t, syscall.Kill(-group, 0), "fixture: the model's group runs")
 
 	require.NoError(t, p.cmd.Process.Signal(sig))
-	done := make(chan error, 1)
-	go func() { done <- p.wait() }()
-	select {
-	case err := <-done:
-		assert.Equal(t, 0, exitCode(err), "PROJ-13: the hook exits 0")
-	case <-time.After(15 * time.Second):
-		t.Fatalf("the hook did not exit after %v", sig)
-	}
+	assert.Equal(t, 0, exitCode(p.wait()), "PROJ-13: the hook exits 0")
 	_, open := <-p.lines
 	assert.False(t, open, "PROJ-13: nothing on stdout")
 
 	// Killed at once; the init process may take a moment to reap the
-	// grandchild once it is a zombie.
-	deadline := time.Now().Add(2 * time.Second)
-	for syscall.Kill(-group, 0) == nil || syscall.Kill(child, 0) == nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("the model's process group %d (child %d) outlived the hook", group, child)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// grandchild once it is a zombie. The fake model outlives any go test
+	// -timeout the repo runs this package under, so a group the hook left
+	// alive hangs the run into that timeout (25 m in CI), and is gone by itself 30
+	// minutes on.
+	waitFor(t, "the model's process group gone", func() bool {
+		return syscall.Kill(-group, 0) != nil && syscall.Kill(child, 0) != nil
+	})
 }
 
 // The fixed reasons are the spec's literal strings (Part 4.5); R-finish is
@@ -1554,4 +1619,109 @@ func TestStopGuardRecordsTheQuestionsContext(t *testing.T) {
 	assert.Equal(t, db.ChatQuestion{Question: "Merge the PR now?",
 		Context: "CI is green; merging now unblocks the release. I recommend yes.",
 		Options: []db.ChatQuestionOption{{Label: "Yes", Recommended: true}, {Label: "No"}}}, *q)
+}
+
+// armSessionForGuard hands session row to Watchman directly.
+func armSessionForGuard(t *testing.T, database *db.DB, row int64) {
+	t.Helper()
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: row, ArmedAt: time.Now(), ArmedBy: "cli"}))
+}
+
+// armTargetOverSession arms a target and puts session row under it.
+func armTargetOverSession(t *testing.T, database *db.DB, pid, row int64) {
+	t.Helper()
+	res, err := database.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('acme', '2026-11-01', '2026-11-30', ?)`, pid)
+	require.NoError(t, err)
+	target, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, target, row)
+	require.NoError(t, err)
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+}
+
+// A target row that covers the session reads the owner as away.
+func TestAskGuard_ArmedViaTarget(t *testing.T) {
+	database, pid, row := stopGuardFixture(t)
+	armed, ok := askGuardSessionArmed(database, row, "")
+	assert.False(t, armed)
+	assert.True(t, ok)
+	armTargetOverSession(t, database, pid, row)
+	armed, ok = askGuardSessionArmed(database, row, "")
+	assert.True(t, armed)
+	assert.True(t, ok)
+	setOwnerPresence(t, database, row, time.Now())
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+
+	out, _, err := runAskGuardStopHook(t, strconv.FormatInt(pid, 10), strings.NewReader(guardPayload(e1Message, false)))
+
+	require.NoError(t, err)
+	assert.Equal(t, guardBlock(t, askGuardReasonAway), out)
+}
+
+// breakWatchmanArmingTable makes every read of watchman_arming fail.
+func breakWatchmanArmingTable(t *testing.T, database *db.DB) {
+	t.Helper()
+	for _, q := range []string{
+		`DROP TABLE watchman_arming`,
+		`CREATE TABLE arming_src (id INTEGER)`,
+		`CREATE VIEW watchman_arming AS SELECT id FROM arming_src`,
+		`DROP TABLE arming_src`,
+	} {
+		_, err := database.Exec(q)
+		require.NoError(t, err, q)
+	}
+}
+
+// With the database unreadable, the sidecar's session line decides.
+func TestAskGuard_SidecarSessionLineIsArmed(t *testing.T) {
+	database, _, row := stopGuardFixture(t)
+	breakWatchmanArmingTable(t, database)
+	path := filepath.Join(t.TempDir(), "watchman.armed")
+	require.NoError(t, watchmanact.WriteSidecar(path, []db.ArmedSession{{SessionID: row}}, false))
+	armed, ok := askGuardSessionArmed(database, row, path)
+	assert.True(t, armed)
+	assert.True(t, ok)
+}
+
+// A sidecar line left behind after the arming row was deleted never wins
+// over a readable database.
+func TestAskGuard_StaleSidecarLineNotArmed(t *testing.T) {
+	database, pid, row := stopGuardFixture(t)
+	path := filepath.Join(t.TempDir(), "watchman.armed")
+	require.NoError(t, watchmanact.WriteSidecar(path, []db.ArmedSession{{SessionID: row}}, false))
+	orig := askGuardSidecarPath
+	askGuardSidecarPath = func() string { return path }
+	t.Cleanup(func() { askGuardSidecarPath = orig })
+	armed, ok := askGuardSessionArmed(database, row, path)
+	assert.False(t, armed)
+	assert.True(t, ok)
+	setOwnerPresence(t, database, row, time.Now())
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+
+	out, _, err := runAskGuardStopHook(t, strconv.FormatInt(pid, 10), strings.NewReader(guardPayload(e1Message, false)))
+
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	require.NotNil(t, storedChatQuestion(t, database, row))
+}
+
+// When neither the sidecar nor the database can be read the arming is
+// unknown and the owner's presence stands.
+func TestAskGuard_ArmingUnreadableKeepsPresence(t *testing.T) {
+	database, pid, row := stopGuardFixture(t)
+	setOwnerPresence(t, database, row, time.Now())
+	armSessionForGuard(t, database, row)
+	breakWatchmanArmingTable(t, database)
+	bad := filepath.Join(t.TempDir(), "sidecar")
+	require.NoError(t, os.Mkdir(bad, 0o700)) // a directory: unreadable as a file
+	armed, ok := askGuardSessionArmed(database, row, bad)
+	assert.False(t, armed)
+	assert.False(t, ok)
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+
+	out, _, err := runAskGuardStopHook(t, strconv.FormatInt(pid, 10), strings.NewReader(guardPayload(e1Message, false)))
+
+	require.NoError(t, err)
+	assert.Empty(t, out, "the question still passes")
+	require.NotNil(t, storedChatQuestion(t, database, row))
 }

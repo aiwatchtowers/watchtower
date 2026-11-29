@@ -2,6 +2,10 @@
 
 You are creating a new GitHub Release for Watchtower. Follow these steps precisely.
 
+A release ships two things: the public Mac app (GitHub release, which also bumps the Homebrew cask) and the iPhone app (TestFlight). There is **no corp build any more** (company setup D3, ask #1442): 0.29.0 is the bridge release and 0.29.1 the last corp build published — a corp install whose bridge ran takes the public feed, and one whose bridge has not run yet keeps retrying it on its current build. Do not build or publish a corp flavor unless the user asks for it explicitly.
+
+Before Step 1, check that `main`'s latest CI run is green (`gh run list --branch main --workflow ci.yml --limit 1`); a red `main` is fixed first, never tagged.
+
 ## Step 1: Determine Version
 
 1. Get the current version from `cmd/version.go` (the `Version` variable)
@@ -64,6 +68,8 @@ The stamp always runs and goes into the guide commit. For each new `##` heading 
 
 Then run `go test ./docs/guide/ ./internal/learn/ ./internal/kb/ ./internal/chat/` (guide links, catalogue, page size, the guide knowledge source, the prompt golden). If the guide's catalogue changed (a page added, renamed or re-titled), regenerate the chat prompt golden with `go test ./internal/chat -run TestBuildSystemPrompt_Golden -update` and commit it with the guide edits. Any other failure halts the release.
 
+Then check the IT page's key list: if `docs/mdm/keys.json` changed since the previous tag (`git diff --quiet "$prev" -- docs/mdm/keys.json || echo changed`), tell the user the website needs a rebuild — in the website repository, `python3 scripts/sync-mdm.py v<version>` after the tag is pushed (or `main`), then `python3 scripts/build-guide.py`, a PR, and a deploy — so https://aiwatchtowers.com/guide/mdm/ lists the same keys as the release. This never blocks the release.
+
 ## Step 4: Update Version in Code
 
 Update the `Version` variable in `cmd/version.go` to the new version.
@@ -83,6 +89,8 @@ the new dead code or — only after a deliberate review — refresh the baseline
 with `make periphery-baseline` and explain in the release notes why.
 
 ## Step 6: Build
+
+First check the build profile: a public release must not set `WATCHTOWER_JIRA_CLIENT_ID/SECRET` (our shared Atlassian app is retired, company setup D4, D15 amended, ask #1600). `scripts/build-app.sh` refuses such a release (`shared-jira-check`); remove the two values from `.env` (keep them only for `--dev` builds).
 
 Run the build via Makefile (this ensures `.env` is loaded and OAuth credentials are injected via ldflags):
 ```bash
@@ -132,6 +140,31 @@ gh release upload "v<version>" \
 ```
 4. Show the release URL to the user.
 
+### Requiring a minimum version (only when asked)
+
+A release can force every older app to update first — for a one-way
+server-side change. Do this only when the user asks for it for this release;
+never by default. Builds before the one that shipped this feature ignore it.
+
+- **Public channel:** put the marker on its own line in the release notes
+  (`--notes`, or `gh release edit "v<version>" --notes-file …` afterwards):
+  `<!-- min_version: X.Y.Z -->`. GitHub hides it; the app strips it from the
+  notes it shows. Running builds older than `X.Y.Z` get the **Software
+  Update** window with no Later at their next check (within 6 h, or at launch).
+- **Corp (gated) channel:** no corp build is published any more (see the
+  top). A corp install that has not bridged yet reads only
+  `manifest/corp.json` in the gated feed; to require a minimum there, add
+  `"min_version": "X.Y.Z"` to that manifest by hand (the key wins over the
+  marker) — only when the user asks.
+- Format: `X`, `X.Y` or `X.Y.Z`, digits only, optional leading `v`; it must
+  not be newer than the release being published. Anything else is ignored
+  (the app logs it and requires nothing).
+- The app reads the minimum from the **latest** release only. Every later
+  release must carry the same marker (or key) for as long as the minimum
+  should hold — a release published without it lifts the requirement for
+  every old build at its next check. To lift it on purpose, remove the marker
+  (or the key) from the latest release.
+
 ## Step 9: Publish the iPhone app to TestFlight
 
 Every release also ships the iPhone app (`WatchtowerMobile`) to TestFlight
@@ -142,7 +175,10 @@ make testflight VERSION=<version>
 ```
 
 It first runs `cloudkit-check` (CloudKit Production must carry every record
-type and field Development has — a TestFlight phone talks to Production), then
+type and field Development has — a TestFlight phone talks to Production — and
+the owner must have recorded the query subscription types as deployed, which
+cktool cannot read: `make cloudkit-subscriptions-deployed` after deploying
+them, #1749), then
 archives a Release build, stamps `MARKETING_VERSION=<version>` and a fresh
 build number (Unix time), and uploads it to App Store Connect.
 
@@ -153,6 +189,10 @@ the repo — never commit them):
 - `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8` and
   `~/.appstoreconnect/watchtower.mk` with `ASC_KEY_ID` / `ASC_ISSUER_ID`
 - a CloudKit management token (`xcrun cktool save-token --type management`)
+- the subscription-types stamp
+  `~/.config/watchtower/cloudkit-subscription-types.<container>`, written by
+  `make cloudkit-subscriptions-deployed` once the owner has deployed the
+  listed query subscription types (the check prints the steps)
 - the staging relay's origin in `~/.config/watchtower/relay-testflight-origin`
   (one `https://host[:port]` line; `RELAY_TESTFLIGHT_ORIGIN_FILE=<path>`
   points elsewhere). Every TestFlight build talks to the staging relay
@@ -164,7 +204,9 @@ relay origin, so never promote it to App Store review: a submission for review
 gets its own, dark `make mobile-archive` build.
 
 If a prerequisite is missing, or `cloudkit-check` reports a schema gap
-(deploy it to Production by hand in the CloudKit Console), stop this step and
+(deploy it to Production by hand in the CloudKit Console) or a missing
+subscription-types stamp (only the user can confirm the deploy; never write
+the stamp yourself), stop this step and
 tell the user exactly what is missing — the Mac release is already published
 and stays as is. Never pass `SKIP_CLOUDKIT_CHECK=1` without the user's go-ahead.
 

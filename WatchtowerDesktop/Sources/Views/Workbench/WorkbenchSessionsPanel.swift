@@ -30,12 +30,10 @@ struct WorkbenchSessionsPanel: View {
             header
             OwnerAskStackSection(vm: vm, project: project)
             SessionStartNotice(vm: vm, projectID: project.id)
-            Text("SESSIONS")
-                .sidebarSectionLabel()
+            SessionsPanelSectionLabel(vm: vm, projectID: project.id)
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
                 .padding(.bottom, 2)
-                .accessibilityAddTraits(.isHeader)
                 .contentShape(Rectangle())
                 .onTapGesture { vm.requestPanelKeyboard() }
             // No List selection: its highlight would draw over the tab. The
@@ -90,7 +88,9 @@ struct WorkbenchSessionsPanel: View {
             // row and no FILES tree, and a click on it is not a click on
             // the list's empty space (only Undo hands the panel the keyboard).
             SessionDeleteToast(vm: vm)
-            WorkbenchFilesSection(vm: vm, root: vm.activeCodeRoot(project: project))
+            WorkbenchFilesSection(vm: vm, project: project, root: vm.activeCodeRoot(project: project)) {
+                switcherActions.putOnBench(project.id)
+            }
         }
         // A swipe right over the panel goes back to the list (board #743).
         .background(WorkbenchBackSwipeCatcher(isEnabled: !paletteOpen, onBack: switcherActions.showAll))
@@ -126,12 +126,22 @@ struct WorkbenchSessionsPanel: View {
                 vm.moveSessions(mainSessions, projectID: project.id, from: $0, to: $1)
             }
         }
-        if sections.finishedCount > 0 {
-            PanelFoldHeader(count: sections.finishedCount, label: "finished", itemName: "session", expanded: sections.expanded) {
+        let marked = vm.notFullyCleanedRows[project.id] ?? []
+        let groupCount = sections.finishedCount + marked.count
+        if groupCount > 0 {
+            PanelFoldHeader(
+                count: groupCount, label: "finished", itemName: "session",
+                expanded: sections.expanded
+            ) {
                 vm.setFinishedGroupExpanded(!sections.expanded, projectID: project.id)
                 vm.requestPanelKeyboard()
             }
             .id(SessionPanelSections.groupHeaderScrollID)
+            // Not fully cleaned rows (board #1716) wait for the owner: shown
+            // folded or not, first in the group, never numbered.
+            ForEach(marked) { session in
+                NotFullyCleanedSessionRow(vm: vm, projectID: project.id, session: session, hoveredRow: $hoveredRow)
+            }
             ForEach(sections.finished + (sections.pinned.map { [$0] } ?? [])) { row in
                 SessionsPanelSessionRow(
                     vm: vm, projectID: project.id, row: row, actions: actions,
@@ -157,8 +167,8 @@ struct WorkbenchSessionsPanel: View {
             WorkbenchSwitcher(vm: vm, project: project, actions: switcherActions)
             // A click starts the default agent; the menu offers each agent.
             Menu {
-                NewSessionMenuItems(vm: vm, projectID: project.id) { agent, worktree in
-                    Task { await vm.newSessionOnPage(agent: agent, worktree: worktree) }
+                NewSessionMenuItems(vm: vm, projectID: project.id) { agent, worktree, folder in
+                    Task { await vm.newSessionOnPage(agent: agent, worktree: worktree, folder: folder) }
                 }
             } label: {
                 Image(systemName: "plus")

@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/issuekey"
 	watchtowerslack "watchtower/internal/slack"
+	"watchtower/internal/slackauth"
 	"watchtower/internal/sync"
 
 	"github.com/dustin/go-humanize"
@@ -128,6 +129,10 @@ func runStatus(deps Deps) string {
 	return b.String()
 }
 
+// newSlackClient builds an account's Slack client: watchtowerslack.NewClient,
+// which a test points at a fake server.
+var newSlackClient = watchtowerslack.NewClient
+
 func runSyncCommand(ctx context.Context, deps Deps) string {
 	cfg := deps.Config
 	database := deps.DB
@@ -160,15 +165,19 @@ func runSyncCommand(ctx context.Context, deps Deps) string {
 	ran := 0
 	skipped := 0
 	for _, acct := range accounts {
-		token, err := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), acct.ID).Load()
+		token, err := slackauth.LoadFresh(ctx, cfg.WorkspaceDir(), database, acct.ID, slackauth.DefaultRefresher(), time.Now)
 		if err != nil || token == nil {
 			skipped++
 			continue
 		}
-		client := watchtowerslack.NewClient(token.AccessToken)
+		client := newSlackClient(token.AccessToken)
 		client.SetLogger(discard)
 		orch := sync.NewOrchestrator(database, client, cfg, acct.ID)
 		orch.SetLogger(discard)
+		if deps.DenyHosts != nil {
+			orch.SetDenyHosts(deps.DenyHosts)
+		}
+		orch.SetTokenScope(token.Scope)
 		if keyDetector != nil {
 			orch.SetJiraKeyDetector(keyDetector)
 		}

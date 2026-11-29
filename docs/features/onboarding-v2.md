@@ -4,7 +4,9 @@ Board: #276 and its subtargets (#279–#299). The eight-step onboarding
 (Slack OAuth → Settings → Claude check → role questionnaire + AI interview →
 team form → LLM profile → feature splash) is gone: two steps, no LLM,
 no source required. The third step, About you (role, manager, reports,
-peers), was removed on 2026-10-14 (owner decision, #758). Step-by-step walkthrough: [`docs/onboarding-flow.md`](../onboarding-flow.md).
+peers), was removed on 2026-10-14 (owner decision, #758). A last step,
+Background AI (`aiConsent`), was added on 2026-11-18 (#1886) and is skipped
+once the answer is decided. Step-by-step walkthrough: [`docs/onboarding-flow.md`](../onboarding-flow.md).
 UI text is English only.
 
 ## Contracts
@@ -117,8 +119,11 @@ either way (`ConfluenceConnectStep.suggestsUntick`) unticks the box and shows
 "Atlassian showed an error page? Also connect Confluence is now off — press
 Connect to sign in to Jira only." until the next Connect. The Google card carries no scopes: connecting a
 Google account means mail and calendar both, whatever the goals (owner
-decision 2026-10-14, #740), so its sheet opens with Calendar and Gmail
-checked like Settings' Add Google sheet, and either can be unchecked there.
+decision 2026-10-14, #740), so its sheet opens with every service its client
+may ask for checked, like Settings' Add Google sheet, and either can be
+unchecked there. Since #1887 D11 the public build's shared Google app asks
+for Calendar only: Gmail starts off and disabled with a note (Gmail then
+connects in Connections → Google); a flavored build keeps both checked.
 A calendar granted this way makes the Calendar tab show (the source rule
 below; Calendar has no feature rule) and turns `calendar.enabled` on
 (`recordGoogleConnection`), with or without the Meetings goal; the goal
@@ -160,14 +165,39 @@ parks under the no-owner key the first owner adopts. The writer keeps
 About you went: the six onboarding OWNER-01 guards write through them.
 
 **One daemon start.** The Connect sheets run in `DaemonRestartPolicy.deferred`.
+Before finish the daemon runs with `--no-sync` (mobile Inbox spec §3): a
+launch that opens the database starts it so, and on a fresh install
+(no workspace for the launch) the open for Connect (`openDatabaseForOnboarding`,
+not the one inside the finish) starts it; it serves the tower socket and runs no
+sync cycle, scheduled automation or plan-usage poll. Onboarding never writes or
+clears the owner's pause (`sync.paused`).
 Finish writes `onboarding_done` first, then brings the daemon up in the
 background (`OnboardingFinishPlan.bringUpDaemon`: start if none runs, else
-restart once), so Continue never waits on a slow restart. No one-shot
+restart once — without `--no-sync`), so Continue never waits on a slow restart. No one-shot
 `digest`/`tracks`/`people generate` runs: the daemon's first cycle does
 it; launch just ensures a daemon runs. The daemon syncs calendars once
 before that first cycle, so a calendar connected here shows events within
 about a minute instead of after the first Slack sync (#740). A daemon that fails to come up
 shows a banner over the tab setup landed on.
+
+**Background AI step** (#1886, [background-ai-consent.md](background-ai-consent.md)).
+`OnboardingV2Step.aiConsent` (raw value `aiConsent`, indicator "Background AI")
+sits between `connect` and `complete`. `OnboardingRoute(goals:consentPrompt:)`
+skips it when `AppState.backgroundAI.prompt` is false — answered, or decided
+by the `AllowBackgroundAI` policy — so a re-run never asks again. Connect's
+Continue (Goals' on a Development-only route) moves to it; Goals' Continue
+leaves with `appState.onboardingRoute` (saved goals plus the consent flag).
+The step (`BackgroundAIConsentStep` over `BackgroundAIConsentView`) shows
+Back, **Not now** (`ai background pause`) and **Allow background AI**
+(`ai background allow --yes`); a failed write shows "Couldn't save your
+choice: …" and the step stays. Once saved,
+`answerBackgroundAIConsentStep` re-reads the answer and runs
+`leaveOnboardingStep(.aiConsent)`, the finish that used to follow Connect; a
+failed finish shows **Try again**, which retries the finish only. A
+`config.yaml` that cannot be read shows "Watchtower can't read config.yaml"
+with Back and **Try again** (re-reads the file, `BackgroundAIConsentStepLoad`).
+The daemon therefore starts only after the answer is saved; an install that
+answered Not now starts it paused.
 
 **Workspace without Slack.** Goals' Continue runs `watchtower workspace init
 --json` (at most once per app session, only while no Slack account exists):
@@ -178,6 +208,31 @@ account #1 is live is refused with a pointer to `slack add` (#279).
 (owner, connected sources, account view models); the rest of the app's DB
 wiring, including the notification-permission request, runs once at
 completion.
+
+**AI agent section** (Goals step, #1521; design and decisions in
+[the spec](../superpowers/specs/2026-11-10-onboarding-agent-choice-design.md),
+mockups in `docs/design/mockups/onboarding-agent/`). It replaces the old
+silent CLI probe. `OnboardingAgentCheck`
+asks `watchtower ai which --json` for each agent's executable (Go's own
+lookup, so Swift and Go never pick different copies); a missing agent, or
+one `AllowedAIProviders` forbids, costs no request, and the installed ones
+are tested in parallel with `ai test --json --provider <agent> --cli-path`.
+`OnboardingAgentChoice` (WatchtowerCore, pure, holds all the copy) keeps the
+per-agent status, the owner's pick (later checks never move it; the default
+is the configured provider, then the first ready agent) and the Continue
+rule: enabled only while the picked agent is ready. The check never writes;
+Continue sets `workbench.default_agent` and then `ai.provider` when the pick
+differs from the configured one. A signed-out agent opens the sign-in
+terminal once on its own (`OnboardingSignInCoordinator`, SwiftTerm, in the
+login-shell environment, not a Workbench session): it closes on success,
+when the owner leaves the step, picks the other tile or quits (leaving or a
+tile switch leaves it idle with "Press Sign in again to open the sign-in
+here."; every recheck shows Checking… with the buttons that would start
+another run disabled); a CLI too old
+for its login command is updated first, by the way it was installed, and
+never in a loop. With no agent the setup panel shows the curl installers
+and **Other ways to install**; a provider set elsewhere (Ollama / Local)
+shows one line and is tested as before.
 
 **People load.** A Slack account connected during onboarding (or one
 already there on a relaunch mid-onboarding) starts `watchtower sync --users-only --progress-json
@@ -192,8 +247,13 @@ complete, anything else → Goals) and the legacy keys are dropped. The DB's
 `onboarding_done` wins over a local step at launch; an unreadable profile
 skips onboarding for that launch only. A stored `aboutYou` (someone parked
 on the removed step when they upgraded) resumes at Connect, whose Continue
-finishes; when the saved goals are Development only, Connect is skipped and
-launch goes back to Goals as for any skipped step with nothing after it.
+goes on to Background AI when it is due, else finishes; when the saved goals
+are Development only, Connect is skipped and launch goes back to Goals as for
+any skipped step with nothing after it. An install parked on `connect` by an
+older build gets the Background AI step at the end; an install already
+`complete` gets the one-time upgrade sheet instead. A launch parked on
+`aiConsent` after the answer was saved goes back to Goals (the skipped-step
+rule).
 
 **Assistant language.** One setting, `digest.language`, an English language
 name. A fresh install starts from the first macOS preferred language

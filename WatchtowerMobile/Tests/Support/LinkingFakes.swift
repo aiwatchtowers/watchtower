@@ -11,6 +11,7 @@ final class FakeLinkClock: LinkClock, @unchecked Sendable {
     private var sleptTotal: TimeInterval = 0
     private var monotonic: TimeInterval = 0
     private var isParked = false
+    private var parkedSleeps = 0
 
     init(now: Date) {
         current = now
@@ -22,6 +23,9 @@ final class FakeLinkClock: LinkClock, @unchecked Sendable {
         get { lock.withLock { isParked } }
         set { lock.withLock { isParked = newValue } }
     }
+
+    /// Sleeps that parked (each waits for its task's cancel).
+    var parks: Int { lock.withLock { parkedSleeps } }
 
     func now() -> Date { lock.withLock { current } }
 
@@ -43,10 +47,9 @@ final class FakeLinkClock: LinkClock, @unchecked Sendable {
     func sleep(for duration: Duration) async throws {
         try Task.checkCancellation()
         if parked {
-            // Bounded by the test: it cancels the task, and Task.sleep throws.
-            while true {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            lock.withLock { parkedSleeps += 1 }
+            // Ends when the test cancels the task.
+            try await sleepUntilCancelled()
         }
         let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
         lock.withLock {
@@ -73,6 +76,8 @@ final class LinkEventLog {
 final class FakeLinkAccess: LinkAccess {
     var status: CloudAvailability = .available
     var userRecordNameValue = "_owner-acme"
+    /// Thrown by `identity()` when set: the account read failed.
+    var identityError: (any Error)?
     var acceptError: (any Error)?
     var leaveError: (any Error)?
     private(set) var accepted: [[URL]] = []
@@ -88,9 +93,19 @@ final class FakeLinkAccess: LinkAccess {
         self.log = log
     }
 
-    func availability() async -> CloudAvailability { status }
+    /// How many times the iCloud account was asked (`availability` or `identity`).
+    private(set) var accountAsks = 0
 
-    func identity() async throws -> String { userRecordNameValue }
+    func availability() async -> CloudAvailability {
+        accountAsks += 1
+        return status
+    }
+
+    func identity() async throws -> String {
+        accountAsks += 1
+        if let identityError { throw identityError }
+        return userRecordNameValue
+    }
 
     func join(_ invitation: LinkInvitation, route: HubRoute, hubID: String) async throws {
         let urls = [invitation.dataShare, invitation.relayShare].compactMap { $0.flatMap(URL.init(string:)) }
@@ -136,14 +151,40 @@ actor SaveLogTransport: CloudSyncTransport {
         }
     }
 
+    /// When true, the engine's queue (`save`) holds what it is given until `releaseQueue()`, as `CKSyncEngine` may
+    /// hold a send behind a fresh replica's launch pull: the scripted Mac sees none of it meanwhile. A direct save
+    /// (`saveDirectly`) is not held.
+    private var holdsQueue = false
+    private(set) var queued: [CloudRecord] = []
+
+    func setHoldsQueue(_ holds: Bool) {
+        holdsQueue = holds
+    }
+
+    /// The launch pull ended: the held saves go out.
+    func releaseQueue() {
+        holdsQueue = false
+        saved += queued
+        queued = []
+    }
+
     func save(_ records: [CloudRecord]) async throws {
         if let saveError { throw saveError }
-        if let sealer {
-            var wire: [CloudRecord] = []
-            for record in records { wire.append(try await sealer.seal(record)) }
-            sealed += wire
-        }
+        try await seal(records)
+        if holdsQueue { queued += records } else { saved += records }
+    }
+
+    /// The link flow's direct save (`LinkHost.sendDirectly`): never held.
+    func saveDirectly(_ records: [CloudRecord]) async throws {
+        try await seal(records)
         saved += records
+    }
+
+    private func seal(_ records: [CloudRecord]) async throws {
+        guard let sealer else { return }
+        var wire: [CloudRecord] = []
+        for record in records { wire.append(try await sealer.seal(record)) }
+        sealed += wire
     }
 
     func delete(recordNames: [String], in zone: CloudZoneID) async throws {}
@@ -240,19 +281,45 @@ final class FakeLinkHost: LinkHost {
 
     /// When true, `prepare` waits until its task is cancelled (the app
     /// killed while the sync stack restarts).
-    var parksPrepare = false
+    var parksPrepare = false {
+        didSet { unpark() }
+    }
     /// Thrown by `prepare` (the sync stack could not restart).
     var prepareError: (any Error)?
+
+    /// Calls held by a `parks…` flag; a flag set false resumes them all.
+    private var parkWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Waits while `held` is true, re-checked each time a `parks…` flag changes; ends early when the task is
+    /// cancelled (the app killed mid-call).
+    private func park(while held: () -> Bool) async {
+        await withTaskCancellationHandler {
+            while held(), !Task.isCancelled {
+                await withCheckedContinuation { parkWaiters.append($0) }
+            }
+        } onCancel: {
+            Task { @MainActor in self.unpark() }
+        }
+    }
+
+    private func unpark() {
+        let waiters = parkWaiters
+        parkWaiters = []
+        waiters.forEach { $0.resume() }
+    }
 
     func prepare(route: HubRoute, hubID: String, fresh: Bool) async throws -> any CloudSyncTransport {
         log.append("prepare \(Self.describe(route))")
         prepared.append(route)
         preparedHubIDs.append(hubID)
         preparedFresh.append(fresh)
-        while parksPrepare {
-            try await Task.sleep(for: .milliseconds(5))
+        if parksPrepare {
+            await park { self.parksPrepare }
+            try Task.checkCancellation()
         }
         if let prepareError { throw prepareError }
+        if case .cloudKit = route { cloudKitHubs.insert(hubID) } else { cloudKitHubs.remove(hubID) }
+        fetchedHubs.remove(hubID)
         let transport = transport(for: route)
         if let keys {
             let provider = try PhoneKeyProvider(store: keys, hubID: hubID, seq: SeqAllocator(load: { 1 }, store: { _ in }))
@@ -261,23 +328,151 @@ final class FakeLinkHost: LinkHost {
         return transport
     }
 
-    /// When true, `fetchKeybox` waits until it is set false again (a link
-    /// flow held mid-check).
-    var parksFetchGrant = false
+    /// When true, `fetchKeybox` and `serverKeybox` wait until it is set false again or their task
+    /// is cancelled (a link flow held mid-check).
+    var parksFetchGrant = false {
+        didSet { unpark() }
+    }
     /// The hub of each `fetchKeybox`, in call order.
     private(set) var grantHubIDs: [String] = []
 
-    func fetchKeybox(hubID: String, deviceID: String) async -> Keybox? {
+    /// One keybox read of the link flow: a zone fetch (`fetchKeybox`, the full download on a fresh replica), a
+    /// server read by record name (`serverKeybox`) or a read of the replica's stored copy alone (`storedKeybox`),
+    /// with how many device records had been written when it began.
+    struct ReadCall: Equatable {
+        enum Kind: Equatable { case fetch, server, stored }
+        let kind: Kind
+        let writesBefore: Int
+    }
+
+    /// Every keybox read, in call order.
+    private(set) var keyboxReads: [ReadCall] = []
+    /// The hubs whose session reads keyboxes off the server and saves directly: the ones last prepared on CloudKit
+    /// (`prepare`), not the relay's pairing ones (`preparePairing`), as `HubSession` on each transport.
+    private var cloudKitHubs: Set<String> = []
+    /// The hubs a fetch read since their last `prepare`: only then does `hubRunsOnRelay` see the zone's marker.
+    private var fetchedHubs: Set<String> = []
+    /// When true, every server read fails (`.unavailable`).
+    var serverReadFails = false
+    /// The next server reads that fail (`.unavailable`), one per read.
+    var failingServerReads = 0
+    /// When true, every fetch fails (`.unavailable`: `HubSession.refresh` false).
+    var refreshFails = false
+    /// When true, every direct save fails: the flow queues the hello on the engine instead.
+    var directSaveFails = false
+    /// The replica's view when it lags the server's (`mac`); nil: the same as the server's.
+    var replicaMac: (@MainActor (_ writes: [DevicePayload]) -> DeviceGrant?)?
+    /// When true, a keybox read begun after a device record was written waits as `parksFetchGrant` does (the app
+    /// killed between the hello and the first answer).
+    var parksReadsAfterWrite = false {
+        didSet { unpark() }
+    }
+
+    /// A keybox on both sources that this phone cannot open (sealed to a key it no longer has): its fingerprint for
+    /// the device records written so far; nil = none such, `mac` decides.
+    var macOpaque: (@MainActor (_ writes: [DevicePayload]) -> String?)?
+
+    /// Every `completionKeybox` (a fetch that also read the mailbox), by hub, in call order.
+    private(set) var completionHubIDs: [String] = []
+
+    /// When true, every `completionKeybox` fails (its pull did not complete).
+    var completionFails = false
+    /// When true, every fetch after one that returned a linked keybox fails (a throttle holding a second fetch).
+    var failsFetchesAfterLinked = false
+    private var returnedLinked = false
+
+    /// When true, a completion fetch reads the data zone but not the mailbox (a `zoneBusy` on the relay zone).
+    var mailboxUncovered = false
+    /// When true, every fetch begun after a device record was written fails (the relay slot's pull failing after the
+    /// answer was already applied to the replica).
+    var failsFetchesAfterWrite = false
+
+    func completionKeybox(hubID: String, deviceID: String) async -> (read: KeyboxRead, mailboxCovered: Bool) {
+        completionHubIDs.append(hubID)
+        if completionFails { return (.unavailable(reason: "completion fetch failed"), false) }
+        return (await fetchKeybox(hubID: hubID, deviceID: deviceID), !mailboxUncovered)
+    }
+
+    func fetchKeybox(hubID: String, deviceID: String) async -> KeyboxRead {
         grantHubIDs.append(hubID)
-        while parksFetchGrant {
-            try? await Task.sleep(for: .milliseconds(5))
+        let writes = (try? await deviceWrites()) ?? []
+        keyboxReads.append(ReadCall(kind: .fetch, writesBefore: writes.count))
+        await park { self.parksFetchGrant || (self.parksReadsAfterWrite && !writes.isEmpty) }
+        if refreshFails || Task.isCancelled || (failsFetchesAfterLinked && returnedLinked)
+            || (failsFetchesAfterWrite && !writes.isEmpty) {
+            return .unavailable(reason: "fetch failed")
         }
-        return await storedKeybox(hubID: hubID, deviceID: deviceID)
+        fetchedHubs.insert(hubID)
+        if let stored = replicaKeybox(writes), stored.grant.linked { returnedLinked = true }
+        if let fingerprint = macOpaque?(writes) { return .opaque(fingerprint: fingerprint) }
+        return .read(replicaKeybox(writes))
+    }
+
+    func serverKeybox(hubID: String, deviceID: String) async -> KeyboxRead {
+        guard cloudKitHubs.contains(hubID) else { return .unavailable(reason: "no direct read on this route") }
+        let writes = (try? await deviceWrites()) ?? []
+        keyboxReads.append(ReadCall(kind: .server, writesBefore: writes.count))
+        await park { self.parksFetchGrant || (self.parksReadsAfterWrite && !writes.isEmpty) }
+        if serverReadFails || Task.isCancelled { return .unavailable(reason: "read failed") }
+        if failingServerReads > 0 {
+            failingServerReads -= 1
+            return .unavailable(reason: "read failed")
+        }
+        if let fingerprint = macOpaque?(writes) { return .opaque(fingerprint: fingerprint) }
+        return .read(keybox(mac(writes)))
+    }
+
+    /// Every direct save, in call order (the hub of each).
+    private(set) var directSaves: [String] = []
+
+    /// Every direct save begun, in call order (a parked or failed one included).
+    private(set) var directSaveAttempts = 0
+    /// When true, a direct save waits until it is set false again or its task is cancelled (the app killed while
+    /// the request is in flight: nothing lands).
+    var parksDirectSave = false {
+        didSet { unpark() }
+    }
+    /// When true, a direct save lands on the server and then waits as `parksDirectSave` does (the app killed after
+    /// CloudKit accepted the hello, before the flow marked it sent).
+    var parksAfterDirectSave = false {
+        didSet { unpark() }
+    }
+
+    func sendDirectly(_ record: CloudRecord, hubID: String) async -> Bool {
+        guard cloudKitHubs.contains(hubID), let index = preparedHubIDs.lastIndex(of: hubID) else { return false }
+        directSaveAttempts += 1
+        await park { self.parksDirectSave }
+        guard !directSaveFails, !Task.isCancelled else { return false }
+        directSaves.append(hubID)
+        do {
+            try await transport(for: prepared[index]).saveDirectly([record])
+        } catch {
+            return false
+        }
+        await park { self.parksAfterDirectSave }
+        return !Task.isCancelled
+    }
+
+    /// When true, a stored-keybox read waits (after it is recorded) until it is set false again.
+    var parksStoredRead = false {
+        didSet { unpark() }
     }
 
     func storedKeybox(hubID: String, deviceID: String) async -> Keybox? {
-        guard let grant = mac((try? await deviceWrites()) ?? []) else { return nil }
-        return Keybox(grant: grant, keys: grant.linked && grant.revoked != true ? keyboxKeys : nil)
+        let writes = (try? await deviceWrites()) ?? []
+        keyboxReads.append(ReadCall(kind: .stored, writesBefore: writes.count))
+        await park { self.parksStoredRead }
+        return replicaKeybox(writes)
+    }
+
+    /// The replica's copy of the keybox for the device records written so far (a fetch's own read, not recorded).
+    private func replicaKeybox(_ writes: [DevicePayload]) -> Keybox? {
+        if macOpaque?(writes) != nil { return nil }
+        return keybox((replicaMac ?? mac)(writes))
+    }
+
+    private func keybox(_ grant: DeviceGrant?) -> Keybox? {
+        grant.map { Keybox(grant: $0, keys: $0.linked && $0.revoked != true ? keyboxKeys : nil) }
     }
 
     /// How many times the flow reported merged epoch keys.
@@ -290,8 +485,11 @@ final class FakeLinkHost: LinkHost {
     private(set) var keyMergeDropped: [Bool] = []
     /// How many keybox merges the flow asked for.
     private(set) var mergeCalls = 0
-    /// When true, `mergeKeybox` waits until it is set false again, before it reads the link (a merge held mid-way).
-    var parksMerge = false
+    /// When true, `mergeKeybox` waits until it is set false again or its task is cancelled, before it reads the link
+    /// (a merge held mid-way; a cancelled merge goes on to its write, as a merge past its last suspension does).
+    var parksMerge = false {
+        didSet { unpark() }
+    }
 
     /// As the session's merge on a link that does not reseal (`HubSession.mergeKeybox`): `merging` inside one
     /// `updateHubLink` of `keys`; nil when no link is stored.
@@ -303,9 +501,7 @@ final class FakeLinkHost: LinkHost {
     ) async throws -> KeyboxMerge? {
         mergeCalls += 1
         mergeReseals.append(reseal)
-        while parksMerge {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await park { self.parksMerge }
         guard let keys, let hub = UUID(uuidString: hubID), let device = try keys.deviceID() else { return nil }
         let identity = try keys.identity()
         var merged: KeyboxMerge?
@@ -443,6 +639,8 @@ final class FakeLinkHost: LinkHost {
     func preparePairing(macDeviceID: String, slot: String, hubID: String) async throws -> any CloudSyncTransport {
         log.append("pair \(slot)")
         pairings.append((macDeviceID, slot, hubID))
+        cloudKitHubs.remove(hubID)
+        fetchedHubs.remove(hubID)
         if let pairingError { throw pairingError }
         let transport = pairZones[slot] ?? SaveLogTransport()
         pairZones[slot] = transport
@@ -499,7 +697,7 @@ final class FakeLinkHost: LinkHost {
     var onRelay: Set<String> = []
 
     func hubRunsOnRelay(_ hubID: String) -> Bool {
-        onRelay.contains(hubID)
+        onRelay.contains(hubID) && fetchedHubs.contains(hubID)
     }
 
     /// Sets a row's last heartbeat (a link that came alive).
@@ -509,9 +707,15 @@ final class FakeLinkHost: LinkHost {
         }
     }
 
+    /// When true, `markRemovedByMac` waits (its hub still linked, the removal running) until it is set false again.
+    var parksMarkRemoved = false {
+        didSet { unpark() }
+    }
+
     func markRemovedByMac(_ hubID: String) async {
         log.append("frozen \(hubID)")
         markedRemoved.append(hubID)
+        await park { self.parksMarkRemoved }
         if let index = rows.firstIndex(where: { $0.hubID == hubID }) {
             rows[index].state = .unlinkedByMac
         }

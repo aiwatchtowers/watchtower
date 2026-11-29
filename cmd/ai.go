@@ -13,9 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/ai"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
+	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
 	"watchtower/internal/instructions"
 	"watchtower/internal/llmusage"
@@ -24,7 +27,9 @@ import (
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/specreview"
+	"watchtower/internal/tools"
 
 	"github.com/spf13/cobra"
 )
@@ -62,11 +67,22 @@ var (
 	// aiFlagPurpose records this query's LLM calls under its own purpose
 	// in the usage ledger (one of queryPurposes; "" keeps the default).
 	aiFlagPurpose string
+	// aiFlagPersist saves the turn's rows in this process (an embedded
+	// chat's database turn: chatstore.BeginEmbedded), with --events v2,
+	// --conversation and --turn; the owner's text is --prompt-stdin's
+	// owner_text (absent: a hidden prompt, no owner row).
+	aiFlagPersist bool
+	// aiQueryOwnerText is --prompt-stdin's owner_text (--persist only).
+	aiQueryOwnerText *string
+	// aiFlagConnectService and aiFlagConnectMode are --tools connect's
+	// service (a connectplay service id) and mode (browser|words).
+	aiFlagConnectService string
+	aiFlagConnectMode    string
 )
 
 // queryPurposes are the --purpose values ai query accepts: embedded chats
 // whose turns the usage ledger shows apart from the plain chat.
-var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true}
+var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true, "ask.explain": true}
 
 var aiCmd = &cobra.Command{
 	Use:   "ai",
@@ -84,6 +100,14 @@ var aiQueryCmd = &cobra.Command{
 var aiModelsFlagJSON bool
 var aiTestCLIPath string
 
+// aiTestFlagJSON is accepted because the Desktop's onboarding sends it
+// (`ai test --json`); the output is one JSON object either way.
+var aiTestFlagJSON bool
+
+// aiWhichFlagJSON is accepted for the documented spelling; the output is one
+// JSON line either way.
+var aiWhichFlagJSON bool
+
 // Catalog reads must not inherit the database/config schema upgrade hook:
 // Settings uses saved file identity to confirm daemon application.
 var aiModelsCmd = &cobra.Command{
@@ -100,6 +124,15 @@ var aiTestCmd = &cobra.Command{
 	Short:             "Test AI provider connectivity",
 	Long:              "Verifies that the configured AI provider is available and responds. Outputs JSON with status.",
 	RunE:              runAITest,
+}
+
+// aiWhichCmd reports the claude/codex executable Go's own lookup would run.
+var aiWhichCmd = &cobra.Command{
+	Use:               "which",
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	Short:             "Print the agent CLI binary watchtower would run",
+	Long:              "Prints {\"provider\",\"path\",\"found\"} for --provider claude|codex: the configured claude_path/codex_path when it is an executable file, else the same lookup every spawn uses. Read-only: no request, no auth read, no config write.",
+	RunE:              runAIWhich,
 }
 
 // aiStreamEvent is a JSON line emitted by `watchtower ai query`.
@@ -123,10 +156,13 @@ func init() {
 	aiCmd.AddCommand(aiQueryCmd)
 	aiCmd.AddCommand(aiTestCmd)
 	aiCmd.AddCommand(aiModelsCmd)
+	aiCmd.AddCommand(aiWhichCmd)
 
+	aiWhichCmd.Flags().BoolVar(&aiWhichFlagJSON, "json", false, "output JSON (always on)")
 	aiModelsCmd.Flags().BoolVar(&aiModelsFlagJSON, "json", false, "output JSON")
 	aiTestCmd.Flags().StringVar(&aiFlagModel, "model", "", "override AI model")
 	aiTestCmd.Flags().StringVar(&aiTestCLIPath, "cli-path", "", "test this CLI path without saving it")
+	aiTestCmd.Flags().BoolVar(&aiTestFlagJSON, "json", false, "output JSON (always on)")
 
 	aiQueryCmd.Flags().StringVar(&aiFlagModel, "model", "", "override AI model")
 	// Ignored since #604 G11 (no Claude session is stored); kept so an
@@ -144,8 +180,11 @@ func init() {
 	aiQueryCmd.MarkFlagsMutuallyExclusive("prompt-stdin", "system-prompt")
 	aiQueryCmd.MarkFlagsMutuallyExclusive("prompt-stdin", "system-prompt-stdin")
 	aiQueryCmd.Flags().StringVar(&aiFlagDBPath, "db-path", "", "SQLite database path for MCP (overrides default)")
-	aiQueryCmd.Flags().StringVar(&aiFlagTools, "tools", "", "tool mode: chat = mount the assistant's write tools as proposals")
-	aiQueryCmd.Flags().StringVar(&aiFlagSurface, "surface", "main", "chat surface for --tools chat: main|target|automation_editor")
+	aiQueryCmd.Flags().StringVar(&aiFlagTools, "tools", "",
+		"tool mode: chat = mount the assistant's write tools as proposals; connect = the connect assistant's tools (--connect-service, --connect-mode)")
+	aiQueryCmd.Flags().StringVar(&aiFlagConnectService, "connect-service", "", "connect service for --tools connect (slack, google, company, …)")
+	aiQueryCmd.Flags().StringVar(&aiFlagConnectMode, "connect-mode", "", "connect mode for --tools connect: browser|words|probe (probe = only list the connected browsers)")
+	aiQueryCmd.Flags().StringVar(&aiFlagSurface, "surface", "main", "chat surface for --tools chat: "+strings.Join(tools.ChatSurfaces(), "|"))
 	aiQueryCmd.Flags().Int64Var(&aiFlagConversation, "conversation", 0, "chat conversation id for --tools chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurn, "turn", "", "turn id for --tools chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagContextType, "context-type", "", "chat context type (e.g. target)")
@@ -157,8 +196,10 @@ func init() {
 		"run, like --read-folder, in the folder the reviewer of spec/plan review ask N read; exit 2 if it is no such ask")
 	aiQueryCmd.Flags().Int64Var(&aiFlagReadFolderRound, "read-folder-round", 0,
 		"run, like --read-folder, in the folder diff review round N was taken from; exit 2 if it is no such round")
+	aiQueryCmd.Flags().BoolVar(&aiFlagPersist, "persist", false,
+		"save the turn's rows here (an embedded chat): needs --events v2, --conversation and --turn; owner_text rides --prompt-stdin")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
-		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer); exit 2 on any other value")
+		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain); exit 2 on any other value")
 }
 
 // queryContext tags ctx with the --purpose value for the LLM usage ledger.
@@ -220,6 +261,8 @@ func querySystemPrompt(stdin io.Reader) (string, error) {
 type stdinQuery struct {
 	Prompt       string `json:"prompt"`
 	SystemPrompt string `json:"system_prompt"`
+	// OwnerText is the owner's message as the chat stores it (--persist).
+	OwnerText *string `json:"owner_text,omitempty"`
 }
 
 // queryInput returns the prompt and system prompt: with --prompt-stdin both
@@ -257,6 +300,10 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		// An empty prompt means the delivery failed: never run without it.
 		return "", "", errors.New("--prompt-stdin: the query has no prompt")
 	}
+	if q.OwnerText != nil && !aiFlagPersist {
+		return "", "", errors.New("--prompt-stdin: owner_text is read with --persist only")
+	}
+	aiQueryOwnerText = q.OwnerText
 	return q.Prompt, q.SystemPrompt, nil
 }
 
@@ -266,9 +313,25 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, fmt.Sprintf("--events must be v1 or v2, got %q", aiFlagEvents))
 		return nil
 	}
+	// Before any config or provider work: a bad connect run or an unknown
+	// surface never starts a model call or an MCP child. A connect run has
+	// no chat surface.
+	connectPlaybooks, err := checkConnectQuery(cmd)
+	if err != nil {
+		emitError(enc, err.Error())
+		return nil
+	}
+	if aiFlagTools != toolsConnect && !tools.KnownChatSurface(aiFlagSurface) {
+		emitError(enc, fmt.Sprintf("unknown chat surface %q", aiFlagSurface))
+		return nil
+	}
 	// Before the config/DB work below, so a writer feeding a large prompt on
 	// stdin is not kept waiting (the Desktop tolerates a CLI that exits
 	// before reading — see WatchtowerAIService.feedStdin).
+	if err := checkQueryPersist(); err != nil {
+		emitError(enc, err.Error())
+		return nil
+	}
 	prompt, systemPrompt, err := queryInput(args, os.Stdin)
 	if err != nil {
 		emitError(enc, err.Error())
@@ -287,6 +350,22 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	if err := cfg.ValidateWorkspace(); err != nil {
 		emitError(enc, fmt.Sprintf("invalid config: %v", err))
 		return nil
+	}
+	var queryOpts transport.Options
+	if aiFlagTools == toolsConnect && connectProbing() {
+		// The probe turn: no playbook prompt, no hosts (no navigation).
+		if err := connectProbeCheck(cfg.AI.Provider); err != nil {
+			return refuseQuery(enc, err)
+		}
+	} else if aiFlagTools == toolsConnect {
+		// Refused before any model call: a provider whose agent cannot
+		// guide a connection, or one the organization's policy blocks.
+		mode, err := connectRunMode(cfg.AI.Provider)
+		if err != nil {
+			return refuseQuery(enc, err)
+		}
+		systemPrompt = connectplay.SystemPrompt(connectPlaybooks, mode, cfg.Digest.Language) + "\n\n" + systemPrompt
+		queryOpts.BrowserHosts = connectplay.Hosts(connectPlaybooks)
 	}
 
 	// Determine database path
@@ -314,7 +393,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	aiClient, cleanup, err := newQueryClient(cfg, dbPath, transport.Options{ReadFolder: readFolder, ToolEvents: aiFlagEvents == "v2"})
+	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
+	aiClient, cleanup, err := newQueryClient(cfg, dbPath, queryOpts)
 	if err != nil {
 		emitError(enc, fmt.Sprintf("preparing tools: %v", err))
 		return nil
@@ -336,10 +416,21 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	textCh, errCh, sidCh := aiClient.Query(ctx, systemPrompt, prompt, aiFlagSessionID)
+	var persisted *queryPersist
+	if aiFlagPersist {
+		// The owner's row and the reply's placeholder are on disk before the
+		// provider runs; a failed write sends nothing.
+		if persisted, err = beginQueryPersist(ctx, cfg, dbPath, os.Stdout); err != nil {
+			emitError(enc, err.Error())
+			return nil
+		}
+		defer persisted.close()
+	}
+
+	textCh, errCh, sidCh := queryStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID)
 
 	if aiFlagEvents == "v2" {
-		streamQueryV2(os.Stdout, v2TurnID(), textCh, errCh, sidCh)
+		streamQueryV2Observed(os.Stdout, v2TurnID(), textCh, errCh, sidCh, persisted.observer(ctx))
 		return nil
 	}
 	streamQueryV1(enc, textCh, errCh, sidCh)
@@ -415,7 +506,12 @@ func runAITest(_ *cobra.Command, _ []string) error {
 		}
 		leafCfg.ClaudePath, leafCfg.CodexPath = aiTestCLIPath, aiTestCLIPath
 	}
-	gen := transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true})
+	// Consent and the policy per call (BGAI-02): the owner's own test runs;
+	// a background child of this command is refused while paused.
+	gen := policyCheckedGenerator{
+		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true}),
+		provider: cfg.AI.Provider,
+	}
 	ctx, shutdown := notifyShutdownContext(context.Background(), stderrLogf)
 	defer shutdown()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -446,6 +542,9 @@ func connectionTestCode(err error) providers.ErrorCategory {
 }
 
 func connectionTestError(err error) string {
+	if errors.Is(err, aiconsent.ErrPaused) {
+		return aiconsent.ErrPaused.Error() + "."
+	}
 	if errors.Is(err, errProbeNonceMissing) { // error_code stays invalid_output
 		return "Codex answered but ignored Watchtower's instructions. Update the Codex CLI, or check its config, and test again."
 	}
@@ -463,6 +562,19 @@ type aiModelsProvider struct {
 	ResolvedStrong string   `json:"resolved_strong"`
 	Models         []string `json:"models,omitempty"`
 	Error          string   `json:"error,omitempty"`
+	// Subscription is the registry's plan facts (providers.Subscription)
+	// for a provider that runs on the owner's own plan: the Desktop's
+	// background AI consent copy reads them from here, never from a Swift
+	// copy keyed by provider name (LLMTRANSPORT-01).
+	Subscription *aiModelsSubscription `json:"subscription,omitempty"`
+}
+
+// aiModelsSubscription is providers.Subscription on the wire.
+type aiModelsSubscription struct {
+	AgentName string `json:"agent_name"`
+	Plan      string `json:"plan"`
+	Usage     string `json:"usage"`
+	Limit     string `json:"limit"`
 }
 
 // aiModelsOutput is the JSON envelope of `ai models --json`.
@@ -489,6 +601,9 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 		entry := aiModelsProvider{Provider: p}
 		entry.ResolvedLight, entry.ResolvedStrong = providers.ResolveModelsFor(cfg, p.ID)
 		entry.Models = p.KnownModels
+		if sub := p.Subscription; sub != (providers.Subscription{}) {
+			entry.Subscription = &aiModelsSubscription{AgentName: sub.AgentName, Plan: sub.Plan, Usage: sub.Usage, Limit: sub.Limit}
+		}
 		if p.LiveModels {
 			// Best-effort: an unreachable server yields an empty list plus an
 			// error string, never a failing command.
@@ -564,7 +679,15 @@ func v2TurnID() string {
 // (transport.Options.ToolEvents), then turn_done —
 // or, on failure, one classified turn error in its place.
 func streamQueryV2(w io.Writer, turnID string, textCh <-chan ai.StreamChunk, errCh <-chan error, sidCh <-chan string) {
+	streamQueryV2Observed(w, turnID, textCh, errCh, sidCh, nil)
+}
+
+// streamQueryV2Observed is streamQueryV2 with observe (when set) hearing
+// every event after it is written — the --persist writer.
+func streamQueryV2Observed(w io.Writer, turnID string, textCh <-chan ai.StreamChunk, errCh <-chan error, sidCh <-chan string,
+	observe func(chat.Event)) {
 	out := chat.NewEventWriter(w)
+	out.Observe = observe
 	_ = out.Emit(chat.Event{Type: chat.EventTurnStart, TurnID: turnID})
 	for chunk := range textCh {
 		for _, e := range chat.ChunkEvents(turnID, chunk) {
@@ -667,14 +790,16 @@ func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
 		return "", usageError("--read-folder: opening the database: %v", err)
 	}
 	defer func() { _ = database.Close() }()
-	wb, err := database.WorkbenchByFolder(resolved)
+	// Any live folder of any bench, not only a home folder (multi-folder
+	// workbench, spec 2026-11-18 §6.1): the folder itself, as stored.
+	f, err := database.LiveFolderByPath(cmdContext(cmd), database, resolved)
 	if err != nil {
 		if errors.Is(err, db.ErrWorkbenchNotFound) {
 			return "", usageError("--read-folder %s: not a workbench folder", aiFlagReadFolder)
 		}
 		return "", usageError("--read-folder %s: %v", aiFlagReadFolder, err)
 	}
-	return wb.FolderPath, nil
+	return f.FolderPath, nil
 }
 
 // resolveReviewReadFolder is --read-folder-ask's folder: the one the reviewer
@@ -700,7 +825,7 @@ func resolveReviewReadFolder(dbPath string, askID int64) (string, error) {
 	if t := specreview.DocType(ask.DocType); ask.Kind != "review" || (t != specreview.Spec && t != specreview.Plan) {
 		return "", usageError("--read-folder-ask %d: not a spec or plan review", askID)
 	}
-	dir, err := specreview.ReadFolder(database, ask)
+	dir, err := specreview.ReadFolder(context.Background(), database, ask)
 	if err != nil {
 		return "", usageError("--read-folder-ask %d: %v", askID, err)
 	}
@@ -759,4 +884,31 @@ func chatMCPArgs() []string {
 		args = append(args, "--context-type", aiFlagContextType, "--context-id", aiFlagContextID)
 	}
 	return args
+}
+
+// isExecutableFile reports whether p is a regular file with an execute bit.
+func isExecutableFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+}
+
+// runAIWhich prints the agent binary Go would run. found is false when the
+// lookup returned the bare fallback name, nothing, an error, or a path that
+// is not an executable file — a configured override that is not executable
+// included, since Go would run it rather than fall back; path is then "".
+func runAIWhich(cmd *cobra.Command, _ []string) error {
+	kind, ok := agentkind.Parse(flagProvider)
+	if !ok {
+		return &exitCodeError{code: 2, err: fmt.Errorf("ai which: --provider must be %s, got %q", agentkind.Choices("or"), flagProvider)}
+	}
+	provider := string(kind)
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+	path, bare := sessionagent.MustFor(kind).Binary(cfg, sessionagent.Finders{Claude: claudeFindBinary, Codex: codexFindBinary})
+	if path == bare || !isExecutableFile(path) {
+		path = ""
+	}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"provider": provider, "path": path, "found": path != ""})
 }

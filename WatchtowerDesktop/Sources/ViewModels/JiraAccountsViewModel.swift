@@ -17,11 +17,37 @@ import WatchtowerCore
 final class JiraAccountsViewModel {
     private(set) var accounts: [JiraAccount] = []
     var isConnecting = false
+    /// The account sign-in that waits in the browser, nil while none runs
+    /// (`jira add` names no account yet).
+    private(set) var waitingSignIn: WaitingSignIn?
+    /// The account whose Re-login waits in the browser (its row shows the
+    /// waiting line and Cancel). A Confluence grant shows its wait in the
+    /// Confluence section instead.
+    var signInAccountID: Int? {
+        if case .relogin(let id) = waitingSignIn { return id }
+        return nil
+    }
+
+    /// Which account sign-in a running browser flow is.
+    enum WaitingSignIn: Equatable {
+        /// The row's Re-login.
+        case relogin(Int)
+        /// Grant Confluence access or Allow editing (`--with-confluence[-write]`).
+        case confluenceGrant(Int)
+    }
     var error: String?
-    /// The last account read failed; nil once one succeeds. Only the read:
-    /// an action's failure stays in `error` (the Connections tab's
-    /// "Couldn't read accounts" reads this).
+    /// The last account read failed (the error's own text); nil once one
+    /// succeeds. Only the read: an action's failure stays in `error` (the
+    /// Connections tab's "Couldn't read accounts" reads this).
     private(set) var readError: String?
+    /// A first account read finished, well or not: before it the detail
+    /// shows its loading line, never "nothing connected".
+    private(set) var hasRead = false
+    /// Accounts Go reports on the retiring shared app (#1887 §7 banners).
+    let sharedFlags = SharedAppFlagReader.jira()
+    /// Every successful refresh also reads the shared-app flags; on in the
+    /// app, off by default so a test never runs a real CLI.
+    @ObservationIgnored var readsAccountFlags: Bool
 
     /// The restart the last successful account change kicked off under
     /// `.restart` (nil under `.deferred`) — held so tests can await it.
@@ -34,6 +60,10 @@ final class JiraAccountsViewModel {
     @ObservationIgnored private var boardStepClosed = false
     /// The last browser flow ended in a user Cancel (SIGTERM/SIGKILL).
     @ObservationIgnored private var lastAuthFlowCancelled = false
+    /// The last browser flow ended on its own with the CLI's success: it
+    /// wrote the account. False after a Cancel, a declined site list or a
+    /// failure, whatever the account list reads afterwards.
+    @ObservationIgnored private(set) var lastAuthFlowWroteAccount = false
     /// The last browser flow timed out (`jira add`'s stable exit code).
     @ObservationIgnored private var lastAuthFlowTimedOut = false
     /// The running consent's stdout so far (`noteAuthOutput`).
@@ -60,11 +90,13 @@ final class JiraAccountsViewModel {
     init(
         dbPool: DatabasePool,
         daemon: any DaemonRestarting = LiveDaemonRestarter(),
-        cliPath: @escaping () -> String? = Constants.findCLIPath
+        cliPath: @escaping () -> String? = Constants.findCLIPath,
+        readsAccountFlags: Bool = false
     ) {
         self.dbPool = dbPool
         self.daemon = daemon
         self.cliPath = cliPath
+        self.readsAccountFlags = readsAccountFlags
     }
 
     // MARK: - Refresh
@@ -84,16 +116,24 @@ final class JiraAccountsViewModel {
     /// The awaitable body of `refresh()`, split out so tests can call it
     /// directly and observe `accounts` deterministically instead of racing a
     /// detached `Task`.
-    func refreshAsync() async {
+    ///
+    /// `quiet` (the re-read after a Cancel) reports a failed read through
+    /// `readError` only, never `error`: a Cancel stays silent, and a newer
+    /// flow's result is never overwritten.
+    func refreshAsync(quiet: Bool = false) async {
         do {
             let rows = try await dbPool.read { db in try JiraAccountQueries.fetchAll(db) }
             self.accounts = rows
             readError = nil
+            hasRead = true
             await onAccountsChanged?()
         } catch {
-            self.error = "Failed to load accounts: \(error.localizedDescription)"
-            readError = self.error
+            if !quiet { self.error = "Failed to load accounts: \(error.localizedDescription)" }
+            readError = error.localizedDescription
+            hasRead = true
+            return
         }
+        if readsAccountFlags { await sharedFlags.read(cliPath: cliPath()) }
     }
 
     // MARK: - Add
@@ -114,10 +154,20 @@ final class JiraAccountsViewModel {
     /// owner's ask): unticking it is the opt-out.
     static let alsoConnectConfluenceByDefault = true
 
-    static func addArgs(withConfluence: Bool = false) -> [String] {
+    /// `company` (a stored company's slug) signs in through that company's
+    /// Atlassian app (`--company`): the public build has no shared one.
+    /// `site` picks the site up front (`--site`, matched against each site's
+    /// URL and name), so no site question follows.
+    static func addArgs(withConfluence: Bool = false, company: String? = nil, site: String? = nil) -> [String] {
         var args = ["jira", "add", "--app-return", "--app-site-picker"]
         if withConfluence {
             args.append("--with-confluence")
+        }
+        if let company, !company.isEmpty {
+            args += ["--company", company]
+        }
+        if let site, !site.isEmpty {
+            args += ["--site", site]
         }
         return args
     }
@@ -127,9 +177,14 @@ final class JiraAccountsViewModel {
     /// `authProcess` so `cancelConnect()` can terminate it mid-flow.
     /// Tells whether a Cancel ended the flow (`runAuthFlow`).
     @discardableResult
-    func addAccount(withConfluence: Bool = false, daemonPolicy: DaemonRestartPolicy = .restart) async -> AuthFlowEnd {
+    func addAccount(
+        withConfluence: Bool = false,
+        company: String? = nil,
+        site: String? = nil,
+        daemonPolicy: DaemonRestartPolicy = .restart
+    ) async -> AuthFlowEnd {
         await runAuthFlow(
-            args: Self.addArgs(withConfluence: withConfluence),
+            args: Self.addArgs(withConfluence: withConfluence, company: company, site: site),
             failurePrefix: "Connect failed",
             daemonPolicy: daemonPolicy,
             picksSite: true
@@ -174,14 +229,17 @@ final class JiraAccountsViewModel {
     /// overlapping ones. If the sheet already went away, the policy applies
     /// as soon as the connect succeeds. Also reads the account ids before
     /// the connect, so the board step can list the site it added (nil when
-    /// that read fails).
+    /// that read fails). `company` and `site` are `addAccount`'s.
     func addAccountHoldingRestart(
-        withConfluence: Bool = false, daemonPolicy: DaemonRestartPolicy
+        withConfluence: Bool = false,
+        company: String? = nil,
+        site: String? = nil,
+        daemonPolicy: DaemonRestartPolicy
     ) async -> (connected: Bool, accountIDsBefore: Set<Int>?, cancelled: Bool, timedOut: Bool) {
         boardStepClosed = false
         heldRestart = nil
         let before = try? await dbPool.read { db in Set(try JiraAccountQueries.fetchAll(db).map(\.id)) }
-        switch await addAccount(withConfluence: withConfluence, daemonPolicy: .deferred) {
+        switch await addAccount(withConfluence: withConfluence, company: company, site: site, daemonPolicy: .deferred) {
         case .finished:
             break
         case .cancelled:
@@ -244,7 +302,8 @@ final class JiraAccountsViewModel {
     /// OAuth loopback-browser flow shape as `addAccount`, used when an
     /// account's status is "error"/"revoked" and needs a fresh grant.
     func relogin(_ account: JiraAccount) async {
-        await runAuthFlow(args: Self.loginArgs(for: account), failurePrefix: "Re-login failed", daemonPolicy: .restart)
+        await runAuthFlow(args: Self.loginArgs(for: account), failurePrefix: "Re-login failed", daemonPolicy: .restart,
+                          waiting: .relogin(account.id))
     }
 
     /// Connections → Jira → Confluence "Grant Confluence access": the same
@@ -254,7 +313,8 @@ final class JiraAccountsViewModel {
         await runAuthFlow(
             args: Self.loginArgs(accountID: accountID, withConfluence: true),
             failurePrefix: "Granting Confluence access failed",
-            daemonPolicy: .restart
+            daemonPolicy: .restart,
+            waiting: .confluenceGrant(accountID)
         )
     }
 
@@ -265,7 +325,8 @@ final class JiraAccountsViewModel {
         await runAuthFlow(
             args: Self.loginArgs(accountID: accountID, withConfluenceWrite: true),
             failurePrefix: "Allowing Confluence editing failed",
-            daemonPolicy: .restart
+            daemonPolicy: .restart,
+            waiting: .confluenceGrant(accountID)
         )
     }
 
@@ -276,8 +337,17 @@ final class JiraAccountsViewModel {
         }
         authProcess = nil
         isConnecting = false
+        waitingSignIn = nil
         connectStatus = nil
         siteChoices = nil
+    }
+
+    /// The Confluence section's Cancel: ends the running flow only when it is
+    /// still that account's Confluence grant, so a stale Cancel (its flow
+    /// already ended elsewhere) never stops another sign-in.
+    func cancelConfluenceGrant(accountID: Int) {
+        guard isConnecting, waitingSignIn == .confluenceGrant(accountID) else { return }
+        cancelConnect()
     }
 
     // MARK: - Enable / Disable
@@ -342,10 +412,20 @@ final class JiraAccountsViewModel {
     /// the Cancel, and a newer flow may already own it, so the ended one
     /// touches nothing after its process exits, except wiring in an account
     /// change that finished before the Cancel landed.
+    ///
+    /// `waiting` names the account sign-in the flow is; it is published
+    /// while the flow runs.
     @discardableResult
     private func runAuthFlow(
-        args: [String], failurePrefix: String, daemonPolicy: DaemonRestartPolicy, picksSite: Bool = false
+        args: [String],
+        failurePrefix: String,
+        daemonPolicy: DaemonRestartPolicy,
+        picksSite: Bool = false,
+        waiting: WaitingSignIn? = nil
     ) async -> AuthFlowEnd {
+        // A flow that never starts wrote nothing: reset before the guards,
+        // so an early return leaves no earlier flow's success behind.
+        lastAuthFlowWroteAccount = false
         guard !isConnecting else {
             error = "Another connection is already in progress."
             return .finished
@@ -356,6 +436,7 @@ final class JiraAccountsViewModel {
         }
 
         isConnecting = true
+        waitingSignIn = waiting
         error = nil
         lastAuthFlowCancelled = false
         lastAuthFlowTimedOut = false
@@ -399,13 +480,19 @@ final class JiraAccountsViewModel {
         guard authProcess === process else {
             // It may still have finished before the Cancel landed (F9): the
             // account change happened, so wire it in like a finished one.
-            guard result.exitCode == 0 else { return .cancelled }
+            guard result.exitCode == 0 else {
+                // Killed, maybe part-way through saving: re-read the
+                // accounts so whatever landed shows (no daemon restart).
+                await refreshAsync(quiet: true)
+                return .cancelled
+            }
             refresh()
             daemonRestartTask = daemonPolicy.apply(using: daemon)
             return .cancelledAfterConnecting
         }
         authProcess = nil
         isConnecting = false
+        waitingSignIn = nil
         connectStatus = nil
         siteChoices = nil
         if siteChoiceDeclined {
@@ -415,6 +502,7 @@ final class JiraAccountsViewModel {
             error = nil
             return .finished
         }
+        lastAuthFlowWroteAccount = result.exitCode == 0
         applyResult(result, failurePrefix: failurePrefix, daemonPolicy: daemonPolicy)
         return .finished
     }
@@ -463,6 +551,13 @@ final class JiraAccountsViewModel {
         let result = await Self.runCLI(path: cliPath, arguments: args)
         isConnecting = false
         applyResult(result, failurePrefix: failurePrefix, daemonPolicy: daemonPolicy)
+    }
+
+    /// The API-token sheet (`AtlassianTokenFormModel`) connected a site or
+    /// saved a new token: reload and re-wire the daemon, as a finished
+    /// `jira add` / `jira login` does.
+    func tokenWroteAccount(daemonPolicy: DaemonRestartPolicy) {
+        applyResult((0, "", ""), failurePrefix: "", daemonPolicy: daemonPolicy)
     }
 
     private func applyResult(

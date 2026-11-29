@@ -6,14 +6,18 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -41,15 +45,23 @@ func runPermissionWait(t *testing.T, workbenchID int64, stdin string) (stdout, s
 	rootCmd.SetIn(strings.NewReader(stdin))
 	t.Cleanup(func() { rootCmd.SetIn(nil) })
 	out, errOut, err := runWorkbench(t, "permission-wait", "--workbench", strconv.FormatInt(workbenchID, 10))
+	permissionWaitsEnded.Add(1)
 	require.NoError(t, err, "the hook always exits 0")
 	return out, errOut
 }
 
-// pendingPermissionID waits (bounded) for the hook's pending row of session
-// row and returns its id.
-func pendingPermissionID(database *db.DB, row int64) (int64, error) {
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+// permissionWaitsEnded counts the hooks runPermissionWait saw return.
+var permissionWaitsEnded atomic.Int64
+
+// pendingPermissionID polls for the hook's pending row of session row and
+// returns its id, or an error once the hook running beside it returned
+// with no pending row: the hook's own end, not a clock, ends the wait.
+//
+// ended is permissionWaitsEnded read before the hook started, by the
+// caller, before it starts the goroutine that polls.
+func pendingPermissionID(database *db.DB, row, ended int64) (int64, error) {
+	for {
+		hookEnded := permissionWaitsEnded.Load() != ended
 		var id int64
 		err := database.QueryRow(`SELECT id FROM permission_requests
 			WHERE terminal_session_id = ? AND status = 'pending'`, row).Scan(&id)
@@ -59,9 +71,11 @@ func pendingPermissionID(database *db.DB, row int64) (int64, error) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
+		if hookEnded {
+			return 0, errors.New("the hook ended with no pending permission request")
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	return 0, errors.New("no pending permission request appeared")
 }
 
 func permissionRequestCount(t *testing.T, database *db.DB) int {
@@ -75,11 +89,12 @@ func permissionRequestCount(t *testing.T, database *db.DB) int {
 // the way the hub's CAS does.
 func answerFromPhone(database *db.DB, row int64, status string) <-chan error {
 	done := make(chan error, 1)
+	ended := permissionWaitsEnded.Load()
 	go func() {
-		id, err := pendingPermissionID(database, row)
+		id, err := pendingPermissionID(database, row, ended)
 		if err == nil {
 			var ok bool
-			ok, err = database.ClosePermissionRequest(id, status, time.Now())
+			ok, err = database.ClosePermissionRequest(id, status, "", time.Now())
 			if err == nil && !ok {
 				err = errors.New("the request was no longer pending")
 			}
@@ -133,8 +148,9 @@ func TestProj21_PermissionWaitMacWorkchatDenySaysMac(t *testing.T) {
 	stepClock(t)
 	fastPermissionPoll(t)
 	done := make(chan error, 1)
+	ended := permissionWaitsEnded.Load()
 	go func() {
-		id, err := pendingPermissionID(database, row)
+		id, err := pendingPermissionID(database, row, ended)
 		if err == nil {
 			_, err = database.Exec(`UPDATE permission_requests SET status = 'denied', decided_by = 'Mac'
 				WHERE id = ? AND status = 'pending'`, id)
@@ -158,8 +174,9 @@ func TestProj21_PermissionWaitMacAnswerWins(t *testing.T) {
 	stepClock(t)
 	fastPermissionPoll(t)
 	done := make(chan error, 1)
+	ended := permissionWaitsEnded.Load()
 	go func() {
-		_, err := pendingPermissionID(database, row)
+		_, err := pendingPermissionID(database, row, ended)
 		if err == nil {
 			_, err = database.SetTerminalAgentState(row, pid, briefLaunchID, agentStateWorking,
 				time.Now().Add(time.Hour), "", nil, false, db.AgentOrder{})
@@ -185,13 +202,14 @@ func TestPermissionWait_RecordsApprovalAtOnce(t *testing.T) {
 	stepClock(t)
 	fastPermissionPoll(t)
 	done := make(chan error, 1)
+	ended := permissionWaitsEnded.Load()
 	go func() {
-		id, err := pendingPermissionID(database, row)
+		id, err := pendingPermissionID(database, row, ended)
 		if err == nil {
 			if s, sErr := database.GetTerminalSession(row); sErr != nil || s.AgentState.String != agentStateApproval {
 				err = errors.Join(sErr, errors.New("state is not approval while pending"))
 			}
-			_, cErr := database.ClosePermissionRequest(id, db.PermissionAllowed, time.Now())
+			_, cErr := database.ClosePermissionRequest(id, db.PermissionAllowed, "", time.Now())
 			err = errors.Join(err, cErr)
 		}
 		done <- err
@@ -217,8 +235,9 @@ func TestPermissionWait_SessionGoneExitsSilently(t *testing.T) {
 			stepClock(t)
 			fastPermissionPoll(t)
 			done := make(chan error, 1)
+			ended := permissionWaitsEnded.Load()
 			go func() {
-				_, err := pendingPermissionID(database, row)
+				_, err := pendingPermissionID(database, row, ended)
 				if err == nil {
 					_, err = database.Exec(tc.stmt, row)
 				}
@@ -246,12 +265,16 @@ func TestProj21_PermissionWaitNotABoardSessionExitsSilently(t *testing.T) {
 	database, pid, _ := briefSessionFixture(t)
 	unsetTerminalEnv(t)
 
-	start := time.Now()
-	out, errOut := runPermissionWait(t, pid, permissionPayload(briefLaunchID))
+	// On the synctest bubble's clock any wait the hook makes — a poll, a
+	// timer — shows; it must make none.
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		out, errOut := runPermissionWait(t, pid, permissionPayload(briefLaunchID))
 
-	assert.Less(t, time.Since(start), 100*time.Millisecond)
-	assert.Empty(t, out)
-	assert.Empty(t, errOut)
+		assert.Zero(t, time.Since(start), "the hook exits at once, without waiting")
+		assert.Empty(t, out)
+		assert.Empty(t, errOut)
+	})
 	assert.Equal(t, 0, permissionRequestCount(t, database))
 }
 
@@ -303,6 +326,15 @@ func TestPermissionSummary(t *testing.T) {
 	}
 }
 
+// Every line of a multi-line description is a `# ` comment: an unmarked
+// second line would read as a command (or open a quote) in the hard-limit
+// table.
+func TestPermissionSummary_EveryDescriptionLineIsAComment(t *testing.T) {
+	got, clipped := permissionSummary("Bash", json.RawMessage(`{"command":"go test ./...","description":"Run tests\nthen push"}`))
+	assert.Equal(t, "go test ./...\n# Run tests\n# then push", got)
+	assert.False(t, clipped)
+}
+
 // SIGTERM (the hook's timeout, Claude Code quitting) ends the wait: no
 // decision, and the request is closed expired, so the phone no longer
 // offers an answer nothing reads.
@@ -314,8 +346,9 @@ func TestPermissionWait_CancelExitsSilently(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	ended := permissionWaitsEnded.Load()
 	go func() {
-		_, err := pendingPermissionID(database, row)
+		_, err := pendingPermissionID(database, row, ended)
 		cancel()
 		done <- err
 	}()
@@ -436,8 +469,9 @@ func TestProj21_PermissionWaitNewerPromptClosesTheOlder(t *testing.T) {
 		err           error
 	}
 	done := make(chan opened, 1)
+	ended := permissionWaitsEnded.Load()
 	go func() {
-		first, err := pendingPermissionID(database, row)
+		first, err := pendingPermissionID(database, row, ended)
 		var second int64
 		if err == nil {
 			second, err = database.OpenPermissionRequest(row, pid, briefLaunchID, "Bash", "make", false,
@@ -479,8 +513,9 @@ func TestPermissionWait_MacAnswerAtTheSameStampWins(t *testing.T) {
 	stepClock(t)
 	fastPermissionPoll(t)
 	done := make(chan error, 1)
+	ended := permissionWaitsEnded.Load()
 	go func() {
-		_, err := pendingPermissionID(database, row)
+		_, err := pendingPermissionID(database, row, ended)
 		if err == nil {
 			// The state moves on, its stamp left at the request's time.
 			_, err = database.Exec(`UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, row)
@@ -531,4 +566,246 @@ func TestPermissionWait_ReadsThatKeepFailingExpireTheRequest(t *testing.T) {
 	var status string
 	require.NoError(t, database.QueryRow(`SELECT status FROM permission_requests`).Scan(&status))
 	assert.Equal(t, db.PermissionExpired, status)
+}
+
+// The Watchman hard-limit table (internal/watchman/hardlimit.go) reads these
+// summary shapes: a plain path for Edit and Write, compact JSON carrying
+// file_path or path for the other file tools.
+func TestPermissionSummary_ShapesWatchmanReads(t *testing.T) {
+	got, _ := permissionSummary("Edit", json.RawMessage(`{"file_path":"/w/a/my notes/x.md","old_string":"a"}`))
+	require.Equal(t, "/w/a/my notes/x.md", got)
+	got, _ = permissionSummary("Read", json.RawMessage(`{"file_path":"/w/a/x.go"}`))
+	require.JSONEq(t, `{"file_path":"/w/a/x.go"}`, got)
+	got, _ = permissionSummary("Grep", json.RawMessage(`{"pattern":"x","path":"/w/a"}`))
+	require.JSONEq(t, `{"pattern":"x","path":"/w/a"}`, got)
+}
+
+// countPermissionWakes counts the Watchman wakes permission-wait sends.
+func countPermissionWakes(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	prev := permissionWatchmanWake
+	permissionWatchmanWake = func(*config.Config) { n.Add(1) }
+	t.Cleanup(func() { permissionWatchmanWake = prev })
+	return &n
+}
+
+func armHookSession(t *testing.T, database *db.DB, row int64) {
+	t.Helper()
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: row, ArmedAt: time.Now(), ArmedBy: "cli"}))
+}
+
+// A prompt of an armed session queues the twin's permission item and wakes
+// the daemon; the hook still waits for the decision as before.
+func TestPermissionWait_ArmedQueuesItem(t *testing.T) {
+	database, pid, row := briefSessionFixture(t)
+	armHookSession(t, database, row)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+	stepClock(t)
+	fastPermissionPoll(t)
+	wakes := countPermissionWakes(t)
+	done := answerFromPhone(database, row, db.PermissionAllowed)
+
+	out, errOut := runPermissionWait(t, pid, permissionPayload(briefLaunchID))
+
+	require.NoError(t, <-done)
+	assert.Equal(t, permissionAllowJSON, out)
+	assert.Empty(t, errOut)
+	var reqID int64
+	require.NoError(t, database.QueryRow(`SELECT id FROM permission_requests`).Scan(&reqID))
+	it, err := database.WatchmanItemByRef("permission", reqID, "permission")
+	require.NoError(t, err)
+	require.NotNil(t, it)
+	assert.Equal(t, row, it.SessionID)
+	assert.Equal(t, pid, it.WorkbenchID)
+	assert.Equal(t, "Tool: Bash\nls -la\n# List files", it.Question)
+	assert.Equal(t, int32(1), wakes.Load())
+}
+
+// An insert that fails leaves the prompt the owner's (spec §7): one stderr
+// line naming the request, and the hook waits for the answer as before.
+func TestPermissionWait_QueueFailureStillWaits(t *testing.T) {
+	database, pid, row := briefSessionFixture(t)
+	armHookSession(t, database, row)
+	_, err := database.Exec(`CREATE TRIGGER wm_fail BEFORE INSERT ON watchman_items BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
+	require.NoError(t, err)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+	stepClock(t)
+	fastPermissionPoll(t)
+	wakes := countPermissionWakes(t)
+	done := answerFromPhone(database, row, db.PermissionDenied)
+
+	out, errOut := runPermissionWait(t, pid, permissionPayload(briefLaunchID))
+
+	require.NoError(t, <-done)
+	assert.Equal(t, permissionDenyJSON, out)
+	assert.Equal(t, 1, strings.Count(errOut, "\n"), errOut)
+	var reqID int64
+	require.NoError(t, database.QueryRow(`SELECT id FROM permission_requests`).Scan(&reqID))
+	assert.Contains(t, errOut, fmt.Sprintf("permission request %d was not queued for Watchman", reqID))
+	assert.Zero(t, wakes.Load())
+}
+
+// closePendingAs closes the hook's request with status, decided by by, once
+// it is pending — the CAS of the Mac, the phone or Watchman's Answerer.
+func closePendingAs(database *db.DB, row int64, status, by string) <-chan error {
+	done := make(chan error, 1)
+	ended := permissionWaitsEnded.Load()
+	go func() {
+		id, err := pendingPermissionID(database, row, ended)
+		if err == nil {
+			var ok bool
+			ok, err = database.ClosePermissionRequest(id, status, by, time.Now())
+			if err == nil && !ok {
+				err = errors.New("the request was no longer pending")
+			}
+		}
+		done <- err
+	}()
+	return done
+}
+
+// PROJ-21 with a third decider: Watchman's deny tells the agent the twin
+// denied it and the owner decides in the morning; its allow is the plain
+// allow.
+func TestProj21_WatchmanDenySaysTwin(t *testing.T) {
+	for _, c := range []struct {
+		status, want string
+	}{
+		{db.PermissionDenied, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"` +
+			"Watchman (the owner's twin) denied this — the owner decides it in the morning; continue with other work" + `"}}}`},
+		{db.PermissionAllowed, permissionAllowJSON},
+	} {
+		t.Run(c.status, func(t *testing.T) {
+			database, pid, row := briefSessionFixture(t)
+			armHookSession(t, database, row)
+			t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+			stepClock(t)
+			fastPermissionPoll(t)
+			countPermissionWakes(t)
+			done := closePendingAs(database, row, c.status, "watchman")
+
+			out, errOut := runPermissionWait(t, pid, permissionPayload(briefLaunchID))
+
+			require.NoError(t, <-done)
+			assert.Equal(t, c.want, out)
+			assert.Empty(t, errOut)
+			var decoded map[string]any
+			require.NoError(t, json.Unmarshal([]byte(out), &decoded), "valid JSON")
+		})
+	}
+}
+
+// An armed session's prompt (its twin item queued) still takes the Mac's
+// and the phone's answers as before, each with its own text.
+func TestProj21_PhoneAndMacUnchangedWithWatchman(t *testing.T) {
+	for _, c := range []struct {
+		name, status, by, want string
+	}{
+		{"phone allow", db.PermissionAllowed, "iPhone", permissionAllowJSON},
+		{"phone deny", db.PermissionDenied, "iPhone", permissionDenyJSON},
+		{"mac deny", db.PermissionDenied, permissionDecidedByMac,
+			`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by the owner at the Mac."}}}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			database, pid, row := briefSessionFixture(t)
+			armHookSession(t, database, row)
+			t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+			stepClock(t)
+			fastPermissionPoll(t)
+			countPermissionWakes(t)
+			done := closePendingAs(database, row, c.status, c.by)
+
+			out, errOut := runPermissionWait(t, pid, permissionPayload(briefLaunchID))
+
+			require.NoError(t, <-done)
+			assert.Equal(t, c.want, out)
+			assert.Empty(t, errOut)
+			var reqID int64
+			require.NoError(t, database.QueryRow(`SELECT id FROM permission_requests`).Scan(&reqID))
+			it, err := database.WatchmanItemByRef("permission", reqID, "permission")
+			require.NoError(t, err)
+			require.NotNil(t, it, "the twin's item was queued")
+		})
+	}
+}
+
+// The session's row is deleted after the pending read and before the close:
+// its requests go with it, nobody answered, so nothing is printed.
+func TestCheckPermissionRequest_SessionDeletedBetweenReadsIsSilent(t *testing.T) {
+	database, pid, row := briefSessionFixture(t)
+	id, err := database.OpenPermissionRequest(row, pid, briefLaunchID, "Bash", "make", false,
+		time.Now().Add(time.Hour).Truncate(time.Millisecond), db.AgentOrder{})
+	require.NoError(t, err)
+	// A finished session sends the check down the Mac-answered path.
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-10-17T10:00:00Z' WHERE id = ?`, row)
+	require.NoError(t, err)
+	beforePermissionClose = func() {
+		_, derr := database.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, row)
+		require.NoError(t, derr)
+	}
+	t.Cleanup(func() { beforePermissionClose = nil })
+
+	var stderr bytes.Buffer
+	decision, done, err := checkPermissionRequest(&stderr, database, id, pid, briefLaunchID)
+
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Empty(t, decision)
+	assert.Empty(t, stderr.String())
+	assert.Equal(t, 0, permissionRequestCount(t, database))
+}
+
+// checkWithHook runs checkPermissionRequest on a finished session's pending
+// request with hook installed just before the close.
+func checkWithHook(t *testing.T, hook func(database *db.DB, id int64)) string {
+	t.Helper()
+	database, pid, row := briefSessionFixture(t)
+	id, err := database.OpenPermissionRequest(row, pid, briefLaunchID, "Bash", "make", false,
+		time.Now().Add(time.Hour).Truncate(time.Millisecond), db.AgentOrder{})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-10-17T10:00:00Z' WHERE id = ?`, row)
+	require.NoError(t, err)
+	beforePermissionClose = func() { hook(database, id) }
+	t.Cleanup(func() { beforePermissionClose = nil })
+
+	var stderr bytes.Buffer
+	decision, done, err := checkPermissionRequest(&stderr, database, id, pid, briefLaunchID)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Empty(t, decision)
+	return stderr.String()
+}
+
+func TestCheckPermissionRequest_ExpiredBetweenReadsIsSilent(t *testing.T) {
+	errOut := checkWithHook(t, func(database *db.DB, id int64) {
+		ok, err := database.ClosePermissionRequest(id, db.PermissionExpired, "", time.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+	assert.Empty(t, errOut)
+}
+
+func TestCheckPermissionRequest_PhoneAnswerBetweenReadsWarns(t *testing.T) {
+	errOut := checkWithHook(t, func(database *db.DB, id int64) {
+		ok, err := database.ClosePermissionRequest(id, db.PermissionAllowed, "", time.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+	assert.Contains(t, errOut, "the phone answered after the Mac")
+}
+
+// The phone allows after the pending read and the re-read after the Mac's
+// lost close fails: the wait still ends, with no decision and no error, so a
+// later poll never prints the phone's allow for a prompt the Mac settled.
+func TestCheckPermissionRequest_FailedReReadAfterLostCloseEndsTheWait(t *testing.T) {
+	errOut := checkWithHook(t, func(database *db.DB, id int64) {
+		ok, err := database.ClosePermissionRequest(id, db.PermissionAllowed, "", time.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
+		failPermissionReads(t, -1)
+	})
+	assert.Contains(t, errOut, "reading permission request")
+	assert.Contains(t, errOut, "disk I/O error")
+	assert.NotContains(t, errOut, "the phone answered after the Mac")
 }

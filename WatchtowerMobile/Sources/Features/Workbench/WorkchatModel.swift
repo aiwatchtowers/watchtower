@@ -55,7 +55,7 @@ enum WorkchatMenuItem: Hashable {
 
 /// Everything the workchat draws (spec §5.3, mockups 3, 4, 8): the header
 /// (title, workbench, one state line counting up while the agent works),
-/// the dialog, the permission card and the session's open asks at the foot
+/// the what-next card under it (#1784), the dialog, the permission card and the session's open asks at the foot
 /// of the feed, and the composer's state. Built from the published records
 /// and the session's chat only.
 struct WorkchatModel: Equatable {
@@ -65,6 +65,8 @@ struct WorkchatModel: Equatable {
     let stateLine: StateLineModel
     /// The dialog, oldest first; empty until the chat arrives.
     let entries: [SessionChat.Entry]
+    /// The session's subagents, for the agents sheet (they are not in `entries`).
+    let agents: WorkchatAgents
     /// The session's open asks, newest first, as the Waiting stack builds
     /// them.
     let inlineAsks: [WaitingCardModel]
@@ -87,6 +89,9 @@ struct WorkchatModel: Equatable {
     let finishNotice: String?
     /// The session's board target, for "Open board target".
     let targetID: Int64?
+    /// What to do next, under the header (#1784); nil while the agent works
+    /// or waits on an ask.
+    let stateCard: WorkchatStateCard?
 
     init(
         session: TerminalSessionState,
@@ -104,9 +109,10 @@ struct WorkchatModel: Equatable {
         workbenchName = snapshot.workbench(session.workbenchID)?.name ?? ""
         targetID = session.targetID
         stateLine = Self.stateLine(session, asOf: mac.asOf, now: now)
-        banner = MacAwayBanner(mac, now: now)
+        banner = MacAwayBanner(mac, name: snapshot.heartbeat?.macName ?? "", now: now)
         finishNotice = finishDelivery.map { "Finish · \($0.resolved(for: session).text)" }
-        entries = chat?.entries ?? []
+        entries = WorkchatAgents.dialog(chat?.entries ?? [])
+        agents = WorkchatAgents(entries: chat?.entries ?? [], sessionID: session.id)
         let asks = snapshot.asks
             .filter { $0.status == .open && $0.sessionID == session.id }
             .sorted(by: WorkbenchReplicaSnapshot.newestFirst)
@@ -117,6 +123,7 @@ struct WorkchatModel: Equatable {
             }
         })
         self.permission = permission
+        stateCard = WorkchatStateCard(session: session, input: input, permission: permission, macOnline: mac.isOnline)
         let rows = PermissionAnswerRow.rows(sessionID: session.id, snapshot: snapshot, now: now)
         answerRows = rows
         answerNotice = PermissionAnswerRow.notice(rows: rows, permission: permission, sentRequestID: sentRequestID)

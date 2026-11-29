@@ -91,6 +91,14 @@ type WorkbenchInstallOptions struct {
 	// fails (a leftover registration at a reused path): each claude run
 	// costs about a second of the session start.
 	NewFolder bool
+	// Overlays: the owner's approved lines per pack skill, rendered into
+	// the core and preset copies (spec 2026-11-03 §4.3); nil = none.
+	// OverlaysUnread: the overlays could not be read, so an existing core
+	// or preset copy is reported, not written — a copy never loses the
+	// owner's lines over a database error (a missing one is installed
+	// plain).
+	Overlays       Overlays
+	OverlaysUnread bool
 }
 
 // WorkbenchInstallReport is what InstallWorkbench did; Excluded holds the
@@ -144,7 +152,9 @@ type WorkbenchStatus struct {
 	StateHooks     bool // every session state hook (stateHookSpecs: the core four, SubagentStop/Start, PreToolUse, PostToolUseFailure)
 	AskGuard       bool // the Stop command hook sending a plain-text request to ask_owner (PROJ-13); an old marker prompt alone is false
 	PermissionWait bool // the PermissionRequest hook holding a dialog for the phone (#517)
+	OutsideTouch   bool // the PostToolUse entry counting touches outside the bench (multi-folder §6.7)
 	AskToolBlock   bool // the PreToolUse hook denying AskUserQuestion (PROJ-13)
+	WatchmanGuard  bool // the PreToolUse hook denying hard-limit actions in a session handed to Watchman (WATCHMAN-05)
 	// CleanupPermission: the permissions.allow rule letting the agent run
 	// `watchtower workbench cleanup` (PROJ-04, session cleanup §10).
 	CleanupPermission bool
@@ -305,11 +315,11 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 func installWorkbenchFiles(o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
 	var errs []error
 	var err error
-	if err = skillDirsInside(o.Folder, o.skillsDir(), workbenchSkill(), flowSkill(), legacySkill()); err != nil {
+	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
 		errs = append(errs, err)
 	} else {
 		var pairErrs []error
-		rep.Skill, rep.Flow, rep.SingleFileLayout, pairErrs = installSkillPair(o.skillsDir(), o.PresetNone)
+		rep.Skill, rep.Flow, rep.SingleFileLayout, pairErrs = installSkillPair(o.skillsDir(), o)
 		errs = append(errs, pairErrs...)
 		if rep.LegacySkill, err = removeSkill(o.skillsDir(), legacySkill()); err != nil {
 			errs = append(errs, err)
@@ -405,11 +415,11 @@ func refusedFileReported(reported []error, err error) bool {
 // and the pre-rename one —, unless the skills directory leads outside the
 // folder: then nothing is removed and that refusal is returned (PROJ-04).
 func removeWorkbenchSkills(o WorkbenchInstallOptions) error {
-	if err := skillDirsInside(o.Folder, o.skillsDir(), workbenchSkill(), flowSkill(), legacySkill()); err != nil {
+	if err := skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
 		return err
 	}
 	var errs []error
-	for _, s := range []Skill{workbenchSkill(), flowSkill(), legacySkill()} {
+	for _, s := range []Skill{o.coreSkill(), o.flowSkill(), legacySkill()} {
 		if _, err := removeSkill(o.skillsDir(), s); err != nil {
 			errs = append(errs, err)
 		}
@@ -429,8 +439,10 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 	ps := WorkbenchStatus{ClaudeFound: true}
 	var errs []error
 	var err error
-	if ps.Skill, err = statusSkill(o.skillsDir(), workbenchSkill()); err != nil {
+	if ps.Skill, err = statusSkill(o.skillsDir(), o.coreSkill()); err != nil {
 		errs = append(errs, err)
+	} else if o.OverlaysUnread {
+		ps.Skill = keptState(ps.Skill)
 	}
 	if ps.LegacySkill, err = statusLegacySkill(o.skillsDir()); err != nil {
 		errs = append(errs, err)
@@ -495,7 +507,13 @@ func statusHooks(o WorkbenchInstallOptions, ps *WorkbenchStatus) []error {
 	if ps.AskToolBlock, err = HasAskToolBlockHook(o.Folder, o.WorkbenchID); err != nil && !bothMalformed(startErr, err) {
 		errs = append(errs, err)
 	}
+	if ps.WatchmanGuard, err = HasWatchmanGuardHook(o.Folder, o.WorkbenchID); err != nil && !bothMalformed(startErr, err) {
+		errs = append(errs, err)
+	}
 	if ps.PermissionWait, err = HasPermissionWaitHook(o.Folder, o.WorkbenchID); err != nil && !bothMalformed(startErr, err) {
+		errs = append(errs, err)
+	}
+	if ps.OutsideTouch, err = HasOutsideTouchHook(o.Folder, o.WorkbenchID); err != nil && !bothMalformed(startErr, err) {
 		errs = append(errs, err)
 	}
 	if ps.CleanupPermission, err = HasCleanupPermission(o.Folder); err != nil && !bothMalformed(startErr, err) {

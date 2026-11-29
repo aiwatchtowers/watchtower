@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Runs the already-built WatchtowerDesktop test bundle as SHARDS concurrent
 # xctest processes over disjoint round-robin slices of its XCTest classes,
-# next to one `swift test` process for the Swift Testing tests, then the
-# timing-bound classes (SERIAL_CLASSES) alone.
+# next to one `swift test` process for the Swift Testing tests. No class
+# runs alone any more: the classes that did (#1727) no longer measure the CPU
+# against a fixed time — they compare interleaved runs on the same machine,
+# or pin the work itself.
 #
 # Why: the suite is ~7 000 short tests (~43 ms each, measured 2026-10-13) run
 # serially in one xctest process, ~5 min on a CI runner. `swift test --parallel`
@@ -39,28 +41,44 @@ if ! [[ $LANE_TIMEOUT =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 
-# Classes that assert how fast the CPU does something: they run after the
-# shards, alone, since three concurrent shards share the runner's cores
-# (CommentAnchorTests measured 4.2 s against its 5 s bound on 2026-10-14).
-# A bounded-wait assertion ("does not hang past N s") stays in the shards.
-SERIAL_CLASSES=(
-    WatchtowerCoreTests.CommentAnchorTests
-    WatchtowerCoreTests.WorkbenchCodeIndexTests
-    WatchtowerDesktopTests.OwnerAskReviewPerformanceTests
-    WatchtowerDesktopTests.TextRenderingBenchmarkTests
-)
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/WatchtowerDesktop"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-BUNDLE="$(swift build --show-bin-path)/WatchtowerDesktopPackageTests.xctest"
-if [[ ! -d "$BUNDLE" ]]; then
-    echo "swift-test-sharded: no test bundle at $BUNDLE — run swift build --build-tests first" >&2
-    exit 1
-fi
+BIN="$(swift build --show-bin-path)"
+
+# bundle_for <test target>: the xctest bundle holding the target's classes.
+# The native build system links every test target into one
+# WatchtowerDesktopPackageTests.xctest under .build/<triple>/debug; the
+# swiftbuild one (the default from Swift 6.4, e.g. the Mac's runners) makes
+# one <Target>.xctest per test target under .build/out/Products/Debug.
+bundle_for() {
+    if [[ -d "$BIN/WatchtowerDesktopPackageTests.xctest" ]]; then
+        echo "$BIN/WatchtowerDesktopPackageTests.xctest"
+    else
+        echo "$BIN/$1.xctest"
+    fi
+}
+
+# xctest_lane <shard> <Target.Class,...>: one xctest process per bundle the
+# classes live in, in turn; the lane's status is its first failure's. A
+# crash (a signal, status > 128) ends the lane there, so the summary's "last
+# started test" is the crashed bundle's.
+xctest_lane() {
+    local shard=$1 target classes rc=0 r
+    for target in $(tr , '\n' <<< "$2" | cut -d. -f1 | sort -u); do
+        classes="$(tr , '\n' <<< "$2" | grep "^$target\." | paste -sd, -)"
+        r=0
+        WATCHTOWER_TEST_SHARD="$shard" NSUnbufferedIO=YES \
+            xcrun xctest -XCTest "$classes" "$(bundle_for "$target")" || r=$?
+        if [[ $rc -eq 0 ]]; then rc=$r; fi
+        if [[ $r -gt 128 ]]; then break; fi
+    done
+    return "$rc"
+}
+
 if ! swift test list --skip-build > "$WORK/list" 2> "$WORK/list.err"; then
     cat "$WORK/list.err" >&2
     echo "swift-test-sharded: listing the tests failed" >&2
@@ -73,14 +91,12 @@ if [[ ! -s "$WORK/all-classes" ]]; then
     echo "swift-test-sharded: no XCTest classes listed" >&2
     exit 1
 fi
-printf '%s\n' "${SERIAL_CLASSES[@]}" | sort -u > "$WORK/serial"
-# A renamed or deleted class must not silently drop out of the run.
-missing="$(comm -23 "$WORK/serial" "$WORK/all-classes")"
-if [[ -n "$missing" ]]; then
-    echo "swift-test-sharded: SERIAL_CLASSES names classes the bundle does not have: $missing" >&2
-    exit 1
-fi
-comm -23 "$WORK/all-classes" "$WORK/serial" > "$WORK/classes"
+for target in $(cut -d. -f1 "$WORK/all-classes" | sort -u); do
+    if [[ ! -d "$(bundle_for "$target")" ]]; then
+        echo "swift-test-sharded: no test bundle at $(bundle_for "$target") — run swift build --build-tests first" >&2
+        exit 1
+    fi
+done
 
 # Each background job gets its own process group, so the watchdog can kill a
 # hung lane together with the processes it started (xcrun -> xctest,
@@ -209,20 +225,14 @@ print_summary() {
 # NSUnbufferedIO: what swift test sets for xctest — a lane that crashes or
 # hangs still leaves its last "Test Case ... started" line in its log.
 for ((s = 0; s < SHARDS; s++)); do
-    classes="$(awk -v n="$SHARDS" -v i="$s" 'NR % n == i' "$WORK/classes" | paste -sd, -)"
-    start_lane "XCTest shard $((s + 1))/$SHARDS" \
-        env WATCHTOWER_TEST_SHARD="$s" NSUnbufferedIO=YES xcrun xctest -XCTest "$classes" "$BUNDLE"
+    classes="$(awk -v n="$SHARDS" -v i="$s" 'NR % n == i' "$WORK/all-classes" | paste -sd, -)"
+    start_lane "XCTest shard $((s + 1))/$SHARDS" xctest_lane "$s" "$classes"
 done
 if grep -q '(' "$WORK/list"; then
     start_lane "Swift Testing" \
         env WATCHTOWER_TEST_SHARD="swift-testing" swift test --skip-build --disable-xctest
 fi
 supervise 0
-
-serial_first=${#pids[@]}
-start_lane "XCTest timing-bound classes (alone)" \
-    env WATCHTOWER_TEST_SHARD="serial" NSUnbufferedIO=YES xcrun xctest -XCTest "$(paste -sd, - < "$WORK/serial")" "$BUNDLE"
-supervise "$serial_first"
 
 print_summary
 exit "$status"

@@ -68,7 +68,43 @@ func workbenchSetupOptions(p *db.Workbench) (devpack.WorkbenchInstallOptions, er
 		return o, err
 	}
 	o.PresetNone = installPreset(p.ID, p.FolderPath) == workbenchmethod.PresetNone
+	withInstallOverlays(&o)
 	return o, nil
+}
+
+// installOverlays reads the owner's pack overlay lines per skill
+// (skill_pack_overlays, spec 2026-11-03 §4.3). A var for tests, the
+// installPreset pattern.
+var installOverlays = func() (devpack.Overlays, error) {
+	database, err := openDBFromConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = database.Close() }()
+	all, err := database.AllSkillPackOverlays()
+	if err != nil {
+		return nil, err
+	}
+	return devpack.Overlays(all), nil
+}
+
+// warnOverlaysUnread tells the owner on stderr that the pack additions were
+// not applied, so a kept copy is not mistaken for a current one.
+func warnOverlaysUnread(err error) {
+	fmt.Fprintf(os.Stderr, "warning: your pack skill additions could not be read (%v); existing skill copies were kept as they are\n", err)
+}
+
+// withInstallOverlays fills o's overlays; when they cannot be read the
+// install keeps every existing pack skill copy as it is (OverlaysUnread)
+// rather than write it without the owner's lines.
+func withInstallOverlays(o *devpack.WorkbenchInstallOptions) {
+	ov, err := installOverlays()
+	if err != nil {
+		warnOverlaysUnread(err)
+		o.OverlaysUnread = true
+		return
+	}
+	o.Overlays = ov
 }
 
 // installPreset is workbench id's effective preset with folder's
@@ -405,6 +441,14 @@ func printWorkbenchLeftovers(w io.Writer, st devpack.WorkbenchStatus) {
 		fmt.Fprintln(w, "  still present: ask guard hooks")
 		left = true
 	}
+	if st.OutsideTouch {
+		fmt.Fprintln(w, "  still present: outside-bench hook")
+		left = true
+	}
+	if st.WatchmanGuard {
+		fmt.Fprintln(w, "  still present: Watchman guard hook")
+		left = true
+	}
 	if st.CleanupPermission {
 		fmt.Fprintln(w, "  still present: cleanup permission")
 		left = true
@@ -466,6 +510,13 @@ type workbenchStatusJSON struct {
 	// for an answer from the phone (#517). Additive; a workbench missing it
 	// is offered Repair.
 	PermissionWait bool `json:"permission_wait"`
+	// OutsideTouch: the PostToolUse entry counting the agent's touches of
+	// folders outside the bench (multi-folder workbench §6.7). Additive.
+	OutsideTouch bool `json:"outside_touch"`
+	// WatchmanGuard: the PreToolUse hook denying hard-limit actions while
+	// the session is handed to Watchman (WATCHMAN-05). Additive; Re-run
+	// Setup adds it to a folder set up before it.
+	WatchmanGuard bool `json:"watchman_guard"`
 	// CleanupPermission: the permissions.allow rule for `watchtower
 	// workbench cleanup` (session cleanup §10) is there. Additive; a
 	// Re-run Setup adds it to a folder set up before it.
@@ -507,6 +558,8 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	if err != nil {
 		return err
 	}
+	// A copy rendered with the owner's overlay lines reads as current.
+	withInstallOverlays(&o)
 	st, err := devpack.StatusWorkbench(ctx, o)
 	if err != nil {
 		return err
@@ -529,6 +582,8 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 			CurrentMCP: st.CurrentMCP, StateHooks: st.StateHooks,
 			AskGuard: st.AskGuard, AskToolBlock: st.AskToolBlock,
 			PermissionWait:    st.PermissionWait,
+			OutsideTouch:      st.OutsideTouch,
+			WatchmanGuard:     st.WatchmanGuard,
 			CleanupPermission: st.CleanupPermission,
 			GroupPrompt:       st.GroupPrompt,
 			Codex: codexStatusJSON{
@@ -544,6 +599,7 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	fmt.Fprintf(w, "  stop     %v\n", st.StopHook)
 	fmt.Fprintf(w, "  state    %v\n", st.StateHooks)
 	fmt.Fprintf(w, "  asks     guard %v, AskUserQuestion block %v\n", st.AskGuard, st.AskToolBlock)
+	fmt.Fprintf(w, "  watchman guard %v\n", st.WatchmanGuard)
 	fmt.Fprintf(w, "  cleanup  allowed %v\n", st.CleanupPermission)
 	switch {
 	case !st.ClaudeFound:

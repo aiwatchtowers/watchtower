@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"watchtower/internal/db"
-	"watchtower/internal/policy"
 )
 
 // Reasons a purge is scheduled for.
@@ -37,49 +37,52 @@ type accountKey struct {
 }
 
 // Plan decides, from the account rows and the open ledger rows only, which
-// purges to schedule, cancel and run (PURGE-01). It reads nothing else.
+// purges to schedule, cancel and run (PURGE-01). It reads nothing else but
+// the notice (EffectiveGrace, "the grace" below); rules (Rules) says per
+// account what the purge may do.
 //
-//   - Off: every scheduled row is cancelled; nothing is scheduled or run but
-//     a running row, which always finishes.
-//   - Revoked: a revoked account is scheduled Grace after the pass that
-//     first sees it. It is cancelled once the account is no longer revoked
-//     or in error (a reconnect writes ok; a removed account falls under the
-//     removed lease), or once its access_ok_at is newer than its revoked_at
-//     (a clean Jira/Linear pass, which never writes ok — LINEAR-03); a due
-//     row runs only while the account is still revoked (error waits). An
-//     empty or unreadable access_ok_at is no proof of access: still revoked.
-//   - Lease (live accounts, status not removed/purged, disabled included):
-//     when every live account of a source has an access_ok_at and the newest
-//     is older than Lease − Grace, each live account is scheduled, due
-//     Grace later — newest + Lease on a daemon that runs every cycle.
+//   - RuleNone (the switch off, or a removed account of a source the policy
+//     forbids): every scheduled row of the account is cancelled; nothing is
+//     scheduled or run but a running row, which always finishes.
+//   - Revoked (any other rule): a revoked account is scheduled the grace
+//     after the pass that first sees it. It is cancelled once the account is no
+//     longer revoked or in error (a reconnect writes ok; a removed account
+//     falls under the removed lease), or once its access_ok_at is newer than
+//     its revoked_at (a clean Jira/Linear pass, which never writes ok —
+//     LINEAR-03); a due row runs only while the account is still revoked
+//     (error waits). An empty or unreadable access_ok_at is no proof of
+//     access: still revoked.
+//   - Lease (live accounts under RuleFull, status not removed/purged,
+//     disabled included): when every live account of a source has an
+//     access_ok_at and the newest is older than Lease − Grace (the fixed 72 h
+//     schedule-ahead window, whatever the managed notice), each live account
+//     is scheduled, due at its deadline (newest + Lease) or the grace after
+//     the pass, whichever is later. Under RuleRevokedAndRemoved a live
+//     account has no lease.
 //   - Lease (removed accounts, ask #477): a removed account whose own
-//     access_ok_at is older than Lease is scheduled Grace after now.
+//     access_ok_at is older than Lease is scheduled the grace after now; a
+//     removed Slack account has a zero lease (#1769, A2): it is scheduled by
+//     the first pass after the remove.
 //   - A lease row is cancelled when its account's lease deadline moves past
-//     the row's due_at (fresh access, or a removed account added back), and
-//     runs only once that deadline has passed.
+//     the row's due_at (fresh access, a removed account added back, or a rule
+//     that no longer gives it a lease), and runs only once that deadline has
+//     passed.
 //
-// Every due date is at least Grace after the pass that schedules it, so the
-// notice always shows for the full grace period — also when the purge is
+// Every due date is at least the grace after the pass that schedules it, so
+// the notice always shows for the full grace period (a grace of 0 makes the
+// row due at once; the daemon still runs it only after the next cycle's
+// syncs, NoNotice) — also when the purge is
 // turned on for an account revoked long ago, or the daemon did not run for
 // longer than the lease.
-// An empty or unreadable time is no evidence: it never schedules a lease.
-func Plan(accounts []db.PurgeAccount, open []db.AccountPurge, enabled bool, now time.Time) Actions {
-	return PlanWith(accounts, open, enabled, now, nil)
-}
-
-// PlanWith is Plan with leaseHeld: a source it reports (one the
-// organization's policy forbids, #608) has no lease deadline, so no lease
-// purge is scheduled for its accounts and an open lease row is cancelled —
-// a policy-forbidden source is not synced, and its data is kept (POLICY-03,
-// Q2). Revoked purges are unaffected. nil holds nothing.
-func PlanWith(accounts []db.PurgeAccount, open []db.AccountPurge, enabled bool, now time.Time,
-	leaseHeld func(source string) bool) Actions {
+// An empty or unreadable time is no evidence: it never schedules an
+// inactivity lease (a removed Slack account's zero lease needs none).
+func Plan(accounts []db.PurgeAccount, open []db.AccountPurge, rules func(db.PurgeAccount) Rule, now time.Time) Actions {
 	var out Actions
 	byKey := make(map[accountKey]db.PurgeAccount, len(accounts))
 	for _, a := range accounts {
 		byKey[accountKey{a.Source, a.ID}] = a
 	}
-	deadlines := leaseDeadlines(accounts, leaseHeld)
+	deadlines := leaseDeadlines(accounts, rules)
 	openFor := make(map[accountKey]bool, len(open))
 
 	for _, p := range open {
@@ -93,7 +96,7 @@ func PlanWith(accounts []db.PurgeAccount, open []db.AccountPurge, enabled bool, 
 			continue
 		}
 		a, ok := byKey[k]
-		if !enabled || !ok || a.Status == "purged" {
+		if !ok || a.Status == "purged" || rules(a) == RuleNone {
 			out.Cancel = append(out.Cancel, p.ID)
 			continue
 		}
@@ -122,7 +125,7 @@ func PlanWith(accounts []db.PurgeAccount, open []db.AccountPurge, enabled bool, 
 		case ReasonLease:
 			deadline, ok := deadlines[k]
 			switch {
-			case !ok || deadline.After(due):
+			case !ok || deadline.After(due) || (zeroLease(a, rules(a)) && accessSinceScheduled(a, p)):
 				out.Cancel = append(out.Cancel, p.ID)
 			case !now.Before(due) && !now.Before(deadline):
 				out.Due = append(out.Due, p)
@@ -131,14 +134,11 @@ func PlanWith(accounts []db.PurgeAccount, open []db.AccountPurge, enabled bool, 
 			out.Cancel = append(out.Cancel, p.ID)
 		}
 	}
-	if !enabled {
-		return out
-	}
-
-	floor := now.Add(Grace)
+	grace := EffectiveGrace()
+	floor := now.Add(grace)
 	for _, a := range accounts {
 		k := accountKey{a.Source, a.ID}
-		if openFor[k] || a.Status == "purged" {
+		if openFor[k] || a.Status == "purged" || rules(a) == RuleNone {
 			continue
 		}
 		if a.Status == "revoked" {
@@ -157,10 +157,18 @@ func PlanWith(accounts []db.PurgeAccount, open []db.AccountPurge, enabled bool, 
 			}
 			continue
 		}
-		// Scheduled once the deadline is within Grace; due Grace from now,
-		// which on a daemon that runs is the deadline itself (one cycle).
+		// Scheduled once the deadline is within the fixed schedule-ahead
+		// window (Grace, never the managed notice: a long PurgeGraceHours must
+		// not put a notice on an account that syncs every day); due at the
+		// deadline, or the grace after now when that is later. Due is never
+		// before the deadline, so the cancel rule above (deadline moved past
+		// due) fires only on fresh access.
 		if !now.Before(deadline.Add(-Grace)) {
-			out.Schedule = append(out.Schedule, ScheduleItem{a.Source, a.ID, ReasonLease, floor})
+			due := floor
+			if deadline.After(due) {
+				due = deadline
+			}
+			out.Schedule = append(out.Schedule, ScheduleItem{a.Source, a.ID, ReasonLease, due})
 		}
 	}
 	sort.Slice(out.Due, func(i, j int) bool { return out.Due[i].ID < out.Due[j].ID })
@@ -168,10 +176,13 @@ func PlanWith(accounts []db.PurgeAccount, open []db.AccountPurge, enabled bool, 
 }
 
 // leaseDeadlines returns each account's lease deadline: for a live account
-// its source's newest access_ok_at + Lease (only when every live account of
-// the source has one), for a removed account its own access_ok_at + Lease.
-// Purged accounts, and those of a source leaseHeld reports, have none.
-func leaseDeadlines(accounts []db.PurgeAccount, leaseHeld func(string) bool) map[accountKey]time.Time {
+// under RuleFull its source's newest access_ok_at + Lease (only when every
+// live account of the source has one); for a removed account its own
+// access_ok_at + Lease, or — a removed Slack account, zero lease (A2) — its
+// access_ok_at itself (the zero time when it has none: the remove, not an
+// inactivity clock, is the evidence). Purged accounts, accounts under
+// RuleNone and live accounts under RuleRevokedAndRemoved have none.
+func leaseDeadlines(accounts []db.PurgeAccount, rules func(db.PurgeAccount) Rule) map[accountKey]time.Time {
 	type sourceClock struct {
 		newest  time.Time
 		unknown bool
@@ -197,22 +208,91 @@ func leaseDeadlines(accounts []db.PurgeAccount, leaseHeld func(string) bool) map
 	}
 	out := map[accountKey]time.Time{}
 	for _, a := range accounts {
-		if leaseHeld != nil && leaseHeld(a.Source) {
+		r := rules(a)
+		if r == RuleNone {
 			continue
 		}
 		k := accountKey{a.Source, a.ID}
 		switch {
+		case zeroLease(a, r):
+			t, _ := parseTime(a.AccessOKAt)
+			out[k] = t
 		case a.Status == "removed":
 			if t, ok := parseTime(a.AccessOKAt); ok {
 				out[k] = t.Add(Lease)
 			}
-		case isLive(a.Status):
+		case isLive(a.Status) && r == RuleFull:
 			if c := clocks[a.Source]; c != nil && !c.unknown {
 				out[k] = c.newest.Add(Lease)
 			}
 		}
 	}
 	return out
+}
+
+// accessSinceScheduled reports whether the account confirmed access after
+// the row was scheduled (#1769 fix round 1): a removed Slack account added
+// back and removed again before the next pass keeps its old zero-lease row,
+// whose due date then gives less than the full notice — the row is
+// cancelled and the next pass schedules a fresh one. An empty or unreadable
+// time on either side is no evidence: false.
+//
+// The clocks have second precision; a tie counts as access since.
+func accessSinceScheduled(a db.PurgeAccount, p db.AccountPurge) bool {
+	okAt, ok := parseTime(a.AccessOKAt)
+	if !ok {
+		return false
+	}
+	scheduledAt, ok := parseTime(p.ScheduledAt)
+	return ok && !okAt.Before(scheduledAt) // a same-second tie keeps the data
+}
+
+// VerifyHeld returns whether an account is held after a failed verify count
+// (#1769, spec §9 "the account stays held"): an account that does not sync
+// anyway (revoked or removed) whose newest ledger row is failed with rows
+// left (verifyLeftPrefix) and which has confirmed no access since that row
+// finished (a same-second tie releases). Such an account is not scheduled
+// again on its own — a leftover the steps cannot delete would otherwise give
+// a new notice every grace period forever — and the sync phases skip it; the failed
+// row stays visible. A Re-login or adding a removed account back confirms
+// access and releases it. A live account is never held: a verify failure of
+// its lease purge releases it like a chunk failure (MaxChunkFailures) does,
+// and it is scheduled again with a new notice. The caller applies the hold
+// only with the purge on.
+func VerifyHeld(accounts []db.PurgeAccount, rows []db.AccountPurge) func(source string, id int64) bool {
+	newest := map[accountKey]db.AccountPurge{}
+	for _, r := range rows {
+		k := accountKey{r.Source, r.AccountID}
+		if cur, ok := newest[k]; !ok || r.ID > cur.ID {
+			newest[k] = r
+		}
+	}
+	held := map[accountKey]bool{}
+	for _, a := range accounts {
+		k := accountKey{a.Source, a.ID}
+		r, ok := newest[k]
+		if !ok || (a.Status != "revoked" && a.Status != "removed") ||
+			r.State != "failed" || !strings.HasPrefix(r.Error, verifyLeftPrefix) {
+			continue
+		}
+		okAt, hasAccess := parseTime(a.AccessOKAt)
+		finishedAt, hasFinish := parseTime(r.FinishedAt)
+		if hasAccess && hasFinish && !okAt.Before(finishedAt) {
+			continue
+		}
+		held[k] = true
+	}
+	return func(source string, id int64) bool { return held[accountKey{source, id}] }
+}
+
+// holdRules is rules with every account held reports at RuleNone.
+func holdRules(rules func(db.PurgeAccount) Rule, held func(string, int64) bool) func(db.PurgeAccount) Rule {
+	return func(a db.PurgeAccount) Rule {
+		if held(a.Source, a.ID) {
+			return RuleNone
+		}
+		return rules(a)
+	}
 }
 
 // accessAfterRevocation reports whether the account's last confirmed access
@@ -240,7 +320,9 @@ func parseTime(s string) (time.Time, bool) {
 	return t, true
 }
 
-// Apply reads the accounts and the open ledger rows, plans, and writes the
+// Apply reads the accounts and the ledger, plans the open rows with rules —
+// an account VerifyHeld reports at RuleNone — (built
+// by the caller from Enabled and policy.SourceAllowed), and writes the
 // cancels and schedules (each its own short statement). leases says whether
 // lease rows may be scheduled: the daemon's start-of-cycle pass says no, so
 // a Mac back from a long absence first lets this cycle's syncs prove access,
@@ -248,16 +330,22 @@ func parseTime(s string) (time.Time, bool) {
 // returned error and the other rows are still written. It returns what it
 // did — Schedule holds only the rows actually inserted, Cancel only the rows
 // actually cancelled — and the Due rows for Run.
-func Apply(d *db.DB, enabled, leases bool, now time.Time) (Actions, error) {
+func Apply(d *db.DB, rules func(db.PurgeAccount) Rule, leases bool, now time.Time) (Actions, error) {
 	accounts, err := d.ListPurgeAccounts()
 	if err != nil {
 		return Actions{}, err
 	}
-	open, err := d.ListAccountPurges(true)
+	ledger, err := d.ListAccountPurges(false)
 	if err != nil {
 		return Actions{}, err
 	}
-	plan := PlanWith(accounts, open, enabled, now, func(source string) bool { return !policy.SourceAllowed(source) })
+	var open []db.AccountPurge
+	for _, p := range ledger {
+		if p.State == "scheduled" || p.State == "running" {
+			open = append(open, p)
+		}
+	}
+	plan := Plan(accounts, open, holdRules(rules, VerifyHeld(accounts, ledger)), now)
 	done := Actions{Due: plan.Due}
 	var errs []error
 	for _, id := range plan.Cancel {
@@ -284,4 +372,87 @@ func Apply(d *db.DB, enabled, leases bool, now time.Time) (Actions, error) {
 		}
 	}
 	return done, errors.Join(errs...)
+}
+
+// LeaseDue is when a live lease with this deadline would be deleted: it is
+// scheduled Grace (72 h) before the deadline and due at the deadline or the
+// effective grace after that scheduling, whichever is later (Plan).
+func LeaseDue(deadline time.Time) time.Time {
+	due := deadline.Add(-Grace).Add(EffectiveGrace())
+	if deadline.After(due) {
+		return deadline
+	}
+	return due
+}
+
+// LeaseDues returns when each of source's accounts whose lease counts would
+// be deleted, as Plan will schedule it: a live account's LeaseDue, a removed
+// account's deadline + EffectiveGrace (scheduled at its deadline, due the
+// grace later). An account the next pass would schedule — a live lease
+// within Grace of its deadline, a removed one at or past it — is left out:
+// its purge line then says when.
+func LeaseDues(accounts []db.PurgeAccount, rules func(db.PurgeAccount) Rule, source string, now time.Time) map[int64]time.Time {
+	removed := map[int64]bool{}
+	for _, a := range accounts {
+		if a.Source == source && a.Status == "removed" {
+			removed[a.ID] = true
+		}
+	}
+	out := map[int64]time.Time{}
+	for id, deadline := range LeaseDeadlines(accounts, rules, source) {
+		switch {
+		case removed[id] && now.Before(deadline):
+			out[id] = deadline.Add(EffectiveGrace())
+		case !removed[id] && now.Before(deadline.Add(-Grace)):
+			out[id] = LeaseDue(deadline)
+		}
+	}
+	return out
+}
+
+// LeaseDeadlines returns the lease deadline of each of source's accounts that
+// has one under rules (leaseDeadlines): the day PURGE-01 would delete it when
+// nothing confirms access before. The Desktop's dead-token note (#1887 §6.3)
+// shows it, so it never keeps a copy of the rule.
+func LeaseDeadlines(accounts []db.PurgeAccount, rules func(db.PurgeAccount) Rule, source string) map[int64]time.Time {
+	out := map[int64]time.Time{}
+	for k, t := range leaseDeadlines(accounts, rules) {
+		if k.source == source && !t.IsZero() {
+			out[k.id] = t
+		}
+	}
+	return out
+}
+
+// noNoticeBelow is where NoNotice draws the line: half the smallest non-zero
+// notice (one hour). due_at comes from Go's clock and scheduled_at from
+// SQLite's a moment later, each truncated to the second, so a one-hour row
+// can read as due a second short of an hour after scheduling; the margin
+// keeps it a row with a notice.
+const noNoticeBelow = 30 * time.Minute
+
+// NoNotice reports whether a scheduled row was given no notice: due less than
+// 30 minutes after it was scheduled (a PurgeGraceHours of 0, or under it a
+// lease already past its deadline). Such a row is deleted only after the next sync
+// cycle (owner decision 2026-11-23, ask #862): the daemon's start-of-cycle
+// pass never runs it, and the pass after a cycle's syncs runs it only when
+// those syncs started after it was scheduled (SyncedSince), so a sync that
+// proves access cancels it first. A running row, or one with a notice, is
+// not held. An unreadable time counts as no notice (it waits).
+func NoNotice(p db.AccountPurge) bool {
+	if p.State != "scheduled" {
+		return false
+	}
+	due, okDue := parseTime(p.DueAt)
+	scheduled, okScheduled := parseTime(p.ScheduledAt)
+	return !okDue || !okScheduled || due.Before(scheduled.Add(noNoticeBelow))
+}
+
+// SyncedSince reports whether a cycle's syncs that started at syncStart began
+// after the row was scheduled. The ledger clock has second precision, so a
+// sync started in the row's own second does not count; the zero syncStart (no
+// sync started in this process yet) never does.
+func SyncedSince(p db.AccountPurge, syncStart time.Time) bool {
+	scheduled, ok := parseTime(p.ScheduledAt)
+	return ok && !syncStart.IsZero() && scheduled.Before(syncStart.Truncate(time.Second))
 }

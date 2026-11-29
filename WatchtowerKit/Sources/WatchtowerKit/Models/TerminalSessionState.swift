@@ -28,9 +28,13 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
         /// Every open ask is a check or a review (#534): the agent waits
         /// for the owner's verdict, not a decision.
         public static let readyToCheck = Self(rawValue: "ready_to_check")
+        /// The agent drafted a spec and the reviewer loop is working on it
+        /// (#1945): the caption carries the round.
+        public static let specReview = Self(rawValue: "spec_review")
         /// Wire order frozen: append only.
         public static let knownValues: [Self] = [
-            .working, .running, .waitingOnAsk, .needsApproval, .finished, .stopped, .failed, .notStarted, .readyToCheck
+            .working, .running, .waitingOnAsk, .needsApproval, .finished, .stopped, .failed, .notStarted, .readyToCheck,
+            .specReview
         ]
     }
 
@@ -160,6 +164,14 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
     /// Mac's rule (lines, permission answers and Interrupt for Claude Code
     /// sessions only).
     public let phone: PhoneCaps?
+    /// The bench folder the session was started in, named only on a bench of
+    /// more than one live folder (spec 2026-11-18 §6.14). Absent on a
+    /// one-folder bench and from a Mac older than the key.
+    public let folder: String?
+    /// The session that started this one as a sub-session; the phone lists
+    /// it flat, as "from #<id>". Absent for a top-level session and from a
+    /// Mac older than the key.
+    public let parentSessionID: Int64?
 
     // convertFromSnakeCase maps "*_id" -> "*Id" and "report_pr_line" ->
     // "reportPrLine", so those keys use that form.
@@ -176,7 +188,8 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
         case reportDone, reportTotal, reportMerged, reportMergedStale
         case reportPRLine = "reportPrLine"
         case reportPRLineClipped = "reportPrLineClipped"
-        case watchIssue, watchHelp, phone
+        case watchIssue, watchHelp, phone, folder
+        case parentSessionID = "parentSessionId"
     }
 }
 

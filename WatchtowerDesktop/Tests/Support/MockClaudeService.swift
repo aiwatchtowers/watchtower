@@ -11,6 +11,7 @@ package final class MockClaudeService: AIServiceProtocol, @unchecked Sendable {
     private var _parked: [AsyncThrowingStream<StreamEvent, Error>.Continuation] = []
     private var _gateOpen = false
     private let lock = NSLock()
+    private let signal = StateSignal()
     private var _callIndex = 0
     private var callIndex: Int {
         get { lock.withLock { _callIndex } }
@@ -96,6 +97,12 @@ package final class MockClaudeService: AIServiceProtocol, @unchecked Sendable {
         self.error = error
     }
 
+    /// Returns once at least `count` streams have been asked for — the mock's
+    /// own signal, no clock.
+    package func untilCalls(_ count: Int) async {
+        await signal.until { [self] in prompts.count >= count }
+    }
+
     /// Finish every stream parked on the release gate, and let any later stream
     /// run straight through.
     package func release() {
@@ -124,6 +131,7 @@ package final class MockClaudeService: AIServiceProtocol, @unchecked Sendable {
             _systemPrompts.append(systemPrompt)
             _toolModes.append(toolMode)
         }
+        signal.changed()
         let eventsToUse: [StreamEvent]
         if !eventSequence.isEmpty {
             let idx = callIndex
@@ -161,5 +169,28 @@ package final class MockClaudeService: AIServiceProtocol, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// A database chat's turn (`ai query --persist`): the scripted events
+    /// with the run's writes (`FakeEmbeddedPersist.wrap`).
+    package func stream( // swiftlint:disable:this function_parameter_count
+        prompt: String,
+        systemPrompt: String?,
+        dbPath: String?,
+        model: String?,
+        provider: String?,
+        toolMode: ChatToolMode?,
+        readFolder: String?,
+        ownerInstructions: Bool,
+        purpose: String?,
+        readFolderAskID: Int64?,
+        readFolderRoundID: Int64?,
+        persist: ChatQueryPersist
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        FakeEmbeddedPersist.wrap({ [self] in
+            stream(prompt: prompt, systemPrompt: systemPrompt, sessionID: nil, dbPath: dbPath, model: model,
+                   provider: provider, toolMode: toolMode, readFolder: readFolder, ownerInstructions: ownerInstructions,
+                   purpose: purpose, readFolderAskID: readFolderAskID, readFolderRoundID: readFolderRoundID)
+        }, dbPath: dbPath, persist: persist, provider: provider)
     }
 }

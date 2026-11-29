@@ -13,10 +13,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/workbenchcheck"
 )
@@ -28,36 +31,61 @@ var errNotRepository = errors.New("the folder is not a git work tree")
 
 // Options configures one call.
 type Options struct {
+	// Folder is the workbench folder whose repository a call runs in.
 	Folder string
+	// Folders is every live folder of the bench, the home folder first;
+	// read only by ResolveFolder when Folder is "", to choose the folder
+	// the requested path belongs to.
+	Folders []string
 	// Run runs the located git binary (its absolute path is the name
 	// argument). nil = a real process.
 	Run workbenchcheck.Runner
 	// Locate finds git. nil = gitbin.Locate.
 	Locate func() (string, bool)
+	// GHPath is the gh binary Publish, PRState and ClosePR run and the
+	// credential helper an owner's push names. "" = gh from PATH.
+	GHPath string
+	// Scratch is the folder Publish adds its detached worktrees under
+	// (<workspace>/coach-pr), one <Scratch>/<id> per request.
+	Scratch string
+	// Repo is the GitHub repository (HOST/OWNER/REPO) the caller chose
+	// among origin's URLs with GitHubOrigin: DefaultBase and Publish work on
+	// it and refuse when origin no longer names it. "" = the first of
+	// origin's URLs that names a repository.
+	Repo string
+	// NetworkBudget bounds each git fetch, ls-remote or push and each gh
+	// call Publish, PRState, ClosePR, GHReady and DefaultBase make.
+	// 0 = defaultNetworkBudget.
+	NetworkBudget time.Duration
 }
 
 // runError carries git's stderr apart from the rest of the failure, so an
 // envelope can show git's own words.
 type runError struct {
+	tool   string // "" = git
 	args   []string
 	err    error
 	stderr string
 }
 
 func (e *runError) Error() string {
+	tool := e.tool
+	if tool == "" {
+		tool = "git"
+	}
 	sub := ""
 	if len(e.args) > 0 {
 		sub = e.args[0]
 	}
 	switch {
 	case errors.Is(e.err, context.DeadlineExceeded):
-		return "git " + sub + " timed out"
+		return tool + " " + sub + " timed out"
 	case errors.Is(e.err, context.Canceled):
-		return "git " + sub + " was canceled"
+		return tool + " " + sub + " was canceled"
 	case e.stderr == "":
-		return fmt.Sprintf("git %s: %v", strings.Join(e.args, " "), e.err)
+		return fmt.Sprintf("%s %s: %v", tool, strings.Join(e.args, " "), e.err)
 	}
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(e.args, " "), e.err, e.stderr)
+	return fmt.Sprintf("%s %s: %v: %s", tool, strings.Join(e.args, " "), e.err, e.stderr)
 }
 
 func (e *runError) Unwrap() error { return e.err }
@@ -68,11 +96,18 @@ func (e *runError) Unwrap() error { return e.err }
 // the repository's hooks as a terminal would; every other call is a
 // background read that runs none, nor a filter driver (gitbin.ReadArgsIn);
 // a fetch from origin also runs no credential helper, askpass or ssh prompt
-// (gitbin.FetchArgs, gitbin.ExecFetch).
+// (gitbin.FetchArgs, gitbin.ExecFetch). The network calls of an owner's
+// Publish (ctx from withOwnerNetwork) keep the owner's credentials and still
+// never prompt (gitbin.ExecOwnerNetwork).
 func execRunner(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 	var stdout, stderr []byte
 	var err error
-	if len(args) > 0 && args[0] == "fetch" { // the network: never a prompt (gitbin.ExecFetch)
+	gh, owner := ownerNetwork(ctx)
+	if owner && networkCall(args) {
+		stdout, stderr, err = gitbin.ExecOwnerNetwork(ctx, dir, gh, name, args...)
+	} else if networkCall(args) && args[0] != "fetch" { // a push or ls-remote is only ever the owner's
+		return nil, -1, &runError{args: args, err: errors.New("a network call outside an owner's publish")}
+	} else if len(args) > 0 && args[0] == "fetch" { // the network: never a prompt (gitbin.ExecFetch)
 		stdout, stderr, err = gitbin.ExecFetch(ctx, dir, isUnattended(ctx), name, gitbin.FetchArgs(args...)...)
 	} else {
 		argv := gitbin.OwnerArgs(args...)
@@ -147,6 +182,29 @@ func (r *repo) git(ctx context.Context, args ...string) ([]byte, error) {
 // run is git with its exit code.
 func (r *repo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	return r.o.Run(ctx, r.o.Folder, nil, r.bin, args...)
+}
+
+// worktreeLockName is the flock file in the common dir that serializes this
+// repository's worktree registrations across goroutines and Watchtower
+// processes (the daemon's coach publish and session cleanup, a CLI starting
+// a session): `git worktree add` reads every <common dir>/worktrees/* entry
+// and fails on one another add or remove is still changing ("failed to read
+// …/commondir", #2394).
+const worktreeLockName = "watchtower-worktree.lock"
+
+// LockWorktrees takes that lock of the repository whose git common dir is
+// commonDir, waiting until ctx is done; every `git worktree add`, `remove`
+// and `prune` Watchtower runs holds it. A lock file that cannot be created
+// (a read-only .git) is no failure: git then runs unserialized, as before
+// the lock existed. Any other locking failure is returned.
+func LockWorktrees(ctx context.Context, commonDir string) (func(), error) {
+	path := filepath.Join(commonDir, worktreeLockName)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}, nil //nolint:nilerr // no lock file can be created: git runs unserialized, as before the lock
+	}
+	_ = f.Close()
+	return fsutil.LockFile(ctx, path)
 }
 
 // paths is where the folder's repository lives.

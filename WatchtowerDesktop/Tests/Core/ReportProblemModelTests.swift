@@ -1,5 +1,6 @@
 import XCTest
 import WatchtowerCore
+import WatchtowerTestSupport
 
 /// Report a Problem sheet state (#1527): the diagnostics run, the Open /
 /// Copy / Save rules and the clipboard rule, over a fake CLI, opener,
@@ -79,9 +80,7 @@ final class ReportProblemModelTests: XCTestCase {
 
         /// Spins the main actor until the run reached the gate.
         func waitUntilWaiting() async {
-            for _ in 0..<1_000 where lock.withLock({ pending.isEmpty }) {
-                await Task.yield()
-            }
+            while lock.withLock({ pending.isEmpty }) { await Task.yield() }
         }
     }
 

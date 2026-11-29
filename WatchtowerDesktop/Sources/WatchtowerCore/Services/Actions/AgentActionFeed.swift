@@ -1,4 +1,4 @@
-import CryptoKit
+import ChatWire
 import Foundation
 import GRDB
 import os
@@ -22,6 +22,8 @@ import os
 package final class AgentActionFeed {
     package private(set) var rows: [AgentAction] = []
     package private(set) var inFlight: Set<Int64> = []
+    /// The observation delivered its first rows since `start` (a test seam).
+    package private(set) var hasObserved = false
     /// Why the last Approve/Reject/Retry on a row failed, keyed by row id —
     /// rendered on that row's card, so a failure shows where the owner
     /// clicked (an SQLITE_BUSY approve leaves the row `pending`, with nothing
@@ -46,6 +48,9 @@ package final class AgentActionFeed {
     /// turn-boundary refresh is what makes proposals feel immediate, this only
     /// has to catch a turn that never reaches its end. Injectable for tests.
     private let pollInterval: Duration
+    /// The poll's wait between two refreshes. A seam: tests pass a sleep they
+    /// let go of by hand, so nothing in them waits on a clock.
+    private let pollSleep: (Duration) async -> Void
     private var observationTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var conversationID: Int64?
@@ -68,12 +73,14 @@ package final class AgentActionFeed {
         dbPool: DatabasePool,
         cliRunner: CLIRunnerProtocol? = nil,
         automationsWake: (() async throws -> Void)? = nil,
-        pollInterval: Duration = .seconds(30)
+        pollInterval: Duration = .seconds(30),
+        pollSleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.dbPool = dbPool
         self.cliRunner = cliRunner
         self.automationsWake = automationsWake
         self.pollInterval = pollInterval
+        self.pollSleep = pollSleep
     }
 
     package func start(conversationID: Int64) {
@@ -88,15 +95,17 @@ package final class AgentActionFeed {
                 for try await rows in observation.values(in: pool) {
                     guard !Task.isCancelled, let self else { break }
                     self.rows = rows
+                    if !self.hasObserved { self.hasObserved = true }
                 }
             } catch {
                 self?.lastError = error.localizedDescription
             }
         }
         let interval = pollInterval
+        let pollSleep = pollSleep
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
+                await pollSleep(interval)
                 guard !Task.isCancelled else { break }
                 self?.refresh()
             }
@@ -109,6 +118,7 @@ package final class AgentActionFeed {
         pollTask?.cancel()
         pollTask = nil
         conversationID = nil
+        hasObserved = false
         rows = []
         rowErrors = [:]
     }
@@ -151,7 +161,17 @@ package final class AgentActionFeed {
     /// owner's card edits (`actions approve --patch`, e.g. a Slack message's
     /// text); Go merges and approves them in one write.
     package func approve(_ id: Int64, shownArgs: String, patch: String? = nil) async {
-        let pin = ["--args-sha256", Self.argsSHA256(shownArgs)]
+        await approve(id, digest: Self.argsSHA256(shownArgs), patch: patch)
+    }
+
+    /// The approve of a card drawn from what it showed (`ChatAgentAction.approveDigest`): a row's stored args, or
+    /// the digest an approval payload carries while the row is not loaded yet.
+    package func approve(_ id: Int64, digest: String, patch: String? = nil) async {
+        if let towerDecide {
+            await decide("approve", id) { await towerDecide(.approve(argsSHA256: digest, patch: patch), id) }
+            return
+        }
+        let pin = ["--args-sha256", digest]
         await run("approve", id: id, extra: pin + (patch.map { ["--patch", $0] } ?? []))
         await startWatchingIfTrack(id)
     }
@@ -182,10 +202,14 @@ package final class AgentActionFeed {
     /// Hex sha256 of the args text's UTF-8 bytes — Go `tools.ArgsSHA256` over
     /// the stored `args_json`.
     package static func argsSHA256(_ argsJSON: String) -> String {
-        SHA256.hash(data: Data(argsJSON.utf8)).map { String(format: "%02x", $0) }.joined()
+        ChatAgentAction.digest(of: argsJSON)
     }
 
     package func reject(_ id: Int64) async {
+        if let towerDecide {
+            await decide("reject", id) { await towerDecide(.reject, id) }
+            return
+        }
         await run("reject", id: id)
     }
 
@@ -193,6 +217,11 @@ package final class AgentActionFeed {
     /// stranded in `executing` (`actions apply --force`): an Inbox target
     /// button's **Try again** on a stuck row, the owner's press.
     package func retry(_ id: Int64, force: Bool = false) async {
+        if let towerDecide {
+            // Go's retry reclaims a row stranded in executing itself.
+            await decide("apply", id) { await towerDecide(.retry, id) }
+            return
+        }
         await run("apply", id: id, extra: force ? ["--force"] : [])
         await startWatchingIfTrack(id)
     }
@@ -201,7 +230,36 @@ package final class AgentActionFeed {
     /// (`ConnectorCallProposal.awaitsDismissal`): `actions dismiss` stamps
     /// `dismissed_at`, which takes it off the Inbox badge.
     package func dismiss(_ id: Int64) async {
+        if let towerDecide {
+            await decide("dismiss", id) { await towerDecide(.dismiss, id) }
+            return
+        }
         await run("dismiss", id: id)
+    }
+
+    /// A decision the tower makes (`inbox.act` approval verbs, mobile Inbox
+    /// spec §5.1): the Inbox's own feed sets `towerDecide`; the chat's
+    /// feeds leave it nil and run `watchtower actions …`.
+    package enum TowerDecision: Equatable, Sendable {
+        case approve(argsSHA256: String, patch: String?)
+        case reject, retry, dismiss
+    }
+
+    /// Sends a decision through the tower and returns the failure's
+    /// sentence, or nil once it landed. Go then also starts watching an
+    /// approved `create_track` and wakes the automations executor.
+    @ObservationIgnored package var towerDecide: (@MainActor (TowerDecision, Int64) async -> String?)?
+
+    /// The tower's twin of `run`: the row busy meanwhile, its own error kept
+    /// on its card, then a read.
+    private func decide(_ verb: String, _ id: Int64, _ send: () async -> String?) async {
+        rowErrors[id] = nil
+        lastError = nil
+        inFlight.insert(id)
+        if let failure = await send() { rowErrors[id] = RowError(verb: verb, message: failure) }
+        inFlight.remove(id)
+        refresh()
+        onDecision?(id, rows.first { $0.id == id })
     }
 
     /// The rows "Approve all" covers. A session-applied call is left to its

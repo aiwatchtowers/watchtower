@@ -2,7 +2,8 @@ import Foundation
 
 /// The plain words of Settings → System → Privacy → Organization policy
 /// (#608): one line per key the profile sets, then the reserved keys it sets
-/// and any profile problems. Pure.
+/// and any profile problems. Pure. The IT guide row under them is
+/// `ManagedPolicyHelp`'s.
 package enum OrganizationPolicyPresentation {
     package struct Line: Equatable, Sendable {
         package let label: String
@@ -33,6 +34,23 @@ package enum OrganizationPolicyPresentation {
         if let b = p.purgeRevokedData {
             out.append(Line(label: "Delete a revoked account's data", value: b ? "on" : "off"))
         }
+        if let line = graceLine(p) { out.append(line) }
+        // The company's name only: the bundle carries client ids and secrets.
+        if let wire = p.companyBundle, case .success(let bundle) = CompanyBundle.parse(wire, origin: .mdm) {
+            out.append(Line(label: "Company", value: bundle.company))
+        }
+        if let b = p.allowAtlassianAPIToken {
+            out.append(Line(label: "Atlassian API tokens", value: allowed(b)))
+        }
+        if let b = p.allowOwnGoogleProject {
+            out.append(Line(label: "Own Google projects", value: allowed(b)))
+        }
+        if let b = p.allowBackgroundAI {
+            out.append(Line(label: "Background AI", value: b ? "Allowed by your organization" : "Turned off by your organization"))
+        }
+        if let apps = p.slackApps {
+            out.append(Line(label: "Slack workspaces set up for you", value: list(apps.map(\.teamID))))
+        }
         if !p.reservedNotEnforced.isEmpty {
             out.append(Line(label: "Not enforced in this version", value: p.reservedNotEnforced.joined(separator: ", ")))
         }
@@ -41,6 +59,17 @@ package enum OrganizationPolicyPresentation {
             out.append(Line(label: "Profile problems", value: problems.joined(separator: ", ")))
         }
         return out
+    }
+
+    /// PurgeGraceHours: the hours, "none" for 0, or the standard notice a
+    /// refused value leaves (`watchtower policy show` words it the same).
+    private static func graceLine(_ p: ManagedPolicy) -> Line? {
+        let label = "Notice before a revoked or removed account's data is deleted"
+        if let h = p.purgeGraceHours {
+            return Line(label: label, value: h == 0 ? "none (after a later sync)" : "\(h) hours")
+        }
+        guard p.problems.contains(where: { $0.key == ManagedPolicy.Key.purgeGraceHours.rawValue }) else { return nil }
+        return Line(label: label, value: "72 hours (profile value ignored)")
     }
 
     /// A policy source's name as the Connections tab shows it.

@@ -14,6 +14,8 @@ import WatchtowerKit
 /// `waitingForYou` or from a session record's published tone.
 enum PhoneTone: Equatable, Sendable {
     case green, orange, blue, red, purple, teal, gray, secondary, accent
+    /// The primary label colour: an unread chat's dot (iPhone chat mockup 1a).
+    case primary
 
     /// The tone of every waiting-for-you and ask element.
     static let waitingForYou = Self.orange
@@ -32,6 +34,23 @@ enum PhoneTone: Equatable, Sendable {
         }
     }
 
+    /// An Inbox card block's tone (`ArtifactTone`): the only way a card's
+    /// script picks a colour on the phone. The Mac's `Tone.artifact(_:)`
+    /// colours, except `accent`, which is the mockup's purple (§4 `.t-accent`):
+    /// the phone's accent is system blue, the same as `info`. `warning` is
+    /// the card's own word (mockup §4's tone pill), named here so screens
+    /// never name orange.
+    static func artifact(_ tone: ArtifactTone) -> Self {
+        switch tone {
+        case .neutral: .secondary
+        case .info: .blue
+        case .success: .green
+        case .warning: .orange
+        case .danger: .red
+        case .accent: .purple
+        }
+    }
+
     /// The status colours come from the Desktop's `Tone.status(_:)` table
     /// (one copy in WatchtowerDesign); orange stays named here only.
     var color: Color {
@@ -45,8 +64,14 @@ enum PhoneTone: Equatable, Sendable {
         case .gray: Tone.status("gray")
         case .secondary: .secondary
         case .accent: .accentColor
+        case .primary: .primary
         }
     }
+}
+
+/// The phone's page surface: what an opaque bar or a floating bar over scrolling rows sits on.
+enum PhoneSurface {
+    static let page = Color(.systemBackground)
 }
 
 /// What a coloured element is, decided by the screen model from the data it

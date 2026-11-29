@@ -10,15 +10,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessionreport"
 )
 
-var updateSessionReportGolden = flag.Bool("update", false, "rewrite the cmd/testdata session_report_*.json, review-map.golden.json and escalate/ goldens and the Desktop cleanup stream and ai_models_capabilities fixtures")
+var updateSessionReportGolden = flag.Bool("update", false, "rewrite the cmd/testdata session_report_*.json, review-map.golden.json and escalate/ goldens the Desktop cleanup stream and ai_models_capabilities fixtures, and docs/mdm/keys.json and site.json")
 
 // board314 is the sessionreport #314 fixture: workbench 1, session 1.
 var board314 = filepath.Join("..", "internal", "sessionreport", "testdata", "board_314.sql")
@@ -31,15 +33,22 @@ func sessionReportWorkbench(t *testing.T, folder string) {
 }
 
 // loadSessionReportFixture loads the SQL fixture at path into the command's
-// database and binds workbench 1 to folder.
+// database and binds workbench 1 to folder. The command's merge refresh
+// runs on a fixed clock: no time budget on the wall for its git reads.
 func loadSessionReportFixture(t *testing.T, path, folder string) {
 	t.Helper()
+	now := time.Now()
+	sessionReportClock = func() time.Time { return now }
+	t.Cleanup(func() { sessionReportClock = nil })
 	database := writeActionsConfig(t)
 	script, err := os.ReadFile(path)
 	require.NoError(t, err)
 	_, err = database.Exec(string(script))
 	require.NoError(t, err)
+	db.SeedTestHomeFolders(t, database)
 	_, err = database.Exec(`UPDATE projects SET folder_path = ? WHERE id = 1`, folder)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE workbench_folders SET folder_path = ? WHERE workbench_id = 1 AND position = 0`, folder)
 	require.NoError(t, err)
 }
 

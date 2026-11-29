@@ -100,8 +100,12 @@ type Binding struct {
 	TurnID         string
 	TurnIDFunc     func() string
 	WorkbenchID    int64
-	ChatProjectID  int64
-	DirectApply    bool
+	// TerminalSessionID is the terminal_sessions row of the Desktop session
+	// the MCP server runs in (WATCHTOWER_TERMINAL_SESSION_ID); 0 = none. Filled
+	// only by `mcp --workbench`; a tuning proposal cites it as evidence.
+	TerminalSessionID int64
+	ChatProjectID     int64
+	DirectApply       bool
 	// Agent is `mcp --agent`: the agent a workbench session runs, when no
 	// terminal session row names it (agentLabelFor). Empty = not given.
 	Agent agentkind.Kind
@@ -293,7 +297,12 @@ var (
 	// ErrSurfaceNotOffered: a trust setting names a surface the tool is not on.
 	ErrSurfaceNotOffered = errors.New("tool is not offered on that surface")
 	ErrBadTransition     = errors.New("action is not in an applicable state")
-	ErrNotFound          = errors.New("action not found")
+	// ErrArgsChanged is an approve of args the approver was not shown: the
+	// row's args are not the ones seen (ApproveSeen's SHA-256 pin), or another
+	// edit landed after this approve read them. Always returned wrapped
+	// together with ErrBadTransition, so older callers still see that.
+	ErrArgsChanged = errors.New("the proposal changed since it was shown")
+	ErrNotFound    = errors.New("action not found")
 	// ErrAutomationRunGone: an automation run's write whose run no longer
 	// exists — refused (fail closed, automationWorkbench), since the run may
 	// have been a workbench one whose workbench is gone.
@@ -376,7 +385,10 @@ func (r *Registry) List(surface string) []*Tool {
 // visibleOn reports whether surface may see t; a surface-less tool is visible
 // everywhere.
 func visibleOn(t *Tool, surface string) bool {
-	return len(t.Surfaces) == 0 || slices.Contains(t.Surfaces, surface)
+	if len(t.Surfaces) == 0 {
+		return true
+	}
+	return slices.Contains(t.Surfaces, surface)
 }
 
 // VisibleOn reports whether surface may see t (a surface-less tool is
@@ -444,8 +456,8 @@ func CheckTrustable(t *Tool) error {
 }
 
 // trustSurfaceErr refuses a surface that is no trust place for t: one t is
-// not on, the workbench (DEV-06) and the inbox (the owner's own press). The automation surface is a trust place
-// like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
+// not on, the workbench (DEV-06) and the inbox (the owner's own press). The
+// automation surface is a trust place like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
 // are a separate table the registry reads first.
 func trustSurfaceErr(t *Tool, surface string) error {
 	switch {
@@ -619,7 +631,8 @@ func (r *Registry) ApproveSeen(ctx context.Context, id int64, patch json.RawMess
 		return false, err
 	}
 	if seenArgsSHA256 != "" && !strings.EqualFold(seenArgsSHA256, ArgsSHA256(row.ArgsJSON)) {
-		return false, fmt.Errorf("%w: #%d changed since it was shown; reload it and approve again", ErrBadTransition, id)
+		return false, fmt.Errorf("%w: %w: #%d changed since it was shown; reload it and approve again",
+			ErrBadTransition, ErrArgsChanged, id)
 	}
 	t, known := r.Get(row.Tool)
 	hasPatch := len(bytes.TrimSpace(patch)) > 0
@@ -655,6 +668,14 @@ func (r *Registry) revisedArgs(ctx context.Context, row *db.AgentAction, t *Tool
 	return args, nil
 }
 
+// Reject is the owner's decline of a pending row (`watchtower actions
+// reject`, the Desktop's and the phone's Reject): pending → rejected in one
+// guarded update. False (no error) means the row was not pending — another
+// decision, or the chat's gate, got there first.
+func (r *Registry) Reject(id int64) (bool, error) {
+	return r.db.TransitionAgentAction(id, []string{"pending"}, "rejected", "", "")
+}
+
 // approveWithArgs lands the (possibly edited) args and the approval in one
 // conditional update; a lost race on a still-pending row means another edit
 // landed after this one read the row — refused rather than approving what the
@@ -670,7 +691,8 @@ func (r *Registry) approveWithArgs(row *db.AgentAction, args json.RawMessage) (b
 		return false, fmt.Errorf("re-reading action #%d after a lost approve: %w", row.ID, err)
 	}
 	if cur != nil && cur.Status == "pending" {
-		return false, fmt.Errorf("%w: #%d was edited elsewhere; reload it and approve again", ErrBadTransition, row.ID)
+		return false, fmt.Errorf("%w: %w: #%d was edited elsewhere; reload it and approve again",
+			ErrBadTransition, ErrArgsChanged, row.ID)
 	}
 	return false, nil
 }
@@ -1086,6 +1108,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	}
 	call := Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: bindingOf(row), Retry: row.Status == "failed"}
 	call.Binding.Agent = live.Agent
+	call.Binding.TerminalSessionID = live.TerminalSessionID
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.

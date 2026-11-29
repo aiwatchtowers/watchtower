@@ -119,6 +119,9 @@ type Keyring struct {
 	now func() time.Time
 	seq *secure.SeqAllocator
 
+	// hubText is hub_id as stored (HubIDText).
+	hubText string
+
 	// mu guards relay, unusable and checkpointOwed; relay material is only read
 	// under it.
 	mu       sync.Mutex
@@ -263,12 +266,14 @@ func NewKeyring(id Identity, st *state.Store, now func() time.Time) (*Keyring, e
 			}
 			k.hub[6] = k.hub[6]&0x0f | 0x40 // version 4
 			k.hub[8] = k.hub[8]&0x3f | 0x80 // RFC 4122 variant
-			if err := state.SetMetaTx(tx, state.MetaHubID, k.hub.String()); err != nil {
+			hubText = k.hub.String()
+			if err := state.SetMetaTx(tx, state.MetaHubID, hubText); err != nil {
 				return err
 			}
 		} else if k.hub, err = secure.ParseID(hubText); err != nil {
 			return errors.New("identity: hub_id is not a UUID")
 		}
+		k.hubText = hubText
 		if _, ok, err := state.MetaTx(tx, state.MetaKMetaSealed); err != nil {
 			return err
 		} else if !ok {
@@ -338,6 +343,16 @@ func (k *Keyring) insertEpoch(tx *sql.Tx, epoch uint32, at time.Time, r Reason, 
 
 // HubID is the hub's id.
 func (k *Keyring) HubID() secure.ID { return k.hub }
+
+// HubIDText is hub_id spelled as stored: the text the CloudKit zone names
+// (DataZone-/RelayZone-<hub_id>), the link codes, the grants, the heartbeat
+// and the switch markers carry. A hub this runtime created stores
+// HubID().String() (uppercase); a hub adopted from the Swift hub keeps that
+// hub's lowercase spelling, which its CloudKit zones and its phones' stored
+// links use, and the phones compare those hub ids as text (#1746). Never
+// re-spell it. (A phone parses a control's hub_id as a UUID, so either
+// spelling serves there.)
+func (k *Keyring) HubIDText() string { return k.hubText }
 
 // Signer is hub_sig.
 func (k *Keyring) Signer() ed25519.PrivateKey { return k.id.Signing }
@@ -911,23 +926,41 @@ func (k *Keyring) makeMaterial(row state.Device) *relayMaterial {
 	}
 }
 
-// KeyboxRecipient is the key a keybox for device is sealed to: a linked
-// phone's relay key offer when it holds one (relay client Phase 5), else the
-// agreement key of a linked, pending, revoked or refused device (F5).
-// ErrNoKeyboxRecipient when none is stored or it does not parse.
+// KeyboxRecipient is the key a keybox for device is sealed to: a re-link's
+// key (state.Store.RelinkKey: the keybox then shows the waiting request or
+// its refusal), else a linked phone's relay key offer when it holds one
+// (relay client Phase 5), else the agreement key of a linked, pending,
+// revoked or refused device (F5). ErrNoKeyboxRecipient when none is stored or
+// it does not parse.
 func (k *Keyring) KeyboxRecipient(device secure.ID) (*ecdh.PublicKey, error) {
-	if row, linked, err := k.st.Device(device.String()); err != nil {
+	raw, err := k.st.RelinkKey(device.String())
+	if err != nil {
 		return nil, err
-	} else if linked && row.KXOffer != nil {
-		if pub, err := ecdh.X25519().NewPublicKey(row.KXOffer); err == nil {
-			return pub, nil
-		}
-		log.Printf("hub: stored relay key offer of device %s does not parse", device)
+	}
+	if raw != nil {
+		return agreementKey(device, raw)
+	}
+	return k.LinkedKeyboxRecipient(device)
+}
+
+// LinkedKeyboxRecipient is the key a linked phone's own keybox (linked, with
+// its keys) is sealed to: its relay key offer, else its link's agreement key
+// — never a re-link's (KeyboxRecipient); for a device not linked, the
+// stored pending, revoked or refused one. ErrNoKeyboxRecipient as there.
+func (k *Keyring) LinkedKeyboxRecipient(device secure.ID) (*ecdh.PublicKey, error) {
+	if pub, ok, err := k.relayKeyOffer(device); err != nil || ok {
+		return pub, err
 	}
 	raw, err := k.st.KeyboxRecipientKey(device.String())
 	if err != nil {
 		return nil, err
 	}
+	return agreementKey(device, raw)
+}
+
+// agreementKey parses device's stored agreement key raw:
+// ErrNoKeyboxRecipient when none is stored or it does not parse (logged).
+func agreementKey(device secure.ID, raw []byte) (*ecdh.PublicKey, error) {
 	if raw == nil {
 		return nil, ErrNoKeyboxRecipient
 	}
@@ -937,6 +970,21 @@ func (k *Keyring) KeyboxRecipient(device secure.ID) (*ecdh.PublicKey, error) {
 		return nil, ErrNoKeyboxRecipient
 	}
 	return pub, nil
+}
+
+// relayKeyOffer is a linked phone's relay key offer (relay client Phase 5);
+// ok is false when it holds none that parses.
+func (k *Keyring) relayKeyOffer(device secure.ID) (*ecdh.PublicKey, bool, error) {
+	row, linked, err := k.st.Device(device.String())
+	if err != nil || !linked || row.KXOffer == nil {
+		return nil, false, err
+	}
+	if pub, err := ecdh.X25519().NewPublicKey(row.KXOffer); err == nil {
+		return pub, true, nil
+	}
+	// As before: an unparsable offer falls back to the agreement key.
+	log.Printf("hub: stored relay key offer of device %s does not parse", device)
+	return nil, false, nil
 }
 
 // Check implements secure.RollbackGuard over relay_seen.

@@ -1,4 +1,5 @@
 import AppKit
+import ChatWire
 import GRDB
 import SwiftUI
 import XCTest
@@ -13,7 +14,26 @@ import WatchtowerTestSupport
 struct DesignShot {
     let name: String
     let size: NSSize
-    let make: @MainActor () -> AnyView
+    /// The view, built at once; nil for a shot whose fixture awaits its state.
+    let make: (@MainActor () -> AnyView)?
+    /// The view, its fixture's async work awaited first (an Inbox shot lists
+    /// Go's feed through the fake tower): no run-loop spin, no deadline.
+    let prepare: @MainActor () async throws -> AnyView
+
+    init(name: String, size: NSSize, make: @escaping @MainActor () -> AnyView) {
+        self.name = name
+        self.size = size
+        self.make = make
+        prepare = { make() }
+    }
+
+    /// `prepare` comes before `size` so a trailing closure always means `make`.
+    init(name: String, prepare: @escaping @MainActor () async throws -> AnyView, size: NSSize) {
+        self.name = name
+        self.size = size
+        make = nil
+        self.prepare = prepare
+    }
 }
 
 /// Every shot `make desktop-shots` renders (`DesignShotsTests`). The kit's
@@ -53,8 +73,25 @@ enum DesignShotCatalog {
             DesignShot(name: "session-drag-preview-narrow-busy", size: NSSize(width: 190, height: 140)) {
                 DesignShotFixtures.sessionDragPreview(width: 166, busy: true)
             },
+            DesignShot(name: "session-rows-title", size: NSSize(width: 300, height: 0)) {
+                DesignShotFixtures.sessionRowsTitle(width: 276)
+            },
+            DesignShot(name: "session-rows-title-narrow", size: NSSize(width: 214, height: 0)) {
+                DesignShotFixtures.sessionRowsTitle(width: 190)
+            },
+            // Board #1945: Spec review beside Working, Ready for review, Idle.
+            DesignShot(name: "session-state-spec-review", size: NSSize(width: 300, height: 0)) {
+                SpecReviewStateShotFixtures.rows(width: 276)
+            },
+            DesignShot(name: "session-state-spec-review-narrow", size: NSSize(width: 214, height: 0)) {
+                SpecReviewStateShotFixtures.rows(width: 190)
+            },
             DesignShot(name: "chat-rows", size: NSSize(width: 560, height: 280)) {
                 AnyView(DesignShotFixtures.chatRows().padding(12).shotFrame().detailBackground())
+            },
+            // #1170 Task 12, mockup §8: a press through the tower on another screen.
+            DesignShot(name: "ideas-row-states", size: NSSize(width: 620, height: 0)) {
+                AnyView(DesignShotFixtures.ideasRowStates().shotFrame())
             },
             DesignShot(name: "chat-knowledge-marks", size: NSSize(width: 560, height: 260)) {
                 AnyView(DesignShotFixtures.chatKnowledgeMarks().padding(12).shotFrame().detailBackground())
@@ -71,6 +108,17 @@ enum DesignShotCatalog {
             },
             DesignShot(name: "chat-markdown-streaming-narrow", size: NSSize(width: 344, height: 0)) {
                 AnyView(ChatMarkdownShotFixtures.streaming(width: 320).shotFrame().detailBackground())
+            },
+            // A table wider than the column wraps its long column (ask #1197).
+            DesignShot(name: "chat-markdown-wide-table-finished", size: NSSize(width: 544, height: 0)) {
+                AnyView(ChatMarkdownShotFixtures.finished(width: 520, text: ChatMarkdownShotFixtures.wideTable)
+                    .shotFrame()
+                    .detailBackground())
+            },
+            DesignShot(name: "chat-markdown-wide-table-streaming", size: NSSize(width: 544, height: 0)) {
+                AnyView(ChatMarkdownShotFixtures.streaming(width: 520, text: ChatMarkdownShotFixtures.wideTable)
+                    .shotFrame()
+                    .detailBackground())
             },
             DesignShot(name: "chat-composer-ollama-capabilities", size: NSSize(width: 620, height: 0)) {
                 AnyView(ProviderCapabilitiesShotFixtures.ollamaComposer().shotFrame().detailBackground())
@@ -193,7 +241,7 @@ enum DesignShotCatalog {
             DesignShot(name: "settings-privacy", size: NSSize(width: 640, height: 420)) {
                 AnyView(HomeShotFixtures.privacySettings().shotFrame().detailBackground())
             },
-            DesignShot(name: "settings-organization-policy", size: NSSize(width: 640, height: 600)) {
+            DesignShot(name: "settings-organization-policy", size: NSSize(width: 640, height: 760)) {
                 AnyView(HomeShotFixtures.organizationPolicy().shotFrame().detailBackground())
             },
             DesignShot(name: "connections-blocked", size: NSSize(width: 900, height: 520)) {
@@ -233,60 +281,61 @@ enum DesignShotCatalog {
                 AnyView(AutomationShotFixtures.editorPanel(review: true).detailBackground())
             },
             // The Inbox read like mail (spec B1).
-            DesignShot(name: "inbox-reading-pane", size: NSSize(width: 1180, height: 720)) {
-                InboxShotFixtures.readingPane()
-            },
+            DesignShot(name: "inbox-reading-pane", prepare: {
+                await InboxShotFixtures.readingPane()
+            }, size: NSSize(width: 1180, height: 720)),
             DesignShot(name: "inbox-reading-pane-narrow", size: NSSize(width: 420, height: 560)) {
                 InboxShotFixtures.narrowPane()
             },
-            DesignShot(name: "inbox-proposal-pane", size: NSSize(width: 1180, height: 720)) {
-                InboxShotFixtures.proposalPane()
-            },
-            DesignShot(name: "inbox-message-pane", size: NSSize(width: 1180, height: 720)) {
-                InboxShotFixtures.messagePane()
-            },
+            DesignShot(name: "inbox-proposal-pane", prepare: {
+                await InboxShotFixtures.proposalPane()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-message-pane", prepare: {
+                await InboxShotFixtures.messagePane()
+            }, size: NSSize(width: 1180, height: 720)),
             // The one Inbox (C1) without its filters (inbox builder B): today's
             // day card in the root and the root's legacy lists, at a fixed moment.
-            DesignShot(name: "inbox-day-card", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.dayCard()
-            },
-            DesignShot(name: "inbox-day-card-regenerate", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.dayCardRegenerate()
-            },
-            DesignShot(name: "inbox-day-card-empty", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.dayCardEmpty()
-            },
-            DesignShot(name: "inbox-track-card", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.trackCard()
-            },
-            DesignShot(name: "inbox-tracks-stopped", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.tracksStopped()
-            },
-            DesignShot(name: "inbox-idea-card", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.ideaCard()
-            },
-            DesignShot(name: "inbox-decision-card", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.decisionCard()
-            },
-            DesignShot(name: "inbox-chat-decision-card", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.chatDecisionCard()
-            },
-            DesignShot(name: "inbox-message-card", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.messageCard()
-            },
-            DesignShot(name: "inbox-ideas-new", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.ideasNew()
-            },
-            DesignShot(name: "inbox-cheat-sheet", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.cheatSheet()
-            },
+            DesignShot(name: "inbox-day-card", prepare: {
+                await OneInboxShotFixtures.dayCard()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-day-card-regenerate", prepare: {
+                await OneInboxShotFixtures.dayCardRegenerate()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-day-card-empty", prepare: {
+                await OneInboxShotFixtures.dayCardEmpty()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-track-card", prepare: {
+                await OneInboxShotFixtures.trackCard()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-tracks-stopped", prepare: {
+                await OneInboxShotFixtures.tracksStopped()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-idea-card", prepare: {
+                await OneInboxShotFixtures.ideaCard()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-decision-card", prepare: {
+                await OneInboxShotFixtures.decisionCard()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-chat-decision-card", prepare: {
+                await OneInboxShotFixtures.chatDecisionCard()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-message-card", prepare: {
+                await OneInboxShotFixtures.messageCard()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-ideas-new", prepare: {
+                await OneInboxShotFixtures.ideasNew()
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-cheat-sheet", prepare: {
+                await OneInboxShotFixtures.cheatSheet()
+            }, size: NSSize(width: 1180, height: 720)),
             DesignShot(name: "inbox-day-card-narrow", size: NSSize(width: 420, height: 560)) {
                 OneInboxShotFixtures.dayCardNarrow()
             },
             // Built-in automations (C2): the Inbox notice of a failed move.
-            DesignShot(name: "inbox-builtin-notice", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.builtinNotice()
-            },
+            DesignShot(name: "inbox-builtin-notice", prepare: {
+                await OneInboxShotFixtures.builtinNotice()
+            }, size: NSSize(width: 1180, height: 720))
+        ] + InboxFeedStateShotFixtures.shots + [
             // Built-in automations (C2): the Built in section and Morning brief's card.
             DesignShot(name: "automation-builtin-list", size: NSSize(width: 1280, height: 760)) {
                 BuiltinShotFixtures.list()
@@ -313,15 +362,15 @@ enum DesignShotCatalog {
             DesignShot(name: "automations-new-watch", size: NSSize(width: 900, height: 720)) {
                 AnyView(AutomationShotFixtures.newPanel(fixedToAcme: false).detailBackground())
             },
-            DesignShot(name: "inbox-track-card-watch", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.trackCard(.bound)
-            },
-            DesignShot(name: "inbox-track-card-watch-edited", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.trackCard(.edited)
-            },
-            DesignShot(name: "inbox-track-card-unbound", size: NSSize(width: 1180, height: 720)) {
-                OneInboxShotFixtures.trackCard(.unbound)
-            },
+            DesignShot(name: "inbox-track-card-watch", prepare: {
+                await OneInboxShotFixtures.trackCard(.bound)
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-track-card-watch-edited", prepare: {
+                await OneInboxShotFixtures.trackCard(.edited)
+            }, size: NSSize(width: 1180, height: 720)),
+            DesignShot(name: "inbox-track-card-unbound", prepare: {
+                await OneInboxShotFixtures.trackCard(.unbound)
+            }, size: NSSize(width: 1180, height: 720)),
             // Branch review (#712, artboards A–C).
             DesignShot(name: "branch-review-changes", size: NSSize(width: 1180, height: 760)) {
                 ReviewShotFixtures.changes()
@@ -523,6 +572,13 @@ enum DesignShotCatalog {
             DesignShot(name: "usage-progress-run", size: NSSize(width: 860, height: 420)) {
                 LLMUsageShotFixtures.progress()
             },
+            // The tray's Pause Sync / Resume Sync (mobile Inbox spec §3, mockup §8).
+            DesignShot(name: "tray-menu-running", size: NSSize(width: 300, height: 280)) {
+                TrayPauseShotFixtures.menu(paused: false)
+            },
+            DesignShot(name: "tray-menu-paused", size: NSSize(width: 300, height: 280)) {
+                TrayPauseShotFixtures.menu(paused: true)
+            },
             // The one-time v1-host restart (go hub phase 3 Task 19): the notice waiting, busy,
             // failed with Retry and narrow; the other workspaces' wait lines, wide and narrow.
             DesignShot(name: "hostRestartNotice", size: NSSize(width: 760, height: 64)) {
@@ -567,7 +623,11 @@ enum DesignShotCatalog {
             DesignShot(name: "mobileAdoptionFailed-narrow", size: NSSize(width: 320, height: 200)) {
                 HubAdoptionShotFixtures.screen(.failed(reason: "swift_schema"))
             }
-        ] + ProviderFallbackShotFixtures.shots + MobileSettingsShotFixtures.Frame.allCases.map { frame in
+        ] + ProviderFallbackShotFixtures.shots
+        + SoftwareUpdateShotFixtures.shots // The Software Update window, required update included (#2096).
+        + OnboardingAgentShotFixtures.shots
+        + OnboardingStepLiveShotFixtures.shots
+        + MobileSettingsShotFixtures.Frame.allCases.map { frame in
             // Settings → Mobile over `watchtower hub …` (go hub phase 3 Task 23), mockup §1–§9.
             DesignShot(name: frame.name, size: frame.size) { MobileSettingsShotFixtures.screen(frame) }
         } + MobileSettingsShotFixtures.Pairing.allCases.map { shot in
@@ -577,7 +637,7 @@ enum DesignShotCatalog {
             // Settings → Mobile → Diagnostics (go hub phase 4 Task 9), mockup §22–§23.
             DesignShot(name: frame.name, size: frame.size) { MobileDiagnosticsShotFixtures.screen(frame) }
         } + CleanupShotFixtures.Frame.allCases.map { frame in
-            // The Clean Up screen (#1107), mockup frames A–G.
+            // The Clean Up screen (#1107), mockup frames A–G; leftovers (#2404) H–N.
             DesignShot(name: "workbench-cleanup-\(frame.rawValue)", size: NSSize(width: 1040, height: frame.height)) {
                 CleanupShotFixtures.screen(frame)
             }
@@ -590,6 +650,39 @@ enum DesignShotCatalog {
                     .detailBackground())
             }
         } + ProviderFallbackShotFixtures.runtimeShots + InboxBuilderAShotFixtures.shots + InboxBuilderBShotFixtures.shots
+            + AutoCleanupShotFixtures.shots
+            + ClosedAsksShotFixtures.shots
+            + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
+            + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
+            + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
+            + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
+            + SlackPolicyShotFixtures.shots // Slack Developer Policy hygiene (#1769): People frames real, the rest design only.
+            + PlanLimitsNoTokenShotFixtures.shots // Plan limits without a token spec (#1885), design only.
+            + FilesSectionShotFixtures.shots // The workbench FILES tree polished to the multi-folder mockup (#2017).
+            + IPhoneChatShotFixtures.shots // The iPhone chat's Mac side (#1791), mockup 4b.
+            + UnifiedChatShotFixtures.shots // The unified chat's new states and baselines (#1822 T0).
+            + ComposerShotFixtures.shots // The composer on every Mac surface, before and after ChatUI (#1822 T13).
+            + ApprovalCardShotFixtures.shots // The approval card before and after its move to ChatUI (#1822 T15).
+            + RoutingPillShotFixtures.shots // The routing pill and fallback card before and after ChatUI (#1822 T17).
+            + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
+            + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
+            + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
+            + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
+            + WatchmanTuningShotFixtures.shots // Watchman tuning spec (#2134), design only.
+            + WorkchatAgentsMockShotFixtures.shots // Workchat agents list and live steps spec (#2065), design only.
+            + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.
+            + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
+            + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
+            + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.
+            + WorkchatPolishMockShotFixtures.shots // Workchat polish spec (#2201), design only.
+            + WorkchatHighlightShotFixtures.shots // The agent text's highlights on the built feed (#2201 T2).
+            + WorkchatHeldLineShotFixtures.shots // The held line's caption and actions on the built bubble (#2201 T7).
+            + WorkchatAgentFinishedShotFixtures.shots // The agent-finished row as built (#2201 T4), beside mockup 05.
+            + WorkchatPolishRealShotFixtures.shots // The other polish states on the built pane (#2201 T8).
+            + WorkchatPastedImageShotFixtures.shots // Pasted images read `[Image #N]` in the owner's bubble, not their paths.
+            + ConnectAssistantShotFixtures.shots // Connect with an agent spec (#2133), the panel's states and the overview.
+            + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
+            + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
     }
 }
 
@@ -617,6 +710,7 @@ enum DesignShotFixtures {
         if let poolPath { TestDatabase.cleanup(path: poolPath) }
         poolPath = nil
         ReviewShotFixtures.cleanUp()
+        FilesSectionShotFixtures.cleanUp()
         ReviewerShotFixtures.cleanUp()
         SpecReviewShotFixtures.cleanUp()
         InboxShotFixtures.cleanUp()
@@ -624,13 +718,28 @@ enum DesignShotFixtures {
         AutomationShotFixtures.cleanUp()
         BuiltinShotFixtures.cleanUp()
         CleanupShotFixtures.cleanUp()
+        AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
+        CoachRepoPRsShotFixtures.cleanUp()
         InboxFolderMenuShotFixtures.cleanUp()
         InboxFoldersShotFixtures.cleanUp()
         InboxApprovalsShotFixtures.cleanUp()
+        InboxFeedStateShotFixtures.cleanUp()
+        TuningSessionShotFixtures.cleanUp()
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
+        ClosedAsksShotFixtures.cleanUp()
+        WatchmanArmingShotFixture.cleanUp()
+        IPhoneChatShotFixtures.cleanUp()
+        WorkchatPolishRealShotFixtures.cleanUp()
+        cleanUpIdeaRows()
+        UnifiedChatShotFixtures.cleanUp()
+        ComposerShotFixtures.cleanUp()
+        ApprovalCardShotFixtures.cleanUp()
+        SignInWaitBuiltShots.cleanUp()
+        AskExplainBuiltShotFixtures.cleanUp()
+        RoutingPillShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)
@@ -710,7 +819,7 @@ enum DesignShotFixtures {
                                                                     status: "in_progress", priority: "high")
                 return (pid, parent)
             }
-            let vm = WorkbenchBoardViewModel(dbPool: pool, projectID: pid)
+            let vm = WorkbenchBoardViewModel(dbPool: pool, projectID: pid, tower: FakeScreenTower.applying(pool))
             vm.load()
             return AnyView(WorkbenchNewTargetSheet(
                 request: WorkbenchNewTargetRequest(parentID: Int(parent)), vm: vm, workbenchName: "acme"
@@ -798,6 +907,36 @@ enum DesignShotFixtures {
             .panelBackground())
     }
 
+    /// Session rows with a title wider than the panel (#1088): a workbench
+    /// session with open asks and the ✕ (the title keeps the whole first
+    /// line), and a running standalone terminal, which stays one line.
+    static func sessionRowsTitle(width: CGFloat) -> AnyView {
+        func session(_ id: Int64, projectID: Int64?, kind: TerminalSession.Kind, title: String) -> TerminalSession {
+            TerminalSession(id: id, projectID: projectID, kind: kind, title: title, titleSource: .user,
+                            folderPath: "/tmp/acme", createdAt: "2026-10-01T12:00:00Z",
+                            lastActiveAt: "2026-10-01T12:00:00Z")
+        }
+        let actions = SessionRowActions(open: { _ in }, rename: { _ in }, delete: { _ in })
+        let agent = SessionSwitcherPresentation.Row(
+            session: session(42, projectID: 1, kind: .codex, title: "acme billing export and invoice reconciliation"),
+            state: .live(.working), caption: "Working", badge: nil, shortcut: nil
+        )
+        let shell = SessionSwitcherPresentation.Row(
+            session: session(43, projectID: nil, kind: .shell, title: "acme deploy logs on the staging host"),
+            state: .live(.running), caption: nil, badge: nil, shortcut: nil
+        )
+        return AnyView(VStack(alignment: .leading, spacing: Spacing.medium) {
+            TerminalSessionRow(row: agent, actions: actions, openAsks: 2, reportLine: "#42 · 3/5",
+                               reportProgress: 0.6, quickDelete: {}, showsDelete: true, opensIn: .terminal)
+                .panelTab(isSelected: true)
+            TerminalSessionRow(row: shell, actions: actions)
+        }
+        .frame(width: width)
+        .padding(Spacing.medium)
+        .shotFrame()
+        .panelBackground())
+    }
+
     // MARK: - Chat
 
     static func chatRows() -> AnyView {
@@ -815,8 +954,8 @@ enum DesignShotFixtures {
                 }
             }
             return AnyView(VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    ChatMessageRow(item: item, isLast: index == items.count - 1, isEditing: false, actions: ChatRowActions())
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    ChatUIShotRow.row(item)
                 }
                 HStack {
                     Spacer()
@@ -837,7 +976,8 @@ enum DesignShotFixtures {
             (.undone, "decision"), (.failed("database is locked"), "decision")
         ]
         return AnyView(VStack(alignment: .trailing, spacing: 12) {
-            UserMessageBubble(text: "decided: release acme on Tuesdays from next week")
+            ChatUIShotRow.message(ChatFeed.Message(id: 1, role: "user", text: "decided: release acme on Tuesdays from next week",
+                                                   createdAt: .distantPast))
             ChatKnowledgeMarkLine(mark: .saved(kind: "decision", ideaID: 1), prefixKind: "decision",
                                   undo: {}, openInInbox: { _ in })
             ForEach(Array(marks.enumerated()), id: \.offset) { _, entry in

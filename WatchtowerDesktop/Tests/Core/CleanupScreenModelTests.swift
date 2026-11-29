@@ -117,6 +117,9 @@ final class CleanupScreenModelTests: XCTestCase {
             wtKey, "branch:feat/golden", "lsreg:/work/acme/wt-golden/Build/App.app",
             "process:501:Mon Oct 12 10:00:00 2026"
         ]
+        // Go's note, spelled once in Go and read here (spec §2a).
+        XCTAssertEqual(try XCTUnwrap(plan).notes, [SessionCleanupPlan.subagentRecordsUnreadableNote])
+        XCTAssertTrue(try XCTUnwrap(plan).subagentRecordsUnreadable)
         for items in [checked, try XCTUnwrap(plan).items] {
             let rows = all(model(items))
             XCTAssertEqual(rows.map(\.id), [wtKey])
@@ -124,6 +127,31 @@ final class CleanupScreenModelTests: XCTestCase {
             XCTAssertEqual(Set(rows.first?.applyKeys ?? []), want)
             XCTAssertEqual(rows.first?.applyKeys.count, 4)
         }
+    }
+
+    /// A sweep over a bench of several folders (#2003): each repository has
+    /// `feat/same`, keyed `branch:<folder>:feat/same`. Each worktree goes
+    /// with its own repository's branch by `branch_key`, never by name; a
+    /// worktree whose key names no item goes alone.
+    func testWorktreePairsWithItsBranchByKeyNeverByName() {
+        let homeKey = "branch:/work/acme:feat/same"
+        let hubKey = "branch:/work/hub:feat/same"
+        var homeTree = worktree("home-wt", branch: "feat/same")
+        homeTree.branchKey = homeKey
+        var hubTree = worktree("hub-wt", branch: "feat/same")
+        hubTree.branchKey = hubKey
+        var lost = worktree("lost-wt", branch: "feat/same")
+        lost.branchKey = "branch:/work/gone:feat/same"
+        func branch(_ key: String) -> Item {
+            Item(key: key, kind: .branch, name: "feat/same", branch: "feat/same", action: .remove,
+                 lastCommitAt: now.addingTimeInterval(-9 * day), merged: true)
+        }
+        // The hub's branch is listed first: a match by name would hand it to the home worktree.
+        let m = model([homeTree, hubTree, lost, branch(hubKey), branch(homeKey)])
+        XCTAssertEqual(row(homeTree.key, in: m)?.applyKeys, [homeTree.key, homeKey])
+        XCTAssertEqual(row(hubTree.key, in: m)?.applyKeys, [hubTree.key, hubKey])
+        XCTAssertEqual(row(lost.key, in: m)?.applyKeys, [lost.key])
+        XCTAssertEqual(all(m).count, 3, "both branches go with their worktrees")
     }
 
     func testKeptBranchIsNotSentWithItsWorktree() {

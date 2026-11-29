@@ -248,6 +248,29 @@ func surfaceNamesOf(reg *tools.Registry, surface string, access tools.Access) []
 	return out
 }
 
+// The chat's own history reads are on the chats that have a conversation —
+// main, target and the editor — and nowhere else, and never in the dev-mode
+// read set (DEV-01).
+func TestBuildToolRegistry_ChatHistoryReadsOnChatsOnly(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	names := []string{"get_chat_history", "list_chat_artifacts", "get_chat_artifact"}
+	for _, name := range names {
+		for _, surface := range []string{"main", "target", tools.AutomationEditorSurface} {
+			assert.True(t, surfaceToolNames(reg, surface)[name], "%s missing on %s", name, surface)
+		}
+		for _, surface := range []string{tools.AutomationSurface, "inbox", "project", "reaction"} {
+			assert.False(t, surfaceToolNames(reg, surface)[name], "%s leaked onto %s", name, surface)
+		}
+		for _, rt := range tools.ReadTools() {
+			assert.NotEqual(t, name, rt.Name, "dev-mode MCP never mounts %s (DEV-01)", name)
+		}
+	}
+}
+
 func surfaceToolNames(reg *tools.Registry, surface string) map[string]bool {
 	out := map[string]bool{}
 	for _, tool := range reg.List(surface) {
@@ -266,7 +289,12 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 		"workbench_info", "workbench_board", "update_workbench", "add_workbench_source", "remove_workbench_source",
 		"create_targets", "update_target", "list_comments", "add_comment", "resolve_comment",
 		"ask_owner", "get_ask", "get_review", "get_spec_review", "list_asks", "withdraw_ask", "finish_session", "set_session_target",
-		"annotate_changes", "reply_review_comment", "answer_review_question",
+		"annotate_changes", "reply_review_comment", "answer_review_question", "send_to_session",
+		"start_session", "list_sessions", "suggest_workbench_folder",
+		// The tuning session's tools (spec 2026-11-28 §2.1).
+		"get_agent_report", "list_agent_sessions", "get_agent_session", "get_llm_usage",
+		"list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
+		"list_coach_proposals", "propose_tuning_edit",
 	}
 	project := surfaceToolNames(reg, "project")
 	for _, p := range workbenchTools {
@@ -379,7 +407,8 @@ func pinAutomationWriteTools(t *testing.T, reg *tools.Registry, automation map[s
 	}
 	for _, name := range []string{"connect_jira_board", "dismiss_tracks", "edit_confluence_page", "brief_context",
 		"create_targets", "update_target", "add_comment", "ask_owner", "finish_session", "set_session_target", "update_workbench",
-		"annotate_changes", "reply_review_comment", "answer_review_question"} {
+		"annotate_changes", "reply_review_comment", "answer_review_question", "send_to_session", "start_session",
+		"suggest_workbench_folder"} {
 		assert.False(t, automation[name], "%s is never offered to automations", name)
 	}
 }
@@ -396,4 +425,30 @@ func TestRead01_BuildRegistryReadToolsDecided(t *testing.T) {
 	}
 	all := append(reg.All(), buildAutomationRegistry(cfg, database).All()...)
 	assert.Empty(t, tools.UndecidedReadTools(all))
+}
+
+// The workbench surface carries the tuning session's ten reads and
+// propose_tuning_edit, and none of them reaches main.
+func TestBuildToolRegistry_TuningToolsOnWorkbench(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	for _, dt := range tools.DependentReadTools(tools.ReadDeps{}) {
+		require.NoError(t, reg.Register(dt))
+	}
+
+	want := []string{"get_agent_report", "list_agent_sessions", "get_agent_session", "get_llm_usage",
+		"list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
+		"list_coach_proposals", "propose_tuning_edit"}
+	onWorkbench := surfaceToolNames(reg, tools.WorkbenchSurface)
+	for _, name := range want {
+		assert.True(t, onWorkbench[name], "%s missing on the workbench surface", name)
+	}
+	main := surfaceToolNames(reg, "main")
+	for _, name := range want {
+		assert.False(t, main[name], "%s leaked onto main", name)
+	}
+	assert.Empty(t, tools.UndecidedReadTools(reg.All()))
 }

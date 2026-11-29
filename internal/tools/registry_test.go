@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
@@ -518,16 +517,11 @@ func TestAgent05_ConcurrentApplyExecutesOnce(t *testing.T) {
 
 	<-entered // one Apply holds the claim and is inside Execute
 	// The winner cannot answer while it is blocked, so this is the loser. If
-	// nothing answers, the second Apply is blocked inside Execute too — which
-	// is exactly the defect, so say so instead of deadlocking the suite.
-	select {
-	case loser := <-results:
-		assert.ErrorIs(t, loser.err, ErrBadTransition)
-		assert.Nil(t, loser.row)
-	case <-time.After(5 * time.Second):
-		close(release)
-		t.Fatal("the second Apply reached Execute: the claim did not refuse it")
-	}
+	// nothing answers, the second Apply is blocked inside Execute too — the
+	// defect, which hangs here for go test -timeout to report.
+	loser := <-results
+	assert.ErrorIs(t, loser.err, ErrBadTransition)
+	assert.Nil(t, loser.row)
 
 	close(release)
 	winner := <-results
@@ -865,6 +859,20 @@ func TestList_FiltersBySurface(t *testing.T) {
 	assert.Error(t, reg.Register(newEchoTool(t, false, &executed)), "duplicate name")
 }
 
+// A surface-less tool is visible on every surface, the workbench included.
+func TestList_SurfaceLessToolVisibleEverywhere(t *testing.T) {
+	reg := New(openDB(t))
+	schema, err := jsonschema.For[echoArgs](nil)
+	require.NoError(t, err)
+	exec := func(context.Context, *db.DB, Call) (any, error) { return "ok", nil }
+	require.NoError(t, reg.Register(&Tool{Name: "anywhere", Description: "x", InputSchema: schema,
+		Access: AccessRead, Execute: exec}))
+	for _, surface := range []string{"main", WorkbenchSurface} {
+		require.Len(t, reg.List(surface), 1, surface)
+		assert.Equal(t, "anywhere", reg.List(surface)[0].Name, surface)
+	}
+}
+
 func TestAll_ReturnsEveryToolInRegistrationOrder(t *testing.T) {
 	reg := New(openDB(t))
 	var executed []Call
@@ -933,4 +941,43 @@ func TestPropose_RefusesToolNotOnTheCallingSurface(t *testing.T) {
 	_, err = reg.Propose(context.Background(), "loose", json.RawMessage(`{"text":"hi","reason":"r"}`),
 		Binding{Surface: "reaction"})
 	require.NoError(t, err)
+}
+
+// TestApproveSeen_ArgsChangedIsBothErrors: an approve of args the owner was
+// not shown is ErrArgsChanged (inbox.act answers args_changed) and still
+// ErrBadTransition for the older callers — the pinned digest that no longer
+// matches, and the rewrite that lands between the approve's read and its
+// update.
+func TestApproveSeen_ArgsChangedIsBothErrors(t *testing.T) {
+	ctx := context.Background()
+	d := openDB(t)
+	var executed []Call
+	reg := New(d)
+	tool := editableEchoTool(t, &executed)
+	rewrite := ""
+	inner := tool.Ready
+	tool.Ready = func(args json.RawMessage) error {
+		if rewrite != "" {
+			_, err := d.Exec(`UPDATE agent_actions SET args_json = ? WHERE tool = 'echo' AND status = 'pending'`, rewrite)
+			require.NoError(t, err)
+		}
+		return inner(args)
+	}
+	require.NoError(t, reg.Register(tool))
+	shown := `{"text":"shown","reason":"r"}`
+	id := proposeEcho(t, reg, shown)
+	_, err := d.Exec(`UPDATE agent_actions SET args_json = '{"text":"swapped","reason":"r"}' WHERE id = ?`, id)
+	require.NoError(t, err)
+
+	_, err = reg.ApproveSeen(ctx, id, nil, ArgsSHA256(shown))
+	require.ErrorIs(t, err, ErrArgsChanged)
+	require.ErrorIs(t, err, ErrBadTransition)
+
+	rewrite = `{"text":"late","reason":"r"}`
+	_, err = reg.ApproveSeen(ctx, id, nil, "")
+	require.ErrorIs(t, err, ErrArgsChanged)
+	require.ErrorIs(t, err, ErrBadTransition)
+	row, err := d.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", row.Status)
 }

@@ -9,11 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"watchtower/internal/oauthpage"
+
+	"watchtower/internal/oauthpage/oauthpagetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -284,27 +284,46 @@ func TestFetchAccessibleResources_BadJSON(t *testing.T) {
 	assert.Contains(t, err.Error(), "decoding")
 }
 
+// FetchMyself reads the person's identity on one site with a fresh grant's
+// access token; an error answer, or one without an account id, is an error.
+func TestFetchMyself(t *testing.T) {
+	answer := `{"accountId":"557058:aaaa","emailAddress":"a@example.com","displayName":"A"}`
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/ex/jira/cloud-acme/rest/api/3/myself", r.URL.Path)
+		assert.Equal(t, "Bearer at-token", r.Header.Get("Authorization"))
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	prev := myselfAPIRoot
+	myselfAPIRoot = srv.URL
+	defer func() { myselfAPIRoot = prev }()
+
+	m, err := FetchMyself(context.Background(), "at-token", "cloud-acme")
+	require.NoError(t, err)
+	assert.Equal(t, Myself{AccountID: "557058:aaaa", EmailAddress: "a@example.com", DisplayName: "A"}, m)
+
+	answer = `{"displayName":"A"}`
+	_, err = FetchMyself(context.Background(), "at-token", "cloud-acme")
+	assert.ErrorContains(t, err, "no account id")
+
+	answer = `not json`
+	_, err = FetchMyself(context.Background(), "at-token", "cloud-acme")
+	assert.ErrorContains(t, err, "decoding myself")
+
+	status, answer = http.StatusUnauthorized, `{"message":"no"}`
+	_, err = FetchMyself(context.Background(), "at-token", "cloud-acme")
+	assert.ErrorContains(t, err, "myself failed (401)")
+
+	myselfAPIRoot = "http://127.0.0.1:0"
+	_, err = FetchMyself(context.Background(), "at-token", "cloud-acme")
+	assert.ErrorContains(t, err, "myself request")
+}
+
 func TestGetOpenBrowserFunc_NotNil(t *testing.T) {
 	assert.NotNil(t, getOpenBrowserFunc())
-}
-
-// syncTestBuffer is a mutex-guarded buffer so the Login goroutine can write the
-// authorize URL while the test reads it.
-type syncTestBuffer struct {
-	mu  sync.Mutex
-	buf strings.Builder
-}
-
-func (b *syncTestBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncTestBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }
 
 // runLoginCaptureSuccessBody drives a full Login(opts) with a mocked token
@@ -333,7 +352,7 @@ func runLoginCapture(t *testing.T, opts LoginOptions) (authorizeURL, successBody
 	jiraTokenEndpoint = tokenSrv.URL
 	defer func() { jiraTokenEndpoint = prev }()
 
-	out := &syncTestBuffer{}
+	out := &oauthpagetest.Output{}
 	opts.SkipBrowserOpen = true // print the authorize URL instead of opening a browser
 	resultCh := make(chan error, 1)
 	go func() {
@@ -341,19 +360,7 @@ func runLoginCapture(t *testing.T, opts LoginOptions) (authorizeURL, successBody
 		resultCh <- err
 	}()
 
-	require.Eventually(t, func() bool {
-		s := out.String()
-		idx := strings.Index(s, "https://")
-		if idx == -1 {
-			return false
-		}
-		end := strings.IndexAny(s[idx:], "\n ")
-		if end == -1 {
-			return false
-		}
-		authorizeURL = s[idx : idx+end]
-		return authorizeURL != ""
-	}, 3*time.Second, 10*time.Millisecond)
+	authorizeURL = out.WaitURL("https://")
 
 	parsed, err := url.Parse(authorizeURL)
 	require.NoError(t, err)
@@ -377,12 +384,8 @@ func runLoginCapture(t *testing.T, opts LoginOptions) (authorizeURL, successBody
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 
-	select {
-	case err := <-resultCh:
-		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Login did not complete in time")
-	}
+	err = <-resultCh
+	require.NoError(t, err)
 	return authorizeURL, string(body)
 }
 

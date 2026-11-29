@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -16,6 +17,17 @@ import (
 func newTestWorkbench(t *testing.T, d *DB) int64 {
 	t.Helper()
 	id, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	return id
+}
+
+// newOldSchemaWorkbench plants a bare projects row, for a test that migrated
+// down below 00209 (CreateWorkbench writes workbench_folders too).
+func newOldSchemaWorkbench(t *testing.T, d *DB) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO projects (name, folder_path) VALUES ('acme', ?)`, t.TempDir())
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
 	require.NoError(t, err)
 	return id
 }
@@ -218,8 +230,16 @@ func TestProj02_DeleteProjectLeavesNoRows(t *testing.T) {
 			VALUES (?, '/tmp/acme/.claude/worktrees/x', ?, '2026-10-12T12:00:00.000Z')`, row.session, row.branch)
 		require.NoError(t, err)
 	}
-	require.NoError(t, d.UpsertPRState(PRState{WorkbenchID: pid, Ref: "pr:7", State: "open", CheckedAt: "2026-10-03T10:00:00Z"}))
-	require.NoError(t, d.UpsertPRState(PRState{WorkbenchID: keep, Ref: "pr:7", State: "open", CheckedAt: "2026-10-03T10:00:00Z"}))
+	require.NoError(t, d.UpsertPRState(PRState{WorkbenchID: pid, FolderID: homeFolderID(t, d, pid), Ref: "pr:7", State: "open", CheckedAt: "2026-10-03T10:00:00Z"}))
+	require.NoError(t, d.UpsertPRState(PRState{WorkbenchID: keep, FolderID: homeFolderID(t, d, keep), Ref: "pr:7", State: "open", CheckedAt: "2026-10-03T10:00:00Z"}))
+	// Multi-folder rows (#2003): a second folder, a decline and a session message.
+	_, err = d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, '/tmp/code/hub', 1, 'owner', 'hub')`, pid)
+	require.NoError(t, err)
+	require.NoError(t, d.DeclineFolder(context.Background(), pid, "/tmp/code/site"))
+	_, err = d.InsertSessionMessage(context.Background(), SessionMessage{WorkbenchID: pid, FromSessionID: nullID(sid),
+		ToSessionID: nullID(sid), Kind: "message", Text: "hello"})
+	require.NoError(t, err)
 	// The folder files' search index entries (PROJ-08), this project's and another's.
 	for _, doc := range []struct {
 		id  string
@@ -254,6 +274,9 @@ func TestProj02_DeleteProjectLeavesNoRows(t *testing.T) {
 		`SELECT COUNT(*) FROM project_target_images WHERE project_id = ?`,
 		`SELECT COUNT(*) FROM owner_asks WHERE project_id = ?`,
 		`SELECT COUNT(*) FROM workbench_pr_states WHERE project_id = ?`,
+		`SELECT COUNT(*) FROM workbench_folders WHERE workbench_id = ?`,
+		`SELECT COUNT(*) FROM workbench_folder_declines WHERE workbench_id = ?`,
+		`SELECT COUNT(*) FROM session_messages WHERE workbench_id = ?`,
 		`SELECT COUNT(*) FROM terminal_session_targets l JOIN targets t ON t.id = l.target_id WHERE t.project_id = ?`,
 	} {
 		var n int
@@ -409,6 +432,64 @@ func TestDeleteWorkbench_CodeQuestionPrefixIsExact(t *testing.T) {
 	assert.Equal(t, 1, n)
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, longer).Scan(&n))
 	assert.Equal(t, 1, n, "the id with the same leading digits survives")
+}
+
+// TestDeleteWorkbenchDropsAskExplainChats: a workbench's "Not clear?" chats go
+// with it, the prefix matched exactly (workbench 1 never takes 10's) — the
+// whole-ask chats (`<wb>:<ask>`) and the item chats (`<wb>:<ask>:q<N>`/`s<N>`,
+// spec 2026-11-27 D3) alike, with their queued drafts.
+func TestDeleteWorkbenchDropsAskExplainChats(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	insert := func(contextID string) int64 {
+		res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+			VALUES ('q', ?, ?, 0, 0)`, AskExplainContextType, contextID)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	mine := insert(fmt.Sprintf("%d:5", pid))
+	longer := insert(fmt.Sprintf("%d1:5", pid))
+	mineQ := insert(fmt.Sprintf("%d:5:q1", pid))
+	mineS := insert(fmt.Sprintf("%d:5:s3", pid))
+	longerQ := insert(fmt.Sprintf("%d1:5:q1", pid))
+	// Queued follow-ups, keyed by the Desktop's surface key.
+	mineDraft := fmt.Sprintf("owner_ask_explain.%d:5.%d", pid, mine)
+	longerDraft := fmt.Sprintf("owner_ask_explain.%d1:5.%d", pid, longer)
+	mineQDraft := fmt.Sprintf("owner_ask_explain.%d:5:q1.%d", pid, mineQ)
+	longerQDraft := fmt.Sprintf("owner_ask_explain.%d1:5:q1.%d", pid, longerQ)
+	otherKind := fmt.Sprintf("code_question.%d:a.go:3.9", pid)
+	for _, key := range []string{mineDraft, longerDraft, mineQDraft, longerQDraft, otherKind} {
+		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'and B?', 1)`, key)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, d.DeleteWorkbench(pid))
+
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, mine).Scan(&n))
+	assert.Equal(t, 0, n, "the workbench's explain chat is gone")
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, longer).Scan(&n))
+	assert.Equal(t, 1, n, "the id with the same leading digits survives")
+	for _, id := range []int64{mineQ, mineS} {
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, id).Scan(&n))
+		assert.Equal(t, 0, n, "the workbench's item explain chat %d is gone", id)
+	}
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, longerQ).Scan(&n))
+	assert.Equal(t, 1, n, "the item chat of the id with the same leading digits survives")
+	var keys []string
+	rows, err := d.Query(`SELECT surface_key FROM chat_queued_drafts ORDER BY surface_key`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var k string
+		require.NoError(t, rows.Scan(&k))
+		keys = append(keys, k)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{otherKind, longerDraft, longerQDraft}, keys,
+		"the workbench's explain drafts are gone; another bench's and another kind's stay")
 }
 
 // insertCodeQuestion plants a code question conversation with one owner

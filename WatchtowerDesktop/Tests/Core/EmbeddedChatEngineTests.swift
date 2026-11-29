@@ -67,9 +67,7 @@ final class EmbeddedChatEngineTests: XCTestCase {
     ) -> EmbeddedChatEngine {
         let spec = spec ?? self.spec()
         let clock = self.clock
-        let store = store ?? DatabaseEmbeddedChatStore(dbPool: pool, conversationID: spec.key.conversationID ?? 0) {
-            clock.now
-        }
+        let store = store ?? DatabaseEmbeddedChatStore(dbPool: pool, conversationID: spec.key.conversationID ?? 0)
         return EmbeddedChatEngine(spec: spec, store: store, aiService: ai, gate: gate, draftMirror: mirror) { clock.now }
     }
 
@@ -134,6 +132,39 @@ final class EmbeddedChatEngineTests: XCTestCase {
         let conv = conversationID
         let sessionID = try await pool.read { db in try ChatConversationQueries.fetchByID(db, id: conv)?.sessionID }
         XCTAssertNil(sessionID, "no session is resumed, so its id is not kept (#604 G11)")
+    }
+
+    /// `ai query --persist` could not write the reply (`save_error`): the
+    /// embedded chat shows Go's sentence as the main chat does, and it stays
+    /// after the turn ends — the answer is not silently gone on reload.
+    func testAProcessSaveErrorIsShownAndOutlivesTheTurn() async throws {
+        let engine = makeEngine()
+        XCTAssertTrue(engine.send("Hi"))
+        await engine.finished()
+        ai.emit(.text("Answer."), .saveError("Couldn't save the reply: disk I/O error"))
+        expectTrue(await waitForCondition { engine.bannerError != nil })
+        XCTAssertEqual(engine.bannerError, "Couldn't save the reply: disk I/O error", "Go's sentence, no doubled prefix")
+        ai.emit(.done)
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+        XCTAssertEqual(engine.bannerError, "Couldn't save the reply: disk I/O error", "raised while the turn ran: it stays")
+    }
+
+    /// The same save failure on two turns in a row: the second turn's
+    /// warning survives its end too (tracked per turn, not by its text).
+    func testTheSameSaveErrorOnTheNextTurnStillOutlivesIt() async throws {
+        let sentence = "Couldn't save the reply: disk I/O error"
+        let engine = makeEngine()
+        for turn in 1...2 {
+            XCTAssertTrue(engine.send("Hi \(turn)"))
+            await engine.finished()
+            ai.emit(.text("Answer."), .saveError(sentence))
+            expectTrue(await waitForCondition { [ai] in ai?.calls.count == turn && engine.bannerError == sentence })
+            ai.emit(.done)
+            ai.finish()
+            expectTrue(await waitIdle(engine))
+            XCTAssertEqual(engine.bannerError, sentence, "turn \(turn): raised while it ran, so it stays")
+        }
     }
 
     /// `ai query --events v2` (claude and codex): a tool call is a step on the
@@ -216,15 +247,18 @@ final class EmbeddedChatEngineTests: XCTestCase {
         XCTAssertTrue(call.prompt.hasSuffix(EmbeddedChatReplay.footer + "\n\nagain"), call.prompt)
     }
 
-    func testTextIsFlushedAtMostOncePerInterval() async throws {
+    /// The streamed text shows live and reaches the reply's `partial` row, so
+    /// a crash keeps it. The row is the `--persist` run's: its flush cadence
+    /// (first delta at once, then at most once a second) is pinned in Go by
+    /// `TestEmbeddedTurn_FlushCadence`.
+    func testStreamedTextReachesThePartialRow() async throws {
         let engine = makeEngine()
         engine.send("q")
         await engine.finished()
         ai.emit(.text("a"))
         expectTrue(await waitForCondition { engine.liveTurn?.fullText == "a" })
-        XCTAssertEqual(try rows().last?.text, "", "inside the flush interval")
-        clock.advance(1.1)
         ai.emit(.text("b"))
+        expectTrue(await waitForCondition { engine.liveTurn?.fullText == "ab" })
         expectTrue(await waitForCondition { (try? self.rows().last?.text) == "ab" })
         XCTAssertEqual(try rows().last?.status, "partial", "a crash now keeps the partial text")
     }
@@ -429,6 +463,27 @@ final class EmbeddedChatEngineTests: XCTestCase {
         XCTAssertEqual(mode?.contextType, "idea")
     }
 
+    /// A database chat's run writes the owner's row (review I3): the
+    /// message shows at once while it does, and Stop is offered — the turn
+    /// ends as stopped once the rows landed (the owner's message stays with
+    /// a `partial` reply), as for a Stop after the start.
+    func testTheOwnersMessageShowsWhileItsRunWritesItAndStopsThere() async throws {
+        let engine = makeEngine()
+        engine.draft = "my words"
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertTrue(engine.isStarting)
+        XCTAssertEqual(engine.pendingOwnerText, "my words", "shown before the run wrote it")
+        engine.stop()
+        await engine.finished()
+        expectTrue(await waitIdle(engine))
+        XCTAssertNil(engine.pendingOwnerText)
+        let stored = try rows()
+        XCTAssertEqual(stored.map(\.role), ["user", "assistant"])
+        XCTAssertEqual(stored.first?.text, "my words")
+        expectTrue(await waitForCondition { (try? self.rows().last?.status) == "partial" })
+        XCTAssertEqual(engine.draft, "", "the message was sent, not given back")
+    }
+
     // MARK: - Failures writing
 
     func testASendThatCannotBeSavedSendsNothingAndKeepsTheText() async throws {
@@ -438,7 +493,11 @@ final class EmbeddedChatEngineTests: XCTestCase {
         engine.draft = "my words"
         XCTAssertTrue(engine.sendDraft())
         await engine.finished()
-        XCTAssertEqual(ai.calls.count, 0, "nothing goes out without the owner row")
+        // The send is the `--persist` run alone: it found no chat, wrote no
+        // row and never reached the provider (Go:
+        // TestEmbeddedTurn_GoneConversationWritesNothing).
+        XCTAssertEqual(ai.calls.map { $0.persist?.conversationID }, [conv], "only the --persist run")
+        XCTAssertTrue(try rows().isEmpty, "nothing goes out without the owner row")
         XCTAssertEqual(engine.draft, "my words")
         XCTAssertEqual(engine.bannerError, "This chat no longer exists.")
         XCTAssertFalse(engine.isBusy)
@@ -736,7 +795,8 @@ final class EmbeddedChatEngineTests: XCTestCase {
         ai.finish(call: 0)
         expectTrue(await waitForCondition { self.ai.calls.count == 4 })
         XCTAssertFalse(fourth.isQueued)
-        XCTAssertTrue(fourth.isStreaming)
+        // Streaming from the run's `started`, once its rows are written.
+        expectTrue(await waitForCondition { fourth.isStreaming })
         XCTAssertEqual(try rows(fourth.spec.key.conversationID).map(\.role), ["user", "assistant"])
     }
 
@@ -901,6 +961,29 @@ final class EmbeddedChatEngineTests: XCTestCase {
         engine.shutdown(quietly: true)
         await engine.finished()
         XCTAssertNotNil(engine.bannerError, "only \"not found\" is swallowed")
+    }
+
+    /// A hidden turn that cannot start says so until the next turn starts;
+    /// an owner send that cannot start never does.
+    func testHiddenTurnNotStartedIsReportedForAHiddenTurnOnly() async throws {
+        let store = FlakyStore()
+        let engine = makeEngine(store: store)
+        store.failBegin = true
+        XCTAssertTrue(engine.startFirstTurnIfEmpty(hidden: "Explain."))
+        await engine.finished()
+        XCTAssertTrue(engine.hiddenTurnNotStarted)
+        XCTAssertNotNil(engine.bannerError)
+
+        engine.send("Why?")
+        await engine.finished()
+        XCTAssertFalse(engine.hiddenTurnNotStarted, "the owner's own send failed, not the hidden turn")
+        XCTAssertEqual(engine.draft, "Why?")
+
+        store.failBegin = false
+        XCTAssertTrue(engine.startFirstTurnIfEmpty(hidden: "Explain."))
+        XCTAssertFalse(engine.hiddenTurnNotStarted, "cleared when a turn starts")
+        await engine.finished()
+        XCTAssertFalse(engine.hiddenTurnNotStarted)
     }
 
     func testFollowUpsComeBackWhenTheirTurnCannotBeSaved() async throws {
@@ -1213,11 +1296,16 @@ extension EmbeddedChatEngineTests {
             await engine.finished()
             let failure = ChatSessionError(turnID: nil, code: .rateLimit, message: "Quota reached",
                                            retryable: false, reason: "quota_exhausted")
-            ai.emit(.text(text), .failure(failure), .routing(provider: "codex", model: "consumed-after-quota", metadata: nil))
-            // A subsequent ordered metadata write proves the error was consumed,
-            // while the scripted process deliberately keeps stdout/EOF open.
-            let consumed = await waitForCondition { (try? self.rows().last?.model) == "consumed-after-quota" }
-            XCTAssertTrue(consumed)
+            // The run writes the typed error (Go ends an embedded turn at its
+            // error event) BEFORE the event reaches the engine, and the
+            // scripted process deliberately keeps stdout/EOF open. The save
+            // error behind it is a marker: events are consumed in order, so
+            // its banner means the engine has seen the failure. Stopping on
+            // the row alone could win the race against the event (under load
+            // it did) and end the turn as a plain stop.
+            ai.emit(.text(text), .failure(failure), .saveError("marker"))
+            await untilObserved { engine.bannerError != nil }
+            XCTAssertEqual(try rows().last?.errorCode, "quota_exhausted")
             XCTAssertTrue(engine.isStreaming)
             let beforeStop = try XCTUnwrap(try rows().last)
             let convID = conversationID
@@ -1247,5 +1335,115 @@ extension EmbeddedChatEngineTests {
             reloaded.retry()
             XCTAssertEqual(ai.calls.count, calls)
         }
+    }
+}
+
+extension EmbeddedChatEngineTests {
+    /// A reopened chat whose stored latest reply ended partial (a quit) or in
+    /// a retryable error offers Retry, rerunning the owner row before it or
+    /// the hidden prompt when it had none (spec 2026-11-24 "The first message").
+    func testStoredPartialReplyOffersRetryOfTheHiddenPrompt() async throws {
+        let conversationID = self.conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant",
+                                                   text: "Half", status: "partial")
+        }
+        let engine = makeEngine()
+        XCTAssertFalse(engine.canRetry)
+        engine.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertTrue(engine.canRetry)
+        engine.retry()
+        await engine.started()
+        XCTAssertTrue(ownTurn(try XCTUnwrap(ai.calls.last?.prompt)).hasSuffix("EXPLAIN"))
+        XCTAssertNil(ai.calls.last?.persist?.ownerText, "no owner row is written again")
+    }
+
+    func testStoredErrorReplyRetriesTheOwnerRowBeforeIt() async throws {
+        let conversationID = self.conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "user", text: "Why?")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant",
+                                                   text: "", status: "error")
+        }
+        let engine = makeEngine()
+        engine.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertTrue(engine.canRetry)
+        engine.retry()
+        await engine.started()
+        XCTAssertTrue(ownTurn(try XCTUnwrap(ai.calls.last?.prompt)).hasSuffix("Why?"))
+    }
+
+    func testCompletedReplyOffersNoRetry() async throws {
+        let conversationID = self.conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant", text: "Done")
+        }
+        let engine = makeEngine()
+        engine.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertFalse(engine.canRetry)
+    }
+
+    /// provider-fallback's no-replay contract: a reply cut by an exhausted
+    /// quota never replays, `partial` (with text) or `error` alike.
+    func testStoredQuotaReplyOffersNoRetry() async throws {
+        let conversationID = self.conversationID
+        try await pool.write { db in
+            let id = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant",
+                                                        text: "Half", status: "partial")
+            try db.execute(sql: "UPDATE chat_messages SET error_code = 'quota_exhausted', error_message = 'quota' WHERE id = ?",
+                           arguments: [id])
+        }
+        let engine = makeEngine()
+        engine.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertFalse(engine.canRetry)
+        engine.retry()
+        await engine.finished()
+        XCTAssertTrue(ai.calls.isEmpty)
+    }
+
+    /// Retry re-sends the nearest owner row before the failed reply, past a
+    /// notice row between them.
+    func testStoredFailedFollowUpRetriesTheNearestOwnerRow() async throws {
+        let conversationID = self.conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant", text: "Explained")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "user", text: "And option B?")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "system", text: "A notice")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant",
+                                                   text: "", status: "error")
+        }
+        let engine = makeEngine()
+        engine.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertTrue(engine.canRetry)
+        engine.retry()
+        await engine.started()
+        let own = ownTurn(try XCTUnwrap(ai.calls.last?.prompt))
+        XCTAssertTrue(own.hasSuffix("And option B?"), own)
+        XCTAssertFalse(own.contains("EXPLAIN"))
+    }
+
+    func testFirstTurnStartsOnlyOnAnEmptyHistory() async throws {
+        let engine = makeEngine()
+        XCTAssertTrue(engine.startFirstTurnIfEmpty(hidden: "EXPLAIN"))
+        XCTAssertFalse(engine.startFirstTurnIfEmpty(hidden: "EXPLAIN"), "busy")
+        await engine.started()
+        XCTAssertEqual(ai.calls.count, 1)
+        XCTAssertNil(ai.calls[0].persist?.ownerText)
+    }
+
+    /// A history whose read failed is not an empty one: the re-read before
+    /// the first turn finds the replies, and nothing starts.
+    func testAFailedHistoryReadNeverStartsAFirstTurnOverReplies() async throws {
+        let store = FlakyStore()
+        try await store.append(role: "assistant", text: "Explained before")
+        store.failLoad = true
+        let engine = makeEngine(store: store)
+        XCTAssertTrue(engine.messages.isEmpty)
+        XCTAssertFalse(engine.startFirstTurnIfEmpty(hidden: "EXPLAIN"), "still unreadable")
+        store.failLoad = false
+        XCTAssertFalse(engine.startFirstTurnIfEmpty(hidden: "EXPLAIN"), "read now: it holds a reply")
+        await engine.finished()
+        XCTAssertTrue(ai.calls.isEmpty)
+        XCTAssertEqual(engine.messages.count, 1)
     }
 }

@@ -1,12 +1,21 @@
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 
 /// Jira detail pane in the Connections tab — the multi-account Atlassian
-/// connections (`jira_accounts` table, migration 00049), each independently
-/// granting access via its own OAuth consent — and, once a site is
+/// connections (`jira_accounts` table, migration 00049) grouped by company
+/// (company screens spec §4.2) under the retired-shared-app banner (§7),
+/// the §6.4 empty state with no site and no company — and, once a site is
 /// connected, its boards, Confluence spaces, features, user mapping and
 /// sync (the Boards tab until #899). A board's profile and the features
 /// detail open in place, with a way back.
+///
+/// A new site signs in through a company's Atlassian app or with an API
+/// token (§6, `AtlassianTokenSheet`): the shared app is retired (D15
+/// amended, ask #1600), so there is no plain "Add Jira Site" here;
+/// onboarding keeps its add sheet. While the organization forbids API
+/// tokens (§6.5) the token offers are gone, token sites read "Stopped by
+/// your organization" under the lock card, and an open token sheet closes.
 ///
 /// Like Slack (and unlike Google), removal is non-destructive: `jira remove`
 /// drops the token and marks the row removed/disabled but leaves
@@ -16,7 +25,6 @@ struct JiraConnectionDetail: View {
     /// The organization's policy forbids this source (#608): nothing new
     /// connects; existing accounts keep their data.
     private var sourceBlocked: Bool { !appState.managedPolicy.policy.sourceAllowed("jira") }
-    @State private var showAddJiraAccountSheet = false
     @State private var jiraAccountPendingRemoval: JiraAccount?
     @State private var accountBeingRenamed: AccountRenameTarget?
     @State private var drillIn: JiraDetailItem?
@@ -32,21 +40,57 @@ struct JiraConnectionDetail: View {
     }
 
     private var settingsForm: some View {
-        Form {
-            jiraSettingsSection
-            if hasSites {
-                JiraBoardsSettingsView { board in withAnimation(Motion.panel) { drillIn = .board(board) } }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.large) {
+                jiraAccountsSections
+                if hasSites {
+                    JiraBoardsSettingsView { board in withAnimation(Motion.panel) { drillIn = .board(board) } }
+                }
+                confluenceSections
+                if hasSites {
+                    JiraFeaturesSettingsView { withAnimation(Motion.panel) { drillIn = .features } }
+                    JiraUserMappingSettingsView()
+                    JiraSyncInfoView()
+                }
             }
-            confluenceSections
-            if hasSites {
-                JiraFeaturesSettingsView { withAnimation(Motion.panel) { drillIn = .features } }
-                JiraUserMappingSettingsView()
-                JiraSyncInfoView()
-            }
+            .controlSize(.small)
+            .padding(Spacing.page)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .formStyle(.grouped)
-        .padding(.horizontal)
-        .padding(.top, 4)
+        .detailBackground()
+        .sheet(isPresented: Binding(
+            get: { appState.atlassianToken.isPresented },
+            set: { if !$0 { appState.atlassianToken.close() } }
+        )) {
+            AtlassianTokenSheet(model: appState.atlassianToken).frame(width: 520)
+        }
+        .onChange(of: appState.companyLocks.contains(.atlassianAPIToken), initial: true) { _, locked in
+            if locked { appState.atlassianToken.policyLocked() }
+        }
+        .accountRenameAlert($accountBeingRenamed) { target, name in
+            Task { await appState.jiraAccountsViewModel?.rename(accountID: target.id, to: name) }
+        }
+        .confirmationDialog(
+            "Remove \(jiraAccountPendingRemoval?.displayName ?? "this site")?",
+            isPresented: Binding(
+                get: { jiraAccountPendingRemoval != nil },
+                set: { if !$0 { jiraAccountPendingRemoval = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Remove Site", role: .destructive) {
+                if let account = jiraAccountPendingRemoval {
+                    Task { await appState.jiraAccountsViewModel?.remove(account, daemonPolicy: appState.accountDaemonPolicy) }
+                }
+                jiraAccountPendingRemoval = nil
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(appState.removeDialogMessage(
+                "Disconnects the site. Already-synced issues, boards, and "
+                    + "releases stay in Watchtower."
+            ))
+        }
     }
 
     private func drillInContent(_ item: JiraDetailItem) -> some View {
@@ -75,116 +119,123 @@ struct JiraConnectionDetail: View {
         }
     }
 
+    /// The retired-app banner, then the sites grouped by company (or the
+    /// loading, read-failed or empty state), then Add an account.
+    private var jiraAccountsSections: some View {
+        let vm = appState.jiraAccountsViewModel
+        return CompanyAccountsSections(
+            vendor: .atlassian,
+            banner: appState.companyBanner(.atlassian),
+            list: appState.companyAccountsList(.atlassian),
+            emptyActions: appState.companyDetailActions(.atlassian, empty: true),
+            addActions: appState.companyDetailActions(.atlassian, empty: false),
+            connect: appState.companyGroupConnect(blocked: sourceBlocked || vm?.isConnecting == true),
+            blocked: sourceBlocked,
+            busy: appState.companyDetailBusy(.atlassian),
+            error: vm?.error,
+            locks: appState.companyLocks,
+            agent: appState.connectAgentEntry,
+            perform: { appState.performCompanyDetailAction($0, vendor: .atlassian) },
+            bannerAction: { appState.performCompanyBannerAction($0) },
+            tryAgain: { vm?.refresh() },
+            row: { ref in
+                if let vm, let account = vm.accounts.first(where: { $0.id == ref.accountID }) {
+                    accountRow(vm, account: account, ref: ref)
+                }
+            }
+        )
+    }
+
+    private func accountRow(_ vm: JiraAccountsViewModel, account: JiraAccount, ref: AccountRef) -> some View {
+        let status = appState.companyRowStatus(ref)
+        let waiting = vm.isConnecting && vm.signInAccountID == account.id
+        // While its Re-login waits, the row's status gives way to the waiting
+        // lines under a grey dot.
+        return CompanyAccountRow(
+            title: account.displayName,
+            tag: CompanyConnectionsPresentation.tag(ref),
+            status: waiting ? nil : status,
+            line: CompanyConnectionsPresentation.jiraRowLine(ref, title: account.displayName, enabled: account.enabled,
+                                                             email: account.ownerEmail),
+            dot: waiting ? Tone.status("gray") : statusColor(account),
+            extra: AnyView(rowExtra(account, hasStatus: status != nil, waiting: waiting))
+        ) {
+            if waiting {
+                // Its Re-login waits in the browser: only the spinner and Cancel.
+                SignInWaitCancel(cancelTitle: SignInWaitCopy.atlassian.cancelTitle) { vm.cancelConnect() }
+            } else {
+                rowControls(vm, account: account, ref: ref, status: status)
+            }
+        }
+    }
+
+    /// The row's toggle and buttons when no Re-login of it waits.
     @ViewBuilder
-    private var jiraSettingsSection: some View {
-        Section("Jira Sites") {
-            if let vm = appState.jiraAccountsViewModel {
-                if vm.accounts.isEmpty {
-                    Text("No Jira sites connected.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(vm.accounts) { account in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(account.displayName)
-                                if !account.siteURL.isEmpty {
-                                    Text(account.siteURL)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if let line = AccountPurgeLine.make(
-                                    center: appState.accountPurgeCenter, source: "jira", accountID: Int64(account.id),
-                                    isPurged: account.isPurged
-                                ) {
-                                    line
-                                }
-                            }
-                            Spacer()
-                            Circle()
-                                .fill(jiraAccountStatusColor(account))
-                                .frame(width: 8, height: 8)
-                                .help(accountStatusHelp(account))
-                            Toggle("Enabled", isOn: Binding(
-                                get: { account.enabled },
-                                set: { newValue in
-                                    Task { await vm.setEnabled(account, enabled: newValue) }
-                                }
-                            ))
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .disabled(vm.isConnecting || account.isPurged)
-                            if !account.isOK {
-                                Button("Re-login") {
-                                    Task { await vm.relogin(account) }
-                                }
-                                .managedByOrganization(sourceBlocked)
-                                .help(reloginBlocked(account.id) ?? "")
-                                .disabled(vm.isConnecting || reloginBlocked(account.id) != nil)
-                            }
-                            Button("Rename…") {
-                                accountBeingRenamed = AccountRenameTarget(id: account.id, currentName: account.displayName)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(vm.isConnecting)
-                            Button("Remove") {
-                                jiraAccountPendingRemoval = account
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.red)
-                            .disabled(vm.isConnecting)
-                        }
-                    }
-                }
-
-                if let err = vm.error {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-
-                Button("Add Jira Site") {
-                    showAddJiraAccountSheet = true
+    private func rowControls(
+        _ vm: JiraAccountsViewModel, account: JiraAccount, ref: AccountRef, status: RowStatus?
+    ) -> some View {
+        Toggle("Enabled", isOn: Binding(
+            get: { account.enabled },
+            set: { newValue in Task { await vm.setEnabled(account, enabled: newValue) } }
+        ))
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .disabled(vm.isConnecting || account.isPurged)
+        if status?.action == .pasteCode {
+            CompanyRowStatusButton(action: .pasteCode, disabled: sourceBlocked) { action in
+                appState.companyRowAction(action, account: ref)
+            }
+        } else if ref.isAPIToken {
+            // A token site takes a new token, never an OAuth sign-in; a stopped one takes nothing.
+            if CompanyConnectionsPresentation.offersNewToken(ref, status: status) {
+                CompanyRowStatusButton(action: .pasteNewToken,
+                                       disabled: vm.isConnecting || appState.atlassianToken.isChecking
+                                           || reloginBlocked(account.id) != nil) { action in
+                    appState.companyRowAction(action, account: ref)
                 }
                 .managedByOrganization(sourceBlocked)
-                .disabled(vm.isConnecting)
-            } else {
-                Text("Loading...")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .help(reloginBlocked(account.id) ?? "")
             }
+        } else if !account.isOK || status?.action == .relogin {
+            // `jira login --account` signs in through the site's own client (its company's after a Replace).
+            Button(RowStatus.Action.relogin.title) { Task { await vm.relogin(account) } }
+                .buttonStyle(.kitSecondary)
+                .managedByOrganization(sourceBlocked)
+                .help(reloginBlocked(account.id) ?? "")
+                .disabled(vm.isConnecting || reloginBlocked(account.id) != nil)
         }
-        .sheet(isPresented: $showAddJiraAccountSheet) {
-            // Settings opened during onboarding: its finish starts the
-            // daemon, not this sheet.
-            AddJiraAccountView(daemonPolicy: appState.accountDaemonPolicy)
-                .environment(appState)
-                .marksAccountSheet(appState)
+        Button("Rename…") {
+            accountBeingRenamed = AccountRenameTarget(id: account.id, currentName: account.displayName)
         }
-        .accountRenameAlert($accountBeingRenamed) { target, name in
-            Task { await appState.jiraAccountsViewModel?.rename(accountID: target.id, to: name) }
+        .buttonStyle(.kitQuiet)
+        .disabled(vm.isConnecting)
+        // A token check still running (its sheet may be closed) could write the row back after a remove.
+        Button("Remove") {
+            appState.refreshAccountPurgeStatus()
+            jiraAccountPendingRemoval = account
         }
-        .confirmationDialog(
-            "Remove \(jiraAccountPendingRemoval?.displayName ?? "this site")?",
-            isPresented: Binding(
-                get: { jiraAccountPendingRemoval != nil },
-                set: { if !$0 { jiraAccountPendingRemoval = nil } }
-            ),
-            titleVisibility: .visible
+        .buttonStyle(KitQuietButtonStyle(label: Tone.error))
+        .disabled(vm.isConnecting || appState.atlassianToken.isChecking)
+    }
+
+    /// The row's own lines under its status: the site's error (when no §4.3
+    /// status says it), the purge line, and the waiting sign-in's two lines.
+    @ViewBuilder
+    private func rowExtra(_ account: JiraAccount, hasStatus: Bool, waiting: Bool) -> some View {
+        if !hasStatus, !waiting, !account.isOK, !account.error.isEmpty {
+            Text(account.error)
+                .font(.caption)
+                .foregroundStyle(Tone.error)
+                .lineLimit(2)
+        }
+        if let line = AccountPurgeLine.make(
+            center: appState.accountPurgeCenter, source: "jira", accountID: Int64(account.id),
+            isPurged: account.isPurged
         ) {
-            Button("Remove Site", role: .destructive) {
-                if let account = jiraAccountPendingRemoval {
-                    Task { await appState.jiraAccountsViewModel?.remove(account, daemonPolicy: appState.accountDaemonPolicy) }
-                }
-                jiraAccountPendingRemoval = nil
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(AccountPurgeStatus.removeDialogMessage(
-                "Disconnects the site. Already-synced issues, boards, and "
-                    + "releases stay in Watchtower.",
-                status: appState.accountPurgeCenter?.status
-            ))
+            line
+        }
+        if waiting {
+            SignInWaitText(line: SignInWaitCopy.atlassian.line, hint: SignInWaitCopy.atlassian.hint)
         }
     }
 
@@ -208,17 +259,11 @@ struct JiraConnectionDetail: View {
             center: appState.accountPurgeCenter, source: "jira", accountID: Int64(id))
     }
 
-    private func jiraAccountStatusColor(_ account: JiraAccount) -> Color {
-        if account.isOK { return .green }
-        if account.isRevoked { return .red }
-        if account.isPurged { return .gray }
-        return .orange
-    }
-
-    private func accountStatusHelp(_ account: JiraAccount) -> String {
-        if account.isOK { return "Connected" }
-        if account.isPurged { return "Data deleted" }
-        return account.error.isEmpty ? account.status : account.error
+    private func statusColor(_ account: JiraAccount) -> Color {
+        if account.isOK { return Tone.success }
+        if account.isRevoked { return Tone.error }
+        if account.isPurged { return Tone.status("gray") }
+        return Tone.warning
     }
 }
 

@@ -109,6 +109,8 @@ func startDesktopHub(t *testing.T, opts interopOpts) *interopHub {
 	t.Cleanup(stubs.kill) // registered first: runs after the hub and the bridge stopped
 	h := &interopHub{t: t, origin: origin, dir: dir, tap: &wireTap{}, rec: &recorder{}}
 	h.bridge = bridgefake.Serve(t, dir)
+	// The Mac's iCloud user: a CloudKit code names it (OpPair on CloudKit).
+	h.bridge.SetOwnerUser("_owner-acme")
 
 	o.Mode, o.Host = ModeLive, hostkind.Desktop
 	o.Desktop = &Desktop{
@@ -156,7 +158,7 @@ func startDesktopHub(t *testing.T, opts interopOpts) *interopHub {
 	h.cancel, h.done = cancel, make(chan error, 1)
 	go func() { h.done <- Run(ctx, o) }()
 	t.Cleanup(h.stop) // runs before the bridgefake's Close and the stub sweep
-	eventually(t, stepWait, "the control socket", func() bool {
+	eventuallyOnStand(t, stepWait, "the control socket", func() bool {
 		_, err := os.Stat(filepath.Join(dir, SocketName))
 		return err == nil
 	})
@@ -167,7 +169,7 @@ func startDesktopHub(t *testing.T, opts interopOpts) *interopHub {
 		t.Fatalf("enable: %+v, %v", a, err)
 	}
 	h.waitRunning()
-	eventually(t, stepWait, "the bridge's Hello", func() bool { return h.bridge.HubID() != "" })
+	eventuallyOnStand(t, stepWait, "the bridge's Hello", func() bool { return h.bridge.HubID() != "" })
 	return h
 }
 

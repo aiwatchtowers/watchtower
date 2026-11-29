@@ -64,7 +64,8 @@
         "hub_transports": [
           "cloudkit",
           "relay"
-        ]
+        ],
+        "chat_allowed": true
       }
     },
     {
@@ -129,7 +130,8 @@
         "relay_auth_pub": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
         "hub_transports": [
           "relay"
-        ]
+        ],
+        "chat_allowed": true
       }
     },
     {
@@ -169,7 +171,8 @@
         "typing_allowed": false,
         "linked_at": null,
         "decided_at": 1730000100,
-        "ordered_actions": null
+        "ordered_actions": null,
+        "chat_allowed": true
       }
     },
     {
@@ -207,7 +210,8 @@
         "typing_allowed": true,
         "linked_at": 1730000000,
         "decided_at": null,
-        "ordered_actions": null
+        "ordered_actions": null,
+        "chat_allowed": true
       }
     },
     {
@@ -244,7 +248,92 @@
         "typing_allowed": false,
         "linked_at": null,
         "decided_at": null,
-        "ordered_actions": null
+        "ordered_actions": null,
+        "chat_allowed": true
+      }
+    },
+    {
+      "name": "chat_off",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "name": "Test Phone",
+        "scope": "private",
+        "linked": true,
+        "typing_allowed": true,
+        "start_sessions_allowed": true,
+        "linked_at": 1730000000,
+        "chat": false,
+        "decided_at": 1730000200
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "name": "Test Phone",
+        "scope": "private",
+        "linked": true,
+        "typing_allowed": true,
+        "start_sessions_allowed": true,
+        "linked_at": 1730000000,
+        "chat": false,
+        "decided_at": 1730000200
+      },
+      "kit": {
+        "linked": true,
+        "awaiting_confirmation": null,
+        "confirm_nonce": null,
+        "link_code_tag": null,
+        "revoked": null,
+        "may_start_sessions": true,
+        "permissions_allowed": false,
+        "name": "Test Phone",
+        "scope": "private",
+        "typing_allowed": true,
+        "linked_at": 1730000000,
+        "decided_at": 1730000200,
+        "ordered_actions": null,
+        "chat_allowed": false
+      }
+    },
+    {
+      "name": "chat_on",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "name": "Test Phone",
+        "scope": "private",
+        "linked": true,
+        "typing_allowed": true,
+        "start_sessions_allowed": true,
+        "linked_at": 1730000000,
+        "chat": true
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "name": "Test Phone",
+        "scope": "private",
+        "linked": true,
+        "typing_allowed": true,
+        "start_sessions_allowed": true,
+        "linked_at": 1730000000,
+        "chat": true
+      },
+      "kit": {
+        "linked": true,
+        "awaiting_confirmation": null,
+        "confirm_nonce": null,
+        "link_code_tag": null,
+        "revoked": null,
+        "may_start_sessions": true,
+        "permissions_allowed": false,
+        "name": "Test Phone",
+        "scope": "private",
+        "typing_allowed": true,
+        "linked_at": 1730000000,
+        "decided_at": null,
+        "ordered_actions": null,
+        "chat_allowed": true
       }
     }
   ],
@@ -288,6 +377,49 @@
           "cloudkit",
           "relay"
         ]
+      }
+    },
+    {
+      "name": "v4_desktop_relay_switch",
+      "relay_auth_seed": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "url": "watchtower://link?d=eyJjb250YWluZXIiOiJpQ2xvdWQuY29tLmFpd2F0Y2h0b3dlcnMud2F0Y2h0b3dlciIsImRhdGFfc2hhcmUiOiJodHRwczovL3NoYXJlLmV4YW1wbGUuY29tL2QiLCJleHAiOjE3MzAwMDA2MDAsImh1Yl9pZCI6IkFBQUFBQUFBLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImh1Yl9reCI6IllXSmpaR1ZtWjJocGFtdHNiVzV2Y0hGeWMzUjFkbmQ0ZVhwN2ZIMS1mNEEiLCJodWJfc2lnIjoiUVVKRFJFVkdSMGhKU2t0TVRVNVBVRkZTVTFSVlZsZFlXVnBiWEYxZVgyQSIsImlhdCI6MTczMDAwMDAwMCwibWFjX25hbWUiOiJUZXN0IE1hYyIsIm5vbmNlIjoiSVNJakpDVW1KeWdwS2lzc0xTNHZNREV5TXpRMU5qYzRPVG83UEQwLVAwQSIsIm93bmVyX3VzZXIiOiJfb3duZXIwMDAwIiwicmVsYXlfYXV0aF9wdWIiOiJlYlZXTG9fbVZQbEFlTEVTNkttTHA1QWZoVHJtbGI3WDRPT1JDNjBFbG1RIiwicmVsYXlfZGV2aWNlX2lkIjoibXczYW00Nnc1d2VleDRhNGZxcmMzYXZudWIyYTZrbm1nbms1bmtqZnphcHJwNWQyZTY0YSIsInJlbGF5X3NoYXJlIjoiaHR0cHM6Ly9zaGFyZS5leGFtcGxlLmNvbS9yIiwicmVsYXlfc3dpdGNoIjp0cnVlLCJ0cmFuc3BvcnQiOiJyZWxheSIsInRyYW5zcG9ydHMiOlsiY2xvdWRraXQiLCJyZWxheSJdLCJ2Ijo0fQ",
+      "kit": {
+        "offers_cloudkit": true,
+        "offers_relay": true,
+        "container": "iCloud.com.aiwatchtowers.watchtower",
+        "owner_user": "_owner0000",
+        "transport": "relay",
+        "transports": [
+          "cloudkit",
+          "relay"
+        ],
+        "relay_device_id": "mw3am46w5weex4a4fqrc3avnub2a6knmgnk5nkjfzaprp5d2e64a",
+        "relay_auth_pub": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+        "data_share": "https://share.example.com/d",
+        "relay_share": "https://share.example.com/r",
+        "relay_switch": true
+      },
+      "expect": {
+        "container": "iCloud.com.aiwatchtowers.watchtower",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Mac",
+        "owner_user": "_owner0000",
+        "nonce": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+        "iat": 1730000000,
+        "exp": 1730000600,
+        "hub_sig": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+        "hub_kx": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A",
+        "v": 4,
+        "data_share": "https://share.example.com/d",
+        "relay_share": "https://share.example.com/r",
+        "transport": "relay",
+        "relay_device_id": "mw3am46w5weex4a4fqrc3avnub2a6knmgnk5nkjfzaprp5d2e64a",
+        "relay_auth_pub": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+        "transports": [
+          "cloudkit",
+          "relay"
+        ],
+        "relay_switch": true
       }
     },
     {
@@ -602,23 +734,7 @@
         "epoch": 2,
         "by": "BBBBBBBB-0000-4000-8000-000000000002",
         "at": 1730000000.5,
-        "keybox": {
-          "grant": {
-            "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
-            "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
-            "name": "Test Phone",
-            "scope": "private",
-            "linked": true,
-            "typing_allowed": false,
-            "start_sessions_allowed": true
-          },
-          "keys": {
-            "epoch": 2,
-            "data_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
-            "alert_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
-            "meta_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
-          }
-        }
+        "keybox": "AQIDBAUGBwg"
       },
       "expect": {
         "id": "DDDDDDDD-0000-4000-8000-000000000004",
@@ -629,23 +745,7 @@
         "epoch": 2,
         "by": "BBBBBBBB-0000-4000-8000-000000000002",
         "at": 1730000000.5,
-        "keybox": {
-          "grant": {
-            "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
-            "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
-            "linked": true,
-            "name": "Test Phone",
-            "scope": "private",
-            "start_sessions_allowed": true,
-            "typing_allowed": false
-          },
-          "keys": {
-            "alert_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
-            "data_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
-            "epoch": 2,
-            "meta_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
-          }
-        }
+        "keybox": "AQIDBAUGBwg"
       },
       "kit": {
         "kind": "transport_switched",
@@ -658,10 +758,7 @@
         "at": 1730000000.5,
         "reason": null,
         "retry_after_s": null,
-        "record_name": "c-DDDDDDDD-0000-4000-8000-000000000004",
-        "ignored_keys": [
-          "keybox"
-        ]
+        "record_name": "c-DDDDDDDD-0000-4000-8000-000000000004"
       }
     },
     {
@@ -699,6 +796,7 @@
     {
       "name": "with_relay_id",
       "relay_auth_seed": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+      "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
       "json": {
         "device": {
           "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
@@ -718,12 +816,76 @@
       },
       "relay_coder": "{\"agreement_key\":\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\",\"device\":{\"app_version\":\"1.0\",\"device_id\":\"BBBBBBBB-0000-4000-8000-000000000002\",\"link_nonce\":\"ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A\",\"model\":\"iPhone\",\"name\":\"Test Phone\",\"scope\":\"private\",\"start_sessions\":true,\"typing_requested\":false,\"updated_at\":1730000000,\"user_record_name\":\"_owner0000\"},\"relay_device_id\":\"zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa\",\"signing_key\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\"}",
       "hub_accepts_relay_id": true,
+      "slot_relay_link": false,
       "kit": {
         "relay_device_id": "zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa"
       }
     },
     {
+      "name": "with_proven_relay_id",
+      "relay_auth_seed": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+      "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+      "json": {
+        "device": {
+          "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+          "name": "Test Phone",
+          "model": "iPhone",
+          "app_version": "1.0",
+          "scope": "private",
+          "user_record_name": "_owner0000",
+          "link_nonce": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+          "typing_requested": false,
+          "start_sessions": true,
+          "updated_at": 1730000000,
+          "relay_device_id": "zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa",
+          "relay_auth_pub": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA",
+          "relay_id_sig": "-Tg8tg3zgpQ4nMHHpSeo948iODWK6twd6RxjqkwlP9348Jm3XBe1kqowpnXVH7Rgm4TgOb4TyoPV1D4eif8rCA"
+        },
+        "signing_key": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+        "agreement_key": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A",
+        "relay_device_id": "zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa"
+      },
+      "relay_coder": "{\"agreement_key\":\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\",\"device\":{\"app_version\":\"1.0\",\"device_id\":\"BBBBBBBB-0000-4000-8000-000000000002\",\"link_nonce\":\"ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A\",\"model\":\"iPhone\",\"name\":\"Test Phone\",\"relay_auth_pub\":\"5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA\",\"relay_device_id\":\"zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa\",\"relay_id_sig\":\"-Tg8tg3zgpQ4nMHHpSeo948iODWK6twd6RxjqkwlP9348Jm3XBe1kqowpnXVH7Rgm4TgOb4TyoPV1D4eif8rCA\",\"scope\":\"private\",\"start_sessions\":true,\"typing_requested\":false,\"updated_at\":1730000000,\"user_record_name\":\"_owner0000\"},\"relay_device_id\":\"zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa\",\"signing_key\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\"}",
+      "hub_accepts_relay_id": true,
+      "slot_relay_link": true,
+      "kit": {
+        "relay_device_id": "zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa"
+      }
+    },
+    {
+      "name": "proof_of_another_id",
+      "relay_auth_seed": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+      "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+      "json": {
+        "device": {
+          "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+          "name": "Test Phone",
+          "model": "iPhone",
+          "app_version": "1.0",
+          "scope": "private",
+          "user_record_name": "_owner0000",
+          "link_nonce": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+          "typing_requested": false,
+          "start_sessions": true,
+          "updated_at": 1730000000,
+          "relay_device_id": "zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa",
+          "relay_auth_pub": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA",
+          "relay_id_sig": "-Tg8tg3zgpQ4nMHHpSeo948iODWK6twd6RxjqkwlP9348Jm3XBe1kqowpnXVH7Rgm4TgOb4TyoPV1D4eif8rCA"
+        },
+        "signing_key": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+        "agreement_key": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A",
+        "relay_device_id": "ijpnjzfdnmyouinzbyq4oewgjhucctbjw7vpnaej2ebzy3svhbga"
+      },
+      "relay_coder": "{\"agreement_key\":\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\",\"device\":{\"app_version\":\"1.0\",\"device_id\":\"BBBBBBBB-0000-4000-8000-000000000002\",\"link_nonce\":\"ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A\",\"model\":\"iPhone\",\"name\":\"Test Phone\",\"relay_auth_pub\":\"5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA\",\"relay_device_id\":\"zfc4x4vfmaqaefa6f645c4cu23fangkr35z7jhi7rlfip6mhr5qa\",\"relay_id_sig\":\"-Tg8tg3zgpQ4nMHHpSeo948iODWK6twd6RxjqkwlP9348Jm3XBe1kqowpnXVH7Rgm4TgOb4TyoPV1D4eif8rCA\",\"scope\":\"private\",\"start_sessions\":true,\"typing_requested\":false,\"updated_at\":1730000000,\"user_record_name\":\"_owner0000\"},\"relay_device_id\":\"ijpnjzfdnmyouinzbyq4oewgjhucctbjw7vpnaej2ebzy3svhbga\",\"signing_key\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\"}",
+      "hub_accepts_relay_id": true,
+      "slot_relay_link": false,
+      "kit": {
+        "relay_device_id": "ijpnjzfdnmyouinzbyq4oewgjhucctbjw7vpnaej2ebzy3svhbga"
+      }
+    },
+    {
       "name": "without_relay_id",
+      "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
       "json": {
         "device": {
           "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
@@ -742,6 +904,7 @@
       },
       "relay_coder": "{\"agreement_key\":\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\",\"device\":{\"app_version\":\"1.0\",\"device_id\":\"BBBBBBBB-0000-4000-8000-000000000002\",\"link_nonce\":\"ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A\",\"model\":\"iPhone\",\"name\":\"Test Phone\",\"scope\":\"private\",\"start_sessions\":true,\"typing_requested\":false,\"updated_at\":1730000000,\"user_record_name\":\"_owner0000\"},\"signing_key\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\"}",
       "hub_accepts_relay_id": null,
+      "slot_relay_link": false,
       "kit": {
         "relay_device_id": null
       }
@@ -962,7 +1125,8 @@
         "updated_at": 1730000100
       },
       "kit": {
-        "recordings_offered": true
+        "recordings_offered": true,
+        "is_mac": true
       }
     },
     {
@@ -998,7 +1162,8 @@
         "updated_at": 1730000100
       },
       "kit": {
-        "recordings_offered": false
+        "recordings_offered": false,
+        "is_mac": true
       }
     },
     {
@@ -1028,7 +1193,8 @@
         "updated_at": 1730000100
       },
       "kit": {
-        "recordings_offered": true
+        "recordings_offered": true,
+        "is_mac": true
       }
     },
     {
@@ -1064,7 +1230,8 @@
         "updated_at": 1730000100
       },
       "kit": {
-        "recordings_offered": true
+        "recordings_offered": true,
+        "is_mac": true
       }
     },
     {
@@ -1101,7 +1268,397 @@
         "updated_at": 1730000100
       },
       "kit": {
-        "recordings_offered": false
+        "recordings_offered": false,
+        "is_mac": true
+      }
+    },
+    {
+      "name": "hub_kind_mac",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "mac",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "mac",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true
+      }
+    },
+    {
+      "name": "hub_kind_server",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "server",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "server",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": false
+      }
+    },
+    {
+      "name": "hub_kind_unknown_value",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "appliance",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "appliance",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": false
+      }
+    },
+    {
+      "name": "chat_on",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "on",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "on",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "chat": "on",
+        "chat_reason": null
+      }
+    },
+    {
+      "name": "chat_actions_retry_dismiss",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "on",
+          "chat_actions": "retry_dismiss",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "on",
+          "chat_actions": "retry_dismiss",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "chat": "on",
+        "chat_reason": null,
+        "chat_actions": "retry_dismiss"
+      }
+    },
+    {
+      "name": "chat_off_runner_down",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "off",
+          "chat_reason": "runner_down",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "off",
+          "chat_reason": "runner_down",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "chat": "off",
+        "chat_reason": "runner_down"
+      }
+    },
+    {
+      "name": "inbox_on",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "on",
+          "inbox": "on",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "on",
+          "inbox": "on",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "chat": "on",
+        "chat_reason": null,
+        "inbox": "on",
+        "inbox_reason": null
+      }
+    },
+    {
+      "name": "inbox_policy_off",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "off",
+          "chat_reason": "policy",
+          "inbox": "policy_off",
+          "inbox_reason": "policy",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "chat": "off",
+          "chat_reason": "policy",
+          "inbox": "policy_off",
+          "inbox_reason": "policy",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "chat": "off",
+        "chat_reason": "policy",
+        "inbox": "policy_off",
+        "inbox_reason": "policy"
+      }
+    },
+    {
+      "name": "stuck_since",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "stuck_since": 1730000050,
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "stuck_since": 1730000050,
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "stuck_since": 1730000050
+      }
+    },
+    {
+      "name": "background_ai_organization",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "background_ai": "organization",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "background_ai": "organization",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "background_ai": "organization"
       }
     }
   ],
@@ -1291,7 +1848,9 @@
         "epoch": 3,
         "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
         "id": "DDDDDDDD-0000-4000-8000-000000000006",
-        "keybox": {"grant": {}},
+        "keybox": {
+          "grant": {}
+        },
         "kind": "transport_switched",
         "target": "relay"
       },
@@ -1532,6 +2091,87 @@
         "terminal_session",
         "session_timeline"
       ]
+    },
+    {
+      "action_kind": "chat_new",
+      "slice_kinds": [
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_turn",
+      "slice_kinds": [
+        "chat_feed",
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_cancel",
+      "slice_kinds": [
+        "chat_feed",
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_feed_request",
+      "slice_kinds": [
+        "chat_feed",
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_page",
+      "slice_kinds": [
+        "chat_page"
+      ]
+    },
+    {
+      "action_kind": "chat_search",
+      "slice_kinds": [
+        "chat_search"
+      ]
+    },
+    {
+      "action_kind": "chat_read",
+      "slice_kinds": [
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_branch_select",
+      "slice_kinds": [
+        "chat_feed",
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_manage",
+      "slice_kinds": [
+        "chat_feed",
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_action_answer",
+      "slice_kinds": [
+        "chat_feed",
+        "chat_list"
+      ]
+    },
+    {
+      "action_kind": "chat_entity_search",
+      "slice_kinds": []
+    },
+    {
+      "action_kind": "chat_skills_list",
+      "slice_kinds": []
+    },
+    {
+      "action_kind": "inbox_act",
+      "slice_kinds": [
+        "inbox_card",
+        "inbox_folder"
+      ]
     }
   ],
   "epoch_ack": [
@@ -1690,6 +2330,85 @@
         "relay_kx": null,
         "previous_relay_kx": null
       }
+    }
+  ],
+  "inbox_act_idempotency": [
+    {
+      "verb": "read",
+      "idempotent": true,
+      "grant": ""
+    },
+    {
+      "verb": "done",
+      "idempotent": true,
+      "grant": ""
+    },
+    {
+      "verb": "dismiss",
+      "idempotent": true,
+      "grant": ""
+    },
+    {
+      "verb": "press",
+      "action_kind": "reply",
+      "idempotent": false,
+      "grant": "typing"
+    },
+    {
+      "verb": "press",
+      "action_kind": "target",
+      "idempotent": false,
+      "grant": "permissions"
+    },
+    {
+      "verb": "press",
+      "idempotent": false,
+      "grant": "permissions"
+    },
+    {
+      "verb": "run_now",
+      "idempotent": false,
+      "grant": ""
+    },
+    {
+      "verb": "ref",
+      "idempotent": true,
+      "grant": ""
+    },
+    {
+      "verb": "ref",
+      "ref_verb": "make_task",
+      "idempotent": true,
+      "grant": "permissions"
+    },
+    {
+      "verb": "reply_propose",
+      "idempotent": true,
+      "grant": "typing"
+    },
+    {
+      "verb": "approval",
+      "approval_verb": "approve",
+      "idempotent": false,
+      "grant": "permissions"
+    },
+    {
+      "verb": "approval",
+      "approval_verb": "retry",
+      "idempotent": false,
+      "grant": "permissions"
+    },
+    {
+      "verb": "approval",
+      "approval_verb": "dismiss",
+      "idempotent": true,
+      "grant": "permissions"
+    },
+    {
+      "verb": "approval",
+      "approval_verb": "reject",
+      "idempotent": true,
+      "grant": ""
     }
   ]
 }

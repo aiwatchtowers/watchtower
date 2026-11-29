@@ -358,12 +358,54 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertNotEqual(PushReceiver.databaseSubscriptionID(hubID: hub), PushReceiver.phoneAlertSubscriptionID(hubID: hub))
         let subscription = try XCTUnwrap(PushReceiver.subscription(hubID: hub) as? CKDatabaseSubscription)
         XCTAssertEqual(subscription.notificationInfo?.shouldSendContentAvailable, true, "a silent push, as CKSyncEngine's was")
-        // Nothing in the bridge builds, saves or deletes another subscription.
+        // Nothing in the bridge builds, saves or deletes another subscription. The one deletion is the bridge's
+        // own subscription of another spelling of its hub id (RetireZones, #1750): `deleteSubscription` lives in
+        // BridgeTransport.swift only, and every call there names the retired spelling's
+        // `PushReceiver.databaseSubscriptionID(hubID: old)`.
         for (file, text) in try Self.bridgeSources() {
-            for call in ["AskAlertSubscription.subscription(", "deleteSubscription", "unsubscribeAlerts", "subscribeAlerts", "CKQuerySubscription("] {
+            for call in ["AskAlertSubscription.subscription(", "unsubscribeAlerts", "subscribeAlerts", "CKQuerySubscription("] {
                 XCTAssertNil(text.range(of: call), "\(file) calls \(call)")
             }
+            guard file.hasSuffix("BridgeTransport.swift") else {
+                XCTAssertNil(text.range(of: "deleteSubscription"), "\(file) calls deleteSubscription")
+                continue
+            }
+            let calls = text.split(separator: "\n").filter { line in
+                line.contains("deleteSubscription(") && !line.contains("func deleteSubscription(")
+                    && !line.contains("db.deleteSubscription(withID: id)")
+            }
+            XCTAssertFalse(calls.isEmpty, "RetireZones deletes the old spelling's subscription")
+            for line in calls {
+                XCTAssertTrue(line.contains("PushReceiver.databaseSubscriptionID(hubID: old)"), "\(file): \(line)")
+            }
         }
+    }
+
+    /// #1750: RetireZones deletes the zones of another spelling of the helloed hub id only — the same id, an
+    /// unrelated one or an empty one is refused before CloudKit is called — and the hub's own zones keep their
+    /// records.
+    func testRetireZonesTakesAnotherSpellingOnly() async throws {
+        let lower = "8c1d2e3f-0000-4000-8000-00000000acme"
+        let upper = lower.uppercased()
+        assertResult(await ask(.retireZones(hubID: upper), helloed: false), .failure(class: "bad_request"), "Hello comes first")
+        guard case .hello = await ask(.hello(version: 1, hubID: lower), helloed: false) else { return XCTFail("no hello") }
+        await cloud.write(zone: "DataZone-\(lower)", name: "k1", envelope: env)
+        await cloud.write(zone: "DataZone-\(upper)", name: "k1", envelope: env)
+
+        for refused in [lower, "", "8c1d2e3f-0000-4000-8000-00000000acmf", upper + "0", "8C1D2E3F-0000-4000-8000-00000000ACMÉ"] {
+            assertResult(await ask(.retireZones(hubID: refused)), .failure(class: "bad_request"), refused)
+        }
+        let askedBefore = await cloud.retired
+        XCTAssertEqual(askedBefore, [], "nothing reached CloudKit")
+
+        assertResult(await ask(.retireZones(hubID: upper)), .done)
+        let asked = await cloud.retired
+        XCTAssertEqual(asked, [upper])
+        let own = batch(await ask(.changes(zone: "DataZone-\(lower)", since: 0, generation: "")))
+        XCTAssertEqual(own.changed.map(\.name), ["k1"], "the hub's own zone keeps its records")
+        XCTAssertFalse(BridgeService.otherSpelling(lower, of: lower))
+        XCTAssertTrue(BridgeService.otherSpelling("aB-1", of: "Ab-1"))
+        XCTAssertFalse(BridgeService.otherSpelling("\u{212A}", of: "k"), "no Unicode folding (Kelvin sign)")
     }
 
     func testALateAnswerNeverReachesAnotherConnection() async throws {
@@ -577,17 +619,45 @@ final class BridgeContractTests: XCTestCase {
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) }
     }
 
-    /// `<target>.build/*.o` beside the test bundle (SwiftPM's build products dir).
+    /// The target's object files from the build that made this test bundle: `<target>.build/*.o` beside
+    /// the bundle (SwiftPM's native build system), or, under swiftbuild (the default from Swift 6.4; the
+    /// bundle in `.build/out/Products/<config>`),
+    /// `.build/out/Intermediates.noindex/<package>.build/<config>/<target>-t.build/Objects-normal/<arch>/*.o`.
     /// One object file per current source (a stale object of a deleted source is left out); a source
     /// without its object fails the test.
     static func objectFiles(of target: String) throws -> [URL] {
-        let bundle = Bundle(for: BridgeContractTests.self).bundleURL
-        let dir = bundle.deletingLastPathComponent().appendingPathComponent("\(target).build")
-        let objects = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let objects = try objectDirectories(of: target).flatMap {
+            try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)
+        }
         let sources = try bridgeSources().map(\.0)
-        let wanted = objects.filter { object in sources.contains { object.lastPathComponent == "\($0).o" } }
+        // Native names an object `<source>.swift.o`, swiftbuild `<source>.o`.
+        let wanted = objects.filter { object in
+            sources.contains { ["\($0).o", "\(($0 as NSString).deletingPathExtension).o" ].contains(object.lastPathComponent) }
+        }
         XCTAssertEqual(wanted.count, sources.count, "an object file is missing for one of \(sources)")
         return wanted
+    }
+
+    /// Where `objectFiles(of:)` reads: the native layout's one folder, else every swiftbuild
+    /// `Objects-normal/<arch>` folder of the target in the bundle's configuration. Neither found throws.
+    static func objectDirectories(of target: String) throws -> [URL] {
+        let fm = FileManager.default
+        let products = Bundle(for: BridgeContractTests.self).bundleURL.deletingLastPathComponent()
+        let native = products.appendingPathComponent("\(target).build")
+        if fm.fileExists(atPath: native.path) { return [native] }
+        let config = products.lastPathComponent
+        let out = products.deletingLastPathComponent().deletingLastPathComponent()
+        let intermediates = out.appendingPathComponent("Intermediates.noindex")
+        var dirs: [URL] = []
+        for package in try fm.contentsOfDirectory(at: intermediates, includingPropertiesForKeys: nil) {
+            let objects = package.appendingPathComponent("\(config)/\(target)-t.build/Objects-normal")
+            guard let arches = try? fm.contentsOfDirectory(at: objects, includingPropertiesForKeys: nil) else { continue }
+            dirs += arches
+        }
+        guard !dirs.isEmpty else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: native.path])
+        }
+        return dirs
     }
 
     static func demangledUndefinedSymbols(_ objects: [URL]) throws -> [String] {

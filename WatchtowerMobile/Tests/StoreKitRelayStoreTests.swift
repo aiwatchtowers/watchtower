@@ -11,8 +11,19 @@ final class StoreKitRelayStoreTests: XCTestCase {
     private var session: SKTestSession!
     private var store: StoreKitRelayStore!
 
+    /// Whether this process has spoken to storekitd yet (see `setUp`).
+    @MainActor private static var storeKitConnected = false
+
     override func setUp() async throws {
         try await super.setUp()
+        // A freshly installed app's first call to storekitd runs storekitd's install handling, which clears the app's
+        // StoreKit state. When that first call is the session's configuration save, the clear can land after the save:
+        // the client is then bound to the sandbox store with no account, and every purchase in the process hangs. A
+        // plain transaction query goes first, so the session is created after the install handling.
+        if await !Self.storeKitConnected {
+            for await _ in StoreKit.Transaction.unfinished {}
+            await MainActor.run { Self.storeKitConnected = true }
+        }
         session = try SKTestSession(configurationFileNamed: "Relay")
         // storekitd keeps failTransactionsEnabled and askToBuyEnabled across sessions, and a new session or
         // assigning false does not clear them.
@@ -39,12 +50,10 @@ final class StoreKitRelayStoreTests: XCTestCase {
         }
     }
 
-    /// `updates()` subscribes to StoreKit in a task of its own, and an event before that subscription is not delivered,
-    /// so a test gives it time before it causes one: a loaded CI machine missed a refund and a renewal otherwise.
-    private func listening() async throws -> AsyncStream<RelayTransaction>.AsyncIterator {
-        let iterator = store.updates().makeAsyncIterator()
-        try await Task.sleep(nanoseconds: 2_000_000_000)
-        return iterator
+    /// `updates()` holds StoreKit's iterator from the moment it is called, so an event a test causes afterwards is
+    /// delivered and the test needs no head start (it used to sleep two seconds for a subscription made in a task).
+    private func listening() -> AsyncStream<RelayTransaction>.AsyncIterator {
+        store.updates().makeAsyncIterator()
     }
 
     /// StoreKit's transaction lists catch up with a purchase shortly after it returns: reads until there is a value.
@@ -123,7 +132,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
             return XCTFail("expected a purchase")
         }
         await store.finish(first)
-        var iterator = try await listening()
+        var iterator = listening()
         try session.forceRenewalOfSubscription(productIdentifier: Self.productID)
         let renewal = try await Self.next(&iterator) { $0.id != first.id }
         XCTAssertEqual(renewal.originalID, first.originalID)
@@ -137,7 +146,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
         }
         await store.finish(bought)
         XCTAssertFalse(bought.revoked)
-        var iterator = try await listening()
+        var iterator = listening()
         try session.refundTransaction(identifier: UInt(bought.id))
         let refunded = try await Self.next(&iterator) { $0.revoked }
         XCTAssertEqual(refunded.id, bought.id)
@@ -200,13 +209,87 @@ final class StoreKitRelayStoreTests: XCTestCase {
         XCTAssertEqual(mapped?.expiresAt, Date(timeIntervalSince1970: 9))
     }
 
+    private func transaction(revoked: Bool = false, expiresAt: Date) -> RelayTransaction {
+        RelayTransaction(id: 1, originalID: 1, appAccountToken: nil, jws: "x", revoked: revoked, isRenewal: false, expiresAt: expiresAt)
+    }
+
+    func testOnlyAnUnrevokedUnexpiredTransactionIsCurrent() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var graceAsks = 0
+        let notInGrace = { () async -> Bool in
+            graceAsks += 1
+            return false
+        }
+        let noEntitlement = await StoreKitRelayStore.isCurrent(nil, now: now, inGracePeriod: notInGrace)
+        XCTAssertFalse(noEntitlement)
+        let revoked = await StoreKitRelayStore.isCurrent(transaction(revoked: true, expiresAt: now + 60), now: now, inGracePeriod: notInGrace)
+        XCTAssertFalse(revoked)
+        XCTAssertEqual(graceAsks, 0, "grace is asked only past the expiry")
+        let expiresNow = await StoreKitRelayStore.isCurrent(transaction(expiresAt: now), now: now, inGracePeriod: notInGrace)
+        XCTAssertFalse(expiresNow)
+        let expired = await StoreKitRelayStore.isCurrent(transaction(expiresAt: now - 1), now: now, inGracePeriod: notInGrace)
+        XCTAssertFalse(expired)
+        XCTAssertEqual(graceAsks, 2)
+        let current = await StoreKitRelayStore.isCurrent(transaction(expiresAt: now + 1), now: now, inGracePeriod: notInGrace)
+        XCTAssertTrue(current)
+        XCTAssertEqual(graceAsks, 2, "an unexpired period needs no grace read")
+    }
+
+    /// `holdsCurrentEntitlement`'s wiring over faked StoreKit reads: the product asked for, another product's
+    /// entitlement, a missing one, and the grace read past the expiry only (review round 2).
+    func testTheEntitlementReadAsksForItsProductAndReadsGraceOnlyPastExpiry() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let log = EntitlementLog()
+        func reads(_ entry: (productID: String, expiresAt: Date, inGrace: Bool)?) -> RelayEntitlementReads {
+            let period = entry.map { transaction(expiresAt: $0.expiresAt) }
+            return RelayEntitlementReads { asked in
+                log.asked(asked)
+                guard let entry else { return nil }
+                return RelayEntitlementEntry(productID: entry.productID, transaction: period) {
+                    log.graceRead()
+                    return entry.inGrace
+                }
+            }
+        }
+        let product = Self.productID
+        let current = await StoreKitRelayStore.holdsCurrentEntitlement(
+            productID: product, now: now, reads: reads((product, now + 60, false)))
+        XCTAssertTrue(current)
+        XCTAssertEqual(log.products, [product])
+        XCTAssertEqual(log.graceReads, 0, "an unexpired period needs no grace read")
+
+        let none = await StoreKitRelayStore.holdsCurrentEntitlement(productID: product, now: now, reads: reads(nil))
+        XCTAssertFalse(none)
+        let other = await StoreKitRelayStore.holdsCurrentEntitlement(
+            productID: product, now: now, reads: reads(("com.example.other", now + 60, true)))
+        XCTAssertFalse(other, "another product's entitlement never counts")
+
+        let inGrace = await StoreKitRelayStore.holdsCurrentEntitlement(
+            productID: product, now: now, reads: reads((product, now - 60, true)))
+        XCTAssertTrue(inGrace)
+        let lapsed = await StoreKitRelayStore.holdsCurrentEntitlement(
+            productID: product, now: now, reads: reads((product, now - 60, false)))
+        XCTAssertFalse(lapsed)
+        XCTAssertEqual(log.graceReads, 2)
+        XCTAssertEqual(log.products, Array(repeating: product, count: 5))
+    }
+
+    /// A subscription past its period in billing grace still entitles the phone; a revoked one never does.
+    func testABillingGracePeriodStillCounts() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let inGrace = await StoreKitRelayStore.isCurrent(transaction(expiresAt: now - 60), now: now) { true }
+        XCTAssertTrue(inGrace)
+        let revokedInGrace = await StoreKitRelayStore.isCurrent(transaction(revoked: true, expiresAt: now - 60), now: now) { true }
+        XCTAssertFalse(revokedInGrace)
+    }
+
     func testARenewalIsMarked() async throws {
         guard case .purchased(let first) = try await store.purchase(accountToken: UUID()) else {
             return XCTFail("expected a purchase")
         }
         XCTAssertFalse(first.isRenewal)
         await store.finish(first)
-        var iterator = try await listening()
+        var iterator = listening()
         try session.forceRenewalOfSubscription(productIdentifier: Self.productID)
         let renewal = try await Self.next(&iterator) { $0.id != first.id }
         XCTAssertTrue(renewal.isRenewal)
@@ -224,29 +307,42 @@ final class StoreKitRelayStoreTests: XCTestCase {
         XCTAssertEqual(again.originalID, first.originalID)
         XCTAssertEqual(again.expiresAt, first.expiresAt, "no new period was bought")
         XCTAssertEqual(session.allTransactions().count, 1, "nothing was charged")
-        var entitlements = 0
-        for await verification in StoreKit.Transaction.currentEntitlements {
-            if case .verified(let value) = verification, value.productID == Self.productID { entitlements += 1 }
+        // currentEntitlements catches up with the purchase shortly after it returns, like the other lists.
+        let entitlements = await eventually { () -> Int? in
+            var count = 0
+            for await verification in StoreKit.Transaction.currentEntitlements {
+                if case .verified(let value) = verification, value.productID == Self.productID { count += 1 }
+            }
+            return count == 0 ? nil : count
         }
         XCTAssertEqual(entitlements, 1)
     }
 
-    /// The next update, or a failure after ten seconds.
+    /// The stream ended without the update.
     private struct NoUpdate: Error {}
 
+    /// The next update. It waits for StoreKit's event itself, with no clock: on a loaded CI runner storekitd took
+    /// 5–22 s per purchase, and a renewal there arrived after the ten-second bound this used to set.
     private static func next(_ iterator: inout AsyncStream<RelayTransaction>.AsyncIterator) async throws -> RelayTransaction {
-        try await withThrowingTaskGroup(of: RelayTransaction?.self) { [iterator] group in
-            var iterator = iterator
-            group.addTask { await iterator.next() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: 10_000_000_000)
-                return nil
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next(), let value = first else {
-                throw NoUpdate()
-            }
-            return value
-        }
+        guard let value = await iterator.next() else { throw NoUpdate() }
+        return value
+    }
+}
+
+/// What the faked entitlement reads were asked.
+private final class EntitlementLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var askedProducts: [String] = []
+    private var reads = 0
+
+    var products: [String] { lock.withLock { askedProducts } }
+    var graceReads: Int { lock.withLock { reads } }
+
+    func asked(_ productID: String) {
+        lock.withLock { askedProducts.append(productID) }
+    }
+
+    func graceRead() {
+        lock.withLock { reads += 1 }
     }
 }

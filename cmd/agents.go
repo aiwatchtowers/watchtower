@@ -23,6 +23,7 @@ var (
 	flagAgentsSession   string
 	flagAgentsWorkbench int64
 	flagAgentsJSON      bool
+	flagAgentsAgent     string
 	// agentsClaudeDir is a test seam; ~/.claude, never CLAUDE_CONFIG_DIR.
 	agentsClaudeDir = agentlog.DefaultClaudeDir
 )
@@ -45,6 +46,7 @@ func init() {
 	report.Flags().StringVar(&flagAgentsSince, "since", "", "first day of the period (YYYY-MM-DD, UTC)")
 	report.Flags().IntVar(&flagAgentsDays, "days", 7, "period length in days (0 = all)")
 	report.Flags().StringVar(&flagAgentsSession, "session", "", "one session's drill-down")
+	report.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: all, claude or codex")
 	report.MarkFlagsMutuallyExclusive("since", "days")
 	_ = report.MarkFlagRequired("workbench")
 	agentsCmd.AddCommand(report)
@@ -108,12 +110,8 @@ func runAgentsEnable(cmd *cobra.Command, _ []string) error {
 	}
 	defer database.Close()
 	defer al.Close()
-	if err := database.SetWorkbenchAgentAnalytics(flagAgentsWorkbench, true); err != nil {
+	if err := enableAgentAnalytics(cmd, database, al, path, flagAgentsWorkbench); err != nil {
 		return err
-	}
-	if err := moveAgentLogRows(cmd, database, al, path); err != nil {
-		return fmt.Errorf("%w; analytics stays on for workbench %d and the move retries on the next daemon start or agents scan",
-			err, flagAgentsWorkbench)
 	}
 	nudged := nudgeDaemon(cmd, cfg)
 	progress, err := al.ImportProgress(flagAgentsWorkbench)
@@ -130,6 +128,20 @@ func runAgentsEnable(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Agent analytics is on for workbench %d; %s (%s, %d files so far).\n",
 		flagAgentsWorkbench, next, importStateText(imp.State), imp.FilesStored)
+	return nil
+}
+
+// enableAgentAnalytics turns analytics on for a workbench and runs the
+// one-time move of the analytics rows out of watchtower.db (#849); the daemon
+// imports the history. `agents enable` and `watchman learn --start` share it.
+func enableAgentAnalytics(cmd *cobra.Command, database *db.DB, al *agentlogdb.DB, alPath string, workbenchID int64) error {
+	if err := database.SetWorkbenchAgentAnalytics(workbenchID, true); err != nil {
+		return err
+	}
+	if err := moveAgentLogRows(cmd, database, al, alPath); err != nil {
+		return fmt.Errorf("%w; analytics stays on for workbench %d and the move retries on the next daemon start or agents scan",
+			err, workbenchID)
+	}
 	return nil
 }
 
@@ -251,6 +263,9 @@ func runAgentsStats(cmd *cobra.Command, _ []string) error {
 }
 
 func runAgentsReport(cmd *cobra.Command, _ []string) error {
+	if !agentreport.ValidAgent(flagAgentsAgent) {
+		return errors.New("--agent must be all, claude or codex")
+	}
 	now := time.Now().UTC()
 	var since time.Time
 	switch {
@@ -269,19 +284,12 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	lang := agentreport.LangOf(cfg.Digest.Language)
-	database, al, _, err := openAgentsDBs(cfg)
+	ov, det, err := agentsReportValue(cfg, flagAgentsWorkbench, since, now, flagAgentsSession, flagAgentsAgent)
 	if err != nil {
 		return err
 	}
-	defer database.Close()
-	defer al.Close()
 	out := cmd.OutOrStdout()
-	if flagAgentsSession != "" {
-		det, err := agentreport.BuildSession(database, al, flagAgentsWorkbench, flagAgentsSession, now, lang)
-		if err != nil {
-			return err
-		}
+	if det != nil {
 		if flagAgentsJSON {
 			return writeJSON(out, det)
 		}
@@ -289,10 +297,6 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 		printReportTime(out, det.Time)
 		printReportHints(out, det.Hints)
 		return nil
-	}
-	ov, err := agentreport.BuildOverview(database, al, flagAgentsWorkbench, since, now, lang)
-	if err != nil {
-		return err
 	}
 	if flagAgentsJSON {
 		return writeJSON(out, ov)
@@ -302,6 +306,26 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	printReportTime(out, ov.Time)
 	printReportHints(out, ov.Hints)
 	return nil
+}
+
+// agentsReportValue is `agents report`'s value: one session's detail when
+// session is set, else the workbench's overview from since (zero = the whole
+// retention) for agent (all, claude or codex). The tuning session's report reads
+// (tuningDeps) call it too, so both read the same JSON.
+func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	lang := agentreport.LangOf(cfg.Digest.Language)
+	database, al, _, err := openAgentsDBs(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer database.Close()
+	defer al.Close()
+	if session != "" {
+		det, err := agentreport.BuildSession(database, al, wb, session, now, lang)
+		return nil, det, err
+	}
+	ov, err := agentreport.BuildOverview(database, al, wb, since, now, lang, agent)
+	return ov, nil, err
 }
 
 func reportDur(ms int64) string {
