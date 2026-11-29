@@ -640,7 +640,8 @@ func legacyCard(id string, folder int64, title, source, preview string, at time.
 // dayCard is a Morning brief day (InboxFolderEntries.row's legacyDay):
 // "Morning brief", "today" on today's, "Your day · Wed 22 Oct"; its plan
 // items and attention list; history is its History page (the root card's
-// only) and more whether an older page exists.
+// only) and more whether an older page exists; its DayTitle is briefDay's
+// title, so the list row and History name a day alike.
 func dayCard(d day, today string, folder int64, history []api.BriefDay, more bool) api.Card {
 	preview := ""
 	if d.Date == today {
@@ -652,7 +653,7 @@ func dayCard(d day, today string, folder int64, history []api.BriefDay, more boo
 	}
 	return legacyCard(BriefCardID(d.Date), folder, "Morning brief", source, preview, d.Stamp, d.Unread,
 		api.LegacySection{Kind: api.LegacyMorningBrief, Items: d.PlanItems, Attention: d.Attention,
-			History: history, HistoryMore: more})
+			History: history, HistoryMore: more, DayTitle: briefDay(d).Title})
 }
 
 // briefDay is a day of the brief card's History. Its title is the day in

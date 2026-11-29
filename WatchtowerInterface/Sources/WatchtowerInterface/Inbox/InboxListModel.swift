@@ -21,8 +21,9 @@ public struct InboxListModel: Equatable, Sendable {
     /// Waiting for you, Today, Earlier; an empty one left out.
     public let groups: [InboxListGroup]
     /// The phone's "N more waiting — open on the Mac": the waiting rows the
-    /// hub's limit cut (`FolderMore.waiting`). nil on the Mac, which reads
-    /// with no limit, and for Waiting for me, whose cut cards are not named.
+    /// hub's limit cut (`FolderMore.waiting`). Under Waiting for me, whose
+    /// cut cards are not named, a line with no count while any shown folder
+    /// had waiting cards cut. nil on the Mac, which reads with no limit.
     public let waitingMoreLine: String?
 
     /// `expanding` holds the cards whose "▸ N more threads" fold is open (P3a).
@@ -40,22 +41,23 @@ public struct InboxListModel: Equatable, Sendable {
         title = scope.title
         var byGroup: [CardGroup: [Card]] = [:]
         for card in feed.cards where !hidden.isHidden(card.id) {
-            let group = InboxGrouping.group(of: card, now: now, timeZone: timeZone)
-            if scope.lists(card, group: group) { byGroup[group, default: []].append(card) }
+            let card = InboxGrouping.normalized(card, now: now, timeZone: timeZone)
+            if scope.lists(card) { byGroup[card.group, default: []].append(card) }
         }
         groups = [
             Self.waitingGroup(byGroup[.waiting] ?? [], hidden: hidden, now: now, timeZone: timeZone, expanding: expanding),
             Self.sessionGroup(.today, byGroup[.today] ?? [], now: now, timeZone: timeZone),
             Self.sessionGroup(.earlier, byGroup[.earlier] ?? [], now: now, timeZone: timeZone)
         ].compactMap { $0 }
-        let cutWaiting = platform == .phone ? scope.cutWaiting(feed.more ?? []) : nil
-        waitingMoreLine = cutWaiting.flatMap { $0 > 0 ? TowerText.waitingMore($0) : nil }
+        waitingMoreLine = platform == .phone ? scope.cutLine(feed.more ?? []) : nil
     }
 
-    /// Approvals, then reminders, then the rest (P4), each rank in the feed's
-    /// order. A card with waiting ref rows becomes one row per row (P3),
-    /// five at most before its fold unless it is in `expanding` (P3a). The
-    /// count is the rows that wait, folded or not: `Σ Card.waiting`, less
+    /// Approvals, then reminders, then the rest (P4, Go's `waitingKindRank`
+    /// through `InboxCardClass`), each rank in the feed's order. A card with
+    /// waiting ref rows becomes one row per row (P3), five at most before its
+    /// fold unless it is in `expanding` (P3a). The count is the rows that
+    /// wait, folded or not: `Σ Card.waiting` (Go's `waitingRows`, which
+    /// counts each document row, so two rows of one record count two) less
     /// the rows hidden on `ok`.
     private static func waitingGroup(
         _ cards: [Card],
@@ -64,33 +66,38 @@ public struct InboxListModel: Equatable, Sendable {
         timeZone: TimeZone,
         expanding: Set<String>
     ) -> InboxListGroup? {
-        let ranked = cards.filter(isApproval) + cards.filter { !isApproval($0) && $0.cardKind == .reminder }
-            + cards.filter { !isApproval($0) && $0.cardKind != .reminder }
+        let ranked = [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
         var entries: [InboxListEntry] = []
         var folds: [InboxThreadFold] = []
         var count = 0
         for card in ranked {
-            if isApproval(card) {
+            switch InboxCardClass(card) {
+            case .approval:
                 entries.append(.approval(card, now: now))
                 count += card.waiting
                 continue
-            }
-            if card.cardKind == .reminder {
+            case .reminder:
+                // Done and Snooze hide the reminder's ref row on `ok`.
+                if card.refFacts.contains(where: { $0.kind == .reminder && hidden.isHidden(InboxRefRowModel.key($0)) }) { continue }
                 entries.append(.reminder(card, now: now, timeZone: timeZone))
                 count += card.waiting
                 continue
+            case .other:
+                break
             }
             let waitingRefs = card.refFacts.filter { $0.open && $0.waits }
             guard !waitingRefs.isEmpty else {
-                entries.append(.waitingCard(card, now: now))
-                count += card.waiting
+                if card.waiting > 0 {
+                    entries.append(.waitingCard(card, now: now))
+                    count += card.waiting
+                }
                 continue
             }
             let rows = waitingRefs.filter { !hidden.isHidden(InboxRefRowModel.key($0)) }
             let shown = expanding.contains(card.id) ? rows : Array(rows.prefix(threadRowsShown))
-            entries += shown.map { InboxListEntry.thread(card, ref: $0, now: now) }
+            entries += shown.map { InboxListEntry.thread(card, ref: $0) }
             if shown.count < rows.count { folds.append(InboxThreadFold(cardID: card.id, hidden: rows.count - shown.count)) }
-            count += rows.count
+            count += rows.isEmpty ? 0 : max(rows.count, card.waiting - (waitingRefs.count - rows.count))
         }
         guard !entries.isEmpty else { return nil }
         return InboxListGroup(group: .waiting, title: TowerText.waitingForYou, count: count, entries: entries, folds: folds)
@@ -103,9 +110,6 @@ public struct InboxListModel: Equatable, Sendable {
         return InboxListGroup(group: group, title: title, count: entries.count, entries: entries, folds: [])
     }
 
-    private static func isApproval(_ card: Card) -> Bool {
-        card.approval != nil || card.cardKind == .approvalNative
-    }
 }
 
 /// One group of the list.
@@ -122,6 +126,8 @@ public struct InboxListGroup: Equatable, Sendable {
 }
 
 /// A card's folded thread rows (P3a): drawn after the card's 5th thread row.
+/// Every card that becomes one row per waiting ref folds so, not only
+/// Waiting for me's.
 public struct InboxThreadFold: Equatable, Sendable {
     public let cardID: String
     public let hidden: Int
@@ -132,20 +138,60 @@ public struct InboxThreadFold: Equatable, Sendable {
     }
 }
 
+/// A waiting card's rank and row (Go's `waitingKindRank`): an approval
+/// (native or the recipe's card with its proposal), a reminder (native, or
+/// the Needs approval recipe's card drawing one, which has no kind or
+/// proposal of its own), or the rest.
+enum InboxCardClass: Equatable {
+    case approval, reminder, other
+
+    init(_ card: Card) {
+        if card.approval != nil || card.cardKind == .approvalNative {
+            self = .approval
+        } else if card.cardKind == .reminder
+            || (card.automation?.builtinID == "needs-approval" && card.refFacts.contains { $0.kind == .reminder }) {
+            self = .reminder
+        } else {
+            self = .other
+        }
+    }
+}
+
 /// A card's group as the list draws it.
 enum InboxGrouping {
-    /// `Card.group` as Go set it. A card from an older tower carries none (or
-    /// a newer tower's value this build does not know): it waits while
-    /// `waiting > 0`, else it is Today when its stamp falls on `now`'s day in
-    /// `timeZone`, else Earlier (an unparseable or empty stamp included).
-    static func group(of card: Card, now: Date, timeZone: TimeZone) -> CardGroup {
-        switch card.group {
-        case .waiting, .today, .earlier:
-            return card.group
-        case .unknown:
-            if card.waiting > 0 { return .waiting }
+    /// `card` with its group and waiting as the list reads them: Go's when it
+    /// set a group (`Card.group`, never re-derived). A card from an older
+    /// tower carries neither field (or a newer tower's group this build does
+    /// not know): its waiting is recovered from its facts (`waiting(of:)`),
+    /// and it is Waiting while that is above 0, else Today when its stamp
+    /// falls on `now`'s day in `timeZone`, else Earlier (an unparseable or
+    /// empty stamp included).
+    static func normalized(_ card: Card, now: Date, timeZone: TimeZone) -> Card {
+        guard case .unknown = card.group else { return card }
+        var card = card
+        card.waiting = waiting(of: card)
+        if card.waiting > 0 {
+            card.group = .waiting
+        } else {
             let isToday = InboxTime.parse(card.stamp).map { InboxTime.isSameDay($0, now, timeZone: timeZone) } ?? false
-            return isToday ? .today : .earlier
+            card.group = isToday ? .today : .earlier
+        }
+        return card
+    }
+
+    static func group(of card: Card, now: Date, timeZone: TimeZone) -> CardGroup {
+        normalized(card, now: now, timeZone: timeZone).group
+    }
+
+    /// An older tower's card's waiting, from what the card carries: 1 for an
+    /// open approval (pending or failed, the states that wait) or a due
+    /// reminder, else its waiting ref rows.
+    private static func waiting(of card: Card) -> Int {
+        if card.waiting > 0 { return card.waiting }
+        switch InboxCardClass(card) {
+        case .approval: return ["pending", "failed"].contains(card.approval?.status ?? "") ? 1 : 0
+        case .reminder: return 1
+        case .other: return card.refFacts.filter { $0.open && $0.waits }.count
         }
     }
 }
@@ -170,28 +216,33 @@ private struct InboxListScope {
         }
     }
 
-    func lists(_ card: Card, group: CardGroup) -> Bool {
+    /// All: the root's cards and every waiting card of a shown folder (P1);
+    /// a settled approval or a failed built-in notice stays in Needs approval.
+    func lists(_ card: Card) -> Bool {
         guard let drawn = tree.drawnID(of: card.folderID) else { return false }
         switch filter {
-        case .all: return drawn == tree.root?.id || drawn == approvalsID || group == .waiting
+        case .all: return drawn == tree.root?.id || card.group == .waiting
         case .needsApproval: return drawn == approvalsID
         case .waitingForMe: return card.automation?.builtinID == "waiting-for-me" || card.legacy?.kind == .messages
         case .folder(let id): return drawn == id
         }
     }
 
-    /// The waiting rows the limit cut from the listed folders (`FolderMore`
-    /// of Limit's cut, group ""; the Earlier fold never waits). nil for
-    /// Waiting for me, whose cut cards are not named.
-    func cutWaiting(_ more: [FolderMore]) -> Int? {
-        if filter == .waitingForMe { return nil }
-        return more.filter { $0.group != "earlier" }.reduce(0) { sum, entry in
-            guard let drawn = tree.drawnID(of: entry.folderID) else { return sum }
-            switch filter {
-            case .all, .waitingForMe: return sum + entry.waiting
-            case .needsApproval: return drawn == approvalsID ? sum + entry.waiting : sum
-            case .folder(let id): return drawn == id ? sum + entry.waiting : sum
-            }
+    /// The line for waiting cards the limit cut (`FolderMore` of Limit's
+    /// cut, group ""; the Earlier fold never waits) from the listed folders;
+    /// under Waiting for me, whose cut cards are not named, a line with no
+    /// count while any shown folder had some cut.
+    func cutLine(_ more: [FolderMore]) -> String? {
+        let cut = more.filter { $0.group != "earlier" && $0.waiting > 0 }
+            .compactMap { entry in tree.drawnID(of: entry.folderID).map { (drawn: $0, waiting: entry.waiting) } }
+        let held: [(drawn: Int64, waiting: Int)]
+        switch filter {
+        case .waitingForMe: return cut.isEmpty ? nil : TowerText.moreWaitingNotShown
+        case .all: held = cut
+        case .needsApproval: held = cut.filter { $0.drawn == approvalsID }
+        case .folder(let id): held = cut.filter { $0.drawn == id }
         }
+        let n = held.reduce(0) { $0 + $1.waiting }
+        return n > 0 ? TowerText.waitingMore(n) : nil
     }
 }

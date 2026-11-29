@@ -156,6 +156,35 @@ func TestLegacy_HistoryTitleCountsTimeBlocks(t *testing.T) {
 	}
 }
 
+// The root day card's DayTitle is the title History gives the same day
+// once it is past: the list row and History name a day alike, and the
+// clients never count meetings themselves (Go counts the time blocks by
+// kind, so a backlog item with a start stays out).
+func TestLegacy_DayTitleMatchesHistoryOnceThePast(t *testing.T) {
+	day15 := []string{
+		"INSERT INTO briefings (id, user_id, date, read_at, created_at) VALUES (1, 'U1', '2026-11-15', '2026-11-15T09:00:00Z', '2026-11-15T08:00:00Z')",
+		"INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-15', '2026-11-15T07:00:00Z')",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index) " +
+			"VALUES (1, 1, 'timeblock', 'calendar', 'Standup', 'pending', 1)",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index) " +
+			"VALUES (3, 1, 'timeblock', 'calendar', 'Review', 'pending', 3)",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, start_time, status, order_index) " +
+			"VALUES (2, 1, 'backlog', 'manual', 'Sign off', '2026-11-15T10:00:00Z', 'pending', 2)",
+	}
+	then := buildFeed(t, day15, Options{Now: testNow.Add(-24 * time.Hour)})
+	root := cardByID(t, then, "brief-2026-11-15").Legacy
+	if root.DayTitle != "2 meetings" {
+		t.Fatalf("the 15th's own day title %q, want 2 meetings", root.DayTitle)
+	}
+	later := buildFeed(t, append(day15,
+		"INSERT INTO briefings (id, user_id, date, read_at, created_at) VALUES (2, 'U1', '2026-11-16', '2026-11-16T09:00:00Z', '2026-11-16T08:00:00Z')",
+	), Options{})
+	h := cardByID(t, later, "brief-2026-11-16").Legacy.History
+	if len(h) != 1 || h[0].Date != "2026-11-15" || h[0].Title != root.DayTitle {
+		t.Fatalf("history %+v, want the 15th titled %q", h, root.DayTitle)
+	}
+}
+
 // A briefing with no parseable time and no plan is stamped at its date's
 // first instant in the client's zone, never at epoch 0.
 func TestLegacy_HistoryUnparseableTime(t *testing.T) {

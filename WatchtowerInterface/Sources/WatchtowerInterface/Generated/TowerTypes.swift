@@ -1894,19 +1894,22 @@ public struct LegacySection: Codable, Hashable, Sendable {
     public var attention: [LegacyAttention]
     public var history: [BriefDay]
     public var historyMore: Bool
+    public var dayTitle: String
 
     public init(
         kind: LegacyKind,
         items: [LegacyItem],
         attention: [LegacyAttention],
         history: [BriefDay],
-        historyMore: Bool
+        historyMore: Bool,
+        dayTitle: String
     ) {
         self.kind = kind
         self.items = items
         self.attention = attention
         self.history = history
         self.historyMore = historyMore
+        self.dayTitle = dayTitle
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1915,6 +1918,7 @@ public struct LegacySection: Codable, Hashable, Sendable {
         case attention
         case history
         case historyMore = "history_more"
+        case dayTitle = "day_title"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1924,6 +1928,7 @@ public struct LegacySection: Codable, Hashable, Sendable {
         self.attention = try container.decodeIfPresent([LegacyAttention].self, forKey: .attention) ?? []
         self.history = try container.decodeIfPresent([BriefDay].self, forKey: .history) ?? []
         self.historyMore = try container.decodeIfPresent(Bool.self, forKey: .historyMore) ?? false
+        self.dayTitle = try container.decodeIfPresent(String.self, forKey: .dayTitle) ?? ""
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1934,6 +1939,9 @@ public struct LegacySection: Codable, Hashable, Sendable {
         try container.encode(self.history, forKey: .history)
         if self.historyMore != false {
             try container.encode(self.historyMore, forKey: .historyMore)
+        }
+        if self.dayTitle != "" {
+            try container.encode(self.dayTitle, forKey: .dayTitle)
         }
     }
 }

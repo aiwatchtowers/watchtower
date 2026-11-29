@@ -87,7 +87,7 @@ package enum TestInboxFeeds {
             .map { ref($0.refKind, $0.id, waits: $0.refKind == .inboxItem || $0.unread) }
         var card = plain(id, folder, .legacy, unread: unread, refs: refs)
         card.title = title
-        card.legacy = LegacySection(kind: kind, items: items, attention: [], history: [], historyMore: false)
+        card.legacy = LegacySection(kind: kind, items: items, attention: [], history: [], historyMore: false, dayTitle: "")
         return card
     }
 

@@ -155,7 +155,8 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 		}
 		if len(payload) > inboxRecordBudget && c.Legacy != nil {
 			// A long legacy list: its document (capped) stands alone.
-			c.Legacy = &api.LegacySection{Kind: c.Legacy.Kind, Items: []api.LegacyItem{}, Attention: []api.LegacyAttention{}}
+			c.Legacy = &api.LegacySection{Kind: c.Legacy.Kind, Items: []api.LegacyItem{}, Attention: []api.LegacyAttention{},
+				DayTitle: c.Legacy.DayTitle}
 			if payload, err = wire.Marshal(c); err != nil {
 				return nil, err
 			}

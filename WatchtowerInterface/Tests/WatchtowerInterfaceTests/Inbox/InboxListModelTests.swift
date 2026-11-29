@@ -61,6 +61,19 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(all.groups.map(\.title), ["Waiting for you", "Today", "Earlier"])
     }
 
+    /// A settled approval row (approved, never waiting) and a failed built-in
+    /// notice stay in Needs approval: All takes only its waiting cards.
+    func testAllLeavesSettledApprovalsInNeedsApproval() throws {
+        var settled = try Fix.approval("a7", folder: 2) { $0.status = "approved" }
+        settled.waiting = 0
+        settled.group = .today
+        var notice = try Fix.artifact("n1", folder: 2, group: .today)
+        notice.cardKind = .notice
+        let feed = Fix.feed(folders: [Fix.root, Self.approvals], cards: [try Fix.approval("a5", folder: 2), settled, notice])
+        XCTAssertEqual(try model(feed).groups.flatMap { $0.entries.map(\.id) }, ["a5"])
+        XCTAssertEqual(try model(feed, filter: .needsApproval).groups.flatMap { $0.entries.map(\.id) }, ["a5", "a7", "n1"])
+    }
+
     func testWaitingCountEqualsBadge() throws {
         let feed = Fix.feed(
             folders: [Fix.root, Fix.folder(2, kind: .approvals, count: 1, waiting: 1), Fix.folder(10, position: 1, count: 3, waiting: 3)],
@@ -110,7 +123,7 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(entries.map(\.cardID), ["o1", "o1"])
         XCTAssertEqual(entries.map(\.refKey), ["inbox_item:7", "inbox_item:8"])
         XCTAssertEqual(entries.map(\.title), ["Colleague A · #release-acme", "Colleague B · mail"])
-        XCTAssertEqual(entries.map(\.meta), ["Slack · 25 min", "Mail · 25 min"])
+        XCTAssertEqual(entries.map(\.meta), ["Slack", "Mail"], "a ref row has no time of its own: no age")
         XCTAssertEqual(entries.map(\.nextStep), ["Reply", "Done"])
         XCTAssertEqual(entries.map(\.detail), [
             "Can you look at the release review before tonight?", "Please confirm the Q1 budget by Monday"
@@ -127,6 +140,49 @@ final class InboxListModelTests: XCTestCase {
         let waiting = try XCTUnwrap(try model(feed, hidden: hidden).groups.first)
         XCTAssertEqual(waiting.entries.map(\.id), ["o1#inbox_item:2"])
         XCTAssertEqual(waiting.count, 1)
+    }
+
+    /// Go counts each document row that waits (`waitingRows`), so two rows of
+    /// one record count two while the record is one ref row on the wire: the
+    /// header follows `Card.waiting`.
+    func testCountFollowsCardWaitingForRowsOfOneRecord() throws {
+        let card = try Fix.artifact("o1", waiting: 2, group: .waiting, refs: [Fix.ref(.inboxItem, 4)])
+        let waiting = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [card])).groups.first)
+        XCTAssertEqual(waiting.entries.map(\.id), ["o1#inbox_item:4"])
+        XCTAssertEqual(waiting.count, 2)
+        var hidden = InboxHiddenRows()
+        hidden.hideOnOK("inbox_item:4")
+        XCTAssertEqual(try model(Fix.feed(folders: [Fix.root], cards: [card]), hidden: hidden).groups, [])
+    }
+
+    /// A ref row's next step follows the buttons it offers: Reply only while
+    /// no reply waits, an idea's verdicts, Done, else Open.
+    func testThreadNextStepByRefKind() throws {
+        let refs = [
+            Fix.ref(.inboxItem, 1, reply: true),
+            Fix.ref(.inboxItem, 2, reply: true) { $0.replyWaiting = true },
+            Fix.ref(.idea, 3) { $0.ideaKind = "idea" },
+            Fix.ref(.idea, 4) { $0.ideaKind = "note" },
+            Fix.ref(.track, 5),
+            Fix.ref(.planItem, 6),
+            Fix.ref(.action, 7)
+        ]
+        let card = try Fix.artifact("o1", waiting: refs.count, group: .waiting, refs: refs)
+        let entries = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [card]), expanding: ["o1"]).groups.first?.entries)
+        XCTAssertEqual(entries.map(\.nextStep), [
+            "Reply", "Done", "Approve, not now or reject", "Approve or reject", "Done", "Done", "Open"
+        ])
+        XCTAssertEqual(entries[2].symbol, "sparkles")
+    }
+
+    /// A waiting card with no ref on the wire adds a row only while it waits.
+    func testFallbackRowOnlyWhileTheCardWaits() throws {
+        let waits = try Fix.artifact("o1", waiting: 1, group: .waiting)
+        let stale = try Fix.artifact("o2", waiting: 0, group: .waiting)
+        let waiting = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [waits, stale])).groups.first)
+        XCTAssertEqual(waiting.entries.map(\.id), ["o1"])
+        XCTAssertEqual(waiting.count, 1)
+        XCTAssertNil(waiting.entries.first?.nextStep)
     }
 
     // MARK: - P3a: five thread rows, then the fold
@@ -184,6 +240,36 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(ids(try model(feed), .waiting), [
             "a6", "a5", "r1", "r2", "o1#inbox_item:1", "o2#inbox_item:1"
         ])
+    }
+
+    /// The Needs approval recipe's card drawing a due reminder (an artifact
+    /// with no proposal and no kind of its own) ranks and reads as a
+    /// reminder, as Go's `waitingKindRank` does
+    /// (`TestFeed_RootOrderGroupThenKindThenStamp`: a1, o102, r1, o1).
+    func testRecipeReminderRanksAndReadsAsAReminder() throws {
+        var recipe = try Fix.artifact("o102", unread: true, waiting: 1, group: .waiting, refs: [Fix.ref(.reminder, 2)])
+        recipe.automation?.builtinID = "needs-approval"
+        recipe.title = "Recipe due"
+        let feed = Fix.feed(folders: [Fix.root], cards: [
+            try waitingForMe(threads: 1), recipe, try Fix.reminder("r1"), try Fix.approval("a1", folder: 1)
+        ])
+        let entries = try XCTUnwrap(try model(feed).groups.first?.entries)
+        XCTAssertEqual(entries.map(\.id), ["a1", "o102", "r1", "o1#inbox_item:1"])
+        XCTAssertEqual(entries[1].symbol, "clock")
+        XCTAssertEqual(entries[1].nextStep, "Done")
+        XCTAssertEqual(entries[1].detail, "reminder")
+        XCTAssertNil(entries[1].refKey, "a reminder is one row, not an exploded ref")
+    }
+
+    /// Done or Snooze on a reminder hides its ref row (`reminder:<id>`) on
+    /// `ok`: the reminder leaves the list and the count at once.
+    func testHiddenReminderLeavesTheListAndTheCount() throws {
+        var hidden = InboxHiddenRows()
+        hidden.hideOnOK("reminder:9")
+        let feed = Fix.feed(folders: [Fix.root], cards: [try Fix.reminder("r1"), try Fix.approval("a5", folder: 1)])
+        let waiting = try XCTUnwrap(try model(feed, hidden: hidden).groups.first)
+        XCTAssertEqual(waiting.entries.map(\.id), ["a5"])
+        XCTAssertEqual(waiting.count, 1)
     }
 
     // MARK: - Filters
@@ -262,6 +348,35 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(entry.nextStep, "Review the edit")
     }
 
+    func testConnectorCallHasNoInlineDecision() throws {
+        let card = try Fix.approval("a5", folder: 1) { $0.tool = "claude_ai_connector_call" }
+        let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [card])).groups.first?.entries.first)
+        XCTAssertFalse(entry.canDecideInline)
+        XCTAssertEqual(entry.nextStep, "Review the edit")
+    }
+
+    /// A failed action waits (Go's `AwaitingOwnerClause`) but is no pending
+    /// decision: it offers Retry, as `InboxApprovalModel` does, never an
+    /// inline Approve; a superseded one has no Retry.
+    func testFailedActionOffersRetryNotADecision() throws {
+        let failed = try Fix.approval("a5", folder: 1) {
+            $0.tool = "create_target"
+            $0.status = "failed"
+            $0.error = "workbench gone"
+        }
+        let superseded = try Fix.approval("a6", folder: 1) {
+            $0.status = "failed"
+            $0.superseded = true
+        }
+        let entries = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [failed, superseded])).groups.first?.entries)
+        XCTAssertEqual(entries.map(\.nextStep), ["Retry", nil])
+        XCTAssertEqual(entries.map(\.canDecideInline), [false, false])
+        XCTAssertEqual(
+            InboxApprovalModel(card: failed, platform: .mac, grants: .all).canRetry, true,
+            "the card's own decision row offers the same Retry"
+        )
+    }
+
     func testReminderRowWords() throws {
         let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [try Fix.reminder("r1")])).groups.first?.entries.first)
         XCTAssertEqual(entry.id, "r1")
@@ -292,14 +407,13 @@ final class InboxListModelTests: XCTestCase {
 
     func testBriefRow() throws {
         let history = (1...40).map { BriefDay(date: "2026-10-\($0)", stamp: "", unread: false, title: "Your day") }
+        // The detail is Go's day title, never counted here: the items below
+        // would count otherwise.
         let brief = try Fix.legacy("brief-2026-11-16", kind: .morningBrief) {
             $0.title = "Morning brief"
             $0.legacy?.history = history
-            $0.legacy?.items = [
-                Self.planItem(1, stamp: "2026-11-16T10:00:00Z"), Self.planItem(2, stamp: "2026-11-16T13:30:00Z"),
-                Self.planItem(3, stamp: "2026-11-16T16:00:00Z"), Self.planItem(4, stamp: "")
-            ]
-            $0.legacy?.attention = [Self.attention("high"), Self.attention("high"), Self.attention("medium")]
+            $0.legacy?.dayTitle = "3 meetings · 2 urgent"
+            $0.legacy?.items = [Self.planItem(1, stamp: "2026-11-16T10:00:00Z")]
         }
         let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [brief])).groups.first?.entries.first)
         XCTAssertEqual(entry.style, .session)
@@ -402,6 +516,27 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(ids(try model(Fix.feed(folders: [Fix.root], cards: [card])), .today), ["o1"])
     }
 
+    /// An older tower sends neither `group` nor `waiting`: an open approval
+    /// and a due reminder still wait, each as 1.
+    func testMissingFieldsOnTheWireRecoverWaiting() throws {
+        func older(_ card: Card) throws -> Card {
+            var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(card)) as? [String: Any])
+            json["group"] = nil
+            json["waiting"] = nil
+            return try JSONDecoder().decode(Card.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        var approval = try older(try Fix.approval("a5", folder: 1))
+        approval.stamp = "2026-11-14T09:00:00Z"
+        let reminder = try older(try Fix.reminder("r1", stamp: "2026-11-14T16:00:00Z"))
+        let settled = try older(try Fix.approval("a7", folder: 1) { $0.status = "approved" })
+        XCTAssertEqual(approval.waiting, 0)
+        let list = try model(Fix.feed(folders: [Fix.root], cards: [approval, reminder, settled]))
+        let waiting = try XCTUnwrap(list.groups.first { $0.group == .waiting })
+        XCTAssertEqual(waiting.entries.map(\.id), ["a5", "r1"])
+        XCTAssertEqual(waiting.count, 2)
+        XCTAssertEqual(ids(list, .today), ["a7"])
+    }
+
     /// The stamp fallback across a day change: a card from yesterday 23:59
     /// is Today while "now" is still yesterday and Earlier once "now" is
     /// today, by the injected clock and zone (never wall-clock time).
@@ -432,6 +567,17 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertNil(try model(hiddenCut, platform: .phone).waitingMoreLine)
     }
 
+    /// Waiting for me cannot name the cut cards: a line with no count while
+    /// any shown folder had waiting cards cut (anti-goal: nothing that waits
+    /// vanishes silently).
+    func testWaitingForMeCutLineHasNoCount() throws {
+        let cut = Fix.feed(folders: [Fix.root, Fix.folder(10)], more: [FolderMore(folderID: 10, count: 4, group: "", waiting: 2)])
+        XCTAssertEqual(try model(cut, filter: .waitingForMe, platform: .phone).waitingMoreLine, "More waiting items not shown — open on the Mac")
+        XCTAssertNil(try model(cut, filter: .waitingForMe, platform: .mac).waitingMoreLine)
+        let earlierOnly = Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 9, group: "earlier", waiting: 0)])
+        XCTAssertNil(try model(earlierOnly, filter: .waitingForMe, platform: .phone).waitingMoreLine)
+    }
+
     func testCardsHiddenOnOKAreLeftOut() throws {
         var hidden = InboxHiddenRows()
         hidden.hideOnOK("a5")
@@ -453,7 +599,4 @@ final class InboxListModelTests: XCTestCase {
         )
     }
 
-    private static func attention(_ priority: String) -> LegacyAttention {
-        LegacyAttention(text: "Item", reason: "", priority: priority, sourceType: "", sourceID: "")
-    }
 }

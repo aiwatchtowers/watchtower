@@ -307,7 +307,7 @@ func TestInboxSource_PlanItemsKeepTheirUTCTimes(t *testing.T) {
 	if err := json.Unmarshal(cards["brief-2026-11-16"], &c); err != nil {
 		t.Fatalf("brief card %s: %v", cards["brief-2026-11-16"], err)
 	}
-	if c.Legacy == nil || len(c.Legacy.Items) != 1 {
+	if c.Legacy == nil || len(c.Legacy.Items) != 1 || c.Legacy.DayTitle != "1 meeting" {
 		t.Fatalf("legacy %+v", c.Legacy)
 	}
 	if it := c.Legacy.Items[0]; it.Stamp != "2026-11-16T09:30:00Z" || it.End != "2026-11-16T09:45:00Z" {
@@ -357,6 +357,31 @@ func TestInboxSource_AnOversizedCardFallsBack(t *testing.T) {
 		c.ContentHash != "sha" || c.FolderID != 1 || !c.Unread || c.Priority != "high" || len([]rune(c.Title)) != fallbackTitleChars ||
 		c.Waiting != 1 || c.Group != api.GroupWaiting {
 		t.Fatalf("fallback %+v", c)
+	}
+}
+
+// TestInboxSource_ATrimmedBriefKeepsItsDayTitle: a legacy list too long
+// for one record goes out without its items, still naming its day.
+func TestInboxSource_ATrimmedBriefKeepsItsDayTitle(t *testing.T) {
+	items := make([]api.LegacyItem, 0, 600)
+	for i := range 600 {
+		items = append(items, api.LegacyItem{RefKind: api.RefPlanItem, ID: int64(i), Title: strings.Repeat("p", 2000)})
+	}
+	build := func(context.Context, inboxfeed.Options) (api.Feed, error) {
+		return api.Feed{V: 1, Folders: []api.Folder{{ID: 1}}, Cards: []api.Card{
+			{ID: "brief-2026-11-16", FolderID: 1, CardKind: api.CardLegacy, Title: "Morning brief", Stamp: "2026-11-16T08:00:00Z",
+				Actions: []api.CardAction{}, RefFacts: []api.RefFacts{}, Group: api.GroupToday,
+				Legacy: &api.LegacySection{Kind: api.LegacyMorningBrief, Items: items, Attention: []api.LegacyAttention{},
+					History: []api.BriefDay{}, DayTitle: "3 meetings · 1 urgent"}},
+		}}, nil
+	}
+	_, cards := inboxItems(t, InboxSource(build, nil))
+	var c api.Card
+	if err := json.Unmarshal(cards["brief-2026-11-16"], &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Legacy == nil || len(c.Legacy.Items) != 0 || c.Legacy.DayTitle != "3 meetings · 1 urgent" {
+		t.Fatalf("trimmed legacy %+v", c.Legacy)
 	}
 }
 

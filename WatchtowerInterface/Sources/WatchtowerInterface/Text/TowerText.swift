@@ -190,6 +190,12 @@ public extension TowerText {
     static let approveOrReject = "Approve or reject"
     static let replyStep = "Reply"
     static let reviewTheEdit = "Review the edit"
+    /// An idea awaiting a verdict (a note has no Not now).
+    static let approveNotNowOrReject = "Approve, not now or reject"
+    /// A waiting row with no step of its own: open it to act.
+    static let openStep = "Open"
+    /// Waiting for me's line when the hub's limit cut waiting cards it cannot name.
+    static let moreWaitingNotShown = "More waiting items not shown — open on the Mac"
     static let reminderDetail = "reminder"
     /// A session row's status.
     static let dailyBrief = "Daily brief"
@@ -199,14 +205,6 @@ public extension TowerText {
     static func historyDays(_ n: Int) -> String { n == 1 ? "1 day" : "\(n) days" }
     /// The phone's line for waiting cards the hub's limit cut.
     static func waitingMore(_ n: Int) -> String { "\(n) more waiting — open on the Mac" }
-    /// A brief day in one line, as Go's `briefDay` titles a History day:
-    /// "3 meetings · 2 urgent", "1 meeting", or "Your day" with neither.
-    static func briefSummary(meetings: Int, urgent: Int) -> String {
-        var parts: [String] = []
-        if meetings > 0 { parts.append(meetings == 1 ? "1 meeting" : "\(meetings) meetings") }
-        if urgent > 0 { parts.append("\(urgent) urgent") }
-        return parts.isEmpty ? "Your day" : parts.joined(separator: " · ")
-    }
     /// An inbox item's source by its trigger, for a waiting row's meta
     /// ("Slack · 25 min"); "" for a trigger with no outside source. Mail is
     /// Gmail or IMAP, so it is named "Mail" as `openLabel` names it.
