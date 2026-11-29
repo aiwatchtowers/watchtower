@@ -3,6 +3,7 @@ package workbenchcheck
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -180,5 +181,49 @@ func TestRepository_MergeFailedOnlyForFailures(t *testing.T) {
 	}
 	if !OpenRepositoryAgainst(ctx, dir, "nope", nil).MergeFailed(ctx, "wt/open") {
 		t.Fatal("an unresolvable base is a failure")
+	}
+}
+
+// A branch name git allows may hold Unicode whitespace anywhere — inside,
+// at its end — which a listing split into fields or trimmed would cut
+// (#2484). Every listing of the merge path reads the full ref name byte for
+// byte, so such a branch is judged as any other: with %(ahead-behind), with
+// the --merged lists of a git before 2.41, and resolved on its own. A
+// branch named as the cut-off part ("ws") is not taken for it.
+func TestBranchMerge_UnicodeWhitespaceInTheName(t *testing.T) {
+	dir := newFeatureRepo(t)
+	const nbsp, emsp, nel = "\u00a0", "\u2003", "\u0085"
+	mergedName, openName, freshName := "ws"+nbsp+"merged", "ws-open"+emsp, "ws"+nel+"fresh"+nbsp
+	gitRun(t, dir, "checkout", "-q", "-b", mergedName, "feature")
+	commitFile(t, dir, "u.txt", "u\n", "u")
+	gitRun(t, dir, "checkout", "-q", "feature")
+	gitRun(t, dir, "merge", "-q", "--no-ff", "-m", "merge u", mergedName)
+	gitRun(t, dir, "checkout", "-q", "-b", openName, "feature")
+	commitFile(t, dir, "v.txt", "v\n", "v")
+	gitRun(t, dir, "branch", freshName, "feature")
+	gitRun(t, dir, "checkout", "-q", "main")
+	want := map[string]BranchMerge{mergedName: BranchMerged, openName: BranchNotMerged, freshName: BranchNotMerged,
+		"ws": BranchMissing, "wt/merge": BranchMerged, "wt/open": BranchNotMerged}
+	modes := map[string]func(args []string) bool{
+		"ahead-behind": func([]string) bool { return false },
+		"merged lists": func(args []string) bool {
+			return args[0] == "for-each-ref" && strings.Contains(strings.Join(args, " "), "ahead-behind")
+		},
+		"per branch": func(args []string) bool { return args[0] == "for-each-ref" },
+	}
+	ctx := context.Background()
+	for mode, refuse := range modes {
+		run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
+			if n == "git" && len(args) > 0 && refuse(args) {
+				return nil, 128, os.ErrPermission
+			}
+			return ExecRunner(ctx, d, in, n, args...)
+		}
+		repo := OpenRepositoryAgainst(ctx, dir, "feature", run)
+		for branch, w := range want {
+			if got := repo.BranchMerge(ctx, branch); got != w {
+				t.Errorf("%s: %q: %v, want %v", mode, branch, got, w)
+			}
+		}
 	}
 }

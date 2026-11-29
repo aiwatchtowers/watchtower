@@ -372,9 +372,14 @@ func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 		return nil
 	}
 	refs := map[string]refInfo{}
-	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 4 {
+	// Split on the ASCII space alone, each record on its newline alone: a
+	// ref name holds neither (git check-ref-format) but may start, hold or
+	// end with Unicode whitespace, which strings.Fields or TrimSpace would
+	// cut (#2484). A ref that names no commit has no commit date and is
+	// left out (missing), as the field split left it out before.
+	for line := range strings.Lines(out) {
+		f := strings.Split(strings.TrimSuffix(line, "\n"), " ")
+		if len(f) < 4 || f[1] == "" || f[3] == "" {
 			continue
 		}
 		info := refInfo{ahead: unknownCounts(len(g.bases)), behind: unknownCounts(len(g.bases))}
@@ -418,8 +423,9 @@ func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo) {
 		if err != nil {
 			continue
 		}
-		for ref := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-			if info, ok := refs[ref]; ok {
+		for line := range strings.Lines(out) {
+			// The full ref name byte for byte, as branchRefs keys it.
+			if info, ok := refs[strings.TrimSuffix(line, "\n")]; ok {
 				info.ahead[i] = 0
 			}
 		}
