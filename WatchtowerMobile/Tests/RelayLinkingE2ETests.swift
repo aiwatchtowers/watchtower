@@ -26,7 +26,8 @@ final class RelayLinkingE2ETests: XCTestCase {
         let defaults: UserDefaults
     }
 
-    private func makeBed() async throws -> Bed {
+    /// `paying` false: a free phone that never registered (#2488), as a new iPhone is.
+    private func makeBed(paying: Bool = true) async throws -> Bed {
         let relayClock = ManualRelayClock(now: Date())
         let fake = FakeHostedRelay(attest: .off, clock: relayClock)
         let sockets = SocketCounter(inner: fake.sockets)
@@ -36,10 +37,12 @@ final class RelayLinkingE2ETests: XCTestCase {
         )
         let shared = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
         let phone = try XCTUnwrap(try shared.session()).client
-        _ = try await phone.register()
-        try await phone.login()
-        let account = try await fake.accountID(ofPhone: phone.deviceID)
-        try await fake.setEntitlement(accountID: account, state: "active", for: .seconds(365 * 86_400))
+        if paying {
+            _ = try await phone.register()
+            try await phone.login()
+            let account = try await fake.accountID(ofPhone: phone.deviceID)
+            try await fake.setEntitlement(accountID: account, state: "active", for: .seconds(365 * 86_400))
+        }
 
         let macKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 7, count: 32))
         let mac = HostedRelayClient(
@@ -188,6 +191,32 @@ final class RelayLinkingE2ETests: XCTestCase {
         // The hand-over closes the pairing session before the hub session attaches, and the shared session closes
         // its socket with its last transport (`HostedRelaySession.detach`): one more dial, never two sockets at once.
         XCTAssertEqual(bed.sockets.dials, 2, "the pairing session's socket, then the hub session's")
+    }
+
+    /// #2488: a new free iPhone scanning a Relay-only code registers, reads "not paying" and is told it needs Relay;
+    /// once it pays (the Subscribe sheet's purchase done), the kept code opens again and links over the fake relay.
+    func testANewFreePhoneIsToldItNeedsRelayAndLinksTheKeptCodeOncePaying() async throws {
+        let bed = try await makeBed(paying: false)
+        let root = bed.root
+        await root.open(code(bed).url())
+        XCTAssertEqual(root.linking.phase, .failed(.needsRelay(macName: "build-box")))
+
+        let account = try await bed.fake.accountID(ofPhone: bed.phone.deviceID)
+        try await bed.fake.setEntitlement(accountID: account, state: "active", for: .seconds(365 * 86_400))
+        let flow = Task { await root.linking.retryFailedCode() }
+        await waitUntilParked(bed.linkClock)
+        XCTAssertEqual(root.linking.phase, .waiting(macName: "build-box"))
+        let slot = try XCTUnwrap(LinkStore(defaults: bed.defaults).pending?.relaySlot)
+        let grant = DeviceGrant(
+            deviceID: TestE2E.deviceID.uuidString, hubID: hubID, name: "Colleague A's iPhone", scope: .private, linked: true,
+            linkedAt: bed.linkClock.start, typingAllowed: false, startSessionsAllowed: true
+        )
+        try await macSave(bed.mac, zone: "pair/\(slot)", try TestPhone.grantRecord(grant, keys: TestPhone.keyboxKeys(), modifiedAt: Date()))
+        bed.linkClock.release()
+        await flow.value
+
+        XCTAssertEqual(root.linking.phase, .linked(macName: "build-box"))
+        XCTAssertEqual(root.linking.links.first?.link.route, .hostedRelay(macDeviceID: bed.mac.deviceID))
     }
 
     private func briefings(_ session: HubSession) throws -> Int {

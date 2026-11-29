@@ -866,7 +866,11 @@ final class ScreenshotTourTests: XCTestCase {
             ("R02", "link-relay-unreachable", .relayUnreachable),
             ("R03", "link-mac-on-relay", .macOnRelay(macName: "Work Mac"))
         ] {
-            try await shot(number, slug, onboarding + "LinkedView.swift", "leaf view", LinkFailureView(failure: failure))
+            // R01/R03: a build with Relay and its account center, so Subscribe leads (#2488).
+            try await shot(
+                number, slug, onboarding + "LinkedView.swift", "leaf view, Subscribe where Relay would link",
+                LinkFailureView(failure: failure, showsSubscribeAnyway: failure != .relayUnreachable)
+            )
         }
         for (number, slug, notice) in [
             ("R04", "link-finish-in-background", LinkNotice.finishingInBackground(macName: "build-box")),

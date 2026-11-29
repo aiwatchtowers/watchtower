@@ -66,6 +66,15 @@ enum LinkFailure: Equatable {
         }
     }
 
+    /// The failure screen's hint: with Subscribe on it, a relay-only hub's says how to link (#2488); a dark build keeps
+    /// `hint`, as it has no Subscribe.
+    func hint(offersSubscribe: Bool) -> String? {
+        if offersSubscribe, case .needsRelay = self { return Self.needsRelaySubscribeHint }
+        return hint
+    }
+
+    static let needsRelaySubscribeHint = "Subscribe to Relay on this iPhone to link it, or turn on iCloud on the tower"
+
     /// One line, "title — hint", for any reader other than the failure
     /// screen; signIn, updateApp and updateMac keep their earlier text.
     var message: String {
@@ -89,6 +98,32 @@ enum LinkFailure: Equatable {
     var retryTitle: String? {
         if case .macNotOnRelay = self { return "Try Again" }
         return nil
+    }
+
+    /// The refusal's **Subscribe** (#2488): a Relay subscription would link this code. Shown only while the relay is
+    /// available and the app has the Relay account center (`AppEnvironment.relayAccount`); dark builds have neither.
+    func offersSubscribe(relay: RelayAvailability, hasAccountCenter: Bool) -> Bool {
+        guard hasAccountCenter, case .available = relay else { return false }
+        switch self {
+        case .needsRelay, .macOnRelay: return true
+        default: return false
+        }
+    }
+
+    static let subscribeTitle = "Subscribe"
+
+    /// Whether the Subscribe sheet's purchase state opens the kept code again: only `.done` (bought and confirmed, or
+    /// a restore that found the subscription).
+    static func retriesAfter(_ purchase: RelayAccountCenter.PurchaseState?) -> Bool {
+        purchase == .done
+    }
+
+    /// Whether a failure keeps the scanned code for a second open: Try Again, or the open after Subscribe.
+    var keepsCode: Bool {
+        switch self {
+        case .macNotOnRelay, .needsRelay, .macOnRelay: true
+        default: false
+        }
     }
 
     /// Scanning another code can help (it cannot while iCloud is signed
