@@ -341,14 +341,14 @@ func TargetSessionTitle(targetID int64, text string) string {
 	return "Target #" + strconv.FormatInt(targetID, 10)
 }
 
-// SetTerminalSessionAITitle stores an AI title only over a provisional one
-// of a session bound to no target: an owner rename ('user'), an earlier AI
+// SetTerminalSessionAITitle stores an AI title (clearing title_target_id)
+// only over a provisional one of a session bound to no target: an owner rename ('user'), an earlier AI
 // title ('ai') and a target-bound session's target name are kept. The
 // target_id check is what makes a binding that lands while the title's LLM
 // call runs win over it (SetSessionTarget names the session after the
 // target).
 func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
-	res, err := db.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'ai'
+	res, err := db.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'ai', title_target_id = NULL
 		WHERE id = ? AND title_source = 'auto' AND target_id IS NULL`, title, id)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d title: %w", id, err)
@@ -1085,6 +1085,9 @@ type NewTerminalSession struct {
 	// (00209); ParentSessionID the session starting it as a sub-session.
 	WorkbenchFolderID int64
 	ParentSessionID   int64
+	// TitleTargetID is the target Title was derived from (title_target_id,
+	// 00213); 0 = NULL, a title not derived from a target.
+	TitleTargetID int64
 }
 
 // CreateTerminalSession inserts a new session row with the same columns as
@@ -1111,11 +1114,11 @@ type contextExecer interface {
 func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSession) (int64, error) {
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions
 		(project_id, kind, title, target_id, folder_path, claude_session_id,
-		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id, title_target_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.ClaudeSessionID),
 		sessionNullText(n.WorktreeBranch), sessionNullText(n.WorktreeBase), sessionNullID(n.AutomationRunID),
-		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID))
+		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID), sessionNullID(n.TitleTargetID))
 	if err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}

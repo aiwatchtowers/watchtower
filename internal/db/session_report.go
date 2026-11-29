@@ -146,8 +146,6 @@ func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if targetID.Valid {
-		// Before the binding moves: an earlier binding's name is read
-		// against the target the row is bound to now.
 		if err := nameSessionAfterTarget(tx, sessionID, targetID.Int64); err != nil {
 			return err
 		}
@@ -168,27 +166,25 @@ func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 }
 
 // nameSessionAfterTarget gives session sessionID the title a start with
-// targetID gives it (TargetSessionTitle), with title_source 'auto', when its
-// current title is a derived name: the provisional one (IsProvisionalTitle),
-// an AI title ('ai'), or the name the target it is bound to now derives (an
-// earlier binding's). An owner rename ('user') and an explicit start title
-// stored as 'auto' (`--title`, the setup session, an automation run's) are
-// kept. A missing session or target leaves the title as it is.
+// targetID gives it (TargetSessionTitle), with title_source 'auto' and
+// title_target_id = targetID, when its current title is a derived name: an
+// AI title ('ai'), or an 'auto' one that is provisional (IsProvisionalTitle)
+// or was derived from a target (title_target_id set: a start with a target or
+// an earlier binding). An owner rename ('user') and an explicit start title
+// (`--title`, the setup session, an automation run's; title_target_id NULL)
+// are kept. A missing session or target leaves the title as it is.
 func nameSessionAfterTarget(tx *sql.Tx, sessionID, targetID int64) error {
 	var title, source string
-	var boundID sql.NullInt64
-	var boundText sql.NullString
-	err := tx.QueryRow(`SELECT s.title, s.title_source, s.target_id, t.text
-		FROM terminal_sessions s LEFT JOIN targets t ON t.id = s.target_id WHERE s.id = ?`, sessionID).
-		Scan(&title, &source, &boundID, &boundText)
+	var titleTarget sql.NullInt64
+	err := tx.QueryRow(`SELECT title, title_source, title_target_id FROM terminal_sessions WHERE id = ?`, sessionID).
+		Scan(&title, &source, &titleTarget)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
 	}
-	earlierBinding := boundID.Valid && boundText.Valid && title == TargetSessionTitle(boundID.Int64, boundText.String)
-	derived := source == "ai" || (source == "auto" && (IsProvisionalTitle(title) || earlierBinding))
+	derived := source == "ai" || (source == "auto" && (IsProvisionalTitle(title) || titleTarget.Valid))
 	if !derived {
 		return nil
 	}
@@ -200,8 +196,8 @@ func nameSessionAfterTarget(tx *sql.Tx, sessionID, targetID int64) error {
 	if err != nil {
 		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
 	}
-	if _, err := tx.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'auto' WHERE id = ?`,
-		TargetSessionTitle(targetID, text), sessionID); err != nil {
+	if _, err := tx.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'auto', title_target_id = ? WHERE id = ?`,
+		TargetSessionTitle(targetID, text), targetID, sessionID); err != nil {
 		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
 	}
 	return nil

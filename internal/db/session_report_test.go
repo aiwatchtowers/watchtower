@@ -774,6 +774,60 @@ func TestSetSessionTarget_RebindKeepsAnOwnerRename(t *testing.T) {
 	assert.Equal(t, "user", source)
 }
 
+func titleTargetID(t *testing.T, d *DB, id int64) sql.NullInt64 {
+	t.Helper()
+	var v sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT title_target_id FROM terminal_sessions WHERE id = ?`, id).Scan(&v))
+	return v
+}
+
+// TestSetSessionTarget_DerivedNameIsRecordedNotInferred (board #2464): the
+// binding records the target the title came from (title_target_id), so bind
+// A, clear, bind B follows B, and a rebind after A's text changed takes the
+// new text.
+func TestSetSessionTarget_DerivedNameIsRecordedNotInferred(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "set-target-recorded.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	pid := newTestWorkbench(t, d)
+	a := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
+	b := insertWorkbenchTargetRow(t, d, pid, "Ship the importer")
+	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+	_, err = d.Exec(`UPDATE terminal_sessions SET title = 'New session · 22:38' WHERE id = ?`, s)
+	require.NoError(t, err)
+
+	require.NoError(t, d.SetSessionTarget(s, nullID(a)))
+	assert.Equal(t, nullID(a), titleTargetID(t, d, s))
+	require.NoError(t, d.SetSessionTarget(s, sql.NullInt64{}))
+	require.NoError(t, d.SetSessionTarget(s, nullID(b)))
+	title, _ := sessionTitle(t, d, s)
+	assert.Equal(t, "Ship the importer", title, "bind A, clear, bind B")
+	assert.Equal(t, nullID(b), titleTargetID(t, d, s))
+
+	_, err = d.Exec(`UPDATE targets SET text = 'Import every file' WHERE id = ?`, b)
+	require.NoError(t, err)
+	require.NoError(t, d.SetSessionTarget(s, nullID(b)))
+	title, _ = sessionTitle(t, d, s)
+	assert.Equal(t, "Import every file", title, "a rebind after the text changed")
+}
+
+// TestSetTerminalSessionAITitle_ClearsTheTitleTarget: an AI title is not
+// derived from a target.
+func TestSetTerminalSessionAITitle_ClearsTheTitleTarget(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "ai-title-clears.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	pid := newTestWorkbench(t, d)
+	a := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
+	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+	_, err = d.Exec(`UPDATE terminal_sessions SET title_target_id = ? WHERE id = ?`, a, s)
+	require.NoError(t, err)
+	written, err := d.SetTerminalSessionAITitle(s, "Login work")
+	require.NoError(t, err)
+	require.True(t, written)
+	assert.False(t, titleTargetID(t, d, s).Valid)
+}
+
 func TestIsProvisionalTitle(t *testing.T) {
 	assert.True(t, IsProvisionalTitle(ProvisionalTitle(time.Date(2026, 11, 28, 9, 5, 0, 0, time.Local))))
 	assert.True(t, IsProvisionalTitle("New session · 22:38"))
@@ -811,8 +865,10 @@ func TestSetTerminalSessionAITitle_RefusesABoundSession(t *testing.T) {
 
 // TestMigration00213_NamesBoundProvisionalSessions (board #2464): a row bound
 // to a target while still carrying the provisional title takes the target's
-// name; an explicit, owner or AI title, an unbound row and a row whose title
-// only looks provisional are left alone.
+// name (an empty text after Go's TrimSpace set, NBSP included, gives "Target
+// #N") and records it in title_target_id, as does a row still named after the
+// target it started with; an explicit, owner or AI title, an unbound row and
+// a row whose title only looks provisional are left alone.
 func TestMigration00213_NamesBoundProvisionalSessions(t *testing.T) {
 	t.Parallel()
 	raw, err := sql.Open("sqlite3", ":memory:")
@@ -824,7 +880,8 @@ func TestMigration00213_NamesBoundProvisionalSessions(t *testing.T) {
 		`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
 		`INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id)
 			VALUES (1, '  Fix login ', 'custom', 'project', '2026-09-29', '2026-09-29', 'chat', 1),
-			       (2, ' ', 'custom', 'project', '2026-09-29', '2026-09-29', 'chat', 1)`,
+			       (2, ' ', 'custom', 'project', '2026-09-29', '2026-09-29', 'chat', 1),
+			       (3, char(160, 160), 'custom', 'project', '2026-09-29', '2026-09-29', 'chat', 1)`,
 		`INSERT INTO terminal_sessions (id, project_id, kind, title, title_source, folder_path, target_id) VALUES
 			(1, 1, 'shell', 'New session · 22:38', 'auto', '/tmp/acme', 1),
 			(2, 1, 'shell', 'New session · 09:05', 'auto', '/tmp/acme', 2),
@@ -832,17 +889,31 @@ func TestMigration00213_NamesBoundProvisionalSessions(t *testing.T) {
 			(4, 1, 'shell', 'New session · 22:38', 'ai', '/tmp/acme', 1),
 			(5, 1, 'shell', 'New session · 22:38', 'auto', '/tmp/acme', NULL),
 			(6, 1, 'shell', 'New session · later', 'auto', '/tmp/acme', 1),
-			(7, 1, 'shell', 'Workbench setup', 'auto', '/tmp/acme', 1)`,
+			(7, 1, 'shell', 'Workbench setup', 'auto', '/tmp/acme', 1),
+			(8, 1, 'shell', 'New session · 10:00', 'auto', '/tmp/acme', 3),
+			(9, 1, 'shell', 'Fix login', 'auto', '/tmp/acme', 1),
+			(10, 1, 'shell', 'Fix login', 'user', '/tmp/acme', 1)`,
 	} {
 		_, err := raw.Exec(q)
 		require.NoError(t, err, q)
 	}
 	require.NoError(t, gooseUpTo(raw, "migrations", 213))
-	want := map[int64]string{1: "Fix login", 2: "Target #2", 3: "New session · 22:38", 4: "New session · 22:38",
-		5: "New session · 22:38", 6: "New session · later", 7: "Workbench setup"}
-	for id, title := range want {
-		var got string
-		require.NoError(t, raw.QueryRow(`SELECT title FROM terminal_sessions WHERE id = ?`, id).Scan(&got))
-		assert.Equal(t, title, got, "row %d", id)
+	want := map[int64]struct {
+		title       string
+		titleTarget sql.NullInt64
+	}{
+		1: {"Fix login", nullID(1)}, 2: {"Target #2", nullID(2)},
+		3: {"New session · 22:38", sql.NullInt64{}}, 4: {"New session · 22:38", sql.NullInt64{}},
+		5: {"New session · 22:38", sql.NullInt64{}}, 6: {"New session · later", sql.NullInt64{}},
+		7: {"Workbench setup", sql.NullInt64{}}, 8: {"Target #3", nullID(3)},
+		9: {"Fix login", nullID(1)}, 10: {"Fix login", sql.NullInt64{}},
+	}
+	for id, w := range want {
+		var title string
+		var titleTarget sql.NullInt64
+		require.NoError(t, raw.QueryRow(`SELECT title, title_target_id FROM terminal_sessions WHERE id = ?`, id).
+			Scan(&title, &titleTarget))
+		assert.Equal(t, w.title, title, "row %d", id)
+		assert.Equal(t, w.titleTarget, titleTarget, "row %d", id)
 	}
 }

@@ -97,11 +97,11 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         return try await pool.write { try TestDatabase.insertWorkbench($0, name: name, folder: path) }
     }
 
-    private var acme: String { folder.appendingPathComponent("acme").path }
+    var acme: String { folder.appendingPathComponent("acme").path }
 
     /// `legacyClosed` sets `closed_at` the way the removed Close action did:
     /// such a row must behave as an ordinary session that is not running.
-    private func insertSession(
+    func insertSession(
         _ new: TerminalSessionQueries.NewSession, legacyClosed: Bool = false
     ) async throws -> TerminalSession {
         try await pool.write { db in

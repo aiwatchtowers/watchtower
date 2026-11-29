@@ -775,11 +775,35 @@ extension WorkbenchesViewModel {
         codeFiles.stopWatchingFolders()
     }
 
-    /// Asks for an AI title for every live session that still needs one.
+    /// Asks for an AI title for every live session that still needs one,
+    /// then shows the titles Go wrote since the lists loaded.
     func refreshTitles() async {
-        guard let center = terminalCenter else { return }
-        for id in center.liveIDs.sorted() {
-            await refreshTitle(sessionID: id)
+        if let center = terminalCenter {
+            for id in center.liveIDs.sorted() {
+                await refreshTitle(sessionID: id)
+            }
+        }
+        await reloadChangedTitles()
+    }
+
+    /// Reloads each loaded workbench list whose stored session titles differ
+    /// from the shown ones, running or not — a session bound to a target
+    /// later is named after it by Go (board #2464). One read per poll; a list
+    /// with nothing changed is not read again.
+    func reloadChangedTitles() async {
+        let shown = terminalSessions.mapValues { rows in rows.map { ($0.id, $0.title) } }
+        let ids = shown.values.flatMap { $0.map(\.0) }
+        guard !ids.isEmpty else { return }
+        let stored: [Int64: String]
+        do {
+            stored = try await dbPool.read { try TerminalSessionQueries.titles($0, ids: ids) }
+        } catch {
+            NSLog("WorkbenchesViewModel: could not read session titles: %@", error.localizedDescription)
+            return
+        }
+        for (projectID, rows) in shown.sorted(by: { $0.key < $1.key })
+        where rows.contains(where: { id, title in stored[id].map { $0 != title } ?? false }) {
+            await loadSessions(projectID: projectID)
         }
     }
 
@@ -799,13 +823,7 @@ extension WorkbenchesViewModel {
             NSLog("WorkbenchesViewModel: could not read session %lld for its title: %@", sessionID, error.localizedDescription)
             return
         }
-        guard let row else { return }
-        // A title Go wrote since the list loaded (a session bound to a target
-        // later is named after it, board #2464) shows within one poll.
-        if let projectID = row.projectID, let shown = session(sessionID, projectID: projectID), shown.title != row.title {
-            await loadSessions(projectID: projectID)
-        }
-        guard TerminalSessionPolicy.needsTitle(row, attempts: titleAttempts[sessionID, default: 0]),
+        guard let row, TerminalSessionPolicy.needsTitle(row, attempts: titleAttempts[sessionID, default: 0]),
               notYetTitledStreak[sessionID, default: 0] < Self.maxNotYetTitledPolls,
               row.claudeSessionID != nil, terminalCenter?.hasTranscript(row) ?? true else { return }
         do {

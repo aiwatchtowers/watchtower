@@ -376,11 +376,26 @@ package enum TerminalSessionQueries {
         try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = \(now) WHERE id = ?", arguments: [id])
     }
 
+    /// The stored titles of rows `ids` (a gone row is left out).
+    package static func titles(_ db: Database, ids: [Int64]) throws -> [Int64: String] {
+        guard !ids.isEmpty else { return [:] }
+        let rows = try Row.fetchAll(
+            db,
+            sql: "SELECT id, title FROM terminal_sessions WHERE id IN (\(databaseQuestionMarks(count: ids.count)))",
+            arguments: StatementArguments(ids)
+        )
+        var titles: [Int64: String] = [:]
+        for row in rows { titles[row["id"]] = row["title"] }
+        return titles
+    }
+
+    /// An owner rename: `title_source = 'user'`, and the title is no longer
+    /// derived from a target (`title_target_id` NULL), so no binding renames it.
     package static func rename(_ db: Database, id: Int64, title: String) throws {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw TerminalSessionQueryError.emptyTitle }
         try db.execute(
-            sql: "UPDATE terminal_sessions SET title = ?, title_source = 'user' WHERE id = ?",
+            sql: "UPDATE terminal_sessions SET title = ?, title_source = 'user', title_target_id = NULL WHERE id = ?",
             arguments: [trimmed, id]
         )
         try db.requireUpdated(orThrow: TerminalSessionQueryError.notFound(id))

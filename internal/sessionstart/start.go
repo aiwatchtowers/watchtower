@@ -759,9 +759,14 @@ func (s *newStart) insert(ctx context.Context) error {
 	if s.target != nil {
 		n.TargetID = s.target.id
 		n.Title = db.TargetSessionTitle(s.target.id, s.target.text)
+		n.TitleTargetID = s.target.id
 	}
-	if s.title != "" {
+	// An explicit title overrides the target's name and is not derived from
+	// it, unless it is that name: the Desktop's Work on It sends the
+	// target's text as the title.
+	if s.title != "" && s.title != n.Title {
 		n.Title = s.title
+		n.TitleTargetID = 0
 	}
 	n.AutomationRunID = s.automationRun
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
