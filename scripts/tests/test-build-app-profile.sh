@@ -149,9 +149,9 @@ else
     note_fail "ambient BUILD_FLAVOR (got: $OUT)"
 fi
 
-# 11. The retired shared Atlassian app (#1887 D4): a release whose profile
-# bakes WATCHTOWER_JIRA_CLIENT_ID/SECRET is refused; --dev and a non-release
-# version may keep them.
+# 11. The retired shared Atlassian app (#1887 D4): a public release whose
+# profile bakes WATCHTOWER_JIRA_CLIENT_ID/SECRET is refused; --dev, a
+# non-release version and the dev flavor may keep them.
 JIRA_SNIPPET="$WORK_DIR/shared-jira.sh"
 sed -n "/# BEGIN shared-jira-check/,/# END shared-jira-check/p" "$BUILD_APP" > "$JIRA_SNIPPET"
 if [ "$(tail -n 1 "$JIRA_SNIPPET")" != "# END shared-jira-check" ]; then
@@ -169,7 +169,7 @@ EOF
 ROOT11="$WORK_DIR/root11"
 mkdir -p "$ROOT11"
 printf 'WATCHTOWER_JIRA_CLIENT_ID=shared-jira-id\nWATCHTOWER_JIRA_CLIENT_SECRET=shared-jira-secret\n' > "$ROOT11/.env"
-printf 'BUILD_FLAVOR=corp\nWATCHTOWER_JIRA_CLIENT_ID=corp-jira-id\n' > "$ROOT11/.env.corp"
+printf 'BUILD_FLAVOR=dev\nWATCHTOWER_JIRA_CLIENT_ID=dev-jira-id\n' > "$ROOT11/.env.dev"
 # run_jira <ENV_FILE> <DEV_MODE> <VERSION>: sets JIRA_RC and JIRA_OUT.
 run_jira() {
     JIRA_RC=0
@@ -208,11 +208,13 @@ if [ "$JIRA_RC" -eq 0 ]; then
 else
     note_fail "non-release version with a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
 fi
-run_jira .env.corp false 1.2.3
-if [ "$JIRA_RC" -eq 1 ] && grep -q "a public release must not bake the retired shared Atlassian app" <<< "$JIRA_OUT"; then
-    echo "ok: a flavoured release with a Jira client is refused too (the corp build is retired)"
+# `ENV_FILE=.env.dev make app` on an untagged commit gets a git-describe
+# version that reads as a release.
+run_jira .env.dev false v0.29.0-7-gabc1234-dirty
+if [ "$JIRA_RC" -eq 0 ] && grep -q "RESULT_JIRA=ok" <<< "$JIRA_OUT"; then
+    echo "ok: a dev-flavor build keeps its Jira client"
 else
-    note_fail "flavoured release with a Jira client: want exit 1 and the message, got rc=$JIRA_RC: $JIRA_OUT"
+    note_fail "dev-flavor build with a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
 fi
 mkdir -p "$WORK_DIR/root11n"
 JIRA_RC=0
@@ -277,30 +279,38 @@ EOF
 fi
 
 # 13. The Makefile refuses a corp profile for every target (make build and
-# make install never reach build-app.sh); the dev profile and the public
-# build still parse. A dry run (-n) builds nothing.
+# make install never reach build-app.sh); the dev profile still parses. A dry
+# run (-n) builds nothing. make runs in a clean environment (no exported
+# credentials) on synthetic profiles only, and a failure never prints make's
+# output (it holds the expanded ldflags).
 MAKE_ROOT="$SCRIPT_DIR/../.."
 printf 'BUILD_FLAVOR=corp\n' > "$WORK_DIR/make.corp"
 printf 'BUILD_FLAVOR=dev\n' > "$WORK_DIR/make.dev"
-make_dry() { env -u MAKEFLAGS -u MFLAGS -u BUILD_FLAVOR make --no-print-directory -n -C "$MAKE_ROOT" "$@" 2>&1; }
-for target in build install app-dev; do
-    if OUT=$(make_dry "$target" ENV_FILE="$WORK_DIR/make.corp"); then
-        note_fail "make $target with a corp profile must fail: $OUT"
-    elif grep -q "the corp build is retired" <<< "$OUT"; then
-        echo "ok: make $target refuses a corp profile"
+printf 'PROFILE_MARKER=public\n' > "$WORK_DIR/make.public"
+make_dry() { env -i PATH="$PATH" HOME="$HOME" make --no-print-directory -n -C "$MAKE_ROOT" "$@" 2>&1; }
+# check_refused <name> <make args...>: make must fail with the retired message.
+check_refused() {
+    local name="$1" out rc=0
+    shift
+    out=$(make_dry "$@") || rc=$?
+    if [ "$rc" -ne 0 ] && grep -q "the corp build is retired" <<< "$out"; then
+        echo "ok: $name"
+    elif grep -q "the corp build is retired" <<< "$out"; then
+        note_fail "$name: make exited 0 (the retired message was present)"
     else
-        note_fail "make $target with a corp profile: want the retired message, got: $OUT"
+        note_fail "$name: rc=$rc, the retired message was absent"
     fi
+}
+for target in build install app-dev; do
+    check_refused "make $target refuses a corp profile" "$target" ENV_FILE="$WORK_DIR/make.corp"
 done
-if ! OUT=$(make_dry build BUILD_FLAVOR=corp ENV_FILE=.env) && grep -q "the corp build is retired" <<< "$OUT"; then
-    echo "ok: make build refuses an ambient corp flavor"
-else
-    note_fail "make build with an ambient corp flavor: want the retired message, got: $OUT"
-fi
+# Ambient flavor over a profile that sets none. A non-default ENV_FILE must
+# set BUILD_FLAVOR, which the command line does here.
+check_refused "make build refuses an ambient corp flavor" build BUILD_FLAVOR=corp ENV_FILE="$WORK_DIR/make.public"
 if OUT=$(make_dry build ENV_FILE="$WORK_DIR/make.dev") && grep -q "cmd.BuildFlavor=dev" <<< "$OUT"; then
     echo "ok: make build with the dev profile parses"
 else
-    note_fail "make build with the dev profile must parse: $OUT"
+    note_fail "make build with the dev profile must parse (output withheld)"
 fi
 
 echo ""

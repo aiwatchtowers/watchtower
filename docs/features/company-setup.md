@@ -51,7 +51,7 @@ Each vendor's login takes `--company <slug>`: `google add`, `jira add`, `linear 
 ## Retirements
 
 - Google (D11): our shared client keeps the Calendar scopes only (`googleScopesFor`); Gmail needs a company or own project. `google accounts --json` rows carry `company_slug`, `shared_gmail`, `own_project`.
-- Atlassian (D4, D15 amended, ask #1600): `scripts/build-app.sh` (`shared-jira-check`) refuses a release that sets `WATCHTOWER_JIRA_CLIENT_ID/SECRET`; `--dev` and non-release builds may keep them. With no client, a shared-app account's refresh fails `unknown_client` → Re-login, no countdown. `jira accounts --json` is a plain array with `auth_kind`, `company_slug`, `shared_atlassian`, `purge_lease_at`.
+- Atlassian (D4, D15 amended, ask #1600): `scripts/build-app.sh` (`shared-jira-check`) refuses a public release that sets `WATCHTOWER_JIRA_CLIENT_ID/SECRET`; `--dev`, non-release and dev-flavor builds may keep them. With no client, a shared-app account's refresh fails `unknown_client` → Re-login, no countdown. `jira accounts --json` is a plain array with `auth_kind`, `company_slug`, `shared_atlassian`, `purge_lease_at`.
 - Linear and Microsoft keep our shared apps; a bundle may carry the company's own.
 
 ## Personal Data Reporting (`internal/atlassianpdr`)
