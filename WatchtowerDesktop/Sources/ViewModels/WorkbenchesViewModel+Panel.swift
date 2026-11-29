@@ -741,12 +741,17 @@ extension WorkbenchesViewModel {
     }
 
     /// A pane's own picker: `slot` shows `item` instead. A session is opened
-    /// there (resumed if not running).
+    /// there (resumed if not running). Picking a session's Workchat is the
+    /// owner's choice of mode (#2465): once it is on screen it is recorded
+    /// and preferred; a session pick restores its recorded mode.
     func showInPane(_ slot: WorkspacePane, item: WorkspacePane, projectID: Int64, ticket: Int? = nil) async {
         let ticket = ticket ?? beginSwitch(projectID: projectID)
         guard case let .session(id) = item else {
             var updated = layout(projectID: projectID)
             updated.replace(slot, with: item)
+            if case let .sessionChat(id) = item, updated.visiblePanes.contains(item) {
+                updated.chooseMode(true, sessionID: id)
+            }
             setLayout(updated, projectID: projectID)
             return
         }

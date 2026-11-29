@@ -70,14 +70,24 @@ struct SessionChatView: View {
         _store = StateObject(wrappedValue: vm.feedStore(sessionID: sessionID))
     }
 
-    /// The agent works or has background subagents running — or the
-    /// terminal may still wait before the agent is up (#2465), so its first
-    /// line can end the notice: poll every 3 s.
+    /// The agent works or has background subagents running: poll every 3 s.
     private var isActive: Bool {
         guard let session = vm.session(sessionID, projectID: projectID) else { return false }
-        return WorkchatStartPresentation.followsFeed(
-            busy: WorkchatLivePresentation.busy(vm.sessionState(session)), phase: startPhase
-        )
+        return WorkchatLivePresentation.busy(vm.sessionState(session))
+    }
+
+    /// The root feed's 3 s follow (#2465): the agent is busy, or the
+    /// terminal may still wait — then the agent's first line of the run is
+    /// read and ends the notice. Subagent views stay on `isActive`.
+    private var followsRootFeed: Bool {
+        Self.follows(busy: isActive, phase: startPhase).rootFeed
+    }
+
+    /// What keeps polling: the root feed also while the terminal may wait;
+    /// the subagent views (their follow, the working line, "Running") only
+    /// while the session is busy.
+    static func follows(busy: Bool, phase: WorkchatStartPresentation.Phase) -> (rootFeed: Bool, subagents: Bool) {
+        (WorkchatStartPresentation.followsFeed(busy: busy, phase: phase), busy)
     }
 
     private var stateKind: SessionSwitcherPresentation.State.Kind? {
@@ -248,9 +258,9 @@ struct SessionChatView: View {
         }
         // The main feed is polled only while it is on screen: an open
         // subagent stops it, and back at the root it is read once.
-        .task(id: MainFollowKey(state: stateKind, root: path.isRoot)) {
+        .task(id: MainFollowKey(state: stateKind, root: path.isRoot, waiting: startPhase == .waitingInTerminal)) {
             guard path.isRoot else { return }
-            await store.follow(isActive: { isActive }, isOnScreen: { vm.isTabOnScreen() })
+            await store.follow(isActive: { followsRootFeed }, isOnScreen: { vm.isTabOnScreen() })
         }
         // The app's visibility hub (#731): back on screen after a skipped
         // read, the feed is read at once. Bound to the pane's lifetime.
@@ -274,9 +284,13 @@ struct SessionChatView: View {
         }
     }
 
-    private struct MainFollowKey: Hashable {
+    /// The root follow restarts on a new state, the root, or the
+    /// terminal-waiting notice appearing (#2465): a state that stays the
+    /// same across a resume (an open ask) still starts the follow.
+    struct MainFollowKey: Hashable {
         let state: SessionSwitcherPresentation.State.Kind?
         let root: Bool
+        let waiting: Bool
     }
 
     /// Back on screen or a new session state: the open subagent is read again.

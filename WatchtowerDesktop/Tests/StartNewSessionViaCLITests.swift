@@ -168,6 +168,7 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionChat(id)])
         XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .waitingInTerminal,
                        "live, no hook yet: the terminal may wait for an answer")
+        XCTAssertFalse(vm.freshModeRecorded.contains(id), "the start's bookkeeping ends with it (Go path)")
     }
 
     /// #2465 (codex P1): a new session that opens straight into Workchat and

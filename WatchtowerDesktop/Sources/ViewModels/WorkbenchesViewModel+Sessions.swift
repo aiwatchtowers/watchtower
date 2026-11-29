@@ -998,6 +998,7 @@ extension WorkbenchesViewModel {
         defer {
             startingRows[id] = nil
             preparingSessions.remove(id)
+            freshModeRecorded.remove(id)
         }
         var setup: String?
         // Go's starts of this workbench in other processes take the same
@@ -1155,6 +1156,7 @@ extension WorkbenchesViewModel {
         defer {
             startingRows[id] = nil
             preparingSessions.remove(id)
+            freshModeRecorded.remove(id)
         }
         placeInLayout(row, newRow: true, placement: placement, ticket: ticket)
         await loadSessions(projectID: projectID)
@@ -1438,7 +1440,9 @@ extension WorkbenchesViewModel {
             // Asked again: a later switch may have begun during the awaits.
             if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { center.focus(row.id) }
         }
-        placeInLayout(row, newRow: newRow, placement: placement, ticket: ticket)
+        // Opened = launched or adopted; not when the host could not say.
+        let opened: Bool = if case .unknown = gate { false } else { true }
+        placeInLayout(row, newRow: newRow, placement: placement, ticket: ticket, opened: opened)
         await loadSessions(projectID: row.projectID)
         if isLatest, let previous, previous != row.id { await refreshTitle(sessionID: previous) }
         if case let .unknown(message) = gate { return message }
@@ -1469,7 +1473,9 @@ extension WorkbenchesViewModel {
     /// Places `row` in its own project's layout when its switch is still
     /// the latest. Safe to repeat: a start places its row at once and again
     /// after the launch.
-    private func placeInLayout(_ row: TerminalSession, newRow: Bool, placement: Placement, ticket: Int?) {
+    private func placeInLayout(
+        _ row: TerminalSession, newRow: Bool, placement: Placement, ticket: Int?, opened: Bool = true
+    ) {
         guard let projectID = row.projectID else { return }
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         var updated = layout(projectID: projectID)
@@ -1486,8 +1492,11 @@ extension WorkbenchesViewModel {
         if isLatest { updated = placing(row.id, placement, in: updated) }
         // An owner's choice of mode becomes the preferred one with the
         // placement that shows exactly its pane (#2465): not after the
-        // open's bookkeeping, where a later switch would drop it.
-        if isLatest, let ticket, let choice = pendingModeChoice[projectID], choice.ticket == ticket,
+        // open's bookkeeping, where a later switch would drop it — and only
+        // when the session opened: a refused or failed launch (its pane
+        // shows the error) is no choice to keep.
+        let launchFailed: Bool = if case .unavailable? = terminalCenter?.states[row.id] { true } else { false }
+        if isLatest, opened, !launchFailed, let ticket, let choice = pendingModeChoice[projectID], choice.ticket == ticket,
            choice.sessionID == row.id,
            updated.visiblePanes.contains(choice.workchat ? .sessionChat(row.id) : .session(row.id)) {
             updated.prefersWorkchat = choice.workchat

@@ -80,6 +80,7 @@ final class WorkbenchSessionOpenModeTests: XCTestCase {
         XCTAssertEqual(vm.layout.visiblePanes, [.sessionChat(id)])
         XCTAssertTrue(vm.layout.workchatSessions.contains(id), "the placement after the launch keeps the toggled mode")
         XCTAssertTrue(vm.layout.prefersWorkchat)
+        XCTAssertFalse(vm.freshModeRecorded.contains(id), "the start's bookkeeping ends with it")
     }
 
     /// Start fresh keeps the mode the session is shown in — no fresh-mode
@@ -270,5 +271,57 @@ final class WorkbenchSessionOpenModeTests: XCTestCase {
         XCTAssertEqual(problem(.unavailable("refused"), .claude), "refused")
         XCTAssertEqual(SessionChatView.endedLine(kind: .claude, finishedShown: true, launchRefusal: problem(.exited(0), .claude)),
                        SessionChatView.finishedLine)
+    }
+
+    /// Round 4, item 1: Open in Workchat on a session whose folder is gone
+    /// places its error pane, and is no choice to keep.
+    func testAFailedLaunchIsNoChoice() async throws {
+        let p = try await workbench()
+        let gone = folder.appendingPathComponent("gone").path
+        let row = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(projectID: p, kind: .claude, title: "gone", folderPath: gone,
+                                                        claudeSessionID: UUID().uuidString.lowercased()))
+        }
+        let vm = makeVM()
+        await vm.reload()
+        vm.drill(into: p)
+        await vm.showWorkchat(sessionID: row.id, projectID: p)
+        XCTAssertEqual(vm.layout.visiblePanes, [.sessionChat(row.id)])
+        XCTAssertEqual(vm.launchProblem(sessionID: row.id, projectID: p), "The folder \(gone) no longer exists.")
+        XCTAssertFalse(vm.layout.prefersWorkchat)
+    }
+
+    /// Round 4, item 2: a split pane's picker choosing a session's Workchat
+    /// is a choice of mode; a session pick there stays a restore.
+    func testTheSplitPickersWorkchatIsAChoice() async throws {
+        let p = try await workbench()
+        let one = try await session(p, "one")
+        let vm = makeVM()
+        await vm.reload()
+        vm.drill(into: p)
+        await vm.showInPane(vm.layout.primary, item: .session(one.id), projectID: p)
+        XCTAssertFalse(vm.layout.prefersWorkchat, "a session pick restores its mode")
+        var layout = vm.layout
+        layout.split(with: .board)
+        vm.layout = layout
+        await vm.showInPane(.board, item: .sessionChat(one.id), projectID: p)
+        XCTAssertEqual(vm.layout.visiblePanes, [.session(one.id), .sessionChat(one.id)])
+        XCTAssertTrue(vm.layout.workchatSessions.contains(one.id))
+        XCTAssertTrue(vm.layout.prefersWorkchat)
+    }
+
+    /// Round 4, items 3 and 4: the root follow restarts when the waiting
+    /// notice appears under an unchanged state; only the root feed polls
+    /// for it, the subagent views stay on the session's busy state.
+    func testTheRootFollowRestartsAndOnlyItPollsForTheNotice() {
+        typealias Key = SessionChatView.MainFollowKey
+        XCTAssertNotEqual(Key(state: .waitingOnAsk, root: true, waiting: false), Key(state: .waitingOnAsk, root: true, waiting: true))
+        let waiting = SessionChatView.follows(busy: false, phase: .waitingInTerminal)
+        XCTAssertTrue(waiting.rootFeed)
+        XCTAssertFalse(waiting.subagents)
+        let busy = SessionChatView.follows(busy: true, phase: .none)
+        XCTAssertTrue(busy.rootFeed)
+        XCTAssertTrue(busy.subagents)
+        XCTAssertFalse(SessionChatView.follows(busy: false, phase: .none).rootFeed)
     }
 }
