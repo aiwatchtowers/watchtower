@@ -1294,31 +1294,56 @@
           "ref_facts": []
         },
         {
-          "id": "n1",
-          "folder_id": 2,
-          "card_kind": "notice",
-          "title": "Couldn't move Reactions to Automations",
+          "id": "tracks",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Track my threads",
           "source_line": "",
-          "preview": "",
-          "stamp": "2026-11-10T07:00:00Z",
+          "preview": "1 unread",
+          "stamp": "2026-11-15T09:00:00Z",
           "living": false,
           "unread": true,
           "priority": "medium",
           "pinned": false,
           "group": "earlier",
           "blocks": "",
-          "body": "could not move",
+          "body": "",
           "body_clipped": false,
           "link": "",
           "content_hash": "",
           "actions": [],
-          "ref_facts": []
+          "ref_facts": [],
+          "legacy": {
+            "kind": "tracks",
+            "items": [
+              {
+                "ref_kind": "track",
+                "id": 1,
+                "title": "Answer colleague A",
+                "subtitle": "Track",
+                "preview": "",
+                "stamp": "2026-11-15T09:00:00Z",
+                "end": "",
+                "unread": true,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": ""
+              }
+            ],
+            "attention": [],
+            "history": []
+          }
         }
       ],
       "more": [
         {
           "folder_id": 1,
-          "count": 2
+          "count": 1
+        },
+        {
+          "folder_id": 2,
+          "count": 1
         },
         {
           "folder_id": 10,
@@ -2301,20 +2326,26 @@
           ]
         },
         {
-          "id": "n1",
+          "id": "o2",
           "folder_id": 1,
-          "card_kind": "notice",
-          "title": "Couldn't move Reactions to Automations",
-          "source_line": "",
-          "preview": "",
-          "stamp": "2026-11-10T07:00:00Z",
+          "card_kind": "artifact",
+          "title": "New",
+          "source_line": "Digest",
+          "preview": "New card.",
+          "stamp": "2026-11-16T08:00:00Z",
           "living": false,
           "unread": true,
           "priority": "medium",
           "pinned": false,
-          "group": "earlier",
+          "group": "today",
+          "automation": {
+            "id": 1,
+            "name": "Digest",
+            "builtin_id": "",
+            "run_id": 1
+          },
           "blocks": "",
-          "body": "could not move",
+          "body": "New card.",
           "body_clipped": false,
           "link": "",
           "content_hash": "",

@@ -12,10 +12,16 @@ const FeedVersion = 1
 type FeedRequest struct {
 	// Folder narrows the cards to one folder; every folder is still sent.
 	Folder *int64 `json:"folder,omitempty"`
-	// Limit caps the cards (the phone sends 300; 0 = none): Needs approval
-	// and Waiting for me first, then the rest newest first, the cut counted
-	// per folder in Feed.More.
+	// Limit caps the cards (the phone sends 300; 0 = none): the waiting
+	// cards first, then today's, then the earlier ones, each newest first;
+	// the cut counted per folder in Feed.More. A waiting card is never cut
+	// while a card that does not wait is kept.
 	Limit int `json:"limit,omitempty"`
+	// EarlierLimit caps the earlier cards (Card.Group "earlier") before
+	// Limit counts the cards (0 = none): the newest EarlierLimit stay, the
+	// rest are counted in Feed.More with Group "earlier". The Mac and the
+	// phone send 0 and fold on the client.
+	EarlierLimit int `json:"earlier_limit,omitempty"`
 	// Clip clips each card's body to 16 KB on a rune boundary.
 	Clip bool `json:"clip,omitempty"`
 	// OmitMacOnly leaves out the cards only the Mac has a pane for
@@ -45,7 +51,10 @@ type Feed struct {
 	BuiltAt string   `json:"built_at"`
 	Folders []Folder `json:"folders"`
 	Cards   []Card   `json:"cards"`
-	// More counts, per folder, the cards Limit left out.
+	// More counts, per folder and group, the cards Limit and the earlier
+	// fold left out: a folder appears at most once per FolderMore.Group
+	// (the fold's "earlier" entries first, then Limit's ""), so a reader
+	// sums a folder's entries.
 	More []FolderMore `json:"more,omitempty"`
 }
 
@@ -89,10 +98,19 @@ type Folder struct {
 	Waiting int `json:"waiting"`
 }
 
-// FolderMore is how many of a folder's cards FeedRequest.Limit left out.
+// FolderMore is how many of a folder's cards FeedRequest.Limit (or
+// FeedRequest.EarlierLimit's fold) left out; one entry per folder per
+// Group.
 type FolderMore struct {
 	FolderID int64 `json:"folder_id"`
 	Count    int   `json:"count"`
+	// Group is "" for Limit's cut and "earlier" for EarlierLimit's fold.
+	// Omitted when "" (swift:"zero": a payload without it decodes as "").
+	Group string `json:"group,omitempty" swift:"zero"`
+	// Waiting is the cut cards' Card.Waiting summed: rows, not cards, the
+	// unit of Folder.Waiting, so the kept cards' Waiting plus it is the
+	// folder's Waiting ("N more waiting"). Omitted when 0.
+	Waiting int `json:"waiting,omitempty" swift:"zero"`
 }
 
 // CardKind is what a card shows.

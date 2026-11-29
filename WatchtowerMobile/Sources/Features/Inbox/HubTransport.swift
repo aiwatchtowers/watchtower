@@ -234,7 +234,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
             let extra = try? decoder.decode(RecordExtra.self, from: payload)
             folders.append((folder, extra?.cardIDs ?? []))
             if let count = extra?.more, count > 0 {
-                more.append(FolderMore(folderID: folder.id, count: count))
+                more.append(FolderMore(folderID: folder.id, count: count, group: "", waiting: 0))
             }
         }
         folders.sort { ($0.folder.position, $0.folder.id) < ($1.folder.position, $1.folder.id) }

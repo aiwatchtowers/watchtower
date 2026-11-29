@@ -13,7 +13,7 @@ final class HubTransportTests: XCTestCase {
 
     func testFeedAssembledFromRecords() throws {
         var feed = DemoSeed.Inbox.feed(now: now)
-        feed.more = [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42)]
+        feed.more = [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42, group: "", waiting: 0)]
         var records = try FakeInboxHub.records(feed)
         // The replica holds records in no order of the feed's, and a record this build cannot read is skipped.
         records.folders.reverse()
@@ -24,12 +24,12 @@ final class HubTransportTests: XCTestCase {
 
         XCTAssertEqual(assembled.folders.map(\.id), feed.folders.sorted { ($0.position, $0.id) < ($1.position, $1.id) }.map(\.id))
         XCTAssertEqual(assembled.cards.map(\.id), feed.cards.map(\.id), "each folder's card_ids: the feed's own order")
-        XCTAssertEqual(assembled.more, [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42)])
+        XCTAssertEqual(assembled.more, [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42, group: "", waiting: 0)])
         let approvals = { (cards: [InboxCard]) in cards.filter { $0.folderID == DemoSeed.Inbox.approvalsID }.map(\.id) }
         XCTAssertEqual(approvals(assembled.cards), approvals(feed.cards), "Needs approval lists as the feed does")
 
-        // An older hub's folders list no card ids: inboxfeed.Limit's order — Needs approval's open entries, the
-        // pinned card, then newest first.
+        // An older hub's folders list no card ids: the transport falls back to its own order — Needs approval's
+        // open entries, the pinned card, then newest first (not the feed's Limit tiers).
         let unpositioned = InboxRecords(folders: try records.folders.map { payload in
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
             object["card_ids"] = nil
