@@ -47,7 +47,7 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
     private let price = RelayProduct(id: "relay", displayPrice: "$4.99")
 
     /// #1752: the relay took the purchase and the read after it failed. The row is finished, so `unconfirmed` holds nothing:
-    /// the press says it is subscribed (S26), and once closed the screen asks to check, never Subscribe.
+    /// the press says it is subscribed (S26), across a close and a reopen, until an answer settles it.
     func testAnEntitledPurchaseWhoseReadFailsIsBoughtNotConfirmed() async throws {
         let (bed, token) = try await registeredBed()
         let center = await started(bed)
@@ -64,11 +64,91 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         XCTAssertEqual(screen(center, product: price).primary?.action, .retryConfirm)
         center.screenClosed()
         await center.loadProduct()
-        XCTAssertEqual(screen(center).primary?.action, .refreshAccount, "reopened, it still sells nothing")
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed, "reopened, it is still S26")
 
         await center.recheck()
         XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
         XCTAssertEqual(screen(center).primary?.action, .done)
+        XCTAssertNil(center.pendingEntitlementSince)
+    }
+
+    /// An entitled press whose read failed: S26 pending, with a price loaded.
+    private func pendingS26(_ bed: AccountBed, _ token: UUID) async -> RelayAccountCenter {
+        bed.store.productResult = price
+        let center = await started(bed)
+        await center.loadProduct()
+        bed.sell(bed.row(token: token))
+        bed.fake.failNext("getAccountState", with: .unspecified)
+        await center.buy()
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed)
+        XCTAssertNotNil(center.pendingEntitlementSince)
+        return center
+    }
+
+    /// Review round 3: a move control while S26 is up. The relay's answer stands: the price, the Macs lapse, S26 goes.
+    func testAMoveControlSettlesAPendingEntitlement() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await pendingS26(bed, token)
+        let macs = targets(on: bed)
+
+        bed.emit(.control(kind: .subscriptionMoved, detail: ""))
+        try await bed.until("the move and its lapse") { center.phase == .moved && macs.relay.lapses == 1 }
+
+        XCTAssertEqual(center.phase, .moved)
+        XCTAssertEqual(center.purchase, .ready(price))
+        XCTAssertNil(center.pendingEntitlementSince)
+    }
+
+    /// Review round 3: a later read answers free while S26 is up: the price, S26 goes.
+    func testALaterFreeAnswerSettlesAPendingEntitlement() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await pendingS26(bed, token)
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "expired", for: .zero)
+
+        await center.refresh()
+
+        XCTAssertEqual(center.phase, .free(ended: true))
+        XCTAssertEqual(center.purchase, .ready(price))
+        XCTAssertNil(center.pendingEntitlementSince)
+    }
+
+    /// Review round 3: S26's **Try Again** whose read a newer one overtook, the newer still out: S26 stays.
+    func testATryAgainOvertakenStaysS26() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await pendingS26(bed, token)
+        bed.http.holdReads()
+        let tryAgain = Task { await center.retryConfirm() }
+        try await bed.until("the Try Again's read in flight") { bed.http.heldReads == 1 }
+        let newer = Task { await center.refresh() }
+        try await bed.until("the newer read in flight") { bed.http.heldReads == 2 }
+
+        bed.http.releaseFirstRead()
+        await tryAgain.value
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed)
+
+        bed.http.releaseReads()
+        await newer.value
+        XCTAssertEqual(center.purchase, .done)
+        XCTAssertNil(center.pendingEntitlementSince)
+    }
+
+    /// Review round 3: settled to Done, then a free answer: the price, and nothing pending brings S26 back.
+    func testASettledEntitlementLeavesNothingPending() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await pendingS26(bed, token)
+        await center.recheck()
+        XCTAssertEqual(center.purchase, .done)
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "expired", for: .zero)
+
+        await center.refresh()
+        XCTAssertEqual(center.purchase, .ready(price))
+        bed.fake.failNext("getAccountState", with: .unspecified)
+        await center.refresh()
+        center.screenClosed()
+        await center.loadProduct()
+
+        XCTAssertNil(center.pendingEntitlementSince)
+        XCTAssertEqual(center.purchase, .ready(price))
     }
 
     /// Review round 1: a newer read overtook the press's read. The press is not done and sells nothing; the newer paying
@@ -88,6 +168,9 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         await buy.value
         XCTAssertEqual(center.purchase, .boughtNotConfirmed)
         XCTAssertNotEqual(screen(center).primary?.action, .subscribe)
+        center.screenClosed()
+        await center.loadProduct()
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed, "closed and reopened before the newer read: still S26")
 
         bed.http.releaseReads()
         await newer.value
@@ -163,13 +246,14 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         let pass = center.foreground()
         try await bed.until("the pass's read in flight") { bed.http.heldReads == 1 }
         let recheck = Task { await center.recheck() }
-        await Task.yield()
+        try await bed.until("Retry joined the pass") { center.passJoins == 1 }
         bed.fake.failNext("getAccountState", with: .unspecified)
         bed.http.releaseReads()
         await pass?.value
         await recheck.value
 
         XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+        XCTAssertEqual(bed.reads, 2, "the joined pass's failed read, then one more")
     }
 
     /// Review round 1: **Retry** is the foreground's pass, so a renewal a failed pass left unsent goes before the answer
