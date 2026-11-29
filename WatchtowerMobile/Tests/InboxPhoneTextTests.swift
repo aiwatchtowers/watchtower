@@ -40,7 +40,7 @@ final class InboxPhoneTextTests: XCTestCase {
         XCTAssertEqual(InboxPhoneText.later, "Later")
         XCTAssertEqual(InboxPhoneText.markAsRead, "Mark as Read")
         XCTAssertEqual(InboxPhoneText.historyHeader, "History")
-        XCTAssertEqual(InboxPhoneText.openOnTheMac, "Open on the Mac")
+        XCTAssertEqual(InboxTowerText.openOnTower(.mac), "Open on the Mac")
         XCTAssertEqual(InboxPhoneText.nothingForThisDay, "Nothing for this day.")
         let at = now.addingTimeInterval(-7_200)
         XCTAssertEqual(

@@ -242,3 +242,11 @@ enum ChatText {
         host == .mac ? "Too long for the phone. Open it on your Mac." : "Too long for the phone. Open it on your tower."
     }
 }
+
+/// The Inbox's lines that send the owner to the hub: "the Mac" on a Mac hub, "your tower" on a server (#1783).
+enum InboxTowerText {
+    /// A brief History day the phone cannot open: past the 7 the hub keeps, or its record missing.
+    static func openOnTower(_ host: TowerHost) -> String {
+        host == .mac ? "Open on the Mac" : "Open on your tower"
+    }
+}

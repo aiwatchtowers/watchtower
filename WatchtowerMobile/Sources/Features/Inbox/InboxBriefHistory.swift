@@ -5,7 +5,8 @@ import WatchtowerInterface
 /// The brief's History on the phone (Inbox redesign spec §1 "Brief history", C7, mockup final.html §5): the days of
 /// `legacy.history`, a page at most, newest first. The hub carries only the root feed, so a past day opens only
 /// from its `inbox_brief_day-<date>` record, which it keeps for the 7 newest; a later day, or one whose record is
-/// missing, shows its title and "Open on the Mac" and is no link. There is no Older… on the phone.
+/// missing, shows its title and "Open on the Mac" ("Open on your tower" on a server hub) and is no link. There is no
+/// Older… on the phone.
 struct InboxBriefHistory: Equatable {
     /// The days the hub keeps for the phone (Go's `PhoneBriefDays`).
     static let phoneDays = 7
@@ -21,23 +22,21 @@ struct InboxBriefHistory: Equatable {
         let unread: Bool
         /// It opens from its record (`InboxRoute.briefDay`).
         let opens: Bool
+        /// "Open on the Mac" ("Open on your tower") on a day the phone cannot open.
+        let note: String?
 
         var id: String { date }
-
-        /// "Open on the Mac" on a day the phone cannot open.
-        var note: String? {
-            opens ? nil : InboxPhoneText.openOnTheMac
-        }
     }
 
     let days: [Day]
 
-    /// `recorded`: the dates the hub keeps a record for.
-    init(card: InboxCard, recorded: Set<String>) {
+    /// `recorded`: the dates the hub keeps a record for; `host`: the hub's kind, named in a closed day's note.
+    init(card: InboxCard, recorded: Set<String>, host: TowerHost = .mac) {
         days = (card.legacy?.history ?? []).prefix(Self.listed).enumerated().map { index, day in
-            Day(
-                date: day.date, label: Self.label(day.date), title: day.title, unread: day.unread,
-                opens: index < Self.phoneDays && recorded.contains(day.date)
+            let opens = index < Self.phoneDays && recorded.contains(day.date)
+            return Day(
+                date: day.date, label: Self.label(day.date), title: day.title, unread: day.unread, opens: opens,
+                note: opens ? nil : InboxTowerText.openOnTower(host)
             )
         }
     }

@@ -107,7 +107,7 @@ struct InboxCardDetailView: View {
             }
             content(model)
             if model.card.legacy?.kind == .morningBrief {
-                InboxBriefHistorySection(history: InboxBriefHistory(card: model.card, recorded: Set(center.briefDays.keys)))
+                InboxBriefHistorySection(history: InboxBriefHistory(card: model.card, recorded: Set(center.briefDays.keys), host: inputs.host))
                     .id(Self.historyAnchor)
             }
         }

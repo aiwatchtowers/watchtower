@@ -182,8 +182,6 @@ enum InboxPhoneText {
     static let markAsRead = "Mark as Read"
     /// The brief screen's History header.
     static let historyHeader = "History"
-    /// A History day the phone cannot open: past the 7 the hub keeps, or its record missing.
-    static let openOnTheMac = "Open on the Mac"
     /// A past brief day whose record the hub deleted while it was open.
     static let nothingForThisDay = "Nothing for this day."
 }

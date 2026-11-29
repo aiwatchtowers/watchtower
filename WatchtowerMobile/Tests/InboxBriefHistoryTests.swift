@@ -80,6 +80,9 @@ final class InboxBriefHistoryTests: XCTestCase {
 
         // More than a page from an older hub still lists 30.
         XCTAssertEqual(InboxBriefHistory(card: dayCardWithHistory(history(35)), recorded: []).days.count, 30)
+        // A server hub is named as the tower, never "the Mac".
+        let server = InboxBriefHistory(card: try brief(center), recorded: Set(center.briefDays.keys), host: .server(device: nil))
+        XCTAssertEqual(server.days.compactMap(\.note).first, "Open on your tower")
     }
 
     private func dayCardWithHistory(_ days: [BriefDay]) -> InboxCard {
