@@ -165,7 +165,6 @@ extension DemoSeed {
         struct PlanRow {
             let id: Int64
             let title: String
-            let note: String
             let start: Date
             let done: Bool
         }
@@ -175,33 +174,31 @@ extension DemoSeed {
             let day = calendar.startOfDay(for: now)
             let at = { (hour: Int, minute: Int) in day.addingTimeInterval(TimeInterval(hour * 3_600 + minute * 60)) }
             let plan = [
-                PlanRow(id: 401, title: "Review ACME-412 fix", note: "", start: at(9, 0), done: true),
-                PlanRow(id: 402, title: "Standup", note: "", start: at(9, 30), done: true),
-                PlanRow(id: 403, title: "Sign off the 2.0 checklist", note: "from Waiting for me", start: at(11, 0), done: false),
-                PlanRow(id: 404, title: "1:1 with colleague B", note: "calendar", start: at(14, 0), done: false)
+                PlanRow(id: 401, title: "Review ACME-412 fix", start: at(9, 0), done: true),
+                PlanRow(id: 402, title: "Standup", start: at(9, 30), done: true),
+                PlanRow(id: 403, title: "Sign off the 2.0 checklist", start: at(11, 0), done: false),
+                PlanRow(id: 404, title: "1:1 with colleague B", start: at(14, 0), done: false)
             ]
+            // As Go's day card carries them: the items with no subtitle, the rows as `inboxlegacy.Project` draws them
+            // ("✓ " on a done one), and each item's row facts — shown, never waiting, titled (`planItemFacts`).
             let items = plan.map {
                 LegacyItem(
-                    refKind: .planItem, id: $0.id, title: $0.title, subtitle: $0.note, preview: "", stamp: stamp($0.start), end: "",
+                    refKind: .planItem, id: $0.id, title: $0.title, subtitle: "", preview: "", stamp: stamp($0.start), end: "",
                     unread: false, high: false, stopped: false, done: $0.done, date: ""
                 )
             }
             let rows: [[String: Any]] = plan.map { item in
-                var row: [String: Any] = ["title": (item.done ? "✓ " : "") + item.title, "link": "", "actions": [],
-                                          "ref": ["kind": "plan_item", "id": item.id]]
-                if !item.note.isEmpty { row["subtitle"] = item.note }
-                if item.done { row["tone"] = "success" }
-                return row
+                ["title": (item.done ? "✓ " : "") + item.title, "actions": [], "ref": ["kind": "plan_item", "id": item.id]]
             }
             let blocks: [[String: Any]] = [
                 ["type": "heading", "text": "Plan · 2 of 4", "level": 2],
-                list(rows: rows, empty: "Nothing planned"),
+                list(rows: rows),
                 ["type": "heading", "text": "Attention", "level": 2],
                 ["type": "text", "markdown": "Release 2.0 tag waits on your sign-off; the docs link is the only red item."]
             ]
             return card(
                 brief, rootID, .legacy, InboxText.legacyBriefTitle, source: "Plan: 2 of 4 done", at: at(8, 2), unread: true,
-                blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false, title: $0.title, subtitle: $0.note) },
+                blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false, title: $0.title) },
                 legacy: LegacySection(
                     kind: .morningBrief, items: items, attention: [], history: briefHistory(now: now), historyMore: false,
                     dayTitle: "2 meetings · 1 urgent"

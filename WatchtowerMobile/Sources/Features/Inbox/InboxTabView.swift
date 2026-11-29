@@ -393,12 +393,15 @@ struct InboxListView: View {
     }
 
     private func swipeRow(_ row: InboxPhoneRow, _ card: InboxCardModel) -> some View {
-        let state = InboxSwipeActions.state(InboxSwipeActions.pressRows(row.entry, card: card), center: center)
-        // A blocked row's table swipes are off; its trailing edge (and menu) holds the way out.
-        let recovery = InboxSwipeActions.recovery(state)
-        let leading = recovery == nil ? swipes(InboxSwipeActions.leading(row.entry, card: card), row, card) : []
-        let trailing = recovery.map { recovery in [SwipeAction(title: recovery.title, tone: .blue) { recover(recovery) }] }
-            ?? swipes(InboxSwipeActions.trailing(row.entry, card: card), row, card)
+        let pressRows = InboxSwipeActions.pressRows(row.entry, card: card)
+        let state = InboxSwipeActions.state(pressRows, center: center)
+        // A blocked row's table swipes are off; its trailing edge (and menu) holds the way out, if it has one.
+        let recovery = InboxSwipeActions.recovery(state, awaitsCard: pressRows.contains { center.awaitingFeed[$0] != nil })
+        let blocked = state.isPressBusy || state == .unknown || state?.isUndelivered == true
+        let leading = blocked ? [] : swipes(InboxSwipeActions.leading(row.entry, card: card), row, card)
+        let trailing = blocked
+            ? recovery.map { recovery in [SwipeAction(title: recovery.title, tone: .blue) { recover(recovery, rows: pressRows) }] } ?? []
+            : swipes(InboxSwipeActions.trailing(row.entry, card: card), row, card)
         return SwipeRow(leading: leading, trailing: trailing, revealed: revealed[row.id]) {
             NavigationLink(value: row.route) {
                 PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems(pressed: state), time: row.time, detail: row.detail)
@@ -432,9 +435,9 @@ struct InboxListView: View {
         }
     }
 
-    private func recover(_ recovery: InboxRowRecovery) {
+    private func recover(_ recovery: InboxRowRecovery, rows: [String]) {
         switch recovery {
-        case .refresh: Task { await center.refresh() }
+        case .refresh: Task { await center.refresh(rows: rows) }
         case let .retry(_, retry): Task { await center.retry(retry) }
         }
     }

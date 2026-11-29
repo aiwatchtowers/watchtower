@@ -1,9 +1,13 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -531,4 +535,65 @@ func TestInboxSource_SoftNudgesWaitForTheSoftAge(t *testing.T) {
 	cycle(0, "30 s later")
 	at(61 * time.Second)
 	cycle(PhoneBriefDays, "past the soft age")
+}
+
+// updateBriefDayRecord rewrites testdata/inbox_brief_day_record.json, the
+// phone's production-shaped past brief day (WatchtowerMobile
+// InboxBriefHistoryTests decodes it).
+var updateBriefDayRecord = flag.Bool("update-brief-day", false, "rewrite testdata/inbox_brief_day_record.json")
+
+// TestInboxSource_BriefDayRecordCarriesPlanItemFacts (#2427 Task 14): a past
+// day's inbox_brief_day record carries its plan items' row facts (shown,
+// never waiting, titled), so the phone's rows and row screen open on real
+// data; the record is pinned as the phone's fixture.
+func TestInboxSource_BriefDayRecordCarriesPlanItemFacts(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 2)
+	exec(t, d, `INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-15', '2026-11-15T07:00:00Z')`)
+	exec(t, d, `INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, start_time, status, order_index)
+		VALUES (401, 1, 'timeblock', 'manual', 'Standup', '2026-11-15T09:30:00Z', 'done', 1)`)
+	exec(t, d, `INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index)
+		VALUES (402, 1, 'backlog', 'manual', 'Sign off the checklist', 'pending', 2)`)
+	srcs := InboxSource(dbFeed(d), func() time.Time { return now })
+	checkInboxSources(t, srcs)
+	kindItems(t, srcs[0])
+	kindItems(t, srcs[1])
+	record := kindItems(t, srcs[2])["2026-11-15"]
+	var c api.Card
+	if err := json.Unmarshal(record, &c); err != nil {
+		t.Fatalf("the day's record %s: %v", record, err)
+	}
+	var facts []string
+	for _, f := range c.RefFacts {
+		facts = append(facts, fmt.Sprintf("%s:%d open=%v waits=%v %q", f.Kind, f.ID, f.Open, f.Waits, f.Title))
+	}
+	want := `[plan_item:401 open=true waits=false "Standup" plan_item:402 open=true waits=false "Sign off the checklist"]`
+	if fmt.Sprint(facts) != want {
+		t.Fatalf("facts %v, want %s", facts, want)
+	}
+	if !strings.Contains(c.Blocks, `"plan_item"`) {
+		t.Errorf("the record's document names no plan_item row: %s", c.Blocks)
+	}
+	const golden = "testdata/inbox_brief_day_record.json"
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, record, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	pretty.WriteByte('\n')
+	if *updateBriefDayRecord {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, pretty.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want2, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("%v (run with -update-brief-day)", err)
+	}
+	if !bytes.Equal(want2, pretty.Bytes()) {
+		t.Errorf("%s is stale (run with -update-brief-day):\n%s", golden, pretty.Bytes())
+	}
 }

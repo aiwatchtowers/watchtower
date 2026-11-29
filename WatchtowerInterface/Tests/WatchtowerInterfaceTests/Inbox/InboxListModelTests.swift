@@ -143,7 +143,7 @@ final class InboxListModelTests: XCTestCase {
                 $0.triggerType = "mention"
             },
             Fix.ref(.inboxItem, 8) {
-                $0.title = "partner@example.com — Contract renewal"
+                $0.title = "partner@example.com — Q1 · budget"
                 $0.subtitle = "Need your answer this week"
                 $0.triggerType = "email_received"
             }
@@ -152,7 +152,8 @@ final class InboxListModelTests: XCTestCase {
         let feed = Fix.feed(folders: [Fix.root], cards: [card])
         for platform in [Platform.phone, .mac] {
             let entries = try XCTUnwrap(try model(feed, platform: platform).groups.first?.entries)
-            XCTAssertEqual(entries.map(\.title), ["Colleague A in #release-acme", "partner@example.com — Contract renewal"])
+            XCTAssertEqual(entries.map(\.title), ["Colleague A in #release-acme", "partner@example.com — Q1 · budget"],
+                           "a mail subject with \" · \" stays whole too")
             XCTAssertEqual(entries.map(\.detail), ["Can you look at the release review before tonight?", "Need your answer this week"])
             XCTAssertEqual(entries.map(\.meta), ["Slack", "Mail"], "no age on a ref row")
         }

@@ -132,18 +132,122 @@ final class InboxBriefHistoryTests: XCTestCase {
         XCTAssertEqual(InboxBriefHistory.date(of: past.id), "2026-11-27")
     }
 
-    /// A plan item opened from a past day resolves its card through the day's record, as the day's screen does:
-    /// it does not leave at once.
+    /// A past day's `inbox_brief_day` record exactly as the Go hub writes it (its golden,
+    /// `internal/hub/slices/sources/testdata/inbox_brief_day_record.json`).
+    private func goRecord() throws -> Data {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try Data(contentsOf: repo.appendingPathComponent("internal/hub/slices/sources/testdata/inbox_brief_day_record.json"))
+    }
+
+    /// On production data a plan item of a past day is a row: Go sends its facts, so the row opens through the day's
+    /// record, as the day's screen resolves it, and offers the plan item's Done / Not done — no leaving at once.
     func testARowOfAPastDayOpens() async throws {
-        let days = history(2)
         let hub = FakeInboxHub()
-        hub.publish(try feed(history: days), briefDays: [dayCard(days[0].date)])
+        hub.publish(Seed.feed(now: now), rawBriefDays: [try goRecord()])
         let center = try await startedInboxCenter(hub)
         try await pollBounded({ center.briefDays.count == 1 }, "the brief days read")
-        let cardID = InboxBriefHistory.cardID(days[0].date)
-        let found = InboxRowDetailView.found(center: center, cardID: cardID, rowKey: "plan_item:401", grants: .all, now: now)
-        XCTAssertEqual(found?.row.facts.id, 401)
-        XCTAssertEqual(found?.card.id, cardID)
+        let cardID = InboxBriefHistory.cardID("2026-11-15")
+        let day = try XCTUnwrap(center.card(cardID))
+        let model = InboxCardModel(card: day, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        XCTAssertEqual(model.refRows.map(\.key), ["plan_item:401", "plan_item:402"], "Go sends the items' facts")
+        XCTAssertEqual(model.refRows.map(\.menu), [[.check, .uncheck], [.check, .uncheck]])
+        XCTAssertTrue(day.refFacts.allSatisfy { !$0.waits }, "a brief day waits on nothing")
+        let found = InboxRowDetailView.found(center: center, cardID: cardID, rowKey: "plan_item:402", grants: .all, now: now)
+        XCTAssertEqual(found?.row.facts.title, "Sign off the checklist")
         XCTAssertNil(InboxRowDetailView.found(center: center, cardID: cardID, rowKey: "plan_item:999", grants: .all, now: now))
+    }
+
+    /// The demo's brief carries what Go's day card carries: each plan item's facts shown, never waiting, titled.
+    func testTheDemoBriefCarriesWhatGoSends() throws {
+        let go = try JSONDecoder().decode(InboxCard.self, from: try goRecord())
+        let demo = Seed.legacyBrief(now: now)
+        for (facts, item) in [(go.refFacts, go.legacy?.items ?? []), (demo.refFacts, demo.legacy?.items ?? [])] {
+            XCTAssertEqual(facts.map(\.id), item.map(\.id))
+            XCTAssertEqual(facts.map(\.title), item.map(\.title))
+            XCTAssertTrue(facts.allSatisfy { $0.kind == .planItem && $0.open && !$0.waits && $0.subtitle.isEmpty })
+            XCTAssertTrue(item.allSatisfy { $0.subtitle.isEmpty })
+        }
+    }
+
+    // MARK: - Reading the brief days
+
+    /// A center whose brief days come from `read`, called off the main actor.
+    private func center(briefDays read: @escaping @Sendable () throws -> [Data]) -> InboxCenter {
+        let none: @Sendable () throws -> InboxRecords = { InboxRecords() }
+        let refuse: HubTransport.Enqueue = { _ in throw CancellationError() }
+        return InboxCenter(transport: HubTransport(records: none, briefDays: read, enqueue: refuse))
+    }
+
+    private func encoded(_ dates: String...) throws -> [Data] {
+        try dates.map { try JSONEncoder().encode(dayCard($0)) }
+    }
+
+    /// Two reads overlap and the older ends last: only the newer applies.
+    func testOnlyTheNewestBriefDayReadApplies() async throws {
+        let older = try encoded("2026-11-27", "2026-11-26")
+        let newer = try encoded("2026-11-27")
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let calls = Counter()
+        let center = center {
+            if calls.next() == 1 {
+                entered.signal()
+                gate.wait()
+                return older
+            }
+            return newer
+        }
+        let first = Task { await center.reloadBriefDays() }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                entered.wait()
+                done.resume()
+            }
+        }
+        await center.reloadBriefDays()
+        XCTAssertEqual(Set(center.briefDays.keys), ["2026-11-27"])
+        gate.signal()
+        await first.value
+        XCTAssertEqual(Set(center.briefDays.keys), ["2026-11-27"], "the older read ended last: dropped")
+        XCTAssertEqual(center.briefDayReads, 1)
+    }
+
+    /// A read that fails keeps the days and is tried again on the next feed read; a read that finds none deletes them.
+    func testAFailedBriefDayReadIsNotAnEmptyOne() async throws {
+        let hub = FakeInboxHub()
+        let days = history(2)
+        hub.publish(try feed(history: days), briefDays: [dayCard(days[0].date), dayCard(days[1].date)])
+        let center = try await startedInboxCenter(hub)
+        try await pollBounded({ center.briefDays.count == 2 }, "the brief days read")
+
+        hub.fail(true)
+        var reads = center.briefDayReads
+        center.receive(InboxReplicaSnapshot(briefDayVersion: 2))
+        try await pollBounded({ center.briefDayReads > reads }, "the failed read")
+        XCTAssertEqual(center.briefDays.count, 2, "a failed read deletes nothing")
+
+        hub.fail(false)
+        hub.publish(try feed(history: days), briefDays: [dayCard(days[0].date)])
+        center.cardsPublished()
+        try await pollBounded({ center.briefDays.count == 1 }, "retried with the next feed read")
+
+        hub.publish(try feed(history: days))
+        reads = center.briefDayReads
+        center.receive(InboxReplicaSnapshot(briefDayVersion: 3))
+        try await pollBounded({ center.briefDayReads > reads }, "the empty read")
+        XCTAssertTrue(center.briefDays.isEmpty, "a read that finds none deletes them")
+    }
+}
+
+/// A thread-safe call counter.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func next() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
     }
 }

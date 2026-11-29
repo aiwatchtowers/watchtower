@@ -134,6 +134,11 @@ final class InboxCenter {
     @ObservationIgnored private var settled: Set<String> = []
     /// Feeds applied so far (tests wait on it).
     @ObservationIgnored private(set) var reads = 0
+    /// Brief-day reads applied so far (tests wait on it), and the newest one started.
+    @ObservationIgnored private(set) var briefDayReads = 0
+    @ObservationIgnored private var briefDayGeneration = 0
+    /// The last brief-day read failed: the next feed read or Refresh tries again.
+    @ObservationIgnored private var briefDaysFailed = false
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "InboxCenter")
 
     /// `link` is the client's way to the hub, `transport` itself unless a test drops it.
@@ -225,21 +230,49 @@ final class InboxCenter {
         }
     }
 
-    /// The past brief days, read off the main actor.
+    /// The past brief days, read off the main actor. Only the newest read applies (one started later supersedes
+    /// it, whichever ends first). A read that fails keeps the days as they were and is tried again on the next feed
+    /// read or Refresh; a read that finds none deletes them.
     func reloadBriefDays() async {
+        briefDayGeneration += 1
+        let generation = briefDayGeneration
         let transport = transport
-        briefDays = await Task.detached { transport.briefDays() }.value
+        let result = await Task.detached { Result { try transport.briefDays() } }.value
+        guard generation == briefDayGeneration else { return }
+        briefDayReads += 1
+        switch result {
+        case let .success(days):
+            briefDays = days
+            briefDaysFailed = false
+        case .failure:
+            briefDaysFailed = true
+        }
     }
 
     /// Didn't confirm's Refresh (also a row's, while a press on it seems stuck): the unconfirmed presses forgotten
     /// (the owner looks first, then may press again), a read's wait dropped, and the feed again.
     func refresh() async {
-        answered = answered.filter { $0.value.state != .unknown }
-        awaitingFeed = [:]
-        for row in actions where row.state == .failed && row.reason == .outcomeUnknown {
+        await refresh { _ in true }
+    }
+
+    /// A row's own Refresh (`InboxRowRecovery.refresh`): the unconfirmed presses and read waits of `rows` alone
+    /// forgotten — never another row's Didn't confirm —, then the feed again.
+    func refresh(rows: [String]) async {
+        let rows = Set(rows)
+        await refresh { rows.contains($0) }
+    }
+
+    private func refresh(where forgets: (String) -> Bool) async {
+        answered = answered.filter { $0.value.state != .unknown || !forgets(InboxPress.row(of: $0.value.request)) }
+        awaitingFeed = awaitingFeed.filter { !forgets($0.key) }
+        let unknown = actions.filter { row in
+            row.state == .failed && row.reason == .outcomeUnknown && InboxPress.row(of: row).map(forgets) ?? false
+        }
+        for row in unknown {
             dismissRow(row.id)
         }
-        actions.removeAll { $0.state == .failed && $0.reason == .outcomeUnknown }
+        actions.removeAll { row in unknown.contains { $0.id == row.id } }
+        if briefDaysFailed { Task { await reloadBriefDays() } }
         await reload()
     }
 
@@ -253,6 +286,7 @@ final class InboxCenter {
         }
         settleReads(feed, published: published)
         self.feed = feed
+        if briefDaysFailed { Task { [weak self] in await self?.reloadBriefDays() } }
     }
 
     /// Each awaited read against `feed`: settled when its card reads as read, is gone or was redrawn; counted when
@@ -367,7 +401,9 @@ final class InboxCenter {
         // `InboxHiddenRows.isHidden(card:)` resolves the card through its target, feed read or not.
         if InboxPress.hides(request) {
             hidden.hideOnOK(row)
-        } else if request.verb == .read, !already, let card = feed?.cards.first(where: { $0.id == request.target }), card.unread {
+        } else if request.verb == .read, !already, let card = feed?.cards.first(where: { $0.id == request.target }), card.unread,
+                  card.contentHash == request.params.contentHash {
+            // Only on the version it marked: a card redrawn before the answer is a new row, not this press's.
             awaitingFeed[row] = AwaitingRead(request: request, contentHash: card.contentHash)
         }
     }

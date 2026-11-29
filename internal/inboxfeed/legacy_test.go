@@ -545,3 +545,47 @@ func TestLegacy_OmitMacOnlyLeavesTheJournalOutBeforeTheLimit(t *testing.T) {
 		t.Errorf("phone more %+v, want %+v", got.More, want.More)
 	}
 }
+
+// A brief day's plan items carry their row facts (#2427 Task 14): each item
+// shown, never waiting, with its title, in item order — the phone's rows
+// and row screen read them as on any card; a past day reached through Day
+// carries them too, and the root counts nothing for them.
+func TestLegacy_BriefPlanItemsCarryRowFacts(t *testing.T) {
+	seed := []string{
+		"INSERT INTO briefings (id, user_id, date, created_at) VALUES (1, 'U1', '2026-11-16', '2026-11-16T08:00:00Z')",
+		"INSERT INTO briefings (id, user_id, date, created_at) VALUES (2, 'U1', '2026-11-15', '2026-11-15T08:00:00Z')",
+		"INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-16', '2026-11-16T07:00:00Z')",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index) " +
+			"VALUES (1, 1, 'timeblock', 'manual', 'Standup', 'done', 1)",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index) " +
+			"VALUES (2, 1, 'backlog', 'manual', 'Sign off', 'pending', 2)",
+		"INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (2, 'U1', '2026-11-15', '2026-11-15T07:00:00Z')",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index) " +
+			"VALUES (3, 2, 'backlog', 'manual', 'Write notes', 'pending', 1)",
+	}
+	type item struct {
+		id    int64
+		title string
+	}
+	want := func(items ...item) string {
+		out := make([]api.RefFacts, 0, len(items))
+		for _, it := range items {
+			out = append(out, api.RefFacts{Kind: api.RefPlanItem, ID: it.id, Open: true, Title: it.title})
+		}
+		return fmt.Sprint(out)
+	}
+	feed := buildFeed(t, seed, Options{})
+	today := cardByID(t, feed, "brief-2026-11-16")
+	if got := fmt.Sprint(today.RefFacts); got != want(item{1, "Standup"}, item{2, "Sign off"}) {
+		t.Fatalf("today's facts %s", got)
+	}
+	for _, f := range feed.Folders {
+		if f.Kind == api.FolderRoot && f.Waiting != 0 {
+			t.Errorf("root waits %d: plan items never wait", f.Waiting)
+		}
+	}
+	past := buildFeed(t, seed, Options{Day: "2026-11-15"})
+	if got := fmt.Sprint(cardByID(t, past, "brief-2026-11-15").RefFacts); got != want(item{3, "Write notes"}) {
+		t.Fatalf("a past day's facts %s", got)
+	}
+}

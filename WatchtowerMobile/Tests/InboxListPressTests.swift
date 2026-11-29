@@ -229,9 +229,40 @@ final class InboxListPressTests: XCTestCase {
         XCTAssertNil(InboxSwipeActions.state(rows, center: center), "two publishes still draw it unread: the hub wins")
     }
 
-    func testRefreshDropsTheWait() async throws {
-        let (center, _, rows) = try await appliedRead()
-        await center.refresh()
-        XCTAssertNil(InboxSwipeActions.state(rows, center: center), "the row's Refresh is a way out")
+    /// A row's Refresh clears that row alone: its read wait goes, another row's Didn't confirm stays.
+    func testRowRefreshLeavesAnotherRowsDidntConfirm() async throws {
+        let (center, hub, rows) = try await appliedRead()
+        let feed = Seed.feed(now: now)
+        let card = try XCTUnwrap(feed.cards.first { $0.id == Seed.waitingForMe })
+        let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let ping = try XCTUnwrap(model.refRows.first { $0.facts.id == 301 })
+        let reply = Task { await InboxReplySheet.send("On it", center: center, cardID: card.id, row: ping) }
+        try await pollBounded({ hub.requests.count == 2 }, "the reply queued")
+        hub.transport.settle(actionID: "act-2", .unknown)
+        await reply.value
+        XCTAssertEqual(center.rowState(ping.key), .unknown, "the reply's Didn't confirm")
+
+        await center.refresh(rows: rows)
+        XCTAssertNil(InboxSwipeActions.state(rows, center: center), "the read's own Refresh drops its wait")
+        XCTAssertEqual(center.rowState(ping.key), .unknown, "another row's Didn't confirm is never forgotten by it")
+    }
+
+    /// The card was redrawn (a new hash, still unread) before the read's answer came: the wait would hang on a version
+    /// the press never marked, so none is kept and the new row is not busy.
+    func testARedrawnCardBeforeTheAnswerIsNotBusy() async throws {
+        let feed = Seed.feed(now: now)
+        let hub = FakeInboxHub(feed: feed)
+        addTeardownBlock { withExtendedLifetime(hub) {} }
+        let center = try await startedInboxCenter(hub)
+        let (entry, model) = try roundup(feed)
+        guard case let .send(build)? = InboxSwipeActions.press(.markRead, entry, card: model, now: now) else {
+            return XCTFail("Mark as Read sends")
+        }
+        let press = Task { await center.press(build) }
+        try await pollBounded({ hub.requests.count == 1 }, "the read queued")
+        center.apply(self.feed { $0.contentHash = "hash-o205-v2" })
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        await press.value
+        XCTAssertNil(InboxSwipeActions.state(InboxSwipeActions.pressRows(entry, card: model), center: center))
     }
 }

@@ -110,12 +110,14 @@ enum InboxSwipeActions {
         rows.lazy.compactMap(center.rowState).first
     }
 
-    /// A blocked row's recovery (`InboxRowRecovery`), from its own press state: Refresh while a press goes or
-    /// could not be confirmed, the named Retry when it was not delivered; nil when the row's swipes are live (a
-    /// refusal included: a new press supersedes it).
-    static func recovery(_ state: InboxRowState?) -> InboxRowRecovery? {
+    /// A blocked row's recovery (`InboxRowRecovery`), from its own press state: Refresh when a press could not be
+    /// confirmed or a read the hub applied still waits for its card (`awaitsCard`), the named Retry when it was not
+    /// delivered. Nil when the row's swipes are live (a refusal included: a new press supersedes it), and for a
+    /// press still on its way — queued in the outbox while the Mac sleeps, which the outbox line explains.
+    static func recovery(_ state: InboxRowState?, awaitsCard: Bool) -> InboxRowRecovery? {
         switch state {
-        case .busy?, .unknown?: .refresh
+        case .busy?: awaitsCard ? .refresh : nil
+        case .unknown?: .refresh
         case let .refused(_, retry)? where state?.isUndelivered == true: .retry(title: state?.retryTitle ?? InboxText.retry, retry)
         case .refused?, nil: nil
         }

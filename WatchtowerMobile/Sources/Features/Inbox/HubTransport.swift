@@ -309,15 +309,15 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     }
 
     /// The past brief days the hub keeps for the phone, by date ("2026-11-27" of `brief-2026-11-27`). Records that
-    /// do not decode, or are not a day's card, are left out and logged; a replica that cannot be read is logged and
-    /// gives none.
-    func briefDays() -> [String: InboxCard] {
+    /// do not decode, or are not a day's card, are left out and logged. A replica that cannot be read is logged and
+    /// throws: a failed read is never an empty one (which deletes the days).
+    func briefDays() throws -> [String: InboxCard] {
         let payloads: [Data]
         do {
             payloads = try briefDayRecords()
         } catch {
             Self.logger.error("inbox brief days not read: \(String(describing: type(of: error)), privacy: .public)")
-            return [:]
+            throw error
         }
         var days: [String: InboxCard] = [:]
         for payload in payloads {

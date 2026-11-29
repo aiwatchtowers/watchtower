@@ -209,16 +209,19 @@ final class InboxSwipeActionsTests: XCTestCase {
         )
     }
 
-    /// A row whose press is stuck keeps a way out on the row: Refresh while it goes or could not be confirmed, the
-    /// named Retry of the same action when it was not delivered; a refusal leaves the table's swipes live.
+    /// A row whose press is stuck keeps a way out on the row: Refresh when it could not be confirmed or its read waits
+    /// for its card, the named Retry of the same action when it was not delivered; a press queued in the outbox has
+    /// none (its line explains it), and a refusal leaves the table's swipes live.
     func testBlockedRowOffersItsWayOut() {
         let done = ActRequest(requestID: "r", target: "o1", verb: .ref, params: ActParams(refKind: .inboxItem, refID: 7, refVerb: .resolve))
-        XCTAssertEqual(InboxSwipeActions.recovery(.busy(done)), .refresh)
-        XCTAssertEqual(InboxSwipeActions.recovery(.unknown), .refresh)
-        XCTAssertEqual(InboxSwipeActions.recovery(.refused("Not delivered", .outbox(actionID: "a1", done))),
+        XCTAssertNil(InboxSwipeActions.recovery(.busy(done), awaitsCard: false),
+                     "queued in the outbox (the Mac asleep): the outbox line explains it, no Refresh")
+        XCTAssertEqual(InboxSwipeActions.recovery(.busy(done), awaitsCard: true), .refresh, "a read the hub applied, its card not yet")
+        XCTAssertEqual(InboxSwipeActions.recovery(.unknown, awaitsCard: false), .refresh)
+        XCTAssertEqual(InboxSwipeActions.recovery(.refused("Not delivered", .outbox(actionID: "a1", done)), awaitsCard: false),
                        .retry(title: "Retry Done", .outbox(actionID: "a1", done)))
-        XCTAssertNil(InboxSwipeActions.recovery(.refused("Refused", .resend(done, dismiss: nil))))
-        XCTAssertNil(InboxSwipeActions.recovery(nil))
+        XCTAssertNil(InboxSwipeActions.recovery(.refused("Refused", .resend(done, dismiss: nil)), awaitsCard: false))
+        XCTAssertNil(InboxSwipeActions.recovery(nil, awaitsCard: false))
         XCTAssertEqual(InboxRowRecovery.refresh.title, "Refresh")
     }
 
