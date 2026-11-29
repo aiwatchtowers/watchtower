@@ -40,6 +40,16 @@ final class TerminalSpinnerVerbTests: XCTestCase {
         XCTAssertEqual(view.screenRowsText().flatMap(ClaudeSpinnerVerb.verb(in:)), "思考中…")
     }
 
+    /// After the pane narrows, a row is read only up to the screen's width.
+    func testRowsAreReadUpToTheScreenWidthAfterAResize() throws {
+        let view = view(String(repeating: "x", count: 40) + "\r\n")
+        let terminal = view.getTerminal()
+        let narrow = terminal.cols / 2
+        terminal.resize(cols: narrow, rows: terminal.rows)
+        let rows = try XCTUnwrap(view.screenRowsText())
+        XCTAssertTrue(rows.allSatisfy { $0.count <= narrow }, "\(rows.map(\.count))")
+    }
+
     func testCodexStatusLineGivesNoWord() {
         let view = view("• Working (3s • esc to interrupt)\r\n› ")
         XCTAssertNotNil(view.screenRowsText())

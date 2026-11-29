@@ -119,6 +119,14 @@ final class ClaudeSpinnerVerbTests: XCTestCase {
                        "Pondering…", "hint rows under the live box")
     }
 
+    /// A box with a spinner line under it was quoted in the output: the
+    /// bottom rows, not the rows above that box, hold the newer word.
+    func testABoxWithASpinnerUnderItIsNotTheLiveBox() {
+        let screen = ["✻ Stale… (1s · esc to interrupt)", ""] + promptBox.prefix(3) + ["", "✽ Noodling… (5s · esc to interrupt)"]
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: screen), "Noodling…")
+        XCTAssertEqual(ClaudeSpinnerVerb.verb(in: Array(screen.dropLast()) + ["✽ Noodling…"]), "Noodling…", "the bare form too")
+    }
+
     func testTranscriptLinesHigherUpAreNeverTheWord() {
         let transcript = [
             "✻ Stale… (1s · esc to interrupt)",

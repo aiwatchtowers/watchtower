@@ -308,9 +308,10 @@ extension TerminalCenter {
     /// while the session host's link is reconnecting or lost (`hostLinks`), or
     /// once the process no longer owns a live terminal (pid 0: not started, or
     /// another window took the run over, which reports neither an exit nor a
-    /// lost link): the screen is frozen then and must not name a later turn.
+    /// lost link), or once the run is not `.running` (it exited): the screen
+    /// is frozen then and must not name a later turn.
     func spinnerVerb(sessionID: Int64) -> String? {
-        guard hostLinks[sessionID] == nil, let process = processes[sessionID], process.pid != 0,
+        guard states[sessionID] == .running, hostLinks[sessionID] == nil, let process = processes[sessionID], process.pid != 0,
               let view = process.view as? PalettedTerminalView,
               let rows = view.screenRowsText() else { return nil }
         return ClaudeSpinnerVerb.verb(in: rows)
@@ -344,7 +345,8 @@ extension PalettedTerminalView {
     private func rowText(_ row: Int) -> String? {
         let terminal = getTerminal()
         guard let line = terminal.getLine(row: row) else { return nil }
-        let text = (0..<line.count).reduce(into: "") { text, col in
+        // A row can hold more cells than the screen is wide after a resize: only the shown columns count.
+        let text = (0..<min(line.count, terminal.cols)).reduce(into: "") { text, col in
             let cell = line[col]
             guard cell.width > 0 else { return }
             text.append(cell.getCharacter() == "\u{0}" ? " " : terminal.getCharacter(for: cell))

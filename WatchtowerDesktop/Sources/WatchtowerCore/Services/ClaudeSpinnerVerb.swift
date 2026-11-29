@@ -94,12 +94,15 @@ package enum ClaudeSpinnerVerb {
     /// The index of the live prompt box's top row: a border (`╭…`) or a
     /// rule (`───`) with the `>` prompt line right under it, whose bottom
     /// border (`╰…` or a rule) has at most `footerRows` non-blank rows after
-    /// it. nil when no box sits at the bottom of the screen.
+    /// it, none of them a spinner line (Claude Code draws its spinner above
+    /// the box, so a box with one under it was quoted in the output). nil
+    /// when no box sits at the bottom of the screen.
     private static func promptBoxTop(_ lines: [String]) -> Int? {
         lines.indices.dropLast().last { index in
             guard isBoxTop(lines[index]), isPromptLine(lines[index + 1]),
                   let bottom = lines[(index + 2)...].firstIndex(where: isBoxBottom) else { return false }
-            return lines[(bottom + 1)...].filter { !isBlank($0) }.count <= footerRows
+            let after = lines[(bottom + 1)...].filter { !isBlank($0) }
+            return after.count <= footerRows && !after.contains { verb(line: $0) != nil }
         }
     }
 

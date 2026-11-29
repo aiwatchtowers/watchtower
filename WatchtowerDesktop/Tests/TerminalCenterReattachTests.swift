@@ -727,6 +727,20 @@ final class TerminalCenterReattachTests: XCTestCase {
         hosted.detachFromHost()
     }
 
+    /// #2466 final round: a run that exited leaves its last frame on screen: no word.
+    func testSpinnerWordIsNoneOnceTheRunExited() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        view.feedOutput(Array("✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────\r\n".utf8)[...])
+        XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Pondering…")
+
+        try XCTUnwrap(transports.last).push(.json(.exit, SessionHostExit(code: 0)))
+        await hosted.settled()
+        XCTAssertEqual(center.states[row.id], .exited(0))
+        XCTAssertNil(center.spinnerVerb(sessionID: row.id), "the spinner is still drawn, the run is over")
+    }
+
     /// A Codex row gets no word from the view model's reader, whatever its screen shows.
     func testSpinnerWordIsNoneForANonClaudeSession() async throws {
         let row = try await sessionRow(kind: .codex)
