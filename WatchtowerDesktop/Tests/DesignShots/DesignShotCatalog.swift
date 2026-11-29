@@ -48,6 +48,13 @@ enum DesignShotCatalog {
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
+            // The pane chrome the Workbench and the Inbox share (#2427), each piece alone.
+            DesignShot(name: "kit-pane-header", size: NSSize(width: 640, height: 48)) {
+                AnyView(PaneChromeSample.header().shotFrame().detailBackground())
+            },
+            DesignShot(name: "kit-pane-strip", size: NSSize(width: 640, height: 34)) {
+                AnyView(PaneChromeSample.strip().shotFrame().detailBackground())
+            },
             DesignShot(name: "workbench-board-cards", size: NSSize(width: 480, height: 280)) {
                 AnyView(DesignShotFixtures.boardCards().padding(12).shotFrame().detailBackground())
             },

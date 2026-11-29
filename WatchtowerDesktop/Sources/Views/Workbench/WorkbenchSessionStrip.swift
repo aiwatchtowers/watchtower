@@ -14,10 +14,9 @@ struct WorkbenchSessionStrip: View {
     let sessionID: Int64
     let isSplit: Bool
     let isExpanded: Bool
-    @State private var hovered: String?
 
     var body: some View {
-        HStack(spacing: Spacing.regular) {
+        KitPaneStrip {
             WorkbenchSessionsMenu(vm: vm, project: project, slot: pane)
             if vm.crumbsPane(projectID: project.id) == pane {
                 // On a bench of several folders the session's folder leads (§6.5).
@@ -25,7 +24,7 @@ struct WorkbenchSessionStrip: View {
                 WorkbenchPlaceCrumb(vm: vm, project: project)
                 WorkbenchBranchCrumb(vm: vm, project: project)
             }
-            Spacer(minLength: Spacing.small)
+        } trailing: {
             SessionFromParentLink(vm: vm, projectID: project.id, sessionID: sessionID)
                 .layoutPriority(-1)
             if let watchman = vm.watchman, vm.session(sessionID, projectID: project.id)?.kind.isAgent == true {
@@ -47,10 +46,6 @@ struct WorkbenchSessionStrip: View {
                 WorkspacePaneButtons(vm: vm, project: project, pane: pane, isExpanded: isExpanded)
             }
         }
-        .font(.caption)
-        .controlSize(.small)
-        .padding(.horizontal, Spacing.regular)
-        .padding(.vertical, Spacing.tight)
     }
 
     /// What the mode button of a pane shows for a session: the mode it
@@ -76,9 +71,8 @@ struct WorkbenchSessionStrip: View {
     private func modeButton() -> some View {
         let layout = vm.layout(projectID: project.id)
         let (label, target) = Self.modeButton(pane: pane, sessionID: sessionID, layout: layout)
-        let view: WorkspaceView = target.isWorkchat ? .chat : .terminal
         let shownElsewhere = pane != target && layout.visiblePanes.contains(target)
-        return Toggle(isOn: Binding(
+        return KitStripToggle(label, isOn: Binding(
             get: { false },
             set: { _ in
                 if WorkspaceLayout.sessionID(of: pane) == sessionID {
@@ -89,12 +83,8 @@ struct WorkbenchSessionStrip: View {
                     }
                 }
             }
-        )) {
-            Label(label, systemImage: view.icon)
-        }
-        .toggleStyle(segmentStyle(label))
+        ), help: "Show this session's \(target.isWorkchat ? "Workchat" : "terminal") in this pane (⌃`)")
         .segmentCapsule()
-        .help("Show this session's \(target.isWorkchat ? "Workchat" : "terminal") in this pane (⌃`)")
         .disabled(shownElsewhere)
     }
 
@@ -104,7 +94,7 @@ struct WorkbenchSessionStrip: View {
     private func viewToggle(_ label: String, view: WorkspaceView) -> some View {
         let target: WorkspacePane = view == .report ? .sessionReport(sessionID) : .changes(sessionID)
         let visible = vm.layout(projectID: project.id).visiblePanes
-        return Toggle(isOn: Binding(
+        return KitStripToggle(label, isOn: Binding(
             get: { visible.contains(target) },
             set: { on in
                 if on {
@@ -113,18 +103,8 @@ struct WorkbenchSessionStrip: View {
                     vm.closePane(target, projectID: project.id)
                 }
             }
-        )) {
-            Label(label, systemImage: view.icon)
-        }
-        .toggleStyle(segmentStyle(label))
+        ), help: view == .report ? "Show this session's report beside its terminal" : WorkspaceView.changes.help)
         .segmentCapsule()
-        .help(view == .report ? "Show this session's report beside its terminal" : WorkspaceView.changes.help)
-    }
-
-    private func segmentStyle(_ label: String) -> SegmentedToggleStyle {
-        SegmentedToggleStyle(showsIcon: false, isHovered: hovered == label) { inside in
-            if inside { hovered = label } else if hovered == label { hovered = nil }
-        }
     }
 }
 
