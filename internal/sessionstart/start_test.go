@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +26,7 @@ import (
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionhosttest"
 )
 
 // world is a real in-process session-host on its own socket, a workspace
@@ -156,7 +156,7 @@ func (w *world) list() []sessionhost.SessionInfo {
 	return l
 }
 
-// reapAll kills every hosted process group and waits until each is gone.
+// reapAll kills every hosted process group and waits until the host reaped each.
 // droppingSocket is a host that cannot be reached: it hangs up on every
 // connection before Hello, so Ensure gives up without starting a host (an
 // absent socket would start one, on Linux through the real systemd-run).
@@ -181,26 +181,7 @@ func droppingSocket(t *testing.T) string {
 	return path
 }
 
-func (w *world) reapAll() {
-	c, err := sessionhost.Dial(context.Background(), w.socket)
-	if err != nil {
-		return
-	}
-	defer func() { _ = c.Close() }()
-	list, err := c.List(context.Background())
-	if err != nil {
-		return
-	}
-	for _, info := range list {
-		if info.Pid <= 0 || info.Exited {
-			continue
-		}
-		_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
-		for syscall.Kill(info.Pid, 0) == nil { // until the host reaped it
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-}
+func (w *world) reapAll() { sessionhosttest.ReapSessions(w.t, w.socket) }
 
 // launched waits until the host runs row and its stub is up (paste mode on).
 func (w *world) launched(row int64) sessionhost.SessionInfo {

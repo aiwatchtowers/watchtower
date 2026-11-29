@@ -61,8 +61,11 @@ func cliTreeStub(t *testing.T, name, version string) (bin string, grandchild fun
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			killed = append(killed, pid)
 		}
-		// Wait until both are gone (reaped by their parent or by init), so
-		// no stub outlives the test.
+		// Wait until both have exited, so no stub outlives the test. The
+		// stub is this process's child, reaped by the query's own goroutine
+		// (assertTreeDiesOnCancel waits for that query to end); the
+		// grandchild is init's. Exited, not reaped: a test that failed
+		// before the query ended must not hang here on a reap.
 		for _, pid := range killed {
 			proctest.WaitProcessExit(t, pid)
 		}

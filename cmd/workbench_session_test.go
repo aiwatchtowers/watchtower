@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -16,8 +15,8 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
-	"watchtower/internal/proctest"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionhosttest"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -39,20 +38,7 @@ func sessionHostForTest(t *testing.T) string {
 		_ = sessionhost.NewServer(sessionhost.Options{}).Serve(ctx, l)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	t.Cleanup(func() {
-		c, err := sessionhost.Dial(context.Background(), socket)
-		if err != nil {
-			return
-		}
-		defer func() { _ = c.Close() }()
-		list, _ := c.List(context.Background())
-		for _, info := range list {
-			if info.Pid > 0 && !info.Exited {
-				_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
-				proctest.WaitProcessExit(t, info.Pid)
-			}
-		}
-	})
+	t.Cleanup(func() { sessionhosttest.ReapSessions(t, socket) })
 	t.Setenv(sessionhost.SocketEnv, socket)
 	// The stub records its arguments and the first prompt it was handed
 	// (WATCHTOWER_FIRST_PROMPT) in args.txt beside the socket, then sleeps.

@@ -10,7 +10,8 @@ import (
 // WaitProcessExit blocks until pid has exited (a pidfd turns readable): a
 // process event, never a poll, and no timeout — a process that never ends is
 // go test -timeout's to report. Any visible pid works, not only a child of
-// the test. A pid already gone returns at once.
+// the test. It waits for the exit, not the reap: a zombie returns at once,
+// as does a pid already gone.
 func WaitProcessExit(t testing.TB, pid int) {
 	t.Helper()
 	fd, err := unix.PidfdOpen(pid, 0)

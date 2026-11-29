@@ -9,7 +9,8 @@ import (
 // WaitProcessExit blocks until pid has exited (kqueue NOTE_EXIT): a process
 // event, never a poll, and no timeout — a process that never ends is go test
 // -timeout's to report. Any visible pid works, not only a child of the test.
-// A pid already gone (or a zombie) returns at once.
+// It waits for the exit, not the reap: a zombie returns at once, as does a
+// pid already gone.
 func WaitProcessExit(t testing.TB, pid int) {
 	t.Helper()
 	kq, err := syscall.Kqueue()

@@ -5,12 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"testing"
 
 	"watchtower/internal/hub/wire"
-	"watchtower/internal/proctest"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionhosttest"
 	"watchtower/internal/sessionstart"
 )
 
@@ -38,20 +37,7 @@ func testSessionHost(t *testing.T) string {
 		cancel()
 		<-done
 	})
-	t.Cleanup(func() {
-		c, err := sessionhost.Dial(context.Background(), socket)
-		if err != nil {
-			return
-		}
-		defer func() { _ = c.Close() }()
-		list, _ := c.List(context.Background())
-		for _, info := range list {
-			if info.Pid > 0 && !info.Exited {
-				_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
-				proctest.WaitProcessExit(t, info.Pid) // not our child: a process event, not wait(2)
-			}
-		}
-	})
+	t.Cleanup(func() { sessionhosttest.ReapSessions(t, socket) })
 	return socket
 }
 
