@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -226,4 +227,66 @@ func TestBranchMerge_UnicodeWhitespaceInTheName(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The default branch's name is read byte for byte too (#2484 review round
+// 1): origin/HEAD naming release<NBSP> is not the branch "release" beside
+// it, so the merge check never measures against the wrong branch.
+func TestDefaultName_UnicodeWhitespaceIsKept(t *testing.T) {
+	dir := newFeatureRepo(t)
+	const name = "release\u00a0"
+	gitRun(t, dir, "branch", "release", "main")
+	gitRun(t, dir, "update-ref", "refs/remotes/origin/"+name, "feature")
+	gitRun(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+name)
+	repo := OpenRepository(context.Background(), dir, nil)
+	if repo.g.defaultName != name {
+		t.Fatalf("default %q, want %q", repo.g.defaultName, name)
+	}
+	if got := repo.g.baseName(); got != "origin/"+name {
+		t.Fatalf("base %q", got)
+	}
+}
+
+// A remote-tracking ref naming an annotated tag (no commit date) is kept by
+// name in the batch read and resolved on its own, as the per-branch read
+// resolves it: every read mode gives the same verdict, never "missing"
+// (#2484 review round 1).
+func TestBranchMerge_RefToATagObject(t *testing.T) {
+	dir := newFeatureRepo(t)
+	gitRun(t, dir, "tag", "-a", "-m", "t", "tg", "wt/open")
+	tag := strings.TrimSpace(gitOut(t, dir, "rev-parse", "tg"))
+	gitRun(t, dir, "update-ref", "refs/remotes/origin/tagged", tag)
+	ctx := context.Background()
+	var verdicts []BranchMerge
+	for _, refuse := range []func(args []string) bool{
+		func([]string) bool { return false },
+		func(args []string) bool {
+			return args[0] == "for-each-ref" && strings.Contains(strings.Join(args, " "), "ahead-behind")
+		},
+		func(args []string) bool { return args[0] == "for-each-ref" },
+	} {
+		run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
+			if n == "git" && len(args) > 0 && refuse(args) {
+				return nil, 128, os.ErrPermission
+			}
+			return ExecRunner(ctx, d, in, n, args...)
+		}
+		verdicts = append(verdicts, OpenRepositoryAgainst(ctx, dir, "feature", run).BranchMerge(ctx, "tagged"))
+	}
+	for _, v := range verdicts {
+		if v == BranchMissing || v != verdicts[2] {
+			t.Fatalf("verdicts %v (ahead-behind, merged lists, per branch), want the per-branch one in every mode", verdicts)
+		}
+	}
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir = dir
+	out, err := c.Output()
+	if err != nil {
+		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
+	}
+	return string(out)
 }

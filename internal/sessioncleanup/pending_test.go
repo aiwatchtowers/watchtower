@@ -535,7 +535,7 @@ func TestPending_RepositoryReplacedBeforeTheRecordIsRefused(t *testing.T) {
 func TestProj18_PendingBranchWithUnicodeWhitespaceIsJudged(t *testing.T) {
 	t.Parallel()
 	a := newRepoPassFixture(t)
-	merged, open := "worktree-agent 1 ", "worktree-agent\u00852 "
+	merged, open := "worktree-agent\u00a01\u2003", "worktree-agent\u00852\u00a0"
 	mergedRoot := a.mergedClaudeWork("agent-1", merged)
 	openRoot := a.claudeWorktree("agent-2", open)
 	a.commit(openRoot, "open.txt", "open work\n")
@@ -665,11 +665,12 @@ func TestExactTip_AbsenceAcrossRefStores(t *testing.T) {
 }
 
 // TestNoLooseRef_Shapes (#2484 case 3): what noLooseRef reads at a loose
-// ref's path, without git (so it runs whatever git the machine has). A
-// file or a symlink there is a ref git could not read: an error. Nothing,
-// a directory or a path through a file is no ref; a reftable repository
-// keeps none, so a file at that path there is not read either. An unknown
-// common dir cannot say.
+// ref's path, with git reading only the config file (so it runs whatever
+// git the machine has). A file or a symlink there is a ref git could not
+// read: an error. Nothing, a directory or a path through a file is no ref;
+// a common dir whose config says reftable keeps none, so a file at that
+// path there is not read; a ref storage git has no backend for, or an
+// unknown common dir, cannot say.
 func TestNoLooseRef_Shapes(t *testing.T) {
 	t.Parallel()
 	common := t.TempDir()
@@ -679,22 +680,67 @@ func TestNoLooseRef_Shapes(t *testing.T) {
 	if err := os.Symlink(filepath.Join(heads, "file"), filepath.Join(heads, "link")); err != nil {
 		t.Fatal(err)
 	}
-	r := &repoState{commonDir: common}
+	ctx := context.Background()
+	r := &repoState{git: systemGitCmd(t), folder: common, commonDir: common}
 	for ref, wantErr := range map[string]bool{
 		"refs/heads/file": true, "refs/heads/link": true,
 		"refs/heads/none": false, "refs/heads/dir": false, "refs/heads/file/next": false,
 	} {
-		if err := r.noLooseRef(ref); (err != nil) != wantErr {
+		if err := r.noLooseRef(ctx, ref); (err != nil) != wantErr {
 			t.Errorf("%s: err %v, want an error %v", ref, err, wantErr)
 		}
 	}
+	for value, wantErr := range map[string]bool{"files": true, "reftable": false, "fancy": true} {
+		writeFile(t, filepath.Join(common, "config"), "[extensions]\n\trefStorage = "+value+"\n")
+		if err := r.noLooseRef(ctx, "refs/heads/file"); (err != nil) != wantErr {
+			t.Errorf("refStorage %s: err %v, want an error %v", value, err, wantErr)
+		}
+	}
+	if err := (&repoState{}).noLooseRef(ctx, "refs/heads/file"); err == nil {
+		t.Error("an unknown common dir said no loose ref")
+	}
+}
+
+// TestFindDefaultBranch_UnicodeWhitespaceIsKept (#2484 review round 1):
+// origin/HEAD naming release<NBSP> is that branch, not "release" beside
+// it, so B1 keeps the real default branch.
+func TestFindDefaultBranch_UnicodeWhitespaceIsKept(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	const name = "release\u00a0"
+	gitIn(t, a.repo, "branch", "release", "main")
+	gitIn(t, a.repo, "update-ref", "refs/remotes/origin/"+name, "main")
+	gitIn(t, a.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+name)
+	r := &repoState{git: systemGitCmd(t), folder: a.repo}
+	if got, err := r.findDefaultBranch(context.Background()); err != nil || got != name {
+		t.Fatalf("default %q, err %v, want %q", got, err, name)
+	}
+}
+
+// TestNoLooseRef_StrayReftableDirInAFilesRepository (#2484 review round
+// 1): only the repository's own extensions.refStorage says reftable; a
+// files repository with a stray reftable/ directory still has its broken
+// loose ref seen, and its pending entry stays.
+func TestNoLooseRef_StrayReftableDirInAFilesRepository(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	common := filepath.Join(a.repo, ".git")
 	if err := os.Mkdir(filepath.Join(common, "reftable"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.noLooseRef("refs/heads/file"); err != nil {
-		t.Errorf("reftable: err %v", err)
+	writeFile(t, filepath.Join(common, "refs", "heads", "broken"), "garbage\n")
+	r := &repoState{git: systemGitCmd(t), folder: a.repo, commonDir: common}
+	if _, _, err := r.exactTip(context.Background(), "broken"); err == nil {
+		t.Fatal("a stray reftable/ directory hid the broken loose ref")
 	}
-	if err := (&repoState{}).noLooseRef("refs/heads/file"); err == nil {
-		t.Error("an unknown common dir said no loose ref")
+	if _, found, err := r.exactTip(context.Background(), "none"); err != nil || found {
+		t.Fatalf("none: found %v, err %v", found, err)
+	}
+	a.setPending(pendingEntry{Branch: "broken", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")})
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.pendingNames(), []string{"broken"}) {
+		t.Fatalf("pending %v", a.pendingNames())
 	}
 }

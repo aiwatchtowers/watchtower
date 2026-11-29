@@ -284,7 +284,9 @@ func (g *gitState) git(ctx context.Context, args ...string) (string, int, error)
 // findDefaultName is origin/HEAD's branch, else main, else master.
 func (g *gitState) findDefaultName(ctx context.Context) string {
 	if out, _, err := g.git(ctx, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
-		if name := strings.TrimPrefix(strings.TrimSpace(out), "refs/remotes/origin/"); name != "" {
+		// Only git's newline goes: a branch name may end with Unicode
+		// whitespace, and the refs are keyed byte for byte (#2484).
+		if name := strings.TrimPrefix(strings.TrimSuffix(out, "\n"), "refs/remotes/origin/"); name != "" {
 			return name
 		}
 	}
@@ -375,11 +377,12 @@ func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 	// Split on the ASCII space alone, each record on its newline alone: a
 	// ref name holds neither (git check-ref-format) but may start, hold or
 	// end with Unicode whitespace, which strings.Fields or TrimSpace would
-	// cut (#2484). A ref that names no commit has no commit date and is
-	// left out (missing), as the field split left it out before.
+	// cut (#2484). A ref that names no commit (an annotated tag: no
+	// commit date) is kept by name with no sha, so lookup resolves it on
+	// its own, as the per-branch read does.
 	for line := range strings.Lines(out) {
 		f := strings.Split(strings.TrimSuffix(line, "\n"), " ")
-		if len(f) < 4 || f[1] == "" || f[3] == "" {
+		if len(f) < 4 || f[1] == "" {
 			continue
 		}
 		info := refInfo{ahead: unknownCounts(len(g.bases)), behind: unknownCounts(len(g.bases))}

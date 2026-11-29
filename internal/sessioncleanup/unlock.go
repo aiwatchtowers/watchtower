@@ -374,7 +374,8 @@ const maxOwnCommitAncestryChecks = 64
 // empty subject with it: a branch `git update-ref` made without -m starts
 // so, and so does one whose update-ref without -m mid-history became its
 // first entry after such an expiry, its own commits before it dropped —
-// git's output tells the two apart in neither ref backend (#2484). Every
+// the two are identical in git's reflog output, in either ref backend
+// (#2484; the raw log lines differ only in trailing bytes). Every
 // unknown falls back to reachability.
 func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
 	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)

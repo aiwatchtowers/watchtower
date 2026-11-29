@@ -475,25 +475,25 @@ func (r *repoState) refAbsent(ctx context.Context, ref string) (bool, error) {
 			return false, nil
 		}
 	}
-	return true, r.noLooseRef(ref)
+	return true, r.noLooseRef(ctx, ref)
 }
 
 // noLooseRef: no loose ref file of ref is in the common dir (one Lstat, no
 // symlink followed). Nothing there, a path through a file (topic/next
 // while topic is a loose ref) or a directory (topic while topic/next is
 // one) is no loose ref; anything else at the path, or a stat that fails
-// otherwise, is an error. A reftable repository (its common dir's
-// reftable/ directory) keeps no loose refs: for-each-ref alone answers
+// otherwise, is an error. A repository whose own config says reftable
+// (refStorageIsReftable) keeps no loose refs: for-each-ref alone answers
 // there.
-func (r *repoState) noLooseRef(ref string) error {
+func (r *repoState) noLooseRef(ctx context.Context, ref string) error {
 	if r.commonDir == "" {
 		return errors.New("the repository's common dir is unknown")
 	}
-	switch fi, err := os.Lstat(filepath.Join(r.commonDir, "reftable")); {
-	case err == nil && fi.IsDir():
+	switch reftable, err := r.refStorageIsReftable(ctx); {
+	case err != nil:
+		return fmt.Errorf("reading the repository's ref storage: %w", err)
+	case reftable:
 		return nil
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return err
 	}
 	fi, err := os.Lstat(filepath.Join(r.commonDir, filepath.FromSlash(ref)))
 	switch {
@@ -503,6 +503,32 @@ func (r *repoState) noLooseRef(ref string) error {
 		return err
 	}
 	return fmt.Errorf("git lists no %s, yet its loose ref file is there (unreadable or broken)", ref)
+}
+
+// refStorageIsReftable: the common dir's own config names the reftable
+// backend (`extensions.refStorage`, read by git from that file, so a git
+// without --show-ref-format answers too). Unset — or a config git cannot
+// read, which exits the same — is the files backend, whose probe is the
+// stricter one (a reftable repository's refs/heads is a file, so the probe
+// finds no loose ref there either); a value git has no backend for, or git
+// failing, is an error. A reftable/ directory alone says nothing.
+func (r *repoState) refStorageIsReftable(ctx context.Context) (bool, error) {
+	out, code, err := r.git.exitCode(ctx, r.folder, "config", "--file", filepath.Join(r.commonDir, "config"),
+		"--get", "extensions.refStorage")
+	switch {
+	case err != nil:
+		return false, err
+	case code == 1:
+		return false, nil
+	}
+	switch v := strings.TrimSuffix(string(out), "\n"); v {
+	case "reftable":
+		return true, nil
+	case "files":
+		return false, nil
+	default:
+		return false, fmt.Errorf("unknown extensions.refStorage %q", v)
+	}
 }
 
 // errMergeUnknown: whether a pending branch is merged with a commit of its

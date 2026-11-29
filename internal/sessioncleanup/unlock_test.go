@@ -1552,9 +1552,10 @@ func TestBranchBirth_FIFOLogIsNotBorn(t *testing.T) {
 // starts the branch's reflog with an empty subject and an all-zero old id.
 // An update-ref with no -m in the middle of a branch's history, once
 // `reflog expire --rewrite` drops the entries before it, leaves the same
-// entry first — the same subject, the same zero old id — although a commit
-// of the branch's own was made before it. git's reflog output (both ref
-// backends) cannot tell the two apart, so neither is read as a creation:
+// entry first — identical in git's reflog output (an empty subject; the
+// zero old id is not shown) — although a commit of the branch's own was
+// made before it. git's reflog output (both ref backends) cannot tell the
+// two apart, so neither is read as a creation:
 // unknown, and reachability decides, which finds the own commit of the
 // second.
 func TestOwnCommitInReflog_UpdateRefWithoutMessageIsUnknown(t *testing.T) {

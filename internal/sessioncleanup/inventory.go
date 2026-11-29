@@ -332,7 +332,9 @@ func (r *repoState) findDefaultBranch(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("reading %s: %w", originHead, err)
 	}
 	if code == 0 {
-		target := strings.TrimSpace(string(out))
+		// Only git's newline goes: a branch name may end with Unicode
+		// whitespace (#2484).
+		target := strings.TrimSuffix(string(out), "\n")
 		name, ok := strings.CutPrefix(target, "refs/remotes/origin/")
 		if !ok || name == "" {
 			return "", fmt.Errorf("%s points to %q", originHead, target)
