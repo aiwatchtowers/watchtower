@@ -72,9 +72,11 @@ struct InboxApprovalCard: View {
         InboxApprovalModel.target(of: card) ?? card.id
     }
 
-    /// Refresh under a decision whose press the hub could not confirm.
+    /// Refresh under a decision whose press the hub could not confirm. None on a card with no decision target (an
+    /// older tower's recipe card): nothing but Run now is pressed there, and its banner carries the Refresh.
     static func offersRefresh(center: InboxCenter, card: InboxCard) -> Bool {
-        center.rowState(pressRow(card)) == .unknown
+        guard let target = InboxApprovalModel.target(of: card) else { return false }
+        return center.rowState(target) == .unknown
     }
 
     /// The shared card's services on a Needs approval entry (§12.3): Approve (pinned to the digest drawn) and Reject,

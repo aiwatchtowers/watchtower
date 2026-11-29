@@ -304,7 +304,17 @@ final class InboxApprovalServicesTests: XCTestCase {
     /// The recipe's artifact still offers Run now, keyed on its own `o<id>`: an unknown Run now there keeps its
     /// Didn't confirm banner with Refresh, which clears it (the decision card's Refresh watches `a<id>` only).
     func testUnknownRunNowOnARecipeArtifactShowsItsRecovery() async throws {
-        var card = recipe()
+        try await assertRunNowRecovery(recipe())
+    }
+
+    /// An older tower's recipe card has no proposal id, so no decision can be pressed on it: an unknown on `o<id>`
+    /// is its Run now's and keeps the same recovery.
+    func testUnknownRunNowOnAnOlderTowersRecipeShowsItsRecovery() async throws {
+        try await assertRunNowRecovery(recipe(actionID: nil))
+    }
+
+    private func assertRunNowRecovery(_ recipeCard: InboxCard) async throws {
+        var card = recipeCard
         card.automation = CardAutomation(id: 10, name: "Needs approval", builtinID: "needs-approval", runID: 3)
         let (hub, center) = try await center(with: card)
         let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now)
