@@ -370,10 +370,10 @@ func TestInboxAct_UnreadableParamsAreInvalid(t *testing.T) {
 	}
 }
 
-// TestInboxAct_NudgesInboxKinds: an applied inbox_act refreshes the cards
-// and the folders' counts.
+// TestInboxAct_NudgesInboxKinds: an applied inbox_act refreshes the cards,
+// the folders' counts and the past brief days (a day read on the phone).
 func TestInboxAct_NudgesInboxKinds(t *testing.T) {
-	if got := inboxActOptions().Nudges; !slices.Equal(got, []string{"inbox_card", "inbox_folder"}) {
+	if got := inboxActOptions().Nudges; !slices.Equal(got, []string{"inbox_card", "inbox_folder", "inbox_brief_day"}) {
 		t.Fatalf("nudges %v", got)
 	}
 }

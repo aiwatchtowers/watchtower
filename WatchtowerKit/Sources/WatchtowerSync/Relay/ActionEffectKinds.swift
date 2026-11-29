@@ -39,7 +39,7 @@ public enum ActionEffectKinds {
         // Echo-only kinds (Go `handlers.EchoOnlyKinds`): the result is the echo, no slice follows, so no row opens.
         "chat_entity_search": [],
         "chat_skills_list": [],
-        "inbox_act": ["inbox_card", "inbox_folder"]
+        "inbox_act": ["inbox_card", "inbox_folder", "inbox_brief_day"]
     ]
 
     public static func kinds(for actionKind: String) -> [String] {
