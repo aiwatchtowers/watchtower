@@ -525,3 +525,257 @@ func TestPending_RepositoryReplacedBeforeTheRecordIsRefused(t *testing.T) {
 		t.Fatalf("no identity taken: err %v", err)
 	}
 }
+
+// TestProj18_PendingBranchWithUnicodeWhitespaceIsJudged (#2484 case 2): a
+// pending branch whose name holds Unicode whitespace inside and at its end
+// is judged as any other — the merge check reads it by its full ref name
+// byte for byte — so a merged one with a commit of its own goes and an
+// unmerged one stays as a verdict; both entries settle instead of failing
+// the check on every pass.
+func TestProj18_PendingBranchWithUnicodeWhitespaceIsJudged(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	merged, open := "worktree-agent\u00a01\u2003", "worktree-agent\u00852\u00a0"
+	mergedRoot := a.mergedClaudeWork("agent-1", merged)
+	openRoot := a.claudeWorktree("agent-2", open)
+	a.commit(openRoot, "open.txt", "open work\n")
+	gitIn(t, openRoot, "push", "-q", "origin", open)
+	a.setPending(a.entryOf(mergedRoot, merged), a.entryOf(openRoot, open))
+	a.removeWorktreeByHand(mergedRoot)
+	a.removeWorktreeByHand(openRoot)
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 1 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if a.branchExists(merged) || !a.branchExists(open) {
+		t.Fatalf("merged left %v, open left %v", a.branchExists(merged), a.branchExists(open))
+	}
+	if got := a.pendingNames(); len(got) != 0 {
+		t.Fatalf("pending %q, want both entries settled", got)
+	}
+}
+
+// TestProj18_UnreadableLooseRefIsNoAbsence (#2484 case 3): git ignores a
+// loose ref it cannot read or parse (`show-ref --verify --quiet` exits 1,
+// `for-each-ref` warns and lists nothing), so the two accounts of git's
+// agree on "absent" while the branch's file is still there. Such a pending
+// branch is no verdict: the entry and the branch stay, and once the file
+// reads again the next pass finishes the branch.
+func TestProj18_UnreadableLooseRefIsNoAbsence(t *testing.T) {
+	t.Parallel()
+	for name, breakRef := range map[string]func(t *testing.T, path string) func(){
+		"half written": func(t *testing.T, path string) func() {
+			good, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, path, "abc")
+			return func() { writeFile(t, path, string(good)) }
+		},
+		"permission denied": func(t *testing.T, path string) func() {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a file of mode 0")
+			}
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newRepoPassFixture(t)
+			root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+			a.setPending(a.entryOf(root, "worktree-agent-1"))
+			a.removeWorktreeByHand(root)
+			loose := filepath.Join(a.repo, ".git", "refs", "heads", "worktree-agent-1")
+			restore := breakRef(t, loose)
+			r := &repoState{git: systemGitCmd(t), folder: a.repo, commonDir: filepath.Join(a.repo, ".git")}
+			if _, _, err := r.exactTip(context.Background(), "worktree-agent-1"); err == nil {
+				t.Fatal("a broken loose ref read as absent")
+			}
+
+			if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 {
+				t.Fatalf("res %+v, err %v", res, err)
+			}
+			if !exists(loose) || !slices.Equal(a.pendingNames(), []string{"worktree-agent-1"}) {
+				t.Fatalf("pending %v, loose ref left %v: the retry was lost", a.pendingNames(), exists(loose))
+			}
+
+			restore()
+			if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 1 || a.branchExists("worktree-agent-1") {
+				t.Fatalf("after the restore: res %+v, err %v", res, err)
+			}
+			if got := a.pendingNames(); len(got) != 0 {
+				t.Fatalf("pending %v", got)
+			}
+		})
+	}
+}
+
+// TestExactTip_AbsenceAcrossRefStores (#2484 case 3): a branch absent from
+// git and from the loose refs is not found — with a directory of refs under
+// its name (topic/next under topic), a loose ref under a name that is a
+// file (topic/next over topic), and in a reftable repository, which keeps
+// no loose refs; a packed-refs git cannot read fails git itself, an error.
+func TestExactTip_AbsenceAcrossRefStores(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	r := &repoState{git: systemGitCmd(t), folder: a.repo, commonDir: filepath.Join(a.repo, ".git")}
+	gitIn(t, a.repo, "branch", "topic/next", "main")
+	gitIn(t, a.repo, "branch", "solo", "main")
+	for _, name := range []string{"topic", "solo/next", "none"} {
+		if _, found, err := r.exactTip(context.Background(), name); err != nil || found {
+			t.Fatalf("%s: found %v, err %v", name, found, err)
+		}
+	}
+	if os.Geteuid() != 0 {
+		gitIn(t, a.repo, "pack-refs", "--all")
+		packed := filepath.Join(a.repo, ".git", "packed-refs")
+		if err := os.Chmod(packed, 0); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := r.exactTip(context.Background(), "none")
+		if err := os.Chmod(packed, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil {
+			t.Fatal("an unreadable packed-refs read as absent")
+		}
+	}
+
+	bin := gitBinOrSkip(t)
+	repo := t.TempDir()
+	if out, err := exec.Command(bin, "init", "-q", "--ref-format=reftable", "-b", "main", repo).CombinedOutput(); err != nil {
+		t.Skipf("this git cannot make a reftable repository (%v): %s", err, out)
+	}
+	gitIn(t, repo, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "i")
+	rt := &repoState{git: gitCmd{run: SystemGit{}, bin: bin}, folder: repo, commonDir: filepath.Join(repo, ".git")}
+	if _, found, err := rt.exactTip(context.Background(), "none"); err != nil || found {
+		t.Fatalf("reftable: found %v, err %v", found, err)
+	}
+	if _, found, err := rt.exactTip(context.Background(), "main"); err != nil || !found {
+		t.Fatalf("reftable main: found %v, err %v", found, err)
+	}
+}
+
+// TestNoLooseRef_Shapes (#2484 case 3): what noLooseRef reads at a loose
+// ref's path, with git reading only the config file (so it runs whatever
+// git the machine has). A file or a symlink there is a ref git could not
+// read: an error. Nothing, a directory or a path through a file is no ref;
+// a common dir whose config says reftable keeps none, so a file at that
+// path there is not read; a ref storage git has no backend for, or an
+// unknown common dir, cannot say.
+func TestNoLooseRef_Shapes(t *testing.T) {
+	t.Parallel()
+	common := t.TempDir()
+	heads := filepath.Join(common, "refs", "heads")
+	writeFile(t, filepath.Join(heads, "file"), "garbage")
+	writeFile(t, filepath.Join(heads, "dir", "next"), "garbage")
+	if err := os.Symlink(filepath.Join(heads, "file"), filepath.Join(heads, "link")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r := &repoState{git: systemGitCmd(t), folder: common, commonDir: common}
+	for ref, wantErr := range map[string]bool{
+		"refs/heads/file": true, "refs/heads/link": true,
+		"refs/heads/none": false, "refs/heads/dir": false, "refs/heads/file/next": false,
+	} {
+		if err := r.noLooseRef(ctx, ref); (err != nil) != wantErr {
+			t.Errorf("%s: err %v, want an error %v", ref, err, wantErr)
+		}
+	}
+	// The extension counts only in a repository of format 1: a git that
+	// reads a format-0 repository ignores it, and the refs are files.
+	for config, wantErr := range map[string]bool{
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files\n":     true,
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = reftable\n":  false,
+		"[core]\n\trepositoryformatversion = 0\n[extensions]\n\trefStorage = reftable\n":  true,
+		"[extensions]\n\trefStorage = reftable\n":                                         true,
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = fancy\n":     true,
+		"[core]\n\trepositoryformatversion = x\n[extensions]\n\trefStorage = reftable\n":  true,
+		"[core]\n\trepositoryformatversion = 01\n[extensions]\n\trefStorage = reftable\n": false,
+		"[core]\n\trepositoryformatversion = +1\n[extensions]\n\trefStorage = reftable\n": false,
+	} {
+		writeFile(t, filepath.Join(common, "config"), config)
+		if err := r.noLooseRef(ctx, "refs/heads/file"); (err != nil) != wantErr {
+			t.Errorf("config %q: err %v, want an error %v", config, err, wantErr)
+		}
+	}
+	if err := (&repoState{}).noLooseRef(ctx, "refs/heads/file"); err == nil {
+		t.Error("an unknown common dir said no loose ref")
+	}
+}
+
+// TestFindDefaultBranch_UnicodeWhitespaceIsKept (#2484 review round 1):
+// origin/HEAD naming release<NBSP> is that branch, not "release" beside
+// it, so B1 keeps the real default branch.
+func TestFindDefaultBranch_UnicodeWhitespaceIsKept(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	const name = "release\u00a0"
+	gitIn(t, a.repo, "branch", "release", "main")
+	gitIn(t, a.repo, "update-ref", "refs/remotes/origin/"+name, "main")
+	gitIn(t, a.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+name)
+	r := &repoState{git: systemGitCmd(t), folder: a.repo}
+	if got, err := r.findDefaultBranch(context.Background()); err != nil || got != name {
+		t.Fatalf("default %q, err %v, want %q", got, err, name)
+	}
+}
+
+// TestNoLooseRef_StrayReftableDirInAFilesRepository (#2484 review round
+// 1): only the repository's own extensions.refStorage says reftable; a
+// files repository with a stray reftable/ directory still has its broken
+// loose ref seen, and its pending entry stays.
+func TestNoLooseRef_StrayReftableDirInAFilesRepository(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	common := filepath.Join(a.repo, ".git")
+	if err := os.Mkdir(filepath.Join(common, "reftable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(common, "refs", "heads", "broken"), "garbage\n")
+	r := &repoState{git: systemGitCmd(t), folder: a.repo, commonDir: common}
+	if _, _, err := r.exactTip(context.Background(), "broken"); err == nil {
+		t.Fatal("a stray reftable/ directory hid the broken loose ref")
+	}
+	if _, found, err := r.exactTip(context.Background(), "none"); err != nil || found {
+		t.Fatalf("none: found %v, err %v", found, err)
+	}
+	a.setPending(pendingEntry{Branch: "broken", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")})
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.pendingNames(), []string{"broken"}) {
+		t.Fatalf("pending %v", a.pendingNames())
+	}
+}
+
+// TestNoLooseRef_FormatZeroIgnoresTheReftableExtension (#2484 review round
+// 2): a format-0 repository whose config names reftable is a files
+// repository to the git that reads it, so its broken loose ref is seen and
+// the pending entry stays.
+func TestNoLooseRef_FormatZeroIgnoresTheReftableExtension(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	common := filepath.Join(a.repo, ".git")
+	gitIn(t, a.repo, "config", "core.repositoryformatversion", "0")
+	gitIn(t, a.repo, "config", "extensions.refStorage", "reftable")
+	writeFile(t, filepath.Join(common, "refs", "heads", "broken"), "garbage\n")
+	r := &repoState{git: systemGitCmd(t), folder: a.repo, commonDir: common}
+	if _, _, err := r.exactTip(context.Background(), "broken"); err == nil {
+		t.Fatal("a format-0 repository's reftable extension hid the broken loose ref")
+	}
+	a.setPending(pendingEntry{Branch: "broken", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")})
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.pendingNames(), []string{"broken"}) {
+		t.Fatalf("pending %v", a.pendingNames())
+	}
+}

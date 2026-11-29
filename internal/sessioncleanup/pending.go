@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"watchtower/internal/fsutil"
 	"watchtower/internal/workbenchcheck"
@@ -422,11 +423,12 @@ const detailPendingOtherRepository = "recorded in another repository at this pat
 
 // exactTip is the commit refs/heads/<name> points at (repository-wide
 // reads: pinned in the repository pass). found false only when the ref is
-// not there by two accounts of git's: `show-ref --verify` exits 1, and
-// `for-each-ref` lists no ref of exactly that name (refAbsent). Anything
-// else — git failing (exit 128 included), the two disagreeing, a ref that
-// is there but whose commit cannot be read — is an error: no verdict, the
-// entry stays.
+// not there by two accounts of git's and by the loose refs: `show-ref
+// --verify` exits 1, `for-each-ref` lists no ref of exactly that name, and
+// no loose ref file of it is in the common dir (refAbsent). Anything else —
+// git failing (exit 128 included, as for a packed-refs it cannot read), the
+// accounts disagreeing, a ref that is there but whose commit cannot be read
+// — is an error: no verdict, the entry stays.
 func (r *repoState) exactTip(ctx context.Context, name string) (string, bool, error) {
 	ref := "refs/heads/" + name
 	_, code, err := r.git.exitCode(ctx, r.folder, "show-ref", "--verify", "--quiet", ref)
@@ -456,8 +458,10 @@ func (r *repoState) exactTip(ctx context.Context, name string) (string, bool, er
 // refAbsent: git lists no ref named exactly ref (`for-each-ref`, a
 // repository-wide read: pinned in the repository pass), so any ref backend
 // answers and a branch and a ref under it (topic, topic/next) are told
-// apart. A non-zero exit cannot say: an error. A loose ref git ignores as
-// broken reads as absent, as it does to git itself.
+// apart. A non-zero exit cannot say: an error. git ignores a loose ref it
+// cannot read or parse (permission denied, a file another tool half wrote)
+// and lists nothing, so its absence is confirmed by the loose refs too
+// (noLooseRef, #2484).
 func (r *repoState) refAbsent(ctx context.Context, ref string) (bool, error) {
 	out, code, err := r.git.exitCode(ctx, r.folder, "for-each-ref", "--format=%(refname)", ref)
 	if err == nil && code != 0 {
@@ -471,7 +475,80 @@ func (r *repoState) refAbsent(ctx context.Context, ref string) (bool, error) {
 			return false, nil
 		}
 	}
+	return true, r.noLooseRef(ctx, ref)
+}
+
+// noLooseRef: no loose ref file of ref is in the common dir (one Lstat, no
+// symlink followed). Nothing there, a path through a file (topic/next
+// while topic is a loose ref) or a directory (topic while topic/next is
+// one) is no loose ref; anything else at the path, or a stat that fails
+// otherwise, is an error. A repository whose own config says reftable
+// (refStorageIsReftable) keeps no loose refs: for-each-ref alone answers
+// there.
+func (r *repoState) noLooseRef(ctx context.Context, ref string) error {
+	if r.commonDir == "" {
+		return errors.New("the repository's common dir is unknown")
+	}
+	switch reftable, err := r.refStorageIsReftable(ctx); {
+	case err != nil:
+		return fmt.Errorf("reading the repository's ref storage: %w", err)
+	case reftable:
+		return nil
+	}
+	fi, err := os.Lstat(filepath.Join(r.commonDir, filepath.FromSlash(ref)))
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR), err == nil && fi.IsDir():
+		return nil
+	case err != nil:
+		return err
+	}
+	return fmt.Errorf("git lists no %s, yet its loose ref file is there (unreadable or broken)", ref)
+}
+
+// refStorageIsReftable: the common dir's own config names the reftable
+// backend in a repository of format 1 (`extensions.refStorage` and
+// `core.repositoryformatversion`, read by git from that file, so a git
+// without --show-ref-format answers too); git honours an extension only
+// from format 1, so a format-0 repository naming reftable keeps files.
+// Unset — or a config git cannot read, which exits the same — is the files
+// backend, whose probe is the stricter one (a reftable repository's
+// refs/heads is a file, so the probe finds no loose ref there either); a
+// value git has no meaning for, or git failing, is an error. A reftable/
+// directory alone says nothing.
+func (r *repoState) refStorageIsReftable(ctx context.Context) (bool, error) {
+	storage, set, err := r.configValue(ctx, "extensions.refStorage")
+	switch {
+	case err != nil:
+		return false, err
+	case !set || storage == "files":
+		return false, nil
+	case storage != "reftable":
+		return false, fmt.Errorf("unknown extensions.refStorage %q", storage)
+	}
+	// As an integer, as git reads it ("01", "+1" are 1); a value git
+	// cannot read as one fails git: an error.
+	format, set, err := r.configValue(ctx, "core.repositoryformatversion", "--type=int")
+	switch {
+	case err != nil:
+		return false, err
+	case !set || format == "0":
+		return false, nil
+	case format != "1":
+		return false, fmt.Errorf("unknown core.repositoryformatversion %q", format)
+	}
 	return true, nil
+}
+
+// configValue is key's value in the common dir's own config file (`git
+// config --file`, no other scope, typed by flags); set false when git
+// finds none (exit 1).
+func (r *repoState) configValue(ctx context.Context, key string, flags ...string) (string, bool, error) {
+	args := append([]string{"config", "--file", filepath.Join(r.commonDir, "config")}, flags...)
+	out, code, err := r.git.exitCode(ctx, r.folder, append(args, "--get", key)...)
+	if err != nil || code == 1 {
+		return "", false, err
+	}
+	return strings.TrimSuffix(string(out), "\n"), true, nil
 }
 
 // errMergeUnknown: whether a pending branch is merged with a commit of its
@@ -494,8 +571,9 @@ func catchPendingEvidence(ctx context.Context, b *builder, br branchRef) (string
 		return ReasonCreatedUnknown, "a pending branch goes only when merged with a commit of its own", nil
 	default:
 		// Missing included: catchPendingIdentity just read the branch by its
-		// exact ref, so "missing" here is the merge check's listing failing
-		// on its name (Unicode whitespace in it), not a verdict.
+		// exact ref, so "missing" here is git disagreeing with itself (the
+		// branch deleted in between), not a verdict. The merge check reads
+		// a name with Unicode whitespace byte for byte (#2484).
 		return "", "", errMergeUnknown
 	}
 	own, known := b.ownCommitInReflog(ctx, br.Name)

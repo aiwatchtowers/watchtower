@@ -577,30 +577,31 @@ func TestRepoPass_UnrecordablePendingKeepsTheWorktree(t *testing.T) {
 	}
 }
 
-// TestPending_UnicodeWhitespaceNameIsNotMissing (#2414 fix round 2): a
-// pending branch whose name holds a non-breaking space is read by its
-// exact ref, never reported gone: the merge check's listing cannot judge
-// it, so it stays and so does its entry.
+// TestPending_UnicodeWhitespaceNameIsNotMissing (#2414 fix round 2,
+// #2484 case 2): a pending branch whose name holds a non-breaking space is
+// read by its exact ref, never reported gone, and the merge check reads it
+// byte for byte too: merged with a commit of its own, it goes and its entry
+// settles.
 func TestPending_UnicodeWhitespaceNameIsNotMissing(t *testing.T) {
 	t.Parallel()
 	a := newRepoPassFixture(t)
-	name := "agent one"
+	name := "agent\u00a0one"
 	root := a.mergedClaudeWork("agent-1", name)
 	a.setPending(a.entryOf(root, name))
 	a.removeWorktreeByHand(root)
-
-	if _, err := a.run(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if !a.branchExists(name) {
-		t.Fatal("the branch went")
-	}
-	if got := a.pendingNames(); !slices.Equal(got, []string{name}) {
-		t.Fatalf("pending %q, want the entry kept (not reported missing)", got)
-	}
 	refs, err := readBranches(context.Background(), systemGitCmd(t), a.repo)
 	if err != nil || !slices.ContainsFunc(refs, func(r branchRef) bool { return r.Name == name }) {
 		t.Fatalf("listing %v, %v", refs, err)
+	}
+
+	if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 1 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if a.branchExists(name) {
+		t.Fatal("the branch stayed")
+	}
+	if got := a.pendingNames(); len(got) != 0 {
+		t.Fatalf("pending %q, want the entry settled", got)
 	}
 }
 
@@ -750,7 +751,7 @@ func TestPending_BranchShadowedByATagIsStillFound(t *testing.T) {
 func TestExactTip_MissingIsNotUnreadable(t *testing.T) {
 	t.Parallel()
 	a := newRepoPassFixture(t)
-	r := &repoState{git: systemGitCmd(t), folder: a.repo}
+	r := &repoState{git: systemGitCmd(t), folder: a.repo, commonDir: filepath.Join(a.repo, ".git")}
 	main := gitIn(t, a.repo, "rev-parse", "main")
 	if tip, found, err := r.exactTip(context.Background(), "main"); err != nil || !found || tip != main {
 		t.Fatalf("main: %q %v %v", tip, found, err)
@@ -919,8 +920,8 @@ func TestApply_ReplacedRepositoryIsNotRestored(t *testing.T) {
 // absence is git's word twice over (show-ref exits 1, for-each-ref lists
 // no such ref). A show-ref that fails (exit 128), or a for-each-ref that
 // does, says nothing: the entry stays. A loose ref git itself ignores as
-// broken is absent to git (fix round 5 replaced the file probing): the
-// entry settles, the file is left alone.
+// broken is absent to git, yet its file is there (#2484 case 3): the entry
+// stays too, the file is left alone.
 func TestPending_UnconfirmedAbsenceKeepsTheEntry(t *testing.T) {
 	t.Parallel()
 	t.Run("malformed loose ref", func(t *testing.T) {
@@ -931,7 +932,7 @@ func TestPending_UnconfirmedAbsenceKeepsTheEntry(t *testing.T) {
 		if _, err := a.run(time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if len(a.pendingNames()) != 0 || !exists(filepath.Join(a.repo, ".git", "refs", "heads", "broken")) {
+		if !slices.Equal(a.pendingNames(), []string{"broken"}) || !exists(filepath.Join(a.repo, ".git", "refs", "heads", "broken")) {
 			t.Fatalf("pending %v", a.pendingNames())
 		}
 	})
