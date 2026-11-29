@@ -23,15 +23,6 @@ private final class BridgeConcurrency: @unchecked Sendable {
     func leave() { lock.withLock { now -= 1 } }
 }
 
-/// The channel of an install the company bridge has not migrated.
-private func unmigrated(
-    flavor: String, feedURL: String?, clientID: String?, clientSecret: String?
-) -> UpdateService.UpdateChannel {
-    UpdateService.resolveChannel(
-        flavor: flavor, feedURL: feedURL, clientID: clientID, clientSecret: clientSecret, companyMigrated: false
-    )
-}
-
 @Suite("UpdateService Pure Helpers")
 struct UpdateServicePureTests {
     @Test("isNewer compares semantic versions")
@@ -85,7 +76,6 @@ struct UpdateServicePureTests {
         let svc = await UpdateService()
         await MainActor.run {
             svc.buildFlavor = "b2"
-            svc.companyMigrated = { false } // never the machine's own workspaces
         }
         await svc.checkForUpdates()
         await MainActor.run { #expect(svc.state == .idle) }
@@ -181,71 +171,20 @@ struct UpdateServicePureTests {
 struct UpdateChannelTests {
     @Test("public flavor routes to GitHub")
     func publicChannel() {
-        #expect(unmigrated(flavor: "", feedURL: nil, clientID: nil, clientSecret: nil) == .publicGitHub)
-        // Even with stray keys present, a flavorless build stays on GitHub.
-        #expect(unmigrated(flavor: "", feedURL: "https://x", clientID: "a", clientSecret: "b") == .publicGitHub)
+        #expect(UpdateService.resolveChannel(flavor: "") == .publicGitHub)
     }
 
-    @Test("dev flavor never updates, keys or not")
-    func devDisabled() {
-        #expect(unmigrated(flavor: "dev", feedURL: nil, clientID: nil, clientSecret: nil) == .disabled)
-        #expect(unmigrated(flavor: "dev", feedURL: "https://feed.example", clientID: "a", clientSecret: "b") == .disabled)
-    }
-
-    @Test("flavored build without complete keys is disabled — never falls back to public")
-    func flavoredMissingKeys() {
-        #expect(unmigrated(flavor: "corp", feedURL: nil, clientID: nil, clientSecret: nil) == .disabled)
-        #expect(unmigrated(flavor: "corp", feedURL: "https://feed.example", clientID: "a", clientSecret: nil) == .disabled)
-        #expect(unmigrated(flavor: "corp", feedURL: "https://feed.example", clientID: "", clientSecret: "b") == .disabled)
-        #expect(unmigrated(flavor: "corp", feedURL: nil, clientID: "a", clientSecret: "b") == .disabled)
-    }
-
-    @Test("flavored build with full keys gets the gated channel")
-    func flavoredGated() {
-        let ch = unmigrated(flavor: "corp", feedURL: "https://feed.example/p", clientID: "id", clientSecret: "sec")
-        #expect(ch == .gated(feedURL: URL(string: "https://feed.example/p")!, clientID: "id", clientSecret: "sec"))
-    }
-
-    @Test("corp build stays gated until the company bridge has migrated it (#1887 §5)")
-    func corpStaysGatedUntilMigrated() {
-        let gated = UpdateService.resolveChannel(
-            flavor: "corp", feedURL: "https://feed.example/p", clientID: "id", clientSecret: "sec", companyMigrated: false
-        )
-        #expect(gated == .gated(feedURL: URL(string: "https://feed.example/p")!, clientID: "id", clientSecret: "sec"))
-        #expect(UpdateService.resolveChannel(
-            flavor: "corp", feedURL: nil, clientID: nil, clientSecret: nil, companyMigrated: false
-        ) == .disabled)
-    }
-
-    @Test("a migrated corp build may take the public feed; dev never updates")
-    func corpMayTakePublicFeedAfterMigrated() {
-        #expect(UpdateService.resolveChannel(
-            flavor: "corp", feedURL: "https://feed.example/p", clientID: "id", clientSecret: "sec", companyMigrated: true
-        ) == .publicGitHub)
-        #expect(UpdateService.resolveChannel(
-            flavor: "corp", feedURL: nil, clientID: nil, clientSecret: nil, companyMigrated: true
-        ) == .publicGitHub)
-        #expect(UpdateService.resolveChannel(
-            flavor: "dev", feedURL: nil, clientID: nil, clientSecret: nil, companyMigrated: true
-        ) == .disabled)
-    }
-
-    @Test("the service reads the marker only for a flavored build")
-    func serviceReadsMarker() async {
+    @Test("every flavored build is disabled — never falls back to public (the gated feed is retired, #1988)")
+    func flavoredDisabled() async {
+        for flavor in ["dev", "corp", "b2"] {
+            #expect(UpdateService.resolveChannel(flavor: flavor) == .disabled)
+        }
         await MainActor.run {
             let svc = UpdateService()
-            var reads = 0
-            svc.companyMigrated = { reads += 1; return true }
             svc.buildFlavor = ""
             #expect(svc.channel == .publicGitHub)
-            svc.buildFlavor = "dev"
-            #expect(svc.channel == .disabled)
-            #expect(reads == 0)
             svc.buildFlavor = "corp"
-            #expect(svc.channel == .publicGitHub)
-            #expect(reads == 1)
-            svc.companyMigrated = { false }
-            #expect(svc.channel == .disabled, "no gated keys and not migrated")
+            #expect(svc.channel == .disabled)
         }
     }
 
@@ -257,7 +196,7 @@ struct UpdateChannelTests {
         var ran = false
         let tracked = CompanyBridgeLaunch.launchStep(cliPath: { ran = true; return nil }()) { _ in }
         #expect(CompanyBridgeLaunch.runActive(flavor: "", step: tracked))
-        #expect(CompanyBridgeLaunch.runAll(flavor: "dev", step: tracked))
+        #expect(CompanyBridgeLaunch.runOthers(than: "", flavor: "dev", step: tracked))
         #expect(!ran, "the public and dev builds never resolve the CLI")
 
         let reports = LockedReports()
@@ -266,7 +205,7 @@ struct UpdateChannelTests {
         #expect(reports.items == ["Company bridge skipped: the watchtower CLI was not found"])
     }
 
-    @Test("the launch bridges the active workspace in 30 s, the others after it in 300 s, the install all of them")
+    @Test("the launch bridges the active workspace in 30 s, the others after it in 300 s")
     func bridgeRunsForEveryWorkspace() throws {
         let base = try makeWorkspaces(["alpha", "beta", "gamma"])
         defer { try? FileManager.default.removeItem(atPath: base) }
@@ -274,16 +213,11 @@ struct UpdateChannelTests {
         try FileManager.default.createDirectory(atPath: "\(base)/empty", withIntermediateDirectories: true)
         var calls: [[String]] = []
         var timeouts: [Int] = []
-        var alphaFails = true
-        // The fake writes the marker the way `company bridge` does on success;
-        // the flag-less run is the active workspace, beta here.
+        // The flag-less run is the active workspace, beta here; alpha fails.
         let step: CompanyBridgeLaunch.LaunchStep = { args, _, timeout in
             calls.append(args)
             timeouts.append(timeout)
-            let name = args.contains("--workspace") ? args.last ?? "" : "beta"
-            if name == "alpha" && alphaFails { return false }
-            FileManager.default.createFile(atPath: "\(base)/\(name)/\(CompanyBridgeLaunch.markerName)", contents: Data())
-            return true
+            return args.last != "alpha"
         }
 
         // Launch: the active one inside the launch steps, untouched by the others' failure.
@@ -299,24 +233,14 @@ struct UpdateChannelTests {
         #expect(!CompanyBridgeLaunch.runOthers(than: "beta", flavor: "corp", basePath: base, step: step))
         #expect(calls == [["company", "bridge", "--json", "--workspace", "alpha"],
                           ["company", "bridge", "--json", "--workspace", "gamma"]])
-        #expect(timeouts == [300, 300])
-        #expect(FileManager.default.fileExists(atPath: "\(base)/gamma/\(CompanyBridgeLaunch.markerName)"))
-        #expect(!CompanyBridgeLaunch.workspacesMigrated(basePath: base), "alpha's failure keeps the feed gated")
-
-        // Before an install: all of them; alpha now succeeds.
-        alphaFails = false
-        calls = []
-        #expect(CompanyBridgeLaunch.runAll(flavor: "corp", basePath: base, step: step))
-        #expect(calls.map { $0.last } == ["alpha", "beta", "gamma"], "every rerun is idempotent")
-        #expect(CompanyBridgeLaunch.workspacesMigrated(basePath: base))
+        #expect(timeouts == [300, 300], "alpha's failure does not stop gamma")
 
         calls = []
         #expect(CompanyBridgeLaunch.runOthers(than: "beta", flavor: "", basePath: base, step: step))
-        #expect(CompanyBridgeLaunch.runAll(flavor: "", basePath: base, step: step))
         #expect(calls.isEmpty, "the public build bridges no workspace")
     }
 
-    @Test("an install's bridge waits for the launch's background bridge instead of overlapping it")
+    @Test("an active-workspace bridge waits for the background bridge instead of overlapping it")
     func bridgeRunsNeverOverlap() throws {
         let base = try makeWorkspaces(["alpha", "beta"])
         defer { try? FileManager.default.removeItem(atPath: base) }
@@ -330,7 +254,7 @@ struct UpdateChannelTests {
             runs.leave()
             return true
         }
-        let allStep: CompanyBridgeLaunch.LaunchStep = { _, _, _ in
+        let activeStep: CompanyBridgeLaunch.LaunchStep = { _, _, _ in
             runs.enter()
             runs.leave()
             return true
@@ -348,15 +272,15 @@ struct UpdateChannelTests {
         #expect(!CompanyBridgeLaunch.runLock.try(), "the background bridge holds the run lock")
         done.enter()
         Thread.detachNewThread {
-            let bridged = CompanyBridgeLaunch.runAll(flavor: "corp", basePath: base, step: allStep)
-            results.append("all \(bridged)")
+            let bridged = CompanyBridgeLaunch.runActive(flavor: "corp", step: activeStep)
+            results.append("active \(bridged)")
             done.leave()
         }
         release.signal()
         done.wait()
-        #expect(Set(results.items) == ["others true", "all true"])
+        #expect(Set(results.items) == ["others true", "active true"])
         #expect(runs.maxInFlight == 1)
-        #expect(runs.total == 3, "beta in the background, then alpha and beta for the install")
+        #expect(runs.total == 2, "beta in the background, then the active workspace")
     }
 
     /// A temporary data root holding `names`, each with a `watchtower.db`.
@@ -369,33 +293,11 @@ struct UpdateChannelTests {
         return base
     }
 
-    @Test("migrated means every workspace with a database carries the marker")
-    func everyWorkspaceMigrated() throws {
-        let empty = FileManager.default.temporaryDirectory.appendingPathComponent("wt-bridge-\(UUID().uuidString)").path
-        #expect(!CompanyBridgeLaunch.workspacesMigrated(basePath: empty), "no workspace is not migrated")
-        let base = try makeWorkspaces(["alpha", "beta"])
-        defer { try? FileManager.default.removeItem(atPath: base) }
-        FileManager.default.createFile(atPath: "\(base)/alpha/\(CompanyBridgeLaunch.markerName)", contents: Data())
-        #expect(!CompanyBridgeLaunch.workspacesMigrated(basePath: base))
-        FileManager.default.createFile(atPath: "\(base)/beta/\(CompanyBridgeLaunch.markerName)", contents: Data())
-        #expect(CompanyBridgeLaunch.workspacesMigrated(basePath: base))
-    }
-
     @Test("the launch migrates first, then bridges (the bridge needs the company columns)")
     func migrateThenBridgeOrder() {
         var steps: [String] = []
         CompanyBridgeLaunch.migrateThenBridge(migrate: { steps.append("migrate") }, bridge: { steps.append("bridge") })
         #expect(steps == ["migrate", "bridge"])
-    }
-
-    @Test("non-https or malformed feed URL is disabled")
-    func badFeedURL() {
-        #expect(UpdateService.resolveChannel(
-            flavor: "corp", feedURL: "http://feed.example", clientID: "a", clientSecret: "b", companyMigrated: false
-        ) == .disabled)
-        #expect(UpdateService.resolveChannel(
-            flavor: "corp", feedURL: "not a url", clientID: "a", clientSecret: "b", companyMigrated: false
-        ) == .disabled)
     }
 
     @Test("expected public asset name derives from the release tag")
@@ -404,87 +306,19 @@ struct UpdateChannelTests {
         #expect(UpdateService.expectedPublicAssetName(forTag: "0.8.1") == "Watchtower-0.8.1-arm64.zip")
     }
 
-    @Test("zip key must carry this build's own flavor token")
-    func zipKeyFlavorCheck() {
-        #expect(UpdateService.zipKeyMatchesFlavor("Watchtower-0.8.0-corp-arm64.zip", flavor: "corp"))
-        #expect(!UpdateService.zipKeyMatchesFlavor("Watchtower-0.8.0-b2-arm64.zip", flavor: "corp"))
-        #expect(!UpdateService.zipKeyMatchesFlavor("Watchtower-0.8.0-arm64.zip", flavor: "corp"))
-        #expect(!UpdateService.zipKeyMatchesFlavor("Watchtower-0.8.0-corp2-arm64.zip", flavor: "corp"))
-    }
-
-    @Test("gated status classification: redirects and auth failures are auth errors, not silence")
-    func gatedStatus() {
-        #expect(UpdateService.classifyGatedStatus(200) == nil)
-        #expect(UpdateService.classifyGatedStatus(302) == .authRejected)
-        #expect(UpdateService.classifyGatedStatus(401) == .authRejected)
-        #expect(UpdateService.classifyGatedStatus(403) == .authRejected)
-        #expect(UpdateService.classifyGatedStatus(404) == .httpError(404))
-        #expect(UpdateService.classifyGatedStatus(500) == .httpError(500))
-    }
-
-    @Test("GatedManifest decodes snake_case keys and tolerates missing optionals")
-    func manifestDecode() throws {
-        let full = Data("""
-        {"version":"0.8.0","zip_key":"Watchtower-0.8.0-corp-arm64.zip","sha256":"abc123","size":42,"published_at":"2026-08-16T12:00:00Z","notes":"n"}
-        """.utf8)
-        let m = try JSONDecoder().decode(GatedManifest.self, from: full)
-        #expect(m.version == "0.8.0")
-        #expect(m.zipKey == "Watchtower-0.8.0-corp-arm64.zip")
-        #expect(m.sha256 == "abc123")
-        #expect(m.size == 42)
-        #expect(m.publishedAt == "2026-08-16T12:00:00Z")
-        #expect(m.notes == "n")
-
-        let minimal = Data("""
-        {"version":"0.8.0","zip_key":"k.zip","sha256":"x"}
-        """.utf8)
-        let m2 = try JSONDecoder().decode(GatedManifest.self, from: minimal)
-        #expect(m2.size == nil && m2.publishedAt == nil && m2.notes == nil)
-    }
-
-    @Test("sha256Hex streams a file to the known digest")
-    func sha256File() throws {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("wt-sha-test-\(UUID().uuidString)")
-        try Data("abc".utf8).write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let hex = try UpdateService.sha256Hex(ofFileAt: tmp)
-        #expect(hex == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    }
-
     @Test("updatesSupported reflects the resolved channel")
     func updatesSupportedFlag() async {
         await MainActor.run {
             let svc = UpdateService()
-            svc.companyMigrated = { false } // never the machine's own workspaces
             svc.buildFlavor = ""
             #expect(svc.updatesSupported)
 
             svc.buildFlavor = "dev"
             #expect(!svc.updatesSupported)
 
-            svc.buildFlavor = "corp"  // no keys injected
-            #expect(!svc.updatesSupported)
-
-            svc.updateFeedURL = "https://feed.example/p"
-            svc.updateClientID = "id"
-            svc.updateClientSecret = "sec"
-            #expect(svc.updatesSupported)
-        }
-    }
-
-    @Test("flavored build without channel keys stays idle on check")
-    func flavoredNoKeysIdle() async {
-        let svc = await UpdateService()
-        await MainActor.run {
             svc.buildFlavor = "corp"
-            svc.companyMigrated = { false } // never the machine's own workspaces
-            svc.updateFeedURL = nil
-            svc.updateClientID = nil
-            svc.updateClientSecret = nil
+            #expect(!svc.updatesSupported)
         }
-        await svc.checkForUpdates()
-        await MainActor.run { #expect(svc.state == .idle) }
     }
 }
 
@@ -1034,49 +868,6 @@ struct UpdateServiceRelaunchTests {
         #expect(svc.state == .error("Cannot determine current app location"))
         #expect(install.calls.isEmpty)
     }
-
-    @Test("a migrated corp build bridges again before a public install; a failed bridge installs nothing")
-    func corpBridgesBeforePublicInstall() async {
-        let install = InstallRecorder()
-        let svc = service(RelaunchRecorder(), appURL: appURL)
-        svc.isBusy = { false }
-        svc.teamIdentifier = { nil } // the step right after the bridge fails visibly
-        svc.installSteps = install.steps
-        svc.buildFlavor = "corp"
-        svc.companyMigrated = { true }
-        let runs = LockedReports()
-        svc.bridgeBeforeInstall = { runs.append("bridge"); return false }
-        svc.state = .readyToInstall(appPath: URL(fileURLWithPath: "/downloads/Watchtower.app"))
-        await svc.install()
-        #expect(svc.state == .error(UpdateService.bridgeFailedMessage))
-        #expect(runs.items == ["bridge"])
-        #expect(install.calls.isEmpty)
-
-        svc.bridgeBeforeInstall = { runs.append("bridge"); return true }
-        svc.state = .readyToInstall(appPath: URL(fileURLWithPath: "/downloads/Watchtower.app"))
-        await svc.install()
-        guard case .error(let message) = svc.state else {
-            Issue.record("expected the Team ID error past the bridge, got \(svc.state)")
-            return
-        }
-        #expect(message.contains("Team ID"))
-        #expect(runs.items == ["bridge", "bridge"])
-
-        // A workspace without the marker by install time stops it too, even
-        // when the bridge itself succeeded.
-        svc.companyMigrated = { false }
-        svc.state = .readyToInstall(appPath: URL(fileURLWithPath: "/downloads/Watchtower.app"))
-        await svc.install()
-        #expect(svc.state == .error(UpdateService.bridgeFailedMessage))
-        #expect(runs.items == ["bridge", "bridge", "bridge"])
-        #expect(install.calls.isEmpty)
-
-        // The public build never runs it.
-        svc.buildFlavor = ""
-        svc.state = .readyToInstall(appPath: URL(fileURLWithPath: "/downloads/Watchtower.app"))
-        await svc.install()
-        #expect(runs.items == ["bridge", "bridge", "bridge"])
-    }
 }
 
 @Suite("UpdateService Periodic Checks")
@@ -1149,7 +940,7 @@ struct UpdateServicePeriodicTests {
             return true
         }
         let url = URL(fileURLWithPath: "/tmp/new.zip")
-        svc.fetchCheck = { .found(.init(version: "v99.0.0", notes: "n", downloadURL: url, gated: nil)) }
+        svc.fetchCheck = { .found(.init(version: "v99.0.0", notes: "n", downloadURL: url)) }
         svc.startPeriodicChecks { _ in throw CancellationError() }
         await svc.periodicTask?.value
         #expect(svc.state == .available(version: "v99.0.0", notes: "n", downloadURL: url))
@@ -1164,7 +955,7 @@ struct UpdateServicePeriodicTests {
         let url = URL(fileURLWithPath: "/tmp/new.zip")
         svc.fetchCheck = {
             svc.state = .downloading(progress: 0.1)
-            return .found(.init(version: "v99.0.0", notes: "", downloadURL: url, gated: nil))
+            return .found(.init(version: "v99.0.0", notes: "", downloadURL: url))
         }
         await svc.checkForUpdates()
         #expect(svc.state == .downloading(progress: 0.1))
@@ -1286,7 +1077,7 @@ struct UpdateServicePeriodicTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let svc = presentingService(defaults) { _ in }
         let url = URL(fileURLWithPath: "/tmp/new.zip")
-        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "- one", downloadURL: url, gated: nil)),
+        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "- one", downloadURL: url)),
                                    previous: .idle, background: true)
         #expect(svc.availableNotes == "- one")
         await svc.applyCheckResult(.upToDate, previous: .idle, background: true)
@@ -1457,14 +1248,6 @@ struct UpdateServicePeriodicTests {
         #expect(UpdateService.newer("v1.1.0", nil) == "v1.1.0")
         #expect(UpdateService.newer(nil, nil) == nil)
     }
-
-    @Test("the gated manifest gives notes only while it still holds the running version")
-    func gatedNotesForRunningVersion() {
-        #expect(UpdateService.gatedNotes(manifestVersion: "1.1.0", notes: "## New", running: "1.1.0") == "## New")
-        #expect(UpdateService.gatedNotes(manifestVersion: "v1.1.0", notes: "## New", running: "1.1.0") == "## New")
-        #expect(UpdateService.gatedNotes(manifestVersion: "1.1.0", notes: nil, running: "1.1.0").isEmpty)
-        #expect(UpdateService.gatedNotes(manifestVersion: "1.2.0", notes: "## Newer", running: "1.1.0").isEmpty)
-    }
 }
 
 @Suite("UpdateService Check Results")
@@ -1499,7 +1282,7 @@ final class UpdateServiceCheckResultTests {
     func foundFromIdle() async {
         var announced: [String] = []
         let svc = service { announced.append($0) }
-        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "n", downloadURL: newURL, gated: nil)),
+        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "n", downloadURL: newURL)),
                                    previous: .idle, background: true)
         #expect(svc.state == .available(version: "v2.0.0", notes: "n", downloadURL: newURL))
         #expect(svc.availableVersion == "v2.0.0")
@@ -1509,7 +1292,7 @@ final class UpdateServiceCheckResultTests {
     @Test("up to date clears the known version")
     func upToDateClears() async {
         let svc = service { _ in }
-        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "", downloadURL: newURL, gated: nil)),
+        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "", downloadURL: newURL)),
                                    previous: .idle, background: false)
         await svc.applyCheckResult(.upToDate, previous: .idle, background: false)
         #expect(svc.state == .idle)
@@ -1522,15 +1305,15 @@ final class UpdateServiceCheckResultTests {
         let svc = service { announced.append($0) }
         let offered = UpdateService.UpdateState.available(version: "v2.0.0", notes: "", downloadURL: oldURL)
 
-        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "", downloadURL: newURL, gated: nil)),
+        await svc.applyCheckResult(.found(.init(version: "v2.0.0", notes: "", downloadURL: newURL)),
                                    previous: offered, background: true)
         #expect(svc.state == offered)
 
-        await svc.applyCheckResult(.found(.init(version: "v1.9.0", notes: "", downloadURL: newURL, gated: nil)),
+        await svc.applyCheckResult(.found(.init(version: "v1.9.0", notes: "", downloadURL: newURL)),
                                    previous: offered, background: true)
         #expect(svc.state == offered)
 
-        await svc.applyCheckResult(.found(.init(version: "v2.1.0", notes: "", downloadURL: newURL, gated: nil)),
+        await svc.applyCheckResult(.found(.init(version: "v2.1.0", notes: "", downloadURL: newURL)),
                                    previous: offered, background: true)
         #expect(svc.state == .available(version: "v2.1.0", notes: "", downloadURL: newURL))
         #expect(announced == ["v2.1.0"])
@@ -1592,7 +1375,7 @@ final class UpdateServiceRequiredVersionTests {
     }
 
     private func found(_ version: String, min: String?) -> UpdateService.CheckResult {
-        .found(.init(version: version, notes: "n", downloadURL: url, gated: nil, minVersion: min))
+        .found(.init(version: version, notes: "n", downloadURL: url, minVersion: min))
     }
 
     // MARK: Formats
@@ -1625,34 +1408,6 @@ final class UpdateServiceRequiredVersionTests {
         let bad = UpdateService.splitMinVersionMarker("<!--min_version:soon-->\nx")
         #expect(bad.minVersion == "soon")
         #expect(bad.notes == "x")
-    }
-
-    @Test("the gated manifest carries min_version; a non-string one is malformed, not a broken manifest")
-    func manifestMinVersion() throws {
-        let base = #""version":"0.31.0","zip_key":"Watchtower-0.31.0-corp-arm64.zip","sha256":"ab""#
-        let with = try JSONDecoder().decode(GatedManifest.self, from: Data("{\(base),\"min_version\":\"0.30.0\"}".utf8))
-        #expect(with.minVersion == "0.30.0")
-        let without = try JSONDecoder().decode(GatedManifest.self, from: Data("{\(base)}".utf8))
-        #expect(without.minVersion == nil)
-        let number = try JSONDecoder().decode(GatedManifest.self, from: Data("{\(base),\"min_version\":30}".utf8))
-        #expect(number.version == "0.31.0")
-        #expect(UpdateService.parseMinVersion(number.minVersion) == .malformed("<not a string>"))
-    }
-
-    @Test("the gated manifest key wins over the marker its notes carry; the marker is the fallback")
-    func gatedPrecedence() throws {
-        func manifest(_ extra: String) throws -> GatedManifest {
-            let json = #"{"version":"0.31.0","zip_key":"Watchtower-0.31.0-corp-arm64.zip","sha256":"ab""# + extra + "}"
-            return try JSONDecoder().decode(GatedManifest.self, from: Data(json.utf8))
-        }
-        let notes = #","notes":"<!-- min_version: 0.29.5 -->\n- fix""#
-        let both = UpdateService.gatedNotesAndMinVersion(try manifest(notes + #","min_version":"0.30.0""#))
-        #expect(both.minVersion == "0.30.0")
-        #expect(both.notes == "- fix")
-        let markerOnly = UpdateService.gatedNotesAndMinVersion(try manifest(notes))
-        #expect(markerOnly.minVersion == "0.29.5")
-        #expect(markerOnly.notes == "- fix")
-        #expect(UpdateService.gatedNotesAndMinVersion(try manifest("")).minVersion == nil)
     }
 
     @Test("required only while the running build is older than the minimum and the offer meets it")

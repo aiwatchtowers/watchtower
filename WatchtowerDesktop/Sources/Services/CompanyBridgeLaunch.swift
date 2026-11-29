@@ -9,15 +9,14 @@ import WatchtowerCore
 /// workspace after the migration, before the daemon starts
 /// (`migrateThenBridge`), and every other workspace with a database once the
 /// database is open, in the background (`runOthers`): an update replaces the
-/// app for all of them, so each needs its marker. Right before a public
-/// update is installed it bridges them all again (`runAll`), so an account
-/// signed in since the launch is covered. Only once every workspace carries
-/// the marker does UpdateService let the flavored build take the public feed.
-/// Go owns every write; a failure is logged and retried at the next run.
+/// app for all of them, so each needs its marker. Go owns every write; a
+/// failure is logged and retried at the next run.
+///
+/// The corp build is retired (#1988): no release carries a corp flavor any
+/// more (0.29.0 was the bridge release, whose own copy of this runner moved
+/// its installs over before it took the public feed), so on every build this
+/// tree releases `applies` is false and nothing runs.
 enum CompanyBridgeLaunch {
-    /// The marker `company bridge` writes into the workspace once it is done.
-    nonisolated static let markerName = "company_migrated"
-
     /// Whether a build of this flavor bridges: a flavored build other than
     /// dev (the corp build). The public and dev builds never run it.
     nonisolated static func applies(flavor: String) -> Bool {
@@ -42,10 +41,8 @@ enum CompanyBridgeLaunch {
     nonisolated static let activeTimeout = 30
     nonisolated static let otherTimeout = 300
 
-    /// Held for the whole of every run (`runActive`, `runOthers`, `runAll`),
-    /// so they never overlap: the launch's background `runOthers` and the
-    /// installer's `runAll` would otherwise both read the old bundle, and the
-    /// loser's compare-and-save fails the install. Callers are off the
+    /// Held for the whole of every run (`runActive`, `runOthers`), so they
+    /// never overlap and read the same old bundle. Callers are off the
     /// concurrency pool, so the wait blocks only their own thread.
     nonisolated static let runLock = NSLock()
 
@@ -94,19 +91,6 @@ enum CompanyBridgeLaunch {
         return bridge(Constants.workspacesWithDatabase(under: basePath).filter { $0 != active }, step: step)
     }
 
-    /// Bridges every workspace under `basePath` with a database, each up to
-    /// 300 s: the run before a public update is installed. True when the
-    /// build does not bridge or every run succeeded.
-    @discardableResult
-    nonisolated static func runAll(
-        flavor: String = bundleFlavor,
-        basePath: String = Constants.databasePath,
-        step: LaunchStep = launchStep()
-    ) -> Bool {
-        guard applies(flavor: flavor) else { return true }
-        return bridge(Constants.workspacesWithDatabase(under: basePath), step: step)
-    }
-
     /// One `company bridge --workspace <name>` per workspace, under
     /// `runLock`. A workspace
     /// that fails does not stop the others; its marker stays missing and the
@@ -122,14 +106,5 @@ enum CompanyBridgeLaunch {
             allBridged = allBridged && bridged
         }
         return allBridged
-    }
-
-    /// Whether every workspace with a database carries the marker: an update
-    /// replaces the app for all of them. No workspace at all is not migrated.
-    nonisolated static func workspacesMigrated(basePath: String = Constants.databasePath) -> Bool {
-        let workspaces = Constants.workspacesWithDatabase(under: basePath)
-        return !workspaces.isEmpty && workspaces.allSatisfy { name in
-            FileManager.default.fileExists(atPath: "\(basePath)/\(name)/\(markerName)")
-        }
     }
 }
