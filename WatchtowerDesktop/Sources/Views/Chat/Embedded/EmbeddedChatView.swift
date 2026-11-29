@@ -114,8 +114,6 @@ struct EmbeddedChatFeed<Accessory: View> {
     let density: ChatDensity
     let accessory: (ChatThreadItem) -> Accessory
     let openArtifact: (ChatArtifactContent) -> Void
-    /// The hint and starter prompts of an empty chat; off for a surface with its own (the tuning chat).
-    var showsEmptyState = true
 
     static var queuedCaption: String { "Queued" }
     static var notSavedLine: String { "Not saved" }
@@ -228,7 +226,7 @@ struct EmbeddedChatFeed<Accessory: View> {
     @ViewBuilder
     private func footer(lastAssistantID: Int64?) -> some View {
         let engine = engine
-        if showsEmptyState, engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil {
+        if engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil {
             EmbeddedChatEmptyState(hint: engine.spec.emptyHint, prompts: engine.spec.starterPrompts) { prompt in
                 if prompt.sendsImmediately {
                     engine.send(prompt.text)

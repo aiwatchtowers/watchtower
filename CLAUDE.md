@@ -45,7 +45,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Multi-folder workbench (folders, sub-sessions, agent messages, merge) — `workbench.md` (its "Multi-folder workbench" entry)
 - Agent instructions — `agent-instructions.md`
 - Agent coach — `agent-coach.md`
-- Tuning chat — `tuning-chat.md`
+- Tuning session — `tuning-session.md`
 - Spec review — `spec-review.md`
 - "Not clear?" on each question or step of an ask — a chat that explains that item — `ask-explain-chat.md`
 - Watchman — the owner's twin (phase 1 learns and backtests; phase 2 decides for sessions handed to it) — `watchman.md`

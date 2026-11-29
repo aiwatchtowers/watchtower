@@ -49,7 +49,7 @@ const (
 	DestClaudeMDUser = "claude_md_user"
 )
 
-// Destinations only a tuning chat names (origin 'chat'); all are global. The
+// Destinations only a tuning session names (origin 'chat'); all are global. The
 // three skill ones carry the skill's name in CurrentText.Skill.
 const (
 	DestClaudeSkillUser   = "claude_skill_user"
@@ -59,7 +59,7 @@ const (
 	DestCodexRulesAllow   = "codex_rules_allow"
 )
 
-// The workbench repository files a tuning chat may edit (spec §4.3a, owner
+// The workbench repository files a tuning session may edit (spec §4.3a, owner
 // ask #1165): per workbench, inside its own folder only, written by Accept and
 // committed by the owner. RepoRelPath spells their paths.
 const (

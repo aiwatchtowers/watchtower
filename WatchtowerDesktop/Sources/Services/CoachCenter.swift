@@ -7,7 +7,7 @@ import WatchtowerCore
 /// filter) while its Analytics pane is
 /// shown, the proposals (`proposals --status all`), and the owner's verbs
 /// Accept / Decline / Roll back / Run now, and `sync-prs` when Accepted
-/// edits or the tuning panel appears (spec 2026-11-19 §4.4).
+/// edits appears (spec 2026-11-19 §4.4).
 ///
 /// Reads follow `AgentAnalyticsCenter`'s discipline: one run per key in
 /// flight plus one queued rerun, a 60 s tick only while the Workbench tab is
@@ -22,6 +22,8 @@ final class CoachCenter {
     nonisolated static let runTimeout: TimeInterval = 900
 
     private(set) var status: [Int64: SessionReportCenter.Snapshot<CoachStatus>] = [:]
+    /// The period and agent each workbench's `status` value was read for.
+    @ObservationIgnored private var statusQuery: [Int64: AgentAnalyticsCenter.Query] = [:]
     private(set) var proposals: SessionReportCenter.Snapshot<[CoachProposal]>?
     private(set) var running = false
     private(set) var runLine: String?
@@ -198,8 +200,8 @@ final class CoachCenter {
         }
     }
 
-    /// `coach sync-prs` once: the Accepted edits list or the tuning panel
-    /// appeared (spec 2026-11-19 §4.4; never on the tick). A call while one
+    /// `coach sync-prs` once: the Accepted edits list appeared (spec
+    /// 2026-11-19 §4.4; never on the tick). A call while one
     /// runs does nothing; when rows changed the pane reloads. Like `runNow`,
     /// `stop()` only skips applying the result.
     func syncPRs() {
@@ -231,8 +233,9 @@ final class CoachCenter {
 
     // MARK: - Reads
 
-    /// Reloads the proposal list now (the tuning panel, after the chat
-    /// proposed an edit); the one-in-flight-plus-one-queued rule applies.
+    /// Reloads the proposal list now (a tuning session's
+    /// `propose_tuning_edit` finished in its Workchat); the
+    /// one-in-flight-plus-one-queued rule applies.
     func refreshProposals() {
         request(.proposals)
     }
@@ -241,6 +244,12 @@ final class CoachCenter {
         guard isTabOnScreen() else { return }
         for workbench in shown.keys { request(.status(workbench: workbench)) }
         request(.proposals)
+    }
+
+    /// The workbench's metrics when they were read for `query`; nil while
+    /// only another period's or agent's are known.
+    func status(workbench: Int64, matching query: AgentAnalyticsCenter.Query) -> CoachStatus? {
+        statusQuery[workbench] == query ? status[workbench]?.value : nil
     }
 
     private func reloadAll() {
@@ -280,6 +289,7 @@ final class CoachCenter {
                 // A reply for a period or filter the pane has since left is dropped.
                 guard !Task.isCancelled, shown[workbench] == query else { return }
                 status[workbench] = SessionReportCenter.Snapshot(value: value)
+                statusQuery[workbench] = query
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), shown[workbench] == query else { return }
                 status[workbench, default: SessionReportCenter.Snapshot()].error = Self.message(error)

@@ -85,8 +85,9 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
-    func testTuningChatShotsRender() throws {
-        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-chat-") })
+    /// The tuning session panel's four states (spec 2026-11-28 §2.3).
+    func testTuningSessionShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
     }
 
     /// The coach's pull-request states (spec 2026-11-19 §4.6).

@@ -41,7 +41,7 @@ func ProposalTools(deps Deps) []*tools.Tool {
 			"destination's text and list_coach_proposals first; a refusal says what to fix.",
 		InputSchema: schema,
 		Access:      tools.AccessWrite,
-		Surfaces:    []string{tools.SurfaceTuning},
+		Surfaces:    []string{tools.WorkbenchSurface},
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			_, err := decodePropose(raw)
 			return err
@@ -59,7 +59,7 @@ func ProposalTools(deps Deps) []*tools.Tool {
 			if err != nil {
 				return nil, err
 			}
-			id, err := fileProposal(d, p, call.Binding.ConversationID, deps.Now())
+			id, err := fileProposal(d, p, nil, deps.Now())
 			if err != nil {
 				return nil, err
 			}
@@ -70,7 +70,7 @@ func ProposalTools(deps Deps) []*tools.Tool {
 
 type proposeArgs struct {
 	Destination string   `json:"destination" jsonschema:"where the edit goes: prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"`
-	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench of a per-workbench destination; a repo_* destination defaults to the panel's workbench"`
+	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench of a per-workbench destination; a repo_* destination defaults to this workbench"`
 	PromptID    string   `json:"prompt_id,omitempty" jsonschema:"the prompt of a prompt_addition, from list_prompts"`
 	Skill       string   `json:"skill,omitempty" jsonschema:"the skill of a skill or pack_overlay destination, from list_skills"`
 	Kind        string   `json:"kind" jsonschema:"add, cut or replace"`
@@ -80,7 +80,7 @@ type proposeArgs struct {
 	Title       string   `json:"title" jsonschema:"one line naming the change, shown on the card"`
 	Why         string   `json:"why" jsonschema:"why the owner's setup needs it, shown on the card"`
 	Metric      string   `json:"metric" jsonschema:"what the coach measures after Accept: corrections, task_cost, owner_loop or review_findings"`
-	Refs        []string `json:"refs,omitempty" jsonschema:"evidence you cite: session refs s<id>, chat refs c<id>, ask:<id>, round:<id>, hint:<id>@wb<id>; this chat is cited already"`
+	Refs        []string `json:"refs,omitempty" jsonschema:"evidence you cite: session refs s<id>, ask:<id>, round:<id>, hint:<id>@wb<id>; this terminal session is cited already"`
 }
 
 // decodePropose reads the arguments and refuses the pair the coach cannot
@@ -123,7 +123,7 @@ func withReason(_ context.Context, _ *db.DB, raw json.RawMessage) (json.RawMessa
 
 // validateProposal builds the coach edit of one call and checks it with
 // coach.ValidateChatProposal against the destination's current text. A
-// coach refusal, a removed conversation and a missing workbench, prompt or
+// coach refusal and a missing workbench, prompt or
 // skill are *tools.ValidationError with the plain reason (it may quote the
 // model's own arguments: it goes back to the chat only, never to a log).
 func validateProposal(ctx context.Context, d *db.DB, deps Deps, raw json.RawMessage, b tools.Binding) (db.CoachProposal, error) {
@@ -131,24 +131,15 @@ func validateProposal(ctx context.Context, d *db.DB, deps Deps, raw json.RawMess
 	if err != nil {
 		return db.CoachProposal{}, err
 	}
-	if b.ConversationID <= 0 {
-		return db.CoachProposal{}, &tools.ValidationError{Msg: "the tuning chat has no conversation"}
-	}
-	c, err := d.GetChatConversation(b.ConversationID)
-	if err != nil {
-		return db.CoachProposal{}, err
-	}
-	if c == nil {
-		return db.CoachProposal{}, &tools.ValidationError{Msg: "conversation removed"}
-	}
-	if c.ContextType != ContextType || c.ContextID != b.ContextID {
-		return db.CoachProposal{}, &tools.ValidationError{Msg: "this conversation is not the tuning chat's"}
+	if a.WorkbenchID != 0 && a.WorkbenchID != b.WorkbenchID {
+		return db.CoachProposal{}, &tools.ValidationError{Msg: fmt.Sprintf(
+			"workbench_id %d is not this session's workbench (%d): a proposal is filed for this workbench only", a.WorkbenchID, b.WorkbenchID)}
 	}
 	env, err := deps.coachEnv()
 	if err != nil {
 		return db.CoachProposal{}, err
 	}
-	e := chatEditOf(a, b.ConversationID)
+	e := chatEditOf(a, b.TerminalSessionID)
 	if e.WorkbenchID == 0 && coach.IsRepoDestination(e.Destination) {
 		// A repository file defaults to the panel's workbench.
 		if e.WorkbenchID, err = workbenchOf(d, b, 0); err != nil {
@@ -164,15 +155,18 @@ func validateProposal(ctx context.Context, d *db.DB, deps Deps, raw json.RawMess
 
 // chatEditOf maps the tool's arguments onto coach.ChatEdit: after becomes a
 // Replace that keeps find and adds the lines after it; the evidence starts
-// with this conversation, then the refs the chat cites.
-func chatEditOf(a proposeArgs, conv int64) coach.ChatEdit {
+// with this terminal session (when there is one), then the refs it cites.
+func chatEditOf(a proposeArgs, sessionID int64) coach.ChatEdit {
 	e := coach.ChatEdit{Destination: a.Destination, WorkbenchID: a.WorkbenchID, PromptID: a.PromptID,
 		Skill: a.Skill, Kind: a.Kind, Find: a.Find, Replace: a.Replace, Title: a.Title, Why: a.Why,
 		Metric: a.Metric}
 	if a.After != "" {
 		e.Replace = insertAfter(a.Find, a.After)
 	}
-	e.Evidence = append([]string{"c" + strconv.FormatInt(conv, 10)}, a.Refs...)
+	if sessionID > 0 {
+		e.Evidence = append(e.Evidence, "s"+strconv.FormatInt(sessionID, 10))
+	}
+	e.Evidence = append(e.Evidence, a.Refs...)
 	return e
 }
 
@@ -190,11 +184,12 @@ func insertAfter(find, after string) string {
 	}
 }
 
-// fileProposal inserts p as the open chat proposal of conversation conv. A
+// fileProposal inserts p as the open chat proposal of conversation conv (nil =
+// none: a workbench session has no conversation). A
 // fingerprint another call filed between validation and this insert is
 // "already proposed as #N", never a success.
-func fileProposal(d *db.DB, p db.CoachProposal, conv int64, now time.Time) (int64, error) {
-	id, err := d.InsertChatCoachProposal(p, &conv, now)
+func fileProposal(d *db.DB, p db.CoachProposal, conv *int64, now time.Time) (int64, error) {
+	id, err := d.InsertChatCoachProposal(p, conv, now)
 	switch {
 	case err != nil:
 		return 0, err

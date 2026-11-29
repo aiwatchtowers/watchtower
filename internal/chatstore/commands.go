@@ -269,13 +269,8 @@ func chatSetTitle(ctx context.Context, c *tower.Ctx, q api.ChatSetTitleRequest) 
 			return api.ChatDone{}, err
 		}
 		// Unchecked, as in Swift: a chat deleted meanwhile needs no title.
-		var err error
-		if q.IfEmpty {
-			_, err = tx.Exec(`UPDATE chat_conversations SET title = ? WHERE id = ? AND title = ''`, q.Title, q.ConversationID)
-		} else {
-			_, err = tx.Exec(`UPDATE chat_conversations SET title = ?, updated_at = ? WHERE id = ?`,
-				q.Title, seconds(c.Now()), q.ConversationID)
-		}
+		_, err := tx.Exec(`UPDATE chat_conversations SET title = ?, updated_at = ? WHERE id = ?`,
+			q.Title, seconds(c.Now()), q.ConversationID)
 		return api.ChatDone{}, err
 	})
 }

@@ -26,11 +26,6 @@ final class AssistantToolSurfaceTests: XCTestCase {
         XCTAssertEqual(AssistantToolSurface.label(for: "brand_new"), "brand_new")
     }
 
-    /// `tools.SurfaceTuning` (spec 2026-11-03 §4.1).
-    func testTuningLabel() {
-        XCTAssertEqual(AssistantToolSurface.label(for: "tuning"), "Tuning chat")
-    }
-
     /// Dual path: Go's `tools.ChatSurfaces()` is pinned to the same fixture.
     func testChatSurfacesMatchTheGoFixture() throws {
         let path = URL(fileURLWithPath: #filePath)   // …/WatchtowerDesktop/Tests/Core/<this file>
