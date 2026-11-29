@@ -47,7 +47,7 @@ extension AppState {
     /// The installed CLI, or one that reports it missing (the sheet then
     /// shows "the watchtower command is missing" and the partial lines).
     nonisolated static func reportProblemRunner() -> any CLIRunnerProtocol {
-        ProcessCLIRunner.makeDefault() ?? MissingCLIRunner()
+        ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
     }
 
     /// `--iphone on` only while the Go hub serves Mobile (its status is
@@ -62,12 +62,5 @@ extension AppState {
     /// `macOS <x.y>` of the partial lines and the link.
     nonisolated static func reportProblemMacOS(_ version: OperatingSystemVersion) -> String {
         "\(version.majorVersion).\(version.minorVersion)"
-    }
-}
-
-/// No `watchtower` binary found: every run fails as missing.
-private struct MissingCLIRunner: CLIRunnerProtocol {
-    func run(args: [String]) async throws -> Data {
-        throw CLIRunnerError.binaryNotFound
     }
 }
