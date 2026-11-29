@@ -362,14 +362,28 @@ func cleanupItemLine(it sessioncleanup.Item) string {
 		status = "failed"
 	}
 	line := fmt.Sprintf("%-7s %-8s %s", status, it.Kind, it.Name)
-	if it.Kind == sessioncleanup.KindWorktree {
+	detail := it.Detail
+	switch it.Kind {
+	case sessioncleanup.KindWorktree:
 		line += cleanupWorktreeExtras(it)
+	case sessioncleanup.KindLeftover:
+		if tag, ok := leftoverTags[detail]; ok {
+			line += " (" + tag + ")"
+			detail = ""
+		}
+		if it.Action == sessioncleanup.ActionRemove {
+			line += cleanupSizeText(it) // a kept leftover is not measured
+		}
+		if it.ModifiedAt != "" {
+			line += " changed " + it.ModifiedAt
+		}
+	case sessioncleanup.KindBranch, sessioncleanup.KindProcess, sessioncleanup.KindLsreg: // no extras
 	}
 	if it.Reason != "" {
 		line += " — " + sessioncleanup.ReasonPhrase(it.Reason)
 	}
-	if it.Detail != "" {
-		line += ": " + it.Detail
+	if detail != "" {
+		line += ": " + detail
 	}
 	if it.Error != "" {
 		line += " (error: " + it.Error + ")"
@@ -377,15 +391,28 @@ func cleanupItemLine(it sessioncleanup.Item) string {
 	return line + cleanupOwnerText(it.Owner)
 }
 
+// leftoverTags are a leftover's Detail tags in words; any other detail (an
+// apply's re-check) is printed as the reason's detail.
+var leftoverTags = map[string]string{
+	"dir": "folder", "file": "file", "link": "link",
+	"former_worktree": "former worktree", "interrupted_removal": "interrupted removal",
+}
+
 func cleanupWorktreeExtras(it sessioncleanup.Item) string {
 	s := ""
 	if it.Branch != "" {
 		s += " [" + it.Branch + "]"
 	}
+	return s + cleanupSizeText(it)
+}
+
+// cleanupSizeText is " ~12 GB", or " (size unknown)" for an item that was
+// not measured.
+func cleanupSizeText(it sessioncleanup.Item) string {
 	if it.BytesKnown {
-		return s + " ~" + sessioncleanup.SizeText(it.Bytes)
+		return " ~" + sessioncleanup.SizeText(it.Bytes)
 	}
-	return s + " (size unknown)"
+	return " (size unknown)"
 }
 
 func cleanupOwnerText(o *sessioncleanup.OwnerHint) string {

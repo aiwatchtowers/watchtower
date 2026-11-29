@@ -522,6 +522,11 @@ private actor ShotGate {
 }
 
 extension DesignShotsTests {
+    /// The Clean Up screen's states only (#1107, leftovers #2404).
+    func testCleanupShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
+    }
+
     /// The auto-cleanup states only (board #1716), for iterating on them.
     func testAutoCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("auto-cleanup-") })

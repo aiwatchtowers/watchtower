@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -114,6 +115,23 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 		return res, fmt.Errorf("session cleanup: %w", err)
 	}
 	defer unlock()
+	// A repository replaced at its path during the wait is touched by
+	// nothing, the restore below included (#2414 fix round 4): the apply
+	// fails, or a sweep of several folders leaves its folders out (their
+	// evaluation then fails sameKeyDir and is skipped with a note).
+	if replaced := r.scope.replacedKeys(); len(replaced) > 0 {
+		if !r.Sweep || len(r.scope.folders(true)) <= 1 {
+			return res, fmt.Errorf("session cleanup: %w: %s is not the directory locked under that path",
+				errRepositoryMoved, strings.Join(replaced, ", "))
+		}
+		r.scope.locked = slices.DeleteFunc(r.scope.locked, func(k string) bool { return slices.Contains(replaced, k) })
+		// Its folders are left out before anything reads the replacement.
+		for f, k := range r.scope.keyOf {
+			if slices.Contains(replaced, k) {
+				r.scope.unlocked[f] = fmt.Sprintf("%s: its repository %s was replaced while waiting for the lock, not cleaned up", f, k)
+			}
+		}
+	}
 	// Undo an unlock an interrupted apply left (#2402 §3), under the
 	// repository locks taken above, before any fact is loaded.
 	restored := restoreScope(ctx, d, r)
@@ -170,6 +188,72 @@ type repoScope struct {
 	// locked are the canonical common dirs whose lock Apply took (Deps.Lock):
 	// the only repositories an unlock marker is restored in (restoreScope).
 	locked []string
+	// resolved is each folder as read, symlink-resolved right before the
+	// lock wait (lockRepositories): an evaluation, and every re-check, made
+	// after the wait fails closed when the folder resolves elsewhere now
+	// (resolveLocked, #2414 item 6).
+	resolved map[string]string
+	// keyOf is each resolved folder's git common dir as read right before
+	// the lock wait: the lock taken for it. An evaluation of the folder after
+	// the wait must read that very repository (loadRepo), not merely one of
+	// the locked ones (#2414 fix round 2).
+	keyOf map[string]string
+	// keyID is each key's directory as Stat saw it right before the wait:
+	// after it, the evaluated common dir must be that very directory
+	// (os.SameFile), not merely one at the same path (#2414 fix round 3).
+	keyID map[string]os.FileInfo
+}
+
+// sameKeyDir: commonDir is the directory its key named right before the
+// lock wait. True only with no identity taken at all (no Deps.Lock: the
+// caller holds the locks); a key without a recorded identity never passes.
+func (s *repoScope) sameKeyDir(commonDir string) bool {
+	if s == nil || s.keyID == nil {
+		return true
+	}
+	before, ok := s.keyID[commonDir]
+	if !ok {
+		return false
+	}
+	now, err := os.Stat(commonDir)
+	return err == nil && os.SameFile(before, now)
+}
+
+// replacedKeys are the locked keys whose directory is no longer the one
+// Stat saw before the wait (sameKeyDir): checked right after the locks
+// are taken, before anything — an interrupted unlock's restore included —
+// runs in them.
+func (s *repoScope) replacedKeys() []string {
+	if s == nil || s.keyID == nil {
+		return nil
+	}
+	var out []string
+	for _, k := range s.locked {
+		if !s.sameKeyDir(k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// errFolderMoved: a folder resolves elsewhere than it did right before the
+// wait for the cleanup lock, so the lock held may be of another repository
+// than the one the folder leads to now.
+var errFolderMoved = errors.New("the folder moved while waiting")
+
+// resolveLocked is folder symlink-resolved now, failing closed
+// (errFolderMoved) when it resolved to another path right before the lock
+// wait. A scope with no resolution of folder (a plan, a caller holding
+// the lock itself) resolves it as before.
+func (s *repoScope) resolveLocked(folder string) (string, error) {
+	now := resolvePath(folder)
+	if s == nil {
+		return now, nil
+	}
+	if before, ok := s.resolved[folder]; ok && before != now {
+		return "", fmt.Errorf("%w: %s led to %s, now to %s", errFolderMoved, folder, before, now)
+	}
+	return now, nil
 }
 
 // folders are the folders the scope evaluates.
@@ -231,6 +315,11 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 	if d.Lock == nil {
 		return func() {}, nil
 	}
+	if r.scope == nil {
+		// Apply reads the scope before it locks; a request with none (no
+		// store, git or ids to read it with) has no folders to lock.
+		return nil, errors.New("no folder set was read to lock its repositories")
+	}
 	var unlocks []func()
 	unlockAll := func() {
 		for i := len(unlocks) - 1; i >= 0; i-- {
@@ -238,7 +327,38 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 		}
 	}
 	folders := r.scope.folders(r.Sweep)
-	keys, unlocked := lockKeys(ctx, d, folders)
+	// Each folder as it resolves before the wait: the evaluation after it
+	// checks it still does (resolveLocked).
+	r.scope.resolved = map[string]string{}
+	resolved := make([]string, 0, len(folders))
+	for _, f := range folders {
+		if f == "" {
+			continue
+		}
+		r.scope.resolved[f] = resolvePath(f)
+		resolved = append(resolved, r.scope.resolved[f])
+	}
+	// The keys come from those same resolutions; every evaluation then
+	// checks its repository is one of the locked ones (newBuilder).
+	keys, unlocked, keyOf := keysOfResolved(ctx, d, resolved)
+	r.scope.keyOf, r.scope.keyID = keyOf, map[string]os.FileInfo{}
+	keys = slices.DeleteFunc(keys, func(k string) bool {
+		// The common dir as a file, before the wait: a directory of the same
+		// path made since (a repository swapped in) is not the one locked.
+		// One that cannot be stat'ed is a repository that cannot be read:
+		// its folders are not evaluated (#2414 fix round 4).
+		fi, err := os.Stat(k)
+		if err == nil {
+			r.scope.keyID[k] = fi
+			return false
+		}
+		for f, fk := range keyOf {
+			if fk == k {
+				unlocked[f] = fmt.Sprintf("%s: its repository could not be read (%v), not cleaned up", f, err)
+			}
+		}
+		return true
+	})
 	// A folder whose repository could not be told is never evaluated: its
 	// lock is not held. A sweep of several folders leaves it out with a
 	// note; anywhere else the apply fails, nothing done.
@@ -268,18 +388,27 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 // git cannot tell gives no key and is returned in unlocked with its note
 // (fail closed: lockRepositories keeps it out of the evaluation).
 func lockKeys(ctx context.Context, d Deps, folders []string) (keys []string, unlocked map[string]string) {
+	var resolved []string
+	for _, f := range folders {
+		if f != "" {
+			resolved = append(resolved, resolvePath(f))
+		}
+	}
+	keys, unlocked, _ = keysOfResolved(ctx, d, resolved)
+	return keys, unlocked
+}
+
+// keysOfResolved is lockKeys over folders already symlink-resolved: each
+// is used as given, never resolved again; keyOf is each folder's own key.
+func keysOfResolved(ctx context.Context, d Deps, folders []string) (keys []string, unlocked, keyOf map[string]string) {
 	bin, ok := d.Git.GitBinary()
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 	g := gitCmd{run: d.Git, bin: bin}
 	seen := map[string]bool{}
-	unlocked = map[string]string{}
-	for _, f := range folders {
-		if f == "" {
-			continue
-		}
-		folder := resolvePath(f)
+	unlocked, keyOf = map[string]string{}, map[string]string{}
+	for _, folder := range folders {
 		if note := unsweptNote(folder); note != "" {
 			unlocked[folder] = note
 			continue
@@ -290,13 +419,24 @@ func lockKeys(ctx context.Context, d Deps, folders []string) (keys []string, unl
 			continue
 		}
 		k := absFrom(folder, strings.TrimSpace(string(out)))
+		keyOf[folder] = k
 		if !seen[k] {
 			seen[k] = true
 			keys = append(keys, k)
 		}
 	}
 	slices.Sort(keys)
-	return keys, unlocked
+	return keys, unlocked, keyOf
+}
+
+// keyFor is the key folder's repository had right before the lock wait
+// (lockRepositories); false when none was read for it.
+func (s *repoScope) keyFor(folder string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	k, ok := s.keyOf[folder]
+	return k, ok
 }
 
 // applier carries one apply: the evaluated items it updates in place and
@@ -348,10 +488,27 @@ func (a *applier) selectItems(only []string) {
 	for _, k := range only {
 		if named[k] {
 			delete(named, k)
-			a.items = append(a.items, Item{Key: k, Kind: kindOfKey(k), Name: k, Action: ActionKeep,
-				Reason: ReasonNotInPlan})
+			a.items = append(a.items, a.unplannedItem(k))
 		}
 	}
+}
+
+// unplannedItem is a named key the evaluation does not have: not_in_plan,
+// or — a leftover whose path the evaluation lists under another identity
+// (the entry was replaced since the owner's plan) — check_failed.
+func (a *applier) unplannedItem(key string) Item {
+	it := Item{Key: key, Kind: kindOfKey(key), Name: key, Action: ActionKeep, Reason: ReasonNotInPlan}
+	path, _, _, ok := parseLeftoverKey(key)
+	if !ok {
+		return it
+	}
+	for _, have := range a.items {
+		if p, _, _, ok := parseLeftoverKey(have.Key); ok && have.Kind == KindLeftover && p == path {
+			it.Name, it.Reason, it.Detail = filepath.Base(path), ReasonCheckFailed, detailLeftoverReplaced
+			break
+		}
+	}
+	return it
 }
 
 func containsKey(keys []string, key string) bool {
@@ -363,12 +520,18 @@ func kindOfKey(key string) Kind {
 	return Kind(prefix)
 }
 
+// keepItem keeps it with reason and detail; a leftover given no detail
+// keeps its tag (Detail: folder, file, …).
 func keepItem(it *Item, reason, detail string) {
+	if it.Kind == KindLeftover && detail == "" {
+		detail = it.Detail
+	}
 	it.Action, it.Reason, it.Detail, it.Done = ActionKeep, reason, detail, false
 }
 
 // run acts on the selected items: worktrees first, then branches (B2 sees
-// the removed worktrees), then the sweep's stale LaunchServices entries.
+// the removed worktrees), then the sweep's stale LaunchServices entries
+// and its leftovers.
 func (a *applier) run(ctx context.Context) {
 	for _, kind := range []Kind{KindWorktree, KindBranch} {
 		for i := range a.items {
@@ -379,6 +542,11 @@ func (a *applier) run(ctx context.Context) {
 	}
 	for i := range a.items {
 		if a.items[i].Kind == KindLsreg && a.items[i].Action == ActionRemove && a.ownerRoot(a.items[i]) == "" {
+			a.actReported(ctx, i)
+		}
+	}
+	for i := range a.items {
+		if a.items[i].Kind == KindLeftover && a.items[i].Action == ActionRemove {
 			a.actReported(ctx, i)
 		}
 	}
@@ -407,22 +575,42 @@ func (a *applier) act(ctx context.Context, i int) {
 	case KindWorktree:
 		a.removeWorktree(ctx, it)
 	case KindBranch:
-		if a.req.repoPass && !a.worktreeRemovedOn(it.Name) {
+		if a.req.repoPass && len(a.req.pendingBranches) == 0 && !a.worktreeRemovedOn(it.Name) {
 			// The repository pass selects a branch only with its worktree
 			// (passSelection): a worktree kept at its re-check keeps the
 			// branch too, even once no longer checked out there (final
-			// review C5).
+			// review C5). The pending phase's branches have no worktree
+			// left (finishPending).
 			keepItem(it, ReasonNotAttempted, "its worktree was not removed")
 			return
 		}
 		a.deleteBranch(ctx, it)
 	case KindLsreg:
 		a.unregisterStale(ctx, it)
+	case KindLeftover:
+		a.removeLeftover(ctx, it)
 	case KindProcess:
 		// A process is stopped only by its worktree's removal
 		// (clearOrphans); on its own it is never signalled.
 		keepItem(it, ReasonNotAttempted, "a process is stopped only with its worktree")
 	}
+}
+
+// notePending records, in the repository pass, the branch that is to go
+// with it — its branch item selected for removal — right before the
+// worktree's removal (#2414 item 1): a stop between the two leaves the
+// entry for the next pass. undo takes the record back (nil = nothing was
+// recorded); an error: the entry could not be recorded.
+func (a *applier) notePending(it *Item, root string) (undo func(), err error) {
+	if a.req.recordPending == nil || it.Branch == "" {
+		return nil, nil
+	}
+	for _, br := range a.items {
+		if br.Kind == KindBranch && br.Name == it.Branch && br.Action == ActionRemove {
+			return a.req.recordPending(pendingEntry{Branch: it.Branch, Tip: a.tips[it.Branch], Root: root})
+		}
+	}
+	return nil, nil
 }
 
 // worktreeRemovedOn: a worktree item of this apply whose branch was branch
@@ -844,6 +1032,13 @@ func (a *applier) recheckBranch(ctx context.Context, it *Item) (string, bool) {
 		return "", false
 	}
 	tip, ok := b.repo.branchTip(it.Name)
+	if len(a.req.pendingBranches) > 0 {
+		var err error
+		if tip, ok, err = b.repo.exactTip(ctx, it.Name); err != nil {
+			keepItem(it, ReasonCheckFailed, err.Error()) // no verdict: the entry stays
+			return "", false
+		}
+	}
 	switch {
 	case !ok:
 		keepItem(it, ReasonNotABranch, "gone since the check")
@@ -898,12 +1093,16 @@ func (a *applier) ownedByRemoved(name string) bool {
 // notCheckedOutNow reads `git worktree list` once more right before the
 // delete and keeps the branch when a worktree has it checked out now.
 func (a *applier) notCheckedOutNow(ctx context.Context, it *Item) bool {
-	out, err := a.git.output(ctx, a.folder, "worktree", "list", "--porcelain")
+	out, err := a.git.output(ctx, a.folder, worktreeListArgs...)
+	var list []worktree
+	if err == nil {
+		list, err = parseWorktrees(out)
+	}
 	if err != nil {
 		a.fail(it, fmt.Errorf("re-listing worktrees: %w", err))
 		return false
 	}
-	for _, w := range parseWorktrees(out) {
+	for _, w := range list {
 		if w.Branch == it.Name {
 			keepItem(it, ReasonCheckedOut, resolvePath(w.Root))
 			return false
@@ -941,12 +1140,12 @@ func (a *applier) settleDependents() {
 	}
 }
 
-// removedBytes sums the measured removed worktrees; known is false when
-// one of them was not measured.
+// removedBytes sums the measured removed worktrees and leftovers; known is
+// false when one of them was not measured.
 func removedBytes(items []Item) (n int64, known bool) {
 	known = true
 	for _, it := range items {
-		if it.Kind != KindWorktree || !it.Done {
+		if !hasSize(it.Kind) || !it.Done {
 			continue
 		}
 		if !it.BytesKnown {

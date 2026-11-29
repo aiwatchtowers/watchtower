@@ -574,7 +574,7 @@ func TestAutoRun_RepositoryPassActiveAgainBeforeTheRemoveKeepsIt(t *testing.T) {
 		// Listings: the unlocked measure's facts, the batch's, the first
 		// re-check's, the final one's; the worktree is used again right
 		// before the final one.
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 4 {
 				at := a.clock().Add(-time.Minute)
 				if err := os.Chtimes(filepath.Join(admin, "HEAD"), at, at); err != nil {
@@ -1583,7 +1583,7 @@ func TestAutoRun_RepositoryPassBranchGoesOnlyWithItsWorktree(t *testing.T) {
 		// Listings: the unlocked measure's facts, the batch's, the first
 		// re-check's, the final one's; the worktree switches branch right
 		// before the final one.
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 4 {
 				gitIn(t, root, "switch", "-q", "-c", "wt/other")
 				at := a.clock().Add(-time.Minute) // used now, by the pass's clock
@@ -1619,7 +1619,7 @@ func TestAutoRun_RepositoryPassRestoresBeforeItsMeasureFails(t *testing.T) {
 	a.lock(root)
 	interruptedUnlock(t, a.fixture, root)
 	a.git = &loggingGit{log: &opLog{}, before: func(args []string) *gitAnswer {
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			return &gitAnswer{code: 128, err: &GitError{Args: args, Code: 128, Stderr: "fatal: injected failure"}}
 		}
 		return nil
