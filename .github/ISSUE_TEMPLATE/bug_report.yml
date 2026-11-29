@@ -96,7 +96,9 @@ body:
         **Help → Report a Problem…** in the app fills this in with a diagnostics summary; from a terminal,
         paste the output of `watchtower diagnostics`. The summary carries kinds, counts, states and error
         classes only — no names, ids, message text or log lines.
-        If you add lines from `~/.local/share/watchtower/<workspace>/watchtower.log` or a command's output,
+        **Check the summary before you submit:** it carries the app version you passed and stored pipeline
+        names verbatim, so remove anything private. If you add lines from
+        `~/.local/share/watchtower/<workspace>/watchtower.log` or a command's output,
         **redact before pasting:** replace names, email addresses, channel names, ids and any message
         text with placeholders such as `<colleague-a>` or `<channel>`.
       render: text
