@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// selfNiceScript sets p to the shell's own nice value once the parent has
-// had time to lower its priority.
-const selfNiceScript = `sleep 0.5; p=$(ps -o nice= -p $$ | tr -d ' ')`
+// selfNiceScript sets p to the shell's own nice value, read at once: the
+// helper runs niced from its first instruction, with no window to wait out.
+const selfNiceScript = `p=$(ps -o nice= -p $$ | tr -d ' ')`
 
 func requirePS(t *testing.T) {
 	t.Helper()
