@@ -2,6 +2,7 @@ package sessioncleanup
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,11 @@ type fixture struct {
 	// birth reads a worktree's birth; nil = stampBirth, so the catches
 	// after ownership run on every platform (the real birth is darwin-only).
 	birth func(adminDir string) (time.Time, bool)
+	// projects is the Claude Code projects directory the plan reads: an
+	// empty one under base, never the developer's.
+	projects string
+	// clock is Deps.Clock; nil = the wall clock.
+	clock func() time.Time
 }
 
 // stampBirth stands in for the filesystem birth time: a fixture's admin dir
@@ -51,7 +57,11 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, base: base, repo: filepath.Join(base, "repo"), procs: &fakeProcs{}}
+	f := &fixture{t: t, base: base, repo: filepath.Join(base, "repo"), procs: &fakeProcs{},
+		projects: filepath.Join(base, "claude-projects")}
+	if err := os.MkdirAll(f.projects, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	gitIn(t, base, "init", "-q", "--bare", "-b", "main", "remote.git")
 	gitIn(t, base, "init", "-q", "-b", "main", "repo")
 	f.commit(f.repo, "README.md", "hello\n")
@@ -130,7 +140,9 @@ func (f *fixture) deps() Deps {
 	if birth == nil {
 		birth = stampBirth
 	}
-	return Deps{Git: g, DB: f.store, Procs: f.procs, Home: f.home, WorktreeBirth: birth}
+	projects := f.projects
+	return Deps{Git: g, DB: f.store, Procs: f.procs, Home: f.home, WorktreeBirth: birth,
+		ClaudeProjects: func() string { return projects }, Clock: f.clock}
 }
 
 func (f *fixture) plan(r Request) Plan {
@@ -185,15 +197,54 @@ type fakeStore struct {
 	targetBranches []string
 	folders        map[int64]string
 	extraFolders   []string
-	activity       []SessionActivity
-	rootOwners     map[string][]int64
+	// bench is the workbench's live folders (BenchFolders), home first;
+	// nil = its home folder alone.
+	bench []string
+	// benchErr fails BenchFolders.
+	benchErr   error
+	activity   []SessionActivity
+	rootOwners map[string][]int64
+	// ledgerOwners are the owners of every workbench's ledger
+	// (SessionWorktreeOwners); nil = rootOwners.
+	ledgerOwners map[string][]int64
+	// lastSeen is the newest ledger sighting per root; seenErr fails the read.
+	lastSeen map[string]time.Time
+	seenErr  error
+	// onLastSeen, when set, runs on every WorktreeLastSeen read (an idle
+	// walk reads it first).
+	onLastSeen func(root string)
+	// activityFailAt / ownersFailAt fail the n-th AllSessionActivity /
+	// SessionWorktreeOwners read (1-based; 0 = never), once.
+	activityFailAt, ownersFailAt int
+	activityReads, ownersReads   int
+	// ownersOfReads counts SessionWorktreeOwnersOf reads; recordedLater
+	// are ledger rows only that scoped lookup sees (written after the
+	// pass's first read and every evaluation's).
+	ownersOfReads int
+	recordedLater map[string][]int64
+	// ownersOfErr fails every SessionWorktreeOwnersOf read.
+	ownersOfErr error
+	// agentIDs are the session's agent session ids; uuidOwners the rows
+	// holding each uuid (absent = none, which adopts nothing); idsErr and
+	// ownersErr fail those reads.
+	agentIDs          []db.AgentSessionID
+	uuidOwners        map[string][]int64
+	idsErr, ownersErr error
+	// afterSessionRead, when set, runs once after the first CleanupSession
+	// read: the database changing between two reads.
+	afterSessionRead func(*fakeStore)
 }
 
 func (s *fakeStore) CleanupSession(_ context.Context, id int64) (SessionInfo, error) {
 	if id != s.session.ID {
 		return SessionInfo{}, db.ErrTerminalSessionNotFound
 	}
-	return s.session, nil
+	out := s.session
+	if s.afterSessionRead != nil {
+		s.afterSessionRead(s)
+		s.afterSessionRead = nil
+	}
+	return out, nil
 }
 
 func (s *fakeStore) SessionWorktrees(context.Context, int64) ([]db.SessionWorktree, error) {
@@ -204,16 +255,43 @@ func (s *fakeStore) SessionTargetBranches(context.Context, int64) ([]string, err
 	return s.targetBranches, nil
 }
 
+func (s *fakeStore) AgentSessionIDs(context.Context, int64) ([]db.AgentSessionID, error) {
+	return s.agentIDs, s.idsErr
+}
+
+func (s *fakeStore) AgentSessionIDOwners(_ context.Context, uuids []string) (map[string][]int64, error) {
+	if s.ownersErr != nil {
+		return nil, s.ownersErr
+	}
+	out := map[string][]int64{}
+	for _, u := range uuids {
+		if o, ok := s.uuidOwners[u]; ok {
+			out[u] = o
+		}
+	}
+	return out, nil
+}
+
 func (s *fakeStore) WorkbenchFolder(_ context.Context, id int64) (string, error) {
 	return s.folders[id], nil
 }
 
 func (s *fakeStore) WorkbenchFolders(context.Context) ([]string, error) {
-	out := append([]string(nil), s.extraFolders...)
+	out := append(append([]string(nil), s.extraFolders...), s.bench...)
 	for _, f := range s.folders {
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+func (s *fakeStore) BenchFolders(_ context.Context, id int64) ([]string, error) {
+	if s.benchErr != nil {
+		return nil, s.benchErr
+	}
+	if s.bench == nil {
+		return []string{s.folders[id]}, nil
+	}
+	return s.bench, nil
 }
 
 func (s *fakeStore) WorkbenchSessionWorktrees(context.Context, int64) (map[string][]int64, error) {
@@ -223,8 +301,58 @@ func (s *fakeStore) WorkbenchSessionWorktrees(context.Context, int64) (map[strin
 	return s.rootOwners, nil
 }
 
+func (s *fakeStore) SessionWorktreeOwners(ctx context.Context) (map[string][]int64, error) {
+	if s.ownersReads++; s.ownersReads == s.ownersFailAt {
+		return nil, errors.New("owners: database is locked")
+	}
+	if s.ledgerOwners == nil {
+		return s.WorkbenchSessionWorktrees(ctx, 0)
+	}
+	return s.ledgerOwners, nil
+}
+
+func (s *fakeStore) SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error) {
+	s.ownersOfReads++
+	if s.ownersOfErr != nil {
+		return nil, s.ownersOfErr
+	}
+	m := s.ledgerOwners
+	if m == nil {
+		m, _ = s.WorkbenchSessionWorktrees(ctx, 0)
+	}
+	var out []int64
+	for _, r := range roots {
+		for _, id := range slices.Concat(m[r], s.recordedLater[r]) {
+			if !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (s *fakeStore) AllSessionActivity(context.Context) ([]SessionActivity, error) {
+	if s.activityReads++; s.activityReads == s.activityFailAt {
+		return nil, errors.New("activity: database is locked")
+	}
 	return s.activity, nil
+}
+
+func (s *fakeStore) SessionActivityOf(_ context.Context, id int64) (SessionActivity, bool, error) {
+	for _, a := range s.activity {
+		if a.ID == id {
+			return a, true, nil
+		}
+	}
+	return SessionActivity{}, false, nil
+}
+
+func (s *fakeStore) WorktreeLastSeen(_ context.Context, root string) (time.Time, bool, error) {
+	if s.onLastSeen != nil {
+		s.onLastSeen(root)
+	}
+	at, ok := s.lastSeen[root]
+	return at, ok, s.seenErr
 }
 
 // fakeProcs returns a fixed scan and records every Terminate.

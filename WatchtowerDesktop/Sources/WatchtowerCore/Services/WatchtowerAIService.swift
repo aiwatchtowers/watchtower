@@ -66,6 +66,70 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
+    package func stream(
+        prompt: String,
+        systemPrompt: String?,
+        dbPath: String?,
+        model: String?,
+        provider: String?,
+        toolMode: ChatToolMode?,
+        readFolder: String?,
+        ownerInstructions: Bool,
+        purpose: String?,
+        readFolderAskID: Int64?,
+        readFolderRoundID: Int64?,
+        persist: ChatQueryPersist
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        let processHandle = WatchtowerProcessHandle()
+        return AsyncThrowingStream { continuation in
+            continuation.onTermination = { @Sendable _ in
+                processHandle.terminate()
+            }
+            Task {
+                do {
+                    try await self.run(
+                        prompt: prompt, systemPrompt: systemPrompt, dbPath: dbPath, model: model, provider: provider,
+                        toolMode: toolMode, readFolder: readFolder, ownerInstructions: ownerInstructions,
+                        purpose: purpose, readFolderAskID: readFolderAskID, readFolderRoundID: readFolderRoundID,
+                        persist: persist, processHandle: processHandle, continuation: continuation
+                    )
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
+    }
+
+    package func stream(
+        prompt: String,
+        systemPrompt: String?,
+        dbPath: String?,
+        model: String?,
+        provider: String?,
+        connectArgs: [String],
+        extraEnvironment: [String: String]
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        let processHandle = WatchtowerProcessHandle()
+        return AsyncThrowingStream { continuation in
+            continuation.onTermination = { @Sendable _ in
+                processHandle.terminate()
+            }
+            Task {
+                do {
+                    try await self.run(
+                        prompt: prompt, systemPrompt: systemPrompt, dbPath: dbPath, model: model, provider: provider,
+                        toolMode: nil, readFolder: nil, ownerInstructions: false, purpose: nil, readFolderAskID: nil,
+                        readFolderRoundID: nil, connectArgs: connectArgs, extraEnvironment: extraEnvironment,
+                        processHandle: processHandle, continuation: continuation
+                    )
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
+    }
+
     /// Run a quick connectivity check via `watchtower ai test`.
     /// Returns (ok, provider, model, error).
     /// `provider` (nil: the configured one) is passed as `--provider`.
@@ -76,6 +140,7 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         process.executableURL = URL(fileURLWithPath: cliPath)
         process.currentDirectoryURL = Constants.processWorkingDirectory()
         process.arguments = ["ai", "test"] + (override.map { ["--provider", $0] } ?? [])
+        process.environment = Self.ownerEnvironment
 
         let output = await ProcessPipes.run(process)
         if output.exitCode == -1 {
@@ -105,6 +170,73 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         }
 
         return (ok: true, provider: provider, model: model)
+    }
+
+    /// `ai test --json` for the onboarding check: never throws, a launch or
+    /// parse failure is an answer (`ok: false`). `provider` / `cliPath` map to
+    /// `--provider` / `--cli-path`; nil sends neither. `watchtower` overrides
+    /// the CLI binary (tests).
+    package static func testResult(
+        provider: String?,
+        cliPath: String?,
+        watchtower: String? = nil
+    ) async -> OnboardingAgentTestResult {
+        guard let binary = watchtower ?? Constants.findCLIPath() else {
+            return OnboardingAgentTestResult(ok: false, errorCode: "launch", error: "Watchtower CLI not found")
+        }
+        var args = ["ai", "test", "--json"]
+        if let provider, !provider.isEmpty { args += ["--provider", provider] }
+        if let cliPath, !cliPath.isEmpty { args += ["--cli-path", cliPath] }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.currentDirectoryURL = Constants.processWorkingDirectory()
+        process.arguments = args
+        process.environment = Self.ownerEnvironment
+        let output = await ProcessPipes.run(process)
+        return decodeTestResult(output)
+    }
+
+    /// The `ai test --json` object; a missing one is a launch failure (exit
+    /// -1) or the CLI's own stderr.
+    package static func decodeTestResult(_ output: ProcessOutput) -> OnboardingAgentTestResult {
+        if output.exitCode == -1 {
+            return OnboardingAgentTestResult(ok: false, errorCode: "launch", error: output.stderr)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(output.stdout.utf8)) as? [String: Any] else {
+            // No JSON object: Watchtower's own CLI refused or crashed before
+            // it reached the agent (v0.28.0: `unknown flag: --json`).
+            return OnboardingAgentTestResult(ok: false, errorCode: "cli", error: CLILog.detail(output.stderr))
+        }
+        let ok = json["ok"] as? Bool ?? false
+        return OnboardingAgentTestResult(
+            ok: ok,
+            errorCode: json["error_code"] as? String,
+            error: ok ? nil : (json["error"] as? String ?? "Unknown error")
+        )
+    }
+
+    /// Go's own lookup of an agent executable (`ai which --json`). A fresh
+    /// process per call, nothing cached. Only a clean `found:false` is
+    /// `.notFound`; a CLI that could not answer (missing, crashed, an
+    /// unreadable config) is `.failed`, never read as "not installed".
+    package static func which(provider: String, watchtower: String? = nil) async -> AgentLookup {
+        guard let binary = watchtower ?? Constants.findCLIPath() else { return .failed("Watchtower CLI not found") }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.currentDirectoryURL = Constants.processWorkingDirectory()
+        process.arguments = ["ai", "which", "--provider", provider, "--json"]
+        return decodeWhich(await ProcessPipes.run(process))
+    }
+
+    package static func decodeWhich(_ output: ProcessOutput) -> AgentLookup {
+        guard output.exitCode == 0,
+              let json = try? JSONSerialization.jsonObject(with: Data(output.stdout.utf8)) as? [String: Any],
+              let found = json["found"] as? Bool else {
+            let detail = CLILog.detail(output.stderr)
+            return .failed(detail.isEmpty ? nil : detail)
+        }
+        guard found, let path = json["path"] as? String, !path.isEmpty else { return .notFound }
+        return .found(path)
     }
 
     // MARK: - Private
@@ -148,9 +280,13 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         ownerInstructions: Bool = false,
         purpose: String? = nil,
         readFolderAskID: Int64? = nil,
-        readFolderRoundID: Int64? = nil
+        readFolderRoundID: Int64? = nil,
+        connectArgs: [String]? = nil
     ) -> [String] {
         var args = ["ai", "query", "--prompt-stdin", "--events", "v2"]
+        if let connectArgs {
+            args += connectArgs
+        }
 
         if let dbPath, !dbPath.isEmpty {
             args += ["--db-path", dbPath]
@@ -180,26 +316,34 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         return args
     }
 
+    /// `--persist`: the process saves the turn under its conversation and
+    /// turn id (the owner text travels on stdin, never argv — CHAT-04).
+    package static func persistArgs(_ persist: ChatQueryPersist) -> [String] {
+        ["--persist", "--conversation", String(persist.conversationID), "--turn", persist.turnID]
+    }
+
     /// The `--prompt-stdin` query object (`cmd/ai.go` `stdinQuery`).
     private struct StdinQuery: Encodable {
         let prompt: String
         let systemPrompt: String?
+        let ownerText: String?
 
         enum CodingKeys: String, CodingKey {
             case prompt
             case systemPrompt = "system_prompt"
+            case ownerText = "owner_text"
         }
     }
 
     /// The bytes `run` writes to the CLI's stdin for `--prompt-stdin`: one
     /// JSON object `{"prompt": …, "system_prompt": …}`, the system prompt
     /// left out when there is none.
-    package static func stdinPayload(prompt: String, systemPrompt: String?) -> Data {
+    package static func stdinPayload(prompt: String, systemPrompt: String?, ownerText: String? = nil) -> Data {
         let system = systemPrompt.flatMap { $0.isEmpty ? nil : $0 }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        // Two strings never fail to encode.
-        return (try? encoder.encode(StdinQuery(prompt: prompt, systemPrompt: system))) ?? Data()
+        // Strings never fail to encode.
+        return (try? encoder.encode(StdinQuery(prompt: prompt, systemPrompt: system, ownerText: ownerText))) ?? Data()
     }
 
     /// Writes `payload` to the CLI's stdin pipe and closes it. The write end
@@ -229,12 +373,15 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         purpose: String?,
         readFolderAskID: Int64?,
         readFolderRoundID: Int64?,
+        persist: ChatQueryPersist? = nil,
+        connectArgs: [String]? = nil,
+        extraEnvironment: [String: String] = [:],
         processHandle: WatchtowerProcessHandle,
         continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
     ) async throws {
         let cliPath = try Self.findCLI()
 
-        let args = Self.buildArgs(
+        var args = Self.buildArgs(
             dbPath: dbPath,
             model: model,
             provider: provider,
@@ -243,24 +390,28 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
             ownerInstructions: ownerInstructions,
             purpose: purpose,
             readFolderAskID: readFolderAskID,
-            readFolderRoundID: readFolderRoundID
+            readFolderRoundID: readFolderRoundID,
+            connectArgs: connectArgs
         )
+        if let persist { args += Self.persistArgs(persist) }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cliPath)
         process.currentDirectoryURL = Constants.processWorkingDirectory()
         process.arguments = args
+        process.environment = Self.environment(merging: extraEnvironment)
 
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
-        let stdinPrompt = Self.stdinPayload(prompt: prompt, systemPrompt: systemPrompt)
+        let stdinPrompt = Self.stdinPayload(prompt: prompt, systemPrompt: systemPrompt, ownerText: persist?.ownerText)
         let stdin = Pipe()
         process.standardInput = stdin
 
-        processHandle.set(process)
-        try process.run()
+        // A consumer that stopped before the launch (a timeout or Cancel
+        // while the CLI was looked up) gets no process at all.
+        guard try processHandle.launch(process) else { throw CancellationError() }
 
         // On a thread of its own (never the caller's actor or the concurrency
         // pool, see ProcessPipes): a prompt larger than the pipe buffer blocks
@@ -316,7 +467,12 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
             return .usage(usage)
         case let .error(error):
             return .failure(error)
-        case .turnStart, .turnDone, .toolWait, .exited:
+        case let .started(started):
+            return .started(ownerID: started.ownerMessageID > 0 ? started.ownerMessageID : nil,
+                            assistantID: started.assistantMessageID)
+        case let .saveError(_, message):
+            return .saveError(message)
+        case .turnStart, .turnDone, .toolWait, .exited, .refused, .turnSaved:
             return nil
         }
     }
@@ -330,22 +486,52 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
     }
 }
 
+extension WatchtowerAIService {
+    /// The app's environment for the `ai query` / `ai test` children: each
+    /// serves the owner's own chat turn or connection test (#1886), so an
+    /// inherited background marker never reaches them.
+    static var ownerEnvironment: [String: String] {
+        CLIOrigin.owner.environment(ProcessInfo.processInfo.environment)
+    }
+
+    /// `ownerEnvironment` with `extra` over it: one child's own entries
+    /// (a connect run's socket and token).
+    static func environment(merging extra: [String: String]) -> [String: String] {
+        ownerEnvironment.merging(extra) { _, run in run }
+    }
+}
+
 // MARK: - Process Handle
 
-private final class WatchtowerProcessHandle: @unchecked Sendable {
+/// The `ai query` child of one stream. `terminate()` is sticky: one that
+/// lands before `launch` (the consumer stopped while the CLI was looked up)
+/// keeps the process from starting at all, and one that lands while it is
+/// starting stops it as soon as it runs, so nothing runs on unread. The lock
+/// guards the flag and the process only; `run()` and `terminate()` of the
+/// child are called outside it, so a cancel never waits on a launch.
+final class WatchtowerProcessHandle: @unchecked Sendable {
     private var process: Process?
+    private var terminated = false
     private let lock = NSLock()
 
-    func set(_ process: Process) {
-        lock.lock()
-        self.process = process
-        lock.unlock()
+    /// Runs `process` unless the handle was terminated first; false then.
+    func launch(_ process: Process) throws -> Bool {
+        guard !lock.withLock({ terminated }) else { return false }
+        try process.run()
+        let stoppedMeanwhile = lock.withLock {
+            self.process = process
+            return terminated
+        }
+        if stoppedMeanwhile, process.isRunning { process.terminate() }
+        return true
     }
 
     func terminate() {
-        lock.lock()
-        if let proc = process, proc.isRunning { proc.terminate() }
-        lock.unlock()
+        let running = lock.withLock {
+            terminated = true
+            return process
+        }
+        if let running, running.isRunning { running.terminate() }
     }
 }
 

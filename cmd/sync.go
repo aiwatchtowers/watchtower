@@ -18,9 +18,16 @@ import (
 
 	"encoding/json"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/askanswer"
+	"watchtower/internal/atlassianpdr"
 	"watchtower/internal/briefing"
 	"watchtower/internal/caldav"
 	"watchtower/internal/calendar"
+	"watchtower/internal/chat"
+	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
+	"watchtower/internal/coach"
 	"watchtower/internal/config"
 	"watchtower/internal/customtracks"
 	"watchtower/internal/daemon"
@@ -28,25 +35,43 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/extsync"
+	"watchtower/internal/features"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gmail"
 	"watchtower/internal/guide"
 	"watchtower/internal/hub"
+	"watchtower/internal/hub/actions/handlers"
+	hubplatform "watchtower/internal/hub/platform"
 	"watchtower/internal/imap"
 	"watchtower/internal/inbox"
+	"watchtower/internal/inboxfeed"
 	"watchtower/internal/issuekey"
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
+	"watchtower/internal/oauthclient"
+	"watchtower/internal/ownerconfirm"
+	"watchtower/internal/platform"
+	"watchtower/internal/policy"
 	"watchtower/internal/powerstate"
 	"watchtower/internal/prompts"
+	"watchtower/internal/providerhealth"
+	"watchtower/internal/providerrouting"
+	"watchtower/internal/sessionmsg/delivery"
+	"watchtower/internal/sessionstart"
+	"watchtower/internal/skills"
 	watchtowerslack "watchtower/internal/slack"
+	"watchtower/internal/slackauth"
+	"watchtower/internal/slackmode"
 	"watchtower/internal/sync"
 	"watchtower/internal/targets"
+	"watchtower/internal/tower"
+	"watchtower/internal/tower/commands"
 	"watchtower/internal/tracks"
 	"watchtower/internal/ui"
+	"watchtower/internal/watchmanact"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -58,6 +83,7 @@ var (
 	syncFlagDetach       bool
 	syncFlagStop         bool
 	syncFlagNow          bool
+	syncFlagNoSync       bool
 	syncFlagChannels     []string
 	syncFlagWorkers      int
 	syncFlagSkipDMs      bool
@@ -67,6 +93,7 @@ var (
 	syncFlagUsersOnly    bool
 	syncFlagAccount      int64
 	syncStopFlagForce    bool
+	syncStopFlagInternal bool
 )
 
 var syncCmd = &cobra.Command{
@@ -93,17 +120,26 @@ account has phase "Done", or carries "error".`,
 var syncStopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Stop a running detached daemon",
-	RunE:  runSyncStopCmd,
+	Long: `Stops the running daemon. The owner's stop first ends the chat (every running
+chat turn is stopped and its session closed) and, once the daemon is gone,
+writes <workspace>/daemon.stopped so the app shows the chat as stopped
+instead of starting the daemon again; the next daemon start removes it.
+
+--internal is the app's own restart: chat turns keep running in their
+sessions (the next daemon reattaches to them) and no marker is written.`,
+	RunE: runSyncStopCmd,
 }
 
 func init() {
 	rootCmd.AddCommand(syncCmd)
 	syncCmd.AddCommand(syncStopCmd)
 	syncStopCmd.Flags().BoolVar(&syncStopFlagForce, "force", false, "if the daemon does not stop within the grace period, escalate to SIGKILL")
+	syncStopCmd.Flags().BoolVar(&syncStopFlagInternal, "internal", false, "the app's own restart: leave chat turns running and write no stopped marker")
 	syncCmd.Flags().BoolVar(&syncFlagFull, "full", false, "re-fetch all history within the initial history window")
 	syncCmd.Flags().BoolVar(&syncFlagDaemon, "daemon", false, "run in daemon mode with periodic syncing")
 	syncCmd.Flags().BoolVar(&syncFlagDetach, "detach", false, "start daemon in the background (requires --daemon)")
 	syncCmd.Flags().BoolVar(&syncFlagStop, "stop", false, "stop a running detached daemon")
+	syncCmd.Flags().BoolVar(&syncFlagNoSync, "no-sync", false, "with --daemon: serve the tower socket and run no sync cycle, scheduled automation or plan-usage poll (the app's start before onboarding finishes; never stored)")
 	syncCmd.Flags().BoolVar(&syncFlagNow, "now", false, "ask the running daemon to sync immediately instead of waiting for its next poll")
 	syncCmd.Flags().StringSliceVar(&syncFlagChannels, "channels", nil, "limit sync to specific channel names or IDs")
 	syncCmd.Flags().IntVar(&syncFlagWorkers, "workers", 0, "number of concurrent sync workers (0 = use config default)")
@@ -126,7 +162,7 @@ func runSyncStopCmd(cmd *cobra.Command, args []string) error {
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
-	return runSyncStop(cfg, syncStopFlagForce)
+	return runSyncStopOpts(cfg, syncStopFlagForce, syncStopFlagInternal)
 }
 
 func pidFilePath(cfg *config.Config) string {
@@ -183,21 +219,26 @@ func rotateLogIfLargerThan(path string, maxSize int64) error {
 
 // syncStopGracePeriod is how long a plain "sync stop" waits for the daemon
 // to exit after SIGTERM before giving up and printing the --force hint.
-// A package var, not a config key, so tests can shrink it instead of
-// waiting out the real 10s (see the daemon-shutdown-hang RCA §6c).
-var syncStopGracePeriod = 10 * time.Second
+const syncStopGracePeriod = 10 * time.Second
 
 // syncStopForceGracePeriod is how long "sync stop --force" waits after
 // escalating to a second SIGTERM — which, after cmd/shutdown.go's
 // notifyShutdownContext fix, terminates outright any command built on it —
 // before resorting to SIGKILL, and again after SIGKILL before giving up.
-// A package var for the same reason as syncStopGracePeriod.
-var syncStopForceGracePeriod = 5 * time.Second
+const syncStopForceGracePeriod = 5 * time.Second
 
 // syncStopPollInterval is the liveness-poll tick used while waiting out
-// either grace period above. A package var so tests using a shrunk grace
-// period can shrink this too and still get several polls in the window.
-var syncStopPollInterval = 200 * time.Millisecond
+// either grace period above.
+const syncStopPollInterval = 200 * time.Millisecond
+
+// syncStopKill sends the stop's signals and syncStopWaitExit waits out a
+// grace period for the daemon's exit. Package vars so tests record every
+// signal sent and resolve each wait on the helper process's own events
+// (it handled the signal and lives on, or it exited) instead of a clock.
+var (
+	syncStopKill     = syscall.Kill
+	syncStopWaitExit = waitForProcessExit
+)
 
 // errProcessGone marks a signal delivery that failed only because the
 // target process had already exited between our last liveness check and
@@ -226,7 +267,7 @@ var errProcessGone = errors.New("process already exited")
 // A package var, not a plain function, so tests can simulate
 // "gone/reused/unconfirmable" deterministically (real PID reuse is not
 // something a test can force) — the daemon-shutdown-hang RCA's
-// package-var-seam precedent (syncStopGracePeriod et al.).
+// package-var-seam precedent (syncStopKill, syncStopWaitExit).
 var verifyDaemonAlive = func(pidPath string, pid int) bool {
 	current, err := daemon.FindConfirmedProcess(pidPath)
 	if err != nil {
@@ -254,7 +295,30 @@ func reapPIDFile(pidPath string) {
 	_, _ = daemon.FindProcess(pidPath)
 }
 
+// runSyncStop is the owner's stop (`sync stop`, `sync --stop`).
 func runSyncStop(cfg *config.Config, force bool) error {
+	return runSyncStopOpts(cfg, force, false)
+}
+
+// The owner's stop's chat steps and marker (unified chat spec §7; test
+// seams).
+var (
+	requestChatShutdown  = chatengine.RequestShutdown
+	shutdownChatSessions = chatengine.ShutdownSessions
+	writeStoppedMarker   = daemon.WriteStoppedMarker
+)
+
+// chatShutdownBudget bounds the owner's stop's chat step (every session's
+// close, 2 s, SIGTERM, 3 s, SIGKILL).
+const chatShutdownBudget = 15 * time.Second
+
+// runSyncStopOpts stops the daemon. The owner's stop (not internal) first
+// ends the chat — chat_shutdown on chat.sock, or the sessions reaped
+// directly when no engine answers — then sends SIGTERM, and once the
+// daemon is gone writes the stopped marker. An internal stop (the app's
+// restart chains) only stops the daemon: its chat sessions run on and the
+// next daemon reattaches to them (D23).
+func runSyncStopOpts(cfg *config.Config, force, internal bool) error {
 	pidPath := pidFilePath(cfg)
 	pid, err := daemon.FindConfirmedProcess(pidPath)
 	if err != nil {
@@ -263,6 +327,47 @@ func runSyncStop(cfg *config.Config, force bool) error {
 		}
 		return fmt.Errorf("reading pid file: %w", err)
 	}
+	if !internal {
+		if err := shutdownChat(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "chat shutdown: %v\n", err)
+		}
+	}
+	err = stopDaemonPID(pidPath, pid, force)
+	if err == nil && !internal {
+		if err := writeStoppedMarker(cfg.WorkspaceDir(), time.Now(), "cli"); err != nil {
+			fmt.Fprintf(os.Stderr, "sync stop: %v\n", err)
+		}
+	}
+	return err
+}
+
+// shutdownChat ends every chat turn and session before the owner's stop:
+// through the engine on chat.sock, else (no daemon answers) directly, each
+// step on its own budget. An error means a session may still run.
+func shutdownChat(cfg *config.Config) error {
+	return shutdownChatWithin(cfg, chatShutdownBudget)
+}
+
+// shutdownChatWithin is shutdownChat with socketBudget for the chat.sock
+// step: the app, which has already asked the engine, passes a short one
+// (`chat shutdown --socket-timeout`) so the direct reap runs inside its
+// watchdog.
+func shutdownChatWithin(cfg *config.Config, socketBudget time.Duration) error {
+	ws, tmp := cfg.WorkspaceDir(), os.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), socketBudget)
+	err := requestChatShutdown(ctx, chatengine.SocketPath(ws, tmp))
+	cancel()
+	if err == nil {
+		return nil
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), chatShutdownBudget)
+	defer cancel()
+	return shutdownChatSessions(ctx, ws, tmp)
+}
+
+// stopDaemonPID sends the daemon pid (0 = none running) SIGTERM and waits
+// for it; force escalates.
+func stopDaemonPID(pidPath string, pid int, force bool) error {
 	if pid == 0 {
 		fmt.Println("No daemon is running.")
 		return nil
@@ -278,7 +383,7 @@ func runSyncStop(cfg *config.Config, force bool) error {
 		return fmt.Errorf("sending SIGTERM: %w", err)
 	}
 
-	if waitForProcessExit(pid, syncStopGracePeriod) {
+	if syncStopWaitExit(pid, syncStopGracePeriod) {
 		// pid is confirmed gone. reapPIDFile re-reads the file and removes
 		// it only if FindProcess itself decides to — which leaves a
 		// *different*, live, correctly-identified daemon's pid file
@@ -325,7 +430,7 @@ func forceStopSync(pidPath string, pid int) error {
 		}
 		return fmt.Errorf("sending second SIGTERM: %w", err)
 	}
-	if waitForProcessExit(pid, syncStopForceGracePeriod) {
+	if syncStopWaitExit(pid, syncStopForceGracePeriod) {
 		reapPIDFile(pidPath)
 		fmt.Printf("Daemon (PID %d) stopped (SIGTERM).\n", pid)
 		return nil
@@ -344,7 +449,7 @@ func forceStopSync(pidPath string, pid int) error {
 		}
 		return fmt.Errorf("sending SIGKILL: %w", err)
 	}
-	if !waitForProcessExit(pid, syncStopForceGracePeriod) {
+	if !syncStopWaitExit(pid, syncStopForceGracePeriod) {
 		return fmt.Errorf("daemon (PID %d) did not exit even after SIGKILL", pid)
 	}
 	reapPIDFile(pidPath)
@@ -356,7 +461,7 @@ func forceStopSync(pidPath string, pid int) error {
 // process exited in the gap between our last liveness poll and this
 // signal) rather than an error.
 func signalStop(pid int, sig syscall.Signal) error {
-	if err := syscall.Kill(pid, sig); err != nil {
+	if err := syncStopKill(pid, sig); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return errProcessGone
 		}
@@ -447,9 +552,7 @@ func runSyncDetach(cfg *config.Config) error {
 		return fmt.Errorf("finding executable: %w", err)
 	}
 
-	// Re-exec ourselves with the detach env var set.
-	child := exec.Command(exe, os.Args[1:]...)
-	child.Env = detachedChildEnv(os.Environ())
+	child := detachedChild(exe, os.Args[1:])
 	child.Stdout = logFile
 	child.Stderr = logFile
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -461,6 +564,14 @@ func runSyncDetach(cfg *config.Config) error {
 	fmt.Printf("Daemon started (PID %d)\n", child.Process.Pid)
 	fmt.Printf("Log: %s\n", logPath)
 	return nil
+}
+
+// detachedChild re-execs exe with args (this process's own, so --no-sync and
+// every other flag carry over) and the detach env var set.
+func detachedChild(exe string, args []string) *exec.Cmd {
+	child := exec.Command(exe, args...)
+	child.Env = detachedChildEnv(os.Environ())
+	return child
 }
 
 // detachedChildEnv is the detached daemon's environment: the parent's,
@@ -543,6 +654,9 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	// --detach re-execs the process in the background.
 	// Skip if we're already the detached child (env key is set).
+	if syncFlagNoSync && !syncFlagDaemon {
+		return fmt.Errorf("--no-sync requires --daemon")
+	}
 	if syncFlagDetach && os.Getenv(daemon.DetachEnvKey) != "1" {
 		if !syncFlagDaemon {
 			return fmt.Errorf("--detach requires --daemon")
@@ -598,9 +712,14 @@ func runSync(cmd *cobra.Command, args []string) error {
 		if _, err := ensureLegacySlackAccount(ctx, cfg, database, logger); err != nil {
 			logger.Printf("slack: failed to seed legacy account: %v", err)
 		}
+		// A17: rows connected before the client id was recorded get it once;
+		// a failure is retried at the next start.
+		if _, err := slackmode.BackfillClientIDs(database); err != nil {
+			logger.Printf("slack: %v", err)
+		}
 	}
 	// Wire one Slack sync orchestrator per connected, enabled slack_accounts row.
-	orchestrators := wireSlackSyncers(database, cfg, logger)
+	orchestrators := wireSlackSyncers(ctx, database, cfg, logger)
 
 	if syncFlagUsersOnly {
 		return runSyncUsersOnly(ctx, cmd.OutOrStdout(), cfg, database, orchestrators, syncFlagAccount)
@@ -867,6 +986,11 @@ func migrateJiraFeatureKeys(cfg *config.Config, logger *log.Logger) *config.Conf
 // wireImapSyncers/wireCalDAVSyncers — so one broken account never blocks the
 // rest of the daemon from starting.
 func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger, orchestrators []*sync.Orchestrator) error {
+	// Every daemon start removes the owner's stopped marker first, so it
+	// never outlives a running daemon (unified chat spec §7).
+	if err := daemon.RemoveStoppedMarker(cfg.WorkspaceDir()); err != nil {
+		logger.Printf("chat: the stopped marker was not removed (%s)", chatStartClass(err))
+	}
 	// A CLI-only install has no Desktop launch to run db migrate (BACKUP-01).
 	applyBackupExclusion()
 	// The daemon's one connection holds the page cache every cycle reads
@@ -912,24 +1036,71 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// Board #849: agent analytics live in agentlog.db; their rows move out
 	// of watchtower.db once, before the daemon can scan.
 	al := openAgentLog(ctx, cfg, database, logger)
+	// Board #1517 (ask #1152): coach baselines taken on every agent's rows
+	// are re-taken once on their destination's agent, before the judge runs.
+	remeasureCoachBaselines(cfg, database, al, logger)
 
 	d := daemon.New(cfg)
 	d.SetOrchestrators(orchestrators)
+	d.SetSlackTokenFreshener(func(ctx context.Context, accountID int64) (string, error) {
+		tok, err := loadSlackToken(ctx, cfg, database, accountID)
+		if err != nil || tok == nil {
+			return "", err
+		}
+		return tok.AccessToken, nil
+	})
 	d.SetLogger(logger)
 	d.SetDB(database)
 	// #880: no scheduled cycle starts in a Power Nap dark wake.
 	d.SetFullWakeProbe(powerstate.Probe)
+	// The owner's pause (sync.paused, sync.pause/sync.resume) and --no-sync
+	// both hold sync; tower.hello reports them apart.
+	ws, noSync := cfg.WorkspaceDir(), syncFlagNoSync
+	d.SetSyncPaused(func() bool { return noSync || tower.IsPaused(ws) })
+	if noSync {
+		logger.Println("--no-sync: no sync cycle, scheduled automation or plan-usage poll runs")
+	}
 	if al != nil {
 		defer al.Close()
 		d.SetAgentLogDB(al, agentlogdb.PathFor(cfg.DBPath()))
 	}
 	d.SetPIDPath(pidFilePath(cfg))
-	d.SetSpecReviewLaunch(func(askID int64) error {
+	// Agent messages (spec 2026-11-18 §6.6): this daemon, the sync lock's
+	// single instance, is their one deliverer. The port dials the session
+	// host only once its list shows the receiving session running.
+	messagePort := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
+	defer func() { _ = messagePort.Close() }()
+	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf})
+	// Ended sessions' worktrees, branches and build output (#2131): the
+	// same port lists the host's live runs.
+	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
+	// The sweep's relaunch is background work: the reviewer carries its
+	// origin (D20 of #1886).
+	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
 		exe, err := specReviewExe()
 		if err != nil {
 			return fmt.Errorf("locating the watchtower binary: %w", err)
 		}
-		return LaunchSpecReview(exe, askID, filepath.Join(cfg.WorkspaceDir(), "logs"))
+		return LaunchSpecReview(exe, askID, filepath.Join(cfg.WorkspaceDir(), "logs"), aiconsent.ChildEnv(ctx))
+	})
+	// While anything is handed to Watchman the daemon keeps the Mac awake
+	// under its own reason (daemon.WatchmanAwakeReason).
+	d.SetWatchmanAwake(hubplatform.NewAwake().Hold)
+	// Every armed session's worktree keeps Watchman's git hooks (spec §5 item 1).
+	d.SetWatchmanHooks(func(ctx context.Context, worktree string) error {
+		return watchmanact.EnsureHooks(ctx, worktree, cfg.WorkspaceDir())
+	})
+	// The twin worker: its own Answerer and session port, beside the hub's.
+	defer wireWatchmanTwin(d, cfg, database)()
+	// The weekly backtest is background work: the child carries its origin
+	// (BGAI-01), as the spec review sweep's does.
+	d.SetWatchmanBacktestLaunch(func(ctx context.Context, workbenchID int64) error {
+		exe, err := watchmanBacktestExe()
+		if err != nil {
+			return fmt.Errorf("locating the watchtower binary: %w", err)
+		}
+		return LaunchWatchmanBacktest(exe, workbenchID, cfg.ActiveWorkspace, flagConfig,
+			filepath.Join(cfg.WorkspaceDir(), "logs"), aiconsent.ChildEnv(ctx))
 	})
 	// Every pipeline is constructed unconditionally now (Task 3 demoted
 	// digest.enabled from a master switch to a per-phase gate) — each is a
@@ -988,10 +1159,19 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	if _, err := ensureLegacyGoogleAccount(ctx, cfg, database, logger); err != nil {
 		logger.Printf("google: failed to seed legacy account: %v", err)
 	}
+	// The own-project accounts the policy keeps unwired stay stopped (leases
+	// held) until the next start wires them (POLICY-03).
+	var unwiredGoogle map[int64]bool
+	if googleAccounts, err := database.ListGoogleAccounts(); err == nil {
+		unwiredGoogle = googleAccountsStopped(policy.Current(), cfg.WorkspaceDir(), googleAccounts)
+	}
 	// Wire one calendar/gmail syncer per connected google_accounts row.
 	calSyncers, gmSyncers := wireGoogleSyncers(ctx, cfg, database, logger)
 	d.SetCalendarSyncers(calSyncers)
 	d.SetGmailSyncers(gmSyncers)
+	// A tightened AllowOwnGoogleProject stops a wired own-project account
+	// at its next cycle and holds its purge leases (POLICY-03).
+	d.SetAccountSyncAllowed(googleAccountSyncAllowed(cfg.WorkspaceDir(), database, unwiredGoogle))
 	// Wire one IMAP/Outlook syncer per connected email_accounts row.
 	d.SetImapSyncers(wireImapSyncers(cfg, database, logger))
 	// Wire one CalDAV/ICS syncer per connected calendar_accounts row.
@@ -1014,25 +1194,310 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// Refresh the shipped assistant skills in the workspace. Log-only: a skills
 	// directory we cannot write is not a reason to refuse to run the daemon.
 	deployShippedSkills(cfg, logger)
-	// Go hub, phase 1: only behind WATCHTOWER_HUB_DIR in a hubtest-* workspace.
-	defer startGoHub(ctx, cfg, database, logger)()
-	return d.Run(ctx)
+	// The tower, one for the socket and the hub: what the hub's approvals
+	// run in the background is waited for (at most towerBackgroundBudget)
+	// after the hub and the socket stopped, before the database closes.
+	// The tower's reads run on a read-only handle of their own, closed
+	// last (after the socket, the hub and the background runs stopped).
+	reads, closeReads := openTowerReads(ctx, database, logger)
+	defer closeReads()
+	bg := &towerBackground{}
+	defer bg.wait(towerBackgroundBudget)
+	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
+		DisabledFeatures: towerDisabledFeatures(cfg, logger),
+		Act:              towerActDeps(cfg, database, d.WakeAutomations, bg.run),
+	}, logger)
+	// The chat engine before the Go hub, stopped after it (unified chat §7):
+	// chat.sock is served whatever the hub does. The hub gets the tower too
+	// (the phone Inbox). Stop order: the tower socket, the prune loop, the
+	// hub, the engine, then the background runs and the reads above.
+	return withChatAndHub(ctx, cfg, database, tw, logger, func() error {
+		// The tower request ledger: pruned at start and hourly, hub or no
+		// hub; the loop has returned before the database closes.
+		defer tower.StartPrune(ctx, database, time.Now)()
+		// The tower socket, hub or no hub: stopped (its calls waited for)
+		// before the database closes.
+		defer serveTower(ctx, ws, tw, logger)()
+		return d.Run(ctx)
+	})
+}
+
+// The daemon's chat engine and Go hub starters (test seams).
+var (
+	startChatEngineFn = startChatEngine
+	startGoHubFn      = startGoHub
+)
+
+// withChatAndHub starts the chat engine, then the Go hub with it and the
+// tower tw, runs run, then stops the hub and after it the engine (unified
+// chat spec §7).
+func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, logger *log.Logger, run func() error) error {
+	eng, stopChat := startChatEngineFn(ctx, cfg, logger)
+	defer stopChat()
+	defer startGoHubFn(ctx, cfg, database, tw, eng, logger)()
+	return run()
+}
+
+// chatEngineCloseBudget bounds the engine's detach at the daemon's stop
+// (each running turn's last flush).
+const chatEngineCloseBudget = 10 * time.Second
+
+// startChatEngine starts the main chat's engine on its own database handles
+// (chatengine.OpenHandles) and serves it on chat.sock for the signed app;
+// the returned stop closes chat.sock, then detaches the engine from its
+// sessions (they run on), then closes its handles. A
+// database that cannot be opened leaves the chat off (nil engine: the hub
+// then says runner_down); a socket another process serves leaves the engine
+// to the hub alone.
+func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger) (*chatengine.Engine, func()) {
+	ws, dbPath := cfg.WorkspaceDir(), cfg.DBPath()
+	write, read, err := chatengine.OpenHandles(dbPath)
+	if err != nil {
+		logger.Printf("chat: off (%s)", chatStartClass(err))
+		return nil, func() {}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		logger.Printf("chat: off (%s)", chatStartClass(err))
+		_ = write.Close()
+		_ = read.Close()
+		return nil, func() {}
+	}
+	// Sessions run detached on their sockets (Workspace): a restart leaves
+	// the turns running and the next engine reattaches (D23).
+	eng := chatengine.New(chatengine.Config{Exe: exe, DBPath: dbPath, Dir: filepath.Join(ws, "chatengine"),
+		Workspace: ws, TempDir: os.TempDir(),
+		DB: write, Read: read, FilesDir: filepath.Join(ws, chatstore.FilesDirName), SkillsDir: skills.Dir(ws),
+		// The AI title after a chat's first complete answer, `watchtower chat
+		// title`'s code; the automatic routing's preferred provider is the
+		// config the Mac's automatic routing reads.
+		// The title serves the owner's chat, so it is an owner call even in
+		// this background process (Decision 3 of #1886).
+		Title: func(ctx context.Context, conv int64) error {
+			_, err := chat.GenerateTitle(aiconsent.WithOwnerStarted(ctx), write, cfg, daemonChatTitleGenerator(cfg), conv)
+			return err
+		},
+		PreferredProvider: cfg.AI.ConfiguredProviderID()})
+	if err := eng.Start(ctx); err != nil {
+		logger.Printf("chat: the startup sweep failed (%s)", chatStartClass(err))
+	}
+	// chat.sock lives until stop, not until ctx: the hub stops first.
+	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	served := make(chan struct{})
+	if l, err := chatengine.Listen(chatengine.SocketPath(ws, os.TempDir())); err != nil {
+		logger.Printf("chat: chat.sock not served (%s)", chatStartClass(err))
+		close(served)
+	} else {
+		go func() {
+			defer close(served)
+			if err := chatengine.NewServer(eng, chatengine.ServerOptions{}).Serve(srvCtx, l); err != nil {
+				logger.Printf("chat: chat.sock stopped (%s)", chatStartClass(err))
+			}
+		}()
+		logger.Printf("chat: serving chat.sock")
+	}
+	return eng, func() {
+		cancel()
+		<-served
+		// Detach, never Close: the sessions and their turns run on; only
+		// chat_shutdown (the owner's stops) ends them.
+		closeCtx, done := context.WithTimeout(context.Background(), chatEngineCloseBudget)
+		if err := eng.Detach(closeCtx); err != nil {
+			logger.Printf("chat: detaching the engine failed (%s)", chatStartClass(err))
+		}
+		done()
+		_ = write.Close()
+		_ = read.Close()
+	}
+}
+
+// chatStartClass is a chat start or stop failure's class for the log (no
+// paths or text, FILES-01).
+func chatStartClass(err error) string {
+	switch {
+	case errors.Is(err, platform.ErrSocketBusy):
+		return "socket_busy"
+	case errors.Is(err, os.ErrNotExist):
+		return "no_database"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, os.ErrPermission):
+		return "permission"
+	}
+	return "error"
+}
+
+// chatRoutingCatalog reads the phone's routing pill catalog over the current
+// AI config (re-read, so a Settings change shows on the next chat_list; the
+// daemon's cfg when the file cannot be read) and the installation's provider
+// health, as `ai routing-status` does.
+func chatRoutingCatalog(cfg *config.Config) func(context.Context) *chatengine.RoutingCatalog {
+	return func(ctx context.Context) *chatengine.RoutingCatalog {
+		cur := cfg
+		if c, err := config.Load(flagConfig); err == nil {
+			if flagWorkspace != "" {
+				c.ActiveWorkspace = flagWorkspace
+			}
+			cur = c
+		}
+		health, _ := providerhealth.Installation() // nil: the status read fails, the catalog says so
+		return chatengine.ReadRoutingCatalog(ctx, cur, &providerrouting.Router{Health: health})
+	}
+}
+
+// watchmanHeldKey is the twin's held answer lines' key (its own ledger file
+// in the workspace; the hub's stays under askanswer.HeldMetaKey in its store).
+const watchmanHeldKey = "watchman_held_asks"
+
+// wireWatchmanTwin gives the daemon the twin worker (spec
+// 2026-11-16-watchman-design §§3, 4): an Answerer of its own over a session
+// port of its own — the hub, on or off, keeps its own — whose held lines
+// live in the workspace, and the session start of a handover the twin
+// continues (no arming: a new session is armed only through its target's).
+// The returned func closes the port.
+func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (closePort func()) {
+	port := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
+	answerer := askanswer.New(askanswer.Deps{
+		DB: database, Sessions: port,
+		Held: watchmanact.FileHeldStore{Dir: cfg.WorkspaceDir()}, HeldKey: watchmanHeldKey,
+	})
+	d.SetWatchmanTwin(answerer, port.Live, func(ctx context.Context, workbenchID, targetID int64, brief string) error {
+		_, err := port.Start(ctx, handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
+		return err
+	})
+	return func() { _ = port.Close() }
+}
+
+// openTowerReads opens the tower's read handle (tower.OpenReads). A handle
+// that cannot be opened is logged and the daemon runs without it: reads then
+// fall back to the daemon's own pool (Options.ReadDB nil), as before the
+// handle existed — slower under load, never refused. The returned func
+// closes it.
+func openTowerReads(ctx context.Context, database *db.DB, logger *log.Logger) (*db.DB, func()) {
+	reads, err := tower.OpenReads(ctx, database)
+	if err != nil {
+		logger.Printf("tower: reads share the daemon's pool: %v", err)
+		return nil, func() {}
+	}
+	return reads, func() { _ = reads.Close() }
+}
+
+// newDaemonTower is the daemon's tower: every registered command, the change
+// watch and the pause, the Desktop's signature check for the owner's
+// gestures over the socket and the owner's sentences for faults. The socket
+// and the hub call the same tower. Writes and the request ledger use
+// database — the daemon's one-connection pool, shared with the sync cycle,
+// automations, the plan poll and the hub; Spec.Read commands (inbox.feed for
+// the Mac and the hub's phone feed, tower.hello, tower.ping) use reads when
+// it is non-nil, so they never queue behind that pool.
+func newDaemonTower(ws string, database, reads *db.DB, noSync bool, deps commands.Deps, logger *log.Logger) *tower.Tower {
+	var reg tower.Registry
+	commands.RegisterAll(&reg, deps)
+	return tower.New(database, tower.Options{
+		ReadDB:    reads,
+		Registry:  &reg,
+		Build:     Version,
+		Workspace: ws,
+		NoSync:    noSync,
+		Changes:   tower.NewChanges(database, tower.PollInterval),
+		// AGENT-07 over the socket: an owner gesture is the signed
+		// Desktop's only, checked as owner-confirm.sock's peer is.
+		VerifyDesktop: ownerconfirm.VerifyDesktopPeer,
+		// A fault's own text goes to the log; the owner reads a sentence.
+		Sentence: func(command string, err error) string {
+			logger.Printf("tower: %s: %v", command, err)
+			return inboxfeed.FaultSentence(command, err)
+		},
+	})
+}
+
+// serveTower serves t on the workspace's socket (tower.ServeWorkspace); a
+// socket that cannot be served is logged and the daemon runs without it.
+// The returned func stops it.
+func serveTower(ctx context.Context, ws string, t *tower.Tower, logger *log.Logger) (stop func()) {
+	stop, err := tower.ServeWorkspace(ctx, ws, t)
+	if err != nil {
+		logger.Printf("tower: socket not served: %v", err)
+		return func() {}
+	}
+	return stop
+}
+
+// towerActDeps are inbox.act's dependencies in the daemon: the tools
+// registry `watchtower actions` uses, Run Now as `automations run` queues it
+// (a slot run asks for a sync now, as the CLI does; any other wakes the
+// executor), the in-process executor wake, and `tracks start` for an
+// approved create_track; background runs the tool a phone approval applies
+// after the hub answered.
+func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background func(fn func())) inboxfeed.ActDeps {
+	return inboxfeed.ActDeps{
+		Registry: buildToolRegistry(cfg, database),
+		RunNow: func(_ context.Context, automationID int64) (int64, error) {
+			a, err := database.GetAutomation(automationID)
+			if errors.Is(err, db.ErrAutomationNotFound) {
+				return 0, &inboxfeed.CannotRunError{Reason: "this automation no longer exists"}
+			}
+			if err != nil {
+				return 0, err
+			}
+			q, err := queueRun(cfg, database, a, "", 0)
+			if err != nil {
+				return 0, err
+			}
+			if !q.slot {
+				wake()
+			} else if _, err := builtinRunSignal(cfg); err != nil {
+				log.Printf("tower: Run Now of automation %d: asking for a sync: %v", automationID, err)
+			}
+			return q.runID, nil
+		},
+		Wake:       wake,
+		Background: background,
+		// An approved create_track is watched at once, as `tracks start`
+		// (the Mac's startWatchingIfTrack) starts it.
+		StartWatch: towerStartWatch(cfg, database),
+	}
+}
+
+// towerDisabledFeatures returns the feature ids config.yaml has off, read
+// again at each call: the owner turns features on and off (`features
+// enable|disable`, the Desktop's Feature Manager) while the daemon runs. A
+// config that cannot be read now is logged and the daemon's start config
+// answers instead.
+func towerDisabledFeatures(start *config.Config, logger *log.Logger) func() []string {
+	return func() []string {
+		cfg, err := config.Load(flagConfig)
+		if err != nil {
+			logger.Printf("tower: reading the feature switches: %v (the start config is used)", err)
+			cfg = start
+		}
+		return features.DisabledIDs(cfg)
+	}
 }
 
 // startGoHub starts the Go hub beside the daemon when hub.Resolve says so
 // and logs whether it did; the returned func stops it and waits. Its cycle
-// tick is the daemon's poll interval.
-func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) (stop func()) {
+// tick is the daemon's poll interval; tw is the daemon's tower (the phone
+// Inbox), eng the daemon's chat engine (nil = chat off on the phone).
+func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, eng *chatengine.Engine, logger *log.Logger) (stop func()) {
 	o, err := hub.Resolve(cfg, database, hostProbe())
 	if err != nil {
 		logger.Printf("hub: off (%s)", hub.Refusal(err))
 		return func() {}
 	}
+	// The phone Inbox reads and writes through the daemon's tower (the
+	// socket's), as the hub.
+	o.Tower = tw
 	// The session port's seams; the socket stays Resolve's (test mode: the
 	// override only, never the Desktop's host; live: the default socket).
 	sd := sessionStartDeps(cfg, database)
 	sd.Socket = o.SessionStart.Socket
 	o.SessionStart = sd
+	// The AI chat from the phone: the daemon's chat engine (nil = chat off),
+	// approvals through the same registry as `watchtower actions approve`.
+	o.ChatTools = buildToolRegistry(cfg, database)
+	o.ChatEngine = eng
+	o.ChatRouting = chatRoutingCatalog(cfg)
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
 	if interval < time.Minute {
@@ -1107,13 +1572,42 @@ func openAgentLog(ctx context.Context, cfg *config.Config, database *db.DB, logg
 	return al
 }
 
+// remeasureCoachBaselines runs coach.RemeasureMixedBaselines once per
+// install, under coach.lock so no `coach run` judges a row while its baseline
+// changes. A failed agentlog.db open (al nil) or a busy lock skips it: every
+// Judge (under the same lock) tries it again first, where the coach's own nil
+// case would mark it done. Counts only in the log.
+func remeasureCoachBaselines(cfg *config.Config, database *db.DB, al *agentlogdb.DB, logger *log.Logger) {
+	if al == nil {
+		return
+	}
+	unlock, ok, err := fsutil.TryLockFile(coach.LockPath(cfg.WorkspaceDir()))
+	if err != nil {
+		logger.Printf("coach: re-measuring baselines per agent: taking coach.lock: %s; retried before the next judging",
+			logredact.Body([]byte(err.Error())))
+		return
+	}
+	if !ok {
+		return
+	}
+	defer unlock()
+	n, err := coach.RemeasureMixedBaselines(database, al)
+	if err != nil {
+		logger.Printf("coach: re-measuring baselines per agent: %v; retried before the next judging", err)
+	}
+	if n > 0 {
+		logger.Printf("coach: %d baselines re-measured on their destination's agent", n)
+	}
+}
+
 // wireSlackSyncers builds one sync.Orchestrator per connected, enabled Slack
-// account (slack_accounts row) whose per-account token file exists. An account
+// account (slack_accounts row) whose per-account token file exists, read
+// through slackauth.LoadFresh (a rotated token is refreshed first). An account
 // with a missing or unreadable token is skipped and logged rather than
 // aborting the rest — the wireImapSyncers/wireGoogleSyncers fan-out pattern.
 // Returns an empty slice when no account is connected (Slack simply doesn't
 // sync; the other sources still run).
-func wireSlackSyncers(database *db.DB, cfg *config.Config, logger *log.Logger) []*sync.Orchestrator {
+func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, logger *log.Logger) []*sync.Orchestrator {
 	accounts, err := database.ListEnabledSlackAccounts()
 	if err != nil {
 		logger.Printf("slack: failed to list accounts: %v", err)
@@ -1123,10 +1617,24 @@ func wireSlackSyncers(database *db.DB, cfg *config.Config, logger *log.Logger) [
 	// is workspace-wide (issue_slack_links is deliberately not account-scoped)
 	// and its only mutable state is behind a mutex.
 	keyDetector := newIssueKeyDetector(cfg, database, logger)
+	// One deny source for every account too: a damaged company file is then
+	// logged once, not once per account.
+	deny := linkDenySource(cfg, logger)
 	var orchestrators []*sync.Orchestrator
 	for _, acct := range accounts {
-		store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), acct.ID)
-		token, err := store.Load()
+		token, err := loadSlackToken(ctx, cfg, database, acct.ID)
+		if errors.Is(err, slackauth.ErrReloginNeeded) {
+			// LoadFresh marked the row for Re-login already.
+			logger.Printf("slack: account %d: %v", acct.ID, err)
+			continue
+		}
+		if err != nil {
+			// A refresh that failed for now (offline at start) must not
+			// unwire the account for the daemon's life: wire the stored
+			// token; the Slack phase reads it fresh again every cycle.
+			logger.Printf("slack: account %d: reading its token fresh: %v; using the stored one", acct.ID, err)
+			token, err = watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), acct.ID).Load()
+		}
 		if err != nil {
 			logger.Printf("slack: account %d: failed to load token: %v", acct.ID, err)
 			recordSlackWireError(database, logger, acct.ID, acct.Status, err)
@@ -1141,7 +1649,9 @@ func wireSlackSyncers(database *db.DB, cfg *config.Config, logger *log.Logger) [
 		client.SetLogger(logger)
 		orch := sync.NewOrchestrator(database, client, cfg, acct.ID)
 		orch.SetLogger(logger)
+		orch.SetDenyHosts(deny)
 		orch.SetTokenTeam(token.TeamID)
+		orch.SetTokenScope(token.Scope)
 		if keyDetector != nil {
 			orch.SetJiraKeyDetector(keyDetector)
 		}
@@ -1193,6 +1703,27 @@ func wireJiraSyncers(ctx context.Context, d *daemon.Daemon, cfg *config.Config, 
 		wireJiraAccountSyncers(ctx, d, cfg, database, accounts, clients, logger)
 	}
 	wireExternalSync(d, cfg, database, accounts, clients, logger)
+	d.SetAtlassianPDR(atlassianPDRAccounts(accounts, clients))
+}
+
+// atlassianPDRAccounts lists the accounts that run Personal Data Reporting
+// (#1887 §6): every account with a client, the shared app's included. An
+// API-token account cannot call the report API (it belongs to apps): it
+// looks its people up instead (atlassianpdr.LookupReporter, D23).
+func atlassianPDRAccounts(accounts []db.JiraAccount, clients map[int64]*jira.Client) []daemon.PDRAccount {
+	var out []daemon.PDRAccount
+	for _, acct := range accounts {
+		client := clients[acct.ID]
+		if client == nil {
+			continue
+		}
+		var r atlassianpdr.Reporter = atlassianpdr.ClientReporter{Client: client}
+		if acct.AuthKind == jira.AuthKindAPIToken {
+			r = atlassianpdr.LookupReporter{Users: client}
+		}
+		out = append(out, daemon.PDRAccount{ID: acct.ID, Reporter: r})
+	}
+	return out
 }
 
 // buildAtlassianClients builds one *jira.Client per enabled account with a
@@ -1207,8 +1738,13 @@ func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logg
 		logger.Printf("jira: failed to list accounts: %v", err)
 		return nil, clients
 	}
-	jiraCfg := resolveJiraOAuthConfig()
 	for _, acct := range accounts {
+		if acct.AuthKind == jira.AuthKindAPIToken && apiTokenPolicyRefusal() != nil {
+			// Stopped by the organization's policy (D24, POLICY-03): not
+			// wired, its row and data left as they are.
+			logger.Printf("jira: account %d: API tokens are not allowed by your organization's policy; not syncing", acct.ID)
+			continue
+		}
 		store := jira.NewTokenStore(cfg.WorkspaceDir(), acct.ID)
 		if acct.CloudID == "" || !store.Exists() {
 			if acct.Status == "ok" {
@@ -1218,7 +1754,54 @@ func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logg
 			}
 			continue
 		}
-		client := jira.NewClient(acct.CloudID, jiraCfg, store)
+		var client *jira.Client
+		if acct.AuthKind == jira.AuthKindAPIToken {
+			if _, err := store.LoadAPIToken(); err != nil {
+				// A damaged token file can never sync: shown on the row, never
+				// left green (the OAuth branch's rule).
+				logger.Printf("jira: account %d: %v", acct.ID, err)
+				if acct.Status == "ok" {
+					if dbErr := database.SetJiraAccountAuthState(acct.ID, "error", err.Error()); dbErr != nil {
+						logger.Printf("jira: account %d: record auth state: %v", acct.ID, dbErr)
+					}
+				}
+				continue
+			}
+			client = jira.NewAPITokenClient(acct.CloudID, acct.SiteURL, store)
+			// Any consumer's 401 marks the account (D22: error, never revoked).
+			id := acct.ID
+			client.SetOnAPITokenDead(func() {
+				if err := database.SetJiraAccountAuthState(id, "error", jira.CodeAPITokenDead); err != nil {
+					logger.Printf("jira: account %d: record auth state: %v", id, err)
+				}
+			})
+		} else {
+			jiraCfg, _, err := resolveJiraOAuthConfigForAccount(cfg.WorkspaceDir(), acct)
+			if err != nil {
+				logger.Printf("jira: account %d: %v", acct.ID, err)
+				// No client on any layer, or the company's app is not the one
+				// the grant was issued to: the token can never be refreshed —
+				// Re-login needed (#1887 §5, P5), never revoked. Any other failure
+				// (a damaged client file) is shown on the row as it is, so an
+				// account that cannot sync never stays green.
+				if acct.Status == "ok" {
+					code := err.Error()
+					if errors.Is(err, errNoOAuthClient) || errors.Is(err, errClientChanged) {
+						code = jira.ClientRejectedCode(acct.CompanySlug)
+					}
+					if dbErr := database.SetJiraAccountAuthState(acct.ID, "error", code); dbErr != nil {
+						logger.Printf("jira: account %d: record auth state: %v", acct.ID, dbErr)
+					}
+				}
+				continue
+			}
+			client = jira.NewClient(acct.CloudID, jiraCfg, store)
+			// Resolved again at each refresh: a re-login through the company's
+			// new app while the daemon runs must not be refreshed through the
+			// client the daemon started with (#1887).
+			id := acct.ID
+			client.SetOAuthSource(jiraAccountOAuthSource(cfg.WorkspaceDir(), func() (db.JiraAccount, error) { return database.GetJiraAccount(id) }))
+		}
 		client.SetLogger(subLogger(logger, "[jira] "))
 		clients[acct.ID] = client
 	}
@@ -1365,7 +1948,21 @@ func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB,
 	}
 	var calSyncers []*calendar.Syncer
 	var gmSyncers []*gmail.Syncer
+	ownProjectPolicy := policy.Current()
 	for _, acct := range accounts {
+		if stopped, err := googleOwnProjectStopped(ownProjectPolicy, cfg.WorkspaceDir(), acct); err != nil {
+			// The policy forbids own projects and this account's company
+			// cannot be read: not wired, the real problem on the row.
+			logger.Printf("google: %v", err)
+			recordGoogleTokenError(database, logger, acct, logredact.Full(err))
+			continue
+		} else if stopped {
+			// Stopped by the organization's policy (AllowOwnGoogleProject,
+			// #1887 D24, POLICY-03): no client, no token refresh; the row,
+			// its files and data are left as they are.
+			logger.Printf("google: account %d: own Google projects are not allowed by your organization's policy; not syncing", acct.ID)
+			continue
+		}
 		store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), acct.ID)
 		if !store.Exists() {
 			recordGoogleTokenError(database, logger, acct, "no token file — re-login required")
@@ -1377,13 +1974,23 @@ func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB,
 			recordGoogleTokenError(database, logger, acct, fmt.Sprintf("unreadable token file: %v", err))
 			continue
 		}
-		googleCfg := resolveGoogleOAuthConfigForAccount(cfg.WorkspaceDir(), acct.ID)
+		// The client is resolved together with the refresh token the clients
+		// keep in memory, so the pair stays one grant's for the daemon's
+		// life; a re-login reaches the daemon at its next wiring.
+		googleCfg, _, err := resolveGoogleOAuthConfigForAccount(cfg.WorkspaceDir(), acct)
+		if err != nil {
+			logger.Printf("google: account %d: %v", acct.ID, err)
+			recordGoogleClientError(database, logger, acct, err)
+			continue
+		}
 		if cfg.Calendar.Enabled && acct.CalendarEnabled {
 			calClient, err := newCalendarClient(ctx, token.RefreshToken, googleCfg)
 			if err != nil {
 				recordGoogleWireError(database, logger, acct.ID, "calendar", err, errors.Is(err, calendar.ErrAuthRevoked))
 			} else {
-				calSyncers = append(calSyncers, calendar.NewSyncer(calClient, database, cfg, logger, acct.ID))
+				s := calendar.NewSyncer(calClient, database, cfg, logger, acct.ID)
+				s.SetClientCheck(googleClientCheck(cfg.WorkspaceDir(), database, acct.ID))
+				calSyncers = append(calSyncers, s)
 			}
 		}
 		if cfg.Gmail.Enabled && acct.GmailEnabled {
@@ -1392,7 +1999,9 @@ func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB,
 			if err != nil {
 				recordGoogleWireError(database, logger, acct.ID, "gmail", err, errors.Is(err, gmail.ErrAuthRevoked))
 			} else {
-				gmSyncers = append(gmSyncers, gmail.NewSyncer(gmClient, database, cfg, logger, acct.ID))
+				s := gmail.NewSyncer(gmClient, database, cfg, logger, acct.ID)
+				s.SetClientCheck(googleClientCheck(cfg.WorkspaceDir(), database, acct.ID))
+				gmSyncers = append(gmSyncers, s)
 			}
 		}
 	}
@@ -1412,11 +2021,58 @@ func recordGoogleTokenError(database *db.DB, logger *log.Logger, acct db.GoogleA
 	}
 }
 
+// googleClientCheck is a Google syncer's per-pass client check: the
+// account's row and client as they stand now. A company app that is not the
+// one the grant was issued to (a Replace, a forced MDM change), or none at
+// all, is oauthclient.ErrClientRejected — the pass stops and the row says
+// Re-login needed instead of a pass on the old pair writing "ok" over it.
+func googleClientCheck(workspaceDir string, database *db.DB, id int64) func() error {
+	return func() error {
+		acct, err := database.GetGoogleAccount(id)
+		if err != nil {
+			return fmt.Errorf("google account %d: %w", id, err)
+		}
+		_, _, err = resolveGoogleOAuthConfigForAccount(workspaceDir, acct)
+		if needsCompanyRelogin(err) {
+			return fmt.Errorf("%w: %w", oauthclient.ErrClientRejected, err)
+		}
+		return err
+	}
+}
+
+// recordGoogleClientError flags an account whose OAuth client cannot be
+// resolved: no client on any layer, or a company app that is not the one its
+// grant was issued to, is Re-login needed (invalid_client / unknown_client,
+// never revoked — #1887 P5); any other failure (a damaged credentials file)
+// is shown on the row as it is, so an account that cannot sync never stays
+// green. Only an "ok" or "error" row is changed.
+func recordGoogleClientError(database *db.DB, logger *log.Logger, acct db.GoogleAccount, err error) {
+	if needsCompanyRelogin(err) {
+		markClientRejected(database, logger, "google", acct.ID)
+		return
+	}
+	recordGoogleTokenError(database, logger, acct, logredact.Full(err))
+}
+
+// markClientRejected records that source's account id needs a sign-in
+// through the right OAuth client: 'error' with invalid_client / unknown_client,
+// never revoked (db.MarkAccountClientRejected, #1887 P5).
+func markClientRejected(database *db.DB, logger *log.Logger, source string, id int64) {
+	if _, err := database.MarkAccountClientRejected(source, id); err != nil {
+		logger.Printf("%s: account %d: record auth state: %v", source, id, err)
+	}
+}
+
 // recordGoogleWireError logs a per-account client-creation failure and
-// records its auth-state (revoked vs plain error) so the Desktop UI shows
-// the problem instead of a silently-dead account.
+// records its auth-state (revoked vs plain error, or Re-login needed for a
+// client Google refused) so the Desktop UI shows the problem instead of a
+// silently-dead account.
 func recordGoogleWireError(database *db.DB, logger *log.Logger, accountID int64, svc string, err error, revoked bool) {
 	logger.Printf("%s: account %d: failed to create client: %v", svc, accountID, err)
+	if errors.Is(err, oauthclient.ErrClientRejected) {
+		markClientRejected(database, logger, "google", accountID)
+		return
+	}
 	status := "error"
 	if revoked {
 		status = "revoked"
@@ -1523,7 +2179,6 @@ func outlookAuthenticator(cfg *config.Config, database *db.DB, acct db.EmailAcco
 		return nil
 	}
 
-	msCfg := resolveMicrosoftOAuthConfig()
 	return imap.RefreshingXOAUTH2Auth{
 		Username: acct.EmailAddress,
 		RefreshFunc: func(ctx context.Context) (string, error) {
@@ -1531,21 +2186,55 @@ func outlookAuthenticator(cfg *config.Config, database *db.DB, acct db.EmailAcco
 			if err != nil {
 				return "", fmt.Errorf("loading outlook credentials for account %d: %w", acct.ID, err)
 			}
-			accessToken, newRefreshToken, err := refreshOutlookAccessToken(ctx, msCfg, creds.RefreshToken)
+			accessToken, newRefreshToken, err := refreshOutlookAccount(ctx, cfg, database, acct.ID, creds.RefreshToken)
 			if err != nil {
-				if dbErr := database.SetEmailAccountAuthState(acct.ID, "error", logredact.Full(err)); dbErr != nil {
-					logger.Printf("imap: account %d: record auth state: %v", acct.ID, dbErr)
-				}
+				recordOutlookRefreshError(database, logger, acct.ID, err)
 				return "", fmt.Errorf("refreshing outlook token for account %d: %w", acct.ID, err)
 			}
-			if newRefreshToken != "" && newRefreshToken != creds.RefreshToken {
-				creds.RefreshToken = newRefreshToken
-				if err := store.Save(creds); err != nil {
-					logger.Printf("imap: account %d: failed to persist rotated refresh token: %v", acct.ID, err)
-				}
-			}
+			persistRotatedOutlookToken(store, creds, newRefreshToken, acct.ID, logger)
 			return accessToken, nil
 		},
+	}
+}
+
+// refreshOutlookAccount refreshes Outlook account id through its Microsoft
+// client resolved now, from the row as it is (#1887): a company app that
+// changed meanwhile, or no client at all, is oauthclient.ErrClientRejected
+// (Re-login needed) — never a refresh through the client the daemon started
+// with.
+func refreshOutlookAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, refreshToken string) (accessToken, newRefreshToken string, err error) {
+	msCfg, err := resolveMicrosoftOAuthConfigForAccount(cfg, database, id)
+	if needsCompanyRelogin(err) {
+		return "", "", fmt.Errorf("%w: %w", oauthclient.ErrClientRejected, err)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return refreshOutlookAccessToken(ctx, msCfg, refreshToken)
+}
+
+// persistRotatedOutlookToken saves the refresh token Microsoft rotated in, if
+// it did; a failed save is logged (the old one may still work once).
+func persistRotatedOutlookToken(store *imap.CredentialStore, creds *imap.Credentials, newRefreshToken string, id int64, logger *log.Logger) {
+	if newRefreshToken == "" || newRefreshToken == creds.RefreshToken {
+		return
+	}
+	creds.RefreshToken = newRefreshToken
+	if err := store.Save(creds); err != nil {
+		logger.Printf("imap: account %d: failed to persist rotated refresh token: %v", id, err)
+	}
+}
+
+// recordOutlookRefreshError records a failed Outlook refresh on the row: a
+// client Microsoft refused (or none to refresh with) is Re-login needed
+// (invalid_client / unknown_client, #1887 P5); anything else is the error.
+func recordOutlookRefreshError(database *db.DB, logger *log.Logger, id int64, err error) {
+	if errors.Is(err, oauthclient.ErrClientRejected) {
+		markClientRejected(database, logger, "outlook", id)
+		return
+	}
+	if dbErr := database.SetEmailAccountAuthState(id, "error", logredact.Full(err)); dbErr != nil {
+		logger.Printf("imap: account %d: record auth state: %v", id, dbErr)
 	}
 }
 
@@ -1626,6 +2315,10 @@ func runPostSyncPipelines(ctx context.Context, database *db.DB, cfg *config.Conf
 	// People cards (REDUCE phase: reads signals from channel digests)
 	{
 		peopleSpinner := ui.NewSpinner(out, "Generating people cards...")
+		// The one-time upgrade pass deleting cards of non-partners (A13).
+		if _, err := guide.PrunePreUpgradeCards(ctx, database, logger); err != nil {
+			logger.Printf("%v", err)
+		}
 		peoplePipe := guide.New(database, cfg, gen, logger)
 		peoplePipe.SetPromptStore(prompts.New(database, nil))
 		peoplePipe.OnProgress = func(done, total int, status string) {
@@ -1686,7 +2379,6 @@ func buildLinearSyncers(cfg *config.Config, database *db.DB, logger *log.Logger)
 		logger.Printf("linear: failed to list accounts: %v", err)
 		return nil
 	}
-	oauthCfg := resolveLinearOAuthConfig()
 	var syncers []*linear.Syncer
 	for _, acct := range accounts {
 		store := linear.NewTokenStore(cfg.WorkspaceDir(), acct.ID)
@@ -1698,13 +2390,57 @@ func buildLinearSyncers(cfg *config.Config, database *db.DB, logger *log.Logger)
 			}
 			continue
 		}
-		client := linear.NewClient(oauthCfg, store)
+		// A client that needs a company re-login, or a damaged client file,
+		// is shown on the row now (from "ok" only for the latter, the
+		// missing-token rule), never left green with no sync. A personal API
+		// key never refreshes, so it needs no client.
+		if !linearAPIKeyAccount(store) && linearClientProblem(cfg.WorkspaceDir(), database, acct, logger) {
+			continue
+		}
+		// The client is resolved again at each refresh, under the token
+		// lock, from the row as it is then (#1887): a re-login through a
+		// company's new app while the daemon runs is refreshed through it.
+		client := linear.NewClient(linear.OAuthConfig{}, store)
+		client.SetOAuthSource(linearAccountOAuthSource(cfg, database, acct.ID))
 		client.SetLogger(subLogger(logger, "[linear] "))
 		s := linear.NewSyncer(client, database, acct.ID, cfg.Linear.BackfillDays)
 		s.SetLogger(subLogger(logger, "[linear] "))
 		syncers = append(syncers, s)
 	}
 	return syncers
+}
+
+// linearAPIKeyAccount reports a token file holding a personal API key.
+func linearAPIKeyAccount(store *linear.TokenStore) bool {
+	tok, err := store.Load()
+	return err == nil && tok.IsAPIKey()
+}
+
+// linearClientProblem records on acct's row an OAuth client it cannot be
+// refreshed with — Re-login needed for a changed company app or none at all,
+// the error itself (from "ok" only) for a damaged client file — and reports
+// whether there was one.
+func linearClientProblem(workspaceDir string, database *db.DB, acct db.LinearAccount, logger *log.Logger) bool {
+	_, _, err := resolveLinearAccountClient(workspaceDir, acct)
+	if err == nil {
+		return false
+	}
+	logger.Printf("linear: account %d: %v", acct.ID, err)
+	if needsCompanyRelogin(err) {
+		markClientRejected(database, logger, "linear", acct.ID)
+	} else if acct.Status == "ok" {
+		if dbErr := database.SetLinearAccountAuthState(acct.ID, "error", logredact.Full(err)); dbErr != nil {
+			logger.Printf("linear: account %d: record auth state: %v", acct.ID, dbErr)
+		}
+	}
+	return true
+}
+
+// linkDenySource is the link deny list every media path reads afresh: the
+// build seed, the config, the stored company bundles and the forced MDM one
+// (companyForcedBundle, read at each call).
+func linkDenySource(cfg *config.Config, logger *log.Logger) func() []string {
+	return media.DenySource(cfg, cfg.WorkspaceDir(), func() string { return companyForcedBundle() }, logger)
 }
 
 // newMediaPipeline builds the media describe pass: the owner's uploads open
@@ -1718,7 +2454,7 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 		DB:           database,
 		Gen:          gen,
 		Prompts:      prompts.New(database, nil),
-		DenyHosts:    media.DenyHosts(cfg),
+		DenyHosts:    linkDenySource(cfg, logger),
 		Openers:      map[string]media.Opener{"chat": local, "target": local, "gmail": gmailMediaOpener(cfg, database), "imap": imapMediaOpener(cfg, database, logger)},
 		WorkspaceDir: wd,
 		Logger:       logger,

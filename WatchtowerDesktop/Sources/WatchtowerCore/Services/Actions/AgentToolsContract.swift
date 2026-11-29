@@ -1,6 +1,6 @@
 import Foundation
 
-package enum AgentSurface: String, Sendable {
+package enum AgentSurface: String, Sendable, CaseIterable {
     case main
     case target
     /// `tools.AutomationEditorSurface`: the "change it in words" chat bound to

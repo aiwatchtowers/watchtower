@@ -48,6 +48,10 @@ extension AppState {
                 return error.localizedDescription
             case .success(let manager):
                 await wireOnboardingDatabase(manager)
+                // A fresh install now has the workspace its launch lacked:
+                // the daemon starts, without sync until onboarding finishes.
+                // An open inside the finish leaves it to the finish's start.
+                if !isFinishingOnboarding { startDaemonIfDown(caller: "openDatabaseForOnboarding") }
                 return nil
             }
         }
@@ -130,6 +134,10 @@ extension AppState {
     /// `restartLoggingQueued` is exempt: they are built after the database
     /// opens.
     func daemonStartBlocked(_ caller: String) -> Bool {
+        if stoppingForGood {
+            NSLog("[Watchtower] %@ skipped: the app is quitting or wiping its data", caller)
+            return true
+        }
         guard launchDatabaseStepsRunning || databaseCompactionInProgress || quitDuringCompaction else { return false }
         NSLog("[Watchtower] %@ skipped: the launch's database steps are running", caller)
         if caller == "restartOnChain" || caller == "bringUpDaemonInBackground" {
@@ -147,5 +155,66 @@ extension AppState {
         guard databaseCompaction.phase != .finished else { return }
         quitDuringCompaction = true
         await databaseCompaction.terminateForQuit()
+    }
+}
+
+extension AppState {
+    /// The launch's database steps, then the daemon (after the compaction
+    /// step; `--no-sync` until onboarding finishes). A fresh install has no
+    /// workspace yet: `openDatabaseForOnboarding` starts it.
+    func openDatabaseAndStartDaemon() async {
+        do {
+            let manager = try await migrateCompactOpen().get()
+            ambiguousWorkspaces = []
+            // Before the splash hides, so Day Plan / Briefings never flash
+            // the no-owner state on an install that has one.
+            await wireOnboardingDatabase(manager)
+            await reconcileOnboarding(dbPool: manager.dbPool)
+            profileComplete = !needsOnboarding
+            // Pre-load sidebar badge counts so they're already visible when the splash hides.
+            // Skipped when onboarding is needed — the onboarding view replaces the sidebar entirely.
+            if !needsOnboarding {
+                initAutomations(dbPool: manager.dbPool)
+                await loadSidebarCounts(manager.dbPool)
+            }
+            isLoading = false
+            // During onboarding only the account view models run (above):
+            // the rest (watchers that ask for notification permission,
+            // meeting reminders, polling) waits for completeOnboarding().
+            if !needsOnboarding {
+                wireAppDatabase(manager)
+                autoDownloadTranscriptionModel()
+            }
+            // The daemon's cycle generates everything itself: a launch needs
+            // nothing more than a fresh daemon of the current binary.
+            ensureDaemonRunning(noSync: daemonRunsWithoutSync)
+            otherWorkspacesBridge.start(dbPath: manager.dbPool.path)
+        } catch {
+            await handleLaunchDatabaseFailure(error)
+        }
+    }
+}
+
+/// The corp bridge of the workspaces the launch did not open (#1887 §5),
+/// started once the launch's database is open: detached and off the
+/// concurrency pool (each run may take minutes on a database with a
+/// migration backlog), so neither the splash nor the daemon waits on it.
+/// UpdateService reads the markers afresh at each check, so a later check
+/// sees them.
+@MainActor
+final class OtherWorkspacesBridge {
+    /// The bridge, given the opened workspace's name
+    /// (`CompanyBridgeLaunch.runOthers`); tests replace it.
+    var run: @Sendable (_ activeWorkspace: String) -> Void = { CompanyBridgeLaunch.runOthers(than: $0) }
+    /// The running bridge; tests await it.
+    private(set) var task: Task<Void, Never>?
+
+    /// Starts the bridge of every workspace but the one holding `dbPath`.
+    func start(dbPath: String) {
+        let active = ((dbPath as NSString).deletingLastPathComponent as NSString).lastPathComponent
+        let run = run
+        task = Task.detached {
+            await ProcessPipes.offPool { run(active) }
+        }
     }
 }

@@ -13,8 +13,10 @@ struct SessionRoute: Hashable {
 /// and the composer pinned under it. A Claude session takes a line while
 /// it works (PROJ-16 amended); a Codex one takes none from the phone (the
 /// bar says to write on the Mac). Opening the
-/// screen asks the Mac for the chat (FEED-05) until it goes away. The
-/// actions menu stops, finishes or interrupts the session and opens its
+/// screen asks the Mac for the chat (FEED-05) until it goes away. Under the
+/// header, a card from the session's record says what to do next once its
+/// turn is over (#1784): the summary and Report, Continue, a new session.
+/// The actions menu stops, finishes or interrupts the session and opens its
 /// report and board target.
 struct WorkchatView: View {
     static let screen = ChatScreen.session
@@ -31,6 +33,10 @@ struct WorkchatView: View {
     @State private var openTarget: BoardTargetRoute?
     @State private var openAsk: AskRoute?
     @State private var openSubagent: SessionChatRoute?
+    @State private var showsAgents = false
+    @State private var doneDisclosure = WorkchatAgents.DoneDisclosure.automatic
+    @State private var startingSession = false
+    @State private var openSession: SessionRoute?
 
     init(replica: WorkbenchReplicaModel, sessionID: Int64, store: ReplicaStore, requester: SessionChatRequester) {
         self.replica = replica
@@ -56,7 +62,7 @@ struct WorkchatView: View {
             if let session, let model {
                 content(session, model)
             } else {
-                ContentUnavailableView("Session not found", systemImage: "terminal", description: Text("It was removed on your Mac."))
+                ContentUnavailableView("Session not found", systemImage: "terminal", description: Text("It was removed on your tower."))
             }
         }
         .background(Color(.systemBackground))
@@ -65,6 +71,11 @@ struct WorkchatView: View {
             if let model { composer(model.composer) }
         }
         .toolbar {
+            if let badge = model?.agents.badge {
+                ToolbarItem(placement: .topBarTrailing) {
+                    WorkchatAgentsButton(badge: badge) { showsAgents = true }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if let session { menu(session, targetID: model?.targetID) }
             }
@@ -76,10 +87,35 @@ struct WorkchatView: View {
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
         }
         .navigationDestination(item: $openAsk) { route in
-            AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id)
+            // Back is the way to this session: the form hides its Open session (#1786).
+            AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id, openedFromSessionID: sessionID)
         }
         .navigationDestination(item: $openSubagent) { route in
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
+        }
+        .navigationDestination(item: $openSession) { route in
+            Self(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+        }
+        .sheet(isPresented: $showsAgents) {
+            if let model {
+                WorkchatAgentsSheet(
+                    agents: model.agents,
+                    disclosure: $doneDisclosure,
+                    onOpen: { route in
+                        showsAgents = false
+                        openSubagent = route
+                    },
+                    onClose: { showsAgents = false }
+                )
+            }
+        }
+        .sheet(isPresented: $startingSession) {
+            if let session {
+                let target = session.targetID.flatMap { id in replica.snapshot.targets.first { $0.id == id } }
+                StartSessionSheet(workbenchID: session.workbenchID, target: target, fixed: target != nil) {
+                    openSession = SessionRoute(id: $0)
+                }
+            }
         }
         .confirmationDialog(SessionStartText.stopConfirm, isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) { stop() }
@@ -166,6 +202,13 @@ struct WorkchatView: View {
                     .padding(.horizontal, Spacing.large)
                     .padding(.bottom, Spacing.regular)
             }
+            if let card = model.stateCard {
+                WorkchatStateCardView(card: card, isSending: env.sessionInputs.inFlight.contains(SessionInputSender.sendKey(sessionID))) {
+                    run(card: $0)
+                }
+                .padding(.horizontal, Spacing.large)
+                .padding(.bottom, Spacing.regular)
+            }
             feed(session, model)
         }
     }
@@ -241,7 +284,7 @@ struct WorkchatView: View {
             ChatBubble(role: .watchtower, text: "No messages yet")
         }
         ForEach(model.entries) { entry in
-            WorkchatEntryRow(entry: entry, sessionID: sessionID) { openSubagent = $0 }
+            WorkchatEntryRow(entry: entry)
         }
     }
 
@@ -253,6 +296,7 @@ struct WorkchatView: View {
                 summary: card.summary,
                 allowBlockedNote: card.allowBlock?.note,
                 isAnswering: !card.canAnswer,
+                showsButtons: card.showsButtons,
                 onAllow: {
                     if card.confirmsAllow {
                         confirmingAllow = card
@@ -263,7 +307,7 @@ struct WorkchatView: View {
                 onDeny: { answer(card, .deny) }
             )
             if let hint = card.hint {
-                Text(hint.text).font(TypeScale.meta).foregroundStyle(.secondary)
+                Text(hint.text).font(TypeScale.meta).foregroundStyle(.secondary).textSelection(.enabled)
                 if hint == .turnOn {
                     Button("Turn On") { Task { await env.deviceSettings.setPermissionsRequested(true) } }
                         .buttonStyle(SecondaryActionStyle())
@@ -328,6 +372,15 @@ struct WorkchatView: View {
         case .interrupt: perform { try await env.sessionInputs.interrupt(sessionID: sessionID) }
         case .report: showsReport = true
         case let .openTarget(id): openTarget = BoardTargetRoute(id: id)
+        }
+    }
+
+    private func run(card action: WorkchatStateCard.Action) {
+        switch action {
+        case .report: showsReport = true
+        case .newSession: startingSession = true
+        case .continueSession:
+            perform { try await env.sessionInputs.send(sessionID: sessionID, text: WorkchatStateCard.continueLine) }
         }
     }
 
@@ -402,12 +455,9 @@ struct WorkchatView: View {
 
 /// One entry of the session's chat in the workchat's bubbles (mockup 3):
 /// the owner's lines and ask answers right, the agent's text left, the
-/// brief and Watchtower's lines as captions, a subagent as a row that opens
-/// its own chat.
+/// brief and Watchtower's lines as captions, subagents are in the agents sheet.
 struct WorkchatEntryRow: View {
     let entry: SessionChat.Entry
-    let sessionID: Int64
-    let onOpenSubagent: (SessionChatRoute) -> Void
     @State private var briefOpen = false
 
     var body: some View {
@@ -424,11 +474,6 @@ struct WorkchatEntryRow: View {
             brief
         case .separator:
             ChatBubble(role: .watchtower, text: "New conversation")
-        case .subagent:
-            if let subagent = entry.subagent {
-                let route = SessionChatEntryRow.route(for: subagent, sessionID: sessionID)
-                ChatBubble(role: .subagent, text: Self.subagentText(subagent), onTap: route.map { route in { onOpenSubagent(route) } })
-            }
         default:
             EmptyView()
         }
@@ -466,11 +511,50 @@ struct WorkchatEntryRow: View {
         return "Brief · \(title)"
     }
 
-    /// "Explore · Find the archive view · finished".
-    static func subagentText(_ subagent: SessionChat.Entry.Subagent) -> String {
-        [subagent.type.isEmpty ? "Subagent" : subagent.type, subagent.description, SessionChatEntryRow.statusText(subagent.status).lowercased()]
-            .filter { !$0.isEmpty }
-            .joined(separator: " · ")
+}
+
+/// What to do next with a session whose turn is over (#1784): a plain card
+/// with the title, the finish summary clipped to four lines (the report has
+/// it whole), the details, and up to two actions, the first one primary
+/// unless it is Report.
+private struct WorkchatStateCardView: View {
+    static let summaryLines = 4
+
+    let card: WorkchatStateCard
+    let isSending: Bool
+    let onAction: (WorkchatStateCard.Action) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            Text(card.title).font(.footnote.weight(.semibold))
+            if let summary = card.summary {
+                Text(summary).font(.subheadline).lineLimit(Self.summaryLines)
+            }
+            ForEach(card.details, id: \.self) { detail in
+                Text(detail).font(TypeScale.meta).foregroundStyle(.secondary)
+            }
+            if !card.actions.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Spacing.regular) { buttons }
+                    VStack(spacing: Spacing.regular) { buttons }
+                }
+            }
+        }
+        .card()
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        ForEach(Array(card.actions.enumerated()), id: \.element) { index, action in
+            let button = Button(action.title) { onAction(action) }
+                .disabled(action == .continueSession && isSending)
+                .accessibilityHint(action.accessibilityHint)
+            if index == 0, action != .report {
+                button.buttonStyle(ProminentActionStyle())
+            } else {
+                button.buttonStyle(SecondaryActionStyle())
+            }
+        }
     }
 }
 
@@ -548,7 +632,7 @@ private struct StopRowView: View {
 }
 
 /// One answer the phone sent to a prompt: how far it got, or the Mac's
-/// refusal (e.g. "Answered on the Mac") with Dismiss.
+/// refusal (e.g. "Answered on your tower") with Dismiss.
 private struct AnswerRowView: View {
     let row: PermissionAnswerRow
     let onDismiss: (PendingAction) -> Void
@@ -597,6 +681,7 @@ private struct TypingHintBar: View {
                     Label(hint.text, systemImage: "keyboard")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if hint == .turnOn {
                         Button("Turn On", action: onTurnOn)

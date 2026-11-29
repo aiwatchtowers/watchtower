@@ -40,10 +40,20 @@ type Row struct {
 	OpenAsks         int
 	OpenQuestionAsks int
 	OpenReviewAsks   int
+	// SpecReviewRound is the highest round among the session's open asks
+	// hidden in the spec review's author loop (db.AskInSpecLoopSQL); 0 = none.
+	// Those asks are in none of the counts above.
+	SpecReviewRound int
 	// RunStartedAt is the start of the live process run in the agent-state
 	// stamp layout; "" = the session is not live. Load leaves it empty: only
 	// the host knows the run.
 	RunStartedAt string
+	// LiveChildren is how many of the session's sub-sessions
+	// (terminal_sessions.parent_session_id = ID, not being deleted) are live:
+	// the session host has a run for them (spec 2026-11-18 §6.6 "live").
+	// Load leaves it 0: only a caller that knows the host's runs fills it
+	// (CountLiveChildren).
+	LiveChildren int
 	// DisplayOver is the Desktop's "shown over" background count (#411: two
 	// failed staleness probes in a row), which only the Desktop knows and
 	// reports to the hub (desktop_view); Load leaves it false. A count shown
@@ -66,6 +76,11 @@ const (
 	StateWaitingForYou State = "waiting_for_you" // an open question ask
 	StateReadyToCheck  State = "ready_to_check"  // open asks, none a question
 	StateFinished      State = "finished"
+	StateSpecReview    State = "spec_review" // an ask in the spec review author loop, turn over
+	// StateSubSessionsWorking: a live session whose own turn ended (idle, or
+	// finished with no open ask) while at least one of its sub-sessions is
+	// live (PROJ-11, spec 2026-11-18 §6.5 "a parent waiting for its children").
+	StateSubSessionsWorking State = "sub_sessions_working"
 )
 
 // backgroundGrace is how long a background count of zero still shows as
@@ -83,7 +98,33 @@ const BackgroundShellCap = 2 * time.Hour
 // open asks are not run-scoped. A count the Desktop shows over
 // (Row.DisplayOver) is not agents working, as SessionAgentStatus.effective's
 // displayOver.
+//
+// A live session that rests idle, or finished with no open ask, while
+// sub-sessions of it are live (Row.LiveChildren) is sub_sessions_working: its
+// turn is its children's, not the owner's. Once the last child is no longer
+// live it shows its own state again.
+// Background shells alone (no background agents) do not hold that back: the
+// turn rests as it would without them, so a parent with a dev server running
+// is still waiting on its children (no stop notice meanwhile).
 func Resolve(r Row, now time.Time) State {
+	s := resolveOwn(r, now)
+	if r.LiveChildren == 0 || r.RunStartedAt == "" {
+		return s
+	}
+	resting := s
+	if s == StateAgentsWorking && !BackgroundAgentsRun(r, now) {
+		bare := r
+		bare.AgentBackgroundShells = nil
+		resting = resolveOwn(bare, now)
+	}
+	if resting == StateStopped || (resting == StateFinished && r.OpenAsks == 0) {
+		return StateSubSessionsWorking
+	}
+	return s
+}
+
+// resolveOwn is the session's own state, its sub-sessions aside.
+func resolveOwn(r Row, now time.Time) State {
 	live := r.RunStartedAt != ""
 	hook := trustedHook(r)
 	failed := hook == "waiting" && r.AgentFailedAt != nil && r.AgentStateAt != nil && *r.AgentFailedAt == *r.AgentStateAt
@@ -104,6 +145,8 @@ func Resolve(r Row, now time.Time) State {
 		return StateFinished
 	case r.OpenAsks > 0:
 		return StateWaitingForYou
+	case r.SpecReviewRound > 0:
+		return StateSpecReview
 	case hook == "waiting":
 		return StateStopped
 	case !live:
@@ -130,7 +173,7 @@ func TrustedHookAt(r Row) string {
 
 // IsIdle mirrors SessionControl.isIdle: the agent is idle for the current run
 // when the session is live and either a hook state of this run says its turn
-// ended (stopped, finished, waiting_for_you, ready_to_check, error) or the run
+// ended (stopped, finished, waiting_for_you, ready_to_check, spec_review, error) or the run
 // is marked and no turn began (marked_idle, whatever the asks say). Without a
 // hook state of this run, finished and the asks alone do not make it idle.
 // agents_working is not idle: it is in IsWorking only.
@@ -142,7 +185,8 @@ func IsIdle(r Row, s State) bool {
 		return runMarked(r)
 	}
 	switch s {
-	case StateStopped, StateFinished, StateWaitingForYou, StateReadyToCheck, StateError:
+	case StateStopped, StateFinished, StateWaitingForYou, StateReadyToCheck, StateSpecReview, StateError,
+		StateSubSessionsWorking:
 		return true
 	case StateNotStarted, StateRunning, StateMarkedIdle, StateWorking, StateAgentsWorking, StateNeedsApproval:
 	}
@@ -153,6 +197,12 @@ func IsIdle(r Row, s State) bool {
 // main turn is over and background agents run. agents_working is in IsWorking
 // and not in IsIdle.
 func IsWorking(s State) bool { return s == StateWorking || s == StateAgentsWorking }
+
+// MayEscalate reports whether the session's unanswered chat question may be
+// raised to an owner ask now: never while a sub-session of it is live
+// (PROJ-11, spec 2026-11-18 §6.5) — the parent waits on its children, not on
+// the owner; once the last child stops the escalation's own rules apply.
+func MayEscalate(r Row) bool { return r.LiveChildren == 0 }
 
 // NeedsApproval reports whether a permission dialog waits (the lineCheck test
 // on the needs-approval kind).
@@ -220,6 +270,33 @@ func BackgroundShells(r Row, now time.Time) int {
 	return *r.AgentBackgroundShells
 }
 
+// StoppedSince is when a session Resolve reads as stopped became stopped:
+// the stamp of its trusted hook state (the turn's end), or the end of its
+// background when that came later — backgroundGrace after the agent count's
+// report, BackgroundShellCap after it when shells were reported beside it.
+// false when no hook state of this run is trusted.
+func StoppedSince(r Row) (time.Time, bool) {
+	at, ok := db.ParseAgentStateStamp(TrustedHookAt(r))
+	if !ok {
+		return time.Time{}, false
+	}
+	if r.AgentBackground == nil || r.AgentBackgroundAt == nil {
+		return at, true
+	}
+	reported, ok := db.ParseAgentStateStamp(*r.AgentBackgroundAt)
+	if !ok {
+		return at, true
+	}
+	end := reported.Add(backgroundGrace)
+	if r.AgentBackgroundShells != nil && *r.AgentBackgroundShells > 0 {
+		end = reported.Add(BackgroundShellCap)
+	}
+	if end.After(at) {
+		at = end
+	}
+	return at, true
+}
+
 // backgroundReport is the row's agent_background_at; false when absent,
 // unreadable or in the future.
 func backgroundReport(r Row, now time.Time) (time.Time, bool) {
@@ -234,20 +311,55 @@ func backgroundReport(r Row, now time.Time) (time.Time, bool) {
 }
 
 // Load reads the session's row and its open asks. RunStartedAt stays empty.
+// A row being deleted (delete_requested_at, #1716) reads as missing:
+// sql.ErrNoRows, as for a row that is gone.
 func Load(ctx context.Context, q Querier, sessionID int64) (Row, error) {
 	r := Row{ID: sessionID}
 	err := q.QueryRowContext(ctx, `
 SELECT t.kind, t.agent_state, t.agent_state_at, t.finished_at, t.agent_failed_at,
        t.agent_background, t.agent_background_at, t.agent_background_shells, t.chat_question_at, t.agent_cwd_at,
-       (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open'),
-       (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND a.kind = 'question'),
-       (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND a.kind = 'review')
-FROM terminal_sessions t WHERE t.id = ?`, sessionID).Scan(
+       (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND NOT `+db.AskInSpecLoopSQL("a")+`),
+       (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND NOT `+db.AskInSpecLoopSQL("a")+` AND a.kind = 'question'),
+       (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND NOT `+db.AskInSpecLoopSQL("a")+` AND a.kind = 'review'),
+       `+db.SpecLoopRoundSQL("t.id")+`
+FROM terminal_sessions t WHERE t.id = ? AND t.`+db.NotDeletingSQL, sessionID).Scan(
 		&r.Kind, &r.AgentState, &r.AgentStateAt, &r.FinishedAt, &r.AgentFailedAt,
 		&r.AgentBackground, &r.AgentBackgroundAt, &r.AgentBackgroundShells, &r.ChatQuestionAt, &r.AgentCwdAt,
-		&r.OpenAsks, &r.OpenQuestionAsks, &r.OpenReviewAsks)
+		&r.OpenAsks, &r.OpenQuestionAsks, &r.OpenReviewAsks, &r.SpecReviewRound)
 	if err != nil {
 		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
 	}
 	return r, nil
+}
+
+// RowsQuerier is the read CountLiveChildren needs; *sql.DB, *sql.Tx and
+// *sql.Conn satisfy it.
+type RowsQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// CountLiveChildren is Row.LiveChildren for session parentID: its direct
+// sub-sessions (parent_session_id, not being deleted) for which live reports
+// a run in the session host (spec 2026-11-18 §6.6).
+func CountLiveChildren(ctx context.Context, q RowsQuerier, parentID int64, live func(int64) bool) (int, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT id FROM terminal_sessions WHERE parent_session_id = ? AND `+db.NotDeletingSQL, parentID)
+	if err != nil {
+		return 0, fmt.Errorf("reading the sub-sessions of %d: %w", parentID, err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, fmt.Errorf("reading the sub-sessions of %d: %w", parentID, err)
+		}
+		if live(id) {
+			n++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("reading the sub-sessions of %d: %w", parentID, err)
+	}
+	return n, nil
 }

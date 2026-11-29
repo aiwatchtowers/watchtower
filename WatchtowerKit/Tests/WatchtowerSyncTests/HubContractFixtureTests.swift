@@ -39,6 +39,7 @@ final class HubContractFixtureTests: XCTestCase {
             XCTAssertEqual(grant.revoked, kit["revoked"] as? Bool, name)
             XCTAssertEqual(grant.mayStartSessions, kit["may_start_sessions"] as? Bool, name)
             XCTAssertEqual(grant.permissionsAllowed, kit["permissions_allowed"] as? Bool, name)
+            XCTAssertEqual(grant.chatAllowed, kit["chat_allowed"] as? Bool, name)
             XCTAssertEqual(grant.name, kit["name"] as? String, name)
             XCTAssertEqual(grant.scope.rawValue, kit["scope"] as? String, name)
             XCTAssertEqual(grant.typingAllowed, kit["typing_allowed"] as? Bool, name)
@@ -49,6 +50,84 @@ final class HubContractFixtureTests: XCTestCase {
             XCTAssertEqual(grant.orderedActions, ordered, name)
             XCTAssertEqual(grant.runsOrderedActions, (ordered ?? 0) >= 1, name)
         }
+    }
+
+    /// The heartbeat's hub kind (#1783): an older hub sends none and reads as a Mac; `server` and a kind this
+    /// build does not know do not. Every case decodes, and `hub_kind` re-encodes exactly as the Go hub writes it.
+    func testHeartbeatCasesReadTheHubKind() throws {
+        let cases = try XCTUnwrap(load()["heartbeat"])
+        XCTAssertTrue(cases.contains { $0["name"] as? String == "hub_kind_server" })
+        for fixtureCase in cases {
+            let name = try XCTUnwrap(fixtureCase["name"] as? String)
+            let json = try XCTUnwrap(fixtureCase["json"] as? [String: Any], name)
+            let heartbeat = try RelayCoder.makeDecoder().decode(HeartbeatPayload.self, from: bytes(json))
+            let kit = try XCTUnwrap(fixtureCase["kit"] as? [String: Any], name)
+            XCTAssertEqual(heartbeat.isMac, kit["is_mac"] as? Bool, name)
+            XCTAssertEqual(heartbeat.hubKind?.rawValue, json["hub_kind"] as? String, name)
+            let encoded = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: RelayCoder.makeEncoder().encode(heartbeat)) as? [String: Any], name)
+            XCTAssertEqual(encoded["hub_kind"] as? String, json["hub_kind"] as? String, name)
+            // The capabilities: recordings is on unless "off"; chat is offered only on an explicit "on" (D4).
+            XCTAssertEqual(heartbeat.recordingsOffered, kit["recordings_offered"] as? Bool, name)
+            XCTAssertEqual(heartbeat.chatOffered, (kit["chat"] as? String) == "on", name)
+            XCTAssertEqual(heartbeat.capabilities?.chat, kit["chat"] as? String, name)
+            XCTAssertEqual(heartbeat.capabilities?.chatReason, kit["chat_reason"] as? String, name)
+            // The phone Inbox: "on" or "policy_off" with its reason; absent on an older hub.
+            XCTAssertEqual(heartbeat.capabilities?.inbox, kit["inbox"] as? String, name)
+            XCTAssertEqual(heartbeat.capabilities?.inboxReason, kit["inbox_reason"] as? String, name)
+            // The chat's Retry and Dismiss (mobile Inbox spec §12.9): absent on an older hub.
+            XCTAssertEqual(heartbeat.capabilities?.chatActions, kit["chat_actions"] as? String, name)
+            // #1873: stuck_since reads as a date and re-encodes as the hub wrote it; absent unless a kind is stuck.
+            XCTAssertEqual(heartbeat.stuckSince?.timeIntervalSince1970, kit["stuck_since"] as? Double, name)
+            XCTAssertEqual(encoded["stuck_since"] as? Double, json["stuck_since"] as? Double, name)
+            // #1886: background_ai is optional; an unknown value reads as nil.
+            XCTAssertEqual(heartbeat.backgroundAI?.rawValue, kit["background_ai"] as? String, name)
+            XCTAssertEqual(encoded["background_ai"] as? String, json["background_ai"] as? String, name)
+            // Re-encoded, the capabilities this build knows are what the hub wrote (an unknown key is dropped).
+            let knownKeys = ["recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions"]
+            let known = (json["capabilities"] as? [String: Any])?.filter { knownKeys.contains($0.key) }
+            XCTAssertEqual(encoded["capabilities"] as? NSDictionary, known as NSDictionary?, name)
+        }
+    }
+
+    /// The chat capability fixture cases are there, and an absent `capabilities` object is not a chat host.
+    func testHeartbeatChatCapabilityIsAnExplicitOn() throws {
+        let cases = try XCTUnwrap(load()["heartbeat"])
+        let names = cases.compactMap { $0["name"] as? String }
+        XCTAssertTrue(names.contains("chat_on") && names.contains("chat_off_runner_down"))
+        let older = HeartbeatPayload(
+            updatedAt: Date(), appVersion: "1", hubID: "h", macName: "m", flavor: .default, lastPublishAt: nil,
+            lastRelayAt: nil, relayBacklog: 0, accounts: [], enabledAt: Date(), ownerUser: "", sharing: .none)
+        XCTAssertFalse(older.chatOffered)
+        XCTAssertTrue(older.recordingsOffered)
+        let reason = HeartbeatCapabilities(chat: "off", chatReason: "desktop_too_old")
+        XCTAssertEqual(reason.chatOffReason, .desktopTooOld)
+        XCTAssertEqual(HeartbeatCapabilities(chat: "off", chatReason: "from_the_future").chatOffReason?.isKnown, false)
+    }
+
+    /// `inbox_act`'s idempotency and grant per verb, pinned for the Go hub's dispatcher and the phone alike: the
+    /// rows are well formed, every verb is listed, and exactly approve, retry, every press and Run Now are not
+    /// idempotent (the hub answers outcome_unknown for those after a stop; the phone never re-sends them).
+    func testInboxActIdempotency() throws {
+        XCTAssertEqual(ActionKind.inboxAct.rawValue, "inbox_act")
+        let rows = try XCTUnwrap(load()["inbox_act_idempotency"])
+        var verbs = Set<String>()
+        for row in rows {
+            let verb = try XCTUnwrap(row["verb"] as? String)
+            let idempotent = try XCTUnwrap(row["idempotent"] as? Bool, verb)
+            let grant = try XCTUnwrap(row["grant"] as? String, verb)
+            XCTAssertTrue(["", "permissions", "typing"].contains(grant), verb)
+            let approval = row["approval_verb"] as? String
+            let nonIdempotent = verb == "press" || verb == "run_now" || approval == "approve" || approval == "retry"
+            XCTAssertEqual(idempotent, !nonIdempotent, "\(verb) \(approval ?? "")")
+            // ask #1349: typing for a Reply; permissions for the other owner gestures; none for the rest.
+            let reply = verb == "reply_propose" || (verb == "press" && row["action_kind"] as? String == "reply")
+            let owner = verb == "press" || ["approve", "retry", "dismiss"].contains(approval ?? "")
+                || row["ref_verb"] as? String == "make_task"
+            XCTAssertEqual(grant, reply ? "typing" : owner ? "permissions" : "", verb)
+            verbs.insert(verb)
+        }
+        XCTAssertEqual(verbs, ["read", "done", "dismiss", "press", "run_now", "ref", "reply_propose", "approval"])
     }
 
     /// Equal as JSON objects (key order and number spelling aside).
@@ -171,7 +250,7 @@ final class HubContractFixtureTests: XCTestCase {
     /// Owner approval 5: a v4 code decodes on this phone. `v4_desktop` offers both routes, `v4_headless` the relay
     /// only; both carry the relay identity their seed derives.
     func testV4LinksDecodeOnThisPhone() throws {
-        for name in ["v4_desktop", "v4_headless"] {
+        for name in ["v4_desktop", "v4_desktop_relay_switch", "v4_headless"] {
             let fixtureCase = try linkCase(name)
             let url = try XCTUnwrap(URL(string: try XCTUnwrap(fixtureCase["url"] as? String)), name)
             let payload = try LinkPayload.parse(url).get()
@@ -187,6 +266,8 @@ final class HubContractFixtureTests: XCTestCase {
             XCTAssertEqual(payload.relayAuthPub, kit["relay_auth_pub"] as? String, name)
             XCTAssertEqual(payload.dataShare, kit["data_share"] as? String, name)
             XCTAssertEqual(payload.relayShare, kit["relay_share"] as? String, name)
+            // `relay_switch` (#2191, ask #1827): a current Mac sends it; a case without the key reads false.
+            XCTAssertEqual(payload.switchesToRelay, kit["relay_switch"] as? Bool ?? false, name)
             let pair = try relayPair(seed: fixtureCase["relay_auth_seed"])
             XCTAssertEqual(payload.relayAuthPub, pair.pub, name)
             XCTAssertEqual(payload.relayDeviceID, pair.id, name)
@@ -246,12 +327,22 @@ final class HubContractFixtureTests: XCTestCase {
     /// The hello's `relay_device_id` (wire key), read and written as the Go `wire.DeviceHello` does.
     func testHelloCasesRoundTrip() throws {
         let cases = try XCTUnwrap(load()["device_hello"])
-        XCTAssertEqual(cases.map { $0["name"] as? String }, ["with_relay_id", "without_relay_id", "bad_relay_id"])
+        XCTAssertEqual(cases.map { $0["name"] as? String }, [
+            "with_relay_id", "with_proven_relay_id", "proof_of_another_id", "without_relay_id", "bad_relay_id"
+        ])
+        var marked = 0
         for fixtureCase in cases {
             let name = try XCTUnwrap(fixtureCase["name"] as? String)
             let hello = try RelayCoder.makeDecoder().decode(DeviceHello.self, from: bytes(try XCTUnwrap(fixtureCase["json"])))
             let kit = try XCTUnwrap(fixtureCase["kit"] as? [String: Any], name)
             XCTAssertEqual(hello.relayDeviceID, kit["relay_device_id"] as? String, name)
+            // #2387: the hub's verdict on a slot hello of these bytes (`link.slotRelayIDProof`), the Kit's too.
+            if let mark = fixtureCase["slot_relay_link"] as? Bool {
+                let hubID = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(fixtureCase["hub_id"] as? String)), name)
+                XCTAssertEqual(RelayIDProof.verify(hello, hubID: hubID), mark, name)
+                XCTAssertFalse(RelayIDProof.verify(hello, hubID: UUID()), name)
+                marked += mark ? 1 : 0
+            }
             let encoded = try XCTUnwrap(String(bytes: try RelayCoder.makeEncoder().encode(hello), encoding: .utf8), name)
             XCTAssertFalse(encoded.contains("relayDeviceId"), name)
             if let relayCoder = fixtureCase["relay_coder"] as? String {
@@ -260,10 +351,45 @@ final class HubContractFixtureTests: XCTestCase {
                 XCTAssertFalse(encoded.contains("relay_device_id"), name)
             }
         }
+        XCTAssertEqual(marked, 1)
         let withID = try XCTUnwrap(cases.first)
         let decoded = try RelayCoder.makeDecoder().decode(DeviceHello.self, from: bytes(try XCTUnwrap(withID["json"])))
         XCTAssertEqual(decoded.relayDeviceID, try relayPair(seed: withID["relay_auth_seed"]).id)
         XCTAssertTrue(RelayIDs.isValid(try XCTUnwrap(decoded.relayDeviceID)))
+    }
+
+    /// #2387: the slot hello this phone writes (`DeviceHello(device:…relayIDProof:)`) is the fixture's proven case,
+    /// byte for byte, from the same proof; one signed now by a fresh key passes the hub's check for its hub only.
+    func testASlotHelloCarriesItsRelayIDProof() throws {
+        let proven = try XCTUnwrap(load()["device_hello"]?.first { $0["name"] as? String == "with_proven_relay_id" })
+        let older = try XCTUnwrap(load()["device_hello"]?.first { $0["name"] as? String == "with_relay_id" })
+        let hubID = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(proven["hub_id"] as? String)))
+        let fixture = try RelayCoder.makeDecoder().decode(DeviceHello.self, from: bytes(try XCTUnwrap(proven["json"])))
+        let plain = try RelayCoder.makeDecoder().decode(DeviceHello.self, from: bytes(try XCTUnwrap(older["json"])))
+        XCTAssertNil(plain.device.relayIDSig, "an older phone's hello names its id without a proof")
+
+        let rebuilt = DeviceHello(
+            device: plain.device, signingKey: plain.signingKey, agreementKey: plain.agreementKey,
+            relayIDProof: (
+                try XCTUnwrap(fixture.device.relayDeviceID), try XCTUnwrap(fixture.device.relayAuthPub),
+                try XCTUnwrap(fixture.device.relayIDSig)
+            )
+        )
+        XCTAssertEqual(rebuilt, fixture)
+        let encoded = try XCTUnwrap(String(bytes: try RelayCoder.makeEncoder().encode(rebuilt), encoding: .utf8))
+        XCTAssertEqual(encoded, proven["relay_coder"] as? String)
+
+        let key = Curve25519.Signing.PrivateKey()
+        let deviceID = try XCTUnwrap(UUID(uuidString: plain.device.deviceID))
+        let proof = try RelayIDProof.sign(authPub: key.publicKey.rawRepresentation, hubID: hubID, deviceID: deviceID) {
+            try key.signature(for: $0)
+        }
+        let hello = DeviceHello(device: plain.device, signingKey: plain.signingKey, agreementKey: plain.agreementKey, relayIDProof: proof)
+        let read = try RelayCoder.makeDecoder().decode(DeviceHello.self, from: try RelayCoder.makeEncoder().encode(hello))
+        XCTAssertEqual(read.relayDeviceID, RelayIDs.deviceID(publicKey: key.publicKey.rawRepresentation))
+        XCTAssertTrue(RelayIDProof.verify(read, hubID: hubID))
+        XCTAssertFalse(RelayIDProof.verify(read, hubID: UUID()), "bound to the hub")
+        XCTAssertFalse(RelayIDProof.verify(plain, hubID: hubID))
     }
 
     /// The "When work stops" switch in a device record (Open decision 1, option A): written only when true, an absent

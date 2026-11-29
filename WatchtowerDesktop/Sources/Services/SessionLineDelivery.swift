@@ -12,7 +12,8 @@ import Foundation
 /// pause, Return) another one for it waits, so two lines never share a
 /// prompt. Held lines live in memory only, and go on the next read of the
 /// session states that succeeds (`deliverHeld`, wired to
-/// `SessionAgentStateCenter.onChange`/`onRead`) — never on a timer.
+/// `SessionAgentStateCenter.onChange`/`onRead`) or once the owner erased the
+/// session's draft (`draftChanged`) — never on a timer.
 @MainActor
 final class SessionLineDelivery {
     /// Where a line went (PROJ-12, board #379).
@@ -56,6 +57,19 @@ final class SessionLineDelivery {
         /// by question id. It shares the session's order with `specReview`
         /// lines (`SpecReviewLineOrder`).
         case specReviewQuestion(Int64)
+        /// The owner's correction of a Watchman decision (the morning
+        /// journal's Correct…, spec 2026-11-16 §10), by item id.
+        case watchmanCorrection(Int64)
+    }
+
+    /// Why a line's last try held it (`holdCause`).
+    enum HoldCause: Equatable {
+        /// The state read before the paste failed: the reason is not known.
+        case stateReadFailed
+        /// The session waits on a permission prompt.
+        case needsApproval
+        /// The line's own gate held it.
+        case gate
     }
 
     /// What became of a held line when the held lines were tried again.
@@ -109,8 +123,14 @@ final class SessionLineDelivery {
     /// made is not a read that tries the held lines again (PROJ-16: retried
     /// on each successful state read — not on its own).
     private var ownReads = 0
+    /// Every later try of the held lines not yet ended (a test seam:
+    /// `settled`).
+    private var retries: [Int: Task<Void, Never>] = [:]
+    private var retriesStarted = 0
     /// When a line was last submitted into each session.
     private var lastSubmit: [Int64: Date] = [:]
+    /// Why each line's last try was held (`.held`); gone once a try is not.
+    private var holdCauses: [LineKey: HoldCause] = [:]
     /// The spec review lines' own order per session: a round's findings
     /// line and a thread's question go one at a time, in filing order.
     private(set) lazy var specReviewLines = SpecReviewLineOrder { [weak self] line, key, sessionID in
@@ -120,6 +140,17 @@ final class SessionLineDelivery {
 
     init(terminalCenter: TerminalCenter?) {
         self.terminalCenter = terminalCenter
+        terminalCenter?.onDraftChanged = { [weak self] in self?.draftChanged($0) }
+    }
+
+    /// The owner's draft in a session changed (`TerminalCenter.onDraftChanged`):
+    /// once its prompt holds no text, its held lines are tried again now
+    /// (spec 2026-11-24-workchat-polish §6.2) — each through its own check
+    /// (`SessionControl.lineCheck`/`workchatLineCheck` in its gate) and the
+    /// host's hold, as on a state read.
+    func draftChanged(_ sessionID: Int64) {
+        guard queues[sessionID] != nil, terminalCenter?.promptHoldsText(sessionID) == false else { return }
+        deliverHeldLater()
     }
 
     /// Sends `line` to the session now, or holds it (`.held`/`.queued`):
@@ -179,7 +210,23 @@ final class SessionLineDelivery {
         // Each read tells the hosts whether a dialog is up (Go `PromptHint`).
         terminalCenter?.syncPromptHints()
         guard ownReads == 0 else { return }
-        Task { [weak self] in await self?.deliverHeld() }
+        deliverHeldLater()
+    }
+
+    /// `deliverHeld` in a task of its own.
+    private func deliverHeldLater() {
+        retriesStarted += 1
+        let id = retriesStarted
+        retries[id] = Task { [weak self] in
+            await self?.deliverHeld()
+            self?.retries[id] = nil
+        }
+    }
+
+    /// Returns once no later try of the held lines is left, one such a try
+    /// starts included (a test seam).
+    func settled() async {
+        while let retry = retries.values.first { await retry.value }
     }
 
     /// The launch's reattach of the session host's runs is done
@@ -198,6 +245,27 @@ final class SessionLineDelivery {
         lastSubmit[sessionID]
     }
 
+    /// Why the line `key`'s last try was held; nil when it was not.
+    func holdCause(_ key: LineKey) -> HoldCause? { holdCauses[key] }
+
+    /// Tries the held line `key` now under `gate` in place of its own (kept for
+    /// its later tries), ahead of any earlier held line but back at its own place
+    /// in the queue when held again, and only into the run it was held for: its
+    /// run ended or changed since, `.noSession`. nil when it is not held (gone,
+    /// or its retry under way). No `onEvent` is sent: the caller has the result.
+    func retryHeld(sessionID: Int64, key: LineKey, gate: @escaping Gate) async -> Delivery? {
+        guard var held = queues[sessionID]?.first(where: { $0.key == key }) else { return nil }
+        held.gate = gate
+        removeHeldLine(held)
+        let sameRun = terminalCenter?.runs[sessionID] == held.run
+        let delivery = sameRun ? await deliver(held.line, key: key, sessionID: sessionID, gate: gate) : .noSession
+        if delivery == .held || delivery == .queued {
+            held.behindAnother = delivery == .queued
+            queueHeldLine(held)
+        }
+        return delivery
+    }
+
     /// The keys of a session's held and queued lines.
     func heldKeys(sessionID: Int64) -> Set<LineKey> {
         Set((queues[sessionID] ?? []).map(\.key))
@@ -208,13 +276,17 @@ final class SessionLineDelivery {
     @discardableResult
     func dropHeld(sessionID: Int64, where include: (LineKey) -> Bool) -> [LineKey] {
         let dropped = (queues[sessionID] ?? []).filter { include($0.key) }
+        for line in dropped { holdCauses[line.key] = nil }
         queues[sessionID]?.removeAll { include($0.key) }
         if queues[sessionID]?.isEmpty == true { queues[sessionID] = nil }
         return dropped.map(\.key)
     }
 
-    private func retryHeldLine(_ held: HeldLine) async {
-        guard isQueued(held), !delivering.contains(held.sessionID) else { return }
+    /// `snapshot` is a sweep's copy (`deliverHeld`): the line is tried as the
+    /// live queue holds it now — gone, or with the gate a `retryHeld` set since.
+    private func retryHeldLine(_ snapshot: HeldLine) async {
+        guard let held = queues[snapshot.sessionID]?.first(where: { $0.order == snapshot.order }),
+              !delivering.contains(held.sessionID) else { return }
         if needsApproval(held.sessionID) {
             held.onEvent(.awaitingApproval)
             return
@@ -246,6 +318,7 @@ final class SessionLineDelivery {
     /// the line is copied, never typed. A line's `gate` that holds it holds
     /// it before the paste.
     private func deliver(_ line: String, key: LineKey, sessionID: Int64, gate: Gate?) async -> Delivery {
+        holdCauses[key] = nil
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
         guard !delivering.contains(sessionID) else { return .queued }
@@ -256,7 +329,7 @@ final class SessionLineDelivery {
             // reason of their own wait for the next state read: retrying
             // them here would only hold them again, and again after that.
             if queues[sessionID]?.contains(where: \.behindAnother) == true {
-                Task { [weak self] in await self?.deliverHeld() }
+                deliverHeldLater()
             }
         }
         // A failed read leaves the last good state, which may miss a
@@ -269,6 +342,7 @@ final class SessionLineDelivery {
         if !fresh || needsApproval(sessionID) {
             NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun,
                   fresh ? "permission prompt (needsApproval)" : "state read failed")
+            holdCauses[key] = fresh ? .needsApproval : .stateReadFailed
             return .held
         }
         switch gate?(sessionID) ?? .go {
@@ -276,6 +350,7 @@ final class SessionLineDelivery {
             break
         case .hold:
             NSLog("%@: session %lld: %@ held — its own condition", key.logSource, sessionID, key.logNoun)
+            holdCauses[key] = .gate
             return .held
         case .drop:
             NSLog("%@: session %lld: %@ dropped — it is over", key.logSource, sessionID, key.logNoun)
@@ -327,10 +402,6 @@ final class SessionLineDelivery {
         return withheld == nil
     }
 
-    private func isQueued(_ held: HeldLine) -> Bool {
-        queues[held.sessionID]?.contains { $0.order == held.order } == true
-    }
-
     /// Back in its session's queue at its own place: a line held again
     /// keeps its turn.
     private func queueHeldLine(_ held: HeldLine) {
@@ -340,7 +411,9 @@ final class SessionLineDelivery {
         queues[held.sessionID] = queue
     }
 
+    /// Out of the queue, its last hold's cause with it (a try that holds it again sets a new one).
     private func removeHeldLine(_ held: HeldLine) {
+        holdCauses[held.key] = nil
         queues[held.sessionID]?.removeAll { $0.order == held.order }
         if queues[held.sessionID]?.isEmpty == true { queues[held.sessionID] = nil }
     }
@@ -352,12 +425,12 @@ extension SessionLineDelivery.LineKey {
         if case let .ask(id) = self { id } else { nil }
     }
 
-    /// The owner's own text — the phone's and the Workchat's — keeps its
-    /// format characters (emoji joiners); an answer's and a review's lines
-    /// are the app's own.
+    /// The owner's own text — the phone's, the Workchat's and a Watchman
+    /// correction — keeps its format characters (emoji joiners); an
+    /// answer's and a review's lines are the app's own.
     var keepsFormatCharacters: Bool {
         switch self {
-        case .input, .workchat: true
+        case .input, .workchat, .watchmanCorrection: true
         case .ask, .review, .specReview, .specReviewQuestion: false
         }
     }
@@ -384,13 +457,14 @@ extension SessionLineDelivery.LineKey {
         case .workchat: "Workchat"
         case .specReview: "SpecReviewLoop"
         case .specReviewQuestion: "SpecReviewThread"
+        case .watchmanCorrection: "WatchmanJournal"
         }
     }
 
     fileprivate var logNoun: String {
         switch self {
         case .ask: "answer"
-        case .input, .review, .workchat, .specReview, .specReviewQuestion: "line"
+        case .input, .review, .workchat, .specReview, .specReviewQuestion, .watchmanCorrection: "line"
         }
     }
 }
@@ -406,7 +480,7 @@ private struct HeldLine {
     /// The session's process run (`TerminalCenter.runs`) when the line was
     /// held; it never goes into a later run (that run's brief has it).
     let run: Int?
-    let gate: SessionLineDelivery.Gate?
+    var gate: SessionLineDelivery.Gate?
     /// Its last try found another line going to the session (`.queued`):
     /// that line's end tries it again.
     var behindAnother: Bool

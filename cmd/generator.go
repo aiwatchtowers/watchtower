@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/codex"
 	"watchtower/internal/config"
+	"watchtower/internal/connectplay"
+	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/externalmcp"
@@ -21,6 +25,7 @@ import (
 	"watchtower/internal/netsec"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/caps"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/sessions"
 	"watchtower/internal/tools"
@@ -46,6 +51,13 @@ func validateModel(_ *config.Config) error {
 // (#608): every call fails with the policy error, no fallback.
 func legacyCLIGenerator(cfg *config.Config) digest.Generator {
 	if err := providers.Allowed(cfg.AI.Provider); err != nil {
+		return newRefusedProvider(err)
+	}
+	// At construction, as newAIClientWithModel (BGAI-01): the owner's one-off
+	// commands build it, and a process a background unit started is refused
+	// while paused. The daemon builds none; its chat title goes through
+	// daemonChatTitleGenerator, checked per call.
+	if err := aiconsent.Check(context.Background()); err != nil {
 		return newRefusedProvider(err)
 	}
 	return buildGenerator(cfg)
@@ -135,6 +147,13 @@ func newAIClient(cfg *config.Config, dbPath string) ai.Provider {
 // (e.g. the --model flag of `watchtower ai query`); empty means the
 // resolved strong-tier model.
 func newAIClientWithModel(cfg *config.Config, dbPath, modelOverride string) ai.Provider {
+	// The owner's commands (ask, jira boards analyze, jira fields, repl)
+	// build it; one a background unit started is refused while paused
+	// (BGAI-01). No daemon path builds it: there the process is background
+	// and only a per-call ctx could admit.
+	if err := aiconsent.Check(context.Background()); err != nil {
+		return newRefusedProvider(err)
+	}
 	if err := providers.Allowed(cfg.AI.Provider); err != nil {
 		return newRefusedProvider(err) // #608: no fallback to an allowed provider
 	}
@@ -164,23 +183,20 @@ func buildQuerier(cfg *config.Config, opts transport.Options) ai.Provider {
 // ways: a provider with an MCP child gets the MCP args on its client; one
 // without (ollama) gets the runtime-B in-process tool loop (agentloop)
 // instead. All get the owner's Quick Connections except on the automation
-// editor. It returns a cleanup to run after the query drains (closing the
-// tool-loop's DB, if one was opened); the cleanup is a no-op otherwise.
+// editor. It
+// returns a cleanup to run after the query drains (closing the tool-loop's
+// DB, if one was opened); the cleanup is a no-op otherwise.
 func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (ai.Provider, func(), error) {
-	if toolRoutingEnabled(cfg, aiFlagModel) {
+	if err := aiconsent.Check(context.Background()); err != nil {
+		return nil, func() {}, err // BGAI-01, as newAIClientWithModel
+	}
+	// A connect run is never routed: no automatic fallback mid-setup (agent
+	// connect spec §8); a quota or provider failure surfaces as the turn's
+	// error, which the Desktop offers to retry.
+	if aiFlagTools != toolsConnect && toolRoutingEnabled(cfg, aiFlagModel) {
 		routed := newToolRouteProvider(cfg, func(actual *config.Config) (ai.Provider, func(), error) { return newQueryClient(actual, dbPath, opts) })
 		routed.readFolder = opts.ReadFolder
-		routed.capable = func(provider string) (bool, error) {
-			if provider == cfg.AI.Provider || aiFlagTools != "chat" {
-				return true, nil
-			}
-			database, err := db.Open(dbPath)
-			if err != nil {
-				return false, fmt.Errorf("opening reserve capability database: %w", err)
-			}
-			defer database.Close()
-			return reserveConnectionsCapable(cfg, database, provider)
-		}
+		routed.capable = queryReserveCapable(cfg, dbPath, aiFlagTools, aiFlagSurface)
 		return routed, func() {}, nil
 	}
 	noop := func() {}
@@ -188,6 +204,33 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 		return nil, noop, err
 	}
 	model := aiFlagModel
+	if aiFlagTools == toolsConnect && connectProbing() {
+		// The S1 probe: Claude in Chrome's list_connected_browsers only, and
+		// no MCP server of ours — no connect tool, no socket, no token.
+		if err := connectProbeCheck(cfg.AI.Provider); err != nil {
+			return nil, noop, err
+		}
+		opts.DBPath, opts.Model = dbPath, model
+		opts.BrowserProbe = true
+		// Nor does the probe's child inherit them from this process.
+		opts.ChildEnv = connectProbeEnv(os.Environ())
+		return buildQuerier(cfg, opts), noop, nil
+	}
+	if aiFlagTools == toolsConnect {
+		// A connect run: only `mcp --connect <service>`, never the Quick
+		// Connections nor runtime B; the browser comes from the row's
+		// Connect capability, never a provider name (LLMTRANSPORT-01).
+		c := providers.CapsOf(cfg.AI.Provider)
+		if !connectGuides(c) {
+			return nil, noop, providers.CapabilityError(cfg.AI.Provider, providers.ToolPreflight,
+				errors.New("this provider cannot guide a connection"))
+		}
+		opts.DBPath, opts.Model = dbPath, model
+		opts.MCPArgs = []string{"--connect", aiFlagConnectService}
+		opts.MCPEnvVars = []string{connectwire.SocketEnv, connectwire.TokenEnv}
+		opts.Browser = connectplay.Mode(aiFlagConnectMode) == connectplay.ModeBrowser && c.Connect == caps.ConnectBrowser
+		return buildQuerier(cfg, opts), noop, nil
+	}
 	// Runtime B: a provider with no MCP child on a tool-bearing chat surface
 	// gets the in-process loop. Handled first so we never build (and
 	// discard) a plain client, nor resolve the model twice.
@@ -207,9 +250,9 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 			TurnID:         aiFlagTurn,
 		}
 		// The owner's Quick Connections, as the MCP-child transports get
-		// them; the editor chat carries only draft/save and read tools (D11).
+		// them; the automation editor gets none (quickConnectionsOn).
 		var ext []ai.ExternalMCPServer
-		if aiFlagSurface != tools.AutomationEditorSurface {
+		if quickConnectionsOn(aiFlagSurface) {
 			ext = loadExternalMCPServersFrom(cfg, database, nil)
 		}
 		loop := newRuntimeBQuerier(cfg, model, buildToolRegistry(cfg, database), binding, ext, opts.ToolEvents)
@@ -219,13 +262,35 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 	opts.DBPath, opts.Model = dbPath, model
 	if aiFlagTools == "chat" {
 		opts.MCPArgs = chatMCPArgs() // the MCP-child transports reach tools via the MCP subprocess
-		// The editor chat carries only draft/save and read tools (spec
-		// 2026-10-14 §14.5, D11); an external server may expose writes.
-		if aiFlagSurface != tools.AutomationEditorSurface {
+		if quickConnectionsOn(aiFlagSurface) {
 			opts.ExternalMCP = loadExternalMCPServersWith(cfg, dbPath, quickConnectionEnv(cfg.AI.Provider))
 		}
 	}
 	return buildQuerier(cfg, opts), noop, nil
+}
+
+// queryReserveCapable is a routed query's reserve check: only a chat-tools
+// turn on a surface that mounts the owner's Quick Connections needs them to
+// work on the reserve provider.
+func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface string) func(string) (bool, error) {
+	return func(provider string) (bool, error) {
+		if provider == cfg.AI.Provider || toolSet != "chat" || !quickConnectionsOn(surface) {
+			return true, nil
+		}
+		database, err := db.Open(dbPath)
+		if err != nil {
+			return false, fmt.Errorf("opening reserve capability database: %w", err)
+		}
+		defer database.Close()
+		return reserveConnectionsCapable(cfg, database, provider)
+	}
+}
+
+// quickConnectionsOn reports whether a chat surface mounts the owner's Quick
+// Connections. The automation editor carries only draft/save and read tools
+// (spec 2026-10-14 §14.5, D11); an external server may expose writes.
+func quickConnectionsOn(surface string) bool {
+	return surface != tools.AutomationEditorSurface
 }
 
 // loadExternalMCPServers reads the owner's enabled external MCP connections
@@ -529,9 +594,14 @@ var listServerTools = externalmcp.ListTools
 // oauthLockWait bounds how long a chat launch (or `connections oauth`)
 // waits for another process to finish with a connection's grant: one
 // token-endpoint round trip is capped at 30 s, so this leaves headroom
-// without letting a wedged holder stall the launch indefinitely. A var so
-// tests can shorten it.
-var oauthLockWait = 45 * time.Second
+// without letting a wedged holder stall the launch indefinitely.
+const oauthLockWait = 45 * time.Second
+
+// lockOAuthSecret takes a connection's secret lock for applyOAuthCredentials;
+// a var so a test can see a launch reach the lock.
+var lockOAuthSecret = func(ctx context.Context, store *externalmcp.SecretStore) (func(), error) {
+	return store.Lock(ctx)
+}
 
 // applyOAuthCredentials verifies or refreshes an OAuth connection's grant and
 // puts the resulting bearer token on server. It reports whether the connection
@@ -565,7 +635,7 @@ func applyOAuthCredentials(
 
 	lockCtx, cancel := context.WithTimeout(context.Background(), oauthLockWait)
 	defer cancel()
-	unlock, err := store.Lock(lockCtx)
+	unlock, err := lockOAuthSecret(lockCtx, store)
 	if err != nil {
 		log.Printf("external connection %d (%s): %v", c.ID, c.Name, err)
 		return fail("error", "waiting for the token lock",

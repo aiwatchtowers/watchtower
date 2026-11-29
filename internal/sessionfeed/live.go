@@ -2,6 +2,7 @@ package sessionfeed
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,18 +20,33 @@ const liveWindow = 4 << 20
 const maxLiveAgents = 32
 const maxLiveAgentCandidates = 128
 
+// maxLiveMetas bounds the sidecar files one live poll reads. A long Claude
+// session keeps a meta file for every agent it ever ran (finished ones too), so
+// the bound is well above maxLiveAgentCandidates.
+const maxLiveMetas = 1024
+
+// liveMetaStale: an unfinished sidecar whose launch is outside the window and
+// whose own transcript has been silent this long belongs to an agent killed
+// with its process (its sidecar never gets "finished"), not a working one.
+const liveMetaStale = time.Hour
+
+// maxLiveSteps caps the current turn's step list; steps_more counts the cut.
+const maxLiveSteps = 40
+
 // Live is an on-demand, cursor-independent snapshot. Activity keeps its old
 // meaning; completed actions and agent state live only in this new envelope.
 type Live struct {
-	ObservedAt      time.Time   `json:"observed_at"`
-	Conversation    string      `json:"conversation"`
-	TurnAt          time.Time   `json:"turn_at"`
-	TurnActive      bool        `json:"turn_active"`
-	Current         *LiveAction `json:"current"`
-	Latest          *LiveAction `json:"latest"`
-	Agents          []LiveAgent `json:"agents"`
-	AgentsState     string      `json:"agents_state"`
-	AgentsMore      int         `json:"agents_more"`
+	ObservedAt      time.Time    `json:"observed_at"`
+	Conversation    string       `json:"conversation"`
+	TurnAt          time.Time    `json:"turn_at"`
+	TurnActive      bool         `json:"turn_active"`
+	Current         *LiveAction  `json:"current"`
+	Latest          *LiveAction  `json:"latest"`
+	Agents          []LiveAgent  `json:"agents"`
+	AgentsState     string       `json:"agents_state"`
+	AgentsMore      int          `json:"agents_more"`
+	Steps           []LiveAction `json:"steps"`
+	StepsMore       int          `json:"steps_more"`
 	inspectedAgents int
 }
 type LiveAction struct {
@@ -52,11 +68,14 @@ type LiveAgent struct {
 type liveReader struct {
 	live       *Live
 	open       []LiveAction
+	steps      []LiveAction
+	stepIdx    map[string]int // step id -> index in steps
 	agents     map[string]*LiveAgent
 	codex      bool
 	sidechain  bool
 	path       string
 	recognized bool
+	cut        bool
 }
 
 // LiveOf reads a bounded tail independently of the dialog cursor. A truncated
@@ -73,11 +92,15 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	if err != nil {
 		return nil, err
 	}
-	live := &Live{ObservedAt: now.UTC(), Conversation: c.AgentSessionID, TurnActive: true, Agents: []LiveAgent{}, AgentsState: "known"}
+	live := &Live{ObservedAt: now.UTC(), Conversation: c.AgentSessionID, TurnActive: true, Agents: []LiveAgent{}, AgentsState: "known", Steps: []LiveAction{}}
 	r := liveReader{live: live, agents: map[string]*LiveAgent{}, codex: c.Codex, sidechain: sidechain, path: c.Path}
-	if cut {
+	// A Claude main session's agents come from its sidecar metadata, which
+	// lists every agent it launched however long the transcript is; Codex and
+	// a sidechain see their agents only in the window.
+	if cut && (c.Codex || sidechain) {
 		live.AgentsState = "unknown"
 	}
+	r.cut = cut
 	// Only newline-terminated records are committed to a rollout.
 	if last := bytes.LastIndexByte(tail, '\n'); last >= 0 {
 		tail = tail[:last]
@@ -102,6 +125,19 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	if !live.TurnActive {
 		live.Current = nil
 		live.Latest = nil
+	} else if n := len(r.steps); n > maxLiveSteps {
+		// The last maxLiveSteps by start order, plus any still-open step that
+		// started earlier (a running timer must not vanish); steps_more counts
+		// only the finished steps that were cut.
+		for i, st := range r.steps {
+			if i >= n-maxLiveSteps || st.CompletedAt.IsZero() {
+				live.Steps = append(live.Steps, st)
+			} else {
+				live.StepsMore++
+			}
+		}
+	} else {
+		live.Steps = append(live.Steps, r.steps...)
 	}
 	if !c.Codex {
 		r.claudeAgents()
@@ -115,12 +151,23 @@ func (r *liveReader) reset(at time.Time) {
 	r.live.Current = nil
 	r.live.Latest = nil
 	r.open = nil
+	r.steps = nil
+	r.stepIdx = nil
 }
 func (r *liveReader) start(a LiveAction) {
 	if a.ID == "" {
 		return
 	}
 	r.live.TurnActive = true
+	if i, ok := r.stepIdx[a.ID]; ok {
+		r.steps[i] = a
+	} else {
+		if r.stepIdx == nil {
+			r.stepIdx = map[string]int{}
+		}
+		r.stepIdx[a.ID] = len(r.steps)
+		r.steps = append(r.steps, a)
+	}
 	for i := range r.open {
 		if r.open[i].ID == a.ID {
 			r.open[i] = a
@@ -130,6 +177,9 @@ func (r *liveReader) start(a LiveAction) {
 	r.open = append(r.open, a)
 }
 func (r *liveReader) complete(id string, at time.Time) {
+	if i, ok := r.stepIdx[id]; ok {
+		r.steps[i].CompletedAt = at
+	}
 	for i, a := range r.open {
 		if a.ID == id {
 			a.CompletedAt = at
@@ -148,7 +198,7 @@ func (r *liveReader) claudeLine(line []byte) {
 	if rec.Type == "user" && !rec.IsMeta && !rec.IsCompact {
 		if e, ok := userEntry(rec); ok {
 			r.recognized = true
-			if e.Kind == KindOwner || e.Kind == KindAskAnswer || e.Kind == KindWatchtower {
+			if e.Kind == KindOwner || e.Kind == KindAskAnswer || e.Kind == KindWatchtower || e.Kind == KindPeer {
 				r.reset(at)
 			}
 		}
@@ -158,6 +208,11 @@ func (r *liveReader) claudeLine(line []byte) {
 				if b.Type == "tool_result" {
 					r.recognized = true
 					r.complete(b.ToolUseID, at)
+					// A refused launch ("Agent type … not found") starts no agent
+					// and writes no metadata; a launched one's metadata wins below.
+					if a := r.agents[b.ToolUseID]; a != nil && b.IsError {
+						a.Ref.Status = StatusFinished
+					}
 				}
 			}
 		}
@@ -199,13 +254,23 @@ func (r *liveReader) claudeLine(line []byte) {
 func (r *liveReader) claudeAgents() {
 	sessionDir := r.claudeSessionDir()
 	metas, err := readLiveMetas(sessionDir)
-	if err != nil {
+	if err != nil || (r.cut && len(metas) == 0) {
+		// No sidecars behind a cut window: launches before it are not seen.
 		r.live.AgentsState = "unknown"
 	}
 	for id, m := range metas {
 		a := r.agents[id]
 		if r.sidechain && a == nil {
 			continue
+		}
+		if a == nil && !m.Finished {
+			stale, err := r.staleMeta(sessionDir, m.agentID)
+			if err != nil {
+				r.live.AgentsState = "unknown"
+			}
+			if stale {
+				continue
+			}
 		}
 		if a == nil {
 			a = &LiveAgent{Ref: SubagentRef{ToolUseID: id, Type: m.AgentType, Description: clipSummary(firstLine(m.Description))}}
@@ -218,6 +283,20 @@ func (r *liveReader) claudeAgents() {
 			a.Ref.Status = StatusRunning
 		}
 	}
+}
+
+// staleMeta: the agent's own transcript, or its sidecar while no transcript is
+// written yet, has been silent past liveMetaStale. An unreadable file is an error.
+func (r *liveReader) staleMeta(sessionDir, agentID string) (bool, error) {
+	base := filepath.Join(sessionDir, "subagents", "agent-"+agentID)
+	st, err := os.Lstat(base + ".jsonl")
+	if errors.Is(err, os.ErrNotExist) {
+		st, err = os.Lstat(base + ".meta.json")
+	}
+	if err != nil {
+		return false, err
+	}
+	return r.live.ObservedAt.Sub(st.ModTime()) > liveMetaStale, nil
 }
 
 func (r *liveReader) codexLine(line []byte) {
@@ -496,23 +575,33 @@ func codexChildPath(parentPath, parentID, childID string) (string, bool) {
 		if !ok {
 			continue
 		}
-		var meta struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID     string          `json:"id"`
-				Source json.RawMessage `json:"source"`
-				Parent string          `json:"parent_thread_id"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(first, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != childID {
-			continue
-		}
-		if meta.Payload.Parent == parentID || sourceParent(meta.Payload.Source) == parentID {
+		if id, parent, ok := CodexChildMeta(first); ok && id == childID && parent == parentID {
 			return path, true
 		}
 	}
 	return "", false
 }
+
+// CodexChildMeta reads a rollout's first line: the thread id of its
+// session_meta and its parent thread (parent_thread_id, else the parent its
+// source names), ok false when the line is not a session_meta. The one check
+// both readers of Codex sub-agents use (the feed and the analytics importer
+// through sessionagent's ChildImportFile).
+func CodexChildMeta(firstLine []byte) (id, parent string, ok bool) {
+	var meta struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID     string          `json:"id"`
+			Source json.RawMessage `json:"source"`
+			Parent string          `json:"parent_thread_id"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(firstLine, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID == "" {
+		return "", "", false
+	}
+	return meta.Payload.ID, cmp.Or(meta.Payload.Parent, sourceParent(meta.Payload.Source)), true
+}
+
 func sourceParent(raw json.RawMessage) string {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil {
@@ -615,15 +704,23 @@ func (r *liveReader) reconcileAgents() {
 		return at.After(bt)
 	})
 	if len(ids) > maxLiveAgentCandidates {
+		// Claude main: statuses come from sidecars and finished agents sort
+		// last, so dropping only those leaves the working set complete. A
+		// Codex child can still turn running on inspection.
+		if r.codex || r.sidechain || r.agents[ids[maxLiveAgentCandidates]].Ref.Status != StatusFinished {
+			r.live.AgentsState = "unknown"
+		}
 		ids = ids[:maxLiveAgentCandidates]
-		r.live.AgentsState = "unknown"
 	}
+	claudePaths := map[string]string{} // id -> transcript; read only for visible rows
 	for _, id := range ids {
 		a := r.agents[id]
 		r.live.inspectedAgents++
 		if path, ok := r.agentPath(a.Ref); ok {
 			a.CanOpen = true
-			if r.codex {
+			if !r.codex {
+				claudePaths[id] = path
+			} else {
 				action, status, at, err := codexChildHint(path)
 				if err != nil {
 					a.Ref.Status = StatusUnknown
@@ -641,8 +738,6 @@ func (r *liveReader) reconcileAgents() {
 						a.Action = action
 					}
 				}
-			} else if activity, err := ActivityOf(path, false, true); err == nil && activity != nil {
-				a.Action = &LiveAction{Tool: activity.Tool, Summary: activity.Summary, StartedAt: activity.StartedAt}
 			}
 		}
 		if a.Ref.Status == StatusUnknown {
@@ -667,6 +762,13 @@ func (r *liveReader) reconcileAgents() {
 				r.live.AgentsMore++
 			}
 			continue
+		}
+		// A Claude child's open call changes no status or order, so only the
+		// visible rows pay for reading their transcript tails.
+		if path, ok := claudePaths[id]; ok {
+			if activity, err := ActivityOf(path, false, true); err == nil && activity != nil {
+				a.Action = &LiveAction{Tool: activity.Tool, Summary: activity.Summary, StartedAt: activity.StartedAt}
+			}
 		}
 		r.live.Agents = append(r.live.Agents, *a)
 	}
@@ -698,7 +800,7 @@ func readLiveMetas(sessionDir string) (map[string]subagentMeta, error) {
 		if !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".meta.json") {
 			continue
 		}
-		if examined >= maxLiveAgentCandidates {
+		if examined >= maxLiveMetas {
 			firstErr = fmt.Errorf("subagent metadata exceeds live budget")
 			break
 		}

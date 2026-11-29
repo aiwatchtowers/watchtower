@@ -4,9 +4,10 @@ import WatchtowerCore
 @testable import WatchtowerDesktop
 import WatchtowerTestSupport
 
-/// Which embedded chats save a knowledge prefix: a spec review Discuss thread
-/// and a code question stay out of the ideas registry (spec 2026-11-08 §3,
-/// like Go's `ListChatTurnsForIdeas` filter); other chats save it.
+/// Which embedded chats save a knowledge prefix: a spec review Discuss thread,
+/// a code question and Branch review's reviewer thread stay out of the ideas
+/// registry (spec 2026-11-08 §3, like Go's `ListChatTurnsForIdeas` filter);
+/// other chats save it.
 @MainActor
 final class EmbeddedChatWiringTests: XCTestCase {
     private var pool: DatabasePool!
@@ -28,10 +29,15 @@ final class EmbeddedChatWiringTests: XCTestCase {
         XCTAssertTrue(EmbeddedChatEngineFactory.savesKnowledge(contextType: "target"))
     }
 
+    func testAskExplainSavesNoKnowledge() {
+        XCTAssertFalse(EmbeddedChatEngineFactory.savesKnowledge(contextType: "owner_ask_explain"))
+    }
+
     /// The owner's `решили:` line stored in a Discuss thread writes no idea;
     /// the same line in another embedded chat does.
     func testADecisionPrefixInAThreadWritesNoIdea() async throws {
         let factory = EmbeddedChatEngineFactory()
+        factory.chatWrites = .fake(pool)
         factory.dbPool = pool
         let knowledge = try XCTUnwrap(factory.knowledgeCenter)
         func stored(_ contextType: String, message: Int64) async {

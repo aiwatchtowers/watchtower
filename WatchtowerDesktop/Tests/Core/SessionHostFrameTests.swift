@@ -77,13 +77,21 @@ final class SessionHostFrameTests: XCTestCase {
         XCTAssertEqual(try keys(DeliverCheckReply(id: "d1", fresh: true, canSubmit: false)), ["id", "fresh", "can_submit", "answers_dialog"])
         XCTAssertEqual(try keys(SessionHostPromptHint(row: 1, run: "r", dialog: true)), ["row", "run", "dialog"])
         XCTAssertEqual(try keys(SessionHostStopRequest(row: 1, run: "r", launch: 2)), ["row", "run", "launch"])
+        // Go `InputToReq.Data` is a `[]byte`: base64 in the JSON, as `Data` encodes.
+        let inputTo = SessionHostInputTo(row: 1, run: "r", launch: 2, data: Data([0x1B, 0x5B, 0x49]))
+        XCTAssertEqual(try keys(inputTo), ["row", "run", "launch", "data"])
+        XCTAssertEqual(String(bytes: try JSONEncoder().encode(inputTo.data), encoding: .utf8), #""G1tJ""#)
 
         let reply = #"{"id":"d1","fresh":true,"can_submit":true}"#
         XCTAssertEqual(try JSONDecoder().decode(DeliverCheckReply.self, from: Data(reply.utf8)),
                        DeliverCheckReply(id: "d1", fresh: true, canSubmit: true), "answers_dialog is omitempty")
         let event = #"{"row":1,"run":"r","kind":"left_typed","beside_text":true}"#
         XCTAssertEqual(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(event.utf8)),
-                       SessionHostDeliveryEvent(row: 1, run: "r", kind: .leftTyped, besideText: true))
+                       SessionHostDeliveryEvent(row: 1, run: "r", kind: .leftTyped, besideText: true),
+                       "a host before the id and the flag: both unknown")
+        let named = #"{"row":1,"run":"r","kind":"left_typed","id":"m-1","ends_in_backslash":false}"#
+        XCTAssertEqual(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(named.utf8)),
+                       SessionHostDeliveryEvent(row: 1, run: "r", kind: .leftTyped, id: "m-1", endsInBackslash: false))
         XCTAssertEqual(try JSONDecoder().decode(SessionHostExit.self, from: Data(#"{"code":0,"requested":true}"#.utf8)),
                        SessionHostExit(code: 0, requested: true))
         XCTAssertEqual(try JSONDecoder().decode(SessionHostExit.self, from: Data(#"{"code":null}"#.utf8)),
@@ -99,7 +107,7 @@ final class SessionHostFrameTests: XCTestCase {
     /// The v2 frame types keep Go's bytes (`frame.go`).
     func testV2FrameTypeBytes() {
         let pairs: [(SessionHostFrameType, UInt8)] = [
-            (.deliver, 0x09), (.delivered, 0x89), (.deliverCheck, 0x8A), (.deliverCheckReply, 0x0A),
+            (.inputTo, 0x08), (.deliver, 0x09), (.delivered, 0x89), (.deliverCheck, 0x8A), (.deliverCheckReply, 0x0A),
             (.promptHint, 0x0B), (.deliveryEvent, 0x8B), (.stop, 0x0C), (.stopping, 0x8C)
         ]
         for (type, byte) in pairs { XCTAssertEqual(type.rawValue, byte, "\(type)") }

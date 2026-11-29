@@ -29,7 +29,7 @@ final class TargetAssistantViewModelTests: XCTestCase {
         target: Target,
         aiService: @escaping @autoclosure () -> any AIServiceProtocol = MockClaudeService()
     ) async -> TargetAssistantViewModel {
-        let targets = TargetsViewModel(dbManager: manager)
+        let targets = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
         let assistant = TargetAssistantViewModel(
             target: target,
             viewModel: targets,
@@ -50,15 +50,8 @@ final class TargetAssistantViewModelTests: XCTestCase {
         }
     }
 
-    private func waitForStreamEnd(_ chat: TargetChatViewModel, timeout: TimeInterval = 5) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while chat.isStreaming {
-            if Date() > deadline {
-                XCTFail("stream did not finish within \(timeout)s")
-                return
-            }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+    private func waitForStreamEnd(_ chat: TargetChatViewModel) async throws {
+        await untilObserved { !chat.isStreaming }
     }
 
     // MARK: - Opening
@@ -380,10 +373,8 @@ final class TargetAssistantViewModelTests: XCTestCase {
         // A real mid-turn state: the reply has streamed part of its text.
         chat.inputText = "go"
         chat.send()
-        let deadline = Date().addingTimeInterval(5)
-        while chat.engine.liveTurn?.fullText != "half a repl", Date() < deadline {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        // `fullText` is plain (observation-ignored) state: re-checked per main-actor turn, no clock.
+        await untilTurn { chat.engine.liveTurn?.fullText == "half a repl" }
         XCTAssertTrue(chat.isStreaming)
 
         await assistant.close(secondID)
@@ -489,7 +480,7 @@ final class TargetAssistantViewModelTests: XCTestCase {
         let center = EmbeddedChatCenter(idleTTL: 0) { spec, gate in
             makeSurfaceEngine(spec, dbPool: manager.dbPool, ai: ai, gate: gate)
         }
-        let assistant = TargetAssistantViewModel(target: target, viewModel: TargetsViewModel(dbManager: manager),
+        let assistant = TargetAssistantViewModel(target: target, viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower),
                                                  dbManager: manager, embeddedChats: center)
         _ = await assistant.readyChat()
         return (assistant, center)
@@ -528,7 +519,8 @@ final class TargetAssistantViewModelTests: XCTestCase {
         }
         let targets = TargetAssistantCenter()
         targets.embeddedChats = embedded
-        let container = targets.container(for: target, viewModel: TargetsViewModel(dbManager: manager),
+        targets.chatWrites = .fake(manager.dbPool)
+        let container = targets.container(for: target, viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower),
                                           dbManager: manager)
         _ = await container.readyChat()
         XCTAssertEqual(embedded.count, 1)

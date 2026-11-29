@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS messages (
     subtype      TEXT NOT NULL DEFAULT '',
     permalink    TEXT NOT NULL DEFAULT '',
     ts_unix      REAL GENERATED ALWAYS AS (CASE WHEN INSTR(ts, '.') > 0 THEN CAST(SUBSTR(ts, 1, INSTR(ts, '.') - 1) AS REAL) ELSE CAST(ts AS REAL) END) STORED,
-    raw_json     TEXT NOT NULL DEFAULT '{}',
+    raw_json     TEXT NOT NULL DEFAULT '{}', synced_at REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (channel_id, ts)
 );
 CREATE TABLE IF NOT EXISTS reactions (
@@ -408,7 +408,7 @@ CREATE TABLE IF NOT EXISTS channel_settings (
     is_muted_for_llm INTEGER NOT NULL DEFAULT 0,
     is_favorite      INTEGER NOT NULL DEFAULT 0,
     updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
+, sync_excluded INTEGER NOT NULL DEFAULT 0, excluded_at TEXT NOT NULL DEFAULT '', catchup_from REAL, catchup_to REAL, muted_by_exclusion INTEGER NOT NULL DEFAULT 0, muted_at TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS pipeline_runs (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     pipeline         TEXT NOT NULL,                          -- 'digests', 'tracks', 'people', 'briefing'
@@ -624,7 +624,7 @@ CREATE TABLE IF NOT EXISTS email_accounts (
     uidvalidity    INTEGER NOT NULL DEFAULT 0,    -- IMAP UIDVALIDITY; a change means last_uid must reset
     created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-, ideas_email_floor REAL NOT NULL DEFAULT 0);
+, ideas_email_floor REAL NOT NULL DEFAULT 0, company_slug TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS imap_messages (
     account_id     INTEGER NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
     uid            INTEGER NOT NULL,              -- IMAP UID; unique within (account_id, uidvalidity, uid)
@@ -715,7 +715,7 @@ CREATE TABLE IF NOT EXISTS google_accounts (
     memory_gmail_last_extracted_ts REAL NOT NULL DEFAULT 0,   -- per-account memory extraction watermark (was workspace.memory_gmail_last_extracted_ts)
     created_at                     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at                     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-, ideas_email_floor REAL NOT NULL DEFAULT 0, deletions_checked_at TEXT NOT NULL DEFAULT '', access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '');
+, ideas_email_floor REAL NOT NULL DEFAULT 0, deletions_checked_at TEXT NOT NULL DEFAULT '', access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '', company_slug TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS "gmail_messages" (
     account_id     INTEGER NOT NULL REFERENCES google_accounts(id) ON DELETE CASCADE,
     id             TEXT NOT NULL,
@@ -747,7 +747,7 @@ CREATE TABLE IF NOT EXISTS slack_accounts (
     enabled           INTEGER NOT NULL DEFAULT 1,
     search_last_date  TEXT NOT NULL DEFAULT '',
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-, reaction_commands_seeded_at TEXT NOT NULL DEFAULT '', roster_synced_at TEXT NOT NULL DEFAULT '', reaction_events_seeded_at TEXT NOT NULL DEFAULT '', deletion_sweep_day TEXT NOT NULL DEFAULT '', access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '');
+, reaction_commands_seeded_at TEXT NOT NULL DEFAULT '', roster_synced_at TEXT NOT NULL DEFAULT '', reaction_events_seeded_at TEXT NOT NULL DEFAULT '', deletion_sweep_day TEXT NOT NULL DEFAULT '', access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '', first_cycle_at TEXT NOT NULL DEFAULT '', emoji_scope_missing INTEGER NOT NULL DEFAULT 0, people_prune_done_at TEXT NOT NULL DEFAULT '', client_id TEXT NOT NULL DEFAULT '', app_id TEXT NOT NULL DEFAULT '', refresh_token_expires_at TEXT NOT NULL DEFAULT '', company_slug TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS jira_accounts (
     id                            INTEGER PRIMARY KEY AUTOINCREMENT,
     cloud_id                      TEXT NOT NULL DEFAULT '',
@@ -759,7 +759,7 @@ CREATE TABLE IF NOT EXISTS jira_accounts (
     enabled                       INTEGER NOT NULL DEFAULT 1,
     memory_jira_last_extracted_ts REAL NOT NULL DEFAULT 0,  -- per-account memory extraction watermark (was workspace.memory_jira_last_extracted_ts)
     created_at                    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-, ideas_jira_floor TEXT NOT NULL DEFAULT '', owner_account_id TEXT NOT NULL DEFAULT '', owner_email TEXT NOT NULL DEFAULT '', owner_display_name TEXT NOT NULL DEFAULT '', access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '');
+, ideas_jira_floor TEXT NOT NULL DEFAULT '', owner_account_id TEXT NOT NULL DEFAULT '', owner_email TEXT NOT NULL DEFAULT '', owner_display_name TEXT NOT NULL DEFAULT '', access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '', company_slug TEXT NOT NULL DEFAULT '', auth_kind TEXT NOT NULL DEFAULT 'oauth' CHECK (auth_kind IN ('oauth','api_token')), last_pdr_at TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS "jira_boards" (
     account_id INTEGER NOT NULL REFERENCES jira_accounts(id) ON DELETE CASCADE,
     id INTEGER NOT NULL, name TEXT NOT NULL, project_key TEXT NOT NULL DEFAULT '',
@@ -1108,7 +1108,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     created_at   REAL NOT NULL,
     updated_at   REAL NOT NULL
 , pinned INTEGER NOT NULL DEFAULT 0, archived_at REAL, title_source TEXT NOT NULL DEFAULT 'prefix'
-    CHECK(title_source IN ('prefix','ai','user')), provider TEXT, model TEXT, project_id INTEGER REFERENCES chat_projects(id) ON DELETE SET NULL, active_leaf_message_id INTEGER, read_at REAL, routing_mode TEXT NOT NULL DEFAULT 'preferred_reserve' CHECK(routing_mode IN ('pinned','preferred_reserve')), actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '', routing_reason TEXT NOT NULL DEFAULT '');
+    CHECK(title_source IN ('prefix','ai','user')), provider TEXT, model TEXT, project_id INTEGER REFERENCES chat_projects(id) ON DELETE SET NULL, active_leaf_message_id INTEGER, read_at REAL, routing_mode TEXT NOT NULL DEFAULT 'preferred_reserve' CHECK(routing_mode IN ('pinned','preferred_reserve')), actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '', routing_reason TEXT NOT NULL DEFAULT '', live_slack_since INTEGER);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
@@ -1117,7 +1117,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     created_at      REAL NOT NULL,
     turn_id         TEXT NOT NULL DEFAULT ''
 , status TEXT NOT NULL DEFAULT 'complete'
-    CHECK(status IN ('complete','partial','error')), provider TEXT, model TEXT, tokens_in INTEGER, tokens_out INTEGER, parent_id INTEGER REFERENCES chat_messages(id) ON DELETE CASCADE, error_code TEXT, error_message TEXT);
+    CHECK(status IN ('complete','partial','error')), provider TEXT, model TEXT, tokens_in INTEGER, tokens_out INTEGER, parent_id INTEGER REFERENCES chat_messages(id) ON DELETE CASCADE, error_code TEXT, error_message TEXT, client_key TEXT);
 CREATE TABLE IF NOT EXISTS chat_projects (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     name         TEXT NOT NULL,
@@ -1335,29 +1335,6 @@ CREATE TABLE IF NOT EXISTS "chat_project_sources" (
     label      TEXT NOT NULL DEFAULT '',
     UNIQUE(project_id, kind, ref)
 );
-CREATE TABLE IF NOT EXISTS owner_asks (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id       INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    session_id       INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
-    target_id        INTEGER REFERENCES targets(id) ON DELETE SET NULL,
-    kind             TEXT NOT NULL CHECK(kind IN ('review','check','question')),
-    title            TEXT NOT NULL CHECK(title != ''),
-    summary          TEXT NOT NULL DEFAULT '',
-    changes          TEXT NOT NULL DEFAULT '',   -- review re-round: what changed, agent-written
-    payload          TEXT NOT NULL DEFAULT '{}', -- JSON: focus[], questions[], checklist[]
-    doc_path         TEXT NOT NULL DEFAULT '',   -- review only: rel path inside the folder
-    doc_snapshot     TEXT NOT NULL DEFAULT '',   -- review only: file text at ask time
-    previous_ask_id  INTEGER REFERENCES owner_asks(id) ON DELETE SET NULL,
-    status           TEXT NOT NULL DEFAULT 'open'
-                     CHECK(status IN ('open','answered','delivered','withdrawn')),
-    withdrawn_reason TEXT NOT NULL DEFAULT '' CHECK(withdrawn_reason IN ('','agent','superseded')),
-    answer           TEXT NOT NULL DEFAULT '',   -- JSON, Desktop-written
-    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    answered_at      TEXT NOT NULL DEFAULT '',
-    delivered_at     TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'full' CHECK (level IN ('quick','full')), origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('agent','chat')), chat_asked_at TEXT NOT NULL DEFAULT '', withdrawn_at TEXT NOT NULL DEFAULT '', automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, doc_type TEXT NOT NULL DEFAULT '',
-    CHECK ((kind = 'review') = (doc_path != '')),
-    CHECK ((status IN ('answered','delivered')) = (answer != ''))
-);
 CREATE TABLE IF NOT EXISTS "project_comments" (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id     INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1377,18 +1354,6 @@ CREATE TABLE IF NOT EXISTS terminal_session_targets (
     first_at   TEXT NOT NULL,
     last_at    TEXT NOT NULL, status_at TEXT,
     PRIMARY KEY (session_id, target_id)
-);
-CREATE TABLE IF NOT EXISTS workbench_pr_states (
-    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    ref         TEXT NOT NULL,
-    state       TEXT NOT NULL CHECK(state IN ('merged','open','closed','none','unknown')),
-    pr_number   INTEGER,
-    title       TEXT NOT NULL DEFAULT '',
-    additions   INTEGER,
-    deletions   INTEGER,
-    merged_at   TEXT NOT NULL DEFAULT '',
-    checked_at  TEXT NOT NULL,
-    PRIMARY KEY (project_id, ref)
 );
 CREATE TABLE IF NOT EXISTS owner_presence (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
@@ -1422,7 +1387,7 @@ CREATE TABLE IF NOT EXISTS "terminal_sessions" (
     agent_turns       TEXT,
     agent_transcript_path TEXT, agent_cwd TEXT, agent_cwd_at TEXT, cleanup_result TEXT, cleanup_at TEXT, worktree_branch TEXT, worktree_base TEXT, automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, target_bound_at TEXT, agent_watch_issue TEXT
     CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')), agent_watch_issue_at TEXT, start_notice TEXT, agent_background_shells INTEGER
-    CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0),
+    CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), delete_requested_at TEXT, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     CHECK (title != '' AND folder_path != ''),
     CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
 );
@@ -1601,7 +1566,7 @@ CREATE TABLE IF NOT EXISTS linear_accounts (
     ideas_floor              TEXT NOT NULL DEFAULT '',
     moved_watermark          TEXT NOT NULL DEFAULT '',  -- moved-issue reconcile cursor; advances only on success
     created_at               TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-, access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '');
+, access_ok_at TEXT NOT NULL DEFAULT '', revoked_at   TEXT NOT NULL DEFAULT '', company_slug TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS linear_teams (
     account_id  INTEGER NOT NULL REFERENCES linear_accounts(id) ON DELETE CASCADE,
     id          TEXT NOT NULL,
@@ -1935,7 +1900,7 @@ CREATE TABLE IF NOT EXISTS "targets" (
     next_step_attempted_at TEXT NOT NULL DEFAULT '',
     project_id          INTEGER REFERENCES projects(id) ON DELETE CASCADE,
     status_actor        TEXT DEFAULT NULL
-                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL,
+                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
     CHECK(status != 'in_review' OR project_id IS NOT NULL)
 );
 CREATE TABLE IF NOT EXISTS "day_plan_items" (
@@ -2134,7 +2099,7 @@ CREATE TABLE IF NOT EXISTS "automation_runs" (
     resume_pending    INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)),
     not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),
     random_seed       INTEGER NOT NULL DEFAULT 0
-);
+, live_slack INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS builtin_migrations (
     builtin_id TEXT PRIMARY KEY,
     status     TEXT NOT NULL CHECK (status IN ('done','failed')),
@@ -2297,30 +2262,6 @@ CREATE TABLE IF NOT EXISTS "spec_review_marks" (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (ask_id, item_key)
 );
-CREATE TABLE IF NOT EXISTS coach_proposals (
-    id            INTEGER PRIMARY KEY,
-    fingerprint   TEXT NOT NULL UNIQUE,
-    kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
-    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user')),
-    workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
-    prompt_id     TEXT NOT NULL DEFAULT '',
-    title         TEXT NOT NULL,
-    why           TEXT NOT NULL,
-    metric        TEXT NOT NULL CHECK (metric IN ('corrections','task_cost','owner_loop','review_findings')),
-    before_text   TEXT NOT NULL DEFAULT '', -- the whole destination text before
-    after_text    TEXT NOT NULL DEFAULT '', -- the whole destination text after
-    evidence      TEXT NOT NULL DEFAULT '[]', -- JSON [{kind,ref}]
-    sources       INTEGER NOT NULL,         -- distinct sources, recomputed in Go
-    status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','declined','superseded','rolled_back')),
-    reverts_id    INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL, -- a cut of an earlier no-effect edit
-    created_at    TEXT NOT NULL,
-    decided_at    TEXT NOT NULL DEFAULT '',
-    baseline      REAL,
-    baseline_n    INTEGER NOT NULL DEFAULT 0,
-    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data')),
-    verdict_value REAL,
-    verdict_at    TEXT NOT NULL DEFAULT ''
-);
 CREATE TABLE IF NOT EXISTS prompt_additions (
     id          INTEGER PRIMARY KEY,
     prompt_id   TEXT NOT NULL,
@@ -2429,13 +2370,6 @@ CREATE TABLE IF NOT EXISTS review_overview_parts (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   PRIMARY KEY (project_id, part_hash)
 );
-CREATE TABLE IF NOT EXISTS review_reviewer_threads (
-  project_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  branch          TEXT NOT NULL CHECK (branch != ''),
-  conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
-  created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-  PRIMARY KEY (project_id, branch)
-);
 CREATE TABLE IF NOT EXISTS inbox_folders (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL CHECK (kind IN ('root','approvals','owner')),
@@ -2456,6 +2390,323 @@ CREATE TABLE IF NOT EXISTS inbox_folder_state (
 CREATE TABLE IF NOT EXISTS inbox_folder_routes (
     automation_id INTEGER PRIMARY KEY REFERENCES automations(id) ON DELETE CASCADE,
     folder_id     INTEGER NOT NULL REFERENCES inbox_folders(id)
+);
+CREATE TABLE IF NOT EXISTS "coach_proposals" (
+    id            INTEGER PRIMARY KEY,
+    fingerprint   TEXT NOT NULL UNIQUE,
+    kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
+    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user',
+                  'claude_skill_user','codex_skill_user','pack_overlay','codex_agents_md_user','codex_rules_allow',
+                  'repo_claude_md','repo_agents_md','repo_claude_skill','repo_codex_skill','repo_workflow')),
+    workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
+    prompt_id     TEXT NOT NULL DEFAULT '',
+    title         TEXT NOT NULL,
+    why           TEXT NOT NULL,
+    metric        TEXT NOT NULL CHECK (metric IN ('corrections','task_cost','owner_loop','review_findings')),
+    before_text   TEXT NOT NULL DEFAULT '', -- the whole destination text before
+    after_text    TEXT NOT NULL DEFAULT '', -- the whole destination text after
+    evidence      TEXT NOT NULL DEFAULT '[]', -- JSON [{kind,ref}]
+    sources       INTEGER NOT NULL,         -- distinct sources, recomputed in Go
+    status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','declined','superseded','rolled_back')),
+    reverts_id    INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL, -- a cut of an earlier no-effect edit
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT NOT NULL DEFAULT '',
+    baseline      REAL,
+    baseline_n    INTEGER NOT NULL DEFAULT 0,
+    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data')),
+    verdict_value REAL,
+    verdict_at    TEXT NOT NULL DEFAULT '',
+    origin          TEXT NOT NULL DEFAULT 'weekly' CHECK (origin IN ('weekly','chat')),
+    skill           TEXT NOT NULL DEFAULT '',
+    conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE SET NULL,
+    written_branch  TEXT NOT NULL DEFAULT '',
+    measure_from    TEXT
+, pr_url TEXT NOT NULL DEFAULT '', revert_pr_url TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS skill_pack_overlays (
+    id          INTEGER PRIMARY KEY,
+    skill       TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    proposal_id INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS slack_live_status (
+  team_id TEXT NOT NULL,            -- '' = workspace not identified
+  provider TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+  status TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
+  error_class TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  checked_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, provider)
+);
+CREATE TABLE IF NOT EXISTS chat_turn_leases (
+  conversation_id        INTEGER PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  owner                  TEXT NOT NULL CHECK (owner IN ('desktop','hub')),
+  owner_id               TEXT NOT NULL,
+  turn_id                TEXT NOT NULL,
+  started_at_ms          INTEGER NOT NULL,
+  heartbeat_at_ms        INTEGER NOT NULL,
+  cancel_requested_at_ms INTEGER
+);
+CREATE TABLE IF NOT EXISTS agent_session_tombstones (
+    agent_session_id TEXT PRIMARY KEY,
+    deleted_at       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS people_card_exclusions (
+    user_id    TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS slack_app_setups (
+    team_id              TEXT PRIMARY KEY,
+    team_name            TEXT NOT NULL DEFAULT '',
+    app_id               TEXT NOT NULL,
+    client_id            TEXT NOT NULL,
+    link_written         INTEGER NOT NULL DEFAULT 0,
+    install_requested_at TEXT NOT NULL DEFAULT '',
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tower_requests (
+    request_id  TEXT PRIMARY KEY,
+    command     TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('begun','done')),
+    result_json TEXT NOT NULL DEFAULT '',
+    refusal_json TEXT NOT NULL DEFAULT '',
+    at          TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchman_workbenches (
+    workbench_id       INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    enabled_at         TEXT NOT NULL,
+    estimated_decisions INTEGER NOT NULL DEFAULT 0,  -- taken at start; the learning progress's denominator
+    unlabelled         INTEGER NOT NULL DEFAULT 0,   -- decisions seen but not placed in a category
+    learned_through    TEXT                          -- set when every source reports done on its backfill
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS watchman_fts USING fts5(
+    situation, choice, owner_words,
+    content='watchman_precedents', content_rowid='id',
+    tokenize='porter unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS watchman_cursors (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source       TEXT NOT NULL,
+    cursor       TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (workbench_id, source)
+);
+CREATE TABLE IF NOT EXISTS watchman_profile (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,                      -- a category or 'sleep_window'
+    text         TEXT NOT NULL DEFAULT '',
+    pinned       INTEGER NOT NULL DEFAULT 0,
+    version      INTEGER NOT NULL DEFAULT 1,
+    updated_at   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (workbench_id, key)
+);
+CREATE TABLE IF NOT EXISTS watchman_backtests (
+    id           INTEGER PRIMARY KEY,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    status       TEXT NOT NULL CHECK (status IN ('running','done','failed')),
+    error        TEXT NOT NULL DEFAULT '',
+    verdict      TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','go','stop')),
+    cost_usd     REAL NOT NULL DEFAULT 0,
+    progress     TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS watchman_backtest_rows (
+    backtest_id INTEGER NOT NULL REFERENCES watchman_backtests(id) ON DELETE CASCADE,
+    category    TEXT NOT NULL,
+    total       INTEGER NOT NULL DEFAULT 0,
+    agree       INTEGER NOT NULL DEFAULT 0,
+    wrong_high  INTEGER NOT NULL DEFAULT 0,
+    cost_usd    REAL NOT NULL DEFAULT 0,
+    baseline    REAL NOT NULL DEFAULT 0,  -- share of the most common owner choice among the hidden items
+    status      TEXT NOT NULL CHECK (status IN ('strong','weak','not_measured')), acceptable INTEGER NOT NULL DEFAULT 0, bad INTEGER NOT NULL DEFAULT 0, rec_baseline REAL NOT NULL DEFAULT 0, handed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (backtest_id, category)
+);
+CREATE TABLE IF NOT EXISTS watchman_skipped_keys (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source       TEXT NOT NULL,
+    source_key   TEXT NOT NULL,
+    skipped_at   TEXT NOT NULL,
+    PRIMARY KEY (workbench_id, source, source_key)
+);
+CREATE TABLE IF NOT EXISTS watchman_arming (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope    TEXT NOT NULL CHECK (scope IN ('session','target')),
+    ref_id   INTEGER NOT NULL,            -- session or target id
+    armed_at TEXT NOT NULL,               -- RFC 3339 UTC
+    armed_by TEXT NOT NULL,               -- 'desktop' | 'cli'
+    UNIQUE (scope, ref_id)
+);
+CREATE TABLE IF NOT EXISTS watchman_gaps (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    ended_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchman_extra_limits (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
+    pattern    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (kind, pattern)
+);
+CREATE TABLE IF NOT EXISTS "watchman_precedents" (
+    id           INTEGER PRIMARY KEY,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source       TEXT NOT NULL CHECK (source IN ('ask','review','spec','permission','journal','turn','git')),
+    source_key   TEXT NOT NULL,
+    category     TEXT NOT NULL CHECK (category IN ('design','scope','ux_text','tests','review_code','review_doc','permission','finish')),
+    situation    TEXT NOT NULL DEFAULT '',
+    choice       TEXT NOT NULL DEFAULT '',
+    owner_words  TEXT NOT NULL DEFAULT '',
+    decided_at   TEXT NOT NULL,
+    weight       REAL NOT NULL DEFAULT 1,
+    is_decision  INTEGER,  -- §9.1: NULL = not flagged yet (a candidate), 0/1 set by the learner's relabel pass
+    parked       INTEGER,  -- §9.1: NULL/0 = usable, 1 = parked out of the backtest
+    flags_at     TEXT,     -- §9.1: when the relabel pass tried the row (even if both flags stayed NULL)
+    UNIQUE (workbench_id, source, source_key)
+);
+CREATE TABLE IF NOT EXISTS workbench_folders (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    folder_path  TEXT NOT NULL,
+    position     INTEGER NOT NULL,
+    added_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    added_by     TEXT NOT NULL CHECK (added_by IN ('owner','agent_suggestion')),
+    removed_at   TEXT,
+    name         TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS "owner_asks" (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id       INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id       INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    target_id        INTEGER REFERENCES targets(id) ON DELETE SET NULL,
+    kind             TEXT NOT NULL CHECK(kind IN ('review','check','question','folder')),
+    title            TEXT NOT NULL CHECK(title != ''),
+    summary          TEXT NOT NULL DEFAULT '',
+    changes          TEXT NOT NULL DEFAULT '',
+    payload          TEXT NOT NULL DEFAULT '{}',
+    doc_path         TEXT NOT NULL DEFAULT '',
+    doc_snapshot     TEXT NOT NULL DEFAULT '',
+    previous_ask_id  INTEGER REFERENCES owner_asks(id) ON DELETE SET NULL,
+    status           TEXT NOT NULL DEFAULT 'open'
+                     CHECK(status IN ('open','answered','delivered','withdrawn')),
+    withdrawn_reason TEXT NOT NULL DEFAULT '' CHECK(withdrawn_reason IN ('','agent','superseded')),
+    answer           TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    answered_at      TEXT NOT NULL DEFAULT '',
+    delivered_at     TEXT NOT NULL DEFAULT '',
+    level            TEXT NOT NULL DEFAULT 'full' CHECK (level IN ('quick','full')),
+    origin           TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('agent','chat')),
+    chat_asked_at    TEXT NOT NULL DEFAULT '',
+    withdrawn_at     TEXT NOT NULL DEFAULT '',
+    automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
+    doc_type         TEXT NOT NULL DEFAULT '',
+    doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+    CHECK ((kind = 'review') = (doc_path != '')),
+    CHECK ((status IN ('answered','delivered')) = (answer != ''))
+);
+CREATE TABLE IF NOT EXISTS "review_reviewer_threads" (
+  project_id          INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  workbench_folder_id INTEGER NOT NULL REFERENCES workbench_folders(id) ON DELETE CASCADE,
+  branch              TEXT NOT NULL CHECK (branch != ''),
+  conversation_id     INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  PRIMARY KEY (project_id, workbench_folder_id, branch)
+);
+CREATE TABLE IF NOT EXISTS "workbench_pr_states" (
+    project_id          INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    workbench_folder_id INTEGER NOT NULL REFERENCES workbench_folders(id) ON DELETE CASCADE,
+    ref                 TEXT NOT NULL,
+    state               TEXT NOT NULL CHECK(state IN ('merged','open','closed','none','unknown')),
+    pr_number           INTEGER,
+    title               TEXT NOT NULL DEFAULT '',
+    additions           INTEGER,
+    deletions           INTEGER,
+    merged_at           TEXT NOT NULL DEFAULT '',
+    checked_at          TEXT NOT NULL,
+    PRIMARY KEY (project_id, workbench_folder_id, ref)
+);
+CREATE TABLE IF NOT EXISTS workbench_folder_declines (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    folder_path  TEXT NOT NULL COLLATE NOCASE,
+    declined_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (workbench_id, folder_path)
+);
+CREATE TABLE IF NOT EXISTS session_messages (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    from_session_id   INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    to_session_id     INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    kind              TEXT NOT NULL CHECK (kind IN ('message','finished','failure')),
+    text              TEXT NOT NULL,
+    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    state             TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivering','delivered','failed')),
+    reason            TEXT NOT NULL DEFAULT '',
+    delivered_at      TEXT,
+    prompt_cleared_at TEXT
+);
+CREATE TABLE IF NOT EXISTS session_outside_touches (
+    session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    repo_root  TEXT NOT NULL,
+    touches    INTEGER NOT NULL DEFAULT 0,
+    nudged_at  TEXT,
+    quiet      INTEGER NOT NULL DEFAULT 0 CHECK (quiet IN (0,1)),
+    PRIMARY KEY (session_id, repo_root)
+);
+CREATE TABLE IF NOT EXISTS watchman_instructions (
+    scope      TEXT NOT NULL CHECK (scope IN ('session','target')),
+    ref_id     INTEGER NOT NULL,          -- session or target id
+    text       TEXT NOT NULL,             -- trimmed, at most 2000 runes
+    updated_at TEXT NOT NULL,             -- RFC 3339 UTC
+    PRIMARY KEY (scope, ref_id)
+);
+CREATE TABLE IF NOT EXISTS "watchman_items" (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id    INTEGER,
+    target_id     INTEGER,
+    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall')),
+    ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard')),
+    ref_id        INTEGER NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','done')),
+    outcome       TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded')),
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    lease_until   TEXT,
+    not_before    TEXT,
+    question      TEXT NOT NULL DEFAULT '',  -- redacted, at most 2048 runes
+    choice        TEXT NOT NULL DEFAULT '',
+    rationale     TEXT NOT NULL DEFAULT '',
+    precedent_ids TEXT NOT NULL DEFAULT '[]',  -- JSON array of watchman_precedents ids
+    confidence    TEXT NOT NULL DEFAULT '',
+    importance    TEXT NOT NULL DEFAULT '',
+    category      TEXT NOT NULL DEFAULT '',
+    unsure        INTEGER NOT NULL DEFAULT 1 CHECK (unsure IN (0, 1)),  -- every twin decision is journalled unsure (D43)
+    park_reason   TEXT NOT NULL DEFAULT '',
+    delivery      TEXT NOT NULL DEFAULT '',
+    round_id      INTEGER,
+    cost_usd      REAL NOT NULL DEFAULT 0,
+    error         TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT,
+    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- written by the Desktop only
+    feedback_text TEXT NOT NULL DEFAULT '',
+    feedback_at   TEXT,
+    check_done_at TEXT,
+    owner_done_at TEXT,
+    correction_sent_at TEXT,
+    moves         INTEGER,
+    UNIQUE (ref_kind, ref_id, kind)
+);
+CREATE TABLE IF NOT EXISTS watchman_stalls (
+    session_id   INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    stopped_at   TEXT NOT NULL,                -- RFC 3339 UTC: when the stopped state began (the turn end, or later the end of background work)
+    pings        INTEGER NOT NULL DEFAULT 0,   -- pings delivered since the last progress
+    last_ping_at TEXT,                         -- RFC 3339 UTC
+    head         TEXT NOT NULL DEFAULT '',     -- the worktree's HEAD at the last ping
+    asks_seen    INTEGER NOT NULL DEFAULT 0,   -- the session's ask count at the last ping
+    parked_at    TEXT,                         -- the stall was journalled (kind 'stall')
+    last_delivery TEXT NOT NULL DEFAULT ''     -- the last counted ping: 'submitted' or 'typed'
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
@@ -2702,8 +2953,6 @@ CREATE INDEX IF NOT EXISTS idx_project_target_images_project ON project_target_i
 CREATE INDEX IF NOT EXISTS idx_jira_issue_changelog_issue ON jira_issue_changelog(account_id, issue_key, changed_at);
 CREATE INDEX IF NOT EXISTS idx_jira_issue_links_target ON jira_issue_links(account_id, target_key);
 CREATE INDEX IF NOT EXISTS idx_jira_issue_links_source ON jira_issue_links(account_id, source_key);
-CREATE INDEX IF NOT EXISTS idx_owner_asks_project ON owner_asks(project_id, status, created_at);
-CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 CREATE INDEX IF NOT EXISTS idx_project_comments_project ON project_comments(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_project_comments_target  ON project_comments(target_id);
 CREATE INDEX IF NOT EXISTS idx_project_comments_parent  ON project_comments(parent_id);
@@ -2815,6 +3064,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_outputs_key ON automation_outpu
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_changed ON automation_outputs(kind, changed_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_folders_one_root ON inbox_folders(kind) WHERE kind IN ('root','approvals');
 CREATE INDEX IF NOT EXISTS idx_inbox_folders_parent ON inbox_folders(parent_id, position);
+CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
+CREATE INDEX IF NOT EXISTS skill_pack_overlays_skill ON skill_pack_overlays(skill, id);
+CREATE INDEX IF NOT EXISTS idx_messages_synced_at ON messages(CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_client_key ON chat_messages(conversation_id, client_key) WHERE client_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tower_requests_at ON tower_requests(at);
+CREATE INDEX IF NOT EXISTS idx_watchman_backtests_wb ON watchman_backtests(workbench_id, id);
+CREATE INDEX IF NOT EXISTS idx_watchman_precedents_wb ON watchman_precedents(workbench_id, category, decided_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_path ON workbench_folders(folder_path COLLATE NOCASE) WHERE removed_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_name ON workbench_folders(workbench_id, name COLLATE NOCASE) WHERE removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_workbench_folders_bench ON workbench_folders(workbench_id, position);
+CREATE INDEX IF NOT EXISTS idx_terminal_sessions_parent ON terminal_sessions(parent_session_id);
+CREATE INDEX IF NOT EXISTS idx_owner_asks_project ON owner_asks(project_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
+CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
+CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
+CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
+CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
+CREATE INDEX IF NOT EXISTS idx_terminal_session_worktrees_root ON terminal_session_worktrees(root);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;
@@ -3214,6 +3482,25 @@ END;
 CREATE TRIGGER IF NOT EXISTS history_backfill_daily_reset AFTER DELETE ON history_backfill
 BEGIN
  DELETE FROM history_backfill_daily WHERE OLD.source_kind='slack' AND account_id=OLD.account_id AND chunk_from >= OLD.floor_ts AND chunk_to <= OLD.upper_ts;
+END;
+CREATE TRIGGER IF NOT EXISTS agent_session_tombstones_bd BEFORE DELETE ON terminal_sessions
+BEGIN
+    INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
+    SELECT agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
+    FROM terminal_session_agent_sessions WHERE terminal_session_id = OLD.id;
+    INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
+    SELECT OLD.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
+    WHERE OLD.claude_session_id IS NOT NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS watchman_precedents_ai AFTER INSERT ON watchman_precedents BEGIN
+    INSERT INTO watchman_fts(rowid, situation, choice, owner_words) VALUES (NEW.id, NEW.situation, NEW.choice, NEW.owner_words);
+END;
+CREATE TRIGGER IF NOT EXISTS watchman_precedents_ad AFTER DELETE ON watchman_precedents BEGIN
+    INSERT INTO watchman_fts(watchman_fts, rowid, situation, choice, owner_words) VALUES ('delete', OLD.id, OLD.situation, OLD.choice, OLD.owner_words);
+END;
+CREATE TRIGGER IF NOT EXISTS watchman_precedents_au AFTER UPDATE ON watchman_precedents BEGIN
+    INSERT INTO watchman_fts(watchman_fts, rowid, situation, choice, owner_words) VALUES ('delete', OLD.id, OLD.situation, OLD.choice, OLD.owner_words);
+    INSERT INTO watchman_fts(rowid, situation, choice, owner_words) VALUES (NEW.id, NEW.situation, NEW.choice, NEW.owner_words);
 END;
 CREATE TRIGGER IF NOT EXISTS review_reviewer_threads_ad AFTER DELETE ON review_reviewer_threads
 BEGIN

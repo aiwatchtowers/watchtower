@@ -13,15 +13,17 @@ A service in **Connections** shows a red dot, an account row has a **Re-login** 
 
 ## Why
 
-The service revoked or expired the sign-in (a password change, an admin removing the app, a long idle period), or the server refused the connection. Watchtower keeps what it already synced and stops asking until you sign in again, unless [revoked-access deletion](../concepts/revoked-access.md) is on: then the data is deleted after a notice of at least 72 hours.
+The service revoked or expired the sign-in (a password change, an admin removing the app, a long idle period), or the server refused the connection. Watchtower keeps what it already synced and stops asking until you sign in again, unless [revoked-access deletion](../concepts/revoked-access.md) is on: then the data is deleted after a notice (72 hours unless your organization sets another).
 
 ## Fix
 
-1. **Slack:** on the account row press **Re-login**, then approve in the browser. A healthy row shows **Reconnect**, which also grants new permissions such as sending messages.
+1. **Slack:** on the account row press **Re-login**, then approve in the browser. A healthy row shows **Reconnect**, which also grants new permissions such as sending messages. A row that shows **Move to Full** is on Watchtower's retired shared app and cannot sign in again there: connect it through your workspace's app ([Move off the shared Slack app](../features/slack-full.md#move-off-the-shared-slack-app)).
 2. **Google and Jira:** press **Re-login** on the row and approve in the browser.
 3. **Linear:** in **Connections** → **Linear**, press **Re-login** on the row. A browser workspace signs in again; an API-key workspace asks for a new key. `watchtower linear login --account N` does the same in a terminal.
-4. **Email (IMAP, Outlook) and CalDAV or ICS:** these rows have no **Re-login**. Remove the account and add it again, using SSL or STARTTLS for mail and an https URL for CalDAV.
+4. **Email (IMAP, Outlook) and CalDAV or ICS:** these rows have no **Re-login** (an Outlook row that says "Re-login needed — …" is fixed by step 5 instead, without removing anything). Remove the account and add it again, using SSL or STARTTLS for mail and an https URL for CalDAV.
    **Known issue:** removing a Google, Email or Calendar account deletes the mail or events synced from it, though the dialog says they are kept. Before you remove one, make sure you can live without the old mail or events; adding the account again syncs recent mail and events from the server again, and older mail returns through [history backfill](../concepts/history-backfill.md). Slack and Jira keep their data. See [Known issues](known-issues.md).
+
+5. **A row that says "Re-login needed — …"** (Google, Jira, Linear, Outlook): the app it signed in through changed or is unknown here. For "<company> changed its app", press **Re-login**. For "open the new link" or "open your company's link", press **Paste a company code** and paste your company's current code ([company setup](../start/company-setup.md)). A Jira row "The API token stopped working" takes **Paste a new token**. The data stays in each case.
 
 A row that says **Data deleted** (Slack, Google, Jira or Linear) is fixed the same way, with **Re-login**; the account then syncs again from scratch. See [My data was deleted](../concepts/revoked-access.md#my-data-was-deleted).
 
@@ -33,6 +35,18 @@ A Slack row says **Signed in to a different Slack workspace (…) — Re-login t
 2. To use the workspace you chose by mistake too, press **Add Slack Workspace** and sign in to it there; it becomes an account of its own.
 
 After the fix, the next sync fetches the days the account missed, up to 30 days back. Days a sync already passed over can be fetched again in a terminal: `watchtower slack backfill --account 1 --from 2026-03-02 --to 2026-03-06`, with the account id from `watchtower slack accounts` (at most 31 days per run). With digests on, it writes digests for each channel's days that had no digest yet, and rebuilds the daily summary of those days. On a day that already has a digest for a channel, the fetched messages are saved and searchable but not digested. Messages newer than a channel's latest digest (for a channel never digested, newer than the first sync's look-back) are left to the regular digests. Mentions from those days, and from the days the account was stopped, show in digests, not in the Inbox; your other accounts' mentions keep reaching the Inbox meanwhile.
+
+## A sign-in waits in the browser
+
+A row, section or card says **Waiting for the … sign-in in your browser…** with **Cancel**. A row shows only **Cancel**; a section or card greys out or hides its other buttons. The sign-in waits for the browser page to come back to Watchtower, which never happens when the page shows an error (such as Google's "Access blocked") or you closed it.
+
+1. Press **Cancel**. The sign-in stops at once, with no error, and its button comes back: **Re-login** or **Sign in again** on a row, **Grant Confluence access** in the Confluence section.
+2. Press that button to try again.
+3. If the browser shows the same error again, check which app the page names:
+   - Google's "Access blocked: … has not passed verification" for Watchtower's own app means the app is still in Google's verification, and no company admin can change that. Try again later, or contact Watchtower support or the person who set Watchtower up for you.
+   - For your company's own app, your company's admin has to add your account to it.
+
+If you pressed **Cancel** just as the sign-in finished, the account may show as connected anyway: that sign-in went through.
 
 ## How to check
 

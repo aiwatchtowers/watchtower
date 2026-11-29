@@ -106,8 +106,13 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(center.agent(of: codex.id), .codex)
         XCTAssertEqual(center.inputProfile(codex.id), .codex)
         XCTAssertNil(center.agent(of: shell.id))
-        XCTAssertEqual(center.inputProfile(shell.id), .claude)
-        XCTAssertEqual(center.inputProfile(9999), .claude, "an unknown session")
+        XCTAssertEqual(center.inputProfile(shell.id), .unidentified)
+        XCTAssertEqual(center.inputProfile(9999), .unidentified, "an unknown session")
+        let typing = AgentInputProfile.unidentified
+        XCTAssertEqual([typing.submit, typing.newline ?? []], [AgentInputProfile.claude.submit, []], "typed as Claude Code's")
+        XCTAssertEqual([typing.pasteSettle, typing.submitSettle],
+                       [AgentInputProfile.claude.pasteSettle, AgentInputProfile.claude.submitSettle])
+        XCTAssertFalse(typing.exactDraft, "a draft it cannot vouch for is never erased")
         XCTAssertEqual(TerminalCenter.submitDelay, AgentInputProfile.claude.pasteSettle)
         XCTAssertEqual(TerminalCenter.answerSubmitDelay, AgentInputProfile.claude.submitSettle)
     }
@@ -282,6 +287,26 @@ final class TerminalCenterSubmitTests: XCTestCase {
 
         processes[0].onOwnerInput?([0x0D])
         XCTAssertFalse(center.promptHoldsText(s.id))
+    }
+
+    /// #1748 (asks #1256, #1261): in Codex too Shift+Tab puts no text into
+    /// the composer, so it leaves the draft state as it was; Esc and Ctrl+C
+    /// stay drafts (a cancel may move a queued message back into it).
+    func testProj12_CodexShiftTabKeepsTheDraftState() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        let shiftTab: [UInt8] = [0x1B, 0x5B, 0x5A]
+        processes[0].onOwnerInput?(shiftTab)
+        XCTAssertFalse(center.promptHoldsText(s.id), "Shift+Tab alone left a draft")
+        processes[0].onOwnerInput?(Array("half".utf8) + [0x0A])
+        processes[0].onOwnerInput?(shiftTab)
+        XCTAssertTrue(center.promptHoldsText(s.id), "Shift+Tab cleared the owner's draft")
+        processes[0].onOwnerInput?([0x0D])
+        for key: [UInt8] in [[0x1B], [0x03]] {
+            XCTAssertFalse(center.promptHoldsText(s.id))
+            processes[0].onOwnerInput?(key)
+            XCTAssertTrue(center.promptHoldsText(s.id), "\(key) left no draft")
+            processes[0].onOwnerInput?([0x0D])
+        }
     }
 
     // MARK: - Strings

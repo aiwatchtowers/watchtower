@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -99,7 +100,8 @@ func ResolveWorkbenchFolder(dir string, protected []string) (string, error) {
 }
 
 // CreateWorkbench binds a new workbench to folder, which must already be resolved
-// (ResolveWorkbenchFolder). A folder bound to another workbench fails with
+// (ResolveWorkbenchFolder), and inserts its home folder row (position 0) in
+// the same transaction. A live folder of any workbench fails with
 // ErrWorkbenchFolderTaken.
 func (db *DB) CreateWorkbench(name, folder string) (int64, error) {
 	name = strings.TrimSpace(name)
@@ -112,24 +114,48 @@ func (db *DB) CreateWorkbench(name, folder string) (int64, error) {
 	if err := checkFolderLineBreaks(folder); err != nil {
 		return 0, err
 	}
-	// APFS is case-insensitive, so another spelling of a bound folder is the
-	// same folder; the UNIQUE index below compares bytes.
-	var taken int64
-	err := db.QueryRow(`SELECT id FROM projects WHERE folder_path = ? COLLATE NOCASE LIMIT 1`, folder).Scan(&taken)
-	if err == nil {
-		return 0, fmt.Errorf("%s: %w", folder, ErrWorkbenchFolderTaken)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("checking folder %s: %w", folder, err)
-	}
-	res, err := db.Exec(`INSERT INTO projects (name, folder_path) VALUES (?, ?)`, name, folder)
-	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed: projects.folder_path") {
-			return 0, fmt.Errorf("%s: %w", folder, ErrWorkbenchFolderTaken)
+	var id int64
+	err := db.WithTx(func(tx *sql.Tx) error {
+		// APFS is case-insensitive, so another spelling of a live folder is
+		// the same folder (the live-path index compares NOCASE too).
+		var taken int64
+		err := tx.QueryRow(`SELECT id FROM workbench_folders
+			WHERE folder_path = ? COLLATE NOCASE AND removed_at IS NULL LIMIT 1`, folder).Scan(&taken)
+		if err == nil {
+			return fmt.Errorf("%s: %w", folder, ErrWorkbenchFolderTaken)
 		}
-		return 0, fmt.Errorf("inserting workbench: %w", err)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("checking folder %s: %w", folder, err)
+		}
+		res, err := tx.Exec(`INSERT INTO projects (name, folder_path) VALUES (?, ?)`, name, folder)
+		if err != nil {
+			return folderInsertError(folder, "inserting workbench", err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return fmt.Errorf("inserting workbench: %w", err)
+		}
+		_, err = tx.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+			VALUES (?, ?, 0, 'owner', ?)`, id, folder, UniqueFolderName(folder, func(string) bool { return false }))
+		if err != nil {
+			return folderInsertError(folder, "inserting the workbench's folder", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	return res.LastInsertId()
+	return id, nil
+}
+
+// folderInsertError maps a unique-path violation (a racing bind of the same
+// folder) to ErrWorkbenchFolderTaken.
+func folderInsertError(folder, doing string, err error) error {
+	msg := err.Error()
+	if strings.Contains(msg, "UNIQUE constraint failed: projects.folder_path") ||
+		strings.Contains(msg, "UNIQUE constraint failed: workbench_folders.folder_path") {
+		return fmt.Errorf("%s: %w", folder, ErrWorkbenchFolderTaken)
+	}
+	return fmt.Errorf("%s: %w", doing, err)
 }
 
 func scanWorkbench(row interface{ Scan(...any) error }) (*Workbench, error) {
@@ -155,13 +181,15 @@ func (db *DB) GetWorkbench(id int64) (*Workbench, error) {
 	return p, nil
 }
 
-// WorkbenchByFolder returns the workbench bound to folder — an absolute,
-// symlink-resolved path (ResolveWorkbenchFolder's form), compared the way
-// CreateWorkbench does (case-insensitively: APFS) — or ErrWorkbenchNotFound.
-// A subfolder of a workbench folder is not that workbench.
+// WorkbenchByFolder returns the workbench one of whose live folders is
+// folder — an absolute, symlink-resolved path (ResolveWorkbenchFolder's
+// form), compared the way CreateWorkbench does (case-insensitively: APFS) —
+// or ErrWorkbenchNotFound. A subfolder of a workbench folder is not that
+// workbench, nor is a folder removed from its bench.
 func (db *DB) WorkbenchByFolder(folder string) (*Workbench, error) {
-	p, err := scanWorkbench(db.QueryRow(`SELECT `+workbenchCols+` FROM projects
-		WHERE folder_path = ? COLLATE NOCASE ORDER BY id LIMIT 1`, folder))
+	p, err := scanWorkbench(db.QueryRow(`SELECT `+workbenchCols+` FROM projects WHERE id = (
+		SELECT workbench_id FROM workbench_folders
+		WHERE folder_path = ? COLLATE NOCASE AND removed_at IS NULL ORDER BY id LIMIT 1)`, folder))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%s: %w", folder, ErrWorkbenchNotFound)
 	}
@@ -169,6 +197,27 @@ func (db *DB) WorkbenchByFolder(folder string) (*Workbench, error) {
 		return nil, fmt.Errorf("finding the workbench of %s: %w", folder, err)
 	}
 	return p, nil
+}
+
+// WorkbenchIDs returns every workbench's id in order, reading under ctx.
+func (db *DB) WorkbenchIDs(ctx context.Context) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM projects ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("listing project ids: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning project id: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing project ids: %w", err)
+	}
+	return out, nil
 }
 
 // ListWorkbenches returns every workbench in id order.
@@ -380,8 +429,43 @@ func (db *DB) DeleteWorkbench(id int64) error {
 		if err := deleteWorkbenchCodeQuestions(tx, id); err != nil {
 			return err
 		}
-		return deleteWorkbenchSpecReviewThreads(tx, id)
+		if err := deleteWorkbenchSpecReviewThreads(tx, id); err != nil {
+			return err
+		}
+		return deleteWorkbenchAskExplainChats(tx, id)
 	})
+}
+
+// deleteWorkbenchAskExplainChats drops a workbench's "Not clear?" chats on its
+// asks: `chat_conversations` rows of context type `owner_ask_explain` whose
+// `context_id` starts with `<id>:`, the prefix matched exactly as in
+// deleteWorkbenchCodeQuestions. The asks go with the workbench. Their queued
+// follow-ups in `chat_queued_drafts` go too: the Desktop keys them by the
+// chat's surface key `owner_ask_explain.<id>:<ask>.<conversation>` or, for
+// an item chat, `owner_ask_explain.<id>:<ask>:<item>.<conversation>` (spec
+// 2026-11-27 D3) (AskExplainDraftKeyPrefix), matched exactly by prefix — the
+// one prefix covers both shapes.
+func deleteWorkbenchAskExplainChats(tx *sql.Tx, workbenchID int64) error {
+	prefix := strconv.FormatInt(workbenchID, 10) + ":"
+	if _, err := tx.Exec(`DELETE FROM chat_conversations WHERE context_type = ?
+		AND substr(context_id, 1, length(?)) = ?`, AskExplainContextType, prefix, prefix); err != nil {
+		return fmt.Errorf("deleting workbench %d ask explain chats: %w", workbenchID, err)
+	}
+	draftPrefix := AskExplainDraftKeyPrefix(workbenchID)
+	if _, err := tx.Exec(`DELETE FROM chat_queued_drafts
+		WHERE substr(surface_key, 1, length(?)) = ?`, draftPrefix, draftPrefix); err != nil {
+		return fmt.Errorf("deleting workbench %d ask explain drafts: %w", workbenchID, err)
+	}
+	return nil
+}
+
+// AskExplainDraftKeyPrefix is the start of every `chat_queued_drafts`
+// surface key of workbench workbenchID's "Not clear?" chats: the Desktop's
+// EmbeddedChatKey description `<context_type>.<context_id>.<conversation>`
+// with context_id `<workbench>:<ask>` or `<workbench>:<ask>:<item>` (an item
+// chat, spec 2026-11-27 D3): both start `<workbench>:`.
+func AskExplainDraftKeyPrefix(workbenchID int64) string {
+	return AskExplainContextType + "." + strconv.FormatInt(workbenchID, 10) + ":"
 }
 
 // deleteWorkbenchCodeQuestions drops a workbench's code questions (spec

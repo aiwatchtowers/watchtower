@@ -50,6 +50,8 @@ final class MobileSettingsModel {
         let typingRequested, permissionsRequested, startSessionsGranted: Bool
         /// What the phone asks for and the owner has not allowed yet.
         let requests: [String]
+        /// The `chat` grant: the phone may use the AI chat (spec 2026-11-15).
+        var chat = true
         /// The RC §10 lines (phase 4 Task 8, `withIndicators`), independent
         /// of each other: a free phone on a Relay hub, the actions this Mac's
         /// side has not applied, its relay mailbox full, its last alert.
@@ -84,6 +86,7 @@ final class MobileSettingsModel {
     nonisolated static let typingGrant = "typing"
     nonisolated static let permissionsGrant = "permissions"
     nonisolated static let startSessionsGrant = "start_sessions"
+    nonisolated static let chatGrant = "chat"
     /// The `Tone.status` name of the iCloud pill.
     nonisolated static let iCloudStatusColor = "blue"
 
@@ -144,8 +147,11 @@ final class MobileSettingsModel {
     /// The phone the Remove dialog is about, kept while it dismisses.
     private(set) var removeSubject: PhoneRow?
     var pendingDiscard: FailedRecording?
-    /// The rename field while it is up.
-    var renaming: String?
+    /// The rename field is up.
+    var renaming = false
+    /// The rename field's text. Kept apart from `renaming`, which the alert's
+    /// dismissal has already cleared by the time Save runs (#1163).
+    var renameText = ""
     /// The pairing sheet while it is up.
     private(set) var pairing: MobilePairingModel?
 
@@ -258,15 +264,27 @@ final class MobileSettingsModel {
         hubState = status.state
         macName = status.name ?? macName
         recordingsOn = status.recordings == "on"
-        canLink = status.state == "running"
-            && Self.accountAllowsLinking(transport: status.transport, account: status.cloudKit?.account)
-        hubLine = status.state == "off" ? nil : Self.hubLine(state: status.state, reason: status.reason)
+        // A hub paused only for iCloud still links when it has a relay: it
+        // issues a Relay code (#2191, ask #1813). The app bundles its own hub,
+        // and that fallback ships in the same release as this rule.
+        let hasRelay = status.relay != nil
+        let relayLinksWithoutICloud = status.state == "paused" && status.reason == "no_icloud" && hasRelay
+        canLink = (status.state == "running" || relayLinksWithoutICloud)
+            && Self.accountAllowsLinking(transport: status.transport, account: status.cloudKit?.account, hasRelay: hasRelay)
+        hubLine = if status.state == "off" {
+            nil
+        } else if relayLinksWithoutICloud {
+            HubLine(text: Self.noICloudRelayLine(status.cloudKit?.account ?? ""), tone: .warning)
+        } else {
+            Self.hubLine(state: status.state, reason: status.reason)
+        }
         offDeleteLine = status.state == "off" ? Self.offDeleteLine(status.offDelete) : nil
         // Only on a known fact: a hub with no status file says neither.
         showsNeedsSignedBuild = status.bridge == "unavailable" || status.cloudKit?.account == "no_entitlement"
         recordingsAvailable = status.transcriber
         let running = status.state != "off"
-        accountLine = running ? status.cloudKit.flatMap { Self.accountLine($0.account) } : nil
+        // The relay line above already says iCloud is off.
+        accountLine = running && !relayLinksWithoutICloud ? status.cloudKit.flatMap { Self.accountLine($0.account) } : nil
         throttledSince = running ? status.cloudKit?.throttledSince : nil
         hubTransport = status.transport
         let relay = running ? status.relay : nil
@@ -300,7 +318,8 @@ final class MobileSettingsModel {
                 switchedLine: switchedLine,
                 typing: phone.typingAllowed, permissions: phone.permissionsAllowed, startSessions: phone.startSessionsAllowed,
                 typingRequested: phone.typingRequested, permissionsRequested: phone.permissionsRequested,
-                startSessionsGranted: phone.startSessionsGranted, requests: requests
+                startSessionsGranted: phone.startSessionsGranted, requests: requests,
+                chat: phone.chatAllowed ?? true
             )
             return Self.withIndicators(row, phone, hubTransport: status.transport)
         }
@@ -317,12 +336,15 @@ final class MobileSettingsModel {
         }
     }
 
-    /// The view's `.task`, keyed on its window being on screen: reads now and
-    /// then every `refreshInterval` (5 s while the hub starts) until the task
-    /// is cancelled. A hidden or closed window closes an open pairing.
-    func windowVisibility(_ visible: Bool) async {
-        guard visible else {
-            pairingDismissed()
+    /// The view's `.task`, keyed on the window's presence: reads now and then
+    /// every `refreshInterval` (5 s while the hub starts) until the task is
+    /// cancelled. A covered window only stops the reads: its pairing sheet
+    /// stays open, since closing the stream closes the code and the phone
+    /// scanning it is told it expired. A closed or ordered-out window closes
+    /// an open pairing.
+    func windowVisibility(_ presence: WindowPresence) async {
+        guard presence == .onScreen else {
+            if presence == .gone { pairingDismissed() }
             return
         }
         while !Task.isCancelled {
@@ -364,6 +386,11 @@ final class MobileSettingsModel {
         await load()
     }
 
+    /// The Chat toggle: on by default, so no confirmation either way.
+    func setChat(_ row: PhoneRow, _ on: Bool) async {
+        await allow(row.id, Self.chatGrant, on)
+    }
+
     func allow(_ id: String, _ grant: String, _ on: Bool) async {
         let name = phone(id)?.name ?? Self.thisPhone
         await write(.phone(id), MobileHubCLI.allowArgs(id, grant, on)) { Self.couldNotChange(grant, name: name, why: $0) }
@@ -376,17 +403,16 @@ final class MobileSettingsModel {
         }
     }
 
-    /// The rename field's text while it is up.
-    var renameText: String {
-        get { renaming ?? "" }
-        set { renaming = newValue }
+    /// The Mac name's button: the rename field opens on today's name.
+    func requestRename() {
+        renameText = macName
+        renaming = true
     }
 
     /// Save in the rename field: it closes and the name is written.
     func saveRename() async {
-        let name = renameText
-        renaming = nil
-        await rename(name)
+        renaming = false
+        await rename(renameText)
     }
 
     /// What Remove does to the phone the dialog is about.
@@ -428,20 +454,21 @@ final class MobileSettingsModel {
     func requestStartSessionsAllow(_ phone: PhoneRow) { pendingStartSessionsAllow = phone }
     func requestPermissionsAllow(_ phone: PhoneRow) { pendingPermissionsAllow = phone }
 
-    func confirmAllow() async {
-        guard let phone = pendingAllow else { return }
+    // The confirms take the phone the dialog presented (#1163): by the time a
+    // confirm runs, the dialog's dismissal has already cleared the pending
+    // property, so reading it there found nothing and wrote nothing.
+
+    func confirmAllow(_ phone: PhoneRow) async {
         pendingAllow = nil
         await allow(phone.id, Self.typingGrant, true)
     }
 
-    func confirmStartSessionsAllow() async {
-        guard let phone = pendingStartSessionsAllow else { return }
+    func confirmStartSessionsAllow(_ phone: PhoneRow) async {
         pendingStartSessionsAllow = nil
         await allow(phone.id, Self.startSessionsGrant, true)
     }
 
-    func confirmPermissionsAllow() async {
-        guard let phone = pendingPermissionsAllow else { return }
+    func confirmPermissionsAllow(_ phone: PhoneRow) async {
         pendingPermissionsAllow = nil
         await allow(phone.id, Self.permissionsGrant, true)
     }
@@ -451,9 +478,8 @@ final class MobileSettingsModel {
         pendingRemove = phone
     }
 
-    /// The confirmed Remove: nothing is removed without it.
-    func confirmRemove() async {
-        guard let phone = pendingRemove else { return }
+    /// The confirmed Remove; the dialog that asks first is the only caller.
+    func confirmRemove(_ phone: PhoneRow) async {
         pendingRemove = nil
         await unlink(phone.id)
     }
@@ -462,7 +488,7 @@ final class MobileSettingsModel {
 
     func linkPhone() {
         guard canLink, pairing == nil else { return }
-        pairing = MobilePairingModel(streamer: pairStreamer, now: now, sleep: sleep)
+        pairing = MobilePairingModel(streamer: pairStreamer, macName: macName, now: now, sleep: sleep)
     }
 
     /// The sheet closed (Done, Esc, the tab or window went away): the
@@ -496,9 +522,10 @@ final class MobileSettingsModel {
 
     /// Link a phone needs a usable iCloud account while CloudKit carries the
     /// hub (today: no account or a restricted one hides it); an account not
-    /// read yet does not hide it, and a Relay hub links without iCloud.
-    nonisolated static func accountAllowsLinking(transport: String?, account: String?) -> Bool {
-        guard transport == "cloudkit", let account, !account.isEmpty else { return true }
+    /// read yet does not hide it, and a Relay hub, or a CloudKit hub with a
+    /// relay (it issues a Relay code), links without iCloud.
+    nonisolated static func accountAllowsLinking(transport: String?, account: String?, hasRelay: Bool = false) -> Bool {
+        guard !hasRelay, transport == "cloudkit", let account, !account.isEmpty else { return true }
         return account == "available"
     }
 
@@ -512,8 +539,7 @@ final class MobileSettingsModel {
     func requestDiscard(_ recording: FailedRecording) { pendingDiscard = recording }
 
     /// The confirmed Discard: the audio and the job go (`hub recording discard`).
-    func confirmDiscard() async {
-        guard let recording = pendingDiscard else { return }
+    func confirmDiscard(_ recording: FailedRecording) async {
         pendingDiscard = nil
         await recordingWrite(recording.id, MobileHubCLI.discardArgs(recording.id), failure: Self.couldNotDiscard)
     }

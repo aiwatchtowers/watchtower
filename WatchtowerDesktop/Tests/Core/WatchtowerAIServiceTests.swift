@@ -241,6 +241,16 @@ final class WatchtowerAIServiceTests: XCTestCase {
         XCTAssertNil(WatchtowerAIService.parseLine("not json"))
     }
 
+    /// `ai query --persist`'s `save_error` reaches the embedded chat with
+    /// Go's sentence as is (no prefix added on the Mac).
+    func testParseLineSaveErrorKeepsGosSentence() {
+        let line = #"{"type":"save_error","turn_id":"t1","message":"Couldn't save the reply: disk I/O error"}"#
+        guard case .saveError(let sentence) = WatchtowerAIService.parseLine(line) else {
+            return XCTFail("expected .saveError")
+        }
+        XCTAssertEqual(sentence, "Couldn't save the reply: disk I/O error")
+    }
+
     /// The provider's failure is a typed `.failure` with its own text and
     /// code, never reply text.
     func testParseLineErrorIsATypedFailure() {
@@ -276,5 +286,97 @@ extension WatchtowerAIServiceTests {
         XCTAssertEqual(provider, "codex")
         XCTAssertEqual(model, "actual-model")
         XCTAssertEqual(routing?.preferredProvider, "claude")
+    }
+
+    // MARK: - testResult / which decoding (#1521)
+
+    private func out(_ stdout: String, exit: Int32 = 0, stderr: String = "") -> ProcessOutput {
+        ProcessOutput(exitCode: exit, stdout: stdout, stderr: stderr)
+    }
+
+    func testTestResultDecodesErrorCode() {
+        let result = WatchtowerAIService.decodeTestResult(out(
+            #"{"ok":false,"provider":"claude","model":"m","error":"x","error_code":"auth"}"#, exit: 1
+        ))
+        XCTAssertEqual(result, OnboardingAgentTestResult(ok: false, errorCode: "auth", error: "x"))
+    }
+
+    func testTestResultOk() {
+        let result = WatchtowerAIService.decodeTestResult(out(#"{"ok":true,"provider":"codex","model":"m"}"#))
+        XCTAssertEqual(result, OnboardingAgentTestResult(ok: true))
+    }
+
+    func testTestResultLaunchFailure() {
+        let result = WatchtowerAIService.decodeTestResult(out("", exit: -1, stderr: "no such file"))
+        XCTAssertEqual(result.errorCode, "launch")
+        XCTAssertFalse(result.ok)
+    }
+
+    func testTestResultCLIRefusalIsWatchtowersFailure() {
+        let result = WatchtowerAIService.decodeTestResult(out("", exit: 1, stderr: "Error: unknown flag: --json"))
+        XCTAssertEqual(result.errorCode, "cli")
+        XCTAssertFalse(result.ok)
+        let line = OnboardingAgentChoice.failureMessage(.claude, code: result.errorCode, error: result.error)
+        XCTAssertTrue(line.hasPrefix("Watchtower couldn’t run the check"), line)
+        XCTAssertFalse(line.contains("Claude Code"), line)
+    }
+
+    func testLaunchFailureLineBlamesWatchtower() {
+        let line = OnboardingAgentChoice.failureMessage(.codex, code: "launch", error: "no such file")
+        XCTAssertEqual(line, "Watchtower couldn’t run the check (no such file). Update or reinstall Watchtower, then check again.")
+    }
+
+    func testWhichDecodes() {
+        XCTAssertEqual(WatchtowerAIService.decodeWhich(out(#"{"provider":"codex","path":"/x/codex","found":true}"#)), .found("/x/codex"))
+        XCTAssertEqual(WatchtowerAIService.decodeWhich(out(#"{"provider":"codex","path":"","found":false}"#)), .notFound)
+    }
+
+    /// M2: a CLI that could not answer is a failure, never "not installed".
+    func testWhichFailureIsNotNotFound() {
+        XCTAssertEqual(WatchtowerAIService.decodeWhich(out("not json")), .failed(nil))
+        XCTAssertEqual(
+            WatchtowerAIService.decodeWhich(out("", exit: 1, stderr: "loading config: permission denied\n")),
+            .failed("loading config: permission denied")
+        )
+        XCTAssertEqual(WatchtowerAIService.decodeWhich(out("", exit: -1, stderr: "no such file")), .failed("no such file"))
+        // A JSON object without `found` is not a clean answer either.
+        XCTAssertEqual(WatchtowerAIService.decodeWhich(out(#"{"provider":"codex"}"#)), .failed(nil))
+    }
+
+    // MARK: - Process handle (#2352)
+
+    /// A `sleep` child that ends only when stopped; a test that started one
+    /// kills and reaps it whatever happens.
+    private func sleeper() -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["600"]
+        addTeardownBlock {
+            if process.isRunning { process.terminate() }
+            if process.processIdentifier != 0 { process.waitUntilExit() }
+        }
+        return process
+    }
+
+    /// A stop that lands before the launch (a timeout or Cancel while the CLI
+    /// is looked up) is sticky: the process never starts.
+    func testTerminateBeforeLaunchKeepsTheProcessFromStarting() throws {
+        let handle = WatchtowerProcessHandle()
+        handle.terminate()
+        let process = sleeper()
+        XCTAssertFalse(try handle.launch(process))
+        XCTAssertFalse(process.isRunning)
+        XCTAssertEqual(process.processIdentifier, 0, "never launched")
+    }
+
+    func testTerminateAfterLaunchStopsTheProcess() throws {
+        let handle = WatchtowerProcessHandle()
+        let process = sleeper()
+        XCTAssertTrue(try handle.launch(process))
+        XCTAssertTrue(process.isRunning)
+        handle.terminate()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+        handle.terminate()  // a second stop is harmless
     }
 }

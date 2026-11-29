@@ -1,21 +1,138 @@
+import AppKit
+import ChatUI
+import ChatWire
 import SwiftUI
+import WatchtowerChatText
 import WatchtowerCore
 
-/// One message of the session chat, shared by the pane and the subagent
-/// view. `Equatable` on its data only + `.equatable()` at the call site (the
-/// `ChatMessageRow` pattern): an unchanged row never re-renders its markdown.
-/// The closures are rebuilt per render and stay out of `==`.
+/// Workchat's feed on ChatUI (unified chat spec §9.2), shared by the pane and the subagent view: the owner's lines and
+/// the agent's text are ChatUI's rows (`WorkchatFeedAdapter`), with their time and "via Watchtower" as the caption;
+/// the `system` lines — Watchtower's own, the brief, notices and separators — are `SessionChatRow`. Subagent markers
+/// draw nothing here (#2065): they live in the live line's 👥 list.
+@MainActor
+struct WorkchatFeed {
+    let entries: [SessionFeedEntry]
+    let markdown: SessionFeedMarkdownCache
+    let expandedEvents: Set<String>
+    let onToggle: (String) -> Void
+    /// Sends a question card's answers as the owner's next line; nil (a subagent's run, a finished session) shows the
+    /// card read-only.
+    var onAnswer: ((String) -> Void)?
+    /// The agent works: no card is answered meanwhile.
+    var isWorking = false
+    /// A line the owner sent is still on its way (not yet read back in the feed): a card just answered takes no
+    /// second answer.
+    var answerPending = false
+    /// An artifact card opens the viewer.
+    var onOpenArtifact: (ChatArtifactContent) -> Void = { _ in }
+    /// Each Claude Code conversation's transcript directory (`SessionFeedStore.transcriptDirs`): an agent's output
+    /// opens from its `subagents/` there; a conversation not listed reveals it in Finder.
+    var transcriptDirs: [String: String] = [:]
+    /// The conversation of rows that carry none: a subagent's run takes its parent's.
+    var parentConversation: String?
+    /// The agent's text in IDE-style colours (spec 2026-11-24-workchat-polish §2), always on: the colours never
+    /// depend on the screen remembering to opt in; the span click and path lookup (`WorkchatHighlights`) are the
+    /// screen's, and without them the spans are colour only and no path is coloured.
+    var highlighting = AgentTextHighlighting()
+
+    /// Puts `text` on the general pasteboard (a row's Copy, a highlighted hash or command).
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// Whose output a row's Open output reads: the row's own conversation (after /clear or a resume, an older task's
+    /// output is in its own session's temp dir), else the parent's, and the project the feed read it from.
+    func outputSource(_ entry: SessionFeedEntry) -> (claudeSessionID: String?, projectDir: String?) {
+        let session = entry.conversation.isEmpty ? parentConversation : entry.conversation
+        return (session, session.flatMap { transcriptDirs[$0] })
+    }
+
+    var messages: [ChatFeed.Message] { WorkchatFeedAdapter.messages(entries) }
+
+    /// The entry behind each message id.
+    var entriesByMessage: [Int64: SessionFeedEntry] {
+        Dictionary(entries.map { (WorkchatFeedAdapter.messageID($0.id), $0) }) { _, last in last }
+    }
+
+    func context() -> ChatFeedContext {
+        let byID = entriesByMessage
+        var rowActions = ChatRowActions()
+        rowActions.copy = Self.copy
+        rowActions.allowsEdit = false
+        rowActions.allowsRegenerate = false
+        rowActions.allowsCopy = false
+        var partActions = ChatPartActions(openArtifact: onOpenArtifact)
+        partActions.openURL = { url in if AllowedURLSchemes.permits(url) { NSWorkspace.shared.open(url) } }
+        partActions.copy = rowActions.copy
+        partActions.showsSources = false
+        partActions.offersContinue = false
+        if let onAnswer { partActions.sendFixedText = onAnswer }
+        var context = ChatFeedContext(isTurnRunning: onAnswer == nil || isWorking || answerPending,
+                                      partActions: partActions,
+                                      rowActions: rowActions)
+        context.compact = true
+        context.agentTextHighlighting = highlighting
+        context.margins = EdgeInsets(top: Spacing.medium, leading: Spacing.medium, bottom: Spacing.medium,
+                                     trailing: Spacing.medium)
+        context.captionView = { message in
+            let parts = byID[message.id].map(WorkchatFeedAdapter.caption) ?? []
+            guard !parts.isEmpty else { return nil }
+            return AnyView(HStack(spacing: Spacing.compact) {
+                ForEach(parts, id: \.self) { Text($0) }
+            }
+            .font(.caption2)
+            .foregroundStyle(.tertiary))
+        }
+        context.ownerHeader = { message in
+            byID[message.id].flatMap(WorkchatFeedAdapter.askHeader).map { header in
+                AnyView(VStack(alignment: .leading, spacing: Spacing.small) {
+                    Text(header.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    if let title = header.title { Text(title).font(.callout.weight(.semibold)) }
+                })
+            }
+        }
+        let (markdown, expanded, toggle) = (markdown, expandedEvents, onToggle)
+        let (openArtifact, feed) = (onOpenArtifact, self)
+        context.systemRow = { message in
+            guard let entry = byID[message.id] else { return AnyView(EmptyView()) }
+            let source = feed.outputSource(entry)
+            return AnyView(
+                SessionChatRow(entry: entry, blocks: markdown.blocks(for: entry), expanded: expanded.contains(entry.id),
+                               outputSession: source.claudeSessionID, outputProjectDir: source.projectDir,
+                               onToggle: { toggle(entry.id) },
+                               onOpenOutput: { path in
+                                   AgentFinishedRow.openOutput(path, claudeSessionID: source.claudeSessionID,
+                                                               projectDir: source.projectDir, openArtifact: openArtifact)
+                               })
+                .equatable()
+            )
+        }
+        return context
+    }
+}
+
+/// A `system` line of the session chat (Watchtower's own line, the brief, a
+/// notice, a separator). `Equatable` on its data only +
+/// `.equatable()` at the call site: an unchanged row never re-renders its
+/// markdown. The closures are rebuilt per render and stay out of `==`.
 struct SessionChatRow: View, Equatable {
     let entry: SessionFeedEntry
     /// The parsed text, from the pane's `SessionFeedMarkdownCache`.
     let blocks: [MarkdownBlock]
     /// An event's body is shown (events only).
     var expanded = false
-    var onOpenSubagent: (() -> Void)?
+    /// Whose output Open output reads and the project of its agents' transcripts (part of `==`, so a late value
+    /// re-renders the row).
+    var outputSession: String?
+    var outputProjectDir: String?
     var onToggle: (() -> Void)?
+    /// Open output on a task's row (`AgentFinishedRow`); nil hides it.
+    var onOpenOutput: ((String) -> Void)?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.entry == rhs.entry && lhs.blocks == rhs.blocks && lhs.expanded == rhs.expanded
+            && lhs.outputSession == rhs.outputSession && lhs.outputProjectDir == rhs.outputProjectDir
     }
 
     /// Text the owner wrote (directly or through Watchtower) keeps its line
@@ -26,20 +143,8 @@ struct SessionChatRow: View, Equatable {
 
     var body: some View {
         switch entry.kind {
-        case "owner":
-            ownerBubble(label: nil, title: nil, caption: nil)
-        case "ask_answer":
-            ownerBubble(label: entry.askID.map { "Ask #\($0)" } ?? "Ask", title: entry.title, caption: "via Watchtower")
         case "watchtower":
-            ownerBubble(label: nil, title: nil, caption: "via Watchtower")
-        case "agent":
-            HStack {
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    markdown
-                    timeCaption
-                }
-                Spacer(minLength: 48)
-            }
+            watchtowerBubble
         case "brief":
             DisclosureGroup {
                 markdown.padding(.top, Spacing.small)
@@ -56,9 +161,9 @@ struct SessionChatRow: View, Equatable {
                 Text("New conversation").font(.caption).foregroundStyle(.secondary)
                 Rectangle().fill(.quaternary).frame(height: 1)
             }
-        case "subagent":
-            if let subagent = entry.subagent {
-                subagentCard(subagent)
+        case "peer":
+            if let bubble = PeerBubblePresentation.bubble(for: entry) {
+                PeerBubbleCard(bubble: bubble, blocks: entry.peer?.kind == "started" ? nil : blocks)
             }
         default:
             EmptyView()
@@ -69,9 +174,20 @@ struct SessionChatRow: View, Equatable {
         MarkdownBlocksView(blocks: blocks).textSelection(.enabled)
     }
 
-    /// A Claude Code notice (a background task finished, a message from
-    /// another session): one centered grey line; a click shows its body.
-    private var eventLine: some View {
+    /// A Claude Code notice: a task notification from a newer CLI is the quiet agent-finished row
+    /// (`AgentFinishedRow`); any other (a message from another session, an older CLI's task) one centered grey line,
+    /// a click shows its body.
+    @ViewBuilder private var eventLine: some View {
+        if let task = entry.task {
+            AgentFinishedRow(presentation: AgentFinishedPresentation(task: task, fallbackTitle: entry.title ?? ""),
+                             outputFile: task.outputFile, expanded: expanded, onToggle: onToggle,
+                             onOpenOutput: onOpenOutput)
+        } else {
+            noticeLine
+        }
+    }
+
+    private var noticeLine: some View {
         VStack(spacing: Spacing.small) {
             Button {
                 onToggle?()
@@ -93,62 +209,24 @@ struct SessionChatRow: View, Equatable {
         .frame(maxWidth: .infinity)
     }
 
-    private func ownerBubble(label: String?, title: String?, caption: String?) -> some View {
+    /// A line Watchtower wrote to the agent for the owner: on the owner's side, marked "via Watchtower".
+    private var watchtowerBubble: some View {
         HStack {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: Spacing.tight) {
-                VStack(alignment: .leading, spacing: Spacing.small) {
-                    if let label {
-                        Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    }
-                    if let title, !title.isEmpty {
-                        Text(title).font(.callout.weight(.semibold))
-                    }
-                    markdown
-                }
-                .padding(.horizontal, Spacing.cozy)
-                .padding(.vertical, Spacing.compact)
-                .background(Color.accentColor.opacity(ChipTint.fillOpacity), in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
+                markdown
+                    .padding(.horizontal, Spacing.cozy)
+                    .padding(.vertical, Spacing.compact)
+                    .background(Color.accentColor.opacity(ChipTint.fillOpacity),
+                                in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
                 HStack(spacing: Spacing.compact) {
-                    if let caption { Text(caption) }
+                    Text("via Watchtower")
                     if let at = entry.at { Text(at, format: .dateTime.hour().minute()) }
                 }
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
             }
         }
-    }
-
-    @ViewBuilder
-    private var timeCaption: some View {
-        if let at = entry.at {
-            Text(at, format: .dateTime.hour().minute()).font(.caption2).foregroundStyle(.tertiary)
-        }
-    }
-
-    private func subagentCard(_ subagent: SessionFeedSubagent) -> some View {
-        Button {
-            onOpenSubagent?()
-        } label: {
-            HStack(spacing: Spacing.regular) {
-                Image(systemName: "person.2").foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    Text(subagent.type.isEmpty ? "Subagent" : subagent.type).font(.callout.weight(.semibold))
-                    if !subagent.description.isEmpty {
-                        Text(subagent.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                }
-                Spacer(minLength: 4)
-                Text(subagent.status == "running" ? "Running" : subagent.status == "finished" ? "Finished" : "")
-                    .font(.caption).foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-            }
-            .padding(Spacing.cozy)
-            .card()
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: 420, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

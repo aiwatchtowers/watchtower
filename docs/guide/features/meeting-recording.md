@@ -66,7 +66,7 @@ Pick the **Engine** in **Settings → Meetings**. Only engines available on your
 - **WhisperKit (Whisper)**, the default, with the **Large v3 Turbo (recommended)** model, and **Qwen3-ASR** transcribe while you record, as long as **Live transcription** (on by default) is on.
 - **Parakeet v3 (NVIDIA)** and **Apple Speech (macOS 26+)** transcribe after **Stop** and show no live text meanwhile.
 
-The model downloads once. With the **Meetings** goal chosen at setup, it downloads in the background after the first sync, or after 10 minutes, whichever comes first. Otherwise it downloads at your first recording or dictation, and a pill shows progress with **Retry** if the connection drops.
+The model downloads once. With the **Meetings** goal chosen at setup, it downloads in the background after the first sync, or after 10 minutes, whichever comes first. Otherwise it downloads at your first recording or dictation, and a pill shows progress with **Retry** if the connection drops. Once it is on your Mac, it loads from there, so transcription keeps working when the model's download site is blocked (a VPN, a firewall) or down.
 
 **Preload model before meetings** (on by default) loads the model about 5 minutes before a calendar meeting starts, so **Record** starts at once.
 
@@ -179,7 +179,7 @@ An imported voice only suggests a name until you confirm it. Turn the whole feat
 - **Only your voice in the transcript:** call audio was not captured. The **No call audio** warning fires during the call so you can fix it.
 - **Different people share one "Speaker N":** lower **Diarization threshold** (0.3 to 0.9) in **Settings → Meetings**.
 - **Transcription or recap failed:** the audio is kept. Use **Retry** on the failed pill, **Re-transcribe** under the transcript, or **Generate recap** on the Recap tab.
-- **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording**; dismiss it to skip.
+- **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording** (the very end may be missing); dismiss it to skip.
 - **"Speaker names were updated — regenerate the recap?":** names changed after the recap was made. Nothing regenerates on its own; click **Regenerate**.
 
 Recording or transcript failing? See [Recording or transcript problems](../troubleshooting/recording-or-transcript-problems.md).

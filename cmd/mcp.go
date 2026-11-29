@@ -5,17 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/automations"
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
+	"watchtower/internal/connectmcp"
+	"watchtower/internal/connectplay"
+	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/skills"
@@ -38,7 +43,11 @@ With --workbench N the server is bound to one Watchtower workbench: its
 workbench tools (board, documents, comments) apply directly to that workbench
 only, and nothing else becomes writable. 'watchtower integrate claude-code
 --workbench N' registers this mode in the workbench folder; never register it
-by hand for an unrelated client.`,
+by hand for an unrelated client.
+
+--connect <service> is the Watchtower app's connect assistant: it mounts only
+that service's connect tools and works only inside a connect run the app
+started.`,
 	PersistentPreRunE: mcpPreRun,
 	RunE:              runMCP,
 }
@@ -54,7 +63,53 @@ func mcpPreRun(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("project") {
 		return errors.New(preRenameSetupLine(preRenameWorkbenchID([]string{"--project", mcpFlagPreRename})))
 	}
+	if cmd.Flags().Changed("connect") {
+		// The connect mode opens no database and reads no config: no
+		// schema hook either.
+		return checkMCPConnectFlags(cmd)
+	}
 	return ensureSchemaFormat(cmd, args)
+}
+
+// checkMCPConnectFlags refuses every mcp flag next to --connect but
+// --db-path, which both mount paths (ai.ChatMCPConfig,
+// codex.WatchtowerServerTOML) append and the connect mode ignores.
+func checkMCPConnectFlags(cmd *cobra.Command) error {
+	if strings.TrimSpace(mcpFlagConnect) == "" {
+		return errors.New("--connect needs a service")
+	}
+	var others []string
+	cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
+		if f.Changed && f.Name != "connect" && f.Name != "db-path" {
+			others = append(others, "--"+f.Name)
+		}
+	})
+	if len(others) > 0 {
+		return fmt.Errorf("--connect runs alone: drop %s", strings.Join(others, ", "))
+	}
+	return nil
+}
+
+// runMCPConnect is `watchtower mcp --connect <service>` (agent connect spec
+// §5.3): the connect tools of the service's playbooks, each call forwarded
+// to the Desktop's run socket. The socket and the run token come from the
+// environment (connectwire.SocketEnv, TokenEnv), never argv. No database is
+// opened.
+func runMCPConnect(ctx context.Context, service string, getenv func(string) string) error {
+	pbs, err := connectplay.ForService(service, "")
+	if err != nil {
+		return fmt.Errorf("--connect: %w", err)
+	}
+	socket, token := getenv(connectwire.SocketEnv), getenv(connectwire.TokenEnv)
+	if socket == "" || token == "" {
+		return fmt.Errorf("--connect runs only inside a Watchtower connect run (%s and %s must be set)", connectwire.SocketEnv, connectwire.TokenEnv)
+	}
+	client, err := connectwire.Dial(ctx, socket, token, service)
+	if err != nil {
+		return fmt.Errorf("--connect %s: %w", service, err)
+	}
+	defer func() { _ = client.Close() }()
+	return connectmcp.NewServer(client, pbs).ServeStdio(ctx)
 }
 
 var (
@@ -77,13 +132,16 @@ var (
 	// mcpFlagAutomationReadyFile is touched once the automation server
 	// accepted its binding and serves (the agent() runner's startup record).
 	mcpFlagAutomationReadyFile string
+	// mcpFlagConnect is `--connect <service>`: the connect assistant's
+	// tools only (runMCPConnect).
+	mcpFlagConnect string
 )
 
 func init() {
 	rootCmd.AddCommand(mcpCmd)
 	mcpCmd.Flags().StringVar(&mcpFlagDBPath, "db-path", "", "SQLite database path (overrides the workspace default)")
 	mcpCmd.Flags().BoolVar(&mcpFlagChat, "chat", false, "assistant chat mode: mount write tools as proposals (never for external clients)")
-	mcpCmd.Flags().StringVar(&mcpFlagSurface, "surface", "main", "chat surface for --chat: main|target|automation|automation_editor")
+	mcpCmd.Flags().StringVar(&mcpFlagSurface, "surface", "main", "chat surface for --chat: "+strings.Join(tools.ChatSurfaces(), "|")+"|automation")
 	mcpCmd.Flags().Int64Var(&mcpFlagConversation, "conversation", 0, "chat conversation id for --chat")
 	mcpCmd.Flags().StringVar(&mcpFlagTurn, "turn", "", "turn id for --chat (proposals attach to it)")
 	mcpCmd.Flags().StringVar(&mcpFlagTurnFile, "turn-file", "", "file holding the running turn id for --chat (a warm ai session); mutually exclusive with --turn")
@@ -94,6 +152,7 @@ func init() {
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
+	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
 }
 
@@ -182,18 +241,32 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if mcpFlagSurface == tools.AutomationSurface || mcpFlagAutomationRun != 0 || mcpFlagAutomationTools != nil {
 		return mcpAutomationOptions(cfg, database)
 	}
-	if mcpFlagSurface != "main" && mcpFlagSurface != "target" && mcpFlagSurface != tools.AutomationEditorSurface {
-		return nil, fmt.Errorf("--surface must be main, target, %s or %s", tools.AutomationSurface, tools.AutomationEditorSurface)
+	binding, err := mcpChatBinding(turn, turnFunc)
+	if err != nil {
+		return nil, err
+	}
+	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+}
+
+// mcpChatBinding is the binding `mcp --chat` gives one of
+// tools.ChatSurfaces: bound to the chat's conversation (so READ-01's session
+// key is conversation:<id>), never DirectApply, so a write tool only files a
+// proposal the owner presses.
+func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) {
+	if !tools.KnownChatSurface(mcpFlagSurface) {
+		return tools.Binding{}, fmt.Errorf("--surface must be one of %s (or %s for an automation run's agent)",
+			strings.Join(tools.ChatSurfaces(), ", "), tools.AutomationSurface)
 	}
 	if mcpFlagContextType == tools.AutomationContextType {
 		// Only the automations executor binds a run (Binding.AutomationRunID);
 		// a chat must not record rows that read as a run's proposals.
-		return nil, fmt.Errorf("--context-type %s is reserved for automation runs", tools.AutomationContextType)
+		return tools.Binding{}, fmt.Errorf("--context-type %s is reserved for automation runs", tools.AutomationContextType)
 	}
-	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), tools.Binding{
+	b := tools.Binding{
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,
 		ContextType: mcpFlagContextType, ContextID: mcpFlagContextID, ChatProjectID: mcpFlagChatProject,
-	})}, nil
+	}
+	return b, nil
 }
 
 // mcpAutomationOptions is `watchtower mcp --chat --surface automation
@@ -286,9 +359,28 @@ func mcpWorkbenchOptions(cfg *config.Config, database *db.DB, workbenchID int64)
 	if _, err := database.GetWorkbench(workbenchID); err != nil {
 		return nil, fmt.Errorf("workbench %d: %w", workbenchID, err)
 	}
-	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), tools.Binding{
+	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database),
+		mcpWorkbenchBinding(database, workbenchID, agent, os.Getenv))}, nil
+}
+
+// mcpStderr is where the workbench server writes its start diagnostics; a
+// var so a test can read them.
+var mcpStderr io.Writer = os.Stderr
+
+// mcpWorkbenchBinding is the workbench server's binding. A failed read of
+// the terminal session is one diagnostic line and no session (0): the
+// server still starts, so the session keeps every Watchtower tool and only
+// its proposals go without the session's evidence ref.
+func mcpWorkbenchBinding(database *db.DB, workbenchID int64, agent agentkind.Kind, getenv func(string) string) tools.Binding {
+	sessionID, err := terminalSessionID(database, workbenchID, getenv)
+	if err != nil {
+		fmt.Fprintf(mcpStderr, "watchtower: reading terminal session %s: %v; proposals will not cite the session\n",
+			strings.TrimSpace(getenv(terminalSessionEnv)), err)
+	}
+	return tools.Binding{
 		Surface: tools.WorkbenchSurface, WorkbenchID: workbenchID, DirectApply: true, Agent: agent,
-	})}, nil
+		TerminalSessionID: sessionID,
+	}
 }
 
 // mcpProcessSessionKey is this server process's read-budget session:
@@ -299,6 +391,28 @@ func mcpProcessSessionKey(getenv func(string) string, pid int) string {
 		return "terminal:" + id
 	}
 	return "pid:" + strconv.Itoa(pid)
+}
+
+// terminalSessionID is the terminal session the environment names, when it is
+// a terminal_sessions row of workbench workbenchID; unset, garbage, a gone row
+// or another workbench's session is 0, with no error. A failed read is 0
+// and the error, for the caller to report (mcpWorkbenchBinding).
+func terminalSessionID(d *db.DB, workbenchID int64, getenv func(string) string) (int64, error) {
+	id, perr := strconv.ParseInt(strings.TrimSpace(getenv(terminalSessionEnv)), 10, 64)
+	if perr != nil || id <= 0 {
+		return 0, nil //nolint:nilerr // garbage in the environment names no session
+	}
+	s, err := d.GetTerminalSession(id)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if s.WorkbenchID.Int64 != workbenchID {
+		return 0, nil
+	}
+	return id, nil
 }
 
 // mcpAgent reads --agent: empty is "not given" (the comment label falls back
@@ -315,6 +429,14 @@ func mcpAgent(raw string) (agentkind.Kind, error) {
 }
 
 func runMCP(cmd *cobra.Command, args []string) error {
+	if cmd.Flags().Changed("connect") {
+		// On Changed, not the value: `--connect ""` must never fall into a
+		// database mode (the schema hook was skipped for it).
+		if err := checkMCPConnectFlags(cmd); err != nil {
+			return err
+		}
+		return runMCPConnect(cmd.Context(), mcpFlagConnect, os.Getenv)
+	}
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)

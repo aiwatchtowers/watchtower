@@ -56,6 +56,24 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     /// A session's chat (session-chat-iphone spec), record name
     /// `session_chat-<session id>[-<agent id>]`. Written only while the phone watches it.
     case sessionChat = "session_chat"
+    // The main AI chat over the relay (iPhone chat spec §4.6), published
+    // only while the phone holds the `chat` grant.
+    /// The chat list, one record `chat_list-main`.
+    case chatList = "chat_list"
+    /// One watched conversation, `chat_feed-<conversation id>`; written only
+    /// while the phone watches or prefetches it.
+    case chatFeed = "chat_feed"
+    /// One page of older messages, `chat_page-<conversation id>-<before message id>`.
+    case chatPage = "chat_page"
+    /// One search's hits, `chat_search-<query hash>`.
+    case chatSearch = "chat_search"
+    // The phone Inbox (mobile Inbox spec §6): `inbox.feed` built by the hub, published only while the
+    // organization's MobileSync policy allows company data.
+    /// One Inbox folder, `inbox_folder-<folder id>` (the generated `Folder` plus `more`, the cards the phone's limit
+    /// left out, and `card_ids`, its cards' ids in the feed's order).
+    case inboxFolder = "inbox_folder"
+    /// One Inbox card, `inbox_card-<card id>` (the generated `Card`; a legacy card's `blocks` from the hub).
+    case inboxCard = "inbox_card"
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"

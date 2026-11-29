@@ -38,11 +38,17 @@ type Client struct {
 	endpoint string
 	tokenURL string // overrides the package tokenEndpoint when set (tests)
 	cfg      OAuthConfig
-	store    *TokenStore
-	http     *http.Client
-	mu       sync.Mutex // held across load-check-refresh-save
-	logger   *log.Logger
-	gate     rateGate
+	// oauthSource, when set, gives the client to refresh with at refresh
+	// time (SetOAuthSource) instead of cfg.
+	oauthSource func() (OAuthConfig, error)
+	store       *TokenStore
+	http        *http.Client
+	mu          sync.Mutex // held across load-check-refresh-save
+	logger      *log.Logger
+	gate        rateGate
+	// beforeTokenLock, when set (tests only), runs right before a refresh
+	// takes the cross-process token lock.
+	beforeTokenLock func()
 }
 
 // NewClient creates a client reading and refreshing tokens through store.
@@ -61,6 +67,16 @@ func (c *Client) SetLogger(l *log.Logger) {
 	if l != nil {
 		c.logger = l
 	}
+}
+
+// SetOAuthSource makes every refresh ask source for the OAuth client, so a
+// long-lived client (the daemon's) follows a re-login through a company's
+// new app instead of the client it was built with. It runs under the token
+// lock, next to the token it refreshes. A source error refreshes nothing and
+// is returned as is (the source wraps oauthclient.ErrClientRejected when the
+// account needs a new sign-in).
+func (c *Client) SetOAuthSource(source func() (OAuthConfig, error)) {
+	c.oauthSource = source
 }
 
 func (c *Client) tokenEndpoint() string {
@@ -197,7 +213,7 @@ func (c *Client) getAccessToken(ctx context.Context) (access string, isKey bool,
 	}
 	// Expired: refresh under the cross-process lock, re-reading first — another
 	// process may have rotated the refresh token while this one waited.
-	unlock, err := c.store.Lock(ctx)
+	unlock, err := c.lockStore(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -213,6 +229,14 @@ func (c *Client) getAccessToken(ctx context.Context) (access string, isKey bool,
 	return access, false, err
 }
 
+// lockStore takes the token store's cross-process lock.
+func (c *Client) lockStore(ctx context.Context) (func(), error) {
+	if c.beforeTokenLock != nil {
+		c.beforeTokenLock()
+	}
+	return c.store.Lock(ctx)
+}
+
 // refreshIfCurrent refreshes the stored token only if its access token still
 // equals usedToken: racing requests that hit the same 401 must not both spend
 // the rotating refresh token. c.mu and the file lock make the check atomic
@@ -220,7 +244,7 @@ func (c *Client) getAccessToken(ctx context.Context) (access string, isKey bool,
 func (c *Client) refreshIfCurrent(ctx context.Context, usedToken string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	unlock, err := c.store.Lock(ctx)
+	unlock, err := c.lockStore(ctx)
 	if err != nil {
 		return err
 	}
@@ -238,7 +262,14 @@ func (c *Client) refreshIfCurrent(ctx context.Context, usedToken string) error {
 }
 
 func (c *Client) refreshAndSave(ctx context.Context, old *Token) (string, error) {
-	nt, err := refreshToken(ctx, c.cfg, old.RefreshToken, c.tokenEndpoint())
+	cfg := c.cfg
+	if c.oauthSource != nil {
+		var err error
+		if cfg, err = c.oauthSource(); err != nil {
+			return "", fmt.Errorf("resolving the OAuth client: %w", err)
+		}
+	}
+	nt, err := refreshToken(ctx, cfg, old.RefreshToken, c.tokenEndpoint())
 	if err != nil {
 		return "", err
 	}

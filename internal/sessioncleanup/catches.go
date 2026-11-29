@@ -2,7 +2,10 @@ package sessioncleanup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -13,7 +16,11 @@ const (
 	ReasonWorkbenchFolder    = "workbench_folder"
 	ReasonLocked             = "locked"
 	ReasonUncommittedChanges = "uncommitted_changes"
-	ReasonProcessRunning     = "process_running"
+	// ReasonIgnoredFiles: git-ignored files that are not a cache or
+	// Watchtower's integration (a plan ledger, notes); the first one's path
+	// is in detail (#1878).
+	ReasonIgnoredFiles   = "ignored_files"
+	ReasonProcessRunning = "process_running"
 	// ReasonProcessUnknown: a process of the current user whose cwd the
 	// scan could not see; it may be working inside, so the worktree stays.
 	ReasonProcessUnknown      = "process_unknown"
@@ -47,14 +54,14 @@ const (
 	recentOwnerWindow = 7 * 24 * time.Hour
 )
 
-// nestedScanBudget bounds W9's walk of one worktree; over it the worktree
-// is kept (check_failed).
+// nestedScanBudget bounds W9's walk of one worktree, and W10's; over it
+// the worktree is kept (check_failed).
 const nestedScanBudget = 20 * time.Second
 
 // worktreeCatch returns the reason a worktree is kept, "" to let it pass.
 type worktreeCatch func(ctx context.Context, b *builder, w worktree) (reason, detail string, err error)
 
-// worktreeCatches is W1–W9 in order (spec §5); the sweep swaps W2 for the
+// worktreeCatches is W1–W10 in order (spec §5; W10 #1878); the sweep swaps W2 for the
 // recent-owner rule, and a prunable worktree (its directory is gone) meets
 // the folder, ownership and unpushed catches: pruning drops its HEAD, which
 // may be the only ref to its commits.
@@ -64,10 +71,10 @@ func (b *builder) worktreeCatches(w worktree) []worktreeCatch {
 		own = catchRecentOwner
 	}
 	if w.Prunable {
-		return []worktreeCatch{catchClaudeHome, catchFolders, own, catchUnpushed}
+		return []worktreeCatch{catchClaudeHome, catchFolders, own, catchUnlockPending, catchUnpushed}
 	}
 	return []worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted, catchProcesses,
-		catchSessionInIt, catchUnpushed, catchOperation, catchNested}
+		catchSessionInIt, catchUnpushed, catchOperation, catchNested, catchIgnoredWork}
 }
 
 // catchClaudeHome keeps anything under the owner's ~/.claude, and every
@@ -99,8 +106,13 @@ func catchFolders(_ context.Context, b *builder, w worktree) (string, string, er
 }
 
 // catchOwnWorktree is W2: observed by the session and born after it, or
-// the placed row's own worktree (owned by record, spec 2026-10-14 §9).
+// the placed row's own worktree (owned by record, spec 2026-10-14 §9). In a
+// folder that left the bench only a root of the session's own cwd ledger
+// can pass (PROJ-18, #2003): the folder is the owner's now.
 func catchOwnWorktree(_ context.Context, b *builder, w worktree) (string, string, error) {
+	if b.session.FolderRemoved && !b.ledgerRoots[w.Root] {
+		return ReasonNotThisSession, detailFolderLeft, nil
+	}
 	if b.seen.placedRoot != "" && w.Root == b.seen.placedRoot {
 		return "", "", nil
 	}
@@ -143,10 +155,46 @@ func (b *builder) recentlyActive(a SessionActivity) bool {
 	return !a.Finished && !last.IsZero() && b.now.Sub(last) <= recentOwnerWindow
 }
 
-// catchLocked is W3.
-func catchLocked(_ context.Context, _ *builder, w worktree) (string, string, error) {
-	if w.Locked {
-		return ReasonLocked, "", nil
+// catchLocked is W3: a locked worktree is kept unless its branch is merged
+// with a commit of its own and it has been idle for idleFor (#2402 §3,
+// lockedMayGo); its lock is read afresh from its admin dir. A worktree an
+// earlier apply unlocked and could not lock again (its marker is there) is
+// kept as check_failed.
+func catchLocked(ctx context.Context, b *builder, w worktree) (string, string, error) {
+	admin := b.repo.adminDirs[w.Root]
+	st, err := readLock(w, admin)
+	switch {
+	case err != nil:
+		return "", "", err
+	case st.marked:
+		return "", "", errUnlockPending
+	case !st.locked:
+		return "", "", nil
+	case w.Locked && b.sameLockAsListed(admin, st.seen) && b.lockedMayGo(ctx, w, admin):
+		// Only the lock the listing showed is judged (fix rounds 2–3,
+		// R2-1/R3-1): one taken or replaced since is someone claiming the
+		// worktree now, whatever its idleness says.
+		b.judge(w.Root, st.seen)
+		return "", "", nil
+	}
+	return ReasonLocked, "", nil
+}
+
+// catchUnlockPending is catchLocked's marker check for a prunable worktree,
+// which meets no lock check (final review residual Q3): an earlier apply
+// unlocked it and could not lock it again, so it is kept as check_failed
+// (errUnlockPending) rather than removed with its marker. A marker that
+// cannot be read is an error too.
+func catchUnlockPending(_ context.Context, b *builder, w worktree) (string, string, error) {
+	admin := b.repo.adminDirs[w.Root]
+	if admin == "" {
+		return "", "", nil
+	}
+	switch _, err := os.Lstat(filepath.Join(admin, unlockMarker)); {
+	case err == nil:
+		return "", "", errUnlockPending
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", "", fmt.Errorf("reading the lock of %s: %w", w.Root, err)
 	}
 	return "", "", nil
 }
@@ -158,6 +206,17 @@ func catchUncommitted(ctx context.Context, b *builder, w worktree) (string, stri
 		return "", "", err
 	}
 	return ReasonUncommittedChanges, "", nil
+}
+
+// catchIgnoredWork is W10: git-ignored files that are not regenerable
+// (ignored.go, #1878). It runs after W9 so a nested worktree or repository
+// keeps its own reason; the sweep runs it too.
+func catchIgnoredWork(ctx context.Context, b *builder, w worktree) (string, string, error) {
+	first, err := b.ignoredWork(ctx, w.Root, nestedScanBudget)
+	if err != nil || first == "" {
+		return "", "", err
+	}
+	return ReasonIgnoredFiles, "ignored file: " + first, nil
 }
 
 // catchProcesses is W5: a process inside that is not an orphan of this
@@ -191,21 +250,39 @@ func procLabel(p Proc) string {
 
 // catchSessionInIt is W6: the caller works inside, or another session whose
 // agent works inside is live or reported within inUseWindow and is not
-// finished.
+// finished. A session being deleted (delete_requested_at set) whose
+// terminal is not live never counts — the planned row or any other (spec
+// 2026-11-10 §3, ask #1389): a delete never sets finished_at, so its last
+// report stays fresh, yet its terminal is closed and it works there no
+// more; two deleted rows of one worktree would otherwise keep each other.
+// A live terminal still counts, deleting or not, and a row not being
+// deleted — the planned one included, in a Clean Up screen plan or a
+// headless --session N — keeps W6 as before.
 func catchSessionInIt(_ context.Context, b *builder, w worktree) (string, string, error) {
+	reason, detail := b.sessionWorkingIn(func(a SessionActivity) bool { return pathWithin(a.AgentCwd, w.Root) })
+	return reason, detail, nil
+}
+
+// sessionWorkingIn is W6's rule over the sessions with an agent cwd that
+// inside says is in the place judged: catchSessionInIt's for a worktree,
+// sessionInLeftover's (by identity) for a leftover.
+func (b *builder) sessionWorkingIn(inside func(a SessionActivity) bool) (string, string) {
 	reason, detail := "", ""
 	for _, a := range b.activity {
-		if !pathWithin(a.AgentCwd, w.Root) {
+		if a.AgentCwd == "" || !inside(a) {
 			continue
 		}
 		if b.req.CallerSessionID != 0 && a.ID == b.req.CallerSessionID {
-			return ReasonYouAreInIt, "", nil
+			return ReasonYouAreInIt, ""
+		}
+		if a.DeleteRequested && !b.live[a.ID] {
+			continue
 		}
 		if b.live[a.ID] || (!a.Finished && !a.ReportedAt.IsZero() && b.now.Sub(a.ReportedAt) <= inUseWindow) {
 			reason, detail = ReasonSessionInIt, a.Title
 		}
 	}
-	return reason, detail, nil
+	return reason, detail
 }
 
 // catchUnpushed is W7: HEAD in neither the default branch nor a remote ref.
@@ -276,6 +353,12 @@ func (b *builder) branchCatches() []branchCatch {
 	if b.req.Sweep {
 		own = catchBranchRecentOwner
 	}
+	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
+		// The pending phase (pending.go): the entry's identity first, the
+		// merge evidence last.
+		return []branchCatch{catchPendingIdentity, catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed,
+			catchPendingEvidence}
+	}
 	return []branchCatch{catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed}
 }
 
@@ -305,12 +388,20 @@ func catchCheckedOut(_ context.Context, b *builder, br branchRef) (string, strin
 }
 
 // catchOwnBranch is B3: observed by the session and born after it, or the
-// placed row's own worktree_branch (owned by record, spec 2026-10-14 §9).
+// placed row's own worktree_branch (owned by record, spec 2026-10-14 §9). A
+// §2c candidate another worktree's unreadable HEAD log left undecided is
+// created_unknown (auto cleanup spec 2026-11-10 §2c).
 func catchOwnBranch(_ context.Context, b *builder, br branchRef) (string, string, error) {
+	if b.session.FolderRemoved { // every branch of a folder that left the bench is the owner's (#2003)
+		return ReasonNotThisSession, detailFolderLeft, nil
+	}
 	if b.seen.placedBranch != "" && br.Name == b.seen.placedBranch { // observePlacement set it only when born no later than the row
 		return "", "", nil
 	}
 	if !b.seen.branches[br.Name] {
+		if b.seen.unknown[br.Name] {
+			return ReasonCreatedUnknown, "", nil
+		}
 		return ReasonNotThisSession, "", nil
 	}
 	birth, known := b.repo.branchBirth(br.Name)

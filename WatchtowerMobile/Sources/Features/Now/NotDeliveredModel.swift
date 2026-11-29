@@ -97,6 +97,8 @@ enum ActionSummary {
                 snapshot.workbenches.lazy.compactMap { $0.automations?.first { $0.id == id }?.name }.first
             }
             return "Run \(quoted(name, or: "an automation"))"
+        case .inboxAct:
+            return InboxPhoneText.verb(of: item.params).map(InboxPhoneText.inInbox) ?? InboxPhoneText.inboxAction
         default:
             return fallback
         }
@@ -162,13 +164,13 @@ struct NotDeliveredModel {
         retrying: Set<String>,
         errors: [String: String]
     ) {
-        let mac = macName.isEmpty ? "your Mac" : macName
+        let mac = TowerText.name(macName)
         footer = "These actions never reached \(mac). Retry sends them again, after anything you did since."
         let format = RecordingsFormat(calendar: calendar, now: now)
         rows = items.map { item in
             NotDeliveredRow(
                 id: item.id, summary: ActionSummary.text(for: item, snapshot: snapshot),
-                detail: Self.detail(item, mac: mac, sentenceMac: macName.isEmpty ? "Your Mac" : macName, format: format),
+                detail: Self.detail(item, mac: mac, sentenceMac: TowerText.sentenceName(macName), format: format),
                 isRetrying: retrying.contains(item.id), error: errors[item.id])
         }
     }

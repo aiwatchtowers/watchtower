@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"watchtower/internal/hub/identity"
+	"watchtower/internal/hub/link"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
@@ -96,6 +97,8 @@ type Phone struct {
 	LegacyEchoes map[string]wire.ActionRequest
 	// UploadEchoes is the last recording_upload echo read per upload id.
 	UploadEchoes map[string]map[string]any
+	// ChatUploadEchoes is the last chat_attachment echo read per upload id.
+	ChatUploadEchoes map[string]map[string]any
 	// Controls is every hub control read, in order; ControlEpochs the
 	// epoch each one's envelope was sealed in.
 	Controls      []wire.Control
@@ -448,6 +451,23 @@ func (p *Phone) WriteUpload(id string, payload []byte, asset *secure.AssetDescri
 	return name, err
 }
 
+// WriteChatAttachment writes a chat_attachment record chatupload-<id>
+// (payload is the upload's JSON) with its sealed asset attached (nil sealed:
+// none), whatever holds the name.
+func (p *Phone) WriteChatAttachment(id string, payload []byte, asset *secure.AssetDescriptor, sealed []byte) (string, error) {
+	name := secure.RecordName(p.cfg.MetaKey, secure.ZoneRelay, "chatupload", id)
+	env, err := p.seal(name, secure.InnerFrame{Kind: "chat_attachment", ID: "chatupload-" + id, Asset: asset, Payload: payload})
+	if err != nil {
+		return "", err
+	}
+	if sealed == nil {
+		_, err = p.cfg.Transport.Write(p.zone, name, env, transport.Expect{Mode: transport.ExpectNone})
+		return name, err
+	}
+	_, err = p.cfg.Transport.WriteWithAsset(p.zone, name, env, sealed, transport.Expect{Mode: transport.ExpectNone})
+	return name, err
+}
+
 // SendLegacy writes a as today's phones do: no action_seq, record
 // action-<id>. It returns the wire name.
 func (p *Phone) SendLegacy(a wire.ActionRequest) (string, error) {
@@ -521,6 +541,16 @@ func (p *Phone) Sync() (int, error) {
 				}
 				id, _ := m["id"].(string)
 				p.UploadEchoes[id] = m
+			case "chat_attachment":
+				var m map[string]any
+				if err := json.Unmarshal(f.Payload, &m); err != nil {
+					return n, fmt.Errorf("hubtest: unreadable chat attachment echo: %w", err)
+				}
+				if p.ChatUploadEchoes == nil {
+					p.ChatUploadEchoes = map[string]map[string]any{}
+				}
+				id, _ := m["upload_id"].(string)
+				p.ChatUploadEchoes[id] = m
 			case "control":
 				if err := p.onControl(rec, f); err != nil {
 					return n, err
@@ -851,6 +881,17 @@ func FromLink(l wire.LinkPayload, f Records, clock func() time.Time) (*Phone, er
 	return p, nil
 }
 
+// UseLink points the phone's next Hello at link code l of the same hub (the
+// phone scanning another code with the same device keys).
+func (p *Phone) UseLink(l wire.LinkPayload) error {
+	nonce, err := base64.RawURLEncoding.DecodeString(l.Nonce)
+	if err != nil {
+		return fmt.Errorf("hubtest: link nonce: %w", err)
+	}
+	p.nonce = nonce
+	return nil
+}
+
 // voucher is a phone record store that can vouch for a hub on the relay
 // (RelayStore).
 type voucher interface {
@@ -880,13 +921,16 @@ func (p *Phone) HelloName() string { return "hello-" + p.id.String() }
 
 // Hello writes the phone's hello into zone (a pairing slot's pair/<slot>):
 // its device payload and keys sealed to hub_kx under the link nonce, signed,
-// naming its own relay device id.
+// naming its own relay device id with its proof in the device data (#2387:
+// the relay_auth key's signature for this hub and device).
 func (p *Phone) Hello(zone string) error {
 	b64 := base64.RawURLEncoding
 	h := wire.DeviceHello{
 		Device: wire.DevicePayload{
 			DeviceID: p.id.String(), Name: "Test Phone", Model: "iPhone18,1", AppVersion: "0.0.0-test",
 			Scope: wire.ScopePrivate, StartSessions: true, UpdatedAt: wire.Time{Time: p.cfg.Clock()},
+			RelayDeviceID: p.relayID, RelayAuthPub: b64.EncodeToString(p.sig.Public().(ed25519.PublicKey)),
+			RelayIDSig: b64.EncodeToString(ed25519.Sign(p.sig, link.RelayIDProofMessage(p.cfg.Hub, p.id, p.relayID))),
 		},
 		SigningKey:    b64.EncodeToString(p.sig.Public().(ed25519.PublicKey)),
 		AgreementKey:  b64.EncodeToString(p.kx.PublicKey().Bytes()),

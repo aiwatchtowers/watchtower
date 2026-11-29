@@ -21,6 +21,20 @@ package enum TerminalSessionQueryError: LocalizedError, Equatable {
 package enum TerminalSessionQueries {
     private static let now = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
+    /// A `TerminalSession` read's columns: the row, plus its automation
+    /// run's trigger (`automationRunTrigger`) and whether that run was
+    /// claimed (`automationRunClaimed`: out of the queue with a start time,
+    /// and not the paused hold's cancel; Go `sessionstart.runClaimed`) for
+    /// the origin its agent and its AI title carry. `table` is the row's
+    /// table name or alias.
+    package static func sessionColumns(_ table: String = "terminal_sessions") -> String {
+        let run = "FROM automation_runs r WHERE r.id = \(table).automation_run_id"
+        let claimed = "r.status <> 'queued' AND r.started_at IS NOT NULL "
+            + "AND NOT (r.status = 'cancelled' AND r.error = '\(CLIRunnerError.backgroundAIPausedText)')"
+        return "\(table).*, (SELECT r.trigger \(run)) AS automation_run_trigger, "
+            + "(SELECT \(claimed) \(run)) AS automation_run_claimed"
+    }
+
     package struct NewSession: Sendable {
         package var projectID: Int64?
         package var kind: TerminalSession.Kind
@@ -36,6 +50,10 @@ package enum TerminalSessionQueries {
         package var worktreeBase: String?
         /// The automation run starting this session (00122); nil = the owner.
         package var automationRunID: Int64?
+        /// The workbench folder (00209). nil on a workbench row = its home
+        /// folder: this insert is the no-CLI fallback, which only ever starts
+        /// in the home folder (`workbench session start` places every other).
+        package var workbenchFolderID: Int64?
 
         package init(
             projectID: Int64?,
@@ -46,7 +64,8 @@ package enum TerminalSessionQueries {
             claudeSessionID: String? = nil,
             worktreeBranch: String? = nil,
             worktreeBase: String? = nil,
-            automationRunID: Int64? = nil
+            automationRunID: Int64? = nil,
+            workbenchFolderID: Int64? = nil
         ) {
             self.projectID = projectID
             self.kind = kind
@@ -57,26 +76,33 @@ package enum TerminalSessionQueries {
             self.worktreeBranch = worktreeBranch
             self.worktreeBase = worktreeBase
             self.automationRunID = automationRunID
+            self.workbenchFolderID = workbenchFolderID
         }
     }
 
     /// Throws `missingSessionID` for a row of an agent whose id the app
     /// chooses (`AgentSessionCaps.appSessionID`: Claude Code) without one
     /// (the schema's CHECK would reject a NULL one; an empty one too, here).
+    /// A workbench row records its folder (00209): the given one, else the
+    /// home folder; a standalone terminal none.
     package static func create(_ db: Database, _ new: NewSession) throws -> TerminalSession {
         if new.kind.agent?.session.caps.appSessionID == true, new.claudeSessionID?.isEmpty ?? true {
             throw TerminalSessionQueryError.missingSessionID
+        }
+        var folderID = new.workbenchFolderID
+        if folderID == nil, let projectID = new.projectID {
+            folderID = try WorkbenchFolderQueries.homeFolderID(db, workbenchID: projectID)
         }
         try db.execute(
             sql: """
                 INSERT INTO terminal_sessions
                     (project_id, kind, title, target_id, folder_path, claude_session_id,
-                     worktree_branch, worktree_base, automation_run_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     worktree_branch, worktree_base, automation_run_id, workbench_folder_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: [
                 new.projectID, new.kind.rawValue, new.title, new.targetID, new.folderPath,
-                new.claudeSessionID, new.worktreeBranch, new.worktreeBase, new.automationRunID
+                new.claudeSessionID, new.worktreeBranch, new.worktreeBase, new.automationRunID, folderID
             ]
         )
         let id = db.lastInsertedRowID
@@ -85,7 +111,7 @@ package enum TerminalSessionQueries {
     }
 
     package static func fetch(_ db: Database, id: Int64) throws -> TerminalSession? {
-        try TerminalSession.fetchOne(db, sql: "SELECT * FROM terminal_sessions WHERE id = ?", arguments: [id])
+        try TerminalSession.fetchOne(db, sql: "SELECT \(sessionColumns()) FROM terminal_sessions WHERE id = ?", arguments: [id])
     }
 
     /// Where a start Go runs (`workbench session start`, Go hub 3 Task 8)
@@ -129,7 +155,10 @@ package enum TerminalSessionQueries {
     package static func fetchForWorkbench(_ db: Database, projectID: Int64) throws -> [TerminalSession] {
         try TerminalSession.fetchAll(
             db,
-            sql: "SELECT * FROM terminal_sessions WHERE project_id = ? ORDER BY last_active_at DESC, id DESC",
+            sql: """
+                SELECT \(sessionColumns()) FROM terminal_sessions WHERE project_id = ? AND delete_requested_at IS NULL
+                ORDER BY last_active_at DESC, id DESC
+                """,
             arguments: [projectID]
         )
     }
@@ -139,14 +168,20 @@ package enum TerminalSessionQueries {
     package static func fetchAllWorkbenchSessions(_ db: Database) throws -> [TerminalSession] {
         try TerminalSession.fetchAll(
             db,
-            sql: "SELECT * FROM terminal_sessions WHERE project_id IS NOT NULL ORDER BY last_active_at DESC, id DESC"
+            sql: """
+                SELECT \(sessionColumns()) FROM terminal_sessions WHERE project_id IS NOT NULL AND delete_requested_at IS NULL
+                ORDER BY last_active_at DESC, id DESC
+                """
         )
     }
 
     package static func fetchStandalone(_ db: Database) throws -> [TerminalSession] {
         try TerminalSession.fetchAll(
             db,
-            sql: "SELECT * FROM terminal_sessions WHERE project_id IS NULL ORDER BY last_active_at DESC, id DESC"
+            sql: """
+                SELECT \(sessionColumns()) FROM terminal_sessions WHERE project_id IS NULL AND delete_requested_at IS NULL
+                ORDER BY last_active_at DESC, id DESC
+                """
         )
     }
 
@@ -181,7 +216,7 @@ package enum TerminalSessionQueries {
         let targets = try Row.fetchAll(db, sql: """
             SELECT l.session_id, l.target_id FROM terminal_session_targets l
             JOIN terminal_sessions s ON s.id = l.session_id
-            WHERE s.project_id = ? ORDER BY l.session_id, l.target_id
+            WHERE s.project_id = ? AND s.delete_requested_at IS NULL ORDER BY l.session_id, l.target_id
             """, arguments: [projectID])
         for row in targets {
             links[row["session_id"], default: SessionWorkLinks()].linkedTargetIDs.append(row["target_id"])
@@ -192,7 +227,7 @@ package enum TerminalSessionQueries {
                         THEN json_extract(s.agent_turns, '$.since') END AS run_start
             FROM terminal_session_worktrees w
             JOIN terminal_sessions s ON s.id = w.session_id
-            WHERE s.project_id = ? ORDER BY w.session_id, seen_at, w.root
+            WHERE s.project_id = ? AND s.delete_requested_at IS NULL ORDER BY w.session_id, seen_at, w.root
             """, arguments: [projectID])
         for row in worktrees {
             let id: Int64 = row["session_id"]
@@ -205,7 +240,10 @@ package enum TerminalSessionQueries {
     package static func fetchForTarget(_ db: Database, targetID: Int64) throws -> [TerminalSession] {
         try TerminalSession.fetchAll(
             db,
-            sql: "SELECT * FROM terminal_sessions WHERE target_id = ? ORDER BY last_active_at DESC, id DESC",
+            sql: """
+                SELECT \(sessionColumns()) FROM terminal_sessions WHERE target_id = ? AND delete_requested_at IS NULL
+                ORDER BY last_active_at DESC, id DESC
+                """,
             arguments: [targetID]
         )
     }
@@ -224,6 +262,13 @@ package enum TerminalSessionQueries {
         let cwdAt = try hasAgentCwd(db) ? "s.agent_cwd_at" : "NULL"
         let watchIssue = try hasColumn(db, "agent_watch_issue") ? "s.agent_watch_issue" : "NULL"
         let shells = try hasColumn(db, "agent_background_shells") ? "s.agent_background_shells" : "NULL"
+        // Migration 00209 brought both the sub-session link and session_messages.
+        let multiFolder = try hasColumn(db, "parent_session_id")
+        let parent = multiFolder ? "s.parent_session_id" : "NULL"
+        let inPrompt = multiFolder ? """
+            (SELECT COUNT(*) FROM session_messages m WHERE m.to_session_id = s.id AND m.state = 'delivered'
+             AND m.reason = '\(SessionMessage.typedNotSubmitted)' AND m.prompt_cleared_at IS NULL)
+            """ : "0"
         let open = OwnerAskQueries.notInSpecLoop("a")
         return try SessionAgentStateRow.fetchAll(
             db,
@@ -233,16 +278,21 @@ package enum TerminalSessionQueries {
                        s.agent_background, s.agent_background_at, \(shells) AS agent_background_shells,
                        s.chat_question, s.chat_question_at,
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
+                       \(parent) AS parent_session_id,
+                       \(inPrompt) AS prompt_messages,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,
                        (SELECT MIN(a.id) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open))
                            AS oldest_open_ask_id,
                        (SELECT COUNT(*) FROM owner_asks a
                         WHERE a.session_id = s.id AND a.status = 'open' AND \(open) AND a.kind = 'question') AS open_question_asks,
                        (SELECT COUNT(*) FROM owner_asks a
-                        WHERE a.session_id = s.id AND a.status = 'open' AND \(open) AND a.kind = 'review') AS open_review_asks
+                        WHERE a.session_id = s.id AND a.status = 'open' AND \(open) AND a.kind = 'review') AS open_review_asks,
+                       (SELECT COALESCE(MAX(sr.round), 0) FROM spec_reviews sr JOIN owner_asks a2 ON a2.id = sr.ask_id
+                        WHERE a2.session_id = s.id AND a2.status = 'open' AND sr.loop = 'author') AS spec_review_round
                 FROM terminal_sessions s
                 LEFT JOIN projects p ON p.id = s.project_id
-                WHERE (s.kind IN \(AgentKind.sqlKinds) AND s.project_id IS NOT NULL) OR s.id IN (\(marks))
+                WHERE s.delete_requested_at IS NULL
+                  AND ((s.kind IN \(AgentKind.sqlKinds) AND s.project_id IS NOT NULL) OR s.id IN (\(marks)))
                 ORDER BY s.id
                 """,
             arguments: StatementArguments(liveIDs)
@@ -272,7 +322,7 @@ package enum TerminalSessionQueries {
                        CASE WHEN json_valid(agent_turns) AND json_type(agent_turns, '$.since') = 'text'
                             THEN json_extract(agent_turns, '$.since') END AS run_start
                 FROM terminal_sessions
-                WHERE project_id = ? AND agent_cwd IS NOT NULL
+                WHERE project_id = ? AND agent_cwd IS NOT NULL AND delete_requested_at IS NULL
                 """,
             arguments: [projectID]
         )
@@ -412,5 +462,46 @@ package enum TerminalSessionQueries {
 
     package static func delete(_ db: Database, id: Int64) throws {
         try db.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [id])
+    }
+
+    // MARK: Deleting rows (board #1716, PROJ-17)
+
+    /// The rows the owner deleted whose background cleanup has not finished
+    /// (`delete_requested_at` set) — of workbench `projectID`, or of every
+    /// workbench with nil; oldest delete first. Only the background cleanup
+    /// and the finished group's Not fully cleaned rows read them.
+    package static func fetchDeleting(_ db: Database, projectID: Int64?) throws -> [TerminalSession] {
+        if let projectID {
+            return try TerminalSession.fetchAll(db, sql: """
+                SELECT \(sessionColumns()) FROM terminal_sessions WHERE project_id = ? AND delete_requested_at IS NOT NULL
+                ORDER BY delete_requested_at, id
+                """, arguments: [projectID])
+        }
+        return try TerminalSession.fetchAll(db, sql: """
+            SELECT \(sessionColumns()) FROM terminal_sessions WHERE project_id IS NOT NULL AND delete_requested_at IS NOT NULL
+            ORDER BY delete_requested_at, id
+            """)
+    }
+
+    /// Marks rows `ids` deleted when the Undo window ends (or at quit): they
+    /// leave every list and wait for their background cleanup. The Desktop
+    /// is the column's only writer. A row already marked keeps its moment.
+    package static func markDeleteRequested(_ db: Database, ids: [Int64], at: Date) throws {
+        let stamp = ISO8601DateFormatter().string(from: at)
+        for id in ids {
+            try db.execute(
+                sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ? AND delete_requested_at IS NULL",
+                arguments: [stamp, id]
+            )
+        }
+    }
+
+    /// Resume of a Not fully cleaned row: it is an ordinary finished session
+    /// again. A row with no delete request is left as it is.
+    package static func clearDeleteRequested(_ db: Database, id: Int64) throws {
+        try db.execute(
+            sql: "UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at IS NOT NULL",
+            arguments: [id]
+        )
     }
 }

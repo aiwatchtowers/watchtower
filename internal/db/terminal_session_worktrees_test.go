@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 const ledgerAt = "2026-10-12T12:00:00.000Z"
@@ -118,6 +119,58 @@ func TestWorkbenchSessionWorktrees_MapsRootsToTheWorkbenchSessions(t *testing.T)
 	}
 	if got := m["/tmp/example/other"]; len(got) != 1 || got[0] != b {
 		t.Fatalf("other owners = %v, want [%d]", got, b)
+	}
+}
+
+// TestSessionWorktreeOwners_EveryWorkbench (#2402, fix round 1): every
+// session that recorded a root, whatever its workbench, is its owner —
+// the repository pass protects a tree any recent session saw.
+func TestSessionWorktreeOwners_EveryWorkbench(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	a := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", agentStateUUID)
+	b := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", "1b6c1f7e-3c2a-4d5e-9f10-2a3b4c5d6e7f")
+	for _, r := range []struct {
+		id           int64
+		root, branch string
+	}{{a, "/tmp/example/wt", "feat/x"}, {a, "/tmp/example/wt", "feat/y"}, {b, "/tmp/example/wt", ""}} {
+		if _, err := d.RecordSessionWorktree(ctx, nil, r.id, r.root, r.branch, ledgerAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := d.SessionWorktreeOwners(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m["/tmp/example/wt"]; len(got) != 2 || got[0] != a || got[1] != b || len(m) != 1 {
+		t.Fatalf("owners = %v, want /tmp/example/wt → [%d %d]", m, a, b)
+	}
+}
+
+// TestSessionWorktreeOwnersOf_ScopedToTheRoots (#2414): the owners of the
+// named roots only, each session once, of any workbench.
+func TestSessionWorktreeOwnersOf_ScopedToTheRoots(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	a := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", agentStateUUID)
+	b := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", "1b6c1f7e-3c2a-4d5e-9f10-2a3b4c5d6e7f")
+	for _, r := range []struct {
+		id           int64
+		root, branch string
+	}{{a, "/tmp/example/wt", "feat/x"}, {a, "/tmp/example/wt/", "feat/y"}, {b, "/tmp/example/other", ""}} {
+		if _, err := d.RecordSessionWorktree(ctx, nil, r.id, r.root, r.branch, ledgerAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := d.SessionWorktreeOwnersOf(ctx, []string{"/tmp/example/wt", "/tmp/example/wt/"})
+	if err != nil || len(got) != 1 || got[0] != a {
+		t.Fatalf("owners = %v, %v, want [%d]", got, err, a)
+	}
+	if got, err := d.SessionWorktreeOwnersOf(ctx, []string{"/tmp/example/none"}); err != nil || got != nil {
+		t.Fatalf("none: %v, %v", got, err)
+	}
+	if got, err := d.SessionWorktreeOwnersOf(ctx, nil); err != nil || got != nil {
+		t.Fatalf("no roots: %v, %v", got, err)
 	}
 }
 
@@ -265,12 +318,24 @@ func TestListTerminalSessionActivity_EverySessionWithItsCwd(t *testing.T) {
 		t.Fatalf("ListTerminalSessionActivity = %+v, %v; want 2 rows", got, err)
 	}
 	want := TerminalSessionActivity{ID: inWB, WorkbenchID: wb, Title: "s", AgentCwd: "/tmp/example/wt",
-		AgentStateAt: ledgerAt, LastActiveAt: "2026-10-12T12:00:00Z", Finished: true}
+		AgentStateAt: ledgerAt, LastActiveAt: "2026-10-12T12:00:00Z", Finished: true,
+		Kind: "claude", Folder: "/tmp/acme"}
 	if got[0] != want {
 		t.Fatalf("row = %+v, want %+v", got[0], want)
 	}
-	if got[1].ID != standalone || got[1].WorkbenchID != 0 || got[1].AgentCwd != "" || got[1].AgentStateAt != "" || got[1].Finished {
+	if got[1].ID != standalone || got[1].WorkbenchID != 0 || got[1].AgentCwd != "" || got[1].AgentStateAt != "" ||
+		got[1].Finished || got[1].DeleteRequested || got[1].Kind != "shell" || got[1].Folder != "/tmp/acme" {
 		t.Fatalf("standalone row = %+v", got[1])
+	}
+	// By id, the same row (#2402 fix round 4: kind and folder too).
+	if one, ok, err := d.TerminalSessionActivityOf(ctx, standalone); err != nil || !ok || one != got[1] {
+		t.Fatalf("TerminalSessionActivityOf = %+v, %v, %v; want %+v", one, ok, err, got[1])
+	}
+	// A row being deleted is still listed, with the flag (ask #1389).
+	setDeleteRequestedForTest(t, d, inWB, ledgerAt)
+	got, err = d.ListTerminalSessionActivity(ctx)
+	if err != nil || len(got) != 2 || !got[0].DeleteRequested || got[1].DeleteRequested {
+		t.Fatalf("after the delete request = %+v, %v; want row %d flagged", got, err, inWB)
 	}
 }
 
@@ -386,5 +451,238 @@ func TestSessionWorktree_UpgradedRowWithNoLastAt(t *testing.T) {
 	}
 	if stale() {
 		t.Fatal("touched in this run: not stale")
+	}
+}
+
+// setDeleteRequestedForTest marks session id as deleting the way the Desktop,
+// the column's only writer, does (spec §4): Go has no writer of it.
+func setDeleteRequestedForTest(t *testing.T, d *DB, id int64, at string) {
+	t.Helper()
+	if _, err := d.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, at, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionAutoCleanupColumns(t *testing.T) {
+	d := openTestDB(t)
+	id := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", agentStateUUID)
+	var got sql.NullString
+	if err := d.QueryRow(`SELECT delete_requested_at FROM terminal_sessions WHERE id = ?`, id).Scan(&got); err != nil || got.Valid {
+		t.Fatalf("a new row's delete_requested_at = %v, %v; want NULL", got, err)
+	}
+	if at, err := d.TerminalDeleteRequestedAt(context.Background(), id); err != nil || at != "" {
+		t.Fatalf("TerminalDeleteRequestedAt of a new row = %q, %v; want \"\"", at, err)
+	}
+	setDeleteRequestedForTest(t, d, id, ledgerAt)
+	if err := d.QueryRow(`SELECT delete_requested_at FROM terminal_sessions WHERE id = ?`, id).Scan(&got); err != nil || got.String != ledgerAt {
+		t.Fatalf("delete_requested_at = %v, %v; want %s", got, err, ledgerAt)
+	}
+	if at, err := d.TerminalDeleteRequestedAt(context.Background(), id); err != nil || at != ledgerAt {
+		t.Fatalf("TerminalDeleteRequestedAt = %q, %v; want %s", at, err, ledgerAt)
+	}
+	if _, err := d.TerminalDeleteRequestedAt(context.Background(), id+100); !errors.Is(err, ErrTerminalSessionNotFound) {
+		t.Fatalf("TerminalDeleteRequestedAt of a missing row = %v; want ErrTerminalSessionNotFound", err)
+	}
+}
+
+// The ledger stays as it is on main (auto cleanup spec 2026-11-10 §6): cwd
+// sightings only, no source/kind columns. Every cwd-hook writer and reader
+// works on a freshly migrated database and sees the row — a leftover
+// source/kind reference would fail only at run time ("no such column"),
+// where the hook logs it and carries on.
+func TestSessionLedgerCwdWritersOnMigratedSchema(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	id := newAgentStateRow(t, d, wb, "claude", agentStateUUID)
+
+	var extra int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('terminal_session_worktrees')
+		WHERE name IN ('source', 'kind')`).Scan(&extra); err != nil || extra != 0 {
+		t.Fatalf("terminal_session_worktrees source/kind columns = %d, %v; the ledger keeps main's columns", extra, err)
+	}
+
+	const root, branch = "/tmp/example/wt", "feat/x"
+	if got, err := d.RecordSessionWorktree(ctx, nil, id, root, branch, ledgerAt); err != nil || !got {
+		t.Fatalf("RecordSessionWorktree = %v, %v; want recorded", got, err)
+	}
+	if has, _, full, err := d.HasSessionWorktree(ctx, id, root, branch); err != nil || !has || full {
+		t.Fatalf("HasSessionWorktree = has %v, full %v, %v; want has, not full", has, full, err)
+	}
+	if touched, err := d.TouchSessionWorktree(ctx, id, root, branch, "2026-10-12T13:00:00.000Z"); err != nil || !touched {
+		t.Fatalf("TouchSessionWorktree = %v, %v; want touched", touched, err)
+	}
+	ws, err := d.SessionWorktrees(ctx, id)
+	if err != nil || len(ws) != 1 || ws[0].Root != root || ws[0].Branch != branch {
+		t.Fatalf("SessionWorktrees = %+v, %v; want the one row", ws, err)
+	}
+	m, err := d.WorkbenchSessionWorktrees(ctx, wb)
+	if err != nil || len(m[root]) != 1 || m[root][0] != id {
+		t.Fatalf("WorkbenchSessionWorktrees = %v, %v; want %s → [%d]", m, err, root, id)
+	}
+}
+
+// endedFixture is a workbench with a way to add agent rows and set columns.
+type endedFixture struct {
+	t   *testing.T
+	d   *DB
+	wb  int64
+	now time.Time
+	n   int
+}
+
+func newEndedFixture(t *testing.T) *endedFixture {
+	t.Helper()
+	d := openTestDB(t)
+	return &endedFixture{t: t, d: d, wb: newTestWorkbench(t, d), now: time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)}
+}
+
+func (f *endedFixture) row(sql string, args ...any) int64 {
+	f.t.Helper()
+	f.n++
+	id := newAgentStateRow(f.t, f.d, f.wb, "claude", fmt.Sprintf("%08d-1111-4111-8111-111111111111", f.n))
+	if sql != "" {
+		if _, err := f.d.Exec(`UPDATE terminal_sessions SET `+sql+` WHERE id = ?`, append(args, id)...); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return id
+}
+
+func (f *endedFixture) list() []FinishedSessionForCleanup {
+	f.t.Helper()
+	got, err := f.d.EndedSessionsForCleanup(context.Background(), f.now.Add(-14*24*time.Hour), f.now.Add(-24*time.Hour))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return got
+}
+
+// TestFinishedSessionsForCleanup lists finished agent rows of a
+// workbench since the given time, not being deleted, never-cleaned first
+// (#2131).
+func TestFinishedSessionsForCleanup(t *testing.T) {
+	f := newEndedFixture(t)
+	cleaned := f.row(`finished_at = ?, cleanup_at = ?, cleanup_result = '{}'`,
+		AgentStateStamp(f.now.Add(-2*time.Hour)), AgentStateStamp(f.now.Add(-time.Hour)))
+	never := f.row(`finished_at = ?`, AgentStateStamp(f.now.Add(-3*time.Hour)))
+	f.row(`finished_at = ?`, AgentStateStamp(f.now.Add(-30*24*time.Hour)))
+	got := f.list()
+	if len(got) != 2 || got[0].SessionID != never || got[1].SessionID != cleaned {
+		t.Fatalf("got %+v", got)
+	}
+	if got[0].WorkbenchID != f.wb || !got[0].CleanupAt.IsZero() || got[0].Quiet ||
+		!got[0].FinishedAt.Equal(f.now.Add(-3*time.Hour)) || !got[0].EndedAt.Equal(got[0].FinishedAt) {
+		t.Fatalf("never-cleaned row %+v", got[0])
+	}
+	if !got[1].CleanupAt.Equal(f.now.Add(-time.Hour)) || got[1].CleanupResult != "{}" {
+		t.Fatalf("cleaned row %+v", got[1])
+	}
+}
+
+// TestEndedSessionsForCleanup_Quiet: a never-finished row idle for 24 h or
+// more is listed as quiet, ended at its newest activity of the three
+// columns (whatever their layouts); one active within 24 h is not.
+func TestEndedSessionsForCleanup_Quiet(t *testing.T) {
+	f := newEndedFixture(t)
+	quiet := f.row(`last_active_at = ?, agent_state_at = ?, closed_at = ?`,
+		f.now.Add(-60*time.Hour).Format(time.RFC3339), AgentStateStamp(f.now.Add(-30*time.Hour)),
+		f.now.Add(-50*time.Hour).Format(time.RFC3339))
+	f.row(`last_active_at = ?, agent_state_at = ?`, f.now.Add(-60*time.Hour).Format(time.RFC3339),
+		AgentStateStamp(f.now.Add(-time.Hour))) // a hook wrote an hour ago
+	f.row(`last_active_at = ?`, f.now.Add(-time.Hour).Format(time.RFC3339))
+	got := f.list()
+	if len(got) != 1 || got[0].SessionID != quiet || !got[0].Quiet || !got[0].FinishedAt.IsZero() ||
+		!got[0].EndedAt.Equal(f.now.Add(-30*time.Hour)) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// TestEndedSessionsForCleanup_QuietOutsideWindow: a quiet row whose last
+// activity is older than the window is not listed.
+func TestEndedSessionsForCleanup_QuietOutsideWindow(t *testing.T) {
+	f := newEndedFixture(t)
+	f.row(`last_active_at = ?`, f.now.Add(-20*24*time.Hour).Format(time.RFC3339))
+	if got := f.list(); len(got) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// TestEndedSessionsForCleanup_DeletingExcluded: a row with
+// delete_requested_at is the Desktop's, finished or quiet.
+func TestEndedSessionsForCleanup_DeletingExcluded(t *testing.T) {
+	f := newEndedFixture(t)
+	f.row(`finished_at = ?, delete_requested_at = ?`, AgentStateStamp(f.now), f.now.Format(time.RFC3339))
+	f.row(`last_active_at = ?, delete_requested_at = ?`, f.now.Add(-48*time.Hour).Format(time.RFC3339), f.now.Format(time.RFC3339))
+	if got := f.list(); len(got) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// TestEndedSessionsForCleanup_UnparsableStampSkipsTheRow: a stamp that does
+// not parse means the row is not known to have ended.
+func TestEndedSessionsForCleanup_UnparsableStampSkipsTheRow(t *testing.T) {
+	f := newEndedFixture(t)
+	f.row(`finished_at = 'garbage'`)
+	f.row(`last_active_at = 'garbage'`)
+	f.row(`last_active_at = ?, agent_state_at = 'garbage'`, f.now.Add(-48*time.Hour).Format(time.RFC3339))
+	f.row(`last_active_at = ?, closed_at = 'garbage'`, f.now.Add(-48*time.Hour).Format(time.RFC3339))
+	if got := f.list(); len(got) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// TestEndedSessionsForCleanup_WholeSecondAgentState: an old agent_state_at
+// written in whole seconds is a valid stamp for the listing, and
+// ParseActivityStamp (the rule the cleanup's re-check shares) reads it.
+func TestEndedSessionsForCleanup_WholeSecondAgentState(t *testing.T) {
+	f := newEndedFixture(t)
+	old := f.now.Add(-48 * time.Hour)
+	id := f.row(`last_active_at = ?, agent_state_at = ?`, old.Format(time.RFC3339), old.Format(time.RFC3339))
+	got := f.list()
+	if len(got) != 1 || got[0].SessionID != id || !got[0].Quiet || !got[0].EndedAt.Equal(old) {
+		t.Fatalf("got %+v", got)
+	}
+	for _, st := range []string{old.Format(time.RFC3339), AgentStateStamp(old)} {
+		if at, ok := ParseActivityStamp(st); !ok || !at.Equal(old) {
+			t.Fatalf("ParseActivityStamp(%q) = %v, %v", st, at, ok)
+		}
+	}
+	if _, ok := ParseActivityStamp("garbage"); ok {
+		t.Fatal("garbage parsed")
+	}
+}
+
+// TestEndedSessionsForCleanup_PrefilterKeepsEveryCandidate: the SQL prefilter
+// (first 19 characters against since) never drops a row Go would list, over
+// mixed stamp layouts and rows at the boundary; it drops the rows whose
+// every stamp is older than since.
+func TestEndedSessionsForCleanup_PrefilterKeepsEveryCandidate(t *testing.T) {
+	f := newEndedFixture(t)
+	since := f.now.Add(-14 * 24 * time.Hour)
+	quietBefore := f.now.Add(-24 * time.Hour)
+	whole := func(d time.Duration) string { return since.Add(d).Format(time.RFC3339) }
+	ms := func(d time.Duration) string { return AgentStateStamp(since.Add(d)) }
+	// since sits on a whole second; sub-second offsets probe the boundary.
+	want := map[int64]bool{}
+	keep := func(sql string, args ...any) { want[f.row(sql, args...)] = true }
+	keep(`last_active_at = ?`, whole(0))                                     // exactly since, whole seconds
+	keep(`last_active_at = ?, agent_state_at = ?`, whole(-time.Hour), ms(0)) // newest in milliseconds
+	keep(`last_active_at = ?, closed_at = ?`, whole(-time.Hour), whole(time.Second))
+	keep(`last_active_at = ?`, whole(time.Hour))
+	f.row(`last_active_at = ?`, whole(-time.Second)) // just before since
+	f.row(`last_active_at = ?, agent_state_at = ?`, whole(-time.Hour), ms(-time.Millisecond))
+	f.row(`last_active_at = ?, closed_at = ?`, whole(-48*time.Hour), whole(-time.Hour))
+	got, err := f.d.EndedSessionsForCleanup(context.Background(), since, quietBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d rows, want %d: %+v", len(got), len(want), got)
+	}
+	for _, g := range got {
+		if !want[g.SessionID] {
+			t.Fatalf("unexpected row %+v", g)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"watchtower/internal/config"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/claudesession"
@@ -53,6 +54,12 @@ var claudeHookSpecs = []HookSpec{
 	// own DB wait well under this timeout and always exits 0.
 	{Event: "PreToolUse", Subcommand: "workbench ask-guard --workbench",
 		Flags: " --pre-tool-use", TimeoutSec: 5, Matcher: "AskUserQuestion"},
+	// The Watchman guard (spec 2026-11-16-watchman-design §5 item 3,
+	// WATCHMAN-05): every tool call of a session handed to Watchman is
+	// checked against the hard limits. Its own group with matcher "*", beside
+	// the ask tool block and the state hook. `workbench watchman-guard`
+	// bounds its own DB wait well under this timeout and always exits 0.
+	{Event: "PreToolUse", Subcommand: "workbench watchman-guard --workbench", TimeoutSec: 5, Matcher: "*"},
 	// The synchronous PermissionRequest hook that holds a permission dialog
 	// open for an answer from the phone (#517). 86400 s holds past the 600 s
 	// default (probe on Claude Code 2.1.302).
@@ -73,7 +80,18 @@ var claudeHookSpecs = []HookSpec{
 	// (board #988, ask #525).
 	withMatcher(claudeStateHook("PreToolUse"), "*"),
 	claudeStateHook("PostToolUseFailure"),
+	// The outside-bench detection (spec 2026-11-18 §6.7): a synchronous
+	// PostToolUse entry of its own, beside the silent state hook, that counts
+	// the tool's path arguments outside the bench and adds a context line on
+	// the third touch of one repository. `workbench outside-touch` bounds its
+	// one write well under this timeout and always exits 0.
+	{Event: "PostToolUse", Subcommand: "workbench outside-touch --workbench", TimeoutSec: 5,
+		Matcher: OutsideTouchMatcher},
 }
+
+// OutsideTouchMatcher is the tools whose path arguments the outside-bench
+// hook reads (spec 2026-11-18 §6.7) — never Bash.
+const OutsideTouchMatcher = "Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep"
 
 func withMatcher(spec HookSpec, matcher string) HookSpec {
 	spec.Matcher = matcher
@@ -135,13 +153,15 @@ func (claudeAdapter) Caps() Caps {
 		FailureSignal: SignalHook, InterruptSignal: SignalHook,
 		IdleSignal: true, PermissionWait: true, MidturnInput: true, PhoneInput: true, Elicitation: true,
 		RegistryProbe: true, SubagentFeed: true, Analytics: true, BackgroundTasks: true,
-		AppSessionID: true, AnalyticsContext: true,
+		AppSessionID: true, AnalyticsContext: true, ClaudeSessionFiles: true,
 	}
 }
 
 func (claudeAdapter) WireAgent() string { return "claude_code" }
 
 func (claudeAdapter) ComposerNewline() []byte { return nil }
+
+func (claudeAdapter) ComposerExactBackspace() bool { return true }
 
 // LaunchCommand: `exec claude` with the app's id, `--resume` for a resume.
 // A first prompt travels in FirstPromptEnv: /bin/sh reads it whatever the
@@ -197,10 +217,19 @@ func (t claudeTranscript) ImportFile() (string, bool) {
 	return path, err == nil
 }
 
+// ChildImportFile: no child rollouts; Claude sub-agents are listed by folder.
+func (claudeTranscript) ChildImportFile(string, []string) (string, bool, error) {
+	return "", false, nil
+}
+
 func (claudeTranscript) Open(path string) (io.ReadCloser, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false, err
 	}
 	return f, false, nil
+}
+
+func (claudeAdapter) Binary(cfg *config.Config, f Finders) (string, string) {
+	return resolveBinary(cfg.ClaudePath, func() (string, error) { return f.Claude(), nil }), "claude"
 }

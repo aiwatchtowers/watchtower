@@ -175,6 +175,7 @@ For any question about how Watchtower works, search the user guide first: search
 Start here
 - Your first week (start/first-week.md)
 - Set up Watchtower (start/setup.md)
+- Set up Watchtower for your company (start/company-setup.md)
 
 How Watchtower works
 - How Watchtower works (concepts/how-watchtower-works.md)
@@ -227,10 +228,12 @@ Workbench
 - Workbench (features/workbench/README.md)
 - Board and targets (features/workbench/board-and-targets.md)
 - Sessions (features/workbench/sessions.md)
+- Folders and sub-sessions (features/workbench/folders.md)
 - Workchat (features/workbench/workchat.md)
 - Session report and analytics (features/workbench/session-report.md)
 - Updates and quitting (features/workbench/updates-and-quitting.md)
 - Asks (features/workbench/asks.md)
+- The ask guard (features/workbench/ask-guard.md)
 - Code viewer (features/workbench/code-viewer.md)
 - Switching branches (features/workbench/branches.md)
 - Worktrees and cleanup (features/workbench/worktrees-and-cleanup.md)
@@ -244,6 +247,8 @@ Workbench
 - Codex (features/workbench/codex.md)
 - Agent analytics (features/agent-analytics.md)
 - Agent coach (features/agent-coach.md)
+- Tuning session (features/tuning-session.md)
+- Watchman (features/watchman.md)
 
 Automations & AI
 - Chats (features/ai-chat.md)
@@ -267,8 +272,10 @@ Meetings & calendar
 - Voice dictation (features/voice-dictation.md)
 
 Apps & integration
+- Slack Full through your workspace's app (features/slack-full.md)
 - iPhone (features/iphone.md)
 - iPhone: permission prompts and interrupts (features/iphone-agent-prompts.md)
+- iPhone: AI chat (features/iphone-chat.md)
 - iPhone: the workchat (features/iphone-workbench.md)
 - iPhone: changes that are not delivered (features/iphone-not-delivered.md)
 - iPhone: work alerts (features/iphone-alerts.md)
@@ -276,6 +283,23 @@ Apps & integration
 - Headless host (features/headless-host.md)
 - Menu bar and updates (features/menu-bar-and-updates.md)
 - Claude Code integration (features/claude-code-integration.md)
+
+Connect with an agent
+- Connect with an agent (features/connect-with-an-agent.md)
+- Connect Slack with the assistant (connect/slack.md)
+- Connect Google with the assistant (connect/google.md)
+- Connect mail with the assistant (connect/mail.md)
+- Connect a calendar with the assistant (connect/calendar.md)
+- Connect Jira with the assistant (connect/jira.md)
+- Connect Confluence with the assistant (connect/confluence.md)
+- Connect Linear with the assistant (connect/linear.md)
+- Connect a Quick Connection with the assistant (connect/quick-connections.md)
+- Connect your own Google project with the assistant (connect/own-google-project.md)
+- Set up your company's Slack app with the assistant (connect/company-slack.md)
+- Set up your company's Google app with the assistant (connect/company-google.md)
+- Set up your company's Atlassian app with the assistant (connect/company-atlassian.md)
+- Set up your company's Linear app with the assistant (connect/company-linear.md)
+- Set up your company's Microsoft 365 app with the assistant (connect/company-microsoft.md)
 
 Reference
 - Settings (reference/settings.md)

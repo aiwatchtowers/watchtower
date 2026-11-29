@@ -18,6 +18,12 @@ struct CleanupScreenState: Equatable {
     /// The keys the screen's last apply sent: only those count as kept in
     /// the result bar (`CleanupScreenModel.resultText`). Empty after a plan.
     var sentKeys: Set<String> = []
+    /// The ticks the owner confirmed for the screen's last apply: **Retry**
+    /// sends only those (still ticked), never a tick made since.
+    var confirmedTicks: Set<String> = []
+    /// **Retry** found a ticked leftover the owner never confirmed: the
+    /// screen asks again instead (the view opens the confirmation).
+    var needsConfirmation = false
     /// The ended apply run whose kept rows were last unfolded for the owner.
     var keptUnfoldedRun: Int?
 }
@@ -120,30 +126,72 @@ extension WorkbenchesViewModel {
     }
 
     /// The result bar's **Retry**: after a failed apply, a new apply of the
-    /// rows still ticked (it re-plans first, as every apply does); after a
-    /// failed plan, a new plan (the rows already listed stay until it
-    /// lists its own, ask #631).
+    /// rows the owner confirmed for it (it re-plans first, as every apply
+    /// does) — but when the ticks changed since that confirmation (a row
+    /// ticked since, of any kind, or none of the confirmed ones still
+    /// ticked) the confirmation opens again instead: nothing goes that the
+    /// owner did not confirm, and Retry is never a silent no-op. After a
+    /// failed plan, a new plan (the rows already listed stay until it lists
+    /// its own, ask #631).
     func retryCleanup(projectID: Int64) {
         guard let state = cleanupScreens[projectID], let center = sessionCleanup,
               case .failed = center.cleanupPhase(for: state.scope) else { return }
+        cleanupScreens[projectID]?.needsConfirmation = false
         // Every plan empties `sentKeys` and every apply fills it, so an
         // empty set means the failed run was a plan.
         if state.sentKeys.isEmpty {
             refreshCleanup(projectID: projectID)
-        } else {
-            Task { await self.applyCleanupScreen(projectID: projectID) }
+            return
         }
+        let live = cleanupScreenModel(projectID: projectID)?.liveTicks(state.ticks) ?? []
+        // Nothing ticked: nothing to confirm or send (Retry is disabled then).
+        guard !live.isEmpty else { return }
+        let confirmed = live.intersection(state.confirmedTicks)
+        guard !confirmed.isEmpty, live.subtracting(state.confirmedTicks).isEmpty else {
+            cleanupScreens[projectID]?.needsConfirmation = true
+            return
+        }
+        Task { await self.applyCleanupScreen(projectID: projectID, ticks: confirmed) }
+    }
+
+    /// The **Leftovers** filter goes back to **All** once the screen's plan
+    /// lists no leftover (its segment is gone): run when the screen
+    /// appears and on every update of its run.
+    /// A cheap check over the run's items (no screen model is built per
+    /// streamed update): the same rows `CleanupScreenModel.hasLeftovers` sees.
+    func normalizeCleanupFilters(projectID: Int64) {
+        guard cleanupScreens[projectID]?.filters.kind == .leftovers,
+              let items = cleanupScreenProgress(projectID: projectID)?.items,
+              !items.contains(where: { $0.kind == .leftover && !$0.done }) else { return }
+        cleanupScreens[projectID]?.filters.kind = .all
+    }
+
+    /// **Retry** can act: after a failed plan always; after a failed apply
+    /// only while a row is ticked (with none it would ask to remove
+    /// nothing). `liveTicks`: the rendered model's live selection
+    /// (`CleanupScreenModel.liveTicks`), so no second model is built.
+    func canRetryCleanup(projectID: Int64, liveTicks: Set<String>) -> Bool {
+        guard let state = cleanupScreens[projectID] else { return false }
+        return state.sentKeys.isEmpty || !liveTicks.isEmpty
+    }
+
+    /// The confirmation Retry asked for, taken once by the screen (on
+    /// appear or when it is set), so the flag never sticks.
+    func takeCleanupConfirmationRequest(projectID: Int64) -> Bool {
+        guard cleanupScreens[projectID]?.needsConfirmation == true else { return false }
+        cleanupScreens[projectID]?.needsConfirmation = false
+        return true
     }
 
     /// False while any cleanup apply of the workbench runs — the screen's,
-    /// of either scope, or Delete and Clean Up's: Refresh and Clean Up…
+    /// of either scope, or a placed session's: Refresh and Clean Up…
     /// are disabled then ("Another cleanup is running").
     func canRefreshCleanup(projectID: Int64) -> Bool {
         sessionCleanup != nil && !cleanupApplyRuns(projectID: projectID)
     }
 
     /// Clean Up… and Refresh wait for a cleanup apply that is not the
-    /// screen's own on the scope it shows — a Delete and Clean Up, or the
+    /// screen's own on the scope it shows — a placed session's, or the
     /// screen's apply of the other scope: the footer says "Another cleanup
     /// is running" then.
     func cleanupBlockedByAnotherRun(projectID: Int64) -> Bool {
@@ -151,18 +199,12 @@ extension WorkbenchesViewModel {
         return sweepRunScopes[projectID] != cleanupScreens[projectID]?.scope
     }
 
-    /// True while a cleanup apply of workbench `projectID` runs: the Delete
-    /// dialog's **Delete and Clean Up** waits (Delete Only does not).
-    func deleteAndCleanUpBlocked(projectID: Int64) -> Bool {
-        cleanupApplyRuns(projectID: projectID)
-    }
-
-    /// Whether a cleanup apply of workbench `projectID` runs: the center's,
-    /// the screen's, or a Delete and Clean Up still closing its terminal or
-    /// re-planning before its apply starts.
+    /// Whether a cleanup apply of workbench `projectID` runs: the center's
+    /// (a placed session's) or the screen's. A background cleanup of a
+    /// deleted session (board #1716) is not one: the screen's apply waits
+    /// for its slot instead of being refused.
     func cleanupApplyRuns(projectID: Int64) -> Bool {
         sessionCleanup?.isApplying(workbenchID: projectID) == true || sweepRuns[projectID] != nil
-            || cleanupRunWorkbenches.values.contains(projectID)
     }
 
     /// True while a row of the screen's plan still waits for its check:
@@ -195,20 +237,26 @@ extension WorkbenchesViewModel {
     /// phase is forgotten. True when nothing failed; false, with nothing
     /// launched, when nothing is ticked, a row is still being checked or a
     /// cleanup apply of the workbench already runs.
+    /// `ticks`: Retry's confirmed ticks in place of the screen's.
     @discardableResult
-    func applyCleanupScreen(projectID: Int64) async -> Bool {
+    func applyCleanupScreen(projectID: Int64, ticks: Set<String>? = nil) async -> Bool {
         guard let state = cleanupScreens[projectID], let center = sessionCleanup,
               canRefreshCleanup(projectID: projectID), !cleanupStillChecking(projectID: projectID),
               let model = cleanupScreenModel(projectID: projectID) else { return false }
-        let keys = model.applyKeys(for: model.liveTicks(state.ticks))
+        let confirmed = model.liveTicks(ticks ?? state.ticks)
+        let keys = model.applyKeys(for: confirmed)
         guard !keys.isEmpty else { return false }
         var title = ""
         if case let .session(sessionID) = state.scope {
-            guard !cleaningUpSessions.contains(sessionID) else { return false }
+            // Nor on a deleted row whose background cleanup is queued or runs,
+            // or one a Resume or Delete Anyway is changing (board #1716).
+            guard !cleaningUpSessions.contains(sessionID), !closedForCleanup.contains(sessionID),
+                  !autoCleanupBusy.contains(sessionID) else { return false }
             cleaningUpSessions.insert(sessionID)
             title = sessions.first { $0.id == sessionID }?.title ?? "the session"
         }
         cleanupScreens[projectID]?.sentKeys = Set(keys)
+        cleanupScreens[projectID]?.confirmedTicks = confirmed
         cleanupScreens[projectID]?.resultDismissed = false
         let apply = center.startStreamedApply(state.scope, workbenchID: projectID, items: keys)
         let run = Task {
@@ -306,8 +354,8 @@ extension WorkbenchesViewModel {
         let run = center.startStreamedPlan(.workbench(projectID), workbenchID: projectID)
         // A stalled plan (a read blocked on a dead mount) never holds the
         // one slot for longer than the limit.
-        let watchdog = Task { [limit = cleanupHintTimeLimit] in
-            try? await Task.sleep(for: limit)
+        let watchdog = Task { [limit = cleanupHintTimeLimit, sleep = cleanupHintLimitSleep] in
+            try? await sleep(limit)
             if !Task.isCancelled { run.cancel() }
         }
         defer { watchdog.cancel() }

@@ -78,6 +78,99 @@ func (h *hubRuntime) shares() (transport.Shares, bool) {
 	return s, ok
 }
 
+// cloudKitCodes reports whether a link code is a CloudKit one — the hub's
+// active transport is CloudKit (a desktop host's switch on CloudKit, or a
+// CloudKit hub) — and the shares it is issued over; ok is false when such a
+// hub has no shares (no code then: a relay code would link the phone where
+// the hub does not publish). The active transport can change before the
+// code is stored; that code is then the one the phone is answered on
+// (accepted: a switch takes a person and minutes).
+func (h *hubRuntime) cloudKitCodes() (s transport.Shares, cloudKit, ok bool) {
+	if h.tr.Kind() != transport.KindCloudKit {
+		return nil, false, false
+	}
+	s, ok = h.shares()
+	return s, true, ok
+}
+
+// pairCloudKit issues a CloudKit code for the pairing stream token
+// (link.Center.IssueCloudKitFor, which emits the qr and waiting events as
+// IssueFor does) and runs a pass at once
+// for the phone's hello. A refusal is answered with its class (LinkErrClass:
+// no_icloud, icloud_unreachable, icloud_changed, else failed); a hub stopping
+// meanwhile answers hub_off. The refusal's error is returned with it
+// (supervisor.pair may answer a relay code instead: relayCodeFallback).
+// Called off hubMu with the hub held by its wait group.
+func (h *hubRuntime) pairCloudKit(s transport.Shares, token string) (ControlAnswer, string, error) {
+	ctx, cancel := context.WithTimeout(h.ctx, opTimeout)
+	defer cancel()
+	p, _, err := h.center.IssueCloudKitFor(ctx, s, token)
+	if err != nil {
+		class := LinkErrClass(err)
+		if h.ctx.Err() != nil {
+			class = ErrClassHubOff
+		}
+		log.Printf("hub: CloudKit code not issued (%s, %s)", class, errClass(err))
+		return ControlAnswer{Error: class}, "", err
+	}
+	h.kick(h.passKick)
+	return ControlAnswer{OK: true}, p.Nonce, nil
+}
+
+// relayCodeFallback: a CloudKit code refused with err gives way to a relay
+// code (iCloud is not needed for linking) — only when the hub's relay is
+// connected now (relayConnected), and only when iCloud is really unusable:
+// the bridge answered with an account that refuses linking, or the account
+// or the Mac's iCloud user (ErrOwnerUnknown) could not be read although the
+// bridge is past its start (iCloudStarting: it never launched, waits to
+// restart, or runs past the grace). Such a read inside the grace, an account
+// change and any other failure keep their refusal, so the Mac still says
+// what is wrong with iCloud, or to try again.
+func (h *hubRuntime) relayCodeFallback(err error) bool {
+	if !h.relayConnected() {
+		return false
+	}
+	if errors.Is(err, link.ErrOwnerUnknown) {
+		return !h.iCloudStarting()
+	}
+	var ae *link.AccountError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	return ae.Account != link.AccountUnreadable || !h.iCloudStarting()
+}
+
+// relayConnected: the hub has a relay and it is connected now — by the
+// transport's own live state when it reports one (connectedReporter, the
+// hosted relay), else connected once by the link upkeep (relDown false).
+func (h *hubRuntime) relayConnected() bool {
+	if h.rel == nil {
+		return false
+	}
+	if c, ok := h.rel.(connectedReporter); ok {
+		return c.Connected()
+	}
+	return !h.relDown.Load()
+}
+
+// abandonCode closes, in the background, the link of the CloudKit code
+// nonce a pairing stream issued, once that stream ended (the sheet closed,
+// the CLI stopped) — only while that code is still the one on screen
+// (link.Center.CloseCode): waiting phones read not_confirmed and the
+// shares' public URLs close now, not at the code's expiry. Called with the
+// supervisor's hubMu read-held.
+func (h *hubRuntime) abandonCode(nonce string) {
+	s, ok := h.shares()
+	if !ok {
+		return
+	}
+	h.inBackground(func(ctx context.Context) {
+		if err := h.center.CloseCode(ctx, s, nonce, link.CloseSheetClosed); err != nil {
+			log.Printf("hub: closing an abandoned code's link failed (%s): retried", errClass(err))
+		}
+	})
+}
+
 // passTickEvery is the worker's pass ticker: Options.passEvery on the hosted
 // relay (live events, a backstop only), CloudKitActivePass on CloudKit, where
 // each tick asks the cadence whether a pass is due.
@@ -92,15 +185,18 @@ func (h *hubRuntime) passTickEvery() time.Duration {
 // runs when the cadence has one due, elsewhere every tick.
 func (h *hubRuntime) passTick(ctx context.Context) {
 	now := h.sup.o.Clock()
+	h.laneMu.Lock()
+	last := h.lastPass
+	h.laneMu.Unlock()
 	switch {
 	case h.tr.Kind() == transport.KindCloudKit:
-		if !cloudKitPassDue(now, h.lastPass, h.touched(), h.center.LinkUrgent()) {
+		if !cloudKitPassDue(now, last, h.touched(), h.center.LinkUrgent()) {
 			return
 		}
 	case h.sw != nil:
 		// A desktop host on the relay: the relay's backstop cadence on
 		// the CloudKit ticker.
-		if !h.lastPass.IsZero() && now.Sub(h.lastPass) < h.sup.o.passEvery-CloudKitActivePass/2 {
+		if !last.IsZero() && now.Sub(last) < h.sup.o.passEvery-CloudKitActivePass/2 {
 			return
 		}
 	}
@@ -108,17 +204,41 @@ func (h *hubRuntime) passTick(ctx context.Context) {
 }
 
 // cloudKitStart closes, once at start, a CloudKit link an earlier run left
-// open (a crash with the QR on screen): CloseLink(CloseRestart), which
-// sweeps only when the sweep is marked pending (worker only).
+// open (a crash with the QR on screen): link.Center.CloseOnStart, which
+// sweeps only when the sweep is marked pending, refuses only the earlier
+// run's waiting requests (no pair event) and leaves alone a code this run already issued
+// (a pair can come before the worker gets here); a failure schedules a
+// deferred sweep (worker only).
 func (h *hubRuntime) cloudKitStart(ctx context.Context) {
 	s, ok := h.shares()
 	if !ok {
+		h.center.SkipStartClose() // no CloudKit link to close: keep no own codes
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	if err := h.center.CloseLink(ctx, s, link.CloseRestart); err != nil {
+	if err := h.center.CloseOnStart(ctx, s); err != nil {
 		log.Printf("hub: closing the link an earlier run left open failed (%s): retried", errClass(err))
+	}
+}
+
+// stopCloseTimeout bounds the stop's close of a CloudKit code's link.
+const stopCloseTimeout = 10 * time.Second
+
+// cloudKitStop closes, at stop while the bridge still runs, the link of a
+// CloudKit code still on screen (link.Center.CloseOnStop), so the shares'
+// public URLs do not outlive the hub. Best effort and bounded: a failure,
+// and the participants' sweep, are left to the next start's close. No share
+// call when no code is open.
+func (h *hubRuntime) cloudKitStop() {
+	s, ok := h.shares()
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stopCloseTimeout)
+	defer cancel()
+	if err := h.center.CloseOnStop(ctx, s); err != nil {
+		log.Printf("hub: closing the link at stop failed (%s): closed at the next start", errClass(err))
 	}
 }
 
@@ -160,8 +280,7 @@ func (h *hubRuntime) cloudKitEvent(ctx context.Context, ev transport.Event) bool
 			}
 		}
 		return true
-	case ev.PullNow:
-		h.setUnreachable(false)
+	case ev.PullNow: // reachable again: noted by the event lane (noteReach)
 		h.publishSoon(slices.UrgentKinds...)
 		h.kick(h.linkKick)
 		h.pass(ctx)
@@ -199,16 +318,29 @@ func (h *hubRuntime) removePhone(device string) error {
 	return nil
 }
 
-// afterConfirm closes the CloudKit link in the background once a confirm
-// linked device (CloseUsed): the public link closes now, the participants
-// after the answer grace. A failure keeps the sweep pending (retried by
-// SweepShares, and by the next start's restart close).
-func (h *hubRuntime) afterConfirm(device string) {
+// afterConfirm follows the owner's answer for device; linkedNow is whether
+// this answer linked it (a refusal, or an expired or used code, did not).
+// A link asks the switcher for its relay-link check at once (a phone that
+// linked over a Relay pairing slot and pays moves a CloudKit hub to the
+// relay now, not at the check's next NoPayerPoll). While device is linked,
+// the CloudKit link closes in the background (CloseUsed): the public link
+// closes now, the participants after the answer grace. A failure keeps the
+// sweep pending (retried by SweepShares, and by the next start's restart
+// close).
+func (h *hubRuntime) afterConfirm(device string, linkedNow bool) {
+	if linkedNow && h.sw != nil {
+		h.sw.RelayLinkSoon()
+	}
 	s, ok := h.shares()
 	if !ok {
 		return
 	}
-	if _, linked, err := h.st.Device(device); err != nil || !linked {
+	_, linked, err := h.st.Device(device)
+	if err != nil {
+		log.Printf("hub: reading the phone after a confirm failed (%s): the link stays open", errClass(err))
+		return
+	}
+	if !linked {
 		return
 	}
 	h.inBackground(func(ctx context.Context) {

@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -14,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/connectplay"
+	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/tools"
@@ -305,17 +309,30 @@ func TestMCP_SurfaceFlagAcceptsAutomationEditor(t *testing.T) {
 }
 
 // Any surface value other than main, target, automation (the P6 agent()
-// server, routed to mcpAutomationOptions) and automation_editor is refused
-// before a server starts.
+// server, routed to mcpAutomationOptions), and automation_editor is
+// refused before a server starts.
 func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
 	database := openMCPTestDB(t)
 	mcpFlagChat = true
-	for _, surface := range []string{"x", "automation_edit"} {
+	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be main, target, automation or automation_editor", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor (or automation for an automation run's agent)", surface)
+	}
+}
+
+// No chat surface applies directly: DirectApply belongs to the workbench
+// server (DEV-06), so a chat's write tools always wait for the owner's card.
+func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
+	for _, surface := range tools.ChatSurfaces() {
+		resetMCPFlags(t)
+		resetMCPChatBindingFlags(t)
+		mcpFlagChat, mcpFlagSurface = true, surface
+		b, err := mcpChatBinding("t1", nil)
+		require.NoError(t, err, surface)
+		assert.False(t, b.DirectApply, surface)
 	}
 }
 
@@ -375,4 +392,150 @@ func TestMCP_WorkbenchStillRunsRootSchemaFormatHook(t *testing.T) {
 	v.SetConfigFile(configPath)
 	require.NoError(t, v.ReadInConfig())
 	assert.Equal(t, db.CurrentSchemaFormat, v.GetInt("db.schema_format"), "rootCmd's ensureSchemaFormat must still run")
+}
+
+// `--connect` runs alone (spec §5.3): never next to --chat, --workbench,
+// --surface or the automation flags. --db-path, which both mount paths
+// append, is accepted and ignored.
+func TestMCPConnect_ExclusiveWithChat(t *testing.T) {
+	t.Setenv(connectwire.SocketEnv, "")
+	t.Setenv(connectwire.TokenEnv, "")
+	for _, extra := range [][]string{
+		{"--chat"}, {"--workbench", "7"}, {"--surface", "main"}, {"--automation-run", "3"},
+		{"--automation-tools", "a"}, {"--turn", "t1"}, {"--agent", "codex"},
+	} {
+		args := append([]string{"mcp", "--connect", "slack", "--db-path", "/nonexistent/db"}, extra...)
+		_, _, err := runRootCmd(t, []*cobra.Command{mcpCmd}, args...)
+		require.Error(t, err, extra)
+		assert.Contains(t, err.Error(), "--connect runs alone", extra)
+		assert.Contains(t, err.Error(), extra[0])
+	}
+
+	_, _, err := runRootCmd(t, []*cobra.Command{mcpCmd}, "mcp", "--connect", "slack", "--db-path", "/nonexistent/db")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "runs alone", "--db-path goes with --connect")
+	assert.Contains(t, err.Error(), connectwire.SocketEnv)
+}
+
+func TestMCPConnect_NoSocketEnvRefused(t *testing.T) {
+	env := map[string]string{}
+	getenv := func(k string) string { return env[k] }
+	err := runMCPConnect(context.Background(), "slack", getenv)
+	require.ErrorContains(t, err, connectwire.SocketEnv)
+
+	env[connectwire.SocketEnv] = "/nonexistent/sock"
+	err = runMCPConnect(context.Background(), "slack", getenv)
+	require.ErrorContains(t, err, connectwire.TokenEnv, "a socket without a token is refused too")
+
+	const token = "9999999999999999999999999999999999999999999999999999999999999999"
+	env[connectwire.TokenEnv] = token
+	err = runMCPConnect(context.Background(), "slack", getenv)
+	var we *connectwire.Error
+	require.ErrorAs(t, err, &we)
+	assert.Equal(t, connectwire.CodeClosed, we.Code, "no run behind the socket")
+	assert.NotContains(t, err.Error(), token, "the run token never shows in an error")
+}
+
+func TestMCPConnect_UnknownServiceRefused(t *testing.T) {
+	getenv := func(string) string { return "" }
+	for _, svc := range []string{"nope", "Slack", ""} {
+		err := runMCPConnect(context.Background(), svc, getenv)
+		require.ErrorContains(t, err, "unknown", svc)
+	}
+	_, _, err := runRootCmd(t, []*cobra.Command{mcpCmd}, "mcp", "--connect", "nope")
+	require.ErrorContains(t, err, `connect service "nope": unknown`)
+}
+
+// DEV-01 / AGENT-01: plain `watchtower mcp` mounts no connect tool, and a
+// connect tool name is no registry tool any other mode could mount.
+func TestMCP_PlainModeUnchanged(t *testing.T) {
+	resetMCPFlags(t)
+	assert.Empty(t, mcpFlagConnect)
+	database := openMCPTestDB(t)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	opts, err := mcpModeOptions(cfg, database, "", nil)
+	require.NoError(t, err)
+	names, _ := localToolNames(t, database, opts)
+	reg := buildToolRegistry(cfg, openMCPTestDB(t))
+	for _, name := range connectplay.KnownTools {
+		assert.False(t, names[name], "plain mcp must not mount %s", name)
+		_, ok := reg.Get(name)
+		assert.False(t, ok, "%s must not be a registry tool", name)
+	}
+	assert.True(t, names["list_targets"], "the read tools stay")
+}
+
+// An empty --connect fails closed: never the plain mode's database open.
+func TestMCPConnect_EmptyServiceRefused(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "never.db")
+	for _, args := range [][]string{
+		{"mcp", "--connect", "", "--db-path", dbPath},
+		{"mcp", "--connect=", "--db-path", dbPath},
+		{"mcp", "--connect", " ", "--db-path", dbPath},
+	} {
+		_, _, err := runRootCmd(t, []*cobra.Command{mcpCmd}, args...)
+		require.ErrorContains(t, err, "--connect needs a service", args)
+		_, statErr := os.Stat(dbPath)
+		assert.ErrorIs(t, statErr, os.ErrNotExist, "no database is opened")
+	}
+}
+
+// The workbench binding's TerminalSessionID is the Desktop terminal session of
+// the environment, only when it is a row of the bound workbench; unset, blank,
+// non-numeric, unknown or another workbench's session is 0.
+func TestMCPWorkbenchOptions_TerminalSessionID(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	defer database.Close()
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	other, err := database.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	mine, err := database.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: wb, Kind: "codex", Title: "t", FolderPath: "/x"})
+	require.NoError(t, err)
+	foreign, err := database.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: other, Kind: "codex", Title: "t", FolderPath: "/x"})
+	require.NoError(t, err)
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == terminalSessionEnv {
+				return v
+			}
+			return ""
+		}
+	}
+	id := strconv.FormatInt(mine, 10)
+	got := func(v string) int64 {
+		t.Helper()
+		n, err := terminalSessionID(database, wb, env(v))
+		require.NoError(t, err)
+		return n
+	}
+	assert.Equal(t, mine, got(id))
+	assert.Equal(t, mine, got(" "+id+" "))
+	assert.Zero(t, got(""))
+	assert.Zero(t, got("abc"))
+	assert.Zero(t, got("-3"))
+	assert.Zero(t, got("9999"), "unknown id")
+	assert.Zero(t, got(strconv.FormatInt(foreign, 10)), "session of another workbench")
+
+	// A failed read is 0 and one diagnostic line: the server still starts,
+	// so the session keeps its tools; only the evidence ref is lost.
+	t.Setenv(terminalSessionEnv, id)
+	_, err = database.Exec(`ALTER TABLE terminal_sessions RENAME TO terminal_sessions_gone`)
+	require.NoError(t, err)
+	n, err := terminalSessionID(database, wb, env(id))
+	require.Error(t, err)
+	assert.Zero(t, n)
+	var stderr bytes.Buffer
+	orig := mcpStderr
+	mcpStderr = &stderr
+	t.Cleanup(func() { mcpStderr = orig })
+	assert.Zero(t, mcpWorkbenchBinding(database, wb, "", env(id)).TerminalSessionID)
+	assert.Contains(t, stderr.String(), "watchtower: reading terminal session "+id+": ")
+	assert.Contains(t, stderr.String(), "; proposals will not cite the session\n")
+	stderr.Reset()
+	opts, err := mcpWorkbenchOptions(&config.Config{}, database, wb)
+	require.NoError(t, err, "a failed terminal session read never stops the server start")
+	assert.NotEmpty(t, opts)
+	assert.Contains(t, stderr.String(), "proposals will not cite the session")
 }

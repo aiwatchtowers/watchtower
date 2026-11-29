@@ -136,43 +136,142 @@ final class WorkbenchesViewModel {
     /// The agent coach (#1120): the Analytics pane's proposals. AppState
     /// wires its own; nil = a pane without the coach section.
     @ObservationIgnored weak var coach: CoachCenter?
+    /// Watchman (#1823): the session strip's Hand to Watchman / Take back.
+    /// AppState wires its own; nil = a strip without it.
+    @ObservationIgnored weak var watchman: WatchmanCenter?
+
+    /// A session's title on any workbench (the Watchman arm sheet's list).
+    func sessionTitle(_ id: Int64) -> String? {
+        terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }?.title
+    }
     /// The Analytics pane's period per workbench (7 days until picked).
     var analyticsPeriod: [Int64: AgentAnalyticsCenter.Period] = [:]
+    /// The Analytics pane's agent filter per workbench (All until picked;
+    /// an older CLI's refusal of `--agent` removes the entry).
+    var analyticsAgent: [Int64: AgentAnalyticsCenter.Agent] = [:]
     /// The session (its uuid) whose detail the Analytics pane shows per
     /// workbench; none = the overview.
     var analyticsSession: [Int64: String] = [:]
-    /// Session cleanup (board #535): the Delete dialog's plan and apply, the
-    /// Clean Up screen. Held here, on the AppState-owned view model, so a
-    /// run survives navigating away. AppState wires its own; nil = Delete
-    /// Only.
+    /// The workbenches whose Analytics pane shows the tuning side panel
+    /// (**Tune**, #1517); closed when analytics goes off or the workbench goes.
+    var tuningOpen: Set<Int64> = []
+    /// What each workbench's tuning panel shows (`tuneSession`); kept while
+    /// the panel is closed, so Tune shows the same session again.
+    var tuningState: [Int64: TuningPanelState] = [:]
+    /// The workbenches whose tuning session is being started or resumed: a
+    /// second Tune meanwhile is ignored.
+    var startingTuning: Set<Int64> = []
+    /// What Try Again runs once more after a failed start, per workbench.
+    @ObservationIgnored var tuningRetry: [Int64: TuningRetry] = [:]
+    /// Bumped when a workbench goes: a start or resume begun before applies
+    /// nothing after it.
+    @ObservationIgnored var tuningGeneration: [Int64: Int] = [:]
+    /// The finished `propose_tuning_edit` steps already seen in a tuning
+    /// session's Workchat: each new one reloads the coach's proposals once.
+    @ObservationIgnored var tuningProposalSteps: Set<String> = []
+    /// Whether each tuning session's last live snapshot was inside a turn:
+    /// its end reloads the coach's proposals once (`tuningFeedChanged`).
+    @ObservationIgnored var tuningTurnActive: [Int64: Bool] = [:]
+    /// Runs after `tuneSession`'s read of the remembered session returns; a
+    /// test's suspension point for a delete landing mid-read, nil otherwise.
+    @ObservationIgnored var tuningReadReturned: (@MainActor () async -> Void)?
+    /// A section of the Analytics overview to scroll to once per workbench
+    /// (`CoachSectionsView.acceptedID` from the panel's Show in Accepted
+    /// edits); the overview clears it after scrolling.
+    var analyticsScroll: [Int64: String] = [:]
+
+    /// The Analytics overview, scrolled to the section `id` (a session
+    /// detail open beside the tuning panel goes back to the overview first).
+    func showAnalyticsSection(_ id: String, projectID: Int64) {
+        analyticsSession[projectID] = nil
+        analyticsScroll[projectID] = id
+    }
+    /// Session cleanup (board #535): the Clean Up screen, the placed
+    /// sessions' cleanup and every delete's background cleanup (#1716).
+    /// Held here, on the AppState-owned view model, so a run survives
+    /// navigating away. AppState wires its own; nil = a deleted session's
+    /// cleanup cannot run (it stays Not fully cleaned).
     @ObservationIgnored var sessionCleanup: SessionCleanupCenter?
     /// The sessions' stored cleanup results (`cleanup_result`), for the
     /// report's Cleanup line; a session without one has no entry.
     var cleanupRecords: [Int64: SessionCleanupRecord] = [:]
-    /// The sessions a cleanup runs on (board #535) — Delete and Clean Up,
-    /// or the Clean Up screen's apply in a session's scope: the row is busy, it does not delete (✕, ⌘⌫,
-    /// Delete, Delete and Clean Up) or start fresh, and shows "Cleaning
-    /// up…".
+    /// The sessions a cleanup apply runs on (board #535) — the Clean Up
+    /// screen's in a session's scope, a placed session's: the row is busy,
+    /// it does not delete (✕, ⌘⌫, Delete) or start fresh, and shows
+    /// "Cleaning up…".
     var cleaningUpSessions: Set<Int64> = []
-    /// The subset whose terminal Delete and Clean Up closed: the row does
-    /// not resume either, until it is deleted or kept. A Clean Up… apply
-    /// leaves a live session's terminal reachable.
-    var closedForCleanup: Set<Int64> = []
-    /// The Delete and Clean Up runs this view model owns, per session: a
-    /// view going away never cancels one.
-    @ObservationIgnored var cleanupRuns: [Int64: Task<Bool, Never>] = [:]
-    /// Each Delete and Clean Up run's workbench, per session: the run
-    /// counts as that workbench's cleanup apply from its start, before the
-    /// terminal closed and any re-plan (one apply per workbench, spec
-    /// 2026-10-26 §3.2).
-    var cleanupRunWorkbenches: [Int64: Int64] = [:]
     /// The automatic cleanups of finished placed sessions whose agent
     /// exited (session worktrees spec §9), per session; gone when done.
     @ObservationIgnored var placedCleanupRuns: [Int64: Task<Void, Never>] = [:]
-    /// Per deleted session, what its Delete and Clean Up kept of the items
-    /// the dialog showed: told on the Undo bar while the row waits there,
-    /// dropped once it leaves the batch (Undo or the commit).
-    var cleanupKeptNotices: [Int64: String] = [:]
+    /// The deleted sessions waiting for their background cleanup, per
+    /// workbench, in request order (board #1716, spec 2026-11-10 §1); the
+    /// first one runs. A row here is hidden, its terminal closed, and it
+    /// does not resume (`closedForCleanup`).
+    var autoCleanupQueue: [Int64: [Int64]] = [:] {
+        didSet { closedForCleanup = Set(autoCleanupQueue.values.joined()) }
+    }
+    /// The rows in `autoCleanupQueue`, kept with it: hidden, their terminal
+    /// closed, and they do not resume.
+    private(set) var closedForCleanup: Set<Int64> = []
+    /// Per workbench, the row whose background cleanup has started (the
+    /// apply may still wait for the slot); nil between rows.
+    @ObservationIgnored var autoCleanupRunning: [Int64: Int64] = [:]
+    /// Not fully cleaned rows in a transition — a Resume clearing the
+    /// delete request, a Delete Anyway's DELETE: the other actions refuse
+    /// the row meanwhile.
+    var autoCleanupBusy: Set<Int64> = []
+    /// Per row, the Resumes whose delete-request write is in flight: a
+    /// further Resume of the same row joins them (every click resumes
+    /// through that write, a fast A → B → A included), it is not refused
+    /// as a transition. The row leaves `autoCleanupBusy` with the last.
+    @ObservationIgnored var resumesClearing: [Int64: Int] = [:]
+    /// Rows still marked deleted whose terminal was live at launch: queued
+    /// for their cleanup once that terminal ends.
+    @ObservationIgnored var deletingLiveAtLaunch: [Int64: PendingSessionDeletes.Entry] = [:]
+    /// The launch re-queue's read of every deleting row. A seam for tests.
+    @ObservationIgnored lazy var deletingRowsRead: @Sendable () async throws -> [TerminalSession] = { [dbPool] in
+        try await dbPool.read { try TerminalSessionQueries.fetchDeleting($0, projectID: nil) }
+    }
+    /// Clears a row's delete request for a Resume. A seam for tests.
+    @ObservationIgnored lazy var clearDeleteRequestWrite: @Sendable (Int64) async throws -> Void = { [dbPool] id in
+        try await dbPool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+    }
+    /// A deleted session whose background cleanup could not remove
+    /// everything: its "Not fully cleaned: …" line (`SessionAutoCleanupOutcome`).
+    /// In memory: the next launch cleans the row up again.
+    var notFullyCleaned: [Int64: String] = [:]
+    /// Per workbench, the Not fully cleaned rows (`fetchDeleting`, marked
+    /// and not queued) for the finished group.
+    var notFullyCleanedRows: [Int64: [TerminalSession]] = [:]
+    /// The Not fully cleaned rows whose Clean Up Again is queued or runs:
+    /// they stay listed, reading "Cleaning up…", until the outcome.
+    var cleaningAgain: Set<Int64> = []
+    /// The quiet notice of the background cleanups that ended clean, on the
+    /// Undo bar's place for `cleanupNoticeDuration`; deletes in a row join
+    /// into one.
+    var cleanupNotice: SessionCleanupNotice?
+    /// Each queued row's title, for the notice.
+    @ObservationIgnored var autoCleanupTitles: [Int64: String] = [:]
+    /// The queue's runner per workbench while it has work.
+    @ObservationIgnored var autoCleanupWorkers: [Int64: Task<Void, Never>] = [:]
+    /// What the shown notice joins.
+    @ObservationIgnored var cleanupNoticeEntries: [(title: String, result: SessionCleanupPlan)] = []
+    @ObservationIgnored var cleanupNoticeTask: Task<Void, Never>?
+    /// The notice's wait. A seam for tests.
+    @ObservationIgnored var cleanupNoticeSleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Set by the quit: no further background cleanup starts, and an
+    /// outcome that arrives is dropped (the row keeps `delete_requested_at`).
+    @ObservationIgnored var autoCleanupStopped = false
+    /// The launch's re-queue read the deleting rows (once per view model).
+    @ObservationIgnored var requeuedAtLaunch = false
+    /// The launch's re-queue failed to read them: the next `reload` tries
+    /// again.
+    @ObservationIgnored var launchRequeueFailed = false
+    /// A launch re-queue is under way (no second one starts beside it).
+    @ObservationIgnored var launchRequeueRunning = false
+    /// Told when an automatic cleanup starts waiting for another cleanup
+    /// apply of its workbench to end (tests await it instead of a clock).
+    @ObservationIgnored var placedCleanupWaitsForApply: (Int64) -> Void = { _ in }
     /// The Clean Up screen's applies this view model owns, per workbench
     /// (either scope): closing the screen or leaving the page cancels none.
     var sweepRuns: [Int64: Task<Bool, Never>] = [:]
@@ -205,6 +304,11 @@ final class WorkbenchesViewModel {
     /// The longest a hint plan may run before it is stopped and the slot
     /// freed.
     @ObservationIgnored var cleanupHintTimeLimit: Duration = .seconds(5 * 60)
+    /// The wait for `cleanupHintTimeLimit`; throws once the plan ended first.
+    /// A seam for tests.
+    @ObservationIgnored var cleanupHintLimitSleep: @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
+    }
     /// The hint's clock (the 7-day re-check). A seam for tests.
     @ObservationIgnored var cleanupHintNow: () -> Date = { Date() }
     /// Where each session's agent works (board #565): the rows' place line
@@ -240,8 +344,8 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var gitHubRepositoryReads: Set<Int64> = []
     /// `git remote get-url origin` of a folder. A seam for tests.
     @ObservationIgnored var readOriginRemote: (URL) async -> String? = { await GitHubRemote.readOrigin(folder: $0) }
-    /// Runs `watchtower terminal title`; nil without a CLI. A seam for tests.
-    @ObservationIgnored var titleService: ((Int64) async throws -> TerminalTitleResult)?
+    /// Runs `watchtower terminal title` for a session row; nil without a CLI. A seam for tests.
+    @ObservationIgnored var titleService: ((TerminalSession) async throws -> TerminalTitleResult)?
     @ObservationIgnored var now: () -> Date = Date.init
 
     // Session state. Written only by WorkbenchesViewModel+Sessions.swift, which
@@ -368,7 +472,6 @@ final class WorkbenchesViewModel {
             if oldValue.ids != pendingDeletes.ids {
                 onPendingDeletesChanged?(pendingDeletes.ids)
                 onHiddenSessionsChanged?(pendingDeletes.ids)
-                cleanupKeptNotices = cleanupKeptNotices.filter { pendingDeletes.ids.contains($0.key) }
             }
         }
     }
@@ -384,6 +487,11 @@ final class WorkbenchesViewModel {
     /// `TerminalCenter.killGrace`): the batch never commits while one of
     /// its rows is here.
     @ObservationIgnored var closingDeletes: Set<Int64> = []
+    /// Sessions whose batch left `pendingDeletes` and whose delete write
+    /// (`delete_requested_at`, or the standalone DELETE) has not settled:
+    /// still deleted as far as the owner can tell, so the ask explain chat's
+    /// folder treats them as gone (`deletingSessionIDs`).
+    @ObservationIgnored var committingDeletes: Set<Int64> = []
     /// The window ran out while a row of the batch was still closing: the
     /// last close to finish commits the batch.
     @ObservationIgnored var deleteCommitDue = false
@@ -396,6 +504,11 @@ final class WorkbenchesViewModel {
     nonisolated static let defaultQuitDeleteWait = TimeInterval(DBLockInstrumentation.busyTimeoutMS) / 1000 + 3
     /// `defaultQuitDeleteWait`; a seam for tests.
     @ObservationIgnored var quitDeleteWait: TimeInterval = WorkbenchesViewModel.defaultQuitDeleteWait
+    /// Arms the quit's bound: calls `fire` once `quitDeleteWait` has passed.
+    /// A seam for tests, which fire it by hand.
+    @ObservationIgnored var quitDeleteTimeout: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { bound, fire in
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + bound, execute: fire)
+    }
     /// The Undo window's wait. A seam for tests.
     @ObservationIgnored var deleteSleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// Runs deferred DELETEs in one write — the only DELETE path of the
@@ -406,10 +519,20 @@ final class WorkbenchesViewModel {
             for id in ids { try TerminalSessionQueries.delete(db, id: id) }
         }
     }
+    /// Marks workbench rows deleted in one write when the Undo window ends
+    /// or the app quits (`delete_requested_at`, board #1716): they leave
+    /// every list and wait for their background cleanup. Off the main actor.
+    /// A seam for tests.
+    @ObservationIgnored lazy var commitDeleteRequests: @Sendable ([Int64], Date) async throws -> Void = { [dbPool] ids, at in
+        try await dbPool.write { db in try TerminalSessionQueries.markDeleteRequested(db, ids: ids, at: at) }
+    }
 
     /// The owner changed something in a project (a comment, a status): the
     /// notification policy must not report it back (Task 18).
     var onOwnerWrite: ((Int64, WorkbenchSubject) -> Void)?
+    /// Where Work on It's status write goes (`targets.work_on`), set by
+    /// AppState; nil: the write fails with the daemon's sentence.
+    @ObservationIgnored var tower: (any TowerSending)?
     /// Closes every embedded terminal of a project (SIGHUP → SIGKILL).
     /// AppState wires it to `TerminalCenter.closeAll(where:)` over the
     /// project's sessions in initWorkbenches; a project with none is a no-op,
@@ -521,9 +644,50 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var gitRefreshQueued: Set<GitRootKey> = []
     /// Workbench pages on screen that watch their refs.
     @ObservationIgnored var gitWatching: Set<Int64> = []
-    /// The worktree root a watching page's branch menu works on, watched
-    /// beside its main folder; none while the page shows the main folder.
+    /// The root a watching page's branch menu works on — a worktree, or a
+    /// bench folder other than home (#2003) — watched beside its main
+    /// folder; none while the page shows the home folder's main root.
     @ObservationIgnored var gitWatchedWorktree: [Int64: CodeRoot] = [:]
+    /// Each workbench's folder rows and home (#2003), read with the list;
+    /// FILES draws a root per live folder, Open Folder… matches any of them.
+    var benchFolders: [Int64: BenchFolders] = [:]
+    /// Live folders whose directory was gone at the last read (FILES says
+    /// `Folder not found`), per workbench.
+    var missingFolders: [Int64: Set<Int64>] = [:]
+    /// `workbench folder list`'s install flag per folder id, per workbench;
+    /// a folder not listed counts as installed (no icon before the read).
+    var folderInstalled: [Int64: [Int64: Bool]] = [:]
+    /// FILES roots the owner opened (folder ids), per workbench. The active
+    /// session's folder is open whatever this holds.
+    var expandedFolderRoots: [Int64: Set<Int64>] = [:]
+    /// The root Put on the Bench… pointed at (`already_here`, a new folder),
+    /// highlighted in FILES until another one is.
+    var highlightedFolderRoot: [Int64: Int64] = [:]
+    /// The FILES root the owner last opened (a folder id), per workbench:
+    /// ⌘T starts there while no session is on screen (spec §6.4).
+    var selectedFolderRoot: [Int64: Int64] = [:]
+    /// The FILES root a file was opened from when it is not the page
+    /// session's (#2003), per workbench; stale once the session changes.
+    var selectedFilesRoot: [Int64: FilesRootSelection] = [:]
+    /// The last Put on the Bench… failure per workbench, under the FILES header.
+    var putOnBenchErrors: [Int64: String] = [:]
+    /// Workbenches with a Put on the Bench… add in flight.
+    var puttingOnBench: Set<Int64> = []
+    /// The merge confirmation on screen (spec §6.13): another bench's
+    /// folder was put on this one.
+    var mergeOffer: BenchMergeOffer?
+    /// A merge refused while the merged bench has live sessions.
+    var mergeRefusal: BenchMergeRefusal?
+    /// Workbenches a merge into is in flight for.
+    var merging: Set<Int64> = []
+    /// A merge done but a later step of it failed, per workbench: the
+    /// warning line under the FILES header.
+    var mergeWarnings: [Int64: String] = [:]
+    /// A seam for tests: whether a folder's directory exists.
+    @ObservationIgnored var folderExists: (String) -> Bool = { CodeRootPolicy.directoryExists(URL(fileURLWithPath: $0)) }
+    /// A seam for tests: the sessions running now (Remove from Bench… counts
+    /// a folder's before it asks).
+    @ObservationIgnored lazy var liveSessionIDs: () -> Set<Int64> = { [weak self] in self?.terminalCenter?.liveIDs ?? [] }
     @ObservationIgnored var gitWatchers: [GitRootKey: any GitRefsWatching] = [:]
     @ObservationIgnored var gitWatchedDirs: [GitRootKey: [String]] = [:]
     @ObservationIgnored var gitTimers: [Int64: Task<Void, Never>] = [:]
@@ -551,6 +715,22 @@ final class WorkbenchesViewModel {
     /// lines survive pane switches; dropped with the session
     /// (`forgetProcessState`). Created during a view's body, hence not observed.
     @ObservationIgnored var workchatModels: [Int64: WorkchatModel] = [:]
+    /// The Workchat feed stores kept while the app runs (#2065), so a pane
+    /// shown again paints its entries at once and reads only after the
+    /// cursor; at most `keptFeedStores`, the least recently shown dropped
+    /// first (`feedStoreOrder`, oldest first; an open pane's store is
+    /// skipped), and dropped with the session
+    /// (`forgetProcessState`). A kept store off screen runs no CLI: only an
+    /// open pane's `follow` polls it. Created during a view's body, hence not
+    /// observed.
+    @ObservationIgnored var feedStores: [Int64: SessionFeedStore] = [:]
+    @ObservationIgnored var feedStoreOrder: [Int64] = []
+    /// Panes on screen per session: their stores are never dropped.
+    @ObservationIgnored var feedStorePanes: [Int64: Int] = [:]
+    static let keptFeedStores = 8
+    /// Workchat panes' in-memory toggles (the 👥 list's Done), kept for the
+    /// app's lifetime and never persisted (#2065).
+    let paneMemory = WorkchatPaneMemory()
     /// `<workspace>/workchat-attachments`, next to the open database.
     @ObservationIgnored var attachmentStore: WorkchatAttachmentStore?
     /// Branch review's reviewer (board #1025): set by the app with its
@@ -564,12 +744,16 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var rescanAutomations: ((_ workbenchID: Int64) async throws -> Void)?
     /// How long recipe-folder changes settle before one rescan runs.
     @ObservationIgnored var automationRescanDelay: Duration = .seconds(1)
+    /// Waits out `automationRescanDelay` (a seam: tests open the wait by hand).
+    @ObservationIgnored var automationRescanSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// The debounced rescan waiting per workbench (`automationRecipesChanged`).
     @ObservationIgnored var automationRescanTimers: [Int64: Task<Void, Never>] = [:]
     /// The workbenches with a rescan running, and those asked for again
     /// meanwhile (one follow-up rescan, not one per ask).
     @ObservationIgnored var automationRescansInFlight: Set<Int64> = []
     @ObservationIgnored var automationRescansAgain: Set<Int64> = []
+    /// The running rescan per workbench (`automationRescansSettled`).
+    @ObservationIgnored var automationRescanRuns: [Int64: Task<Void, Never>] = [:]
     /// The workbenches asked for a rescan before the Feature Manager state
     /// loaded: rescanned once it has.
     @ObservationIgnored var automationRescansDeferred: Set<Int64> = []
@@ -605,11 +789,12 @@ final class WorkbenchesViewModel {
         asks = OwnerAsksViewModel(dbPool: dbPool, terminalCenter: terminalCenter, lineDelivery: lineDelivery, defaults: defaults)
         if let cli {
             let service = TerminalTitleService(runner: cli.runner)
-            titleService = { try await service.title(sessionID: $0) }
+            titleService = { try await service.title(session: $0) }
             terminalCenter?.codexLaunchArgs = { try await cli.launchArgs(agent: .codex, workbenchID: $0) }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
+            asks.folderCLI = cli
         }
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
@@ -635,6 +820,8 @@ final class WorkbenchesViewModel {
             Task { await self?.openTerminalAskLink(askID, workbenchID: workbenchID) }
         }
         asks.isTabOnScreen = { [weak self] in self?.isTabOnScreen() ?? false }
+        // A session in its delete's Undo window is gone for the explain chat's folder.
+        asks.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in
@@ -642,6 +829,13 @@ final class WorkbenchesViewModel {
         }
         // A closed session's ring follows its open asks without a poll.
         asks.onAnswered = { [weak agentStates] in await agentStates?.poll() }
+        asks.addSuggestedFolder = { [weak self] path, projectID in
+            guard let self else { throw FolderSuggestionError.noCLI }
+            return try await self.addSuggestedFolder(path: path, projectID: projectID)
+        }
+        asks.offerMerge = { [weak self] ask, bench, path in
+            await self?.offerMerge(fromID: bench.id, fromName: bench.name, into: ask.projectID, path: path, askID: ask.id)
+        }
         // A line (an answer's) is held while its session waits on a permission
         // prompt and goes once the states show it answered (PROJ-12); its
         // Return only into a session whose hooks reported this run (a
@@ -709,7 +903,11 @@ final class WorkbenchesViewModel {
         _ = currentDefaultAgent()
         let previousIDs = summaries.map(\.id)
         do {
-            summaries = try await dbPool.read { try WorkbenchQueries.summaries($0) }
+            let read = try await dbPool.read { db in
+                (try WorkbenchQueries.summaries(db), try WorkbenchFolderQueries.allBenchFolders(db))
+            }
+            summaries = read.0
+            applyBenchFolders(read.1)
         } catch {
             errorMessage = "Could not load workbenches: \(error.localizedDescription)"
             return false
@@ -720,6 +918,7 @@ final class WorkbenchesViewModel {
             terminalSessions[id] = nil
             sessionPlaces.forgetWorkbench(id)
             codeFiles.forgetRemovedBuffers(workbenchID: id)
+            codeFiles.retireWorkbenchRoots(workbenchID: id)
             askLinkTasks.removeValue(forKey: id)?.task.cancel()
             onWorkbenchRemoved?(id)
             // Deleted elsewhere (CLI): never leave its id selected.
@@ -727,6 +926,7 @@ final class WorkbenchesViewModel {
         }
         if let selectedWorkbenchID { await loadSessions(projectID: selectedWorkbenchID) }
         await loadSessions(projectID: nil)
+        if launchRequeueFailed { await requeueDeletingRowsAtLaunch() }
         return true
     }
 
@@ -734,7 +934,11 @@ final class WorkbenchesViewModel {
     /// read beside the error.
     func loadSwitcherSummaries() async {
         do {
-            switcherSummaries = try await dbPool.read { try WorkbenchQueries.switcherSummaries($0) }
+            let read = try await dbPool.read { db in
+                (try WorkbenchQueries.switcherSummaries(db), try WorkbenchFolderQueries.allBenchFolders(db))
+            }
+            switcherSummaries = read.0
+            applyBenchFolders(read.1)
             switcherError = nil
         } catch {
             switcherError = "Could not load workbenches: \(error.localizedDescription)"
@@ -770,6 +974,8 @@ final class WorkbenchesViewModel {
         // The rows are gone: an answer still streaming stops now, not at the
         // reload (a failed delete above leaves the questions as they were).
         onWorkbenchRemoved?(id)
+        // Its asks went with the cascade: so do its closed lists and drawer (#1713).
+        asks.forgetClosedLists(projectID: id)
         // Its hidden sessions went with the cascade: nothing to commit or restore.
         discardPendingDeletes(workbenchID: id)
         if let warning = result.cleanupWarning { errorMessage = warning }
@@ -926,7 +1132,8 @@ final class WorkbenchesViewModel {
     }
 
     /// Open Folder… (board #778), decided on a fresh list: a folder some
-    /// workbench is already bound to opens that workbench, as the switcher's
+    /// workbench is already bound to — any of its folders, not only home
+    /// (#2003) — opens that workbench, as the switcher's
     /// pick does, with no location warning (owner decision #778) —
     /// `workbench create` would refuse it. Any other folder becomes a new
     /// workbench, after the owner confirms a TCC-sensitive location.
@@ -964,8 +1171,11 @@ final class WorkbenchesViewModel {
     /// without the `/private` of /tmp and /var (`comparableFolder`).
     func workbenchID(boundTo folder: URL) -> Int64? {
         let path = Self.comparableFolder(folder.path)
-        return summaries.first {
-            Self.comparableFolder($0.project.folderPath).caseInsensitiveCompare(path) == .orderedSame
+        let same = { (other: String) in Self.comparableFolder(other).caseInsensitiveCompare(path) == .orderedSame }
+        if let home = summaries.first(where: { same($0.project.folderPath) }) { return home.id }
+        // Any folder on a bench, not only its home (#2003, spec §6.1).
+        return summaries.first { summary in
+            benchFolders[summary.id]?.live.contains { same($0.folderPath) } ?? false
         }?.id
     }
 
@@ -1035,7 +1245,7 @@ final class WorkbenchesViewModel {
         if installed {
             await startNewSession(project: project, title: TerminalSessionNaming.setupTitle,
                                   prompt: TerminalLaunch.firstRunPrompt,
-                                  agent: setupAgent(projectID: project.id))
+                                  agent: setupAgent(projectID: project.id), folder: .home)
         }
     }
 

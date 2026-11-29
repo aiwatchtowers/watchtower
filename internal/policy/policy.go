@@ -13,6 +13,9 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"watchtower/internal/companybundle"
+	"watchtower/internal/slackconnect"
 )
 
 // Domain is the preference domain an admin targets: the Desktop's bundle id.
@@ -28,6 +31,13 @@ const (
 	KeyAllowedAIProviders      = "AllowedAIProviders"
 	KeyAllowClaudeAITools      = "AllowClaudeAITools"
 	KeyPurgeRevokedData        = "PurgeRevokedData"
+	KeyPurgeGraceHours         = "PurgeGraceHours"
+	KeyAllowBackgroundAI       = "AllowBackgroundAI"
+	KeySlackApps               = "SlackApps"
+	// Company setup (#1887, spec 2026-11-17-company-setup-design.md D9, D24).
+	KeyCompanyBundle          = "CompanyBundle"
+	KeyAllowAtlassianAPIToken = "AllowAtlassianAPIToken"
+	KeyAllowOwnGoogleProject  = "AllowOwnGoogleProject"
 )
 
 // The reserved keys: read and shown, not enforced in this version.
@@ -40,7 +50,8 @@ const (
 // Keys are the v1 keys, in display order.
 var Keys = []string{
 	KeyAllowedSources, KeyMobileSync, KeyAllowedQuickConnections, KeyAllowAutomationShell,
-	KeyAllowedAIProviders, KeyAllowClaudeAITools, KeyPurgeRevokedData,
+	KeyAllowedAIProviders, KeyAllowClaudeAITools, KeyPurgeRevokedData, KeyPurgeGraceHours, KeyAllowBackgroundAI,
+	KeySlackApps, KeyCompanyBundle, KeyAllowAtlassianAPIToken, KeyAllowOwnGoogleProject,
 }
 
 // ReservedKeys are named now and enforced by their own boards later.
@@ -83,6 +94,23 @@ type Keyset struct {
 	AllowedAIProviders      []string `json:"AllowedAIProviders"`
 	AllowClaudeAITools      *bool    `json:"AllowClaudeAITools"`
 	PurgeRevokedData        *bool    `json:"PurgeRevokedData"`
+	// PurgeGraceHours is kept only when it is an integer in
+	// 0…MaxPurgeGraceHours; anything else is absent (the standard notice).
+	PurgeGraceHours   *int       `json:"PurgeGraceHours"`
+	AllowBackgroundAI *bool      `json:"AllowBackgroundAI"`
+	SlackApps         []SlackApp `json:"SlackApps"`
+	// CompanyBundle is the forced bundle's wire form as delivered, kept only
+	// when companybundle.Parse accepts it for MDM.
+	CompanyBundle          *string `json:"CompanyBundle"`
+	AllowAtlassianAPIToken *bool   `json:"AllowAtlassianAPIToken"`
+	AllowOwnGoogleProject  *bool   `json:"AllowOwnGoogleProject"`
+}
+
+// SlackApp is one Slack app a company provisions: the workspace it belongs to
+// and its OAuth client id.
+type SlackApp struct {
+	TeamID   string `json:"team_id"`
+	ClientID string `json:"client_id"`
 }
 
 // Policy is the normalized policy, also the pinned `policy show --json`
@@ -129,6 +157,24 @@ func Normalize(raw map[string]any) Policy {
 	}
 	if v, ok := raw[KeyPurgeRevokedData]; ok {
 		ks.PurgeRevokedData = n.boolean(KeyPurgeRevokedData, v, true)
+	}
+	if v, ok := raw[KeyPurgeGraceHours]; ok {
+		ks.PurgeGraceHours = n.graceHours(v)
+	}
+	if v, ok := raw[KeyAllowBackgroundAI]; ok {
+		ks.AllowBackgroundAI = n.boolean(KeyAllowBackgroundAI, v, false)
+	}
+	if v, ok := raw[KeySlackApps]; ok {
+		ks.SlackApps = n.slackApps(v)
+	}
+	if v, ok := raw[KeyCompanyBundle]; ok {
+		ks.CompanyBundle = n.companyBundle(v)
+	}
+	if v, ok := raw[KeyAllowAtlassianAPIToken]; ok {
+		ks.AllowAtlassianAPIToken = n.boolean(KeyAllowAtlassianAPIToken, v, false)
+	}
+	if v, ok := raw[KeyAllowOwnGoogleProject]; ok {
+		ks.AllowOwnGoogleProject = n.boolean(KeyAllowOwnGoogleProject, v, false)
 	}
 	n.reserved(raw)
 	return n.p
@@ -188,6 +234,35 @@ func (n *normalizer) list(key string, v any, check entryCheck) []string {
 	return out
 }
 
+// slackApps reads an array of dictionaries. An entry that is not a dictionary,
+// lacks a field or fails the id patterns is dropped; a repeated team_id keeps
+// the first. Unknown dictionary keys are ignored.
+func (n *normalizer) slackApps(v any) []SlackApp {
+	arr, ok := v.([]any)
+	if !ok {
+		n.report(KeySlackApps, ProblemWrongType)
+		return []SlackApp{}
+	}
+	out := []SlackApp{}
+	seen := map[string]bool{}
+	for _, e := range arr {
+		m, ok := e.(map[string]any)
+		if !ok {
+			n.report(KeySlackApps, ProblemInvalidEntry)
+			continue
+		}
+		team, _ := m["team_id"].(string)
+		client, _ := m["client_id"].(string)
+		if !slackconnect.TeamIDPattern.MatchString(team) || !slackconnect.ClientIDPattern.MatchString(client) || seen[team] {
+			n.report(KeySlackApps, ProblemInvalidEntry)
+			continue
+		}
+		seen[team] = true
+		out = append(out, SlackApp{TeamID: team, ClientID: client})
+	}
+	return out
+}
+
 func (n *normalizer) mobileSync(v any) *string {
 	off := MobileOff
 	s, ok := v.(string)
@@ -211,6 +286,51 @@ func (n *normalizer) boolean(key string, v any, restrictive bool) *bool {
 		return &restrictive
 	}
 	return &b
+}
+
+// MaxPurgeGraceHours is the longest notice PurgeGraceHours may set (30 days).
+const MaxPurgeGraceHours = 720
+
+// graceHours keeps an integer in 0…MaxPurgeGraceHours. Anything else is
+// absent — the standard notice, the safest value: a wrong type for a
+// non-integer, an unknown value for one out of range.
+func (n *normalizer) graceHours(v any) *int {
+	if !isIntegral(v) {
+		n.report(KeyPurgeGraceHours, ProblemWrongType)
+		return nil
+	}
+	var f float64
+	switch x := v.(type) {
+	case int:
+		f = float64(x)
+	case int64:
+		f = float64(x)
+	case float64:
+		f = x
+	}
+	if f < 0 || f > MaxPurgeGraceHours {
+		n.report(KeyPurgeGraceHours, ProblemUnknownValue)
+		return nil
+	}
+	h := int(f)
+	return &h
+}
+
+// companyBundle keeps the forced bundle only when it is a string that
+// companybundle.Parse accepts from MDM; anything else is absent (no company,
+// the most restrictive value) with a problem: a wrong type, or an invalid
+// entry for a bundle Parse refuses (damaged, too long, personal, newer).
+func (n *normalizer) companyBundle(v any) *string {
+	s, ok := v.(string)
+	if !ok {
+		n.report(KeyCompanyBundle, ProblemWrongType)
+		return nil
+	}
+	if _, err := companybundle.Parse(s, companybundle.OriginMDM); err != nil {
+		n.report(KeyCompanyBundle, ProblemInvalidEntry)
+		return nil
+	}
+	return &s
 }
 
 // reserved lists the present reserved keys and reports a wrong type; their
@@ -391,6 +511,42 @@ func (p Policy) PurgeRevokedData() (on, set bool) {
 	}
 	return *p.Keys.PurgeRevokedData, true
 }
+
+// PurgeGraceHours returns the forced notice before a purge, in hours; set is
+// false when the key is absent or its value was refused.
+func (p Policy) PurgeGraceHours() (hours int, set bool) {
+	if p.Keys.PurgeGraceHours == nil {
+		return 0, false
+	}
+	return *p.Keys.PurgeGraceHours, true
+}
+
+// CompanyBundle returns the forced company bundle's wire form; "" when the
+// key is absent or its value was refused.
+func (p Policy) CompanyBundle() string {
+	if p.Keys.CompanyBundle == nil {
+		return ""
+	}
+	return *p.Keys.CompanyBundle
+}
+
+// AtlassianAPITokenAllowed reports whether Jira may be connected (and
+// synced) with an Atlassian API token.
+func (p Policy) AtlassianAPITokenAllowed() bool {
+	return p.Keys.AllowAtlassianAPIToken == nil || *p.Keys.AllowAtlassianAPIToken
+}
+
+// OwnGoogleProjectAllowed reports whether a person may connect (and sync)
+// Google through their own Google Cloud project.
+func (p Policy) OwnGoogleProjectAllowed() bool {
+	return p.Keys.AllowOwnGoogleProject == nil || *p.Keys.AllowOwnGoogleProject
+}
+
+// SlackApps returns the Slack apps the profile provisions; nil when the key
+// is absent. No Go code acts on the key (the Desktop's connect section offers
+// the apps); it is the Go twin of Swift ManagedPolicy.slackApps, kept so the
+// policy tests pin how the key is read on this side too.
+func (p Policy) SlackApps() []SlackApp { return p.Keys.SlackApps }
 
 // AllowedList returns the effective list of an array key (nil when absent or
 // not an array key), for error copy.

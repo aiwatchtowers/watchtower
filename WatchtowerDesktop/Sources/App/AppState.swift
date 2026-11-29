@@ -3,7 +3,9 @@ import GRDB
 import Observation
 import os
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerSync
+import ChatUI
 
 @MainActor
 @Observable
@@ -45,10 +47,11 @@ final class AppState {
     /// binary store has been synced — see `initialize()`.
     let daemonManager = DaemonManager()
     let uiVisibility = UIVisibilityCenter() // board #731, `applyUIVisibility`
-    /// The organization policy forced through the MDM (#608). Read only once
-    /// `initialize()` starts it, so a test that never initializes never reads
-    /// this Mac's managed preferences.
+    /// The organization policy forced through the MDM (#608). Read only once `initialize()` starts it,
+    /// so a test that never initializes never reads this Mac's managed preferences.
     let managedPolicy: ManagedPolicyCenter
+    @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
+    var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
     var isDBAvailable: Bool { databaseManager != nil }
 
     /// Live per-feature readiness behind the tabs' empty states, here so a
@@ -57,10 +60,7 @@ final class AppState {
     /// `readinessEnvironmentOverride`, set before first use, replaces the
     /// live environment in tests.
     @ObservationIgnored private(set) lazy var readinessCenter = ReadinessCenter(
-        environment: readinessEnvironmentOverride
-            ?? LiveReadinessEnvironment(daemon: daemonManager, visibility: featureVisibility) {
-                Constants.activeWorkspaceDir()
-            }
+        environment: readinessEnvironmentOverride ?? makeLiveReadinessEnvironment()
     )
 
     /// The Home snapshot and the Getting ready memory, here so a read
@@ -95,10 +95,16 @@ final class AppState {
     var settingsTab: SettingsTab = .general
     /// A section the tab scrolls to once it shows (the tab clears it).
     var settingsAnchor: SettingsAnchor?
-    /// The Connections tab's open service (nil: the overview), so a link opens a service.
-    var selectedConnection: ConnectionService?
-    /// A Slack connect in flight survives leaving the Connections tab (`SlackAuthFlowState`).
-    @ObservationIgnored private(set) lazy var slackAuthFlow = SlackAuthFlowState()
+    var selectedConnection: ConnectionService? // the Connections tab's open service (nil: the overview)
+    @ObservationIgnored lazy var connectAssistant = ConnectAssistantWiring(app: self) // #2133: the panel, sessions, drivers
+    @ObservationIgnored private(set) lazy var slackAuthFlow = SlackAuthFlowState() // a connect survives leaving the tab
+    @ObservationIgnored private(set) lazy var slackAppSetup = SlackAppSetupModel { Self.slackLineStream() } // #1709 S3; no process under XCTest
+    /// The company setup wizard (#1887 C1): here, so a check or a Slack run outlives the page; its own wizard-mode Slack engine. Settable for tests.
+    @ObservationIgnored lazy var companySetup = CompanySetupWizardModel(
+        makeStreamer: { Self.slackLineStream() }, slack: SlackAppSetupModel(makeStreamer: { Self.slackLineStream() }, mode: .wizard))
+    @ObservationIgnored lazy var companiesZone = CompaniesZoneModel { Self.slackLineStream() } // #1887 C3: outlives the tab
+    @ObservationIgnored lazy var ownGoogleProject = makeOwnGoogleProject { Self.slackLineStream() } // #1887 C4: outlives the page
+    @ObservationIgnored lazy var atlassianToken = AtlassianTokenFormModel { Self.slackLineStream() } // #1887 C5: a check outlives its sheet
     @ObservationIgnored var connectionAccountsReadAt: Date? // `refreshConnectionAccountsIfStale`'s clock
     /// The one config.yaml copy Settings and the Connections tab edit (no stale overwrite); a test may set it.
     @ObservationIgnored weak var observedProviderConnection: ProviderConnection?
@@ -110,7 +116,7 @@ final class AppState {
     var isLoading: Bool = true
 
     /// Whether onboarding (Goals → Connect) is on screen.
-    var needsOnboarding: Bool = false
+    var needsOnboarding: Bool = false { didSet { if oldValue, !needsOnboarding { showPendingSlackConnect() } } }
 
     /// Persistent onboarding state machine — tracks which step the user is on across app restarts.
     let onboarding: OnboardingStateMachineV2
@@ -245,12 +251,18 @@ final class AppState {
 
     @ObservationIgnored var modelCatalogLaunchOverride: (@MainActor () async -> Void)? // tests: no CLI at launch
 
-    /// Persistent chat ViewModels — survive tab switches.
+    /// The main chat's window state — survives tab switches. The chat itself
+    /// runs in the daemon's engine (unified chat spec §6.2).
     private(set) var chatViewModel: ChatViewModel?
-    private(set) var chatHistoryViewModel: ChatHistoryViewModel?
-    /// App-wide warm chat sessions (spec §1.4) — owns every running main-chat
-    /// turn, so turns survive navigation. Created once the DB is open.
-    private(set) var chatSessionPool: ChatSessionPool?
+    private(set) var chatPanelModel: ChatPanelModel?
+    /// The one connection to the engine (`chat.sock`), shared by the chat
+    /// window, the ⌘/ panel and the quit's `chat_shutdown`.
+    private(set) var chatClient: SocketChatClient?
+    /// Re-reads the Inbox strip when a chat's state changes (`followChatForActionStrip`).
+    @ObservationIgnored var chatActionStripWatch: Task<Void, Never>?
+    /// Every main chat's running turn, from the engine's list (`followChatForActionStrip`): the Inbox strip's
+    /// "the session still holds this call" for any chat, shown or not, Chat tab opened or not.
+    var chatRunningTurns: [Int64: String] = [:]
     /// Settings → Profile → claude.ai tools (#737); `AppState+Chat.swift`.
     @ObservationIgnored private(set) lazy var claudeAIConnectors = makeClaudeAIConnectors()
 
@@ -304,22 +316,18 @@ final class AppState {
     /// flow (`GoogleConnectFlow.shared`) and is not covered here.
     private(set) var calendarAccountsViewModel: CalendarAccountsViewModel?
 
-    /// Google Accounts ViewModel (multi-account Calendar/Gmail) — persists
-    /// across tab switches so an in-flight OAuth connect survives navigating
-    /// away from the Settings window.
-    private(set) var googleAccountsViewModel: GoogleAccountsViewModel?
+    /// Google Accounts ViewModel (multi-account Calendar/Gmail): held here so an in-flight OAuth connect survives leaving Settings.
+    var googleAccountsViewModel: GoogleAccountsViewModel? // a test may set it
 
     /// Slack Accounts ViewModel (multi-workspace) — persists across tab
     /// switches so an in-flight OAuth connect survives navigating away from the
     /// Settings window.
     private(set) var slackAccountsViewModel: SlackAccountsViewModel?
 
-    /// Jira Accounts ViewModel (multi-site) — persists across tab switches so
-    /// an in-flight OAuth connect survives navigating away from the Settings
-    /// window.
-    private(set) var jiraAccountsViewModel: JiraAccountsViewModel?
+    /// Jira Accounts ViewModel (multi-site): held here so an in-flight OAuth connect survives leaving Settings.
+    var jiraAccountsViewModel: JiraAccountsViewModel? // a test may set it
     /// Linear Accounts ViewModel — held here so an in-flight consent survives leaving Settings.
-    private(set) var linearAccountsViewModel: LinearAccountsViewModel?
+    var linearAccountsViewModel: LinearAccountsViewModel? // a test may set it
 
     /// Confluence spaces pickers (Connections → Jira), one per Jira account id —
     /// held here so a select/unselect or re-consent still running when the
@@ -370,13 +378,15 @@ final class AppState {
     private(set) var workbenchNotificationCenter: WorkbenchNotificationCenter?
     /// Claude plan limits (menu bar text, tray rows, Usage tab); nil until the database is open.
     private(set) var planUsageCenter: PlanUsageCenter?
-    /// The account purge ledger (board #601): red lines, Home banner, notices.
-    var accountPurgeCenter: AccountPurgeCenter?
-    /// The live workbench sessions' agent states (board #312), polled while
-    /// a `claude` session runs, whatever tab is shown.
+    var accountPurgeCenter: AccountPurgeCenter? // the account purge ledger (board #601): red lines, Home banner, notices
+    let fileVault = FileVaultWatch() // `fdesetup status` at launch and on activation (#1769)
+    var slackLiveStatusCenter: SlackLiveStatusCenter? // the Slack Live probe's verdicts (Connections → Slack)
+    var slackConnectListener: SlackConnectListenerHost? // `slack connect serve` on 18551 (#1709); none under XCTest
+    var slackConnectFlow: SlackConnectFlowModel? // the connect flow on that listener (link, code, MDM, Reconnect)
+    var companyConnect: CompanyConnectFlowModel? // a company's link, code, Connect all / the rest, Re-login (#1887)
+    /// The live workbench sessions' agent states (board #312), polled while a `claude` session runs, whatever tab is shown.
     private(set) var sessionAgentStateCenter: SessionAgentStateCenter?
-    /// The Go hub over its control socket (heartbeat, view inputs, status;
-    /// go hub plan 3 Task 14); none under XCTest.
+    /// The Go hub over its control socket (heartbeat, view inputs, status; go hub plan 3 Task 14); none under XCTest.
     var hubCenter: HubCenter? // set by replaceHubCenter (AppState+MobileSettings)
     /// The one-time v1-host restart (go hub spec §8 p. 4b), made by `startHostRestart`; the
     /// adoption awaits its `waitUntilSettled()` (order: migrate → compact → restart → adoption).
@@ -404,6 +414,9 @@ final class AppState {
     /// The Analytics pane's `agents report` runs and Turn On (#298), and its coach (#1120).
     private(set) var agentAnalyticsCenter: AgentAnalyticsCenter?
     private(set) var coachCenter: CoachCenter?
+    /// Settings → Profile → Watchman (#1823), and the Inbox's Watchman entry (the morning journal).
+    private(set) var watchmanCenter: WatchmanCenter?
+    private(set) var watchmanJournal: WatchmanJournalViewModel?
     /// Which workbench session the owner is in (owner asks v2, Part 2),
     /// written for Go's Stop guard and read by the chat question escalation.
     private(set) var ownerPresenceCenter: OwnerPresenceCenter?
@@ -477,10 +490,11 @@ final class AppState {
     /// panel, inspector) — tests pass an isolated suite.
     @ObservationIgnored let workbenchDefaults: UserDefaults
 
-    /// Applies the CLI migrations (`db migrate`); blocks for up to 30 s.
+    /// `db migrate`, then a corp build's `company bridge` (`CompanyBridgeLaunch.migrateThenBridge`).
     @ObservationIgnored let migrateDatabase: @Sendable () -> Void
     /// Opens the workspace database; `migrateDatabase` runs first.
     @ObservationIgnored let openDatabase: @Sendable () throws -> DatabaseManager
+    @ObservationIgnored let otherWorkspacesBridge = OtherWorkspacesBridge() // the corp bridge, #1887
 
     /// The launch's compaction step between the migration and the open (#850).
     let databaseCompaction: DatabaseCompactionStep
@@ -493,12 +507,25 @@ final class AppState {
     @ObservationIgnored var launchDatabaseStepsRunning = false
     /// A restart the launch's database steps refused (`restoreDaemonStoppedForCompaction`).
     @ObservationIgnored var deferredRestartDuringLaunch = false
+    /// Quit or the data wipe is ending the chat and stopping the daemon:
+    /// every daemon start is refused (`shutdownChat(forGood:)`).
+    @ObservationIgnored var stoppingForGood = false
 
     /// Test seams for the two steps of finishing onboarding that spawn CLI
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
+    /// The Desktop's one tower client (`AppState+Tower`); tests set their own.
+    @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
+    /// The owner's pause, from `tower.hello` or the last Pause/Resume (the tray).
+    var syncPaused = false
+    /// Why the last Pause/Resume did not go through; the tray shows it.
+    var syncPauseError: String?
+    /// The tower's queued daemon start; a second Retry waits for it.
+    @ObservationIgnored var towerDaemonStart: Task<Void, Never>?
     @ObservationIgnored var wireAppDatabaseOverride: ((DatabaseManager) -> Void)?
+    /// `shutdownChat()`'s CLI fallback; tests record it instead.
+    @ObservationIgnored var chatShutdownCLI: @MainActor () async -> Void = { await DaemonManager.chatShutdownBounded() }
     /// Test seam: the readiness inputs without the live config, workspace
     /// directory and stamps.
     @ObservationIgnored var readinessEnvironmentOverride: (any ReadinessEnvironment)?
@@ -510,6 +537,9 @@ final class AppState {
     /// Test seam: the CLI a custom track's activity applies actions through
     /// (design shots have no installed CLI); nil finds the installed one.
     @ObservationIgnored var trackActionRunnerOverride: (any CLIRunnerProtocol)?
+    /// Test seam: finds the CLI Wipe LLM Data runs `watchtower db wipe-llm`
+    /// with (the installed one; nil: none installed).
+    @ObservationIgnored var findWipeLLMRunner: @MainActor () -> (any CLIRunnerProtocol)? = { ProcessCLIRunner.makeDefault() }
 
     /// `managedPolicyRead` reads the organization policy (design shots pass a
     /// fixture). `onboardingDefaults` backs the onboarding step and goals,
@@ -521,7 +551,7 @@ final class AppState {
     init(
         onboardingDefaults: UserDefaults = .standard,
         workbenchDefaults: UserDefaults = .standard,
-        migrateDatabase: @escaping @Sendable () -> Void = { DatabaseManager.runCLIMigrations() },
+        migrateDatabase: @escaping @Sendable () -> Void = { CompanyBridgeLaunch.migrateThenBridge() },
         openDatabase: @escaping @Sendable () throws -> DatabaseManager = { try DatabaseManager(path: DatabaseManager.resolveDBPath()) },
         databaseCompaction: DatabaseCompactionStep? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = PeopleRosterLoad.cliRun,
@@ -536,7 +566,10 @@ final class AppState {
         learnOnboardingFinishedAtLaunch = onboarding.currentStep == .complete
         self.workbenchDefaults = workbenchDefaults
         codeUsagesCenter = CodeUsagesCenter(defaults: workbenchDefaults)
-        self.onboardingGoals = onboardingGoals ?? .production(defaults: onboardingDefaults, featureManager: features)
+        self.onboardingGoals = onboardingGoals ?? .production(
+            defaults: onboardingDefaults,
+            featureManager: features
+        ) { [managedPolicy] in managedPolicy.policy }
         peopleRoster = PeopleRosterLoad(run: peopleRosterRun)
         self.migrateDatabase = migrateDatabase
         self.openDatabase = openDatabase
@@ -561,29 +594,46 @@ final class AppState {
         }
     }
 
-    /// Ensures chat ViewModels exist (lazy init, called from ChatView).
+    /// Ensures the chat's client and view models exist (lazy, from the Chat
+    /// tab, the ⌘/ panel or a link into a chat).
     func ensureChatViewModels() {
         guard let db = databaseManager, chatViewModel == nil else { return }
-        let cvm = makeMainChatViewModel(db)
-        // Once per launch, before anything is shown or listed.
-        cvm.cleanUpUntouchedConversations()
-        let hvm = ChatHistoryViewModel(dbManager: db)
-        hvm.reloadRows()
-        hvm.startObserving()
-        Self.wireChat(cvm, history: hvm)
-        wireActionStripRefresh(cvm, history: hvm)
+        let client = ensureChatClient(db)
+        let cvm = makeMainChatViewModel(db, client: client)
+        let panel = ChatPanelModel(list: cvm.list, workspace: db.dbPool.path)
+        Self.wireChat(cvm, panel: panel)
+        cvm.onStartDaemon = { [weak self] in self?.startChatDaemon() }
+        onboardingGoals.onProviderSwitched = { [weak cvm] provider in
+            cvm?.routing.selectProvider(AIProvider.fromConfig(provider).rawValue)
+        }
+        cvm.start()
         chatViewModel = cvm
-        chatHistoryViewModel = hvm
+        chatPanelModel = panel
     }
 
+    /// The engine's client for this workspace: `<workspace>/chat.sock` (or its
+    /// short fallback), the stopped marker beside it, and the app's start
+    /// chain for an outage (D11).
     @discardableResult
-    func ensureChatSessionPool(_ db: DatabaseManager) -> ChatSessionPool {
-        if let chatSessionPool { return chatSessionPool }
-        let pool = ChatSessionPool(dbPool: db.dbPool)
-        pool.holdAdmissionUntil { _ = await Constants.resolvedEnvironmentAsync() }
-        pool.startPolicy() // CHAT-03: an idle session dies within TTL + one 30 s poll.
-        chatSessionPool = pool
-        return pool
+    func ensureChatClient(_ db: DatabaseManager) -> SocketChatClient {
+        if let chatClient { return chatClient }
+        let workspace = (db.dbPool.path as NSString).deletingLastPathComponent
+        let client = SocketChatClient(
+            socketPath: ChatSocketPaths.socketPath(workspace: workspace, tempDir: NSTemporaryDirectory()),
+            markerPath: (workspace as NSString).appendingPathComponent(ChatReachabilityPolicy.stoppedMarkerName),
+            startDaemon: { @MainActor [weak self] in self?.startDaemonFromBanner() },
+            clock: SystemChatClientClock(),
+            partKinds: Array(ChatPartRegistry.registered)
+        )
+        chatClient = client
+        followChatForActionStrip(client)
+        return client
+    }
+
+    /// Retry / Start on the chat's state line: the start chain, and the client
+    /// tries at once.
+    func startChatDaemon() {
+        chatClient?.startDaemonNow()
     }
 
     /// The editor panel's chat for one automation: its engine comes from
@@ -594,7 +644,7 @@ final class AppState {
               let automation = try await pool.read({ db in try AutomationQueries.fetchAutomation(db, id: automationID) })
         else { return nil }
         let provider = Constants.aiProviderID()
-        let conversationID = try await AutomationEditorChatSurface.conversationID(for: automation, dbPool: pool)
+        let conversationID = try await AutomationEditorChatSurface.conversationID(for: automation, dbPool: pool, writes: chatWrites)
         let box = PanelDraftBox()
         let prompts = await builtinDefaultPrompts(automation)
         return makeAutomationEditorChat(
@@ -649,7 +699,7 @@ final class AppState {
             // two VMs on one conversation.
             let container = self.targetAssistantCenter.container(
                 for: target,
-                viewModel: TargetsViewModel(dbManager: manager),
+                viewModel: TargetsViewModel(dbManager: manager, tower: screenTower),
                 dbManager: manager
             )
             return await container.readyChat()
@@ -720,6 +770,7 @@ final class AppState {
     /// (reinitializeAfterOnboarding), which must not stack observers.
     private func installLifecycleHooks() {
         targetAssistantCenter.embeddedChats = embeddedChatCenter
+        targetAssistantCenter.chatWrites = chatWrites
         startUIVisibility()
         if terminateObserver == nil {
             terminateObserver = NotificationCenter.default.addObserver(
@@ -733,8 +784,8 @@ final class AppState {
                     // Edits in the code viewer not yet on disk are written now.
                     self?.workbenchesViewModel?.codeFiles.flushAll()
                     self?.stopCodeNavigationChildren()
-                    // Onboarding's people load: its child gets SIGTERM.
-                    self?.peopleRoster.stop()
+                    // Onboarding's people load: its child gets SIGTERM; every connect assistant run ends (#2133).
+                    self?.peopleRoster.stop(); self?.connectAssistant.closeAll()
                     // Best-effort: the removal may not finish before exit;
                     // the next launch removes what is left.
                     self?.sessionAgentStateCenter?.withdrawAllNotices()
@@ -802,7 +853,7 @@ final class AppState {
         isLoading = true
         Constants.prewarmResolvedEnvironment()
         // Before anything a key decides starts (the mobile hub, the pickers).
-        managedPolicy.start(activation: NSApplication.didBecomeActiveNotification)
+        startPolicyAndConsentRefresh()
         // Text older versions handed the CLI through temp files (now stdin).
         Task.detached(priority: .utility) {
             StaleTempSweep.run(in: FileManager.default.temporaryDirectory)
@@ -825,39 +876,7 @@ final class AppState {
             // caches whatever path it first resolves.
             daemonManager.startPolling()
             loadModelCatalogAtLaunch()
-            do {
-                let manager = try await migrateCompactOpen().get()
-                ambiguousWorkspaces = []
-                // Before the splash hides, so Day Plan / Briefings never flash
-                // the no-owner state on an install that has one.
-                await wireOnboardingDatabase(manager)
-                await reconcileOnboarding(dbPool: manager.dbPool)
-                profileComplete = !needsOnboarding
-                // Pre-load sidebar badge counts so they're already visible when the splash hides.
-                // Skipped when onboarding is needed — the onboarding view replaces the sidebar entirely.
-                if !needsOnboarding {
-                    initAutomations(dbPool: manager.dbPool)
-                    sidebarCountsViewModel = await SidebarCountsViewModel.started(
-                        dbPool: manager.dbPool, disabledFeatures: featureVisibility.disabledFeatureIDs)
-                }
-                isLoading = false
-                // During onboarding only the account view models run (above):
-                // the rest (watchers that ask for notification permission,
-                // meeting reminders, polling) waits for completeOnboarding().
-                if !needsOnboarding {
-                    wireAppDatabase(manager)
-                    autoDownloadTranscriptionModel()
-                }
-                // The daemon's cycle generates everything itself: a launch
-                // needs nothing more than a running daemon.
-                if !needsOnboarding {
-                    // Ensure a fresh daemon is running (rebuild-safe): stop any existing
-                    // one (possibly from an older binary), then start the current binary.
-                    ensureDaemonRunning()
-                }
-            } catch {
-                await handleLaunchDatabaseFailure(error)
-            }
+            await openDatabaseAndStartDaemon()
             // Any launch that lands in onboarding (a fresh install, or one
             // relaunched before finishing it) may let the transcription
             // langset follow the Mac's languages; "Run setup again" from
@@ -1018,11 +1037,6 @@ final class AppState {
         needsOnboarding = !skipThisLaunch && onboarding.currentStep != .complete
     }
 
-    /// The route onboarding follows: the goals of the last Continue.
-    var onboardingRoute: OnboardingRoute {
-        onboardingGoals.route
-    }
-
     /// Settings' account changes (Add, Remove, re-login) while onboarding is
     /// on screen leave the daemon to its finish.
     var accountDaemonPolicy: DaemonRestartPolicy {
@@ -1046,6 +1060,10 @@ final class AppState {
     /// often it looks (a first start after an update runs migrations first).
     @ObservationIgnored var daemonStartWaitBound: Duration = .seconds(60)
     @ObservationIgnored var daemonStartPollInterval: Duration = .seconds(1)
+    /// The banner Start's wait clock: its `now` and its sleep between polls;
+    /// tests replace both with a clock that moves only when slept on.
+    @ObservationIgnored var daemonStartWaitNow: () -> ContinuousClock.Instant = { ContinuousClock.now }
+    @ObservationIgnored var daemonStartWaitSleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The banner's Start is waiting for the daemon (no second Start).
     var isStartingDaemon = false
     /// The down stretch (`DaemonManager.notRunningSince`) whose "isn't
@@ -1267,7 +1285,7 @@ final class AppState {
 
     /// A first run of onboarding opens Home, whatever the goals.
     private func landOnHome() {
-        selectedDestination = .home
+        if !showPendingSlackConnect() { selectedDestination = .home }
     }
 
     /// Called when onboarding flow completes successfully.
@@ -1283,8 +1301,7 @@ final class AppState {
         // them now — otherwise the first run shows all-zero badges (incl. Catch-Up) until restart.
         if sidebarCountsViewModel == nil, sidebarCountsSetup == nil, let pool = databaseManager?.dbPool {
             sidebarCountsSetup = Task {
-                sidebarCountsViewModel = await SidebarCountsViewModel.started(
-                    dbPool: pool, disabledFeatures: featureVisibility.disabledFeatureIDs)
+                sidebarCountsViewModel = await startedSidebarCounts(pool)
                 // A feature load that landed during `started` found no view model.
                 sidebarCountsViewModel?.disabledFeatures = featureVisibility.disabledFeatureIDs
             }
@@ -1319,7 +1336,12 @@ final class AppState {
     /// Builds the Automations view model once and starts its poll (the
     /// sidebar badge reads it). Once: a second call (a setup re-run) keeps
     /// the in-flight runs and dry runs.
-    private func initAutomations(dbPool: DatabasePool) {
+    /// The sidebar's badge counts, started over `pool` (the launch's step).
+    func loadSidebarCounts(_ pool: DatabasePool) async {
+        sidebarCountsViewModel = await startedSidebarCounts(pool)
+    }
+
+    func initAutomations(dbPool: DatabasePool) {
         guard automationsViewModel == nil else { return }
         let runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
         let cli = AutomationsCLI(runner: runner)
@@ -1348,6 +1370,7 @@ final class AppState {
         // A new draft the editor holds is a list row, cached draft rows or not.
         vm.openNewDrafts = { [weak editorCenter] in editorCenter?.openNewDraftNames ?? [:] }
         vm.embeddedChats = embeddedChatCenter
+        vm.chatWrites = chatWrites
         vm.discardEditorDraft = { [weak editorCenter] in editorCenter?.discard($0) }
         wireInboxRoute(vm)
         automationEditorCenter = editorCenter
@@ -1429,18 +1452,23 @@ final class AppState {
     /// people cards and the briefing at once instead of on their cadence.
     /// A failed restart is thrown for the Settings error line.
     func resetLLMData(workspaceDir: String? = Constants.activeWorkspaceDir()) async throws {
-        guard let db = databaseManager else { return }
+        guard databaseManager != nil else { return }
         let daemon = daemonControl
+        let runner = findWipeLLMRunner()
         // One item on the start queue: no other start lands mid-wipe.
         let failure = await enqueueDaemonStart { () -> (any Error)? in
-            await Self.stopWipeRestart(daemon: daemon, db: db, workspaceDir: workspaceDir)
+            await Self.stopWipeRestart(daemon: daemon, runner: runner, workspaceDir: workspaceDir)
         }.value
         if let failure { throw failure }
         daemonStartQueue.succeeded()
     }
 
+    /// The wipe is Go's (`watchtower db wipe-llm`, #1170 Task 12): the
+    /// Desktop deletes none of the tables Go owns itself. It runs while the
+    /// daemon is stopped, so nothing writes meanwhile; a missing CLI wipes
+    /// nothing and is reported after the restart.
     private static func stopWipeRestart(
-        daemon: any DaemonControl, db: DatabaseManager, workspaceDir: String?
+        daemon: any DaemonControl, runner: (any CLIRunnerProtocol)?, workspaceDir: String?
     ) async -> (any Error)? {
         // 1. Stop the daemon so nothing writes while the tables are wiped —
         // only once its process is really gone (a timeout wipes nothing).
@@ -1451,7 +1479,8 @@ final class AppState {
         do {
             try await daemon.waitUntilStopped()
             // 2. Wipe LLM-generated tables and the daemon's stamps.
-            try await db.wipeLLMData()
+            guard let runner else { throw CLIRunnerError.binaryNotFound }
+            _ = try await runner.run(args: ["db", "wipe-llm"])
             if let workspaceDir {
                 try DaemonStampFiles.clear(in: workspaceDir)
             }
@@ -1473,7 +1502,8 @@ final class AppState {
     /// If an old instance is already running (e.g. from a stale dev rebuild), stop it first,
     /// then start a fresh one. Paired with the QuitCoordinator daemon stop on app terminate
     /// so UI quit/launch cycles the daemon lifecycle. On the one start chain.
-    func ensureDaemonRunning() {
+    /// `noSync` starts it with `--no-sync` (before onboarding finishes).
+    func ensureDaemonRunning(noSync: Bool = false) {
         let daemon = daemonControl
         let manager = daemonManager
         let item = enqueueDaemonStart {
@@ -1483,7 +1513,7 @@ final class AppState {
                 await daemon.stopDaemonNow()
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            if await daemon.startDetached() {
+            if await daemon.startDetached(noSync: noSync) {
                 self.daemonStartQueue.succeeded()
             } else if daemon.daemonIsRunning() {
                 // The old daemon is still there (still exiting, or it did not
@@ -1508,7 +1538,7 @@ final class AppState {
         initEmailAccounts(dbPool: manager.dbPool)
         initCalendarAccounts(dbPool: manager.dbPool)
         initGoogleAccounts(dbPool: manager.dbPool)
-        initSlackAccounts(dbPool: manager.dbPool)
+        initSlackAccountsAndConnectFlow(dbPool: manager.dbPool)
         initJiraAccounts(dbPool: manager.dbPool)
         linearAccountsViewModel = .started { [weak self] in await self?.accountsChanged() }
     }
@@ -1520,13 +1550,14 @@ final class AppState {
 
     /// The rest of the database wiring, once per process: on launch when no
     /// onboarding is pending, else at its completion.
-    private func wireAppDatabase(_ manager: DatabaseManager) {
+    func wireAppDatabase(_ manager: DatabaseManager) {
         guard !appDatabaseWired else { return }
         appDatabaseWired = true
         if let override = wireAppDatabaseOverride {
             override(manager)
             return
         }
+        embeddedChats.chatWrites = chatWrites
         embeddedChats.dbPool = manager.dbPool
         wireMeetingRecorderLoaders(dbPool: manager.dbPool)
         wireTargetBriefCenter()
@@ -1548,24 +1579,27 @@ final class AppState {
         initSecretaryProfile(dbManager: manager)
         initExternalConnections(dbPool: manager.dbPool)
         initReactionDictionary(dbPool: manager.dbPool)
-        initActionStrip(dbPool: manager.dbPool)
+        initActionStrip(dbPool: manager.dbPool, readsFromTower: true)
         startHostServices(databasePath: manager.dbPool.path) // before the workbenches: their reattach waits for it
         initWorkbenches(dbPool: manager.dbPool)
         if let vm = workbenchesViewModel { replaceAgentAnalytics(cliRunner: ProcessCLIRunner.makeDefault(), workbenches: vm) }
         applyUIVisibility(uiVisibility.isOnScreen)
         initPlanUsage(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
+        if watchmanCenter == nil { watchmanCenter = WatchmanCenter(runner: ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()) }
+        workbenchesViewModel?.watchman = watchmanCenter
+        wireWatchmanSheets(dbPool: manager.dbPool)
+        watchmanJournal = WatchmanJournalViewModel(pool: manager.dbPool, actions: watchmanJournalActions())
         initAccountPurges(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
+        initSlackLive(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         startDigestWatcher(dbPool: manager.dbPool)
         startMeetingReminders(dbPool: manager.dbPool)
         startWarmEnginePolicy(dbPool: manager.dbPool)
         readinessCenter.start(pool: manager.dbPool)
         homeCenter.beginReading(pool: manager.dbPool)
         startLearn(pool: manager.dbPool)
-        // So the quit path always has a pool to close, even before the Chat
-        // tab was ever opened — `closeAll()` on an empty pool is a no-op, and
-        // creating the pool here only starts its idle-eviction poll; it never
-        // spawns a session process (that happens on select/prewarm/send).
-        ensureChatSessionPool(manager)
+        // The engine's client from launch, so the quit's `chat_shutdown` has a
+        // connection even before the Chat tab was ever opened.
+        ensureChatClient(manager)
     }
 
     /// Not marked `private` (the `initIdeas` precedent) so XCTest can mount
@@ -1576,11 +1610,11 @@ final class AppState {
 
     private func initDayPlan(dbPool: DatabasePool) {
         guard let runner = ProcessCLIRunner.makeDefault() else { return }
-        dayPlanViewModel = DayPlanViewModel(databasePool: dbPool, cliRunner: runner)
+        dayPlanViewModel = DayPlanViewModel(databasePool: dbPool, cliRunner: runner, tower: screenTower)
     }
 
     private func initCatchUp(dbPool: DatabasePool) {
-        let vm = CatchUpViewModel(dbPool: dbPool)
+        let vm = CatchUpViewModel(dbPool: dbPool, tower: screenTower)
         // Catch-Up builds recaps in a CLI child process, whose writes the sidebar's
         // ValueObservation cannot see, so the badge is refreshed explicitly once a
         // run (or an acknowledge) has finished. The counts VM is resolved at call
@@ -1597,17 +1631,17 @@ final class AppState {
 
     /// Not marked `private` (mirrors `initSecretaryProfile` below), leaving the
     /// same XCTest entry point open for `ideasViewModel`. The Inbox's idea
-    /// pane uses only its actions (the list is `InboxFeedQueries`'), so it
+    /// pane uses only its actions (the list is the tower feed's), so it
     /// observes and polls nothing.
     func initIdeas(dbManager: DatabaseManager) {
-        ideasViewModel = IdeasViewModel(dbManager: dbManager)
+        ideasViewModel = IdeasViewModel(dbManager: dbManager, tower: screenTower)
     }
 
     /// The Inbox's track pane uses its actions and its Slack links and
-    /// names, read once here (the list is `InboxFeedQueries`'); a write
+    /// names, read once here (the list is the tower feed's); a write
     /// through it reads them again.
     func initTracks(dbManager: DatabaseManager) {
-        let vm = TracksViewModel(dbManager: dbManager)
+        let vm = TracksViewModel(dbManager: dbManager, tower: screenTower)
         vm.load()
         tracksViewModel = vm
     }
@@ -1644,8 +1678,8 @@ final class AppState {
         calendarAccountsViewModel = vm
     }
 
-    func initSlackAccounts(dbPool: DatabasePool) {
-        let vm = SlackAccountsViewModel(dbPool: dbPool)
+    func initSlackAccounts(dbPool: DatabasePool, cliPath: @escaping () -> String? = AppState.slackCLIPath) {
+        let vm = SlackAccountsViewModel(dbPool: dbPool, cliPath: cliPath, readsAccountFlags: !Self.runsUnderXCTest)
         vm.onAccountsChanged = { [weak self, weak vm] in
             if let vm { self?.slackAccountsDidChange(vm.accounts) }
             await self?.accountsChanged()
@@ -1683,7 +1717,7 @@ final class AppState {
     }
 
     func initJiraAccounts(dbPool: DatabasePool) {
-        let vm = JiraAccountsViewModel(dbPool: dbPool)
+        let vm = JiraAccountsViewModel(dbPool: dbPool, readsAccountFlags: !Self.runsUnderXCTest)
         vm.onAccountsChanged = { [weak self] in await self?.accountsChanged() }
         vm.refresh()
         jiraAccountsViewModel = vm
@@ -1702,7 +1736,7 @@ final class AppState {
     /// "Grant Confluence access" runs the Jira account's own login flow with
     /// `--with-confluence` on `jiraAccountsViewModel`, so its in-flight state
     /// and errors land where every other Jira re-login's do; "Allow editing"
-    /// does the same with `--with-confluence-write`.
+    /// does the same with `--with-confluence-write`; their Cancel ends it.
     @discardableResult
     func confluenceSpacesViewModel(
         forJiraAccount accountID: Int64,
@@ -1725,8 +1759,8 @@ final class AppState {
                 await jira.reloginWithConfluenceWrite(accountID: Int(id))
                 return jira.error
             },
-            // Best-effort, the tray's Sync Now: a failure only means the
-            // daemon picks the space up on its next poll instead.
+            onCancelReconsent: { [weak self] id in self?.jiraAccountsViewModel?.cancelConfluenceGrant(accountID: Int(id)) },
+            // Best-effort, the tray's Sync Now: on a failure the daemon's next poll picks the space up.
             onSelected: syncNow ?? { [weak self] in await self?.daemonManager.syncNow() }
         )
         confluenceSpacesViewModels[accountID] = vm
@@ -1745,16 +1779,17 @@ final class AppState {
         reactionDictionaryViewModel = vm
     }
 
-    func initActionStrip(dbPool: DatabasePool, cliRunner: (any CLIRunnerProtocol)? = nil) {
+    /// `readsFromTower`: the app's Inbox reads the tower (`attachTowerInbox`).
+    func initActionStrip(dbPool: DatabasePool, cliRunner: (any CLIRunnerProtocol)? = nil, readsFromTower: Bool = false) {
         // A decision on an automation run's proposal wakes the daemon's
         // automations loop (spec §7.4); the runner resolves per call, like
         // the feed's own.
         let runner = InstalledCLIRunner()
         let controls = RecipeCustomTrackControls(
             cli: AutomationsCLI(runner: runner),
-            direct: DirectCustomTrackControls(dbPool: dbPool, scanService: TrackScanService(runner: runner)))
+            direct: DirectCustomTrackControls(tower: screenTower, scanService: TrackScanService(runner: runner)))
         customTrackControls = controls
-        let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner, customTrackControls: controls) {
+        let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner) {
             guard let runner = ProcessCLIRunner.makeDefault() else { throw CLIRunnerError.binaryNotFound }
             try await AutomationsCLI(runner: runner).wake()
         }
@@ -1764,6 +1799,7 @@ final class AppState {
             await self?.sidebarCountsViewModel?.refresh()
         }
         vm.disabledFeatures = featureVisibility.disabledFeatureIDs
+        if readsFromTower { attachTowerInbox(vm) }
         Task { await vm.refresh() }
         actionStripViewModel = vm
         inboxArtifactMenu = makeInboxArtifactMenu(strip: vm)
@@ -1786,20 +1822,16 @@ final class AppState {
             terminalCenter: terminalCenter, agentStates: agentStates, lineDelivery: lineDelivery,
             sessionControl: makeSessionControl(dbPool: dbPool, agentStates: agentStates, lineDelivery: lineDelivery)
         )
-        vm.attachmentStore = WorkchatAttachmentStore(
-            root: URL(fileURLWithPath: dbPool.path).deletingLastPathComponent()
-                .appendingPathComponent("workchat-attachments", isDirectory: true)
-        )
+        vm.attachmentStore = WorkchatAttachmentStore(root: URL(fileURLWithPath: dbPool.path).deletingLastPathComponent()
+            .appendingPathComponent("workchat-attachments", isDirectory: true))
+        vm.tower = screenTower
+        wireAskExplain(vm.asks, hasCLI: cliRunner != nil)
         vm.readDefaultAgent = { ConfigService.readWorkbenchDefaultAgent() } // Settings → Workbench → Default agent (#399, D1)
         vm.goSessionStart = cliRunner == nil ? nil : GoSessionStartWait() // Go starts new sessions (Go hub 3 Task 8)
         vm.managedPolicy = { [managedPolicy] in managedPolicy.policy }
         vm.automationsReady = { [weak self] in self?.automationsReady ?? false }
         wireCodeViewer(vm, dbPool: dbPool)
-        vm.onWorkbenchRemoved = { [weak codeQuestionCenter, weak codeUsagesCenter, weak vm] in
-            codeQuestionCenter?.workbenchRemoved($0)
-            codeUsagesCenter?.workbenchRemoved($0)
-            vm?.reviewer?.workbenchRemoved($0)
-        }
+        wireWorkbenchRemoved(vm)
         vm.closeTerminal = { [weak self] projectID in
             guard let center = self?.terminalCenter else { return }
             let ids = center.sessionIDs(ofWorkbench: projectID)
@@ -1820,6 +1852,7 @@ final class AppState {
         reports.watchedWorkbenchID = { [weak vm] in vm?.selectedWorkbenchID }
         reports.agentState = { [weak agentStates] id in agentStates?.statuses[id]?.state }
         vm.sessionReports = reports
+        vm.watchman = watchmanCenter
         vm.sessionCleanup = SessionCleanupCenter.forWorkbenches(runner: cliRunner, terminals: terminalCenter)
         workbenchesViewModel?.stop()
         workbenchesViewModel = vm
@@ -1846,6 +1879,8 @@ final class AppState {
             vm.hostRestartListURL = HostRestartList.defaultURL() // the reattach leaves the restart's rows to it
         }
         vm.startHostReattach()
+        // Board #1716: sessions whose delete cleanup a quit or crash cut short are cleaned again, once.
+        Task { [weak vm] in await vm?.requeueDeletingRowsAtLaunch() }
         startHostRestart() // after the reattach: it stops what the reattach adopted
         // Old pasted Workchat files go once the reattach is done; the runs
         // live then keep theirs.
@@ -1887,10 +1922,11 @@ final class AppState {
     }
 
     /// Agent analytics (#298): the previous center stopped, a new one built.
-    private func replaceAgentAnalytics(cliRunner: (any CLIRunnerProtocol)?, workbenches vm: WorkbenchesViewModel) {
+    func replaceAgentAnalytics(cliRunner: (any CLIRunnerProtocol)?, workbenches vm: WorkbenchesViewModel) {
         let analytics = AgentAnalyticsCenter(runner: cliRunner ?? UnresolvedCLIRunner())
         let coach = CoachCenter(runner: cliRunner ?? UnresolvedCLIRunner())
         analytics.isTabOnScreen = { [weak vm] in vm?.isTabOnScreen() ?? false }; coach.isTabOnScreen = analytics.isTabOnScreen
+        analytics.onAgentRefused = { [weak vm] in vm?.analyticsAgent[$0] = nil }
         agentAnalyticsCenter?.stop(); coachCenter?.stop()
         (agentAnalyticsCenter, vm.agentAnalytics, coachCenter, vm.coach) = (analytics, analytics, coach, coach)
     }
@@ -1943,7 +1979,7 @@ final class AppState {
                 rows: agentStates?.rows ?? [], liveIDs: terminals.liveAgentIDs, startedAt: terminals.startedAt
             )
         }
-        escalator.hasOwnerDraft = { terminals.promptDrafts.contains($0) }
+        escalator.hasOwnerDraft = { terminals.drafts[$0]?.holdsText == true }
         escalator.onFiled = { [weak vm, weak agentStates] projectID in
             agentStates?.refresh()
             Task { await vm?.asks.refreshIfChanged(projectID: projectID) }
@@ -1967,7 +2003,7 @@ final class AppState {
     }
 
     func initGoogleAccounts(dbPool: DatabasePool) {
-        let vm = GoogleAccountsViewModel(dbPool: dbPool)
+        let vm = GoogleAccountsViewModel(dbPool: dbPool, readsAccountFlags: !Self.runsUnderXCTest)
         vm.onAccountsChanged = { [weak self] in await self?.accountsChanged() }
         vm.refresh()
         googleAccountsViewModel = vm

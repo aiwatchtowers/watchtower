@@ -1,4 +1,5 @@
 import GRDB
+import WatchtowerChatText
 import WatchtowerCore
 import XCTest
 @testable import WatchtowerDesktop
@@ -45,13 +46,20 @@ final class CodeIndexCenterTests: XCTestCase {
     }
 
     private func makeCenter(
-        _ env: [String: String] = [:], executable: String? = nil, rulesDebounce: Duration = .milliseconds(500)
+        _ env: [String: String] = [:],
+        executable: String? = nil,
+        rulesDebounce: Duration = .milliseconds(500),
+        debounceClock: HandMovedDebounceClock? = nil
     ) -> CodeIndexCenter {
         let path = executable ?? stub.executable.path
         let environment = stub.environment(["STUB_FILES": "one.swift two.swift"].merging(env) { $1 })
         let made = CodeIndexCenter(
-            resolveExecutable: { path }, environment: { environment }, clock: { [clock] in clock.now }, rulesFile: rulesFile,
-            rulesDebounce: rulesDebounce
+            resolveExecutable: { path }, environment: { environment },
+            debounceNow: { debounceClock?.now ?? .now },
+            debounceSleep: { wait in
+                if let debounceClock { try await debounceClock.sleep(for: wait) } else { try await Task.sleep(for: wait) }
+            },
+            clock: { [clock] in clock.now }, rulesFile: rulesFile, rulesDebounce: rulesDebounce
         )
         center = made
         return made
@@ -121,8 +129,20 @@ final class CodeIndexCenterTests: XCTestCase {
         center.markShown(root: otherWorkbench)
         XCTAssertTrue(center.index(for: root(7)) === mainIndex, "another workbench's main root leaves it alone")
 
+        // Another bench folder's own (main) root: no stale root of the home folder, and the other way round
+        // (two Workchats on two bench folders, #2201 T2 review).
+        let hub = WorkbenchFolder(id: 5, workbenchID: 7, folderPath: moved.appendingPathComponent("hub").path,
+                                  position: 1, name: "hub")
+        let hubRoot = CodeRoot(folder: hub, homeFolderID: 3)
+        center.markShown(root: hubRoot)
+        let hubIndex = center.index(for: hubRoot)
+        XCTAssertTrue(center.index(for: root(7)) === mainIndex, "another bench folder leaves the home index alone")
+        center.markShown(root: root(7))
+        XCTAssertTrue(center.index(for: hubRoot) === hubIndex, "and the home folder leaves the other folder's")
+
         center.markShown(root: movedRoot)
         XCTAssertFalse(center.index(for: root(7)) === mainIndex, "the stale main index is released")
+        XCTAssertTrue(center.index(for: hubRoot) === hubIndex, "a move of the home folder leaves another folder's")
         XCTAssertTrue(center.index(for: worktree) === worktreeIndex, "the worktree's index stays")
     }
 
@@ -161,21 +181,29 @@ final class CodeIndexCenterTests: XCTestCase {
     }
 
     /// A folder written every 200 ms (under the 300 ms debounce) still gets
-    /// indexed: the wait is capped at 1 s after the first change.
+    /// indexed: the wait is capped at 1 s after the first change. The
+    /// debounce runs on a clock the test moves, so only the cap can make a
+    /// wait come due between two writes.
     func testContinuousWritesDoNotStarveTheDebounce() async throws {
-        let center = makeCenter()
+        let debounceClock = HandMovedDebounceClock()
+        let center = makeCenter(debounceClock: debounceClock)
         center.markShown(root: root(7))
         let index = center.index(for: root(7))
         let ready = await eventually { index.state == .ready }
         XCTAssertTrue(ready)
         let paths = (0 ..< 10).map { "log\($0).swift" }
-        for path in paths {
+        for (written, path) in paths.enumerated() {
             center.applyWatcherBatch(FolderWatcher.Batch(paths: [path]), root: root(7))
-            try await Task.sleep(for: .milliseconds(200))
+            await debounceClock.untilSleeps(written + 1) // the write restarted the debounce
+            let sent = stub.requests.count
+            // A wait that came due goes out before the next write.
+            if debounceClock.advance(by: .milliseconds(200)) > 0 {
+                let arrived = await eventually { self.stub.requests.count > sent }
+                XCTAssertTrue(arrived)
+            }
         }
         XCTAssertFalse(stub.requests.isEmpty, "a request went out while the writes went on")
-        let all = await eventually { Set(self.stub.requests.joined()) == Set(paths) }
-        XCTAssertTrue(all, "requests: \(stub.requests)")
+        XCTAssertEqual(stub.requests, [Array(paths[..<5]), Array(paths[5...])], "one request per 1 s cap")
     }
 
     func testARescanDropsWhatWasDebouncing() async throws {
@@ -270,6 +298,214 @@ final class CodeIndexCenterTests: XCTestCase {
         files.stopShowing(project.mainCodeRoot)
         center.releaseIdleIndexes(now: clock.now + 300)
         XCTAssertFalse(center.index(for: root(7)) === index)
+    }
+
+    /// The Workchat's production wiring (#2201 T2 review round 3): its lease holds the root in the Files centre with
+    /// FILES closed, the centre's batches reach this index, and a duplicate base name joining the index turns a bare
+    /// file name plain — no longer coloured, and a click on it opens nothing.
+    func testAWorkchatHoldTurnsABareNamePlainWhenADuplicateAppearsWithFilesClosed() async throws {
+        let debounceClock = HandMovedDebounceClock()
+        let center = makeCenter(["STUB_FILES": "lib/a.swift"], debounceClock: debounceClock)
+        let files = CodeFilesCenter(
+            defaults: UserDefaults(suiteName: "CodeIndexCenterTests-\(UUID().uuidString)") ?? .standard,
+            gitRead: { _ in .noRepository }, watchesFolders: false
+        )
+        files.codeIndex = center
+        let lease = WorkchatIndexLease()
+        lease.hold(root(7), in: files)
+        defer { lease.release() }
+        let index = center.index(for: root(7))
+        let ready = await eventually { index.state == .ready }
+        XCTAssertTrue(ready)
+
+        let highlights = WorkchatHighlights()
+        func resolves() -> Bool {
+            highlights.resolves("a.swift", messageID: 1, root: root(7), epoch: 0, revision: index.filesRevision,
+                                indexFiles: index.files)
+        }
+        _ = resolves()
+        await highlights.lookupsFinished()
+        XCTAssertTrue(resolves(), "a unique base name is coloured")
+
+        try "x\n".write(to: folder.appendingPathComponent("lib/sub/a.swift"), atomically: true, encoding: .utf8)
+        files.handle(FolderWatcher.Batch(paths: ["lib/sub/a.swift"]), root: root(7))
+        await debounceClock.untilSleeps(1)
+        debounceClock.advance(by: .milliseconds(300))
+        let joined = await eventually { index.files.contains("lib/sub/a.swift") }
+        XCTAssertTrue(joined, "files: \(index.files)")
+        _ = resolves()
+        await highlights.lookupsFinished()
+        XCTAssertFalse(resolves(), "ambiguous now: plain")
+        let text = "a.swift"
+        let span = AgentTextHighlights.Span(range: text.startIndex ..< text.endIndex, kind: .path, text: text)
+        let click = await highlights.action(
+            for: span, messageID: 1, root: root(7),
+            index: .init(files: { index.files }, revision: { index.filesRevision })
+        )
+        XCTAssertEqual(click, .nothing)
+    }
+
+    /// A bench folder retired and then back on the bench (round 4): held again, its index runs in full, so a
+    /// file list kept within the idle time is not trusted.
+    func testARestoredFolderRunsItsIndexAgain() async {
+        let center = makeCenter()
+        let files = CodeFilesCenter(
+            defaults: UserDefaults(suiteName: "CodeIndexCenterTests-\(UUID().uuidString)") ?? .standard,
+            gitRead: { _ in .noRepository }, watchesFolders: false
+        )
+        files.codeIndex = center
+        let hub = WorkbenchFolder(id: 5, workbenchID: 7, folderPath: folder.path, position: 1, name: "hub")
+        let removed = WorkbenchFolder(id: 5, workbenchID: 7, folderPath: folder.path, position: 1,
+                                      removedAt: "2026-11-24T00:00:00Z", name: "hub")
+        let hubRoot = CodeRoot(folder: hub, homeFolderID: 3)
+        let lease = WorkchatIndexLease()
+        lease.hold(hubRoot, in: files)
+        defer { lease.release() }
+        let index = center.index(for: hubRoot)
+        let ready = await eventually { index.state == .ready }
+        XCTAssertTrue(ready)
+        files.retireRootsOffTheBench([7: BenchFolders(folders: [removed], homeID: 3)])
+        lease.hold(hubRoot, in: files)
+        let again = await eventually { self.stub.fullRuns == 2 && index.state == .ready }
+        XCTAssertTrue(again, "full runs: \(stub.fullRuns)")
+    }
+
+    /// #2386 (codex #3): a worktree root shown again within its idle time was not watched meanwhile, so its kept
+    /// index runs in full — a duplicate base name added while it was hidden is seen.
+    func testAWorktreeShownAgainWithinItsIdleTimeRunsItsIndexAgain() async {
+        let center = makeCenter()
+        let files = CodeFilesCenter(
+            defaults: UserDefaults(suiteName: "CodeIndexCenterTests-\(UUID().uuidString)") ?? .standard,
+            gitRead: { _ in .noRepository }, watchesFolders: false
+        )
+        files.codeIndex = center
+        let worktree = CodeRoot(workbenchID: 7, worktree: folder)
+        files.startWatching(worktree)
+        let index = center.index(for: worktree)
+        let ready = await eventually { index.state == .ready }
+        XCTAssertTrue(ready)
+        files.stopShowing(worktree)
+        XCTAssertFalse(files.isWatching(worktree), "a hidden worktree is not watched")
+
+        files.startWatching(worktree)
+        XCTAssertTrue(center.index(for: worktree) === index, "kept within its idle time")
+        // Started now, or queued behind the first run's process that has not exited yet.
+        let started = if case .indexing = index.state { true } else { false }
+        guard started || center.fullRunPending(root: worktree) else {
+            return XCTFail("a full run starts (or waits) at the show, state: \(index.state)")
+        }
+        let again = await eventually { self.stub.fullRuns == 2 && index.state == .ready }
+        XCTAssertTrue(again, "full runs: \(stub.fullRuns)")
+    }
+
+    /// #2386 fix round 1: a rescan asked at the show is kept whatever the index's state — a failed index with a
+    /// run still in flight runs in full after it.
+    func testAShowTimeRescanIsKeptForAFailedIndexWithARunInFlight() async {
+        let center = makeCenter(["STUB_FULL_DELAY": "30"])
+        center.markShown(root: root(7))
+        let started = await eventually { self.stub.fullRuns == 1 }
+        XCTAssertTrue(started)
+        center.index(for: root(7)).state = .failed("an update failed")
+        center.markHidden(root: root(7))
+        center.markShown(root: root(7), rescan: true)
+        XCTAssertTrue(center.fullRunPending(root: root(7)))
+    }
+
+    /// #2386 fix round 2: a rescan asked while an update is in flight runs once that update's `--serve` child
+    /// exits without answering — the exit starts the waiting full run. The debounce that sent the update is over.
+    func testARescanWaitingOnAServeThatDiesStillRuns() async throws {
+        let debounceClock = HandMovedDebounceClock()
+        let center = makeCenter(["STUB_SERVE_DELAY": "30"], debounceClock: debounceClock)
+        let worktree = CodeRoot(workbenchID: 7, worktree: folder)
+        center.markShown(root: worktree)
+        let index = center.index(for: worktree)
+        let ready = await eventually { index.state == .ready }
+        XCTAssertTrue(ready)
+        center.applyWatcherBatch(FolderWatcher.Batch(paths: ["lib/a.swift"]), root: worktree)
+        await debounceClock.untilSleeps(1)
+        debounceClock.advance(by: .milliseconds(300))
+        let asked = await eventually { self.stub.requests.count == 1 }
+        XCTAssertTrue(asked)
+        XCTAssertFalse(center.debouncePending(root: worktree), "the debounce fired")
+
+        center.markHidden(root: worktree)
+        center.markShown(root: worktree, rescan: true)
+        XCTAssertTrue(center.fullRunPending(root: worktree), "waits behind the update")
+        let serve = try XCTUnwrap(stub.serveStarts.first.flatMap { pid_t($0.split(separator: " ")[1]) })
+        killpg(serve, SIGKILL)
+        let moved = await eventually {
+            if case .failed = index.state { return true }
+            if case .indexing = index.state { return true }
+            return self.stub.fullRuns >= 2
+        }
+        XCTAssertTrue(moved)
+        if case .failed = index.state { return XCTFail("the waiting rescan never started") }
+        let again = await eventually { self.stub.fullRuns == 2 && index.state == .ready }
+        XCTAssertTrue(again, "full runs: \(stub.fullRuns)")
+    }
+
+    /// #2386 fix round 1: a show-time rescan covers the changes waiting out the debounce (as a mustRescan batch
+    /// does); a batch arriving after it debounces as usual.
+    func testAShowTimeRescanDropsTheWaitingDebounce() async {
+        let debounceClock = HandMovedDebounceClock()
+        let center = makeCenter(debounceClock: debounceClock)
+        let worktree = CodeRoot(workbenchID: 7, worktree: folder)
+        center.markShown(root: worktree)
+        let index = center.index(for: worktree)
+        let ready = await eventually { index.state == .ready }
+        XCTAssertTrue(ready)
+        center.applyWatcherBatch(FolderWatcher.Batch(paths: ["lib/a.swift"]), root: worktree)
+        XCTAssertTrue(center.debouncePending(root: worktree))
+        center.markHidden(root: worktree)
+        center.markShown(root: worktree, rescan: true)
+        XCTAssertFalse(center.debouncePending(root: worktree), "the rescan covers it")
+        center.applyWatcherBatch(FolderWatcher.Batch(paths: ["lib/sub/b.swift"]), root: worktree)
+        XCTAssertTrue(center.debouncePending(root: worktree), "a later batch still waits its turn")
+    }
+
+    /// #2386 fix round 1: a deleted workbench's indexes go at once — its id may come back for a new workbench.
+    func testADeletedWorkbenchsIndexIsReleased() async {
+        let center = makeCenter()
+        let files = CodeFilesCenter(
+            defaults: UserDefaults(suiteName: "CodeIndexCenterTests-\(UUID().uuidString)") ?? .standard,
+            gitRead: { _ in .noRepository }, watchesFolders: false
+        )
+        files.codeIndex = center
+        files.startWatching(root(7))
+        files.startWatching(root(8))
+        let index = center.index(for: root(7))
+        let other = center.index(for: root(8))
+        let ready = await eventually { index.state == .ready && other.state == .ready }
+        XCTAssertTrue(ready)
+        files.retireWorkbenchRoots(workbenchID: 7)
+        XCTAssertFalse(center.index(for: root(7)) === index, "released")
+        XCTAssertTrue(center.index(for: root(8)) === other, "another workbench's stays")
+    }
+
+    /// #2386 (codex #3): a restored folder whose index was released meanwhile gets one full run — the first show's
+    /// covers it; no second one is queued behind it.
+    func testARestoredFolderWithAReleasedIndexRunsOnce() async {
+        let center = makeCenter()
+        let files = CodeFilesCenter(
+            defaults: UserDefaults(suiteName: "CodeIndexCenterTests-\(UUID().uuidString)") ?? .standard,
+            gitRead: { _ in .noRepository }, watchesFolders: false
+        )
+        files.codeIndex = center
+        let removed = WorkbenchFolder(id: 5, workbenchID: 7, folderPath: folder.path, position: 1,
+                                      removedAt: "2026-11-24T00:00:00Z", name: "hub")
+        let hubRoot = CodeRoot(folder: WorkbenchFolder(id: 5, workbenchID: 7, folderPath: folder.path, position: 1,
+                                                       name: "hub"), homeFolderID: 3)
+        let lease = WorkchatIndexLease()
+        lease.hold(hubRoot, in: files)
+        defer { lease.release() }
+        let ready = await eventually { center.index(for: hubRoot).state == .ready }
+        XCTAssertTrue(ready)
+        files.retireRootsOffTheBench([7: BenchFolders(folders: [removed], homeID: 3)])
+        lease.release()
+        center.releaseIdleIndexes(now: clock.now + 300)
+
+        lease.hold(hubRoot, in: files)
+        XCTAssertFalse(center.fullRunPending(root: hubRoot), "the first show's full run covers the restore")
     }
 
     // MARK: Rules file (spec §6.5)
@@ -374,5 +610,77 @@ final class CodeIndexCenterTests: XCTestCase {
         )
         XCTAssertNil(CodeIndexPathExpansion.files(for: ["lib"], in: folder, hidden: hidden, cap: 1), "over the cap: a full run")
         XCTAssertEqual(CodeIndexPathExpansion.files(for: ["bad\tname"], in: folder, hidden: hidden, cap: 10), [])
+    }
+}
+
+/// The debounce's clock, moved by hand: `sleep(for:)` returns once
+/// `advance(by:)` reaches its deadline, or throws when its task is cancelled
+/// (the next batch restarts the debounce). No wall clock.
+private final class HandMovedDebounceClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = ContinuousClock.now
+    private var sleepers: [(id: UUID, deadline: ContinuousClock.Instant, continuation: CheckedContinuation<Void, Error>)] = []
+    private var calls = 0
+    private var callWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    var now: ContinuousClock.Instant {
+        lock.withLock { current }
+    }
+
+    func sleep(for duration: Duration) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                calls += 1
+                let reached = callWaiters.filter { $0.count <= calls }.map(\.continuation)
+                callWaiters.removeAll { $0.count <= calls }
+                defer { reached.forEach { $0.resume() } }
+                let deadline = current + duration
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                } else if deadline <= current {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    sleepers.append((id, deadline, continuation))
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            let sleeper = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                guard let index = sleepers.firstIndex(where: { $0.id == id }) else { return nil }
+                return sleepers.remove(at: index).continuation
+            }
+            sleeper?.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Returns once `sleep(for:)` has been called `count` times in all.
+    func untilSleeps(_ count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if calls >= count {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                callWaiters.append((count, continuation))
+                lock.unlock()
+            }
+        }
+    }
+
+    /// Moves the clock on and wakes the sleeps that came due; returns how many.
+    @discardableResult
+    func advance(by duration: Duration) -> Int {
+        let due = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
+            current += duration
+            let due = sleepers.filter { $0.deadline <= current }.map(\.continuation)
+            sleepers.removeAll { $0.deadline <= current }
+            return due
+        }
+        due.forEach { $0.resume() }
+        return due.count
     }
 }

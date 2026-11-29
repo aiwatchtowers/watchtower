@@ -96,46 +96,6 @@ final class DatabaseManager: Sendable {
         return total
     }
 
-    // MARK: - Wipe LLM Data
-
-    /// Delete all AI-generated data from the database, preserving raw Slack data, config, and user profile.
-    func wipeLLMData() async throws {
-        try await dbPool.write { db in
-            // AI-generated content tables
-            try db.execute(sql: "DELETE FROM digests")
-            try db.execute(sql: "DELETE FROM user_analyses")
-            try db.execute(sql: "DELETE FROM period_summaries")
-            try db.execute(sql: "DELETE FROM tracks")
-            try db.execute(sql: "DELETE FROM people_cards")
-
-            // AI-generated summary tables
-            try db.execute(sql: "DELETE FROM people_card_summaries")
-
-            // Briefings
-            try db.execute(sql: "DELETE FROM briefings")
-
-            // Targets: only AI-sourced ones — user-created (manual/jira/slack/promoted_subitem)
-            // are preserved, and so is every project board (PROJ-02: only a project
-            // delete removes its targets; their comments would cascade with them).
-            try db.execute(sql: """
-                DELETE FROM targets
-                WHERE source_type IN ('extract','track','digest','briefing','chat','inbox')
-                  AND project_id IS NULL
-                """)
-            try db.execute(sql: "DELETE FROM inbox_items")
-            try db.execute(sql: "UPDATE workspace SET inbox_last_processed_ts = 0")
-
-            // Pipeline run history
-            try db.execute(sql: "DELETE FROM pipeline_steps")
-            try db.execute(sql: "DELETE FROM pipeline_runs")
-
-            // Feedback & training signal (tied to wiped content)
-            try db.execute(sql: "DELETE FROM feedback")
-            try db.execute(sql: "DELETE FROM decision_reads")
-            try db.execute(sql: "DELETE FROM user_interactions")
-        }
-    }
-
     // MARK: - CLI Migrations
 
     /// Run the bundled Go CLI to apply all pending DB migrations before opening the pool.
@@ -148,13 +108,28 @@ final class DatabaseManager: Sendable {
         cliPath: String? = Constants.findCLIPath(),
         report: @escaping @Sendable (String) -> Void = { NSLog("[Watchtower] %@", $0) }
     ) {
+        runCLILaunchStep(["db", "migrate"], label: "CLI migration", cliPath: cliPath, report: report)
+    }
+
+    /// One launch-time CLI step (`arguments`, logged as `label`) under
+    /// `runCLIMigrations`' rules: up to `timeout` seconds (30 by default), off
+    /// the main actor and the concurrency pool, stdout dropped, a failure
+    /// reported with its stderr. Returns whether the step ran and exited 0.
+    @discardableResult
+    static func runCLILaunchStep(
+        _ arguments: [String],
+        label: String,
+        cliPath: String?,
+        timeout: Int = 30,
+        report: @escaping @Sendable (String) -> Void
+    ) -> Bool {
         guard let cliPath else {
-            report("CLI migration skipped: the watchtower CLI was not found")
-            return
+            report("\(label) skipped: the watchtower CLI was not found")
+            return false
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cliPath)
-        process.arguments = ["db", "migrate"]
+        process.arguments = arguments
         process.environment = Constants.resolvedEnvironment()
         process.standardOutput = nil
         let stderrPipe = Pipe()
@@ -162,8 +137,8 @@ final class DatabaseManager: Sendable {
         do {
             try process.run()
         } catch {
-            report("CLI migration could not start: \(error.localizedDescription)")
-            return
+            report("\(label) could not start: \(error.localizedDescription)")
+            return false
         }
         // SB3: drain stderr while the child runs — an unread pipe fills at
         // 64 KiB and a chatty migrate then blocks until the timer kills it.
@@ -171,7 +146,7 @@ final class DatabaseManager: Sendable {
         // C2: timeout to prevent indefinite hang on DB lock or broken CLI
         let timedOut = OSAllocatedUnfairLock(initialState: false)
         let timer = DispatchSource.makeTimerSource()
-        timer.schedule(deadline: .now() + 30)
+        timer.schedule(deadline: .now() + .seconds(timeout))
         timer.setEventHandler {
             timedOut.withLock { $0 = true }
             process.terminate()
@@ -180,14 +155,15 @@ final class DatabaseManager: Sendable {
         process.waitUntilExit()
         timer.cancel()
         let status = process.terminationStatus
-        guard status != 0 else { return }
-        let what = timedOut.withLock { $0 } ? "timed out after 30 s (exit code \(status))" : "failed with exit code \(status)"
+        guard status != 0 else { return true }
+        let what = timedOut.withLock { $0 } ? "timed out after \(timeout) s (exit code \(status))" : "failed with exit code \(status)"
         // Off this (possibly main) thread: the drain finishes at the child's
         // EOF, which a grandchild still holding stderr could postpone.
         Task.detached {
             let stderr = String(data: await stderrRead.value, encoding: .utf8) ?? ""
-            report("CLI migration \(what): \(CLILog.detail(stderr))")
+            report("\(label) \(what): \(CLILog.detail(stderr))")
         }
+        return false
     }
 
     /// C2: only allow safe workspace names (alphanumeric, hyphens, underscores, dots)

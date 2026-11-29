@@ -34,7 +34,7 @@ final class IdeasViewModelTests: XCTestCase {
             try TestDatabase.insertIdea(db, title: "Rejected but flagged", status: "rejected", needsReview: true)
         }
 
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(Set(vm.reviewItems.map(\.title)), ["Proposed", "Rejected but flagged"])
@@ -43,7 +43,7 @@ final class IdeasViewModelTests: XCTestCase {
     }
 
     func testLoadOnEmptyDBYieldsEmptyLists() throws {
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertTrue(vm.reviewItems.isEmpty)
@@ -57,7 +57,7 @@ final class IdeasViewModelTests: XCTestCase {
         let id = try await dbManager.dbPool.write {
             try TestDatabase.insertIdea($0, title: "Proposed", status: "proposed")
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         let idea = try XCTUnwrap(vm.reviewItems.first)
         vm.select(idea.id)
@@ -77,7 +77,7 @@ final class IdeasViewModelTests: XCTestCase {
             let other = try TestDatabase.insertIdea(db, title: "Other", status: "proposed")
             return (selected, other)
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         vm.select(Int(selectedIdeaID))
         let other = try XCTUnwrap(vm.reviewItems.first { $0.id == Int(otherID) })
@@ -94,7 +94,7 @@ final class IdeasViewModelTests: XCTestCase {
         let id = try await dbManager.dbPool.write {
             try TestDatabase.insertIdea($0, status: "proposed")
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         let idea = try XCTUnwrap(vm.reviewItems.first)
 
@@ -108,7 +108,7 @@ final class IdeasViewModelTests: XCTestCase {
         let id = try await dbManager.dbPool.write {
             try TestDatabase.insertIdea($0, status: "active")
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         let idea = try XCTUnwrap(vm.registryItems.first)
 
@@ -120,7 +120,7 @@ final class IdeasViewModelTests: XCTestCase {
     // MARK: - createManual()
 
     func testCreateManualAddsAnActiveOwnerIdeaToTheRegistry() async throws {
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         let newID = await vm.createManual(kind: "idea", title: "Ship it", essence: "Because it's ready")
@@ -143,7 +143,7 @@ final class IdeasViewModelTests: XCTestCase {
             try TestDatabase.insertIdea(db, kind: "decision", title: "Active decision", status: "active")
             try TestDatabase.insertIdea(db, kind: "idea", title: "An idea", status: "proposed")
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
 
         vm.load()
 
@@ -153,7 +153,7 @@ final class IdeasViewModelTests: XCTestCase {
     }
 
     func testCreateManual_SwitchesSegmentAndSelects() async throws {
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         XCTAssertEqual(vm.kindMode, "idea")
 
@@ -166,7 +166,7 @@ final class IdeasViewModelTests: XCTestCase {
     }
 
     func testCreateManualIdeaSwitchesBackFromTheNotesSegment() async throws {
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.kindMode = "note"
         vm.load()
 
@@ -181,7 +181,7 @@ final class IdeasViewModelTests: XCTestCase {
     /// The Decisions ledger creates through this same VM; a decision has no
     /// segment on the Ideas tab, so creating one must leave it where it was.
     func testCreateManualDecisionLeavesSegmentAlone() async throws {
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         let result = await vm.createManual(kind: "decision", title: "Use SQLite", essence: "simple")
@@ -201,7 +201,7 @@ final class IdeasViewModelTests: XCTestCase {
             try TestDatabase.insertIdea(db, kind: "note", title: "Proposed note", status: "proposed")
             try TestDatabase.insertIdea(db, kind: "note", title: "Active note", status: "active")
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
 
         vm.load()
         XCTAssertEqual(vm.reviewItems.map(\.title), ["Proposed idea"])
@@ -226,7 +226,7 @@ final class IdeasViewModelTests: XCTestCase {
             let survivor = try TestDatabase.insertIdea(db, title: "Keep this", status: "active")
             return (doomed, survivor)
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         let doomed = try XCTUnwrap(vm.registryItems.first { $0.id == Int(doomedID) })
         vm.select(doomed.id)
@@ -252,7 +252,7 @@ final class IdeasViewModelTests: XCTestCase {
                 db, title: "Merged away", status: "merged", mergedIntoID: Int(survivor))
             return (survivor, merged)
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         let survivor = try XCTUnwrap(vm.registryItems.first { $0.id == Int(survivorID) })
 
@@ -271,7 +271,7 @@ final class IdeasViewModelTests: XCTestCase {
         let ideaID = try await dbManager.dbPool.write {
             try TestDatabase.insertIdea($0, title: "Adopt the new onboarding flow", essence: "Cuts drop-off", status: "active")
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         let idea = try XCTUnwrap(vm.registryItems.first)
 
@@ -300,7 +300,7 @@ final class IdeasViewModelTests: XCTestCase {
             try TestDatabase.insertIdea($0, title: "Weekly metrics email", status: "rejected",
                                         needsReview: true, reviewReason: "brought up again: slack C1|1.1")
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(vm.reviewItems.map(\.title), ["Weekly metrics email"],
@@ -326,7 +326,7 @@ final class IdeasViewModelTests: XCTestCase {
             let survivor = try TestDatabase.insertIdea(db, title: "Canonical idea", status: "active")
             return (dropped, survivor)
         }
-        let vm = IdeasViewModel(dbManager: dbManager)
+        let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         let flagged = try XCTUnwrap(vm.reviewItems.first { $0.id == Int(droppedID) })
 
@@ -478,11 +478,11 @@ final class IdeasViewModelTests: XCTestCase {
         let vm = IdeasViewModel(dbManager: dbManager, cliRunner: blocking)
 
         vm.startBackfillTask(from: Date(timeIntervalSince1970: 0), to: Date())
-        for _ in 0..<1000 where !vm.isBackfilling { await Task.yield() }
+        await untilObserved { vm.isBackfilling }
         XCTAssertTrue(vm.isBackfilling)
 
         vm.cancelBackfill()
-        for _ in 0..<1000 where vm.isBackfilling { await Task.yield() }
+        await untilObserved { !vm.isBackfilling }
 
         XCTAssertFalse(vm.isBackfilling)
         XCTAssertEqual(vm.backfillError, "Cancelled")
@@ -503,11 +503,11 @@ final class IdeasViewModelTests: XCTestCase {
         let vm = IdeasViewModel(dbManager: dbManager, cliRunner: runner)
 
         vm.startBackfillTask(from: Date(timeIntervalSince1970: 0), to: Date())
-        for _ in 0..<1000 where !vm.isBackfilling { await Task.yield() }
+        await untilObserved { vm.isBackfilling }
         XCTAssertTrue(vm.isBackfilling)
 
         vm.cancelBackfill()
-        for _ in 0..<1000 where vm.isBackfilling { await Task.yield() }
+        await untilObserved { !vm.isBackfilling }
 
         XCTAssertFalse(vm.isBackfilling)
         XCTAssertEqual(vm.backfillError, "Cancelled")
@@ -520,15 +520,18 @@ final class IdeasViewModelTests: XCTestCase {
     func testStartBackfillTaskWhileRunningDoesNotReplaceTheInFlightTask() async {
         let blocking = FakeCLIRunner()
         blocking.blockUntilCancelled = true
+        let (calls, call) = AsyncStream<Void>.makeStream()
+        blocking.onRun = { _ in call.yield() }
         let vm = IdeasViewModel(dbManager: dbManager, cliRunner: blocking)
 
         vm.startBackfillTask(from: Date(timeIntervalSince1970: 0), to: Date())
-        await waitUntil("the first run to reach the CLI") { blocking.invocations.count == 1 }
+        var started = calls.makeAsyncIterator()
+        _ = await started.next() // the first run reached the CLI
         vm.startBackfillTask(from: Date(timeIntervalSince1970: 0), to: Date())
         XCTAssertEqual(blocking.invocations.count, 1, "the second call must not invoke the CLI again")
 
         vm.cancelBackfill()
-        for _ in 0..<1000 where vm.isBackfilling { await Task.yield() }
+        await untilObserved { !vm.isBackfilling }
         XCTAssertFalse(vm.isBackfilling, "cancelBackfill must still reach the original in-flight task")
     }
 
@@ -543,7 +546,7 @@ final class IdeasViewModelTests: XCTestCase {
         XCTAssertNil(vm.backfillStartedAt)
 
         let task = Task { await vm.startBackfill(from: Date(timeIntervalSince1970: 0), to: Date()) }
-        for _ in 0..<1000 where vm.backfillStartedAt == nil { await Task.yield() }
+        await untilObserved { vm.backfillStartedAt != nil }
         XCTAssertNotNil(vm.backfillStartedAt, "must be set while a run is in flight")
 
         task.cancel()
@@ -561,9 +564,7 @@ final class IdeasViewModelTests: XCTestCase {
 
         Task { await vm.startBackfill(from: Date(timeIntervalSince1970: 0), to: Date()) }
 
-        for _ in 0..<1000 where vm.isBackfilling || vm.backfillSummary == nil {
-            await Task.yield()
-        }
+        await untilObserved { !vm.isBackfilling && vm.backfillSummary != nil }
 
         XCTAssertFalse(vm.isBackfilling)
         XCTAssertEqual(vm.backfillSummary, "Proposed 4 ideas (3 cycles, 2 duplicates skipped)")
@@ -616,16 +617,5 @@ final class IdeasViewModelTests: XCTestCase {
 
     func testParseBackfillEnvelopeReturnsNilOnMalformedOutput() {
         XCTAssertNil(IdeasViewModel.parseBackfillEnvelope(Data("not json at all".utf8)))
-    }
-
-    /// Yields until `condition` holds or a wall-clock deadline passes. A
-    /// yield-count spin is load-sensitive: under a full parallel suite the
-    /// first run can flip isBackfilling before its CLI call lands.
-    private func waitUntil(_ what: String, timeout: TimeInterval = 5, _ condition: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline { XCTFail("timed out waiting for \(what)"); return }
-            await Task.yield()
-        }
     }
 }

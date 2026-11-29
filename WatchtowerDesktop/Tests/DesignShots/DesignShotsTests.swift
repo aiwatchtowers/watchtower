@@ -1,4 +1,5 @@
 import AppKit
+import ChatWire
 import SwiftUI
 import XCTest
 import WatchtowerCore
@@ -15,6 +16,32 @@ final class DesignShotsTests: XCTestCase {
     override static func tearDown() {
         MainActor.assumeIsolated { DesignShotFixtures.cleanUp() }
         super.tearDown()
+    }
+
+    /// A fixture that never finishes fails its shot within its turns, by
+    /// name, instead of hanging the shots run.
+    func testAFixtureThatNeverFinishesFailsInsteadOfHanging() throws {
+        let gate = ShotGate()
+        let shot = DesignShot(name: "never-finishes", prepare: {
+            await gate.wait()
+            return AnyView(EmptyView())
+        }, size: NSSize(width: 10, height: 10))
+        XCTAssertThrowsError(try Self.prepared(shot, turns: 1_000)) { error in
+            XCTAssertEqual(String(describing: error),
+                           "the fixture of shot never-finishes did not finish within 1000 run-loop turns")
+        }
+        Task { await gate.open() } // the waiting fixture ends with the test
+    }
+
+    /// Every background AI consent frame (#1886) has its shot.
+    func testEveryBackgroundAIConsentFrameHasAShot() {
+        let names = Set(BackgroundAIConsentShotFixtures.shots.map(\.name))
+        for step in BackgroundAIConsentShotFixtures.Step.allCases {
+            XCTAssertTrue(names.contains("ai-consent-step-\(step.rawValue)"))
+        }
+        for state in BackgroundAIConsentShotFixtures.Settings.allCases {
+            XCTAssertTrue(names.contains("ai-consent-settings-\(state.rawValue)"))
+        }
     }
 
     func testShotNamesAreUnique() {
@@ -58,36 +85,323 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// The tuning session panel's four states (spec 2026-11-28 §2.3).
+    func testTuningSessionShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
+    }
+
+    /// The coach's pull-request states (spec 2026-11-19 §4.6).
+    func testCoachRepoPRsShotsRender() throws {
+        try renderShots(CoachRepoPRsShotFixtures.shots)
+    }
+
+    /// The Workchat agents list and live steps spec's mockups (#2065).
+    func testWorkchatAgentsMockShotsRender() throws {
+        try renderShots(WorkchatAgentsMockShotFixtures.shots)
+    }
+
+    /// The Workchat polish spec's mockups (#2201).
+    func testWorkchatPolishMockShotsRender() throws {
+        try renderShots(WorkchatPolishMockShotFixtures.shots)
+    }
+
+    /// The agent text's highlights on the built feed (#2201 T2), beside mockup 04.
+    func testWorkchatHighlightShotsRender() throws {
+        try renderShots(WorkchatHighlightShotFixtures.shots)
+    }
+
+    /// The held line's caption and actions on the built bubble (#2201 T7), beside mockups 08 and 09.
+    func testWorkchatHeldLineShotsRender() throws {
+        try renderShots(WorkchatHeldLineShotFixtures.shots)
+    }
+
+    /// The agent-finished row as built (#2201 T4), beside mockup 05.
+    func testWorkchatAgentFinishedShotsRender() throws {
+        try renderShots(WorkchatAgentFinishedShotFixtures.shots)
+    }
+
+    /// The other polish states on the built pane (#2201 T8): 01–03, 06, 07, 10–12.
+    func testWorkchatPolishRealShotsRender() throws {
+        try renderShots(WorkchatPolishRealShotFixtures.shots)
+    }
+
+    /// A pasted image as a thumbnail in the owner's bubble (the echo and the outgoing line), a swept one as a chip.
+    func testWorkchatPastedImageShotsRender() throws {
+        try renderShots(WorkchatPastedImageShotFixtures.shots)
+    }
+
+    /// The same states on the built views (#2065), `workchat-agents-real-NN-…` beside each mockup.
+    func testWorkchatAgentsShotsRender() throws {
+        try renderShots(WorkchatAgentsShotFixtures.shots)
+    }
+
     func testWorkchatActivityShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workchat-activity-") })
+    }
+
+    /// The approval card's shots alone (#1822 T15): every card state, the chat's, and the older approval shots.
+    func testApprovalCardShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("approval-") || $0.name.hasPrefix("inbox-b-approvals-")
+                || ApprovalCardShotFixtures.comparedNames.contains($0.name)
+        })
+    }
+
+    /// The connect assistant spec's mockups (#2133).
+    func testConnectAssistantShotsRender() throws {
+        try renderShots(ConnectAssistantShotFixtures.shots)
+    }
+
+    /// The waiting browser sign-in's mockups alone (#2132).
+    func testSignInWaitShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("sign-in-wait-") && !$0.name.hasPrefix("sign-in-wait-built-")
+        })
+    }
+
+    /// The same states as built (#2132 T8): the production views with a sign-in held.
+    func testSignInWaitBuiltShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("sign-in-wait-built-") })
+    }
+
+    func testChatMarkdownShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("chat-markdown-") })
+    }
+
+    func testClosedAsksShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("closed-asks-") })
     }
 
     func testReportProblemShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("report-problem-") })
     }
 
-    private func renderShots(_ shots: [DesignShot]) throws {
+    func testOnboardingAgentShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("onboarding-agent-") || $0.name.hasPrefix("onboarding-step-live-")
+        })
+    }
+
+    /// The plan limits without a token spec's mockups (#1885).
+    func testPlanLimitsNoTokenShotsRender() throws {
+        try renderShots(PlanLimitsNoTokenShotFixtures.shots)
+    }
+
+    /// The Slack Full / Live screens spec's mockups (#1779).
+    func testBackgroundAIConsentShotsRender() throws {
+        try renderShots(BackgroundAIConsentShotFixtures.shots)
+    }
+
+    func testSlackFullLiveShotsRender() throws {
+        try renderShots(SlackFullLiveShotFixtures.shots)
+    }
+
+    /// The Watchman spec's mockups (#1824).
+    func testWatchmanShotsRender() throws {
+        try renderShots(WatchmanShotFixtures.shots)
+    }
+
+    /// Connections → Slack: the `slack-fl-pane-*` shots draw the real Slack
+    /// mode section (`SlackModeSection`, screens spec §1), and its chip and
+    /// summary say what the approved mockup said for the same frame.
+    func testSlackModePaneShotsRender() throws {
+        typealias Copy = SlackFullLiveMockCopy
+        let expected: [SlackFullLiveShotFixtures.Pane: (String, String)] = [
+            .full: (Copy.chipFull, Copy.summaryFull),
+            .fullLive: (Copy.chipFullLive, Copy.summaryFullLive),
+            .checking: (Copy.chipFullLive, Copy.summaryFullLive),
+            .probeFailed: (Copy.chipFullLive, Copy.summaryFullLive),
+            .live: (Copy.chipLive, Copy.summaryLive),
+            .liveProblems: (Copy.chipLive, Copy.summaryLive),
+            .off: (Copy.chipOff, Copy.summaryOff),
+            .sharedApp: (Copy.chipShared, Copy.summaryShared)
+        ]
+        for (pane, copy) in expected {
+            let presentation = SlackPaneModeFixture.presentation(pane)
+            XCTAssertEqual(presentation.chip, copy.0, pane.rawValue)
+            XCTAssertEqual(presentation.summary, copy.1, pane.rawValue)
+        }
+        XCTAssertEqual(SlackPaneModeFixture.presentation(.probeFailed).problem, Copy.probeFailed)
+        XCTAssertEqual(SlackPaneModeFixture.presentation(.readFailed).problem, Copy.readFailed)
+        XCTAssertEqual(SlackPaneModeFixture.presentation(.live).liveRows.map(\.status),
+                       [Copy.liveNotConnected, Copy.liveOnTeamID])
+        XCTAssertEqual(SlackPaneModeFixture.presentation(.fullLive).liveRows.map(\.age),
+                       [Copy.checked5H, Copy.checked5H])
+        try renderShots(SlackFullLiveShotFixtures.shots.filter { $0.name.hasPrefix("slack-fl-pane-") })
+    }
+
+    /// `needsFullSlack` (screens spec §2): the Digests, Catch-Up and
+    /// Statistics shots draw the real `FeatureEmptyState`, the Home shot the
+    /// real Getting ready row; their strings are the approved mockups'.
+    func testSlackNeedsFullShotsRender() throws {
+        typealias Copy = SlackFullLiveMockCopy
+        XCTAssertEqual(FeatureReadiness.line(.needsFullSlack), Copy.needsFullLine)
+        XCTAssertEqual(ReadinessSource.fullSlack.actionTitle, Copy.needsFullAction)
+        XCTAssertEqual(SlackPaneModeFixture.presentation(.live).knowledgeNote, Copy.knowledgeNote)
+        try renderShots(SlackFullLiveShotFixtures.shots.filter { $0.name.hasPrefix("slack-fl-needs-full-") })
+    }
+
+    /// The unified chat's new states and baselines (#1822 T0).
+    /// The composer's shots and the existing shots that hold a composer (#1822 T13).
+    func testComposerShotsRender() throws {
+        let parts = [
+            "composer-", "chat-daemon-", "other-provider", "chat-composer-ollama-capabilities", "workchat-hold-caption",
+            "spec-review-thread-replying", "chat-project-page-", "embedded-chat-", "chat-remote-turn-live"
+        ]
+        try renderShots(DesignShotCatalog.all.filter { shot in parts.contains { shot.name.contains($0) } })
+    }
+
+    /// The routing pill, the fallback card and every shot that holds them, for the before/after comparison of the
+    /// pill's move into ChatUI (#1822 T17).
+    func testRoutingShotsRender() throws {
+        let parts = ["routing-", "provider-chat-", "provider-fallback-", "chat-composer-ollama-capabilities", "composer-main-"]
+        try renderShots(DesignShotCatalog.all.filter { shot in parts.contains { shot.name.hasPrefix($0) } }
+            + ProviderFallbackShotFixtures.historicalActualShots)
+    }
+
+    func testUnifiedChatShotsRender() throws {
+        try renderShots(UnifiedChatShotFixtures.shots)
+    }
+
+    /// The Chats panel's rows (final review I5), for the before/after comparison with the pre-umbrella row.
+    func testChatSidebarShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("chat-sidebar-") })
+    }
+
+    /// Every main-chat shot (`chat-*`), for the before/after comparison of the
+    /// chat's move onto the engine (#1822 T8).
+    func testChatShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("chat-") })
+    }
+
+    /// The adaptive Slack sync plan's Statistics mockups (#1709).
+    func testSlackAdaptiveSyncShotsRender() throws {
+        try renderShots(SlackAdaptiveSyncShotFixtures.shots)
+    }
+
+    /// The session's Spec review state mockups (board #1945).
+    func testSpecReviewStateShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("session-state-spec-review") })
+    }
+
+    /// The multi-folder workbench spec's mockups (#2003).
+    func testMultiFolderShotsRender() throws {
+        try renderShots(MultiFolderShotFixtures.shots)
+    }
+
+    /// The workbench FILES tree's states (#2017).
+    func testFilesSectionShotsRender() throws {
+        try renderShots(FilesSectionShotFixtures.shots)
+    }
+
+    /// The Software Update window, required update included (#2096).
+    func testSoftwareUpdateShotsRender() throws {
+        try renderShots(SoftwareUpdateShotFixtures.shots)
+    }
+
+    /// The Slack Developer Policy hygiene spec's mockups (#1769).
+    func testSlackPolicyShotsRender() throws {
+        try renderShots(SlackPolicyShotFixtures.shots)
+    }
+
+    /// The Watchman tuning spec's mockups (#2134).
+    func testWatchmanTuningShotsRender() throws {
+        try renderShots(WatchmanTuningShotFixtures.shots)
+    }
+
+    /// The "Not clear?" on an ask spec's mockups (#2355).
+    func testAskExplainShotsRender() throws {
+        try renderShots(AskExplainMockShotFixtures.shots)
+    }
+
+    /// "Not clear?" on each item of an ask, design only (#2412).
+    func testAskExplainItemsShotsRender() throws {
+        try renderShots(AskExplainItemsMockShotFixtures.shots)
+    }
+
+    /// The same states from the built views (#2412): an entry on each
+    /// question and step, each item's chat with its card, plus the question
+    /// view scrolled to question 3, that question's chat opened and closed
+    /// over it: the scroll survives the chat.
+    func testAskExplainBuiltShotsRender() throws {
+        try renderShots(AskExplainBuiltShotFixtures.shots)
+        let outputDir = try shotsDir()
+        for (suffix, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let shot = try AskExplainBuiltShotFixtures.backScrolled(try XCTUnwrap(NSAppearance(named: name)))
+            XCTAssertEqual(shot.offset, shot.bottom, accuracy: 1,
+                           "the question view lost its bottom scroll across the chat (\(suffix))")
+            try shot.png.write(to: outputDir.appendingPathComponent("ask-explain-built-back-scrolled-\(suffix).png"))
+        }
+    }
+
+    /// The company setup screens spec's mockups (#1887).
+    func testCompanySetupShotsRender() throws {
+        try renderShots(CompanySetupShotFixtures.shots)
+    }
+
+    /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
+    private func shotsDir() throws -> URL {
         guard let outputDir = ProcessInfo.processInfo.environment["DESKTOP_SHOTS_DIR"]
             .flatMap({ $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) })
         else {
             throw XCTSkip("DESKTOP_SHOTS_DIR is not set; run `make desktop-shots`")
         }
         try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        return outputDir
+    }
+
+    private func renderShots(_ shots: [DesignShot]) throws {
+        let outputDir = try shotsDir()
         for shot in shots {
+            let view = try Self.prepared(shot)
             // A zero height means "as tall as the content".
             var size = shot.size
             if size.height <= 0 {
-                size.height = ViewRenderProbe.fittingHeight(shot.make(), width: size.width)
+                size.height = ViewRenderProbe.fittingHeight(view, width: size.width)
             }
             let probe = ViewRenderProbe(size: size)
             for (suffix, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 let appearance = try XCTUnwrap(NSAppearance(named: name))
-                let data = try probe.png(shot.make(), appearance)
+                let data = try probe.png(view, appearance)
                 let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
                 XCTAssertGreaterThan(Self.distinctColours(bitmap, limit: 2), 1, "\(shot.name)-\(suffix) is blank")
                 try data.write(to: outputDir.appendingPathComponent("\(shot.name)-\(suffix).png"))
             }
         }
+    }
+
+    /// The most run-loop turns a shot's fixture may take (each a pass that
+    /// never waits, `before: .distantPast`): far above the slowest Inbox
+    /// fixture, and a count, never a clock.
+    static let preparationTurns = 50_000_000
+
+    /// A fixture that did not finish within its turns.
+    struct UnfinishedFixture: Error, CustomStringConvertible {
+        let shot: String
+        let turns: Int
+        var description: String { "the fixture of shot \(shot) did not finish within \(turns) run-loop turns" }
+    }
+
+    /// The shot's view: built at once, or its fixture's async work run to
+    /// its end first (an Inbox shot lists Go's feed). The main run loop turns
+    /// without waiting, at most `turns` times: a fixture that never finishes
+    /// fails its shot, naming it, instead of hanging the run. A test method
+    /// runs outside the main actor's executor, so the fixture's main-actor
+    /// work drains on these turns.
+    static func prepared(_ shot: DesignShot, turns: Int = preparationTurns) throws -> AnyView {
+        if let make = shot.make { return make() }
+        final class Box { var result: Result<AnyView, Error>? }
+        let box = Box()
+        Task { @MainActor in
+            do { box.result = .success(try await shot.prepare()) } catch { box.result = .failure(error) }
+        }
+        var left = turns
+        while box.result == nil, left > 0 {
+            RunLoop.main.run(mode: .default, before: .distantPast)
+            left -= 1
+        }
+        guard let result = box.result else { throw UnfinishedFixture(shot: shot.name, turns: turns) }
+        return try result.get()
     }
 
     /// Distinct raw RGBA values in `bitmap`, counting up to `limit` only.
@@ -188,5 +502,34 @@ extension DesignShotsTests {
     /// The big-branch review frames only (board #1025), for iterating on them.
     func testBigBranchReviewShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("big-branch-") })
+    }
+}
+
+/// A wait a test opens (the never-finishing fixture's).
+private actor ShotGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+extension DesignShotsTests {
+    /// The Clean Up screen's states only (#1107, leftovers #2404).
+    func testCleanupShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
+    }
+
+    /// The auto-cleanup states only (board #1716), for iterating on them.
+    func testAutoCleanupShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("auto-cleanup-") })
     }
 }

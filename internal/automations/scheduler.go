@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 )
@@ -30,7 +33,10 @@ const clockBackwardsReprime = 24 * time.Hour
 // one within ScheduleGrace of now is on time and queues a `schedule` run
 // (older missed ones are folded into it); otherwise `missed: run_once` queues
 // one `catch_up` run for the latest missed time and `missed: skip` queues
-// none (AUTO-10). last_scheduled_for advances to that latest due time in the
+// none (AUTO-10). While background AI is paused, a due time of an AI recipe
+// (AutomationUsesAI) queues nothing and only advances last_scheduled_for, as
+// `missed: skip` does, so allowing again never catches up on the paused
+// window (AUTO-10, spec §4.2). last_scheduled_for advances to that latest due time in the
 // same transaction as the insert, so a crash or restart never repeats it.
 type Scheduler struct {
 	db     *db.DB
@@ -57,6 +63,9 @@ type Scheduler struct {
 	// the clock's time at its start. Only Run's goroutine touches them.
 	holding   bool
 	heldSince time.Time
+	// consent reads the background-AI state once per Tick (SetConsent);
+	// nil reads aiconsent.Current.
+	consent aiconsent.Reader
 }
 
 // NewScheduler returns a scheduler over d. ix rescans the personal and
@@ -88,6 +97,10 @@ func (s *Scheduler) SetFullWakeProbe(probe func() (caps uint32, full bool)) {
 	}
 	s.fullWake = probe
 }
+
+// SetConsent sets the background-AI consent reader; nil (the default) reads
+// aiconsent.Current, which fails closed. Call it before Run.
+func (s *Scheduler) SetConsent(r aiconsent.Reader) { s.consent = r }
 
 // SetLogger sets where Run reports tick errors (the daemon's logger);
 // log.Default() until called. Call it before Run.
@@ -166,13 +179,18 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 		return errors.Join(append(errs, fmt.Errorf("scheduler tick: %w", err))...)
 	}
 	loc := s.zone()
+	read := s.consent
+	if read == nil {
+		read = aiconsent.Current
+	}
+	paused := !read().Allowed()
 	inserted := false
 	for _, a := range list {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, err)
 			break
 		}
-		ins, err := s.scheduleOne(a, loc, now)
+		ins, err := s.scheduleOne(a, loc, now, paused)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("scheduling automation %d (%s): %w", a.ID, a.Slug, err))
 		}
@@ -184,15 +202,17 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-// rescanWorkbenches rescans the recipe folder of every workbench whose folder
-// is not privacy-protected, when it changed. A protected folder is skipped
-// before any filesystem call — the daemon never stats, lists or reads it (a
-// background read there raises a macOS privacy prompt attributed to
-// Watchtower, a dead network mount can block it); its rows stay as the
-// Desktop indexed them. A workbench whose folder is gone, or whose folder,
-// .watchtower or automations folder is a symlink, is skipped the same way: a
-// link is never followed, since it could lead into a protected folder (the
-// Desktop's rescan indexes such a workbench).
+// rescanWorkbenches first retires, from the database alone, the recipes of
+// every folder that left its workbench (retireLeftFolders), then rescans the
+// recipe folder of every live folder of every workbench (multi-folder
+// workbench, spec §6.11) that is not privacy-protected, when it changed. A
+// protected folder is skipped before any filesystem call — the daemon never
+// stats, lists or reads it (a background read there raises a macOS privacy
+// prompt attributed to Watchtower, a dead network mount can block it); its
+// rows stay as the Desktop indexed them. A folder that is gone, or whose
+// path, .watchtower or automations folder is a symlink, is skipped the same
+// way: a link is never followed, since it could lead into a protected folder
+// (the Desktop's rescan indexes such a folder).
 func (s *Scheduler) rescanWorkbenches(ctx context.Context) []error {
 	wbs, err := s.db.ListWorkbenches()
 	if err != nil {
@@ -203,18 +223,58 @@ func (s *Scheduler) rescanWorkbenches(ctx context.Context) []error {
 		if ctx.Err() != nil {
 			break // the schedule loop reports ctx's end
 		}
-		if s.protected(wb.FolderPath) || !s.ix.workbenchPathPlain(wb.FolderPath) {
-			continue
-		}
-		dir := WorkbenchDir(wb.FolderPath)
-		if !s.ix.Changed(dir) {
-			continue
-		}
-		if _, err := s.ix.RescanFolder(ctx, Scope{Kind: ScopeWorkbench, WorkbenchID: wb.ID}, dir); err != nil {
+		paths, err := s.retireLeftFolders(ctx, wb)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("workbench %d: %w", wb.ID, err))
+			continue
+		}
+		for _, folder := range paths {
+			if s.protected(folder) || !s.ix.workbenchPathPlain(folder) {
+				continue
+			}
+			dir := WorkbenchDir(folder)
+			if !s.ix.Changed(dir) {
+				continue
+			}
+			if _, err := s.ix.RescanFolder(ctx, Scope{Kind: ScopeWorkbench, WorkbenchID: wb.ID}, dir); err != nil {
+				errs = append(errs, fmt.Errorf("workbench %d: %w", wb.ID, err))
+			}
 		}
 	}
 	return errs
+}
+
+// retireLeftFolders marks removed the live recipe rows of wb whose file lies
+// in the recipe folder of a folder that left the bench (and is not also a
+// live folder's) — by folder membership alone, no filesystem call, so it
+// holds when every remaining folder is protected, gone or linked. It returns
+// wb's live folder paths (the home folder for a bench without a live row).
+func (s *Scheduler) retireLeftFolders(ctx context.Context, wb db.Workbench) ([]string, error) {
+	folders, err := s.db.WorkbenchFolders(ctx, wb.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	var live, left []string
+	for _, f := range folders {
+		if f.RemovedAt.Valid {
+			left = append(left, f.FolderPath)
+		} else {
+			live = append(live, f.FolderPath)
+		}
+	}
+	if len(live) == 0 {
+		live = []string{wb.FolderPath} // a bench without a live folder row
+	}
+	var dirs []string
+	for _, f := range left {
+		if !slices.Contains(live, f) {
+			dirs = append(dirs, filepath.Clean(WorkbenchDir(f)))
+		}
+	}
+	if _, err := s.db.MarkAutomationsRemovedIn(string(ScopeWorkbench), wb.ID, dirs, s.clock.Now()); err != nil {
+		return nil, err
+	}
+	return live, nil
 }
 
 // scheduleOne applies the schedule decision for one runnable automation and
@@ -222,7 +282,9 @@ func (s *Scheduler) rescanWorkbenches(ctx context.Context) []error {
 // the last_scheduled_for read with the row: when another writer (a confirm,
 // an enable, the indexer) moved it meanwhile, the row is skipped this tick —
 // nothing written, no run — and the next tick decides from the new value.
-func (s *Scheduler) scheduleOne(a db.Automation, loc *time.Location, now time.Time) (bool, error) {
+// paused (background AI not allowed) turns a due run of an AI recipe into no
+// run: last_scheduled_for still advances to the due time.
+func (s *Scheduler) scheduleOne(a db.Automation, loc *time.Location, now time.Time, paused bool) (bool, error) {
 	var spec triggerSpec
 	if err := json.Unmarshal([]byte(a.TriggerSpec), &spec); err != nil {
 		return false, fmt.Errorf("decoding trigger_spec: %w", err)
@@ -232,6 +294,9 @@ func (s *Scheduler) scheduleOne(a db.Automation, loc *time.Location, now time.Ti
 		return false, err
 	}
 	dec := planSchedule(cs, a.LastScheduledFor, MissedPolicy(a.MissedPolicy), now)
+	if paused && dec.trigger != "" && AutomationUsesAI(&a) {
+		dec.trigger = ""
+	}
 	last := a.LastScheduledFor
 	if dec.advanceTo != nil {
 		last = dec.advanceTo

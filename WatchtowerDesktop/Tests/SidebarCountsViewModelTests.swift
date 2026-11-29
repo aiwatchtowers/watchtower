@@ -5,8 +5,65 @@ import WatchtowerCore
 @testable import WatchtowerDesktop
 import WatchtowerTestSupport
 
+/// A count other threads bump, with a wait for a count.
+private final class Tally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var waiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    var value: Int { lock.withLock { count } }
+
+    @discardableResult
+    func bump() -> Int {
+        let (now, ready) = lock.withLock {
+            count += 1
+            let now = count
+            let ready = waiters.filter { now >= $0.count }.map(\.continuation)
+            waiters.removeAll { now >= $0.count }
+            return (now, ready)
+        }
+        ready.forEach { $0.resume() }
+        return now
+    }
+
+    func until(_ target: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let met = lock.withLock {
+                if count >= target { return true }
+                waiters.append((target, continuation))
+                return false
+            }
+            if met { continuation.resume() }
+        }
+    }
+}
+
+/// The table observation, handing out a value only when the view model asks
+/// for one: the ask for value N + 1 means value N was applied.
+private final class PulledChanges: @unchecked Sendable {
+    let pulls = Tally()
+    private var base: AsyncThrowingStream<Void, Error>.AsyncIterator?
+
+    func changes(_ pool: DatabasePool) -> AsyncThrowingStream<Void, Error> {
+        base = SidebarCountsViewModel.tableChanges(pool).makeAsyncIterator()
+        return AsyncThrowingStream { [self] in
+            pulls.bump()
+            return try await base?.next()
+        }
+    }
+}
+
 @MainActor
 final class SidebarCountsViewModelTests: XCTestCase {
+
+    /// Waits for the latest tower badge read (a read a newer one replaced
+    /// mid-way leaves its result to the newer one).
+    private static func settleBadge(_ vm: SidebarCountsViewModel) async {
+        while let read = vm.towerBadgeRead {
+            await read.value
+            if vm.towerBadgeRead == read { return }
+        }
+    }
 
     // MARK: - Catch-Up badge
     //
@@ -80,24 +137,14 @@ final class SidebarCountsViewModelTests: XCTestCase {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
 
-        try await manager.dbPool.write { db in
-            try TestDatabase.insertSituation(db, status: "open")
-            try TestDatabase.insertInboxItem(db, channelID: "C001", messageTS: "1700000000.000100")
-            _ = try TestDatabase.insertAgentAction(db, turnID: "t1", status: "pending")
-            _ = try TestDatabase.insertAgentAction(db, turnID: "t2", status: "failed")
-            _ = try TestDatabase.insertAgentAction(db, turnID: "t3", status: "applied")
-            try db.execute(sql: """
-                INSERT INTO reminders (message_ref, note, remind_at, status)
-                VALUES ('C1@1','due','2000-01-01T00:00:00Z','pending')
-                """)
-            try db.execute(sql: """
-                INSERT INTO reminders (message_ref, note, remind_at, status)
-                VALUES ('C2@2','x','2999-01-01T00:00:00Z','pending')
-                """)
-        }
+        // An open situation, an unread message, proposals pending, failed and
+        // applied, a due reminder and one not yet due.
+        let tower = try FeedCaseTransport.seeded("desktop_badge_counts_the_inbox_cards", pool: manager.dbPool)
 
         let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = { await tower.badge() }
         await vm.loadInitial()
+        await Self.settleBadge(vm)
 
         XCTAssertEqual(vm.inboxStripCount, 4, "2 proposals awaiting the owner + 1 due reminder + 1 unread message")
     }
@@ -108,8 +155,12 @@ final class SidebarCountsViewModelTests: XCTestCase {
     func testInboxBadgeFollowsAWriteTheObservationNeverSees() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
+        // Empty; Go's next feed once a message is written.
+        let tower = try FeedCaseTransport.seeded("desktop_badge_message_written_elsewhere", pool: manager.dbPool)
         let counts = SidebarCountsViewModel(dbPool: manager.dbPool)
+        counts.towerInboxBadge = { await tower.badge() }
         await counts.loadInitial()
+        await Self.settleBadge(counts)
         let strip = ActionStripViewModel(dbPool: manager.dbPool, cliRunner: FakeCLIRunner())
         strip.onFeedRefreshed = { await counts.refresh() }
         XCTAssertEqual(counts.inboxStripCount, 0)
@@ -122,6 +173,7 @@ final class SidebarCountsViewModelTests: XCTestCase {
         XCTAssertEqual(counts.inboxStripCount, 0, "no observation runs")
 
         await strip.refresh()
+        await Self.settleBadge(counts)
         XCTAssertEqual(counts.inboxStripCount, 1)
     }
 
@@ -132,28 +184,66 @@ final class SidebarCountsViewModelTests: XCTestCase {
     func testInboxBadgeCountsNoWaitingForMeWhileAttentionDetectionIsOff() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        try await manager.dbPool.write { db in
-            try TestDatabase.insertInboxItem(db, channelID: "C001", messageTS: "1700000000.000100")
-            try Self.insertWaitingForMe(db, enabled: false, disabledReason: "run would not end")
-        }
+        // An unread message; Waiting for me stopped by the daemon. Go builds the
+        // feed with the Mac's feature switches: one case per setting.
+        let stopped = try FeedCaseTransport.seeded("desktop_badge_waiting_for_me_stopped_by_daemon", pool: manager.dbPool)
+        let turnedOff = try FeedCaseTransport("desktop_badge_waiting_for_me_turned_off", pool: manager.dbPool)
         let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = { [weak vm] in
+            await (vm?.disabledFeatures.contains(InboxFolderQueries.waitingForMeFeatureID) == true ? turnedOff : stopped)
+                .badge()
+        }
         await vm.loadInitial()
+        await Self.settleBadge(vm)
         XCTAssertEqual(vm.inboxStripCount, 1, "stopped by the daemon: the Messages entry stands in")
 
         vm.disabledFeatures = [InboxFolderQueries.waitingForMeFeatureID]
         await vm.refresh()
+        await Self.settleBadge(vm)
         XCTAssertEqual(vm.inboxStripCount, 0, "turned off by the owner: nothing counts")
     }
 
-    /// The `waiting-for-me` built-in's row as the indexer writes it.
-    nonisolated private static func insertWaitingForMe(
-        _ db: Database, enabled: Bool, disabledReason: String = ""
-    ) throws {
-        let id = try TestDatabase.insertAutomation(db, slug: "waiting-for-me", name: "Waiting for me")
-        try db.execute(sql: """
-            UPDATE automations SET origin = 'builtin', builtin_id = 'waiting-for-me', path = 'builtin:waiting-for-me',
-                enabled = ?, disabled_reason = ? WHERE id = ?
-            """, arguments: [enabled, disabledReason, id])
+    /// A tower that never answers (the daemon down, its 15 s failure not yet
+    /// due) holds back neither `refresh()` nor the other badges: a write
+    /// still moves Catch-Up while the Inbox badge's read waits.
+    /// The first load waits for the tower's badge, so the Inbox badge is
+    /// right before the splash hides when the daemon answers; a read that
+    /// ends without a badge (the link failed) ends the wait and keeps the
+    /// last value.
+    func testTheFirstLoadWaitsForTheTowersBadge() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = { 7 }
+        await vm.loadInitial()
+        XCTAssertEqual(vm.inboxStripCount, 7, "set when loadInitial returns")
+
+        let failed = SidebarCountsViewModel(dbPool: manager.dbPool)
+        failed.towerInboxBadge = { nil }
+        await failed.loadInitial()
+        XCTAssertEqual(failed.inboxStripCount, 0, "a failed link ends the wait; the badge keeps its value")
+    }
+
+    func testATowerThatNeverAnswersHoldsBackNoOtherBadge() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let gate = BadgeGate()
+        addTeardownBlock { await gate.open() } // a failed assertion never leaves the read waiting
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = {
+            await gate.wait()
+            return 9
+        }
+        await vm.refresh() // returns while the badge's read waits
+        vm.startObserving()
+        defer { vm.stopObserving() }
+        try await manager.dbPool.write { try Self.insertRecap($0, status: "ready") }
+        await untilObserved { vm.catchUpTotalCount == 1 }
+        XCTAssertEqual(vm.inboxStripCount, 0, "the tower has not answered")
+
+        await gate.open()
+        await Self.settleBadge(vm)
+        XCTAssertEqual(vm.inboxStripCount, 9, "the latest read lands once the tower answers")
     }
 
     func testInboxBadgeIsZeroOnEmptyDB() async throws {
@@ -239,6 +329,32 @@ final class SidebarCountsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.recommendationCount, 0, "channel recommendations need a Slack owner")
     }
 
+    /// The recommendations badge uses the value signals the Statistics
+    /// screen uses: a pending Inbox item blocks the bot channel's suggestion in both.
+    func testRecommendationBadgeHonoursValueSignals() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+
+        try await manager.dbPool.write { db in
+            _ = try TestDatabase.insertSlackAccount(db, currentUserID: "U042")
+            try TestDatabase.insertChannel(db, id: "C001", name: "alerts")
+            for i in 0..<60 {
+                try TestDatabase.insertMessage(db, channelID: "C001", ts: String(format: "1700000%03d.000000", i),
+                                               userID: "", text: "alert")
+            }
+        }
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        await vm.loadInitial()
+        XCTAssertEqual(vm.recommendationCount, 1, "a bot channel is suggested for Stop syncing")
+
+        try await manager.dbPool.write { db in
+            _ = try TestDatabase.insertInboxItem(db, channelID: "C001", messageTS: "1700000001.000000")
+        }
+        let blocked = SidebarCountsViewModel(dbPool: manager.dbPool)
+        await blocked.loadInitial()
+        XCTAssertEqual(blocked.recommendationCount, 0, "the pending Inbox item blocks it, as on the screen")
+    }
+
     /// BEHAVIOR PROJ-01 — the Targets sidebar badge (activeTaskCount /
     /// overdueTaskCount) never counts a project target.
     func testProj01_TargetsBadgeIgnoresProjectTargets() async throws {
@@ -269,14 +385,11 @@ final class SidebarCountsViewModelTests: XCTestCase {
     func testAFailedObservationStartsAgainAndReloadsTheCounts() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        let starts = OSAllocatedUnfairLock(initialState: 0)
+        let starts = Tally()
         let vm = SidebarCountsViewModel(
             dbPool: manager.dbPool,
             changes: { _ in
-                let start = starts.withLock { count -> Int in
-                    count += 1
-                    return count
-                }
+                let start = starts.bump()
                 return AsyncThrowingStream { continuation in
                     // The first start fails at once; the restart delivers
                     // its start value and stays open.
@@ -287,7 +400,8 @@ final class SidebarCountsViewModelTests: XCTestCase {
                     }
                 }
             },
-            backoff: RestartBackoff(first: .milliseconds(10))
+            backoff: RestartBackoff(first: .milliseconds(10)),
+            pause: { _ in } // swiftlint:disable:this trailing_closure
         )
         await vm.loadInitial()
         XCTAssertEqual(vm.catchUpTotalCount, 0)
@@ -295,13 +409,8 @@ final class SidebarCountsViewModelTests: XCTestCase {
 
         vm.startObserving()
         defer { vm.stopObserving() }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while vm.catchUpTotalCount == 0 || starts.withLock({ $0 }) < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-
-        XCTAssertEqual(vm.catchUpTotalCount, 1, "the restart's first value reloads the counts")
-        XCTAssertEqual(starts.withLock { $0 }, 2, "observing again after the pause, and only once")
+        await untilObserved { vm.catchUpTotalCount == 1 } // the restart's first value reloads the counts
+        XCTAssertEqual(starts.value, 2, "observing again after the pause, and only once")
     }
 
     /// The live observation follows this process's writes, one made right
@@ -314,11 +423,7 @@ final class SidebarCountsViewModelTests: XCTestCase {
         vm.startObserving()
         defer { vm.stopObserving() }
         try await manager.dbPool.write { try Self.insertRecap($0, status: "ready") }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while vm.catchUpTotalCount == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(vm.catchUpTotalCount, 1)
+        await untilObserved { vm.catchUpTotalCount == 1 }
     }
 
     /// A write to `automations` (Waiting for me turned off in this process)
@@ -326,25 +431,26 @@ final class SidebarCountsViewModelTests: XCTestCase {
     func testTheTableObservationRefreshesOnAnAutomationsWrite() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        try await manager.dbPool.write { db in
-            try TestDatabase.insertInboxItem(db, channelID: "C001", messageTS: "1700000000.000100")
-            try Self.insertWaitingForMe(db, enabled: true)
-        }
-        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        // An unread message; Waiting for me on, no run yet; Go's next feed once it is turned off.
+        let tower = try FeedCaseTransport.seeded("desktop_badge_waiting_for_me_disabled_in_process",
+                                                 pool: manager.dbPool)
+        let changes = PulledChanges()
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool) { changes.changes($0) }
+        vm.towerInboxBadge = { await tower.badge() }
         await vm.loadInitial()
+        await Self.settleBadge(vm)
         XCTAssertEqual(vm.inboxStripCount, 1, "no run yet: the Messages entry stands in")
         vm.startObserving()
         defer { vm.stopObserving() }
-        // Let the start's own value land first, so only the write can re-count.
-        try await Task.sleep(for: .milliseconds(300))
+        // The start's own value lands first (the view model asks for the
+        // next one once it applied it), so only the write can re-count.
+        await changes.pulls.until(2)
+        XCTAssertEqual(vm.inboxStripCount, 1)
         try await manager.dbPool.write { db in
             try db.execute(sql: "UPDATE automations SET enabled = 0 WHERE builtin_id = 'waiting-for-me'")
         }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while vm.inboxStripCount != 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(vm.inboxStripCount, 0, "turned off: the badge re-counts without another table's write")
+        // Turned off: the badge re-counts without another table's write.
+        await untilObserved { vm.inboxStripCount == 0 }
     }
 
     /// Every start delivers a value, so an error right after each start must
@@ -352,15 +458,12 @@ final class SidebarCountsViewModelTests: XCTestCase {
     func testTheBackoffDoublesWhenEachStartFailsAfterItsFirstValue() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        let starts = OSAllocatedUnfairLock(initialState: 0)
+        let starts = Tally()
         let pauses = OSAllocatedUnfairLock<[Duration]>(initialState: [])
         let vm = SidebarCountsViewModel(
             dbPool: manager.dbPool,
             changes: { _ in
-                let start = starts.withLock { count -> Int in
-                    count += 1
-                    return count
-                }
+                let start = starts.bump()
                 return AsyncThrowingStream { continuation in
                     continuation.yield()
                     // The fourth run delivers a change too, then fails.
@@ -374,11 +477,26 @@ final class SidebarCountsViewModelTests: XCTestCase {
         )
         vm.startObserving()
         defer { vm.stopObserving() }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while starts.withLock({ $0 }) < 5, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        // Each pause is taken before the start it leads to.
+        await starts.until(5)
 
         XCTAssertEqual(pauses.withLock { $0 }, [.seconds(2), .seconds(4), .seconds(8), .seconds(2)])
+    }
+}
+
+/// A wait the test opens: a tower read that does not answer until then.
+private actor BadgeGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }

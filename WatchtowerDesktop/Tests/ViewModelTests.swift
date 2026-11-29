@@ -32,7 +32,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "C001", summary: "Daily standup recap")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(vm.digests.count, 1)
@@ -48,7 +48,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "", periodFrom: 100, periodTo: 200, type: "daily")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.selectedType = "daily"
         vm.load()
 
@@ -63,7 +63,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "C001")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(vm.channelName(for: vm.digests[0]), "general")
@@ -77,7 +77,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "D001")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(vm.channelName(for: vm.digests[0]), "DM: Alice")
@@ -89,7 +89,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "", type: "daily")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertNil(vm.channelName(for: vm.digests[0]))
@@ -102,7 +102,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "C001")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(vm.slackChannelURL(channelID: "C001")?.absoluteString, "slack://channel?team=T001&id=C001")
@@ -115,7 +115,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db)
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertNil(vm.slackChannelURL(channelID: "C001"))
@@ -128,7 +128,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db)
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         let url = vm.slackMessageURL(channelID: "C001", messageTS: "1740577800.000100")
@@ -145,7 +145,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "", periodFrom: 1700000000, periodTo: 1700086400, type: "daily", summary: "daily")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         let dailyDigest = try XCTUnwrap(vm.digests.first { $0.type == "daily" })
@@ -171,7 +171,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "", periodFrom: 1700000000, periodTo: 1700086400, type: "daily", summary: "daily")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         let daily = try XCTUnwrap(vm.digests.first { $0.type == "daily" })
@@ -187,7 +187,7 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "C001", type: "channel")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertTrue(vm.contributingChannels(for: vm.digests[0]).isEmpty)
@@ -199,13 +199,13 @@ final class DigestViewModelTests: XCTestCase {
             try TestDatabase.insertDigest(db, summary: "Target digest")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         XCTAssertEqual(vm.digestByID(1)?.summary, "Target digest")
     }
 
     @MainActor
     func testLoadEmptyDB() {
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertTrue(vm.digests.isEmpty)
@@ -331,20 +331,6 @@ final class PeopleViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testRedFlagCount() throws {
-        try dbManager.dbPool.write { db in
-            try TestDatabase.insertPeopleCard(db, userID: "U001", periodFrom: 100, periodTo: 200, redFlags: #"["Issue"]"#)
-            try TestDatabase.insertPeopleCard(db, userID: "U002", periodFrom: 100, periodTo: 200, redFlags: "[]")
-            try TestDatabase.insertPeopleCard(db, userID: "U003", periodFrom: 100, periodTo: 200, redFlags: #"["A","B"]"#)
-        }
-
-        let vm = PeopleViewModel(dbManager: dbManager)
-        vm.load()
-
-        XCTAssertEqual(vm.redFlagCount, 2)
-    }
-
-    @MainActor
     func testCardHistory() throws {
         try dbManager.dbPool.write { db in
             try TestDatabase.insertPeopleCard(db, userID: "U001", periodFrom: 100, periodTo: 200, messageCount: 50)
@@ -430,7 +416,7 @@ final class TracksViewModelTests: XCTestCase {
             try TestDatabase.insertTrack(db, text: "Write docs", priority: "low")
         }
 
-        let vm = TracksViewModel(dbManager: dbManager)
+        let vm = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertNil(vm.errorMessage, "load() error: \(vm.errorMessage ?? "")")
@@ -447,7 +433,7 @@ final class TracksViewModelTests: XCTestCase {
 
     @MainActor
     func testLoadEmptyDB() {
-        let vm = TracksViewModel(dbManager: dbManager)
+        let vm = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertTrue(vm.updatedTracks.isEmpty)
@@ -464,7 +450,7 @@ final class TracksViewModelTests: XCTestCase {
             try TestDatabase.insertTrack(db, text: "Fix it", hasUpdates: true)
         }
 
-        let vm = TracksViewModel(dbManager: dbManager)
+        let vm = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
         XCTAssertEqual(vm.updatedTracks.count, 1)
 
@@ -486,7 +472,7 @@ final class TracksViewModelTests: XCTestCase {
             try TestDatabase.insertTrack(db)
         }
 
-        let vm = TracksViewModel(dbManager: dbManager)
+        let vm = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         let url = vm.slackMessageURL(channelID: "C001", messageTS: "1740577800.000100")
@@ -495,129 +481,12 @@ final class TracksViewModelTests: XCTestCase {
 
     @MainActor
     func testSlackMessageURLWithoutDomain() {
-        let vm = TracksViewModel(dbManager: dbManager)
+        let vm = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         // No workspace loaded — teamID is nil, so URL should be nil
         let url = vm.slackMessageURL(channelID: "C001", messageTS: "123.456")
         XCTAssertNil(url)
-    }
-}
-
-// MARK: - ChatHistoryViewModel
-
-final class ChatHistoryViewModelTests: XCTestCase {
-    private var dbManager: DatabaseManager!
-    private var dbPath: String!
-
-    override func setUp() {
-        super.setUp()
-        do {
-            (dbManager, dbPath) = try TestDatabase.createDatabaseManager()
-        } catch {
-            XCTFail("setUp failed: \(error)")
-        }
-    }
-
-    override func tearDown() {
-        TestDatabase.cleanup(path: dbPath)
-        super.tearDown()
-    }
-
-    @MainActor
-    func testCreateConversation() async {
-        let vm = ChatHistoryViewModel(dbManager: dbManager)
-        let conv = await vm.createConversation()
-
-        XCTAssertNotNil(conv)
-        XCTAssertEqual(vm.conversations.count, 1)
-        XCTAssertEqual(vm.selectedConversationID, conv?.id)
-    }
-
-    @MainActor
-    func testDeleteConversation() async throws {
-        let vm = ChatHistoryViewModel(dbManager: dbManager)
-        let convRow = await vm.createConversation()
-        let conv = try XCTUnwrap(convRow)
-        XCTAssertEqual(vm.conversations.count, 1)
-
-        await vm.deleteConversation(conv.id)
-        XCTAssertTrue(vm.conversations.isEmpty)
-        XCTAssertNil(vm.selectedConversationID)
-    }
-
-    @MainActor
-    /// Deleting the selected chat selects no other (none is marked read
-    /// without being shown; the view lands).
-    func testDeleteSelectedClearsTheSelection() async throws {
-        let vm = ChatHistoryViewModel(dbManager: dbManager)
-        let conv1Row = await vm.createConversation()
-        let conv1 = try XCTUnwrap(conv1Row)
-        let conv2Row = await vm.createConversation()
-        let conv2 = try XCTUnwrap(conv2Row)
-        vm.selectedConversationID = conv2.id
-
-        await vm.deleteConversation(conv2.id)
-
-        XCTAssertEqual(vm.conversations.map(\.id), [conv1.id])
-        XCTAssertNil(vm.selectedConversationID)
-    }
-
-    @MainActor
-    func testFilteredConversations() async {
-        let vm = ChatHistoryViewModel(dbManager: dbManager)
-        _ = await vm.createConversation()
-        await vm.updateTitle(vm.conversations[0].id, title: "Slack discussion")
-        _ = await vm.createConversation()
-        await vm.updateTitle(vm.conversations[0].id, title: "Meeting notes")
-
-        vm.searchText = "slack"
-        XCTAssertEqual(vm.filteredConversations.count, 1)
-        XCTAssertEqual(vm.filteredConversations[0].title, "Slack discussion")
-    }
-
-    @MainActor
-    func testFilteredConversationsEmptySearch() async {
-        let vm = ChatHistoryViewModel(dbManager: dbManager)
-        _ = await vm.createConversation()
-        _ = await vm.createConversation()
-
-        vm.searchText = ""
-        XCTAssertEqual(vm.filteredConversations.count, 2)
-    }
-
-    @MainActor
-    func testUpdateSessionID() async throws {
-        let vm = ChatHistoryViewModel(dbManager: dbManager)
-        let convRow = await vm.createConversation()
-        let conv = try XCTUnwrap(convRow)
-
-        await vm.updateSessionID(conv.id, sessionID: "sess-abc")
-
-        let updated = vm.conversations.first { $0.id == conv.id }
-        XCTAssertEqual(updated?.sessionID, "sess-abc")
-    }
-
-    @MainActor
-    func testLoad() throws {
-        // Create conversations directly in DB
-        try dbManager.dbPool.write { db in
-            try ChatConversationQueries.create(db, title: "Chat A")
-            try ChatConversationQueries.create(db, title: "Chat B")
-        }
-
-        let vm = ChatHistoryViewModel(dbManager: dbManager)
-        XCTAssertTrue(vm.conversations.isEmpty)
-
-        vm.reloadRows()
-
-        // load() is async via Task.detached, give it a moment
-        let expectation = XCTestExpectation(description: "load completes")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            XCTAssertEqual(vm.conversations.count, 2)
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 2)
     }
 }
 
@@ -647,7 +516,7 @@ final class DigestViewModelAdditionalTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "C001", summary: "Test")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(vm.unreadDigestCount, 1)
@@ -667,7 +536,7 @@ final class DigestViewModelAdditionalTests: XCTestCase {
             try TestDatabase.insertDigest(db, channelID: "C003", periodFrom: 100, periodTo: 200, summary: "D3")
         }
 
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()
 
         XCTAssertEqual(vm.unreadDigestCount, 3)
@@ -681,7 +550,7 @@ final class DigestViewModelAdditionalTests: XCTestCase {
 
     @MainActor
     func testDigestByIDNotFound() {
-        let vm = DigestViewModel(dbManager: dbManager)
+        let vm = DigestViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         XCTAssertNil(vm.digestByID(999))
     }
 }

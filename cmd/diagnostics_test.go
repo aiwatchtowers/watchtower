@@ -108,7 +108,15 @@ func runDiag(t *testing.T, args ...string) (string, int) {
 	os.Args = append([]string{"watchtower"}, args...)
 	rootCmd.SetArgs(args)
 	rootCmd.SetOut(&out)
+	// The run parses --config and --workspace into the shared globals: put
+	// them back with their Changed marks cleared, or a later run's
+	// resetSetFlags would reset them.
+	cfgPath, ws := flagConfig, flagWorkspace
 	code := Execute()
+	flagConfig, flagWorkspace = cfgPath, ws
+	for _, name := range []string{"config", "workspace"} {
+		rootCmd.PersistentFlags().Lookup(name).Changed = false
+	}
 	return out.String(), code
 }
 
@@ -594,6 +602,14 @@ func TestDiagnostics_BusyKeepsFileParts(t *testing.T) {
 	shortDBBudgets()
 	diagWrite(t, filepath.Join(in.ws, "last_sync.json"), `{"finished_at":"2026-11-01T09:30:00Z","error":"deadline exceeded"}`)
 	holdExclusive(t, in.dbPath)
+	// The setup's own opens (migrations, the holder's exclusive transaction)
+	// may already have logged a slow transaction there — on a loaded machine
+	// a migration past the 200 ms threshold does. Only the command's lines
+	// count, so start from no file.
+	sink := filepath.Join(in.ws, lockmetrics.FileName)
+	if err := os.Remove(sink); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	out, code := runDiag(t, diagArgs(in.cfgPath, "", "--iphone", "off")...)
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -601,7 +617,7 @@ func TestDiagnostics_BusyKeepsFileParts(t *testing.T) {
 	assertBusyLines(t, out)
 	// The holder's db.Open pointed the process's lock-metrics sink here; the
 	// command's busy open still writes no dblock.jsonl line.
-	if _, err := os.Stat(filepath.Join(in.ws, lockmetrics.FileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(sink); !os.IsNotExist(err) {
 		t.Errorf("dblock.jsonl written: %v", err)
 	}
 }

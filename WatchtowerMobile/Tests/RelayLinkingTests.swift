@@ -163,11 +163,36 @@ final class RelayLinkingTests: XCTestCase {
         let hellos = try await host.pairHellos()
         XCTAssertEqual(hellos.count, 1, "the hello goes only into pair/<slot>")
         XCTAssertEqual(relay.ops, ["accountState", "open \(mac.deviceID)", "vouch \(mac.deviceID)", "promote slot-1"])
-        XCTAssertEqual(relay.slots, [mac.deviceID], "the Mac holds a slot")
+        XCTAssertEqual(relay.slots, [mac.deviceID], "the tower holds a slot")
         XCTAssertEqual(host.linkedCalls.last?.record.route, .hostedRelay(macDeviceID: mac.deviceID))
         XCTAssertEqual(host.prepared, [.hostedRelay(macDeviceID: mac.deviceID)], "the data zone after promote, on the same route")
         XCTAssertTrue(store.promoted.isEmpty)
         XCTAssertNil(store.pending)
+        XCTAssertTrue(try keysHeld())
+    }
+
+    /// A Relay pairing completes from the first validated replica keybox of `pair/<slot>`: a second pull that would
+    /// fail never fails a link the owner confirmed (#2189 review round 6).
+    func testARelayPairingLinksWithoutASecondPull() async throws {
+        host.completionFails = true
+        let model = makeModel()
+
+        await link(relayCode(), model: model)
+
+        XCTAssertEqual(model.phase, .linked(macName: "build-box"))
+        XCTAssertTrue(host.completionHubIDs.isEmpty, "no second pull of the slot")
+        XCTAssertTrue(try keysHeld())
+    }
+
+    /// A Relay pairing whose fetches of the slot fail once the hello is out still takes the linked keybox already
+    /// applied to its replica (the relay socket, the launch pull), as before #2189.
+    func testARelayPairingWhoseFetchesFailStillTakesTheStoredAnswer() async throws {
+        host.failsFetchesAfterWrite = true
+        let model = makeModel()
+
+        await link(relayCode(), model: model)
+
+        XCTAssertEqual(model.phase, .linked(macName: "build-box"))
         XCTAssertTrue(try keysHeld())
     }
 
@@ -178,6 +203,9 @@ final class RelayLinkingTests: XCTestCase {
         let hello = try XCTUnwrap(hellos.first)
         XCTAssertEqual(hello.relayDeviceID, FakeRelayOps.phoneID)
         XCTAssertTrue(RelayIDs.isValid(try XCTUnwrap(hello.relayDeviceID)))
+        // #2387: the device data proves that id for this Mac, so the Mac marks the link as one over Relay.
+        XCTAssertTrue(RelayIDProof.verify(hello, hubID: TestE2E.hubID))
+        XCTAssertFalse(RelayIDProof.verify(hello, hubID: UUID()))
     }
 
     func testARelayLinkNeedsNoICloudAccount() async throws {
@@ -222,7 +250,7 @@ final class RelayLinkingTests: XCTestCase {
 
         XCTAssertEqual(model.phase, .slotsFull(macName: "build-box"))
         let screen = RelaySlotsModel(state: model.relaySlots, links: model.links, promoted: model.promotedLinks)
-        XCTAssertEqual(screen.rows.map(\.name), ["Work Mac", "A Mac not on this iPhone", "Home Mac"])
+        XCTAssertEqual(screen.rows.map(\.name), ["Work Mac", "A tower not on this iPhone", "Home Mac"])
         XCTAssertEqual(screen.rows.map(\.sub), [nil, nil, "Finishing link"])
         XCTAssertEqual(screen.rows.map(\.action), [.remove, .remove, .remove])
     }
@@ -233,7 +261,7 @@ final class RelayLinkingTests: XCTestCase {
         await model.open(relayCode().url())
 
         let screen = RelaySlotsModel(state: model.relaySlots, links: model.links, promoted: model.promotedLinks)
-        XCTAssertEqual(screen.title, "Your subscription already has 3 Macs. Remove one to add this Mac over Relay.")
+        XCTAssertEqual(screen.title, "Your subscription already has 3 towers. Remove one to add this tower over Relay.")
         XCTAssertEqual(screen.rows.count, 3)
         XCTAssertTrue(screen.rows.allSatisfy { $0.action.title == "Remove" && !$0.isDisabled })
         XCTAssertEqual(screen.footnote, "Up to 5 replacements in 30 days.")
@@ -284,11 +312,11 @@ final class RelayLinkingTests: XCTestCase {
 
         XCTAssertEqual(model.relaySlots.failed, "m1")
         let screen = RelaySlotsModel(state: model.relaySlots, links: model.links, promoted: model.promotedLinks)
-        XCTAssertEqual(screen.title, "Couldn't remove the Mac. Try again.")
+        XCTAssertEqual(screen.title, "Couldn't remove the tower. Try again.")
         XCTAssertEqual(screen.rows.first?.action, .tryAgain)
         XCTAssertEqual(screen.rows.first?.action.title, "Try Again")
         XCTAssertEqual(model.phase, .slotsFull(macName: "build-box"), "the link waits")
-        XCTAssertTrue(host.slotRemovals.isEmpty, "a Mac not on this iPhone keeps no removal")
+        XCTAssertTrue(host.slotRemovals.isEmpty, "a tower not on this iPhone keeps no removal")
     }
 
     /// Review round 1, finding 5: the linked Mac keeps its name while its removal runs and after it failed.
@@ -330,7 +358,7 @@ final class RelayLinkingTests: XCTestCase {
         let failure = LinkFailure.macNotOnRelay(macName: "build-box")
         XCTAssertEqual(model.phase, .failed(failure))
         XCTAssertEqual(failure.title, "build-box isn't on Relay yet")
-        XCTAssertEqual(failure.hint, "Open Watchtower on the Mac and try again")
+        XCTAssertEqual(failure.hint, "Open Watchtower on the tower and try again")
         XCTAssertEqual(failure.retryTitle, "Try Again")
         XCTAssertFalse(failure.offersScan)
         XCTAssertFalse(try keysHeld())
@@ -338,6 +366,213 @@ final class RelayLinkingTests: XCTestCase {
         await model.retryFailedCode()
 
         XCTAssertEqual(model.phase, .linked(macName: "build-box"))
+    }
+
+    // MARK: - An iCloud Mac's code on a paying phone (#2191)
+
+    private func iCloudCode() -> LinkPayload {
+        mac.code(hubID: hub, macName: "Work Mac", owner: owner, now: clock.now(), transport: .cloudKit)
+    }
+
+    func testACloudKitCodeOnAPayingPhoneOpensAPairingSlot() async throws {
+        let payload = iCloudCode()
+        let model = makeModel()
+
+        await link(payload, model: model)
+
+        XCTAssertEqual(model.phase, .linked(macName: "Work Mac"))
+        XCTAssertEqual(relay.ops, ["accountState", "open \(mac.deviceID)", "vouch \(mac.deviceID)", "promote slot-1"])
+        XCTAssertEqual(container.accountAsks, 0, "no iCloud account read on the relay path")
+        XCTAssertEqual(relay.entitlementAsks, 0, "a definite yes needs no entitlement read")
+        XCTAssertTrue(container.accepted.isEmpty)
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .hostedRelay(macDeviceID: mac.deviceID))
+        XCTAssertTrue(try keysHeld())
+    }
+
+    func testACloudKitCodeOnAPayingPhoneWithTheMacOffRelayOffersTryAgain() async throws {
+        relay.fail("open", with: HostedRelayError.server(code: .notFound, retryAfter: nil))
+        let model = makeModel()
+
+        await model.open(iCloudCode().url())
+
+        XCTAssertEqual(model.phase, .failed(.macNotOnRelay(macName: "Work Mac")))
+        XCTAssertEqual(LinkFailure.macNotOnRelay(macName: "Work Mac").retryTitle, "Try Again")
+        XCTAssertEqual(container.accountAsks, 0)
+        XCTAssertFalse(try keysHeld())
+    }
+
+    /// Every slot holds another Mac: the iCloud Mac links over iCloud, no slot opened (#2191 review F1).
+    func testACloudKitCodeOnAPayingPhoneWithEverySlotTakenLinksOverICloud() async throws {
+        relay.slots = ["m1", "m2", "m3"]
+        let payload = iCloudCode()
+        let model = makeModel()
+
+        await link(payload, model: model)
+
+        XCTAssertEqual(model.phase, .linked(macName: "Work Mac"))
+        XCTAssertEqual(relay.count("open"), 0)
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .cloudKit(.private))
+        XCTAssertEqual(container.accountAsks, 2, "one iCloud check (availability, identity), reused by the link")
+    }
+
+    /// An older Mac's iCloud code (no `relay_switch`, ask #1827) on a paying phone links over iCloud without asking
+    /// the relay anything.
+    func testAnOlderMacsICloudCodeOnAPayingPhoneLinksOverICloud() async throws {
+        let payload = mac.code(hubID: hub, macName: "Work Mac", owner: owner, now: clock.now(), transport: .cloudKit, relaySwitch: false)
+        let model = makeModel()
+
+        await link(payload, model: model)
+
+        XCTAssertEqual(model.phase, .linked(macName: "Work Mac"))
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .cloudKit(.private))
+        XCTAssertTrue(relay.ops.isEmpty, "no paying check, no slot")
+    }
+
+    /// Every slot taken and iCloud signed out: the slots screen, where a slot can be freed (review round 2).
+    func testACloudKitCodeWithEverySlotTakenAndNoICloudShowsTheSlotsScreen() async throws {
+        relay.slots = ["m1", "m2", "m3"]
+        container.status = .noAccount
+        let model = makeModel()
+
+        await model.open(iCloudCode().url())
+
+        XCTAssertEqual(model.phase, .slotsFull(macName: "Work Mac"))
+        XCTAssertEqual(model.relaySlots.macs, ["m1", "m2", "m3"])
+        XCTAssertEqual(container.accountAsks, 1, "the route's iCloud check is reused when open_pairing answers slots full")
+    }
+
+    /// Another Apple ID and a code without share URLs cannot link over iCloud: full slots, at the route check or at
+    /// `open_pairing`, show the slots screen rather than `.cannotShare` (review round 3).
+    func testFullSlotsForAnotherAppleIDWithoutSharesShowTheSlotsScreen() async throws {
+        container.userRecordNameValue = "_someone-else"
+        relay.slots = ["m1", "m2", "m3"]
+        let model = makeModel()
+
+        await model.open(iCloudCode().url())
+        XCTAssertEqual(model.phase, .slotsFull(macName: "Work Mac"))
+        XCTAssertEqual(container.accountAsks, 2, "the route's iCloud check is reused at open_pairing")
+
+        model.dismiss()
+        relay.slots = []
+        relay.fail("open", with: HostedRelayPairing.Refusal.slotsFull(macs: ["m1", "m2", "m3"]))
+        await model.open(iCloudCode().url())
+        XCTAssertEqual(model.phase, .slotsFull(macName: "Work Mac"))
+        XCTAssertTrue(container.accepted.isEmpty, "no share accepted")
+    }
+
+    /// A rescan of a saved link to this Mac (a re-pair) over a pairing slot ends that link once the slot is open, and
+    /// before the new keys are written: the new link keeps its keys (review round 4).
+    func testARescanEndsTheSavedLinkOnlyOnceTheSlotOpens() async throws {
+        let payload = iCloudCode()
+        host.seed(LinkRecord(
+            hubID: hub, macName: "Work Mac", scope: .private, ownerName: owner, userRecordName: owner, nonce: "n",
+            dataShareURL: nil, relayShareURL: nil, deviceID: identity.deviceID, linkedAt: start
+        ))
+        try keyStore.saveHubLink(try ScannedHubKeys(payload).unconfirmedLink.adding(TestPhone.keyboxKeys()))
+        macLinks(payload)
+        relay.park("open")
+        let model = makeModel()
+
+        let linking = Task { await model.open(payload.url()) }
+        try await poll({ self.relay.isParked("open") }, "the slot was never asked for")
+        XCTAssertTrue(host.removedHubIDs.isEmpty, "the saved link stays while the slot is not open")
+        relay.release("open")
+        await linking.value
+
+        XCTAssertEqual(model.phase, .linked(macName: "Work Mac"))
+        XCTAssertEqual(host.removedHubIDs, [hub], "the saved link ended once")
+        XCTAssertEqual(relay.ops.first { $0.hasPrefix("open") }, "open \(mac.deviceID)")
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .hostedRelay(macDeviceID: mac.deviceID))
+        XCTAssertTrue(try keysHeld(), "the new keys were written after the old link ended")
+    }
+
+    /// A rescan of a saved link to this Mac (no grant to read, so a re-pair) that stops at the slots screen leaves
+    /// that link as it was when the screen closes: it ends only once a pairing slot opens (review round 3).
+    func testARescanStoppedAtTheSlotsScreenKeepsTheSavedLink() async throws {
+        relay.slots = ["m1", "m2", "m3"]
+        container.status = .noAccount
+        let payload = iCloudCode()
+        host.seed(LinkRecord(
+            hubID: hub, macName: "Work Mac", scope: .private, ownerName: owner, userRecordName: owner, nonce: "n",
+            dataShareURL: nil, relayShareURL: nil, deviceID: identity.deviceID, linkedAt: start
+        ))
+        try keyStore.saveHubLink(try ScannedHubKeys(payload).unconfirmedLink.adding(TestPhone.keyboxKeys()))
+        seedRelayRow(otherHub, macName: "Home Mac", relayMac: otherMac)
+        let model = makeModel()
+
+        await model.open(payload.url())
+        XCTAssertEqual(model.phase, .slotsFull(macName: "Work Mac"))
+        model.dismiss()
+        // The same on the plain relay path: a Mac on Relay.
+        await model.open(relayCode(otherHub, macName: "Home Mac", by: otherMac).url())
+        XCTAssertEqual(model.phase, .slotsFull(macName: "Home Mac"))
+        model.dismiss()
+
+        XCTAssertEqual(Set(model.links.map(\.hubID)), [hub, otherHub], "both saved links stay")
+        XCTAssertTrue(try keysHeld(), "the iCloud link's keys stay")
+        XCTAssertTrue(host.farewells.isEmpty)
+    }
+
+    /// The route check saw a free slot, then another device took the last one: `open_pairing` answers slots full. A Mac
+    /// on iCloud links over iCloud while iCloud is usable, and shows the slots screen otherwise (review round 2).
+    func testSlotsFullAtOpenFallsBackToICloudOnlyWhileICloudIsUsable() async throws {
+        let taken = ["m1", "m2", "m3"]
+        relay.fail("open", with: HostedRelayPairing.Refusal.slotsFull(macs: taken))
+        let payload = iCloudCode()
+        let model = makeModel()
+
+        await link(payload, model: model)
+
+        XCTAssertEqual(model.phase, .linked(macName: "Work Mac"))
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .cloudKit(.private))
+        XCTAssertEqual(relay.count("open"), 1)
+        XCTAssertEqual(container.accountAsks, 2, "the route saw a free slot: one iCloud check, made at open_pairing")
+
+        await model.finish()
+        let asked = container.accountAsks
+        container.status = .noAccount
+        relay.fail("open", with: HostedRelayPairing.Refusal.slotsFull(macs: taken))
+        let other = mac.code(hubID: otherHub, macName: "Home Mac", owner: owner, now: clock.now(), transport: .cloudKit)
+        await model.open(other.url())
+        XCTAssertEqual(model.phase, .slotsFull(macName: "Home Mac"))
+        XCTAssertEqual(model.relaySlots.macs, taken)
+        XCTAssertEqual(container.accountAsks, asked + 1)
+    }
+
+    /// `open_pairing` answers not paying after the paying check said yes: a Mac on iCloud links over iCloud; a Mac on
+    /// Relay keeps its refusal (#2191 review).
+    func testNotPayingAtOpenFallsBackToICloudOnlyForAMacOnICloud() async throws {
+        relay.fail("open", with: HostedRelayPairing.Refusal.notPaying)
+        let payload = iCloudCode()
+        let model = makeModel()
+
+        await link(payload, model: model)
+
+        XCTAssertEqual(model.phase, .linked(macName: "Work Mac"))
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .cloudKit(.private))
+        XCTAssertEqual(relay.count("open"), 1)
+
+        await model.finish()
+        relay.fail("open", with: HostedRelayPairing.Refusal.notPaying)
+        let onRelay = relayCode(otherHub, macName: "Home Mac", cloudKit: true, by: otherMac)
+        macLinks(onRelay)
+        await model.open(onRelay.url())
+        XCTAssertEqual(model.phase, .failed(.macOnRelay(macName: "Home Mac")))
+        XCTAssertEqual(model.links.map(\.hubID), [hub])
+    }
+
+    func testAnEntitledPhoneWhoseCheckFailsIsRelayUnreachableOnACloudKitCode() async throws {
+        relay.fail("accountState", with: HostedRelayPairing.Refusal.unreachable)
+        relay.entitled = true
+        let model = makeModel()
+
+        await model.open(iCloudCode().url())
+
+        XCTAssertEqual(model.phase, .failed(.relayUnreachable))
+        XCTAssertEqual(relay.entitlementAsks, 1)
+        XCTAssertEqual(relay.count("open"), 0)
+        XCTAssertEqual(container.accountAsks, 0, "no iCloud account read")
+        XCTAssertFalse(try keysHeld())
     }
 
     /// Review round 1, finding 12: four Macs linked meanwhile — the promoted link waits for the owner, not for ever.
@@ -354,8 +589,39 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertTrue(try keysHeld())
         XCTAssertEqual(
             MacsModel.finishingRows(model.promotedLinks, running: [], failed: []).first?.line,
-            "You can link up to 4 Macs. Unlink one, then try again, or cancel this link."
+            "You can link up to 4 towers. Unlink one, then try again, or cancel this link."
         )
+    }
+
+    // MARK: - A hello not marked sent (#2189)
+
+    /// A relay link killed before its hello was marked sent, the Mac not answering: the resume sends the hello again
+    /// into the pairing slot through the engine (no direct save), with this phone's relay id.
+    func testAResumedRelayLinkSendsItsHelloAgainIntoTheSlot() async throws {
+        let payload = relayCode()
+        host.mac = { _ in nil }
+        host.parksReadsAfterWrite = true
+        let first = makeModel()
+        let flow = Task { await first.open(payload.url()) }
+        try await poll({ self.host.keyboxReads.contains { $0.writesBefore > 0 } }, "the first read after the hello")
+        flow.cancel()
+        await flow.value
+        host.parksReadsAfterWrite = false
+        var unsent = try XCTUnwrap(store.pending)
+        XCTAssertNotNil(unsent.relaySlot)
+        unsent.helloSent = false
+        store.pending = unsent
+        let before = try await host.pairHellos()
+        XCTAssertEqual(before.count, 1)
+
+        await makeModel().resumePendingLink()
+
+        let after = try await host.pairHellos()
+        XCTAssertEqual(after.count, 2, "sent again into the slot")
+        XCTAssertEqual(after.last?.relayDeviceID, try relay.phoneDeviceID())
+        XCTAssertTrue(RelayIDProof.verify(try XCTUnwrap(after.last), hubID: TestE2E.hubID), "with its proof (#2387)")
+        XCTAssertEqual(after.last?.device.linkNonce, payload.nonce)
+        XCTAssertEqual(host.directSaveAttempts, 0, "never a direct save on the relay")
     }
 
     // MARK: - A confirmed link left in pending (review round 1, finding 1)
@@ -673,7 +939,7 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(pending.deadline, Date(timeIntervalSince1970: TimeInterval(payload.exp) + LinkingViewModel.expiryGrace))
         XCTAssertEqual(pending.relaySlot, "slot-1")
         flow.cancel()
-        try await flow.value(within: 60, "flow")
+        await flow.value
     }
 
     // MARK: - After the owner confirmed: the live flow
@@ -681,8 +947,8 @@ final class RelayLinkingTests: XCTestCase {
     func testAPromoteRefusalInTheLiveFlowKeepsTheKeysAndAsksTheOwner() async throws {
         let table: [(HostedRelayPairing.Refusal, PromotedLink.Reason, String)] = [
             (.pairingExpired, .slotExpired, "The link timed out on Relay. Try again, or cancel it."),
-            (.slotsFull(macs: []), .slotsFull, "Relay already has 3 Macs. Remove one, then try again, or cancel this link."),
-            (.replacementLimit, .replacementLimit, "Too many Mac changes on Relay. Try again later, or cancel this link."),
+            (.slotsFull(macs: []), .slotsFull, "Relay already has 3 towers. Remove one, then try again, or cancel this link."),
+            (.replacementLimit, .replacementLimit, "Too many tower changes on Relay. Try again later, or cancel this link."),
             (.notPaying, .notPaying, "Relay isn't active on this iPhone. Try again when it is, or cancel this link.")
         ]
         for (refusal, reason, copy) in table {
@@ -695,7 +961,7 @@ final class RelayLinkingTests: XCTestCase {
             XCTAssertEqual(model.phase, .idle, "\(refusal): the scanner is free")
             XCTAssertEqual(state(), .needsOwner(reason))
             XCTAssertEqual(model.notice, .needsOwner(macName: "build-box", reason: reason))
-            XCTAssertEqual(model.notice?.message, "\(copy) See Settings → Macs.")
+            XCTAssertEqual(model.notice?.message, "\(copy) See Settings → Towers.")
             XCTAssertEqual(model.notice?.dismissTitle, "OK")
             XCTAssertTrue(try keysHeld(), "\(refusal): the keys stay")
             XCTAssertNil(store.pending)
@@ -721,7 +987,7 @@ final class RelayLinkingTests: XCTestCase {
             XCTAssertEqual(model.phase, .idle)
             if reason == nil {
                 XCTAssertEqual(model.notice, .finishingInBackground(macName: "build-box"))
-                XCTAssertEqual(model.notice?.message, "build-box will finish linking in the background. See Settings → Macs.")
+                XCTAssertEqual(model.notice?.message, "build-box will finish linking in the background. See Settings → Towers.")
             }
         }
         XCTAssertEqual(
@@ -866,6 +1132,20 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(host.linkedCalls.count, 1)
     }
 
+    /// Ask #1804's "already linked" answer comes after the confirmed Relay link: a hub with both a linked row and a
+    /// confirmed link still finishing takes an expired code to that finish, as before.
+    func testAnExpiredCodeOfALinkedHubWithAConfirmedLinkStillFinishesIt() async throws {
+        seedRelayRow(hub, macName: "build-box", relayMac: mac)
+        try seedPromoted(relayCode(), state: .confirmed)
+        let model = makeModel()
+
+        await model.open(relayCode(issuedAgo: Double(LinkPayload.lifetime) + 121).url())
+
+        XCTAssertEqual(relay.ops, ["vouch \(mac.deviceID)", "promote slot-0"])
+        XCTAssertTrue(store.promoted.isEmpty)
+        XCTAssertEqual(model.phase, .linked(macName: "build-box"))
+    }
+
     func testPromoteSentWithTheMacInSlotsBecomesPromotedWithoutPromoting() async throws {
         try seedPromoted(relayCode(), state: .promoteSent)
         relay.slots = [mac.deviceID]
@@ -959,7 +1239,7 @@ final class RelayLinkingTests: XCTestCase {
         clock.advance(by: PromotedLinkResumer.firstPause + 1)
         relay.slots = [mac.deviceID]
         await model.resumePromotedLinks()
-        XCTAssertTrue(store.promoted.isEmpty, "the next pass rechecks and finds the Mac in slots")
+        XCTAssertTrue(store.promoted.isEmpty, "the next pass rechecks and finds the tower in slots")
     }
 
     func testNeedsOwnerWaitsForTheOwner() async throws {
@@ -1084,13 +1364,15 @@ final class RelayLinkingTests: XCTestCase {
 
     func testScanningAnotherHubLinksNormallyWhileOneIsPromoted() async throws {
         try seedPromoted(relayCode(), state: .needsOwner(.notPaying))
-        let iCloud = mac.code(hubID: otherHub, macName: "Work Mac", owner: owner, now: clock.now(), transport: nil)
+        // An iCloud-only code (no relay in `transports`): it links over iCloud on this paying phone.
+        let iCloud = mac.code(hubID: otherHub, macName: "Work Mac", owner: owner, now: clock.now(), transport: nil, transports: ["cloudkit"])
         let viaRelay = relayCode(thirdHub, macName: "Home Mac", by: otherMac)
         macLinks([iCloud, viaRelay])
         let model = makeModel()
 
         await model.open(iCloud.url())
         XCTAssertEqual(model.phase, .linked(macName: "Work Mac"))
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .cloudKit(.private))
         await model.finish()
         await model.open(viaRelay.url())
         XCTAssertEqual(model.phase, .linked(macName: "Home Mac"))
@@ -1189,6 +1471,7 @@ final class RelayLinkingTests: XCTestCase {
         let model = makeModel()
         let unlink = Task { await model.unlink(otherHub) }
         await waitUntil { self.host.slotRemovals == [self.otherMac.deviceID] }
+        await waitUntil { self.clock.parks == 1 } // in the pause
         XCTAssertEqual(relay.count("removeSlot"), 0, "still in the pause")
 
         clock.parked = false
@@ -1209,6 +1492,7 @@ final class RelayLinkingTests: XCTestCase {
         let model = makeModel()
         let unlink = Task { await model.unlink(otherHub) }
         await waitUntil { !self.host.slotRemovals.isEmpty }
+        await waitUntil { self.clock.parks == 1 } // in the pause
 
         unlink.cancel()
         await unlink.value
@@ -1254,6 +1538,7 @@ final class RelayLinkingTests: XCTestCase {
         let model = makeModel()
         let unlink = Task { await model.unlink(otherHub) }
         await waitUntil { !self.host.slotRemovals.isEmpty }
+        await waitUntil { self.clock.parks == 1 } // in the pause
 
         seedRelayRow(otherHub, macName: "Work Mac", relayMac: otherMac)
         unlink.cancel()
@@ -1304,11 +1589,11 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertTrue(relay.slots.isEmpty)
     }
 
+    /// Yields until `condition` holds; no wall-clock cap (a hang runs until the CI step's timeout).
     private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
-        for _ in 0..<2000 where !condition() {
-            try? await Task.sleep(for: .milliseconds(5))
+        while !condition() {
+            await Task.yield()
         }
-        XCTAssertTrue(condition(), "timed out")
     }
 
     func testCancelBothFailKeepsTheSlotRemovalForLaunch() async throws {
@@ -1386,10 +1671,10 @@ final class RelayLinkingTests: XCTestCase {
         try await poll { model.phase == .waiting(macName: "build-box") }
         host.slotRemovals = [mac.deviceID]
         flow.cancel()
-        try await flow.value(within: 60, "flow")
+        await flow.value
         await makeModel().retrySlotRemovals()
         XCTAssertTrue(host.slotRemovals.isEmpty)
-        XCTAssertEqual(relay.count("removeSlot"), 0, "the pending link names the Mac")
+        XCTAssertEqual(relay.count("removeSlot"), 0, "the pending link names the tower")
     }
 
     func testUnlinkingARelayHubSendsTheFarewellThenRemovesTheSlot() async throws {
@@ -1462,8 +1747,8 @@ final class RelayLinkingTests: XCTestCase {
         try await poll({ !model.resumer.isLive(hub) }, "the cancel never fenced the attempt")
         XCTAssertFalse(relay.ops.contains { $0.hasPrefix("removeSlot") }, "the cancel waits for the running attempt")
         relay.release("promote")
-        let freed = try await cancel.value(within: 60, "cancel")
-        try await resume.value(within: 60, "resume")
+        let freed = await cancel.value
+        await resume.value
 
         XCTAssertTrue(freed)
         XCTAssertEqual(relay.ops.filter { $0.hasPrefix("promote") || $0.hasPrefix("removeSlot") },
@@ -1489,8 +1774,8 @@ final class RelayLinkingTests: XCTestCase {
         let removal = Task { await model.removeFromSlots(self.mac.deviceID) }
         try await poll({ !model.resumer.isLive(hub) }, "the removal never fenced the attempt")
         host.parksPrepare = false
-        try await removal.value(within: 60, "removal")
-        try await resume.value(within: 60, "resume")
+        await removal.value
+        await resume.value
 
         XCTAssertTrue(host.linkedCalls.isEmpty, "linked never ran after the cancel")
         XCTAssertNil(host.row(hub))
@@ -1505,7 +1790,7 @@ final class RelayLinkingTests: XCTestCase {
         relay.slots = ["m1", "m2", "m3"]
         let model = makeModel()
         let row = try XCTUnwrap(MacsModel.finishingRows(model.promotedLinks, running: [], failed: []).first)
-        XCTAssertEqual(row.actions.map(\.title), ["Manage Macs", "Try Again", "Cancel"])
+        XCTAssertEqual(row.actions.map(\.title), ["Manage towers", "Try Again", "Cancel"])
 
         await model.manageSlots(for: hub)
         XCTAssertEqual(model.relaySlots.macs, ["m1", "m2", "m3"])
@@ -1563,7 +1848,7 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(model.notice, .macOnRelay(macName: "Work Mac"))
         XCTAssertEqual(
             model.notice?.message,
-            "Work Mac runs over Relay — This iPhone can't use Relay, so it would get no updates from it. Link it when the Mac is back on iCloud."
+            "Work Mac runs over Relay — This iPhone can't use Relay, so it would get no updates from it. Link it when the tower is back on iCloud."
         )
     }
 
@@ -1577,12 +1862,13 @@ final class RelayLinkingTests: XCTestCase {
 
         await model.hubRunsOnRelay(hub)
 
-        XCTAssertEqual(model.links.map(\.hubID), [hub], "the Mac can switch back")
+        XCTAssertEqual(model.links.map(\.hubID), [hub], "the tower can switch back")
         XCTAssertNil(model.notice)
     }
 
     func testAPayingPhoneNeverEndsAnICloudLinkThisWay() async throws {
-        let payload = mac.code(hubID: hub, macName: "Work Mac", owner: owner, now: clock.now(), transport: nil)
+        // An iCloud-only code, so a paying phone links it over iCloud and the fetch then finds the hub on Relay.
+        let payload = mac.code(hubID: hub, macName: "Work Mac", owner: owner, now: clock.now(), transport: nil, transports: ["cloudkit"])
         macLinks(payload)
         host.onRelay = [hub]
         let model = makeModel()
@@ -1590,6 +1876,7 @@ final class RelayLinkingTests: XCTestCase {
         await model.open(payload.url())
 
         XCTAssertEqual(model.phase, .linked(macName: "Work Mac"), "it follows the switch instead (Task 11)")
+        XCTAssertGreaterThan(relay.count("accountState"), 0, "the paying check behind the guard ran")
     }
 }
 

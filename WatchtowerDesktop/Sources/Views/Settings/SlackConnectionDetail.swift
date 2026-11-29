@@ -1,6 +1,7 @@
 import os
 import SwiftUI
 import WatchtowerCore
+import DesignKit
 
 /// In-flight Slack auth/reconnect/disconnect state, hoisted out of
 /// `SlackConnectionDetail` and owned by `AppState` (`slackAuthFlow`). The
@@ -26,9 +27,11 @@ final class SlackAuthFlowState {
     let daemonManager = DaemonManager()
 }
 
-/// Slack detail pane in the Connections tab — the legacy single-workspace
-/// connect/reconnect/disconnect block plus the multi-account Slack Workspaces
-/// list (`slack_accounts` table, migration 00048).
+/// Slack detail pane in the Connections tab (screens spec
+/// `2026-11-15-slack-full-live-screens-design.md` §1): the Slack mode with
+/// its Live block on top, then the legacy single-workspace
+/// connect/reconnect/disconnect block, the multi-account Slack Workspaces
+/// list (`slack_accounts` table, migration 00048) and the reaction commands.
 struct SlackConnectionDetail: View {
     @Environment(AppState.self) private var appState
     /// The organization's policy forbids this source (#608): nothing new
@@ -41,28 +44,58 @@ struct SlackConnectionDetail: View {
     @State private var showAddSlackAccountSheet = false
     @State private var slackAccountPendingRemoval: SlackAccount?
     @State private var accountBeingRenamed: AccountRenameTarget?
+    /// Full: the owner opened **Connect another workspace…** (or a Reconnect
+    /// with no app to sign in with asked for the section).
+    @State private var connectExpanded = false
+    @FocusState private var connectFieldFocused: Bool
 
     var body: some View {
-        Form {
-            workspaceSection
-            slackAccountsSection
-            reactionDictionarySection
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.large) {
+                sharedAppBanner
+                modeSection
+                SlackSetupRecordRows(model: appState.slackAppSetup, blocked: sourceBlocked) { appState.routeSlackSetupRecord($0) }
+                connectSection
+                workspaceSection
+                FileVaultLine()
+                slackAccountsSection
+                reactionDictionarySection
+            }
+            .controlSize(.small)
+            .padding(Spacing.page)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .formStyle(.grouped)
-        .padding(.horizontal)
-        .padding(.top, 4)
+        .detailBackground()
         // Keyed on the pool, so a pane opened before the database exists
         // re-configures once it does instead of keeping a nil pool.
         .task(id: appState.databaseManager?.dbPool.path) {
             slackAuth.configure(dbPool: appState.databaseManager?.dbPool)
             await slackAuth.refreshStatus()
         }
+        .onAppear {
+            appState.slackLiveStatusCenter?.refreshIfStale()
+            // A10: a busy or stopped listener tries again when the pane opens.
+            appState.slackConnectListener?.ensureRunning()
+        }
+        .task(id: appState.databaseManager?.dbPool.path) { await appState.slackAppSetup.reloadRecords() }
+        // On appear too: a Reconnect that opened this pane asked before it mounted.
+        .task(id: appState.slackConnectFlow?.connectSectionRequest) {
+            if appState.slackConnectFlow?.takeConnectSectionRequest() == true {
+                connectExpanded = true
+                connectFieldFocused = true
+            }
+        }
+        .sheet(isPresented: Bindable(appState.slackAppSetup).isPresented) {
+            SlackAppSetupSheet(model: appState.slackAppSetup).frame(width: 520)
+        }
+        .background { Color.clear.sheet(isPresented: connectSheetShown) { connectSheet } }
         // The Workspaces list below enables/disables, removes and adds
         // accounts through its own VM; re-derive the Workspace status from the
         // table whenever that list changes, or it goes stale (e.g. "Slack
         // connected" after the last account is removed).
         .onChange(of: appState.slackAccountsViewModel?.accounts) { _, _ in
             Task { await slackAuth.refreshStatus() }
+            appState.slackAppSetup.accountsChanged() // a setup's stage derives from the accounts
         }
         // A refresh can take the disconnect target away while the confirm
         // dialog is open; there is then nothing left to confirm.
@@ -71,18 +104,111 @@ struct SlackConnectionDetail: View {
         }
     }
 
+    /// The chip, the summary and the Live block; the ages re-read the clock
+    /// once a minute.
+    @ViewBuilder private var modeSection: some View {
+        if let center = appState.slackLiveStatusCenter {
+            TimelineView(.everyMinute) { context in
+                SlackModeSection(
+                    presentation: modePresentation(center, now: context.date),
+                    checkAgain: { center.checkAgain() },
+                    tryAgain: { Task { await center.reload() } })
+            }
+        }
+    }
+
+    /// §5: while an account syncs through the retired shared app. Its
+    /// **Paste a connect link** asks for the connect section as a Reconnect
+    /// with no app to sign in with does: unfolded, field focused.
+    @ViewBuilder private var sharedAppBanner: some View {
+        if let center = appState.slackLiveStatusCenter,
+           let banner = modePresentation(center, now: Date()).sharedAppBanner {
+            SlackSharedAppBanner(
+                banner: banner, blocked: sourceBlocked,
+                setUpForCompany: { appState.openCompanySetup() },
+                pasteLink: appState.slackConnectFlow.map { flow in { flow.reconnect(.connectSection) } })
+        }
+    }
+
+    private func modePresentation(_ center: SlackLiveStatusCenter, now: Date) -> SlackModePresentation {
+        SlackModePresentation(
+            accounts: appState.slackAccountsViewModel?.accounts ?? [],
+            sharedAppAccountIDs: appState.slackAccountsViewModel?.sharedAppAccountIDs ?? [],
+            liveStatuses: center.statuses,
+            isRunning: center.isRunning,
+            hasRead: center.hasRead,
+            lastError: center.lastError,
+            now: now)
+    }
+
+    /// Connect your workspace's app (screens spec §4.2): open in Live, Off and
+    /// Shared app; folded in Full behind **Connect another workspace…**.
+    private var connectPresentation: SlackModePresentation.ConnectSection? {
+        guard let center = appState.slackLiveStatusCenter, appState.slackConnectFlow != nil else { return nil }
+        return SlackModePresentation.ConnectSection(
+            display: modePresentation(center, now: Date()).display,
+            portBusy: appState.slackConnectListener?.state == .portBusy,
+            expanded: connectExpanded,
+            organizationApps: appState.managedPolicy.policy.slackApps,
+            accounts: appState.slackAccountsViewModel?.accounts ?? [],
+            builtinApp: appState.slackAccountsViewModel?.builtinApp ?? true)
+    }
+
+    @ViewBuilder private var connectSection: some View {
+        if let section = connectPresentation, !section.isFolded, let flow = appState.slackConnectFlow {
+            SlackConnectSection(section: section, flow: flow, blocked: sourceBlocked,
+                                setUpForCompany: { appState.openCompanySetup() },
+                                fieldFocused: $connectFieldFocused)
+        }
+    }
+
+    private var connectSheetShown: Binding<Bool> {
+        Binding(get: { Self.showsConnectSheet(flow: appState.slackConnectFlow, setupPresented: appState.slackAppSetup.isPresented) },
+                set: { _ in })
+    }
+
+    /// The flow's sheet is up: a step to show, not the connect assistant's
+    /// own run (its panel shows it), and no setup sheet, which mirrors its
+    /// admin connect as a step: no second sheet over it.
+    static func showsConnectSheet(flow: SlackConnectFlowModel?, setupPresented: Bool) -> Bool {
+        (flow?.showsSheet ?? false) && !setupPresented
+    }
+
+    /// The flow's sheet; its buttons drive the flow (no swipe-away: Cancel
+    /// must reach the listener).
+    @ViewBuilder private var connectSheet: some View {
+        if let flow = appState.slackConnectFlow, let content = flow.sheet {
+            TimelineView(.everyMinute) { context in
+                SlackConnectSheet(
+                    content: content,
+                    waitingLine: flow.waitingLine(at: context.date),
+                    connectEnabled: !flow.externalBusy()
+                ) { action in
+                    switch action {
+                    case .cancel: flow.cancel()
+                    case .connect: flow.confirm()
+                    case .done, .close: flow.dismiss()
+                    case .startAgain: flow.startAgain()
+                    }
+                }
+            }
+            .frame(width: 440)
+            .interactiveDismissDisabled()
+        }
+    }
+
     private var workspaceSection: some View {
-        Section("Workspace") {
+        SettingsSection(title: "Workspace") {
             HStack {
                 Image(systemName: slackAuth.isConnected ? "checkmark.circle.fill" : "bolt.horizontal.circle")
-                    .foregroundStyle(slackAuth.isConnected ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(slackAuth.isConnected ? AnyShapeStyle(Tone.success) : AnyShapeStyle(.secondary))
                 Text(slackAuth.isConnected ? "Slack connected" : "Slack not connected")
                 Spacer()
 
                 Button {
-                    reconnectSlack()
+                    reconnectWorkspace()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: Spacing.small) {
                         if flow.reconnecting {
                             ProgressView()
                                 .controlSize(.small)
@@ -92,20 +218,23 @@ struct SlackConnectionDetail: View {
                             : (slackAuth.isConnected ? "Reconnect Slack" : "Connect Slack"))
                     }
                 }
-                .disabled(flow.reconnecting || flow.disconnecting)
+                .buttonStyle(.kitSecondary)
+                .disabled(flow.reconnecting || flow.disconnecting || appState.connectFlowRunning)
                 .managedByOrganization(sourceBlocked)
 
                 if flow.reconnecting {
                     Button("Cancel") {
                         cancelSlackReconnect()
                     }
+                    .buttonStyle(.kitSecondary)
                 }
 
                 if slackAuth.disconnectTarget != nil {
                     Button(role: .destructive) {
+                        appState.refreshAccountPurgeStatus()
                         showSlackDisconnectConfirm = true
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: Spacing.small) {
                             if flow.disconnecting {
                                 ProgressView()
                                     .controlSize(.small)
@@ -113,6 +242,7 @@ struct SlackConnectionDetail: View {
                             Text(flow.disconnecting ? "Disconnecting..." : "Disconnect")
                         }
                     }
+                    .buttonStyle(.kitDestructive)
                     .disabled(flow.reconnecting || flow.disconnecting)
                 }
             }
@@ -120,10 +250,10 @@ struct SlackConnectionDetail: View {
             if let result = flow.reconnectResult {
                 HStack {
                     Image(systemName: flow.reconnectSuccess ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(flow.reconnectSuccess ? .green : .red)
+                        .foregroundStyle(flow.reconnectSuccess ? Tone.success : Tone.error)
                     Text(result)
                         .font(.caption)
-                        .foregroundStyle(flow.reconnectSuccess ? .green : .red)
+                        .foregroundStyle(flow.reconnectSuccess ? Tone.success : Tone.error)
                         .lineLimit(3)
                         .textSelection(.enabled)
                 }
@@ -132,7 +262,11 @@ struct SlackConnectionDetail: View {
             if let err = slackAuth.error {
                 Text(err)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Tone.error)
+            }
+
+            if let notice = slackAuth.revokeNotice {
+                SlackRevokeNoticeLine(text: notice)
             }
         }
         .confirmationDialog(
@@ -149,12 +283,9 @@ struct SlackConnectionDetail: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(
-                "Removes the \(disconnectName) connection and stops syncing it. Other connected Slack "
-                    + "workspaces keep syncing. Already-synced messages and the AI products built on them "
-                    + "(digests, tracks, people cards, inbox items, situations) are kept and stay queryable. "
-                    + "Gmail, Calendar, and Jira data are unaffected."
-            )
+            // `auth logout` is `slack remove` of account #1 (revoke, token
+            // delete, row removed), so it says what the Remove dialog says.
+            Text(appState.slackRemoveDialogMessage(disconnectName))
         }
     }
 
@@ -168,8 +299,8 @@ struct SlackConnectionDetail: View {
         Task {
             // Stop the daemon first so it isn't mid-sync when the token is
             // removed, then restart it — without a token it skips the Slack
-            // phase. Synced data is kept (non-destructive, matches `slack
-            // remove` / `auth logout` semantics).
+            // phase. Same semantics as `slack remove` (revoke at Slack, data
+            // kept for now, deleted after the notice with the purge on).
             // Stop, disconnect and start as one item on the app's start queue.
             let daemon = flow.daemonManager
             let disconnected = await appState.disconnectSlackOnQueue(
@@ -191,99 +322,41 @@ struct SlackConnectionDetail: View {
     /// access via its own OAuth consent and carrying its own namespaced
     /// identity.
     ///
-    /// The removal confirmation copy explicitly states data is KEPT — unlike
-    /// Google's removal, `slack remove` is non-destructive: it drops the token
-    /// and marks the row removed/disabled but leaves already-synced messages,
-    /// digests, and situations in place. The legacy single-account Slack
-    /// "Disconnect" in `workspaceSection` now shares the same non-destructive
-    /// semantics (`auth logout` → `removeSlackAccount`).
+    /// The removal confirmation says what `slack remove` does: it revokes the
+    /// token at Slack, drops the token file and marks the row removed/disabled;
+    /// the synced data stays for now and, with the purge on, is deleted after
+    /// the notice (`AccountPurgeStatus.removeDialogMessage`). The legacy
+    /// single-account Slack "Disconnect" in `workspaceSection` runs the same
+    /// remove (`auth logout` → `removeSlackAccount`) and shows the same text.
     private var slackAccountsSection: some View {
-        Section("Slack Workspaces") {
+        Group {
             if let vm = appState.slackAccountsViewModel {
-                if vm.accounts.isEmpty {
-                    Text("No Slack workspaces connected.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(vm.accounts) { account in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(account.displayName)
-                                if !account.teamDomain.isEmpty {
-                                    Text("\(account.teamDomain).slack.com")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if let note = account.syncNote {
-                                    Label(note, systemImage: "exclamationmark.triangle")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if let line = AccountPurgeLine.make(
-                                    center: appState.accountPurgeCenter, source: "slack", accountID: Int64(account.id),
-                                    isPurged: account.isPurged
-                                ) {
-                                    line
-                                }
-                            }
-                            Spacer()
-                            Circle()
-                                .fill(slackAccountStatusColor(account))
-                                .frame(width: 8, height: 8)
-                                .help(accountStatusHelp(account))
-                            Toggle("Enabled", isOn: Binding(
-                                get: { account.enabled },
-                                set: { newValue in
-                                    Task { await vm.setEnabled(account, enabled: newValue) }
-                                }
-                            ))
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .disabled(vm.isConnecting || account.isPurged)
-                            // Always offered: a healthy account re-consents to pick up a
-                            // newly requested permission (sending, chat:write).
-                            Button(account.isOK ? "Reconnect" : "Re-login") {
-                                Task { await vm.relogin(account) }
-                            }
-                            .managedByOrganization(sourceBlocked)
-                            .help(
-                                reloginBlocked(account.id)
-                                    ?? "Sign in to this workspace again (grants new permissions such as sending messages)"
-                            )
-                            .disabled(vm.isConnecting || reloginBlocked(account.id) != nil)
-                            Button("Rename…") {
-                                accountBeingRenamed = AccountRenameTarget(id: account.id, currentName: account.displayName)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(vm.isConnecting)
-                            Button("Remove") {
-                                slackAccountPendingRemoval = account
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.red)
-                            .disabled(vm.isConnecting)
-                        }
+                // Grouped by company (company screens spec §4.2).
+                let groups = appState.companyAccountGroups(.slack)
+                if groups.isEmpty {
+                    SettingsSection(title: "Slack Workspaces") {
+                        Text("No Slack workspaces connected.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-
-                if let err = vm.error {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                CompanyAccountGroups(groups: groups, connect: appState.companyGroupConnect(blocked: sourceBlocked)) { ref in
+                    if let account = vm.accounts.first(where: { $0.id == ref.accountID }) {
+                        workspaceRow(vm, account: account, ref: ref)
+                    }
                 }
-
-                Button("Add Slack Workspace") {
-                    showAddSlackAccountSheet = true
+                SettingsSection(title: CompanyConnectionsPresentation.addAccountTitle) {
+                    accountsFooter(vm)
                 }
-                .managedByOrganization(sourceBlocked)
-                .disabled(vm.isConnecting)
             } else {
-                Text("Loading...")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                SettingsSection(title: "Slack Workspaces") {
+                    Text("Loading...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
+        .opensAddSheet(.slack) { showAddSlackAccountSheet = true }
         .sheet(isPresented: $showAddSlackAccountSheet) {
             // Settings opened during onboarding: its finish starts the
             // daemon, not this sheet.
@@ -302,7 +375,7 @@ struct SlackConnectionDetail: View {
             ),
             titleVisibility: .visible
         ) {
-            Button("Remove Workspace", role: .destructive) {
+            Button(AccountPurgeStatus.removeButton, role: .destructive) {
                 if let account = slackAccountPendingRemoval {
                     Task { await appState.slackAccountsViewModel?.remove(account, daemonPolicy: appState.accountDaemonPolicy) }
                 }
@@ -310,17 +383,132 @@ struct SlackConnectionDetail: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(AccountPurgeStatus.removeDialogMessage(
-                "Disconnects the workspace. Already-synced messages, digests, and "
-                    + "situations stay in Watchtower.",
-                status: appState.accountPurgeCenter?.status
-            ))
+            Text(appState.slackRemoveDialogMessage(slackAccountPendingRemoval?.displayName ?? "this workspace"))
         }
+    }
+
+    /// One workspace: its title and the §4.3 status of a company's account,
+    /// the switch, Re-login (or the status's own action), Rename, Remove;
+    /// while its sign-in waits, Cancel in place of the row's controls.
+    private func workspaceRow(_ vm: SlackAccountsViewModel, account: SlackAccount, ref: AccountRef) -> some View {
+        let status = appState.companyRowStatus(ref)
+        // This row's browser sign-in waits: Cancel in place of the row's
+        // controls, the waiting line under the title.
+        let signInWait = vm.signInWait(forAccount: account.id)
+        return HStack {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                SlackAccountTitle(account: account, sharedAppAccountIDs: vm.sharedAppAccountIDs,
+                                  lastSync: vm.lastSyncs[account.id])
+                if let signInWait {
+                    SignInWaitText(line: signInWait.line, hint: signInWait.hint)
+                }
+                if let status {
+                    Text(status.text)
+                        .font(.caption)
+                        .foregroundStyle(status.needsAttention ? AnyShapeStyle(Tone.error) : AnyShapeStyle(.secondary))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let line = AccountPurgeLine.make(
+                    center: appState.accountPurgeCenter, source: "slack", accountID: Int64(account.id),
+                    isPurged: account.isPurged
+                ) {
+                    line
+                }
+            }
+            Spacer()
+            Circle()
+                // Grey while its sign-in waits (the row-waiting mockup).
+                .fill(signInWait == nil ? slackAccountStatusColor(account) : Tone.status("gray"))
+                .frame(width: IconSize.stateDot, height: IconSize.stateDot)
+                .help(accountStatusHelp(account))
+            // While its sign-in waits, Cancel takes the whole trailing slot (the row-waiting mockup).
+            if let signInWait {
+                SignInWaitCancel(cancelTitle: signInWait.cancelTitle) { vm.cancelConnect(accountID: account.id) }
+            } else {
+                Toggle("Enabled", isOn: Binding(
+                    get: { account.enabled },
+                    set: { newValue in
+                        Task { await vm.setEnabled(account, enabled: newValue) }
+                    }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .disabled(vm.isConnecting || account.isPurged)
+                if let action = status?.action {
+                    // A company's account: Re-login runs through the company's app; a
+                    // changed or unknown app asks for the company's code (A20: Slack's
+                    // connect field takes it).
+                    CompanyRowStatusButton(
+                        action: action,
+                        disabled: vm.isConnecting || appState.companyFlowBusy || reloginBlocked(account.id) != nil
+                    ) { action in
+                        appState.companyRowAction(action, account: ref) {
+                            _ = appState.slackConnectFlow?.reconnect(.connectSection)
+                        }
+                    }
+                    .managedByOrganization(sourceBlocked)
+                } else {
+                    // Always offered: a healthy account re-consents to pick up a
+                    // newly requested permission (sending, chat:write).
+                    // Move to Full (on the retired app) opens the connect section (A7).
+                    Button(SlackModePresentation.reloginTitle(isOK: account.isOK,
+                                                              relogin: vm.relogin(of: account.id))) {
+                        Task { await vm.relogin(account) }
+                    }
+                    .buttonStyle(.kitSecondary)
+                    .managedByOrganization(sourceBlocked)
+                    .help(
+                        reloginBlocked(account.id)
+                            ?? "Sign in to this workspace again (grants new permissions such as sending messages)"
+                    )
+                    .disabled(vm.isConnecting || reloginBlocked(account.id) != nil
+                        || appState.connectFlowRunning)
+                }
+                Button("Rename…") {
+                    accountBeingRenamed = AccountRenameTarget(id: account.id, currentName: account.displayName)
+                }
+                .buttonStyle(.kitQuiet)
+                .disabled(vm.isConnecting)
+                Button("Remove") {
+                    appState.refreshAccountPurgeStatus()
+                    slackAccountPendingRemoval = account
+                }
+                .buttonStyle(KitQuietButtonStyle(label: Tone.error))
+                .disabled(vm.isConnecting)
+            }
+        }
+    }
+
+    /// Under the Workspaces list: the last command's error, an unconfirmed
+    /// revoke's notice, and Add.
+    @ViewBuilder
+    private func accountsFooter(_ vm: SlackAccountsViewModel) -> some View {
+        if let err = vm.error {
+            Text(err)
+                .font(.caption)
+                .foregroundStyle(Tone.error)
+        }
+
+        if let notice = vm.revokeNotice {
+            SlackRevokeNoticeLine(text: notice)
+        }
+
+        SlackWorkspacesAddRow(
+            section: connectPresentation, blocked: sourceBlocked,
+            addDisabled: vm.isConnecting || appState.connectFlowRunning,
+            agent: appState.connectAssistantButton(for: ConnectionService.slack.rawValue).map { harness in
+                (harness, { appState.openConnectAssistant(service: ConnectionService.slack.rawValue) })
+            },
+            add: { showAddSlackAccountSheet = true },
+            openFold: {
+                connectExpanded = true
+                connectFieldFocused = true
+            })
     }
 
     /// The dictionary editor lives only on the Reactions built-in's card (ask #366, C3).
     private var reactionDictionarySection: some View {
-        Section("Reaction commands") {
+        SettingsSection(title: "Reaction commands") {
             HStack {
                 Text("Reaction commands live in Automations → Built in → Reactions")
                     .font(.caption)
@@ -330,6 +518,7 @@ struct SlackConnectionDetail: View {
                     appState.openBuiltinAutomation(BuiltinAutomationCard.reactionsID)
                     appState.bringMainWindowForward()
                 }
+                .buttonStyle(.kitSecondary)
             }
         }
     }
@@ -341,10 +530,10 @@ struct SlackConnectionDetail: View {
     }
 
     private func slackAccountStatusColor(_ account: SlackAccount) -> Color {
-        if account.isOK { return .green }
-        if account.isRevoked { return .red }
-        if account.isPurged { return .gray }
-        return .orange
+        if account.isOK { return Tone.success }
+        if account.isRevoked { return Tone.error }
+        if account.isPurged { return Tone.status("gray") }
+        return Tone.warning
     }
 
     private func accountStatusHelp(_ account: SlackAccount) -> String {
@@ -353,8 +542,37 @@ struct SlackConnectionDetail: View {
         return account.error.isEmpty ? account.status : account.error
     }
 
+    /// The legacy block's Reconnect (account #1) takes the same per-account
+    /// route as the Workspaces list (plan B A14): `auth login` for the build's
+    /// own app, else the connect flow or the connect section.
+    private func reconnectWorkspace() {
+        guard let connect = appState.slackConnectFlow, let vm = appState.slackAccountsViewModel else {
+            reconnectSlack()
+            return
+        }
+        Task {
+            let route: SlackReloginRoute
+            switch await vm.reloginRoute(accountID: 1) {
+            case let .failure(failure):
+                // Shown here only: the Workspaces list's error line stays its own.
+                flow.reconnectResult = failure.message
+                flow.reconnectSuccess = false
+                return
+            case let .success(found):
+                route = found
+            }
+            let started = route == .builtin ? !connect.isRunning : connect.reconnect(route)
+            if !started {
+                flow.reconnectResult = "Another connection is already in progress."
+                flow.reconnectSuccess = false
+            } else if route == .builtin {
+                reconnectSlack()
+            }
+        }
+    }
+
     private func reconnectSlack() {
-        guard let cliPath = Constants.findCLIPath() else {
+        guard let cliPath = AppState.slackCLIPath() else {
             flow.reconnectResult = "watchtower CLI not found"
             flow.reconnectSuccess = false
             return

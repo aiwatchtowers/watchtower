@@ -1,0 +1,308 @@
+package tuning
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+	"watchtower/internal/prompts"
+	"watchtower/internal/tools"
+)
+
+// maxReportDays caps the period of an agent report read (spec §4.2).
+const maxReportDays = 90
+
+// ErrNotFound is what a Deps reader wraps when the thing it was asked for
+// (an agent session) does not exist; the tool turns it into a "not found"
+// tool error.
+var ErrNotFound = errors.New("not found")
+
+// ReadTools are the tuning session's analytics, usage, prompt, skill,
+// instruction and proposal reads. Every one returns the owner's content, so
+// every one is CompanyData and counts against the read budget (READ-01);
+// none writes anything.
+func ReadTools(deps Deps) []*tools.Tool {
+	return append([]*tools.Tool{
+		readTool[reportArgs]("get_agent_report",
+			"Read the agent analytics report of one workbench (agents report JSON): totals, time, subagents, models, "+
+				"commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. days 0 = the whole "+
+				"retention, at most 90; agent claude or codex narrows it to one agent. sections picks the sections to return "+
+				"(all when omitted); limit cuts every list section to that many rows (default 50, at most 200; the rest is "+
+				"counted in <section>_more). A result too big for one read is refused with each section's size: ask again "+
+				"for fewer sections.",
+			func(ctx context.Context, d *db.DB, b tools.Binding, a reportArgs) (any, error) {
+				wb, err := reportScope(d, b, &a)
+				if err != nil {
+					return nil, err
+				}
+				rep, err := deps.AgentReport(ctx, wb, a.Days, a.Agent)
+				if err != nil {
+					return nil, err
+				}
+				return shapeReport(rep, reportMeta, a.Sections, reportRows(a.Limit), retryReport)
+			}),
+		readTool[sessionListArgs]("list_agent_sessions",
+			"List one workbench's agent sessions in a period with their cost, time and PRs (the sessions section of "+
+				"get_agent_report, newest first), limit rows (default 50, at most 200; the rest counted in sessions_more). Open one "+
+				"with get_agent_session.",
+			func(ctx context.Context, d *db.DB, b tools.Binding, a sessionListArgs) (any, error) {
+				ra := reportArgs{WorkbenchID: a.WorkbenchID, Days: a.Days, Agent: a.Agent}
+				wb, err := reportScope(d, b, &ra)
+				if err != nil {
+					return nil, err
+				}
+				rep, err := deps.AgentReport(ctx, wb, ra.Days, ra.Agent)
+				if err != nil {
+					return nil, err
+				}
+				return shapeReport(rep, reportMeta, []string{"sessions"}, reportRows(a.Limit), retrySessions)
+			}),
+		readTool[sessionArgs]("get_agent_session",
+			"Read one agent session's report: session, time split, subagents, hints, lanes (each agent's timeline as "+
+				"totals per category and tool class) and commands. sections and limit work as in get_agent_report.",
+			func(ctx context.Context, d *db.DB, b tools.Binding, a sessionArgs) (any, error) {
+				wb, err := workbenchOf(d, b, a.WorkbenchID)
+				if err != nil {
+					return nil, err
+				}
+				if a.Session == "" {
+					return nil, &tools.ValidationError{Msg: "session is required"}
+				}
+				res, err := deps.AgentSession(ctx, wb, a.Session)
+				if errors.Is(err, ErrNotFound) {
+					return nil, &tools.ValidationError{Msg: "session " + a.Session + " not found"}
+				}
+				if err != nil {
+					return nil, err
+				}
+				det, err := summarizeLanes(res)
+				if err != nil {
+					return nil, err
+				}
+				return shapeReport(det, sessionMeta, a.Sections, reportRows(a.Limit), retrySession)
+			}),
+		readTool[usageArgs]("get_llm_usage",
+			"Read what Watchtower spent on AI in a period (usage llm JSON): sections and per-purpose rows.",
+			func(ctx context.Context, _ *db.DB, _ tools.Binding, a usageArgs) (any, error) {
+				if !slices.Contains([]string{"today", "7d", "30d"}, a.Period) {
+					return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid period %q: must be one of today|7d|30d", a.Period)}
+				}
+				return deps.LLMUsage(ctx, a.Period)
+			}),
+		readTool[struct{}]("list_prompts",
+			"List Watchtower's prompts: id, description, whether owner additions reach it, version, additions and "+
+				"the spend of its purpose over the last 30 days. Open one with get_prompt.",
+			func(ctx context.Context, d *db.DB, _ tools.Binding, _ struct{}) (any, error) {
+				return listPrompts(ctx, d, deps)
+			}),
+		readTool[promptArgs]("get_prompt",
+			"Read one Watchtower prompt: its template without the additions, its additions and its version history.",
+			func(_ context.Context, d *db.DB, _ tools.Binding, a promptArgs) (any, error) {
+				return getPrompt(d, deps, a.PromptID)
+			}),
+	}, skillTools(deps)...)
+}
+
+type reportArgs struct {
+	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
+	Days        int      `json:"days" jsonschema:"the period in days back from now; 0 = the whole retention, at most 90"`
+	Agent       string   `json:"agent,omitempty" jsonschema:"claude or codex; omit for both agents"`
+	Sections    []string `json:"sections,omitempty" jsonschema:"the report sections to return, e.g. [\"time\",\"skills\"]; omit for all"`
+	Limit       int      `json:"limit,omitempty" jsonschema:"rows kept in every list section; default 50, at most 200"`
+}
+
+type sessionListArgs struct {
+	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
+	Days        int    `json:"days" jsonschema:"the period in days back from now; 0 = the whole retention, at most 90"`
+	Agent       string `json:"agent,omitempty" jsonschema:"claude or codex; omit for both agents"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"sessions to return, newest first; default 50, at most 200"`
+}
+
+type sessionArgs struct {
+	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
+	Session     string   `json:"session" jsonschema:"the session's uuid, from list_agent_sessions"`
+	Sections    []string `json:"sections,omitempty" jsonschema:"the sections to return, e.g. [\"time\",\"lanes\"]; omit for all"`
+	Limit       int      `json:"limit,omitempty" jsonschema:"rows kept in every list section; default 50, at most 200"`
+}
+
+type usageArgs struct {
+	Period string `json:"period" jsonschema:"today, 7d or 30d"`
+}
+
+type promptArgs struct {
+	PromptID string `json:"prompt_id" jsonschema:"the prompt's id, from list_prompts"`
+}
+
+// readTool builds one tuning read tool over typed arguments.
+func readTool[A any](name, desc string, run func(context.Context, *db.DB, tools.Binding, A) (any, error)) *tools.Tool {
+	schema, err := jsonschema.For[A](nil)
+	if err != nil {
+		panic(name + " schema: " + err.Error())
+	}
+	return &tools.Tool{
+		Name:        name,
+		Description: desc,
+		InputSchema: schema,
+		Access:      tools.AccessRead,
+		CompanyData: true,
+		Surfaces:    []string{tools.WorkbenchSurface},
+		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
+			var a A
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, &tools.ValidationError{Msg: "invalid arguments: " + err.Error()}
+			}
+			return run(ctx, d, call.Binding, a)
+		},
+	}
+}
+
+// reportScope checks a report read's arguments and returns its workbench;
+// days past 90 are clamped in a.
+func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
+	switch {
+	case a.Days < 0:
+		return 0, &tools.ValidationError{Msg: "days must not be negative"}
+	case a.Agent != "" && !agentkind.IsAgent(a.Agent):
+		return 0, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be claude or codex", a.Agent)}
+	}
+	a.Days = min(a.Days, maxReportDays)
+	return workbenchOf(d, b, a.WorkbenchID)
+}
+
+// workbenchOf is the named workbench, else the one the session is bound to,
+// checked to exist.
+func workbenchOf(d *db.DB, b tools.Binding, id int64) (int64, error) {
+	if id == 0 {
+		id = b.WorkbenchID
+	}
+	if id <= 0 {
+		return 0, &tools.ValidationError{Msg: "workbench_id is required"}
+	}
+	if _, err := d.GetWorkbench(id); err != nil {
+		if errors.Is(err, db.ErrWorkbenchNotFound) {
+			return 0, &tools.ValidationError{Msg: fmt.Sprintf("workbench %d not found", id)}
+		}
+		return 0, err
+	}
+	return id, nil
+}
+
+type promptRow struct {
+	ID             string   `json:"id"`
+	Description    string   `json:"description"`
+	TakesAdditions bool     `json:"takes_additions"`
+	Version        int      `json:"version"`
+	Additions      []string `json:"additions"`
+	Spend30dUSD    float64  `json:"spend_30d_usd"`
+}
+
+// listPrompts is list_prompts. The spend reads llm_calls only: calls still
+// in the spool file (imported once per daemon cycle) are not counted yet.
+func listPrompts(ctx context.Context, d *db.DB, deps Deps) ([]promptRow, error) {
+	usage, err := d.ReadLLMUsage(ctx, deps.Now().AddDate(0, 0, -30), nil)
+	if err != nil {
+		return nil, err
+	}
+	spend := map[string]float64{}
+	for _, g := range usage.Groups {
+		spend[g.Purpose] += g.CostUSD
+	}
+	store := deps.Store(d)
+	out := make([]promptRow, 0, len(prompts.AllIDs))
+	for _, id := range prompts.AllIDs {
+		_, version, err := templateOf(store, id)
+		if err != nil {
+			return nil, err
+		}
+		adds, err := additionsOf(d, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, promptRow{
+			ID: id, Description: prompts.Descriptions[id], TakesAdditions: prompts.TakesAdditions(id),
+			Version: version, Additions: adds, Spend30dUSD: spend[id],
+		})
+	}
+	return out, nil
+}
+
+type promptVersion struct {
+	Version   int    `json:"version"`
+	Reason    string `json:"reason"`
+	CreatedAt string `json:"created_at"`
+	Template  string `json:"template"`
+}
+
+type promptDetail struct {
+	ID          string          `json:"id"`
+	Description string          `json:"description"`
+	Version     int             `json:"version"`
+	Template    string          `json:"template"`
+	Additions   []string        `json:"additions"`
+	History     []promptVersion `json:"history"`
+}
+
+func getPrompt(d *db.DB, deps Deps, id string) (*promptDetail, error) {
+	if _, ok := prompts.Defaults[id]; !ok {
+		return nil, &tools.ValidationError{Msg: "prompt " + id + " not found"}
+	}
+	store := deps.Store(d)
+	tmpl, version, err := templateOf(store, id)
+	if err != nil {
+		return nil, err
+	}
+	adds, err := additionsOf(d, id)
+	if err != nil {
+		return nil, err
+	}
+	hist, err := store.History(id)
+	if err != nil {
+		return nil, err
+	}
+	out := &promptDetail{
+		ID: id, Description: prompts.Descriptions[id], Version: version, Template: tmpl,
+		Additions: adds, History: make([]promptVersion, 0, len(hist)),
+	}
+	for _, h := range hist {
+		out.History = append(out.History, promptVersion{Version: h.Version, Reason: h.Reason, CreatedAt: h.CreatedAt, Template: h.Template})
+	}
+	return out, nil
+}
+
+// templateOf is the base template of a prompt as prompts.Resolve loads it
+// without a role and without the additions: the stored row, or the built-in
+// default at version 0 when the row is missing or empty. Role variants are
+// not shown.
+func templateOf(store *prompts.Store, id string) (string, int, error) {
+	tmpl, version, err := store.Get(id)
+	if err != nil {
+		return "", 0, err
+	}
+	if tmpl == "" {
+		return prompts.Defaults[id], 0, nil
+	}
+	return tmpl, version, nil
+}
+
+// additionsOf is the texts of a prompt's stored additions, oldest first; a
+// prompt that takes none has none.
+func additionsOf(d *db.DB, id string) ([]string, error) {
+	out := []string{}
+	if !prompts.TakesAdditions(id) {
+		return out, nil
+	}
+	rows, err := d.ListPromptAdditions(id)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out = append(out, r.Text)
+	}
+	return out, nil
+}

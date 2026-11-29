@@ -15,7 +15,9 @@ private final class AnalyticsActionLog {
     var targets: [Int64] = []
     var files: [String] = []
     var askOpens = 0
-    var discussed: [String] = []
+    var tunes = 0
+    var tuneOn = false
+    var retries = 0
     var asksWaiting = true
 
     var actions: AgentAnalyticsActions {
@@ -25,10 +27,22 @@ private final class AnalyticsActionLog {
             openTarget: { self.targets.append($0) },
             openFile: { self.files.append($0) },
             openAsks: { self.askOpens += 1 },
-            discuss: { self.discussed.append($0) },
+            tune: { self.tunes += 1 },
+            tuneOn: tuneOn,
+            retry: { self.retries += 1 },
             asksWaiting: asksWaiting
         )
     }
+}
+
+/// An older CLI: refuses `--agent` with cobra's usage error.
+private final class RefusingAgentRunner: CLIRunnerProtocol, @unchecked Sendable {
+    func run(args: [String]) async throws -> Data {
+        throw CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: unknown flag: --agent")
+    }
+
+    func run(args: [String], timeout: TimeInterval) async throws -> Data { try await run(args: args) }
+    func run(args: [String], stdin: Data) async throws -> Data { try await run(args: args) }
 }
 
 /// Answers the coach's reads from the fixtures.
@@ -410,16 +424,226 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(button: "Copy Allow Rules"))
     }
 
-    func testDiscussInChatSendsTheTopHints() throws {
-        let ov = try Self.filledOverview()
+    // MARK: - Tune (#1517, spec 2026-11-28 §2.3)
+
+    /// The Tune toggle, found by its tooltip (the toggle's style draws its
+    /// label twice).
+    private func tuneToggle(_ view: some View) throws -> InspectableView<ViewType.Toggle> {
+        try view.inspect().find(ViewType.Toggle.self) { (try? $0.help().string()) == TuningChatTexts.tuneHelp }
+    }
+
+    func testTuneReplacesDiscuss() throws {
         let log = AnalyticsActionLog()
-        try overviewView(.overview(ov, staleError: nil), log: log).inspect().find(button: "Discuss in Chat").tap()
-        let text = try XCTUnwrap(log.discussed.first)
-        XCTAssertEqual(text, AgentAnalyticsFormat.discussText(ov))
-        XCTAssertTrue(text.contains(ov.hints[0].finding))
-        XCTAssertTrue(text.contains(try XCTUnwrap(ov.hints[0].action)))
-        XCTAssertTrue(text.contains(ov.hints[2].finding))
-        XCTAssertFalse(text.contains(ov.hints[3].finding), "the top three only")
+        let view = overviewView(.overview(try Self.filledOverview(), staleError: nil), log: log)
+        XCTAssertThrowsError(try view.inspect().find(button: "Discuss in Chat"))
+        let toggle = try tuneToggle(view)
+        XCTAssertEqual(try toggle.labelView().find(ViewType.Label.self).title().text().string(), "Tune")
+        XCTAssertFalse(try toggle.isOn())
+        try toggle.tap()
+        XCTAssertEqual(log.tunes, 1)
+
+        log.tuneOn = true
+        let on = overviewView(.overview(try Self.filledOverview(), staleError: nil), log: log)
+        XCTAssertTrue(try tuneToggle(on).isOn(), "Tune has the selected look while the panel is open")
+    }
+
+    func testTuneHiddenWhileAnalyticsOff() throws {
+        let view = overviewView(.off(enabling: false, error: nil))
+        XCTAssertThrowsError(try tuneToggle(view))
+        XCTAssertThrowsError(try overviewView(.loading).inspect().find(ViewType.Toggle.self))
+    }
+
+    func testAgentPickerOnlyWithBothAgents() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.fixture("agent-report-overview")) as? [String: Any])
+        json["agent_filter"] = nil
+        let claudeOnly = try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
+        let single = AgentAnalyticsHeaderView(
+            overview: claudeOnly, period: .constant(.week), agent: .constant(.all), tuneOn: false,
+            showsAgentPicker: AgentAnalyticsFormat.showsAgentPicker(claudeOnly, filter: .all)) {}
+        XCTAssertThrowsError(try single.inspect().find(text: "Codex"))
+
+        json["agent_filter"] = ["claude", "codex"]
+        let both = try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
+        let header = AgentAnalyticsHeaderView(
+            overview: both, period: .constant(.week), agent: .constant(.all), tuneOn: false,
+            showsAgentPicker: AgentAnalyticsFormat.showsAgentPicker(both, filter: .all)) {}
+        let picker = try header.inspect().find { (try? $0.help().string()) == AgentAnalyticsFormat.agentHelp }
+        let titles = try picker.findAll(ViewType.Text.self).map { try $0.string() }
+        for title in ["All", "Claude Code", "Codex"] {
+            XCTAssertTrue(titles.contains(title), "\(title) missing in \(titles)")
+        }
+    }
+
+    /// A pane of a workbench with the report fixture loaded (analytics on,
+    /// or off with `off`), hosted in a window so its lifecycle runs. The
+    /// organization allows only Codex, so a Tune's start of the default
+    /// Claude Code session is refused at once, with no row written.
+    private func hostedPane(
+        off: Bool = false, open: Bool
+    ) async throws -> (WorkbenchesViewModel, Workbench, () -> Void) {
+        let (pool, path) = try TestDatabase.createPool()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "AgentAnalyticsTune-\(UUID().uuidString)"))
+        let projectID = try await pool.write { d in try TestDatabase.insertWorkbench(d, folder: "/tmp/acme") }
+        let project = try await pool.read { d in
+            try XCTUnwrap(Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [projectID]))
+        }
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
+                                      terminalCenter: nil)
+        vm.managedPolicy = { ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]) }
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.fixture("agent-report-overview")) as? [String: Any])
+        json["enabled"] = !off
+        let center = AgentAnalyticsCenter(runner: FakeCLIRunner(stdout: try JSONSerialization.data(withJSONObject: json)),
+                                          interval: .seconds(3600))
+        vm.agentAnalytics = center
+        // The fixture is a 7-day report.
+        vm.analyticsPeriod[projectID] = .week
+        if open { vm.tuningOpen.insert(projectID) }
+        let host = NSHostingView(rootView: AgentAnalyticsPaneView(vm: vm, project: project))
+        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        return (vm, project, {
+            window.close()
+            center.stop()
+            TestDatabase.cleanup(path: path)
+        })
+    }
+
+    private func settle() async {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try? await Task.sleep(for: .milliseconds(150))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    /// Pumps the run loop until `condition` holds (5 s at most).
+    private func until(_ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Tune opens the panel on the tuning session's start (here refused:
+    /// the panel shows why) and closes it again; the pane stays.
+    func testPanelOpensAndClosesWithTune() async throws {
+        let (vm, project, cleanup) = try await hostedPane(open: false)
+        defer { cleanup() }
+        let id = project.id
+        await until { vm.agentAnalytics?.overviews[id]?.value != nil }
+        let pane = AgentAnalyticsPaneView(vm: vm, project: project)
+        XCTAssertThrowsError(try pane.inspect().find(text: TuningChatTexts.title), "closed until Tune")
+
+        try tuneToggle(pane).tap()
+        await until { vm.tuningOpen.contains(id) && vm.startingTuning.isEmpty }
+        guard case let .failed(message)? = vm.tuningState[id] else {
+            return XCTFail("the refused start is the panel's state, got \(String(describing: vm.tuningState[id]))")
+        }
+        XCTAssertNoThrow(try pane.inspect().find(text: message), "the refusal as it is")
+        XCTAssertNoThrow(try pane.inspect().find(button: TuningChatTexts.tryAgain))
+        XCTAssertTrue(try tuneToggle(pane).isOn(), "Tune has the selected look while the panel is open")
+
+        try tuneToggle(pane).tap()
+        XCTAssertFalse(vm.tuningOpen.contains(id))
+        XCTAssertThrowsError(try pane.inspect().find(text: TuningChatTexts.title), "Tune closes the panel")
+    }
+
+    /// A second Tune press while the session still starts leaves the panel
+    /// open on it; once the start ended Tune closes it again.
+    func testTuneWhileStartingKeepsThePanelOpen() async throws {
+        let (vm, project, cleanup) = try await hostedPane(open: false)
+        defer { cleanup() }
+        let id = project.id
+        await until { vm.agentAnalytics?.overviews[id]?.value != nil }
+        let pane = AgentAnalyticsPaneView(vm: vm, project: project)
+        vm.tuningOpen.insert(id)
+        vm.startingTuning.insert(id)
+        try tuneToggle(pane).tap()
+        XCTAssertTrue(vm.tuningOpen.contains(id), "the start is still running")
+        try tuneToggle(pane).tap()
+        XCTAssertTrue(vm.tuningOpen.contains(id))
+        vm.startingTuning.remove(id)
+        try tuneToggle(pane).tap()
+        XCTAssertFalse(vm.tuningOpen.contains(id))
+    }
+
+    func testAnalyticsOffClosesThePanel() async throws {
+        let (vm, project, cleanup) = try await hostedPane(off: true, open: true)
+        defer { cleanup() }
+        await until { vm.tuningOpen.isEmpty }
+        await settle()
+        XCTAssertTrue(vm.tuningOpen.isEmpty, "analytics off: the panel is not offered")
+        XCTAssertNil(vm.tuningState[project.id], "no tuning session is started for a workbench whose analytics is off")
+        XCTAssertThrowsError(try AgentAnalyticsPaneView(vm: vm, project: project).inspect().find(text: TuningChatTexts.title))
+    }
+
+    func testWorkbenchRemovedClosesThePanel() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "TuneRemoved-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let appState = AppState()
+        appState.wireWorkbenchRemoved(vm)
+        vm.tuningOpen = [3, 4]
+        vm.tuningState = [3: .running(9), 4: .running(10)]
+        vm.analyticsScroll[3] = CoachSectionsView.acceptedID
+
+        vm.onWorkbenchRemoved?(3)
+        XCTAssertEqual(vm.tuningOpen, [4])
+        XCTAssertEqual(vm.tuningState, [4: .running(10)])
+        XCTAssertNil(vm.analyticsScroll[3])
+    }
+
+    /// The Accepted edits rows of a repository edit (spec 2026-11-03 §4.3a):
+    /// waiting for its commit, not committed in 30 days, rolled back.
+    func testAcceptedEditsRepoRows() throws {
+        let coach = CoachCenter(runner: FakeCLIRunner(), interval: .seconds(3600))
+        defer { coach.stop() }
+        func proposal(_ extra: String, status: String = "accepted", verdict: String = "") throws -> CoachProposal {
+            let json = #"{"id":22,"title":"Tests run the whole suite","why":"w","destination":"repo_claude_md","#
+                + #""workbench_id":3,"prompt_id":"","kind":"add","metric":"corrections","before":"","after":"x","#
+                + #""evidence":[],"sources":1,"status":""# + status + #"","created_at":"2026-11-01T09:00:00Z","#
+                + #""decided_at":"2026-11-01T09:00:00Z","verdict":""# + verdict + #"","reverts_id":0,"budget":0,"#
+                + #""origin":"chat","conversation_id":12"# + extra + "}"
+            return try JSONDecoder().decode(CoachProposal.self, from: Data(json.utf8))
+        }
+        func row(_ p: CoachProposal) -> CoachAcceptedLogView {
+            CoachAcceptedLogView(accepted: [p], open: [], coach: coach) { _ in }
+        }
+        XCTAssertNoThrow(try row(try proposal(#","written_branch":"main""#)).inspect()
+            .find(text: TuningChatTexts.awaitingCommit))
+        XCTAssertNoThrow(try row(try proposal("", verdict: "too_little_data")).inspect()
+            .find(text: TuningChatTexts.notCommitted))
+        XCTAssertNoThrow(try row(try proposal("", status: "rolled_back")).inspect()
+            .find(text: TuningChatTexts.rolledBackRepoFile(path: "CLAUDE.md")))
+    }
+
+    func testShowInAcceptedEditsScrolls() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "TuneScroll-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        vm.analyticsSession[3] = "u-1"
+        vm.showAnalyticsSection(CoachSectionsView.acceptedID, projectID: 3)
+        XCTAssertNil(vm.analyticsSession[3], "an open session detail goes back to the overview")
+        XCTAssertEqual(vm.analyticsScroll[3], CoachSectionsView.acceptedID)
+
+        let coach = await loadedCoach()
+        defer { coach.stop() }
+        var request: String? = CoachSectionsView.acceptedID
+        let binding = Binding(get: { request }, set: { request = $0 })
+        let view = AgentAnalyticsOverviewView(
+            state: .overview(try Self.overview(), staleError: nil), period: .constant(.week),
+            actions: AnalyticsActionLog().actions, coach: coach, workbench: 3, scrollRequest: binding)
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(x: 0, y: 0, width: 900, height: 500)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        await settle()
+        XCTAssertNil(request, "the overview clears the request once scrolled")
     }
 
     func testFilledBlocks() throws {
@@ -643,6 +867,73 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         }
     }
 
+    // MARK: - Agent filter (#1517)
+
+    /// The header reads the filter off the report: a Codex report under the
+    /// Codex filter is current and keeps its picker; under All it is the old
+    /// answer ("Updating…").
+    func testCodexFilterHeader() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.fixture("agent-report-overview")) as? [String: Any])
+        json["agent"] = "codex"
+        json["agent_filter"] = nil
+        let codex = try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(AgentAnalyticsFormat.agent(of: codex), .kind(.codex))
+
+        func view(_ agent: AgentAnalyticsCenter.Agent) -> AgentAnalyticsOverviewView {
+            AgentAnalyticsOverviewView(state: .overview(codex, staleError: nil), period: .constant(.week),
+                                       agent: .constant(agent), actions: AnalyticsActionLog().actions)
+        }
+        // ViewInspector matches a generic view by its name only, so the
+        // agent picker is found by its tooltip, not its type.
+        func picker(_ view: AgentAnalyticsOverviewView) throws -> InspectableView<ViewType.ClassifiedView> {
+            try view.inspect().find { (try? $0.help().string()) == AgentAnalyticsFormat.agentHelp }
+        }
+        let current = view(.kind(.codex))
+        XCTAssertThrowsError(try current.inspect().find(text: "Updating…"))
+        XCTAssertNoThrow(try picker(current), "a chosen filter keeps its picker")
+        let stale = view(.all)
+        XCTAssertNoThrow(try stale.inspect().find(text: "Updating…"))
+        XCTAssertThrowsError(try picker(stale), "All with one agent in the period: no picker")
+
+        json["agent"] = "gemini"
+        let unknown = try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(AgentAnalyticsFormat.agent(of: unknown), .all, "a kind this build does not know reads as All")
+    }
+
+    /// AppState wires the center's refusal to the view model: the
+    /// workbench's filter entry goes, so the pane shows All.
+    func testAgentRefusalResetsTheViewModelFilter() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "AgentRefusal-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let appState = AppState()
+        appState.replaceAgentAnalytics(cliRunner: RefusingAgentRunner(), workbenches: vm)
+        let center = try XCTUnwrap(vm.agentAnalytics)
+        defer { center.stop(); vm.coach?.stop() }
+
+        vm.analyticsAgent[3] = .kind(.codex)
+        center.show(workbench: 3, period: .week, agent: .kind(.codex))
+        let deadline = Date().addingTimeInterval(5)
+        while vm.analyticsAgent[3] != nil, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNil(vm.analyticsAgent[3])
+        XCTAssertNotNil(center.overviews[3]?.error)
+    }
+
+    /// An older CLI's refusal of `--agent` lands on the report's error line,
+    /// which offers Retry.
+    func testErrorLineOffersRetry() throws {
+        let log = AnalyticsActionLog()
+        let stale = AgentAnalyticsOverviewView(
+            state: .overview(try Self.overview(), staleError: "Error: unknown flag: --agent"),
+            period: .constant(.week), actions: log.actions)
+        try stale.inspect().find(button: "Retry").tap()
+        let failed = AgentAnalyticsOverviewView(
+            state: .failed("Error: unknown flag: --agent"), period: .constant(.week), actions: log.actions)
+        try failed.inspect().find(button: "Retry").tap()
+        XCTAssertEqual(log.retries, 2)
+    }
+
     // MARK: - Coach sections (#1120)
 
     nonisolated static func coachFixture(_ name: String) -> Data { fixture(name) }
@@ -694,8 +985,10 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
             let card = CoachProposalCardView(proposal: proposal, isFirst: true, coach: coach, actions: actions) {}
             return try card.inspect().findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
         }
-        XCTAssertEqual(try labels(session).filter { $0 == "Edit…" }.count, 1)
-        XCTAssertEqual(try labels(allow).filter { $0 == "Edit…" }.count, 0)
+        // The card lays its verbs out twice inside `ViewThatFits` (one line, or
+        // stacked in a narrow panel), so the inspector sees each button per layout.
+        XCTAssertTrue(try labels(session).contains("Edit…"))
+        XCTAssertFalse(try labels(allow).contains("Edit…"))
         XCTAssertTrue(try labels(allow).contains("Accept"))
     }
 

@@ -39,6 +39,12 @@ var (
 	mediaWaitRetry = 30 * time.Minute
 )
 
+// pageTimer is what cuts a page fetch at linkFetchTimeout; a variable so a
+// test can fire it at the moment it chooses instead of waiting it out.
+var pageTimer = func(d time.Duration, f func()) interface{ Stop() bool } {
+	return time.AfterFunc(d, f)
+}
+
 const (
 	// maxMediaAttempts failed attempts end a row 'failed', never retried.
 	maxMediaAttempts = 3
@@ -56,9 +62,10 @@ type Pipeline struct {
 	DB      *db.DB
 	Gen     digest.Generator
 	Prompts *prompts.Store
-	// DenyHosts are the hosts whose links are never fetched (DenyHosts(cfg)),
-	// added to SyncedHosts and the connected Jira sites at each run.
-	DenyHosts []string
+	// DenyHosts returns the hosts whose links are never fetched (DenySource;
+	// nil for none), read at each run and added to SyncedHosts, the connected
+	// Jira sites and the owner's company domains.
+	DenyHosts func() []string
 	// Openers and Resolvers are keyed by the item's parent kind.
 	Openers   map[string]Opener
 	Resolvers map[string]Resolver
@@ -180,7 +187,7 @@ func (p *Pipeline) HasPending(ctx context.Context) (bool, error) {
 // refusedHosts is this run's refused-host set: the synced sources, the
 // connected Jira/Confluence sites and the deny list.
 func (p *Pipeline) refusedHosts(ctx context.Context) (map[string]bool, error) {
-	return RefusedHosts(ctx, p.DB, p.DenyHosts)
+	return RefusedHosts(ctx, p.DB, readDeny(p.DenyHosts))
 }
 
 // run is one pass's state.
@@ -378,8 +385,8 @@ func (r *run) link(ctx context.Context, it db.MediaItem) outcome {
 	fctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var pageExpired atomic.Bool
-	pageTimer := time.AfterFunc(linkFetchTimeout, func() { pageExpired.Store(true); cancel() })
-	defer pageTimer.Stop()
+	cut := pageTimer(linkFetchTimeout, func() { pageExpired.Store(true); cancel() })
+	defer cut.Stop()
 	pageErr := func(err error) error {
 		if pageExpired.Load() && ctx.Err() == nil {
 			return fmt.Errorf("%w: page fetch over %s", context.DeadlineExceeded, linkFetchTimeout)
@@ -392,7 +399,7 @@ func (r *run) link(ctx context.Context, it db.MediaItem) outcome {
 	}
 	defer resp.Body.Close()
 	if strings.HasPrefix(resp.MediaType, "image/") {
-		if !pageTimer.Stop() {
+		if !cut.Stop() {
 			return fetchOutcome(pageErr(context.Canceled)) // the timer fired as the headers came
 		}
 		// The parent already holds this URL as an image (a Confluence

@@ -21,7 +21,7 @@ Watchtower saves your answer first, then types one line into that session's term
 ## Fix
 
 1. **Waiting for the permission prompt:** answer the prompt in the terminal; the line follows. Or press **Dismiss** on the line, and the agent reads the answer from the session's next brief.
-2. **Typed, press Return:** the agent's input already held text, or Watchtower could not tell whether the agent was free to take the line. Click the terminal and press Return.
+2. **Typed, press Return:** the agent's input already held text, or Watchtower could not tell whether the agent was free to take the line. Click the terminal and press Return. Pressing Shift+Tab before you answer does not cause this; Esc and Ctrl+C can, since they may put a queued message back in the input.
 3. **Copied:** paste with ⌘V in the terminal and press Return.
 4. **Session not running:** press **Resume** or **Restart**. The agent reads the answer when it starts.
 5. **Green dot only, or an orange install icon:** open the **…** menu in the workbench's title row and choose **Repair install**; it only adds what is missing. **Re-run Setup** brings an older folder fully up to date.
@@ -35,4 +35,4 @@ The caption changes (**Working**, **Waiting for you**) after the agent reads the
 
 ## If it did not help
 
-A session started in your own terminal app, or in a standalone terminal under **Terminals**, never reports a state and has no board tools; start it from the workbench instead. The ask drawer and the ask guard are on [Asks](../features/workbench/asks.md); states are on [Sessions](../features/workbench/sessions.md).
+A session started in your own terminal app, or in a standalone terminal under **Terminals**, never reports a state and has no board tools; start it from the workbench instead. The ask drawer is on [Asks](../features/workbench/asks.md), the ask guard on [The ask guard](../features/workbench/ask-guard.md); states are on [Sessions](../features/workbench/sessions.md).

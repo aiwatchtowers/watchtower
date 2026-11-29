@@ -136,9 +136,10 @@ var (
 		"situation", "meeting_transcript", "day_plan", "day_plan_item", "feature_state", "stream_digest",
 		"slack_account", "google_account", "jira_account", heartbeatName, "recording_job", "workbench",
 		"workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
-		"session_timeline", "permission_request", "session_chat", "transport",
+		"session_timeline", "permission_request", "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
+		"inbox_folder", "inbox_card", "transport",
 	}
-	relayKinds = []string{"action", "recording_upload", "device", "control"}
+	relayKinds = []string{"action", "recording_upload", "chat_attachment", "device", "control"}
 )
 
 // Sealer is the single sealing choke point: every Record comes from here.
@@ -328,6 +329,9 @@ type WorkAlertFields struct {
 	Title         string `json:"title"`
 	Body          string `json:"body"`
 	Quick         bool   `json:"quick"`
+	// ConversationID is the AI chat a chat_answer alert is about (the
+	// iPhone chat spec §4.7); absent on every other alert.
+	ConversationID int64 `json:"conversation_id,omitempty"`
 }
 
 // Push is a sealed alert for send_alert. Its fields are unexported, so only
@@ -461,12 +465,20 @@ func (s *Sealer) ToPhone(zone string, device ID, wireName, kind, id string, payl
 // Keybox seals device's device_grant-<id> record as keybox-<id> (HPKE to
 // KeyboxRecipient(device), KeyboxInfo, signed by hub_sig).
 func (s *Sealer) Keybox(zone string, device ID, payload []byte) (Record, error) {
+	return s.KeyboxTo(zone, device, payload, nil)
+}
+
+// KeyboxTo is Keybox sealed to to, the recipient read with the keybox
+// (wire.Keybox.To); nil looks it up now (KeyboxRecipient).
+func (s *Sealer) KeyboxTo(zone string, device ID, payload []byte, to *ecdh.PublicKey) (Record, error) {
 	if zone == "" {
 		return Record{}, errors.New("secure: record without a zone")
 	}
-	to, err := s.k.KeyboxRecipient(device)
-	if err != nil {
-		return Record{}, fmt.Errorf("secure: keybox recipient: %w", err)
+	if to == nil {
+		var err error
+		if to, err = s.k.KeyboxRecipient(device); err != nil {
+			return Record{}, fmt.Errorf("secure: keybox recipient: %w", err)
+		}
 	}
 	if to == nil {
 		return Record{}, errors.New("secure: no keybox recipient")

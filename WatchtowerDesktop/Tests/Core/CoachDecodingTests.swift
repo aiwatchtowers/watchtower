@@ -38,6 +38,62 @@ final class CoachDecodingTests: XCTestCase {
         XCTAssertEqual(done.verdictAt, "2026-10-25T09:00:00Z")
     }
 
+    private func decodeProposal(_ extra: String) throws -> CoachProposal {
+        let json = """
+            {"id":9,"title":"t","why":"w","destination":"claude_skill_user","workbench_id":0,"prompt_id":"",\
+            "kind":"add","metric":"corrections","before":"","after":"x","evidence":[],"sources":1,\
+            "status":"open","created_at":"2026-11-01T09:00:00Z","decided_at":null,"baseline":null,\
+            "verdict":"","verdict_value":null,"verdict_at":null,"reverts_id":0,"budget":0\(extra)}
+            """
+        return try JSONDecoder().decode(CoachProposal.self, from: Data(json.utf8))
+    }
+
+    func testChatProposalKeys() throws {
+        let chat = try decodeProposal(#","origin":"chat","skill":"review-pr","conversation_id":12"#)
+        XCTAssertEqual(chat.origin, "chat")
+        XCTAssertEqual(chat.skill, "review-pr")
+        XCTAssertEqual(chat.conversationID, 12)
+        XCTAssertNil(chat.folderBranch)
+
+        let old = try decodeProposal("")
+        XCTAssertEqual(old.origin, "weekly")
+        XCTAssertNil(old.conversationID)
+        XCTAssertNil(old.folderBranch)
+        XCTAssertEqual(old.writtenBranch, "")
+        XCTAssertNil(old.measureFrom)
+
+        let weekly = try decodeProposal(#","origin":"weekly","skill":"","conversation_id":null"#)
+        XCTAssertEqual(weekly.origin, "weekly")
+        XCTAssertNil(weekly.conversationID)
+
+        let repo = try decodeProposal(
+            #","folder_branch":"feature/x","written_branch":"main","measure_from":"2026-11-02T09:00:00Z""#)
+        XCTAssertEqual(repo.folderBranch, "feature/x")
+        XCTAssertEqual(repo.writtenBranch, "main")
+        XCTAssertEqual(repo.measureFrom, "2026-11-02T09:00:00Z")
+        XCTAssertEqual(try decodeProposal(#","folder_branch":"""#).folderBranch, "")
+        XCTAssertEqual(old.prURL, "", "an older CLI without pr_url")
+        XCTAssertEqual(old.revertPRURL, "")
+        let pr = try decodeProposal(#","pr_url":"https://github.com/acme/repo/pull/12","#
+            + #""revert_pr_url":"https://github.com/acme/repo/pull/13""#)
+        XCTAssertEqual(pr.prURL, "https://github.com/acme/repo/pull/12")
+        XCTAssertEqual(pr.revertPRURL, "https://github.com/acme/repo/pull/13")
+    }
+
+    func testSyncResultDecodes() throws {
+        let ok = try JSONDecoder().decode(CoachSyncResult.self, from: Data(
+            #"{"ok":true,"changed":2,"sync_error":"","sync_code":""}"#.utf8))
+        XCTAssertEqual(ok.changed, 2)
+        XCTAssertEqual(ok.syncError, "")
+        let partialJSON = #"{"ok":true,"changed":0,"sync_error":"Log in with `gh auth login` to let Watchtower "#
+            + #"open the pull request.","sync_code":"no_gh"}"#
+        let partial = try JSONDecoder().decode(CoachSyncResult.self, from: Data(partialJSON.utf8))
+        XCTAssertEqual(partial.syncCode, "no_gh")
+        XCTAssertTrue(partial.syncError.hasPrefix("Log in with"))
+        XCTAssertEqual(try JSONDecoder().decode(CoachSyncResult.self, from: Data(#"{"ok":true,"changed":0}"#.utf8))
+            .syncError, "")
+    }
+
     func testFailureParsePicksJSONLineBeforeProse() {
         let err = "junk\n{\"ok\":false,\"error\":\"busy\",\"code\":\"busy\"}\ncoach: the coach is already running\n"
         let f = CoachFailure.parse(stderr: err)

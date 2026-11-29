@@ -81,6 +81,15 @@ func newCleanupFixture(t *testing.T) *cleanupFixture {
 	f := &cleanupFixture{t: t, database: writeActionsConfig(t), git: bin}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	// The cleanup reads Claude Code's subagent records (auto cleanup spec
+	// 2026-11-10 §2a) where the session feed does (agentsClaudeDir): an
+	// empty projects directory of the fixture's own, never the developer's,
+	// and never a missing one (that is a note).
+	claudeDir := filepath.Join(base, "claude-home")
+	require.NoError(t, os.MkdirAll(filepath.Join(claudeDir, "projects"), 0o755))
+	prevClaudeDir := agentsClaudeDir
+	agentsClaudeDir = func() string { return claudeDir }
+	t.Cleanup(func() { agentsClaudeDir = prevClaudeDir })
 	f.base, f.repo = base, filepath.Join(base, "repo")
 	f.gitIn(base, "init", "-q", "--bare", "-b", "main", "remote.git")
 	f.gitIn(base, "init", "-q", "-b", "main", "repo")
@@ -709,6 +718,18 @@ func (appLS) Stale(context.Context, string) ([]string, error) {
 	return nil, nil
 }
 
+// The cleanup reads the subagent records where the session feed does
+// (agentsClaudeDir); a relative directory (the home directory unknown) is
+// no projects directory, never one read against the working directory.
+func TestCleanupDeps_ClaudeProjectsFollowsTheSessionFeed(t *testing.T) {
+	prev := agentsClaudeDir
+	t.Cleanup(func() { agentsClaudeDir = prev })
+	agentsClaudeDir = func() string { return "/home/acme/.claude" }
+	assert.Equal(t, "/home/acme/.claude/projects", cleanupDeps(nil).ClaudeProjects())
+	agentsClaudeDir = func() string { return ".claude" }
+	assert.Equal(t, "", cleanupDeps(nil).ClaudeProjects())
+}
+
 func TestCleanupCmd_JSONItemKeys(t *testing.T) {
 	f := newCleanupFixture(t)
 	root := f.pushedWorktree("wt", "feat/x")
@@ -746,7 +767,11 @@ func TestCleanupCmd_JSONItemKeys(t *testing.T) {
 	base := []string{"key", "kind", "name", "branch", "bytes", "bytes_known", "action", "reason", "detail",
 		"done", "error", "owner", "origin", "last_commit_at", "merged"}
 	sort.Strings(base)
-	assert.Equal(t, base, keysOf("worktree:"+root))
+	// A worktree with a branch names its branch item's key (the Desktop
+	// pairs the two by it, #2003).
+	withBranchKey := append(append([]string{}, base...), "branch_key")
+	sort.Strings(withBranchKey)
+	assert.Equal(t, withBranchKey, keysOf("worktree:"+root))
 	withWorktree := append(append([]string{}, base...), "worktree")
 	sort.Strings(withWorktree)
 	// The bundle item has no owner (omitempty) but names its worktree.

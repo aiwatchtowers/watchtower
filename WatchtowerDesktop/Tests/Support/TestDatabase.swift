@@ -20,15 +20,18 @@ package enum TestDatabase {
     /// Each pool lives alone in its own directory: app code that derives a
     /// workspace from the database path (`<dir>/memory/`, sidecars) then gets
     /// one per test, not the shared temp dir another test process is using.
+    ///
+    /// The directory is removed when the test process exits
+    /// (`TestTempDirectories`) even when the test never calls `cleanup`.
     package static func createPool() throws -> (DatabasePool, String) {
-        let dir = NSTemporaryDirectory() + "watchtower_test_\(UUID().uuidString)"
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let dir = try TestTempDirectories.make(prefix: "watchtower_test_")
         let path = dir + "/watchtower.db"
         let pool = try DatabasePool(path: path)
         try pool.write { db in
             try db.execute(sql: schema)
             try db.execute(sql: "PRAGMA user_version = 5")
         }
+        TestDatabasePools.register(pool, path: path)
         return (pool, path)
     }
 
@@ -1057,5 +1060,22 @@ package enum TestDatabase {
             arguments: [email, label, clientID, calendarEnabled, gmailEnabled, status, error, createdAt, createdAt]
         )
         return db.lastInsertedRowID
+    }
+}
+
+/// The pools `TestDatabase.createPool` opened, by path, held weakly: a fake
+/// that plays a Go process writing the same file (`FakeChatSessionProcess`,
+/// `FakeEmbeddedPersist`) writes through the test's own pool, so its writes
+/// queue behind the test's instead of failing on SQLite's lock.
+package enum TestDatabasePools {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static let pools = NSMapTable<NSString, DatabasePool>.strongToWeakObjects()
+
+    static func register(_ pool: DatabasePool, path: String) {
+        lock.withLock { pools.setObject(pool, forKey: path as NSString) }
+    }
+
+    package static func pool(at path: String) -> DatabasePool? {
+        lock.withLock { pools.object(forKey: path as NSString) }
     }
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/sessioncleanup"
 )
 
@@ -27,7 +28,9 @@ var workbenchCleanupCmd = &cobra.Command{
 		"eligible now — only the --item keys named, when any — and saves the result on the\n" +
 		"session (result_saved / result_error). --workbench N --sweep lists every worktree and\n" +
 		"branch of the workbench repository with an owner hint; a sweep applies only named\n" +
-		"--item keys and never signals a process. git is never fetched: fetch first.\n" +
+		"--item keys and never signals a process. git is never fetched: fetch first. It also lists\n" +
+		"the coach's pull-request scratch folders (<workspace>/coach-pr/*) older than a day; an\n" +
+		"--apply without --item, outside a terminal session, removes them.\n" +
 		"Exit codes: 0 done (kept items are not a failure), 1 could not plan, 2 usage.",
 	Args: cobra.NoArgs,
 	RunE: runWorkbenchCleanup,
@@ -71,7 +74,50 @@ var cleanupDeps = func(database *db.DB) sessioncleanup.Deps {
 		Sizer:   sessioncleanup.DiskSizer{},
 		LS:      sessioncleanup.SystemLaunchServices{},
 		Results: database,
+		// The projects directory the session feed reads (sessionfeed.Dirs).
+		ClaudeProjects: func() string { return sessioncleanup.ClaudeProjectsDir(agentsClaudeDir()) },
+		Lock:           workbenchCleanupLock,
 	}
+}
+
+// cleanupLockWait bounds how long an apply waits for another cleanup of
+// the same repository (the daemon's automatic one, #2131) to end: well
+// under the Desktop's 10-minute limit on its background apply.
+const cleanupLockWait = 5 * time.Minute
+
+// cleanupLockNotice is the stderr line of an apply that has to wait.
+const cleanupLockNotice = "watchtower: waiting for another cleanup of this repository to finish…"
+
+// workbenchCleanupLock takes the repository's cross-process cleanup lock
+// beside the active workspace's database (sessioncleanup.LockPath). When
+// another cleanup holds it, it says so on stderr once and waits at most
+// cleanupLockWait.
+func workbenchCleanupLock(ctx context.Context, repo string) (func(), error) {
+	cfg, err := loadWorkbenchCLIConfig()
+	if err != nil {
+		return nil, fmt.Errorf("loading config: %w", err)
+	}
+	return waitCleanupLock(ctx, sessioncleanup.LockPath(cfg.DBPath(), repo), os.Stderr, cleanupLockWait)
+}
+
+// waitCleanupLock takes the lock at path at once when it is free; else it
+// writes cleanupLockNotice to notice and waits up to wait.
+func waitCleanupLock(ctx context.Context, path string, notice io.Writer, wait time.Duration) (func(), error) {
+	unlock, ok, err := fsutil.TryLockFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("taking the cleanup lock: %w", err)
+	}
+	if ok {
+		return unlock, nil
+	}
+	fmt.Fprintln(notice, cleanupLockNotice)
+	wctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	unlock, err = fsutil.LockFile(wctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("another cleanup of this repository is still running: %w", err)
+	}
+	return unlock, nil
 }
 
 func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
@@ -98,13 +144,15 @@ func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if stream != nil {
+	if stream != nil { // the Desktop's stream: its pinned shape, no coach scratch folders
 		return stream.done(res)
 	}
+	scratch := coachScratchStep(cmd.ErrOrStderr(), f, req.CallerSessionID, time.Now())
 	if f.json {
-		return writeJSON(cmd.OutOrStdout(), res)
+		return writeJSON(cmd.OutOrStdout(), cleanupJSON{Result: res, CoachScratch: scratch})
 	}
 	printCleanupResult(cmd.OutOrStdout(), res)
+	printCoachScratch(cmd.OutOrStdout(), scratch, f.apply)
 	return nil
 }
 
@@ -162,6 +210,10 @@ func cleanupRequest(f cleanupFlags, sessionGiven bool, lookupEnv func(string) (s
 	req := sessioncleanup.Request{
 		WorkbenchID: f.workbench, Sweep: f.sweep, CallerSessionID: caller, LiveSessions: f.liveSessions,
 		DeclaredWorktrees: f.worktrees, DeclaredBranches: f.branches, NoSize: f.noSize,
+		// An apply that names no item, of an ended session, outside a
+		// terminal session, also drops the build output of the worktrees
+		// it keeps (#2131); sessioncleanup checks the rest.
+		PruneBuilds: f.apply && len(f.items) == 0,
 	}
 	if f.sweep {
 		return req, nil
@@ -310,14 +362,28 @@ func cleanupItemLine(it sessioncleanup.Item) string {
 		status = "failed"
 	}
 	line := fmt.Sprintf("%-7s %-8s %s", status, it.Kind, it.Name)
-	if it.Kind == sessioncleanup.KindWorktree {
+	detail := it.Detail
+	switch it.Kind {
+	case sessioncleanup.KindWorktree:
 		line += cleanupWorktreeExtras(it)
+	case sessioncleanup.KindLeftover:
+		if tag, ok := leftoverTags[detail]; ok {
+			line += " (" + tag + ")"
+			detail = ""
+		}
+		if it.Action == sessioncleanup.ActionRemove {
+			line += cleanupSizeText(it) // a kept leftover is not measured
+		}
+		if it.ModifiedAt != "" {
+			line += " changed " + it.ModifiedAt
+		}
+	case sessioncleanup.KindBranch, sessioncleanup.KindProcess, sessioncleanup.KindLsreg: // no extras
 	}
 	if it.Reason != "" {
 		line += " — " + sessioncleanup.ReasonPhrase(it.Reason)
 	}
-	if it.Detail != "" {
-		line += ": " + it.Detail
+	if detail != "" {
+		line += ": " + detail
 	}
 	if it.Error != "" {
 		line += " (error: " + it.Error + ")"
@@ -325,15 +391,28 @@ func cleanupItemLine(it sessioncleanup.Item) string {
 	return line + cleanupOwnerText(it.Owner)
 }
 
+// leftoverTags are a leftover's Detail tags in words; any other detail (an
+// apply's re-check) is printed as the reason's detail.
+var leftoverTags = map[string]string{
+	"dir": "folder", "file": "file", "link": "link",
+	"former_worktree": "former worktree", "interrupted_removal": "interrupted removal",
+}
+
 func cleanupWorktreeExtras(it sessioncleanup.Item) string {
 	s := ""
 	if it.Branch != "" {
 		s += " [" + it.Branch + "]"
 	}
+	return s + cleanupSizeText(it)
+}
+
+// cleanupSizeText is " ~12 GB", or " (size unknown)" for an item that was
+// not measured.
+func cleanupSizeText(it sessioncleanup.Item) string {
 	if it.BytesKnown {
-		return s + " ~" + sessioncleanup.SizeText(it.Bytes)
+		return " ~" + sessioncleanup.SizeText(it.Bytes)
 	}
-	return s + " (size unknown)"
+	return " (size unknown)"
 }
 
 func cleanupOwnerText(o *sessioncleanup.OwnerHint) string {

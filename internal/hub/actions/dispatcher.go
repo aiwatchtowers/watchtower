@@ -9,6 +9,7 @@ package actions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -54,10 +55,11 @@ const (
 var NonIdempotentKinds = []string{
 	"board_comment_add", "board_comment_reply", "board_target_create", "session_start", "session_input",
 	"session_finish_request", "permission_answer", "session_interrupt", "automation_run",
+	"chat_new", "chat_turn", "chat_action_answer", "chat_manage",
 }
 
 // ReceivedEchoKinds get a non-final received echo before their handler runs.
-var ReceivedEchoKinds = []string{"session_start", "session_input", "board_target_create"}
+var ReceivedEchoKinds = []string{"session_start", "session_input", "board_target_create", "chat_turn"}
 
 // RefusedKinds are the pre-POC Today/task kinds: failed unsupported_in_poc,
 // never dispatched, even with a handler registered.
@@ -99,11 +101,28 @@ type Handler func(ctx context.Context, r Request) Outcome
 // KindOptions describe a kind: NonIdempotent claims it begun before the
 // handler, ReceivedEcho echoes received before the handler, MaxAge is its
 // window (0 = ActionMaxAge) and Nudges are what the runtime refreshes after
-// an applied action (Config.Nudge).
+// an applied action (Config.Nudge). NonIdempotentFor (nil = none) decides
+// it per action from its params (the JSON object): one kind whose verbs
+// differ, such as inbox_act; a true from it claims the action as
+// NonIdempotent does.
 type KindOptions struct {
 	NonIdempotent, ReceivedEcho bool
 	MaxAge                      time.Duration
 	Nudges                      []string
+	NonIdempotentFor            func(params json.RawMessage) bool
+}
+
+// nonIdempotent reports whether a of this kind is claimed begun before its
+// handler. Params that do not encode are claimed (the safe side).
+func (o KindOptions) nonIdempotent(a wire.ActionRequest) bool {
+	if o.NonIdempotent {
+		return true
+	}
+	if o.NonIdempotentFor == nil {
+		return false
+	}
+	params, err := json.Marshal(a.Params)
+	return err != nil || o.NonIdempotentFor(params)
 }
 
 type registration struct {
@@ -117,6 +136,8 @@ type Dispatcher struct {
 	kinds      map[string]registration
 	recordings RecordingIntaker
 	recNudges  []string
+	chatFiles  ChatAttachmentIntaker
+	chatNudges []string
 }
 
 // NewDispatcher returns an empty dispatcher: every kind is unsupported until

@@ -11,10 +11,16 @@ extension WorkbenchesViewModel {
     /// first; a pane SwiftUI keeps alive off screen is not in the layout. An
     /// ask drawer on that session is reported, expanded over the terminal
     /// or beside it; either way it still counts as present (the policy does
-    /// not tell them apart). A closed drawer is no drawer.
+    /// not tell them apart). A closed drawer is no drawer. The tuning
+    /// session's Workchat in the Analytics pane's panel counts as that
+    /// session's screen, as its Workchat pane would.
     func ownerPresenceScreen() -> OwnerPresenceCenter.Screen {
         guard selectedStandaloneID == nil, let projectID = selectedWorkbench?.id else { return .other }
-        let shown = layout(projectID: projectID).visiblePanes.compactMap(WorkspaceLayout.sessionID(of:))
+        var shown = layout(projectID: projectID).visiblePanes.compactMap(WorkspaceLayout.sessionID(of:))
+        if let tuning = visibleTuningSessionID(projectID: projectID),
+           tuningPanelState(projectID: projectID) == .running(tuning) {
+            shown.append(tuning)
+        }
         let focused = terminalCenter?.focusOrder.last(where: shown.contains)
         guard let session = focused ?? shown.first else { return .other }
         let drawerOpen = asks.drawerAsk(projectID: projectID)?.sessionID == session

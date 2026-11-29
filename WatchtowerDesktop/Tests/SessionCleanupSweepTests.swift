@@ -136,6 +136,12 @@ final class SessionCleanupSweepTests: XCTestCase {
         vm.cleanupScreens[workbenchID]?.ticks = ticks
     }
 
+    /// The screen model's live ticks, as the view passes them.
+    private func liveTicks(_ vm: WorkbenchesViewModel) -> Set<String> {
+        let ticks = vm.cleanupScreens[workbenchID]?.ticks ?? []
+        return vm.cleanupScreenModel(projectID: workbenchID)?.liveTicks(ticks) ?? []
+    }
+
     // MARK: - Plan and apply
 
     func testSweepPlanPassesAllLiveSessions() async {
@@ -253,10 +259,11 @@ final class SessionCleanupSweepTests: XCTestCase {
         runner.holdsCalls = true
         let (vm, cleanup) = makeVM(runner)
         vm.openCleanupScreen(projectID: workbenchID, sessionID: 9)
-        await waitUntil("the session plan") { runner.heldCount == 1 }
+        await until("the session plan") { runner.heldCount == 1 }
 
         let widened = vm.widenCleanupScope(projectID: workbenchID)
-        await waitUntil("the workbench plan") { runner.calls.count == 2 }
+        // Both plans hold their answers (the stopped session plan's too).
+        await until("the workbench plan") { runner.calls.count == 2 && runner.heldCount == 2 }
         runner.holdsCalls = false
         runner.release()
         await widened.value
@@ -311,7 +318,7 @@ final class SessionCleanupSweepTests: XCTestCase {
 
             runner.holdsCalls = true
             let apply = Task { await vm.applyCleanupScreen(projectID: workbenchID) }
-            await waitUntil("the apply") { runner.heldCount == 1 }
+            await until("the apply") { runner.heldCount == 1 }
             XCTAssertFalse(vm.canRefreshCleanup(projectID: workbenchID), "scope \(String(describing: sessionID))")
             let second = await vm.applyCleanupScreen(projectID: workbenchID)
             XCTAssertFalse(second, "a second Clean Up… launches nothing")
@@ -332,7 +339,7 @@ final class SessionCleanupSweepTests: XCTestCase {
 
         runner.holdsCalls = true
         let apply = Task { await vm.applyCleanupScreen(projectID: workbenchID) }
-        await waitUntil("the apply") { runner.heldCount == 1 }
+        await until("the apply") { runner.heldCount == 1 }
         vm.refreshCleanup(projectID: workbenchID)
         vm.widenCleanupScope(projectID: workbenchID)
         XCTAssertEqual(runner.calls.count, 2, "neither started a run")
@@ -362,7 +369,7 @@ final class SessionCleanupSweepTests: XCTestCase {
         guard case .failed = cleanup.cleanupPhase(for: .workbench(workbenchID)) else { return XCTFail("expected a failure") }
 
         vm.retryCleanup(projectID: workbenchID)
-        await waitUntil("the second apply") {
+        await until("the second apply") {
             if case .done = cleanup.cleanupPhase(for: .workbench(self.workbenchID)) { return true }
             return false
         }
@@ -381,7 +388,7 @@ final class SessionCleanupSweepTests: XCTestCase {
         guard case .failed = cleanup.cleanupPhase(for: .workbench(workbenchID)) else { return XCTFail("expected a failure") }
 
         vm.retryCleanup(projectID: workbenchID)
-        await waitUntil("the second plan") {
+        await until("the second plan") {
             if case .ready = cleanup.cleanupPhase(for: .workbench(self.workbenchID)) { return true }
             return false
         }
@@ -389,6 +396,102 @@ final class SessionCleanupSweepTests: XCTestCase {
         XCTAssertEqual(runner.calls.count, 2)
         XCTAssertEqual(applyCalls(runner), [], "a failed plan is planned again, never applied")
         XCTAssertEqual(try readyPlan(cleanup).items.count, 4)
+    }
+
+    // MARK: - Retry with leftovers (spec 2026-11-28 §1)
+
+    /// Go's own sweep plan with leftovers (`TestLeftoverPlanFixture`).
+    private func goLeftoverPlan() throws -> (data: Data, keys: [String: String]) {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repository root
+            .appendingPathComponent("internal/sessioncleanup/testdata/leftover_plan.json")
+        let data = try Data(contentsOf: url)
+        let plan = try JSONDecoder().decode(SessionCleanupPlan.self, from: data)
+        return (data, Dictionary(uniqueKeysWithValues: plan.items.filter { $0.kind != .branch }.map { ($0.name, $0.key) }))
+    }
+
+    /// A leftover ticked after a failed apply was never confirmed: Retry
+    /// opens the confirmation again instead of deleting it.
+    func testRetryAsksAgainForALeftoverTickedSinceTheConfirmation() async throws {
+        let (plan, keys) = try goLeftoverPlan()
+        let runner = RepliedCleanupStreamer(replies: [
+            .success(plan), .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "git missing")),
+            .success(SweepFixture.applied)
+        ])
+        let (vm, cleanup) = makeVM(runner)
+        await vm.openCleanupScreen(projectID: workbenchID).value
+        let scratch = try XCTUnwrap(keys["scratch"]), log = try XCTUnwrap(keys["build.log"])
+        tick(vm, [scratch])
+        let failed = await vm.applyCleanupScreen(projectID: workbenchID)
+        XCTAssertFalse(failed)
+        guard case .failed = cleanup.cleanupPhase(for: .workbench(workbenchID)) else { return XCTFail("expected a failure") }
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.confirmedTicks, [scratch])
+
+        tick(vm, [scratch, log])
+        vm.retryCleanup(projectID: workbenchID)
+
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, true)
+        XCTAssertEqual(applyCalls(runner).count, 1, "nothing applied without the owner's confirmation")
+    }
+
+    /// Any tick made since the confirmation — a worktree too — or none of
+    /// the confirmed ones still ticked: Retry asks again, never applies
+    /// silently or does nothing.
+    func testRetryAsksAgainWhenTheTicksChanged() async throws {
+        let (plan, keys) = try goLeftoverPlan()
+        let runner = RepliedCleanupStreamer(replies: [
+            .success(plan), .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "git missing")),
+            .success(SweepFixture.applied)
+        ])
+        let (vm, _) = makeVM(runner)
+        await vm.openCleanupScreen(projectID: workbenchID).value
+        let scratch = try XCTUnwrap(keys["scratch"]), worktree = try XCTUnwrap(keys["agent-live"])
+        tick(vm, [scratch])
+        _ = await vm.applyCleanupScreen(projectID: workbenchID)
+
+        tick(vm, [scratch, worktree])
+        vm.retryCleanup(projectID: workbenchID)
+        XCTAssertTrue(vm.takeCleanupConfirmationRequest(projectID: workbenchID))
+        XCTAssertFalse(vm.takeCleanupConfirmationRequest(projectID: workbenchID), "taken once, never sticks")
+
+        // A leftover other than the confirmed one: still asks.
+        tick(vm, [try XCTUnwrap(keys["build.log"])])
+        vm.retryCleanup(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, true, "nothing confirmed is still ticked")
+        _ = vm.takeCleanupConfirmationRequest(projectID: workbenchID)
+
+        // Nothing ticked: Retry is off and does nothing (no empty sheet).
+        tick(vm, [])
+        XCTAssertFalse(vm.canRetryCleanup(projectID: workbenchID, liveTicks: liveTicks(vm)))
+        vm.retryCleanup(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
+        XCTAssertEqual(applyCalls(runner).count, 1)
+
+        // Back to exactly what was confirmed: Retry resets the request and applies.
+        tick(vm, [scratch])
+        XCTAssertTrue(vm.canRetryCleanup(projectID: workbenchID, liveTicks: liveTicks(vm)))
+        vm.retryCleanup(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
+        await until("the second apply") { self.applyCalls(runner).count == 2 }
+        XCTAssertEqual(applyCalls(runner)[1], applyCalls(runner)[0], "the confirmed leftover alone, again")
+        XCTAssertFalse(applyCalls(runner)[1].contains(worktree))
+    }
+
+    /// A re-plan without leftovers takes the screen off the Leftovers filter.
+    func testTheLeftoversFilterGoesBackToAllWhenThePlanHasNone() async throws {
+        let (plan, _) = try goLeftoverPlan()
+        let runner = RepliedCleanupStreamer(replies: [.success(plan), .success(SweepFixture.plan)])
+        let (vm, _) = makeVM(runner)
+        await vm.openCleanupScreen(projectID: workbenchID).value
+        vm.cleanupScreens[workbenchID]?.filters.kind = .leftovers
+        vm.normalizeCleanupFilters(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.filters.kind, .leftovers, "kept while leftovers are listed")
+
+        await vm.refreshCleanup(projectID: workbenchID).value
+        vm.normalizeCleanupFilters(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.filters.kind, .all)
     }
 
     // MARK: - Leaving the page
@@ -539,11 +642,14 @@ final class SessionCleanupSweepTests: XCTestCase {
         let runner = RepliedCleanupStreamer(replies: [.success(SweepFixture.plan)])
         runner.holdsCalls = true
         let (vm, cleanup) = makeVM(runner)
-        vm.cleanupHintTimeLimit = .milliseconds(20)
+        let limit = HintGate()
+        vm.cleanupHintLimitSleep = { try await limit.wait($0) }
 
         let page = Task { await vm.watchCleanupHint(projectID: workbenchID) }
         while runner.heldCount == 0 { await Task.yield() }
-        try await Task.sleep(for: .milliseconds(300))
+        await until("the time limit counts") { limit.waited == [vm.cleanupHintTimeLimit] }
+        limit.open() // the time limit is reached
+        await until("the CLI is stopped") { runner.cancelledCount == 1 }
         runner.release()
         await page.value
 
@@ -697,13 +803,16 @@ final class SessionCleanupSweepTests: XCTestCase {
         let runner = RepliedCleanupStreamer(replies: [.success(SweepFixture.plan)])
         runner.holdsCalls = true
         let (vm, cleanup) = makeVM(runner)
-        vm.cleanupHintTimeLimit = .milliseconds(50)
+        let limit = HintGate()
+        cleanup.timeLimitSleep = { try await limit.wait($0) }
         let first = Task { await vm.openCleanupScreen(projectID: workbenchID).value }
         while runner.heldCount == 0 { await Task.yield() }
         first.cancel()
         vm.closeCleanupScreen(projectID: workbenchID)
-        let reopened = Task { await vm.openCleanupScreen(projectID: workbenchID).value }
-        try await Task.sleep(for: .milliseconds(150))
+        let reopened = vm.openCleanupScreen(projectID: workbenchID)
+        await until("the time limit counts") { limit.waited == [vm.cleanupHintTimeLimit] }
+        limit.open() // the time limit is reached
+        await until("the CLI is stopped") { runner.cancelledCount == 1 }
         runner.release() // the real runner ends the child on cancel
         await reopened.value
 
@@ -776,8 +885,16 @@ final class SessionCleanupSweepTests: XCTestCase {
     }
 }
 
-/// The hint's 30 s wait, held until `open()`; throws when its task was
-/// cancelled, as `Task.sleep` does.
+/// Yields the main actor until `condition` holds. No deadline: the wait ends
+/// on the fakes' and the center's state, never on a clock — a wait that never
+/// ends is a hang the lane watchdog reports. `what` names it in a backtrace.
+@MainActor
+private func until(_ what: String, _ condition: @MainActor () -> Bool) async {
+    while !condition() { await Task.yield() }
+}
+
+/// A wait (the hint's 30 s, a plan's time limit), held until `open()`;
+/// throws when its task was cancelled, as `Task.sleep` does.
 @MainActor
 private final class HintGate {
     private(set) var waited: [Duration] = []

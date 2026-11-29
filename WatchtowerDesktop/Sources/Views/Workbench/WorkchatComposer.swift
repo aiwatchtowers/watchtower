@@ -1,10 +1,13 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
 /// The Workchat's field and round button (#711, spec §4): Return sends,
-/// Shift-Return adds a line; while the agent works the button is Stop, and
-/// Esc in the empty field stops too. A Stop that did not go says why above
-/// the field (`WorkchatModel.stopError`); while an agent without mid-turn
+/// Shift-Return adds a line; the button is Send whenever the field holds
+/// something, even while the agent works (#2065 §5), and Stop only with an
+/// empty field while it works; Esc stops exactly when the button is Stop. A
+/// pasted image or long text goes into the field as a token (#2065 §6). A Stop
+/// that did not go says why above the field (`WorkchatModel.stopError`); while an agent without mid-turn
 /// input works, one line says a message waits for the turn's end (U2).
 struct WorkchatComposer: View {
     @Bindable var model: WorkchatModel
@@ -14,6 +17,8 @@ struct WorkchatComposer: View {
     var autoFocus = false
     /// Each new value puts the keyboard in the field, caret at the end.
     var focusRequest: UUID?
+    /// ⌥↓ opens or closes the live steps list (#2065 spec §3): true = handled; false or nil = the stock key.
+    var onToggleSteps: (() -> Bool)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -34,21 +39,35 @@ struct WorkchatComposer: View {
             ChatComposerField(
                 text: $model.draft,
                 isStreaming: working,
+                config: ChatComposerFieldConfig(
+                    placeholder: Self.placeholder,
+                    hasPendingContent: !model.attachments.isEmpty,
+                    autoFocus: autoFocus,
+                    focusRequest: focusRequest,
+                    sendWhileStreaming: true,
+                    inlinePastes: true,
+                    livePastes: model.pastes.mapValues(\.kind),
+                    pasteMenu: true
+                ),
                 onSend: send,
                 onStop: stop,
-                placeholder: "Message the agent… (/ for commands)",
                 onEscape: escape,
-                attachments: model.attachments,
+                attachments: model.attachments.map {
+                    ChatComposerAttachment(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size)
+                },
                 attachmentError: model.attachmentError,
                 onAttachFiles: { model.attach(files: $0) },
                 onPasteData: { await model.attach(data: $0, name: $1) },
                 onRemoveAttachment: { model.removeAttachment($0) },
-                hasPendingContent: !model.attachments.isEmpty,
-                autoFocus: autoFocus,
-                focusRequest: focusRequest
+                onInlinePaste: { await model.paste($0) },
+                onInlinePasteDropped: { model.pasteNotInserted($0) },
+                onOptionArrowDown: onToggleSteps
             )
+            .macComposerStyle()
         }
     }
+
+    static let placeholder = "Message the agent… (/ for commands)"
 
     /// U2's line (S5): while the agent works and the session holds lines
     /// until it stops; nil otherwise.
@@ -61,9 +80,17 @@ struct WorkchatComposer: View {
         Task { await model.send() }
     }
 
-    /// Esc in the empty field while the agent works is Stop.
     private func escape() {
-        if working && model.draft.isEmpty { stop() }
+        Self.escape(working: working, draft: model.draft, hasAttachments: !model.attachments.isEmpty, stop: stop)
+    }
+
+    /// Esc is Stop exactly when the round button is (`ComposerButtonMode`): while the agent works and the field
+    /// holds nothing to send — no text after trimming (a paste token is text), no files. Otherwise nothing.
+    static func escape(working: Bool, draft: String, hasAttachments: Bool = false, stop: () -> Void) {
+        let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments
+        let mode = ComposerButtonMode.resolve(isStreaming: working, sendWhileStreaming: true, canSend: canSend,
+                                              canStop: true)
+        if case .stopButton = mode { stop() }
     }
 
     private func stop() {
@@ -80,6 +107,10 @@ struct WorkchatOutgoingBubble: View {
     var working = false
     /// The line waits for the agent to stop (`WorkchatModel.holdsUntilIdle`).
     var holdsUntilIdle = false
+    /// The terminal prompt's line under a line held for its text (`WorkchatModel.holdPreview`).
+    var holdPreview: String?
+    /// Send together, offered for a line held for the prompt's text (`WorkchatModel.sendTogether`).
+    var onSendTogether: (() -> Void)?
     let onCancel: () -> Void
     let onShowTerminal: () -> Void
 
@@ -87,7 +118,9 @@ struct WorkchatOutgoingBubble: View {
         HStack {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: Spacing.tight) {
-                Text(line.text)
+                // The image paths sent in place of the paste tokens read as the tokens did (`line.text` went to the
+                // terminal unchanged).
+                Text(WorkchatOwnerImages.shown(line.text))
                     .textSelection(.enabled)
                     .padding(.horizontal, Spacing.cozy)
                     .padding(.vertical, Spacing.compact)
@@ -98,13 +131,6 @@ struct WorkchatOutgoingBubble: View {
             }
             .opacity(isPending ? 0.65 : 1)
         }
-    }
-
-    /// A line to an agent that takes lines while it works is held only for a
-    /// prompt, the owner's typing or the settle after the previous line; any
-    /// other waits for the agent to stop.
-    static func queuedCaption(holdsUntilIdle: Bool) -> String {
-        holdsUntilIdle ? "Queued · sends when the agent stops ·" : "Queued · sends in a moment ·"
     }
 
     private var isPending: Bool {
@@ -121,34 +147,46 @@ struct WorkchatOutgoingBubble: View {
         }
     }
 
+    /// `WorkchatOutgoing.caption`, with the state's link after it; the send
+    /// time where it has none. A line held for a known reason (spec §6.3)
+    /// says it, shows the prompt's line when held for its text, and puts its
+    /// text-button actions on a row of their own.
     @ViewBuilder
     private var caption: some View {
-        switch line.state {
-        case .sending:
-            Text("Sending…")
-        case .queued:
+        let text = WorkchatOutgoing.caption(
+            state: line.state, working: working, holdsUntilIdle: holdsUntilIdle, sentWhileBusy: line.sentWhileBusy,
+            holdReason: line.holdReason
+        )
+        if line.state == .queued, line.holdReason != nil, let text {
+            VStack(alignment: .trailing, spacing: Spacing.tight) {
+                Text(text)
+                if let holdPreview {
+                    Text(holdPreview).font(.caption.monospaced()).lineLimit(1).truncationMode(.head)
+                }
+                HStack(spacing: Spacing.medium) {
+                    if line.holdReason == .promptHasText, let onSendTogether {
+                        Button(WorkchatOutgoing.sendTogether, action: onSendTogether)
+                            .buttonStyle(KitQuietButtonStyle(label: .secondary))
+                    }
+                    Button(WorkchatOutgoing.cancel, action: onCancel)
+                        .buttonStyle(KitQuietButtonStyle(label: Color(nsColor: .tertiaryLabelColor)))
+                }
+            }
+            .font(.caption)
+        } else if let text {
             HStack(spacing: Spacing.small) {
-                Text(Self.queuedCaption(holdsUntilIdle: holdsUntilIdle))
-                Button("Cancel", action: onCancel).buttonStyle(.link)
+                Text(text)
+                switch line.state {
+                case .queued:
+                    Button(WorkchatOutgoing.cancel, action: onCancel).buttonStyle(.link)
+                case .typed, .copied:
+                    Button("Show in Terminal", action: onShowTerminal).buttonStyle(.link)
+                case .sending, .sent, .notSent:
+                    EmptyView()
+                }
             }
-        case .typed:
-            HStack(spacing: Spacing.small) {
-                Text("Typed into the terminal, not sent: press Return there ·")
-                Button("Show in Terminal", action: onShowTerminal).buttonStyle(.link)
-            }
-        case .copied:
-            HStack(spacing: Spacing.small) {
-                Text("Copied to the clipboard: the terminal does not accept pasted text ·")
-                Button("Show in Terminal", action: onShowTerminal).buttonStyle(.link)
-            }
-        case .notSent:
-            Text("Not sent: the session ended")
-        case .sent:
-            if line.sentWhileBusy && working {
-                Text("Queued · the agent reads it at its next step")
-            } else {
-                Text(line.sentAt, format: .dateTime.hour().minute())
-            }
+        } else {
+            Text(line.sentAt, format: .dateTime.hour().minute())
         }
     }
 }

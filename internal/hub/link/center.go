@@ -43,11 +43,14 @@ import (
 type Grant string
 
 // The owner's grants. Start sessions counts only with typing allowed and the
-// phone's own toggle on.
+// phone's own toggle on. Chat (the main AI chat from the phone, iPhone chat
+// D9) is on by default; approving the chat's actions also needs
+// permissions.
 const (
 	GrantTyping        Grant = "typing"
 	GrantPermissions   Grant = "permissions"
 	GrantStartSessions Grant = "start_sessions"
+	GrantChat          Grant = "chat"
 )
 
 // Linking bounds, the Swift hub's values (spec §12a).
@@ -169,18 +172,23 @@ type Center struct {
 	sweep     Sweep
 	ck        ckState
 	retired   retiredCode
-	// issueMu lets one IssueCloudKit run at a time: the only lock held
+	// issueSem lets one IssueCloudKit run at a time: the only lock held
 	// across a bridge call (the public link has its one writer, setLink);
-	// LinkUrgent and Sharing never take it.
-	issueMu sync.Mutex
+	// LinkUrgent and Sharing never take it. A one-slot channel rather than a
+	// mutex: a second issue waiting on it is a durable block, so the tests can
+	// see it waiting (synctest.Wait) instead of sleeping.
+	issueSem chan struct{}
 	// shareTimeout bounds every share call and a wait for the public-link
 	// writer: ShareTimeout (tests shorten it).
 	shareTimeout time.Duration
 	// Test seams (cloudkit.go): beforeIssueStore runs before a CloudKit code
 	// is stored (an error fails the store); afterSweep runs after a deferred
-	// sweep returned, before its outcome is recorded.
-	beforeIssueStore func() error
-	afterSweep       func()
+	// sweep returned, before its outcome is recorded; beforeStartRefusal
+	// runs in CloseOnStart between its read of the own codes and the
+	// refusal of the earlier run's requests.
+	beforeIssueStore   func() error
+	afterSweep         func()
+	beforeStartRefusal func()
 	// drawConfirm fills a confirm nonce (hello.go decideHello); nil is
 	// crypto/rand. A test seam: it counts and names the draws.
 	drawConfirm func([]byte) error
@@ -206,6 +214,7 @@ func NewCenter(c Config) *Center {
 		publish: c.Publish, events: make(chan PairEvent, eventBuffer),
 		sealer: secure.NewSealer(c.Keys), pairs: map[string]*pairSlot{},
 		container: c.Container, sweep: c.Sweep, shareTimeout: ShareTimeout, keysInZone: c.KeysInZone,
+		issueSem: make(chan struct{}, 1),
 	}
 }
 
@@ -335,7 +344,9 @@ func (c *Center) unlink(device string, stands func(*sql.Tx) error) error {
 	}
 	if removed {
 		if shared {
-			c.sweepSoon() // its participant goes at the next pass, as in Swift
+			// Its participant goes at the next pass, as in Swift — after an
+			// answer grace still running (up to Sweep.AnswerGrace): sweepSoon.
+			c.sweepSoon()
 		}
 		log.Printf("hub link: phone %s unlinked, epoch rotated", strings.ToUpper(device))
 		c.changed()
@@ -366,6 +377,7 @@ var grantColumns = map[Grant]string{
 	GrantTyping:        "typing_allowed",
 	GrantPermissions:   "permissions_allowed",
 	GrantStartSessions: "start_sessions_granted",
+	GrantChat:          "chat_allowed",
 }
 
 // Allow sets or revokes one of a linked phone's grants and stamps decided_at.
@@ -407,7 +419,10 @@ func (c *Center) Sweep() error {
 	c.mu.Lock()
 	defer c.unlock()
 	now := c.now()
-	var refused []pendingDevice
+	var (
+		refused []pendingDevice
+		forgot  int64 // refusals forgotten
+	)
 	err := c.st.WithTx(context.Background(), func(tx *sql.Tx) error {
 		all, err := pendingDevicesTx(tx)
 		if err != nil {
@@ -426,7 +441,12 @@ func (c *Center) Sweep() error {
 			}
 			refused = append(refused, p)
 		}
-		if _, err := tx.Exec(`DELETE FROM link_refusals WHERE at < ?`, secs(now.Add(-RefusalLifetime))); err != nil {
+		res, err := tx.Exec(`DELETE FROM link_refusals WHERE at < ?`, secs(now.Add(-RefusalLifetime)))
+		if err != nil {
+			return err
+		}
+		forgot, err = res.RowsAffected()
+		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(`DELETE FROM revoked_devices WHERE removed_at <= ?`, secs(now.Add(-RevokedLifetime)))
@@ -441,11 +461,15 @@ func (c *Center) Sweep() error {
 	if len(refused) > 0 {
 		log.Printf("hub link: %d waiting requests refused at their code's expiry", len(refused))
 	}
+	if forgot > 0 {
+		// A re-linked phone's refusal gone: its linked keybox is back now.
+		c.changed()
+	}
 	return nil
 }
 
 func (c *Center) refusedEvent(p pendingDevice, reason string) {
-	c.emit(PairEvent{Kind: EventRefused, DeviceID: p.deviceID, Name: p.name, Reason: reason})
+	c.emit(PairEvent{Kind: EventRefused, DeviceID: p.deviceID, Name: p.name, Reason: reason, Nonce: p.linkNonce})
 	c.changed()
 }
 
@@ -479,6 +503,9 @@ func removeDevice(tx *sql.Tx, device string, at time.Time) (bool, error) {
 	}
 	// The offer went with the row; its per-epoch relay keys go too.
 	if err := state.ClearDeviceKX(tx, device); err != nil {
+		return false, err
+	}
+	if err := state.ForgetRelaySlotTx(tx, device); err != nil {
 		return false, err
 	}
 	if agreement != nil {
