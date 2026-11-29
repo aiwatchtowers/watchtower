@@ -59,14 +59,14 @@ run "public release, empty id fails (flavor dev)" fail false dev notarize-prof "
 run "public release with id passes" pass false "" notarize-prof placeholder-id
 run "whitespace-only id fails" wsfail false "" notarize-prof "   "
 run "embedded-space id fails" wsfail false "" notarize-prof "abc def"
-run "corp release passes without id" pass false corp notarize-prof ""
+# The corp build is retired (#1988): a corp-flavored release is held to the public rules.
+run "corp-flavor release without id fails" fail false corp notarize-prof ""
 run "--dev passes without id" pass true "" notarize-prof ""
 run "non-release passes without id" pass false "" "" ""
 # A15 (Task 18): no release bakes a Slack client secret; a public release does not bake the retired id.
 run "public release with a Slack secret fails" secretfail false "" notarize-prof placeholder-id "" placeholder-secret
-run "corp release with a Slack secret fails" secretfail false corp notarize-prof "" placeholder-corp-id placeholder-secret
 run "public release baking the retired id fails" retiredfail false "" notarize-prof placeholder-id placeholder-id ""
-run "corp release with an id and no secret passes" pass false corp notarize-prof "" placeholder-corp-id ""
+run "corp-flavor release baking a Slack id fails" retiredfail false corp notarize-prof placeholder-id placeholder-corp-id ""
 run "public release with neither id nor secret passes" pass false "" notarize-prof placeholder-id "" ""
 run "dev-flavor release with a Slack secret fails" secretfail false dev notarize-prof placeholder-id "" placeholder-secret
 run "public release baking another id fails" retiredfail false "" notarize-prof placeholder-id placeholder-other-id ""

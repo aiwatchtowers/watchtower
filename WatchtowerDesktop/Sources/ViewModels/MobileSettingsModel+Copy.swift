@@ -40,7 +40,6 @@ extension MobileSettingsModel {
     nonisolated static let keepAwakeTitle = "Keep this Mac awake for the iPhone"
     nonisolated static let keepAwakeCaption = "While a session runs and your iPhone has been in touch in the last 24 hours, "
         + "this Mac does not go to sleep on its own. A closed lid on battery still sleeps it."
-    nonisolated static let corpNotice = "Work data from this Mac will be stored in your personal iCloud account."
     nonisolated static let needsSignedBuild = "Needs a signed build"
     nonisolated static let slowingLine = "iCloud is slowing sync down"
     /// Throttling this long shows `slowingLine` (spec §9).

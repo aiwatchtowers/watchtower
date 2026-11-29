@@ -138,7 +138,6 @@ final class MobileSettingsModel {
     /// The outcome of the last write that needs saying (a Remove, a refusal).
     private(set) var notice: String?
     private(set) var keepAwake: Bool
-    let showsCorpNotice: Bool
 
     var pendingAllow: PhoneRow?
     var pendingStartSessionsAllow: PhoneRow?
@@ -173,7 +172,6 @@ final class MobileSettingsModel {
         adoption: (any MobileAdoptionSource)? = nil,
         retryRecording: (@MainActor (String) -> Void)? = nil,
         pairStreamer: (any HubPairStreaming)? = nil,
-        showsCorpNotice: Bool = false,
         defaults: UserDefaults = .standard,
         openInFinder: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
         now: @escaping () -> Date = { Date() },
@@ -183,7 +181,6 @@ final class MobileSettingsModel {
         self.adoption = adoption
         self.pairStreamer = pairStreamer
         self.retryInQueue = retryRecording
-        self.showsCorpNotice = showsCorpNotice
         self.defaults = defaults
         self.openInFinder = openInFinder
         self.now = now

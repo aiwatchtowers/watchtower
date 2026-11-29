@@ -11,11 +11,12 @@ import (
 	"watchtower/internal/policy"
 )
 
-// BuildDefault is the build-time default of the purge switch, set by ldflags
-// (`-X watchtower/internal/purge.BuildDefault=on` from WATCHTOWER_PURGE_DEFAULT;
-// the corporate build profile sets it). "on" = on with origin build; anything
-// else leaves the switch to the default fallback, which is off (owner
-// decision 2026-11-23).
+// BuildDefault is the build-time default of the purge switch: "on" = on with
+// origin build; anything else leaves the switch to the default fallback,
+// which is off (owner decision 2026-11-23). Only the retired corp build set
+// it (ldflags from WATCHTOWER_PURGE_DEFAULT); since #1988 no build does, and
+// an organization turns the purge on with the PurgeRevokedData managed
+// preference. Kept as the PURGE-01 build origin its guards pin.
 var BuildDefault = ""
 
 // Origin names what decided the effective value of the switch.
