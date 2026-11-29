@@ -9,7 +9,7 @@ import (
 
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/sessionhost"
-	"watchtower/internal/sessionhosttest"
+	"watchtower/internal/sessionhost/sessionhosttest"
 	"watchtower/internal/sessionstart"
 )
 

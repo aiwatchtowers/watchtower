@@ -16,7 +16,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/sessionhost"
-	"watchtower/internal/sessionhosttest"
+	"watchtower/internal/sessionhost/sessionhosttest"
 	"watchtower/internal/workbenchfolders"
 )
 

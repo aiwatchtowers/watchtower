@@ -1,6 +1,3 @@
-// Package sessionhosttest holds test-only helpers for tests that run a
-// session host (internal/sessionhost) and must leave no hosted process
-// behind.
 package sessionhosttest
 
 import (
@@ -9,11 +6,16 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 	"testing"
 
 	"watchtower/internal/sessionhost"
 )
+
+// noSession starts the Error a host answers an attach to a run it no longer
+// has (forgotten, which it allows only once the exit was recorded).
+const noSession = "attach: no session "
 
 // ReapSessions kills the process group of every session the host on socket
 // still runs and waits until the host has reaped each one: its Exit frame,
@@ -32,6 +34,7 @@ func ReapSessions(t testing.TB, socket string) {
 	list, err := c.List(context.Background())
 	_ = c.Close()
 	if err != nil {
+		t.Errorf("reap sessions: %v", err)
 		return
 	}
 	for _, info := range list {
@@ -44,7 +47,7 @@ func ReapSessions(t testing.TB, socket string) {
 }
 
 // waitReaped attaches to info's session and returns on its Exit, or once the
-// host no longer has it (forgotten after its exit was recorded).
+// host no longer has it.
 func waitReaped(t testing.TB, socket string, info sessionhost.SessionInfo) {
 	t.Helper()
 	nc, err := net.Dial("unix", socket)
@@ -68,7 +71,7 @@ func waitReaped(t testing.TB, socket string, info sessionhost.SessionInfo) {
 		return
 	}
 	for {
-		ft, _, err := sessionhost.ReadFrame(nc)
+		ft, p, err := sessionhost.ReadFrame(nc)
 		switch {
 		case errors.Is(err, io.EOF):
 			t.Errorf("session row %d: the host closed before the session's exit", info.Row)
@@ -76,7 +79,14 @@ func waitReaped(t testing.TB, socket string, info sessionhost.SessionInfo) {
 		case err != nil:
 			t.Errorf("session row %d: %v", info.Row, err)
 			return
-		case ft == sessionhost.Exit, ft == sessionhost.Error: // Error: no such session any more
+		case ft == sessionhost.Exit:
+			return
+		case ft == sessionhost.Error:
+			var m sessionhost.ErrorMsg
+			_ = json.Unmarshal(p, &m) // a malformed Error fails below
+			if !strings.HasPrefix(m.Message, noSession) {
+				t.Errorf("session row %d: attach: %s", info.Row, m.Message)
+			}
 			return
 		}
 	}

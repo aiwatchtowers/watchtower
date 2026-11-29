@@ -202,8 +202,11 @@ func reap(t *testing.T, path string, info SessionInfo) {
 		t.Errorf("reap row %d: attach: %v", info.Row, err)
 		return
 	}
+	// "no session": forgotten, which the host allows only once the exit
+	// was recorded. Any other Error (TakenOver included) is a failure.
 	var he *HostError
-	if _, _, err := cl.readUntil(Exit); err != nil && !errors.As(err, &he) { // HostError: forgotten, so exited
+	if _, _, err := cl.readUntil(Exit); err != nil &&
+		(!errors.As(err, &he) || !strings.HasPrefix(he.Message, "attach: no session ")) {
 		t.Errorf("reap row %d: %v", info.Row, err)
 	}
 }
