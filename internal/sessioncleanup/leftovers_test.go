@@ -1872,6 +1872,9 @@ func TestLeftovers_ClaudeHomeInAnotherSpellingIsKept(t *testing.T) {
 	t.Run("a link to another case", func(t *testing.T) {
 		t.Parallel()
 		f, dir := newLeftoverFixture(t)
+		if !caseInsensitive(t, dir) {
+			t.Skip("a case-sensitive filesystem: the link to another case would dangle")
+		}
 		leftoverDirAt(t, dir, "scratch", leftoverOld)
 		home := filepath.Join(f.base, "home")
 		if err := os.MkdirAll(home, 0o755); err != nil {
