@@ -251,12 +251,10 @@ final class RelaySubscriptionModelTests: XCTestCase {
         }
     }
 
-    /// Ask #1954: with no answer from the relay the phone may be paying, so nothing sells. "Couldn't check" and **Retry**,
-    /// which reads the account again.
+    /// Ask #1954: with no answer from the relay the phone may be paying, so nothing sells and nothing says Relay is on.
+    /// "Couldn't check" and **Retry**, which reads the account again.
     func testAnUnknownAccountOffersNoSubscribe() {
-        let states: [RelayAccountCenter.PurchaseState] = [
-            .idle, .loadingProduct, .ready(price), .productFailed, .storeFailed, .noSubscriptionFound, .done
-        ]
+        let states: [RelayAccountCenter.PurchaseState] = [.idle, .loadingProduct, .ready(price), .productFailed, .done]
         for purchase in states {
             for product in [price, nil] {
                 let shown = model(purchase, phase: .unknown, product: product)
@@ -270,12 +268,32 @@ final class RelaySubscriptionModelTests: XCTestCase {
         }
     }
 
-    /// A running press, an unconfirmed purchase, a press's account failure and the update latch keep their own frame.
+    /// StoreKit's own answers and a Buy's account failure keep their line under an unknown account; only their button reads
+    /// the account again instead of selling or opening the payment sheet.
+    func testAnUnknownAccountKeepsAPressLineAndOnlyRetries() {
+        let lines: [(RelayAccountCenter.PurchaseState, String, Bool)] = [
+            (.noSubscriptionFound, "No subscription found on this Apple ID.", false),
+            (.storeFailed, "The App Store didn't finish. Nothing changed; you can try again.", true),
+            (.accountFailed, "Couldn't reach Relay. You weren't charged.", true)
+        ]
+        for (purchase, line, isError) in lines {
+            for product in [price, nil] {
+                let shown = model(purchase, phase: .unknown, product: product)
+                XCTAssertEqual(shown.primary, Model.Button(title: "Retry", action: .refreshAccount), "\(purchase)")
+                XCTAssertEqual(shown.line, line, "\(purchase)")
+                XCTAssertEqual(shown.lineIsError, isError, "\(purchase)")
+                XCTAssertNil(shown.lead, "\(purchase)")
+            }
+        }
+    }
+
+    /// A running press, an unconfirmed purchase, a Restore's failure, the update latch and a refusal keep their own frame.
     func testAnUnknownAccountKeepsThePressAndTheOtherAnswers() {
         XCTAssertEqual(model(.buying, phase: .unknown, product: price).primary?.title, "Waiting for the App Store…")
         XCTAssertEqual(model(.restoring, phase: .unknown).primary?.title, "Restoring…")
         XCTAssertEqual(model(.idle, unconfirmed: .notReached, phase: .unknown).line, notReached)
-        XCTAssertEqual(model(.accountFailed, phase: .unknown).primary?.action, .retryAccount)
+        XCTAssertEqual(model(.boughtNotConfirmed, phase: .unknown).primary?.action, .retryConfirm)
+        XCTAssertEqual(model(.restoreFailed, phase: .unknown).primary?.action, .retryAccount)
         XCTAssertEqual(model(.ready(price), phase: .unknown, updateRequired: true).line, tooOld)
         XCTAssertEqual(model(.refused, phase: .unknown).line, refused)
     }

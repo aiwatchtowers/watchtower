@@ -553,10 +553,11 @@ final class RelayAccountCenter {
         }
         switch outcome {
         case .entitled:
-            // Done only on a paying read. A failed read leaves the account unknown and the row finished, so nothing in
-            // `unconfirmed` would hold a sale back: the screen shows "Couldn't check" until a read answers (#1752).
+            // Done only on a paying read. A read that failed, was overtaken or raced to "free" says nothing against the
+            // relay's yes, and the row is finished, so nothing in `unconfirmed` would hold a sale back: S26, whose
+            // **Try Again** reads again; a paying answer settles it (#1752).
             await read()
-            purchase = Self.isPaying(phase) ? .done : product.map(PurchaseState.ready) ?? .idle
+            purchase = Self.isPaying(phase) ? .done : .boughtNotConfirmed
         case .refused(let refusal):
             purchase = Self.pressState(refusal)
             await read()
@@ -582,6 +583,15 @@ final class RelayAccountCenter {
     func refresh() async {
         guard running else { return }
         await read()
+    }
+
+    /// **Retry** on "Couldn't check" and on the card's unknown state (#1752): the startup check again when it could not
+    /// read the identity (never creating one), then the foreground's pass at once, joined if running. A read alone would
+    /// apply an old period's answer before the renewal StoreKit holds is sent: a sale offered, Macs lapsed.
+    func recheck() async {
+        if !running { start() }
+        guard running else { return }
+        await startPass().value
     }
 
     /// A failed read is `.unknown`, never free: no paying phone is sent back to iCloud on a network failure.
@@ -639,6 +649,8 @@ final class RelayAccountCenter {
         } else {
             phase = .free(ended: state.entitlement == .expired || state.entitlement == .revoked)
         }
+        // A Done screen follows the answer: it no longer says Relay is on.
+        if purchase == .done { purchase = product.map(PurchaseState.ready) ?? .idle }
         await lapseRelayMacs()
         return .lapsed
     }

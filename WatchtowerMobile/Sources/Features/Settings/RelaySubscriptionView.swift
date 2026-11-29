@@ -108,7 +108,7 @@ struct RelaySubscriptionView: View {
         case .reloadProduct: Task { await center?.reloadProduct() }
         case .retryAccount: Task { await center?.retryAccount() }
         case .retryConfirm: Task { await center?.retryConfirm() }
-        case .refreshAccount: Task { await center?.refresh() }
+        case .refreshAccount: Task { await center?.recheck() }
         case .manageSubscription: if let url = model.manageSubscriptionURL { openURL(url) }
         case .done: dismiss()
         }

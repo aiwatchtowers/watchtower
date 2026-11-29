@@ -307,6 +307,10 @@ final class AccountBed {
     private var sink: AsyncStream<HostedRelayEvent>.Continuation?
     /// Times the events stream was asked for.
     private(set) var eventStreams = 0
+    /// `hasIdentity` throws, as on a locked Keychain at launch.
+    var identityLocked = false
+
+    private struct KeychainLocked: Error {}
 
     init(sharing other: AccountBed? = nil) {
         let clock = other?.clock ?? ManualRelayClock(now: Date())
@@ -326,7 +330,11 @@ final class AccountBed {
         let live = RelayAccountLink.live(relay)
         let (stream, sink) = AsyncStream.makeStream(of: HostedRelayEvent.self)
         self.sink = sink
-        let link = RelayAccountLink(hasIdentity: live.hasIdentity, account: live.account) { [weak self] in
+        let hasIdentity: @MainActor () throws -> Bool = { [weak self] in
+            if self?.identityLocked == true { throw KeychainLocked() }
+            return try live.hasIdentity()
+        }
+        let link = RelayAccountLink(hasIdentity: hasIdentity, account: live.account) { [weak self] in
             self?.eventStreams += 1
             return stream
         }

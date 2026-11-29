@@ -10,8 +10,9 @@ import WatchtowerHostedRelay
 /// charged" or "Waiting for approval". A press's own answer about the same thing (S26, S27, S28, S42, S43) and S29 keep
 /// their frame. Then an app too old for the relay (S43), before Apple can charge: over the states whose press can lead to a
 /// purchase only, because the latch stops a sale and does not rewrite an answer. Then the press's result, except that an
-/// account the relay gave no answer about (`.unknown`) sells nothing and says nothing is done: the phone may be paying, so
-/// those frames become "Couldn't check" with **Retry** (ask #1954, board #1752).
+/// account the relay gave no answer about (`.unknown`) sells nothing and says nothing is done: the phone may be paying
+/// (ask #1954, board #1752). The frames that would become "Couldn't check" with **Retry**; StoreKit's own answers (S45,
+/// S57) and a Buy's account failure (S46) keep their line, and their button becomes that **Retry** too.
 struct RelaySubscriptionModel: Equatable {
     struct Button: Equatable {
         enum Action: Equatable {
@@ -22,7 +23,7 @@ struct RelaySubscriptionModel: Equatable {
             case retryAccount
             /// `retryConfirm()`, S26.
             case retryConfirm
-            /// `refresh()`: the account read again, on the frame of an unknown account.
+            /// `recheck()`: the account read again, on the frames of an unknown account.
             case refreshAccount
             case manageSubscription
             case done
@@ -72,7 +73,8 @@ struct RelaySubscriptionModel: Equatable {
         updateRequired: Bool = false
     ) {
         let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired)
-        let frame = phase == .unknown && Self.waitsForTheAccount(shown) ? Self.unchecked : Self.frame(of: shown, product: product)
+        let own = Self.frame(of: shown, product: product)
+        let frame = phase == .unknown ? Self.unchecked(shown, own) : own
         lead = frame.sells ? Self.leadLine : nil
         bullets = frame.sells ? Self.pitchBullets : []
         primary = frame.primary
@@ -144,18 +146,18 @@ struct RelaySubscriptionModel: Equatable {
         }
     }
 
-    /// The frames that sell or say Relay is on: with no answer from the relay, neither is true yet.
-    private static func waitsForTheAccount(_ shown: RelayAccountCenter.PurchaseState) -> Bool {
+    /// An unknown account's frame: nothing sells, nothing says Relay is on, and a Buy's retry opens no payment sheet.
+    private static func unchecked(_ shown: RelayAccountCenter.PurchaseState, _ own: Frame) -> Frame {
+        let retry = Button(title: "Retry", action: .refreshAccount)
         switch shown {
-        case .idle, .loadingProduct, .ready, .productFailed, .storeFailed, .noSubscriptionFound, .done: true
-        default: false
+        case .idle, .loadingProduct, .ready, .productFailed, .done:
+            return Frame(primary: retry, line: "Couldn't check your subscription. Check your connection.", isError: true)
+        case .noSubscriptionFound, .storeFailed, .accountFailed:
+            return Frame(primary: retry, line: own.line, isError: own.isError)
+        default:
+            return own
         }
     }
-
-    private static let unchecked = Frame(
-        primary: Button(title: "Retry", action: .refreshAccount),
-        line: "Couldn't check your subscription. Check your connection.", isError: true
-    )
 
     private struct Frame {
         var sells = false
@@ -254,7 +256,7 @@ enum RelaySubscriptionPress {
             open()
             return nil
         case .retry:
-            return Task { await center?.refresh() }
+            return Task { await center?.recheck() }
         case .restore:
             return restore(center: center, open: open)
         }
