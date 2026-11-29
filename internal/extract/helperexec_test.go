@@ -2,6 +2,7 @@ package extract
 
 import (
 	"context"
+	"io/fs"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -41,4 +42,35 @@ func TestPDFHelperRunsNiced(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, pages, 1)
 	assert.Equal(t, strconv.Itoa(helperNice), strings.TrimSpace(pages[0].Text))
+}
+
+// A process below the helpers' nice value wraps the helper in nice with
+// the difference; one at or past it runs the helper as is.
+func TestNiceArgv(t *testing.T) {
+	args := []string{"helper-argv0", "a", "b"}
+	path, argv, wrap := niceArgv(0, "/opt/helper", args)
+	assert.True(t, wrap)
+	assert.Equal(t, nicePath, path)
+	assert.Equal(t, []string{nicePath, "-n", "10", "--", "/opt/helper", "a", "b"}, argv)
+
+	_, argv, wrap = niceArgv(4, "/opt/helper", []string{"/opt/helper"})
+	assert.True(t, wrap)
+	assert.Equal(t, []string{nicePath, "-n", "6", "--", "/opt/helper"}, argv)
+
+	for _, own := range []int{10, 15} {
+		path, argv, wrap := niceArgv(own, "/opt/helper", args)
+		assert.False(t, wrap, "own nice %d", own)
+		assert.Equal(t, "/opt/helper", path)
+		assert.Equal(t, args, argv)
+	}
+}
+
+// A missing helper fails with cmd.Start's own error, not as nice's
+// non-zero exit.
+func TestRunHelperMissingBinaryFailsAtStart(t *testing.T) {
+	cmd := exec.Command("/nonexistent/watchtower-helper")
+	err := RunHelper(cmd, func(string, ...any) {})
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	var exitErr *exec.ExitError
+	assert.NotErrorAs(t, err, &exitErr)
 }

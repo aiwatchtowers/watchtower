@@ -2,12 +2,8 @@ package extract
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"os"
 	"os/exec"
-	"strings"
-	"syscall"
+	"strconv"
 )
 
 // helperNice is the nice value a helper subprocess runs at: extraction is
@@ -17,61 +13,59 @@ import (
 // processes under load, and the helpers run under fixed timeouts.
 const helperNice = 10
 
+// nicePath is nice(1), at this path on macOS and Linux.
+const nicePath = "/usr/bin/nice"
+
 // helperDeadline bounds one helper run (the OCR helper, the PDF parser):
 // context.WithTimeout, which a test replaces to end a running helper's
 // deadline on a process event instead of a real clock.
 var helperDeadline = context.WithTimeout
 
-// gateShell starts in place of a helper and holds it back until its
-// priority is lowered: it reports ready on one pipe, waits for EOF on
-// another, then execs the helper in place (same pid, so the nice value set
-// on the shell carries over to the helper).
-const gateShell = "/bin/sh"
-
 // RunHelper runs a helper subprocess (the PDF parser, the OCR helper) like
-// cmd.Run, at nice helperNice from the helper's first instruction. cmd is
-// started behind gateShell; once the shell reports ready the priority is
-// lowered, and only then is the gate opened and the helper exec'd. The
-// ready handshake matters: a setpriority that lands while the shell's own
-// exec is still in flight can be dropped (seen on macOS), so the shell must
-// be running its script first. Failing to lower the priority is logged and
-// the helper runs at its default priority; a shell that is already gone
-// (killed by a cancel) has nothing to lower.
+// cmd.Run, at nice helperNice from its first instruction: when this
+// process runs below helperNice, cmd is started as
+// `nice -n <helperNice-own> -- <cmd.Path> <cmd.Args[1:]…>` — RunHelper
+// rewrites cmd.Path and cmd.Args for that and nothing else (the helper's
+// argv[0] becomes cmd.Path; Env, Dir, SysProcAttr stay; nice execs the
+// helper in place, so the pid and a Setpgid process group are the
+// helper's). nice lowers itself before the exec, so no instruction of the
+// helper, nor any thread or child of it, runs at the default priority. A
+// process already at or past helperNice runs the helper directly: raising
+// its priority back needs privilege. A missing helper still fails with
+// cmd.Start's own error, not as nice's exit status; a missing nice or an
+// unreadable own priority is logged and the helper runs unwrapped.
 func RunHelper(cmd *exec.Cmd, logf logFunc) error {
-	if cmd.Err != nil {
-		return cmd.Err
-	}
-	gateR, gateW, err := os.Pipe()
+	own, err := ownNice()
 	if err != nil {
-		return err
+		logf("%s: reading this process's priority: %v", cmd.Path, err)
+		return cmd.Run()
 	}
-	defer gateW.Close() // on every path, so a started gate never blocks
-	readyR, readyW, err := os.Pipe()
-	if err != nil {
-		_ = gateR.Close()
-		return err
+	path, args, wrap := niceArgv(own, cmd.Path, cmd.Args)
+	if !wrap {
+		return cmd.Run()
 	}
-	defer readyR.Close()
-	helper := strings.Join(cmd.Args, " ")
-	gateFD := 3 + len(cmd.ExtraFiles)
-	readyFD := gateFD + 1
-	script := fmt.Sprintf(`echo >&%[2]d; exec %[2]d>&-; read -r _ <&%[1]d; exec "$0" "$@" %[1]d<&-`, gateFD, readyFD)
-	cmd.Args = append([]string{gateShell, "-c", script, cmd.Path}, cmd.Args[1:]...)
-	cmd.Path = gateShell
-	cmd.ExtraFiles = append(cmd.ExtraFiles, gateR, readyW)
-	err = cmd.Start()
-	_ = gateR.Close() // the child holds its own copies
-	_ = readyW.Close()
-	if err != nil {
-		return err
+	if _, err := exec.LookPath(cmd.Path); err != nil {
+		return cmd.Run() // the helper is missing: Start's own error, not nice's exit 127
 	}
-	// EOF instead of the ready byte: the shell is already gone.
-	if _, err := readyR.Read(make([]byte, 1)); err == nil {
-		err := syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, helperNice)
-		if err != nil && !errors.Is(err, syscall.ESRCH) {
-			logf("%s: lowering the helper's priority: %v", helper, err)
-		}
+	if _, err := exec.LookPath(nicePath); err != nil {
+		logf("%s: lowering the helper's priority: %v", cmd.Path, err)
+		return cmd.Run()
 	}
-	_ = gateW.Close() // EOF opens the gate
-	return cmd.Wait()
+	cmd.Path, cmd.Args = path, args
+	return cmd.Run()
+}
+
+// niceArgv is the command that runs path with args (args[0] is the
+// helper's own argv[0]) at helperNice from a process at nice own; wrap is
+// false when own is already at or past helperNice and the helper runs as is.
+func niceArgv(own int, path string, args []string) (string, []string, bool) {
+	d := helperNice - own
+	if d <= 0 {
+		return path, args, false
+	}
+	argv := []string{nicePath, "-n", strconv.Itoa(d), "--", path}
+	if len(args) > 1 {
+		argv = append(argv, args[1:]...)
+	}
+	return nicePath, argv, true
 }
