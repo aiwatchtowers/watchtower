@@ -250,8 +250,11 @@ enum CleanupShotFixtures {
         let setup = try Setup()
         try setup.open()
         try setup.run(0).finish(status: 1, message: "git worktree list failed (exit 128). Nothing was touched.")
-        let vm = setup.vm, projectID = setup.projectID
-        try setup.spin("L's failure") { vm.sweepRuns[projectID] == nil }
+        // A plan run is not a sweep apply: wait for the failed stage itself.
+        try setup.spin("L's failure") {
+            if case .failed = setup.progress?.stage { return true }
+            return false
+        }
         return setup.built
     }
 
