@@ -26,7 +26,7 @@ Nothing here? Run `watchtower status` and `watchtower logs` in a terminal ([Comm
 
 Choose **Help → Report a Problem…** (or **Report a Problem…** next to **Open Logs** in **Settings → System**), describe what happened, and press **Open GitHub Issue**. Review the text in Watchtower first: pressing the button puts your description and the report into the link, so GitHub receives them when the form loads in your browser, before you submit. They become public only when you submit the form there, and Watchtower itself sends nothing.
 
-The report carries versions, macOS and the chip, the AI provider, the features you turned on, which kinds of sources are connected and how many, the sync daemon's state, the last 20 failures as time, step and error type, crash counts and file sizes. It never carries names, email addresses, ids, workspace or channel names, file paths, message text, error messages or log lines. GitHub issues are public, so check your own words before you submit.
+The report carries versions, macOS and the chip, the AI provider, the features you turned on, which kinds of sources are connected and how many, the sync daemon's state, the last 20 failures as time, step and error type, crash counts and file sizes. It never carries names, email addresses, ids, workspace or channel names, file paths, message text, error messages or log lines. GitHub issues are public, so read both your words and the report before you submit: the report repeats the app version and step names as they are.
 
 - **A question, not a problem?** Ask in [Discussions](https://github.com/aiwatchtowers/watchtower/discussions) instead.
 - **The report did not fit in the link:** press **Copy Report** and paste it into **Logs** on GitHub.
