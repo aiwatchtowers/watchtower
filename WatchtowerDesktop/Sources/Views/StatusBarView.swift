@@ -50,11 +50,13 @@ struct StatusBarView: View {
             // when the menu bar toggle hides it; nil when the feature is off
             // or no provider has numbers. Click opens Usage → Plans.
             if let planLine = appState.planUsageCenter?.menuBarLabel(showText: true) {
-                Text(planLine)
-                    .monospacedDigit()
-                    .contentShape(Rectangle())
-                    .onTapGesture { openPlans() }
-                    .help(PlansScreenCopy.open)
+                Button(action: openPlans) {
+                    Text(planLine)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help(PlansScreenCopy.open)
 
                 Divider().frame(height: 12)
             }
