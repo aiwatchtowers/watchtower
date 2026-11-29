@@ -47,7 +47,8 @@ const briefDaysMaxAge = 10 * time.Minute
 // soft nudge (PublishSoon: the change watch marks every database kind on any
 // commit, so the daemon's own writes would void them every cycle). A Mac or
 // other-process edit to a past day so shows on the phone within about this
-// age plus one cycle; a hard nudge (an applied inbox_act) rebuilds at once.
+// age plus up to one full-diff period (slices.FullDiffEvery); a hard nudge
+// (an applied inbox_act) rebuilds at once.
 const briefDaysSoftAge = 60 * time.Second
 
 // fallbackTitleChars caps the title of a card published in its fallback
