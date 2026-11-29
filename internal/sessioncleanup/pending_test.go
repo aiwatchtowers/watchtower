@@ -19,24 +19,40 @@ func (a *autoFixture) pendingPath() string {
 	return AutoDeps{StateDir: a.stateDir}.pendingFile(filepath.Join(a.repo, ".git"))
 }
 
-// pendingNames are the names the fixture repository's pending file holds
-// (none when it is missing).
+// pendingEntries are the entries the fixture repository's pending file
+// holds (none when it is missing).
+func (a *autoFixture) pendingEntries() []pendingEntry {
+	a.t.Helper()
+	entries, skipped, err := readPending(a.pendingPath())
+	if err != nil || skipped != 0 {
+		a.t.Fatalf("pending file: %v, %d malformed", err, skipped)
+	}
+	return entries
+}
+
+// pendingNames are the branches of pendingEntries.
 func (a *autoFixture) pendingNames() []string {
 	a.t.Helper()
-	names, err := readPending(a.pendingPath())
-	if err != nil {
-		a.t.Fatal(err)
+	var names []string
+	for _, e := range a.pendingEntries() {
+		names = append(names, e.Branch)
 	}
 	return names
 }
 
 // setPending writes the fixture repository's pending file as an earlier
 // pass would have.
-func (a *autoFixture) setPending(names ...string) {
+func (a *autoFixture) setPending(entries ...pendingEntry) {
 	a.t.Helper()
-	if err := writePending(a.pendingPath(), names); err != nil {
+	if err := writePending(a.pendingPath(), entries); err != nil {
 		a.t.Fatal(err)
 	}
+}
+
+// entryOf is the entry a pass records for root's branch right now.
+func (a *autoFixture) entryOf(root, branch string) pendingEntry {
+	a.t.Helper()
+	return pendingEntry{Branch: branch, Tip: gitIn(a.t, a.repo, "rev-parse", "refs/heads/"+branch), Root: root}
 }
 
 // removeWorktreeByHand removes root's worktree, keeping its branch: what a
@@ -48,13 +64,14 @@ func (a *autoFixture) removeWorktreeByHand(root string) {
 
 // TestProj18_RepositoryPassFinishesAPendingBranch (#2414 item 1): a pass
 // stopped between a worktree's removal and its branch's leaves the branch
-// pending in Watchtower's own state (never in the repository); the next
-// pass deletes it — merged, no worktree, a commit of its own — and the name
-// leaves the file.
+// pending in Watchtower's own state (never in the repository), recorded
+// with its tip and worktree root; the next pass deletes it — its worktree
+// gone, the same tip, merged, a commit of its own — and the entry goes.
 func TestProj18_RepositoryPassFinishesAPendingBranch(t *testing.T) {
 	t.Parallel()
 	a := newRepoPassFixture(t)
 	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	want := a.entryOf(root, "worktree-agent-1")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a.git = &cancelAfterRemove{cancel: cancel}
@@ -66,8 +83,8 @@ func TestProj18_RepositoryPassFinishesAPendingBranch(t *testing.T) {
 	if !a.gone(root) || !a.branchExists("worktree-agent-1") {
 		t.Fatal("the stopped pass did not stop between the worktree and its branch")
 	}
-	if got := a.pendingNames(); !slices.Equal(got, []string{"worktree-agent-1"}) {
-		t.Fatalf("pending %v", got)
+	if got := a.pendingEntries(); !slices.Equal(got, []pendingEntry{want}) {
+		t.Fatalf("pending %v, want %v", got, want)
 	}
 	if !strings.HasPrefix(a.pendingPath(), filepath.Join(a.stateDir, "cleanup", "pending-branches")+"/") {
 		t.Fatalf("pending file at %s", a.pendingPath())
@@ -82,22 +99,27 @@ func TestProj18_RepositoryPassFinishesAPendingBranch(t *testing.T) {
 		t.Fatalf("next pass: res %+v, err %v, branch left %v", res, err, a.branchExists("worktree-agent-1"))
 	}
 	if _, err := os.Lstat(a.pendingPath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the settled name's file stays: %v", err)
+		t.Fatalf("the settled entry's file stays: %v", err)
 	}
 }
 
-// TestProj18_PendingBranchWithNewWorkStays (#2414 item 1): a pending
-// branch is deleted only under the sweep's branch rules with own-commit
-// evidence: one that got new work since, or one cut again under that name
-// from main with no commit of its own, stays; either is a verdict, so the
-// name leaves the file.
+// TestProj18_PendingBranchWithNewWorkStays (#2414 item 1, fix round 1): a
+// pending branch is deleted only while its tip is the recorded one and the
+// sweep's branch rules pass with own-commit evidence. New work (the tip
+// moved), a branch cut again under that name, and a recorded branch with
+// no commit of its own all stay; each is a verdict, so the entry goes.
 func TestProj18_PendingBranchWithNewWorkStays(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(a *autoFixture, branch string){
-		"new work": func(a *autoFixture, branch string) {
+		"tip moved": func(a *autoFixture, branch string) {
+			// New work, itself merged and pushed: only the recorded tip
+			// tells it from the branch whose worktree the pass removed.
 			gitIn(a.t, a.repo, "switch", "-q", branch)
 			a.commit(a.repo, "more.txt", "more work\n")
+			gitIn(a.t, a.repo, "push", "-q", "origin", branch)
 			gitIn(a.t, a.repo, "switch", "-q", "main")
+			gitIn(a.t, a.repo, "merge", "-q", "--no-ff", "-m", "merge again", branch)
+			gitIn(a.t, a.repo, "push", "-q", "origin", "main")
 		},
 		"cut again": func(a *autoFixture, branch string) {
 			gitIn(a.t, a.repo, "branch", "-D", branch)
@@ -108,10 +130,10 @@ func TestProj18_PendingBranchWithNewWorkStays(t *testing.T) {
 			t.Parallel()
 			a := newRepoPassFixture(t)
 			root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+			a.setPending(a.entryOf(root, "worktree-agent-1"))
 			a.removeWorktreeByHand(root)
 			change(a, "worktree-agent-1")
 			tip := gitIn(t, a.repo, "rev-parse", "refs/heads/worktree-agent-1")
-			a.setPending("worktree-agent-1")
 
 			if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 {
 				t.Fatalf("res %+v, err %v", res, err)
@@ -120,91 +142,150 @@ func TestProj18_PendingBranchWithNewWorkStays(t *testing.T) {
 				t.Fatal("the pending branch went or moved")
 			}
 			if got := a.pendingNames(); len(got) != 0 {
-				t.Fatalf("pending %v, want the name dropped once kept for its work", got)
+				t.Fatalf("pending %v, want the entry dropped", got)
 			}
 		})
 	}
+	t.Run("no commit of its own", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		root := a.claudeWorktree("agent-1", "worktree-agent-1")
+		a.setPending(a.entryOf(root, "worktree-agent-1"))
+		a.removeWorktreeByHand(root)
+		if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 || !a.branchExists("worktree-agent-1") {
+			t.Fatalf("res %+v, err %v", res, err)
+		}
+		if got := a.pendingNames(); len(got) != 0 {
+			t.Fatalf("pending %v", got)
+		}
+	})
 }
 
 // TestProj18_PendingBranchWithItsWorktreeStays (#2414 failure modes: a
-// crash between the name's write and the worktree's removal): the next
-// pass finds the branch still checked out in its worktree and keeps both,
-// and the name, while the worktree is no candidate; once the worktree goes
-// in a batch, its branch goes with it and the name leaves the file.
+// crash between the record and the worktree's removal): while the worktree
+// the entry was recorded with is registered, or a surviving tree has the
+// branch checked out, the branch and the entry stay; once the worktree
+// goes in a batch, its branch goes with it and the entry leaves the file.
 func TestProj18_PendingBranchWithItsWorktreeStays(t *testing.T) {
+	t.Parallel()
+	t.Run("its worktree registered", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+		a.setPending(a.entryOf(root, "worktree-agent-1"))
+		// The tree survived the stop and moved off the branch: only its
+		// registration keeps the branch.
+		gitIn(t, root, "switch", "-q", "-c", "side")
+		ageWorktree(t, root, a.clock()) // active as the pass sees it: no candidate
+
+		if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 || res.RepoFailed != 0 {
+			t.Fatalf("res %+v, err %v", res, err)
+		}
+		if !exists(root) || !a.listsWorktree(root) || !a.branchExists("worktree-agent-1") {
+			t.Fatal("the pending branch's worktree or branch went")
+		}
+		if got := a.pendingNames(); !slices.Equal(got, []string{"worktree-agent-1"}) {
+			t.Fatalf("pending %v, want the entry kept until its worktree settles", got)
+		}
+
+		ageWorktree(t, root, time.Now())
+		if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 1 || !a.gone(root) {
+			t.Fatalf("idle: res %+v, err %v", res, err)
+		}
+		// The next pass finds the recorded worktree gone and finishes it.
+		if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 1 {
+			t.Fatalf("after: res %+v, err %v", res, err)
+		}
+		if a.branchExists("worktree-agent-1") || len(a.pendingNames()) != 0 {
+			t.Fatalf("after: branch left %v, pending %v", a.branchExists("worktree-agent-1"), a.pendingNames())
+		}
+	})
+	t.Run("a surviving tree switched to it", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+		a.setPending(a.entryOf(root, "worktree-agent-1"))
+		a.removeWorktreeByHand(root)
+		gitIn(t, a.repo, "switch", "-q", "worktree-agent-1") // after a restart, the main checkout took it
+
+		if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 || !a.branchExists("worktree-agent-1") {
+			t.Fatalf("res %+v, err %v", res, err)
+		}
+		if got := a.pendingNames(); !slices.Equal(got, []string{"worktree-agent-1"}) {
+			t.Fatalf("pending %v, want it kept while the branch is checked out", got)
+		}
+	})
+}
+
+// TestRepoPass_UnreadablePendingFileIsIgnored (#2414 failure modes): a
+// pending file that is no regular file is logged once and ignored: its
+// branches stay (as before the file existed) and the pass is no failure.
+func TestRepoPass_UnreadablePendingFileIsIgnored(t *testing.T) {
 	t.Parallel()
 	a := newRepoPassFixture(t)
 	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
-	ageWorktree(t, root, a.clock()) // active as the pass sees it: no candidate
-	a.setPending("worktree-agent-1")
+	a.removeWorktreeByHand(root)
+	if err := os.MkdirAll(a.pendingPath(), 0o700); err != nil { // a directory in its place
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var lines []string
+	a.logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
 
 	if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 || res.RepoFailed != 0 {
 		t.Fatalf("res %+v, err %v", res, err)
 	}
-	if !exists(root) || !a.listsWorktree(root) || !a.branchExists("worktree-agent-1") {
-		t.Fatal("the pending branch's worktree or branch went")
+	if !a.branchExists("worktree-agent-1") {
+		t.Fatal("a branch named only by an unreadable file went")
 	}
-	if got := a.pendingNames(); !slices.Equal(got, []string{"worktree-agent-1"}) {
-		t.Fatalf("pending %v, want the name kept until its worktree settles", got)
-	}
-
-	ageWorktree(t, root, time.Now())
-	if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 1 {
-		t.Fatalf("idle: res %+v, err %v", res, err)
-	}
-	if !a.gone(root) || a.branchExists("worktree-agent-1") || len(a.pendingNames()) != 0 {
-		t.Fatalf("idle: worktree gone %v, branch left %v, pending %v",
-			a.gone(root), a.branchExists("worktree-agent-1"), a.pendingNames())
+	if len(lines) != 1 || !strings.Contains(lines[0], "pending branches are ignored") {
+		t.Fatalf("log %q", lines)
 	}
 }
 
-// TestRepoPass_UnreadablePendingFileIsIgnored (#2414 failure modes): a
-// pending file that holds garbage, or that is no regular file, is logged
-// once and ignored: its branches stay (as before the file existed) and the
-// pass is no failure.
-func TestRepoPass_UnreadablePendingFileIsIgnored(t *testing.T) {
+// TestPending_MalformedLineIsSkipped (#2414 fix round 1): one malformed
+// line is logged and dropped; the file's other entries are replayed.
+func TestPending_MalformedLineIsSkipped(t *testing.T) {
 	t.Parallel()
-	for name, plant := range map[string]func(path string) error{
-		"garbage": func(path string) error {
-			return os.WriteFile(path, []byte("worktree-agent-1\n\x00\xff not a name\n"), 0o600)
-		},
-		"a directory": func(path string) error { return os.Mkdir(path, 0o700) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			a := newRepoPassFixture(t)
-			root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
-			a.removeWorktreeByHand(root)
-			if err := os.MkdirAll(filepath.Dir(a.pendingPath()), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := plant(a.pendingPath()); err != nil {
-				t.Fatal(err)
-			}
-			var mu sync.Mutex
-			var lines []string
-			a.logf = func(format string, args ...any) {
-				mu.Lock()
-				defer mu.Unlock()
-				lines = append(lines, fmt.Sprintf(format, args...))
-			}
+	a := newRepoPassFixture(t)
+	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	good := a.entryOf(root, "worktree-agent-1")
+	a.removeWorktreeByHand(root)
+	if err := os.MkdirAll(filepath.Dir(a.pendingPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "worktree-agent-2\n\x00\xff not an entry\n" + good.line() + "\n.hidden " + good.Tip + " x\n"
+	if err := os.WriteFile(a.pendingPath(), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var lines []string
+	a.logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
 
-			if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 || res.RepoFailed != 0 {
-				t.Fatalf("res %+v, err %v", res, err)
-			}
-			if !a.branchExists("worktree-agent-1") {
-				t.Fatal("a branch named only by an unreadable file went")
-			}
-			if len(lines) != 1 || !strings.Contains(lines[0], "pending branches are ignored") {
-				t.Fatalf("log %q", lines)
-			}
-		})
+	if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 1 || a.branchExists("worktree-agent-1") {
+		t.Fatalf("res %+v, err %v: the well-formed entry was not replayed", res, err)
+	}
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "3 malformed line(s)") }) {
+		t.Fatalf("log %q", lines)
+	}
+	if _, err := os.Lstat(a.pendingPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the malformed lines stay: %v", err)
 	}
 }
 
-// TestPending_FileRoundTrip: the file is one name per line, written whole
-// (no temp file left), read back as written, and removed when empty; the
-// path is the full sha256 of the common dir under cleanup/pending-branches.
+// TestPending_FileRoundTrip: one "<branch> <tip> <root>" line per branch
+// (the last wins), written whole (no temp file left), read back as written
+// — unusual valid names and roots with spaces and newlines included — and
+// removed when empty; the path is the full sha256 of the common dir under
+// cleanup/pending-branches.
 func TestPending_FileRoundTrip(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -215,34 +296,49 @@ func TestPending_FileRoundTrip(t *testing.T) {
 	if got := (AutoDeps{}).pendingFile("/r/.git"); got != "" {
 		t.Fatalf("no state dir: %q", got)
 	}
-	if err := writePending(path, []string{"feat/a", "worktree-agent-1"}); err != nil {
-		t.Fatal(err)
+	tip := strings.Repeat("ab", 20)
+	entries := []pendingEntry{
+		{Branch: "feat/ünïcode", Tip: tip, Root: "/r/.claude/worktrees/a b\nc"},
+		{Branch: "a b@c", Tip: strings.Repeat("0", 64), Root: "/r/x"},
+		{Branch: "release-1.2/x.y", Tip: tip, Root: "/r/y"},
+		{Branch: "foo.lockx", Tip: tip, Root: "/r/z"},
 	}
-	if body, _ := os.ReadFile(path); string(body) != "feat/a\nworktree-agent-1\n" {
-		t.Fatalf("body %q", body)
+	if err := writePending(path, entries); err != nil {
+		t.Fatal(err)
 	}
 	if tmp, _ := filepath.Glob(path + ".tmp-*"); len(tmp) != 0 {
 		t.Fatalf("temp left: %v", tmp)
 	}
-	if got, err := readPending(path); err != nil || !slices.Equal(got, []string{"feat/a", "worktree-agent-1"}) {
-		t.Fatalf("read %v, %v", got, err)
+	if got, skipped, err := readPending(path); err != nil || skipped != 0 || !slices.Equal(got, entries) {
+		t.Fatalf("read %v, %d, %v", got, skipped, err)
+	}
+	moved := pendingEntry{Branch: "foo.lockx", Tip: strings.Repeat("cd", 20), Root: "/r/z"}
+	if got := putPending(slices.Clone(entries), moved); len(got) != 4 || got[3] != moved {
+		t.Fatalf("put %v", got)
 	}
 	if err := writePending(path, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readPending(path); err != nil || got != nil {
+	if got, _, err := readPending(path); err != nil || got != nil {
 		t.Fatalf("after clearing: %v, %v", got, err)
 	}
-	for _, bad := range []string{"-x", "a..b", "a b", "a~1", "a:b", "x.lock", "a@{1}", "/a", "a/", "a\tb"} {
+	for _, bad := range []string{"", "@", "-x", "a..b", "a b", "a~1", "a:b", "a^b", "a?b", "a*b", "a[b", `a\b`,
+		"x.lock", "a.lock/b", ".hidden", "a/.b", "a@{1}", "/a", "a/", "a.", "a//b", "a\tb", "a\x7fb"} {
 		if plausibleBranchName(bad) {
 			t.Errorf("%q passed as a branch name", bad)
+		}
+	}
+	for _, line := range []string{"b " + tip, "b " + tip + " " + "!!", "b xyz " + "L3I", "b " + tip + " cmVs"} {
+		if _, ok := parsePendingLine(line); ok {
+			t.Errorf("%q parsed as an entry", line)
 		}
 	}
 }
 
 // TestPendingSettled: a verdict on the branch, or on its worktree that
-// stayed, settles a name; a stop, a skip, a check that could not be made,
-// a branch still checked out, or no item at all does not.
+// stayed, settles an entry; a stop, a skip, a check that could not be made
+// (the default branch unknown included), a branch still checked out, or no
+// item at all does not.
 func TestPendingSettled(t *testing.T) {
 	t.Parallel()
 	br := func(reason string, done bool) Item {
@@ -272,13 +368,14 @@ func TestPendingSettled(t *testing.T) {
 		"stopped after worktree":  {[]Item{wt("", true), br(ReasonNotAttempted, false)}, false},
 		"worktree not attempted":  {[]Item{wt(ReasonNotAttempted, false), br(ReasonNotAttempted, false)}, false},
 		"check failed":            {[]Item{br(ReasonCheckFailed, false)}, false},
+		"default branch unknown":  {[]Item{br(ReasonDefaultBranchUnknown, false)}, false},
 		"stopped":                 {[]Item{stopped}, false},
 		"still checked out":       {[]Item{br(ReasonCheckedOut, false)}, false},
 		"not in this evaluation":  {nil, false},
 		"worktree not selected":   {[]Item{wt(ReasonNotSelected, false)}, false},
 		"worktree check failed":   {[]Item{wt(ReasonCheckFailed, false), br("", false)}, false},
 		"worktree session in it":  {[]Item{wt(ReasonSessionInIt, false)}, true},
-		"moved since the check":   {[]Item{br(ReasonMoved, false)}, true},
+		"moved since the record":  {[]Item{br(ReasonMoved, false)}, true},
 		"refused by git":          {[]Item{br(ReasonGitRefused, false)}, true},
 		"no commit of its own":    {[]Item{br(ReasonCreatedUnknown, false)}, true},
 		"the default branch":      {[]Item{br(ReasonDefaultBranch, false)}, true},
@@ -287,5 +384,44 @@ func TestPendingSettled(t *testing.T) {
 		if got := pendingSettled("b", c.items); got != c.want {
 			t.Errorf("%s: settled %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// TestPendingEvidence_CouldNotTellIsNoVerdict (#2414 fix round 1): when
+// git cannot say whether a pending branch is merged with a commit of its
+// own, or the default branch is unknown, the rule errs (check_failed,
+// which keeps the entry) instead of keeping it as a verdict.
+func TestPendingEvidence_CouldNotTellIsNoVerdict(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	e := a.entryOf(root, "worktree-agent-1")
+	a.removeWorktreeByHand(root)
+	r := Request{Sweep: true, WorkbenchID: testWorkbench, repoPass: true, folder: a.repo, allOwners: true,
+		onlyRoots: map[string]bool{}, pendingBranches: map[string]pendingEntry{e.Branch: e}}
+	b, err := newBuilder(context.Background(), a.deps(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := branchRef{Name: e.Branch, Sha: e.Tip}
+	if reason, _, err := catchPendingEvidence(context.Background(), b, br); err != nil || reason != "" {
+		t.Fatalf("readable: reason %q, err %v", reason, err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := catchPendingEvidence(cancelled, b, br); !errors.Is(err, errMergeUnknown) {
+		t.Fatalf("cancelled: err %v", err)
+	}
+	b.repo.git.run = failGitOn()
+	if _, _, err := catchPendingEvidence(context.Background(), b, br); !errors.Is(err, errMergeUnknown) {
+		t.Fatalf("git failing: err %v", err)
+	}
+	b.repo.defaultBranch = ""
+	if _, _, err := catchPendingEvidence(context.Background(), b, br); !errors.Is(err, errMergeUnknown) {
+		t.Fatalf("no default branch: err %v", err)
+	}
+	it := b.evaluateBranch(context.Background(), br)
+	if it.Action != ActionKeep || pendingSettled(e.Branch, []Item{it}) {
+		t.Fatalf("an unknown default branch settled the entry: %+v", it)
 	}
 }

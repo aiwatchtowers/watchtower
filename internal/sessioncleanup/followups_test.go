@@ -108,6 +108,149 @@ func TestRepoPass_LiveOwnersReadOncePerPass(t *testing.T) {
 	if reads := a.store.ownersReads; reads != rechecks+2+1 {
 		t.Fatalf("owners read %d times for %d re-checks, want %d (liveClear once)", reads, rechecks, rechecks+3)
 	}
+	// Fix round 1: and one scoped lookup of each root right before its removal.
+	if a.store.ownersOfReads != len(roots) {
+		t.Fatalf("scoped owner lookups %d, want %d", a.store.ownersOfReads, len(roots))
+	}
+}
+
+// TestRepoPass_OwnerRecordedMidPassKeepsTheTree (#2414 fix round 1): a
+// live session that recorded the tree after the pass first read the
+// ledger is found by the scoped lookup right before the removal: the tree
+// stays. The pass's own read only ever adds owners.
+func TestRepoPass_OwnerRecordedMidPassKeepsTheTree(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	a.store.activity = []SessionActivity{{ID: 31, WorkbenchID: 99, AgentCwd: filepath.Join(a.base, "elsewhere")}}
+	a.live = map[int64]bool{31: true}
+	a.store.recordedLater = map[string][]int64{root: {31}}
+
+	if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !exists(root) || !a.listsWorktree(root) || !a.branchExists("worktree-agent-1") {
+		t.Fatal("a tree a live session recorded mid-pass went")
+	}
+}
+
+// TestPassRotation_StartsAfterTheLastKeyEvenWhenItLeft (#2414 fix round
+// 1): the pass goes in key order from the first key after the last one
+// reached, whether or not that one is still listed, wrapping around.
+func TestPassRotation_StartsAfterTheLastKeyEvenWhenItLeft(t *testing.T) {
+	t.Parallel()
+	repos := []passRepo{{key: "/d"}, {key: "/a"}, {key: "/c"}}
+	keys := func(rs []passRepo) []string {
+		var out []string
+		for _, r := range rs {
+			out = append(out, r.key)
+		}
+		return out
+	}
+	for last, want := range map[string][]string{
+		"": {"/a", "/c", "/d"}, "/a": {"/c", "/d", "/a"}, "/b": {"/c", "/d", "/a"}, "/d": {"/a", "/c", "/d"},
+		"/z": {"/a", "/c", "/d"},
+	} {
+		pr := &PassRotation{last: last}
+		if got := keys(pr.order(repos)); !slices.Equal(got, want) {
+			t.Errorf("after %q: %v, want %v", last, got, want)
+		}
+	}
+	if got := keys((*PassRotation)(nil).order(repos)); !slices.Equal(got, []string{"/d", "/a", "/c"}) {
+		t.Errorf("no rotation: %v", got)
+	}
+}
+
+// TestReadLocksBefore_OnlyAMissingDirIsNoLock (#2414 fix round 1): no
+// worktrees dir means no lock to judge; one that cannot be read is an
+// error, so the repository is not evaluated.
+func TestReadLocksBefore_OnlyAMissingDirIsNoLock(t *testing.T) {
+	t.Parallel()
+	common := t.TempDir()
+	if got, err := readLocksBefore(common); err != nil || len(got) != 0 {
+		t.Fatalf("missing: %v, %v", got, err)
+	}
+	base := filepath.Join(common, "worktrees")
+	if err := os.Mkdir(base, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(base, 0o755) })
+	if _, err := os.ReadDir(base); err == nil {
+		t.Skip("an unreadable dir reads here (running as root?)")
+	}
+	if _, err := readLocksBefore(common); err == nil {
+		t.Fatal("an unreadable worktrees dir read as no lock")
+	}
+}
+
+// TestApply_EvaluatedRepositoryMustBeTheLockedOne (#2414 fix round 1):
+// a folder that resolves as before the lock wait but leads to another
+// repository after it (its directory swapped for another repository's
+// worktree) fails closed, nothing removed.
+func TestApply_EvaluatedRepositoryMustBeTheLockedOne(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	mine := f.pushedWork("wt-a", "feat/a")
+	f.record(mine, "feat/a")
+	other := f.otherRepo("other")
+	theirs := f.pushedWorkIn(other, "wt-b", "feat/b")
+	aside := filepath.Join(f.base, "aside")
+	d := f.deps()
+	d.Lock = func(context.Context, string) (func(), error) {
+		if err := os.Rename(f.repo, aside); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(theirs, f.repo); err != nil {
+			t.Error(err)
+		}
+		return func() {}, nil
+	}
+	_, err := Apply(context.Background(), d, Request{SessionID: testSession, WorkbenchID: testWorkbench}, nil)
+	if !errors.Is(err, errRepositoryMoved) {
+		t.Fatalf("err %v", err)
+	}
+	if !exists(mine) || !exists(f.repo) {
+		t.Fatal("removed something in the swapped repository")
+	}
+	if out := gitIn(t, other, "for-each-ref", "--format=%(refname)", "refs/heads/feat/b"); out == "" {
+		t.Fatal("the other repository's branch went")
+	}
+}
+
+// TestSweep_MovedFolderOfSeveralIsSkippedWithANote (#2414 item 6, fix
+// round 1): in a sweep of several folders, one that moved while the apply
+// waited for the locks is left out with a note, the rest evaluated.
+func TestSweep_MovedFolderOfSeveralIsSkippedWithANote(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other, third := f.otherRepo("other"), f.otherRepo("third")
+	link := filepath.Join(f.base, "link")
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	f.store.bench = []string{f.repo, link}
+	mine := f.pushedWork("wt-a", "feat/a")
+	var once sync.Once
+	d := f.deps()
+	d.Lock = func(context.Context, string) (func(), error) {
+		once.Do(func() {
+			if err := os.Remove(link); err != nil {
+				t.Error(err)
+			}
+			if err := os.Symlink(third, link); err != nil {
+				t.Error(err)
+			}
+		})
+		return func() {}, nil
+	}
+	res, err := Apply(context.Background(), d, Request{Sweep: true, WorkbenchID: testWorkbench},
+		[]string{"worktree:" + mine})
+	if err != nil {
+		t.Fatalf("the whole sweep failed: %v", err)
+	}
+	if !slices.ContainsFunc(res.Notes, func(n string) bool { return strings.Contains(n, "the folder moved while waiting") }) {
+		t.Fatalf("notes %q", res.Notes)
+	}
 }
 
 // TestLiveClear_OwnersReadOncePerApplier: one pass's liveClear reads the

@@ -126,7 +126,11 @@ type Request struct {
 	// the evaluation's only candidates (with onlyRoots empty: no worktree),
 	// each also needing catchPendingEvidence, and deleted with no worktree
 	// removed in the same apply.
-	pendingBranches []string
+	pendingBranches map[string]pendingEntry
+	// recordPending, in the repository pass's batches, records a branch
+	// that is to go with its worktree right before that worktree's removal
+	// (applier.notePending, pending.go); nil = nothing recorded.
+	recordPending func(pendingEntry)
 	// passOwners, in the repository pass, is the ledger's owners liveClear
 	// reads once per repository pass; nil = read at each call.
 	passOwners *passOwners
@@ -244,6 +248,12 @@ func newBuilder(ctx context.Context, d Deps, r Request) (*builder, error) {
 	}
 	if r.repoKey != "" && b.repo.commonDir != r.repoKey {
 		return nil, fmt.Errorf("%w: %s, not %s", errRepositoryMoved, b.repo.commonDir, r.repoKey)
+	}
+	if sc := r.scope; sc != nil && len(sc.locked) > 0 && !slices.Contains(sc.locked, b.repo.commonDir) {
+		// The folder resolves as before the lock wait, yet leads to another
+		// repository than any whose lock was taken (#2414): fail closed.
+		return nil, fmt.Errorf("%w: %s, not one of %s", errRepositoryMoved, b.repo.commonDir,
+			strings.Join(sc.locked, ", "))
 	}
 	return b, b.loadFacts(ctx)
 }
@@ -855,7 +865,7 @@ func (b *builder) branchCandidates(worktreeItems []Item) []string {
 	set := map[string]bool{}
 	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
 		// The pending phase: the names its file still holds, nothing else.
-		for _, name := range b.req.pendingBranches {
+		for name := range b.req.pendingBranches {
 			set[name] = true
 		}
 		return sortedKeys(set)

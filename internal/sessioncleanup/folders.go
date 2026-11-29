@@ -78,7 +78,10 @@ func sweepBuilders(ctx context.Context, d Deps, r Request) ([]*builder, error) {
 	for _, f := range folders {
 		folder, err := r.scope.resolveLocked(f)
 		if err != nil {
-			return nil, err
+			// Moved during the lock wait: like a folder whose repository
+			// could not be told, skipped with a note (#2414 item 6).
+			notes = append(notes, fmt.Sprintf("%s: not cleaned up: %v", f, err))
+			continue
 		}
 		if note, ok := r.scope.unlockedNote(folder); ok {
 			notes = append(notes, note) // its lock is not held: never evaluated
@@ -91,6 +94,10 @@ func sweepBuilders(ctx context.Context, d Deps, r Request) ([]*builder, error) {
 		sub := r
 		sub.folder, sub.keyFolder = folder, folder
 		b, err := newBuilder(ctx, d, sub)
+		if errors.Is(err, errRepositoryMoved) {
+			notes = append(notes, fmt.Sprintf("%s: not cleaned up: %v", folder, err))
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

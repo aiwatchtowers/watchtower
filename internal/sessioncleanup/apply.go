@@ -272,10 +272,17 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 	// Each folder as it resolves before the wait: the evaluation after it
 	// checks it still does (resolveLocked).
 	r.scope.resolved = map[string]string{}
+	resolved := make([]string, 0, len(folders))
 	for _, f := range folders {
+		if f == "" {
+			continue
+		}
 		r.scope.resolved[f] = resolvePath(f)
+		resolved = append(resolved, r.scope.resolved[f])
 	}
-	keys, unlocked := lockKeys(ctx, d, folders)
+	// The keys come from those same resolutions; every evaluation then
+	// checks its repository is one of the locked ones (newBuilder).
+	keys, unlocked := keysOfResolved(ctx, d, resolved)
 	// A folder whose repository could not be told is never evaluated: its
 	// lock is not held. A sweep of several folders leaves it out with a
 	// note; anywhere else the apply fails, nothing done.
@@ -305,6 +312,18 @@ func lockRepositories(ctx context.Context, d Deps, r Request) (func(), error) {
 // git cannot tell gives no key and is returned in unlocked with its note
 // (fail closed: lockRepositories keeps it out of the evaluation).
 func lockKeys(ctx context.Context, d Deps, folders []string) (keys []string, unlocked map[string]string) {
+	var resolved []string
+	for _, f := range folders {
+		if f != "" {
+			resolved = append(resolved, resolvePath(f))
+		}
+	}
+	return keysOfResolved(ctx, d, resolved)
+}
+
+// keysOfResolved is lockKeys over folders already symlink-resolved: each
+// is used as given, never resolved again.
+func keysOfResolved(ctx context.Context, d Deps, folders []string) (keys []string, unlocked map[string]string) {
 	bin, ok := d.Git.GitBinary()
 	if !ok {
 		return nil, nil
@@ -312,11 +331,7 @@ func lockKeys(ctx context.Context, d Deps, folders []string) (keys []string, unl
 	g := gitCmd{run: d.Git, bin: bin}
 	seen := map[string]bool{}
 	unlocked = map[string]string{}
-	for _, f := range folders {
-		if f == "" {
-			continue
-		}
-		folder := resolvePath(f)
+	for _, folder := range folders {
 		if note := unsweptNote(folder); note != "" {
 			unlocked[folder] = note
 			continue
@@ -490,6 +505,22 @@ func (a *applier) act(ctx context.Context, i int) {
 		// A process is stopped only by its worktree's removal
 		// (clearOrphans); on its own it is never signalled.
 		keepItem(it, ReasonNotAttempted, "a process is stopped only with its worktree")
+	}
+}
+
+// notePending records, in the repository pass, the branch that is to go
+// with it — its branch item selected for removal — right before the
+// worktree's removal (#2414 item 1): a stop between the two leaves the
+// entry for the next pass.
+func (a *applier) notePending(it *Item, root string) {
+	if a.req.recordPending == nil || it.Branch == "" {
+		return
+	}
+	for _, br := range a.items {
+		if br.Kind == KindBranch && br.Name == it.Branch && br.Action == ActionRemove {
+			a.req.recordPending(pendingEntry{Branch: it.Branch, Tip: a.tips[it.Branch], Root: root})
+			return
+		}
 	}
 }
 

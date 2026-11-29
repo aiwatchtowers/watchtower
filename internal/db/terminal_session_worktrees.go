@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -207,6 +208,41 @@ func (db *DB) SessionWorktreeOwners(ctx context.Context) (map[string][]int64, er
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading session worktree owners: %w", err)
+	}
+	return out, nil
+}
+
+// SessionWorktreeOwnersOf are the sessions, of any workbench, that
+// recorded any of roots (spelled exactly as stored), ascending and
+// distinct; nil for none. The repository pass reads it right before each
+// removal and build delete (#2414): one indexed lookup
+// (terminal_session_worktrees_root_idx) instead of the whole ledger.
+// Rows marked for deletion count, as in SessionWorktreeOwners.
+func (db *DB) SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(roots))
+	for i, r := range roots {
+		args[i] = r
+	}
+	q := `SELECT DISTINCT session_id FROM terminal_session_worktrees WHERE root IN (?` +
+		strings.Repeat(", ?", len(roots)-1) + `) ORDER BY session_id`
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
 	}
 	return out, nil
 }

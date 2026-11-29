@@ -147,6 +147,33 @@ func TestSessionWorktreeOwners_EveryWorkbench(t *testing.T) {
 	}
 }
 
+// TestSessionWorktreeOwnersOf_ScopedToTheRoots (#2414): the owners of the
+// named roots only, each session once, of any workbench.
+func TestSessionWorktreeOwnersOf_ScopedToTheRoots(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	a := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", agentStateUUID)
+	b := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", "1b6c1f7e-3c2a-4d5e-9f10-2a3b4c5d6e7f")
+	for _, r := range []struct {
+		id           int64
+		root, branch string
+	}{{a, "/tmp/example/wt", "feat/x"}, {a, "/tmp/example/wt/", "feat/y"}, {b, "/tmp/example/other", ""}} {
+		if _, err := d.RecordSessionWorktree(ctx, nil, r.id, r.root, r.branch, ledgerAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := d.SessionWorktreeOwnersOf(ctx, []string{"/tmp/example/wt", "/tmp/example/wt/"})
+	if err != nil || len(got) != 1 || got[0] != a {
+		t.Fatalf("owners = %v, %v, want [%d]", got, err, a)
+	}
+	if got, err := d.SessionWorktreeOwnersOf(ctx, []string{"/tmp/example/none"}); err != nil || got != nil {
+		t.Fatalf("none: %v, %v", got, err)
+	}
+	if got, err := d.SessionWorktreeOwnersOf(ctx, nil); err != nil || got != nil {
+		t.Fatalf("no roots: %v, %v", got, err)
+	}
+}
+
 func TestSaveCleanupResult_WritesOnlyItsRow(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)

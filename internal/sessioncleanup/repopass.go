@@ -101,9 +101,9 @@ type PassRotation struct {
 	last string // the git common dir of the last repository reached
 }
 
-// order is repos starting right after the last one reached, wrapping
-// around; as given with no rotation, nothing reached yet, or a last one
-// no longer listed.
+// order is repos sorted by key, starting at the first key after the last
+// one reached — whether or not that one is still listed — and wrapping
+// around; as given with no rotation.
 func (pr *PassRotation) order(repos []passRepo) []passRepo {
 	if pr == nil {
 		return repos
@@ -111,11 +111,15 @@ func (pr *PassRotation) order(repos []passRepo) []passRepo {
 	pr.mu.Lock()
 	last := pr.last
 	pr.mu.Unlock()
-	i := slices.IndexFunc(repos, func(rp passRepo) bool { return rp.key == last })
-	if i < 0 {
-		return repos
+	sorted := slices.SortedFunc(slices.Values(repos), func(x, y passRepo) int { return strings.Compare(x.key, y.key) })
+	i := 0
+	if last != "" {
+		i = slices.IndexFunc(sorted, func(rp passRepo) bool { return rp.key > last })
+		if i < 0 {
+			i = 0
+		}
 	}
-	return slices.Concat(repos[i+1:], repos[:i+1])
+	return slices.Concat(sorted[i:], sorted[:i])
 }
 
 // reached notes that the pass got to the repository keyed key.
@@ -267,7 +271,7 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 	r := Request{Sweep: true, WorkbenchID: rp.workbenchID, LiveSessions: live, NoSize: true, NoTerminate: true,
 		PruneBuilds: true, repoPass: true, folder: rp.folder, allOwners: true, liveNow: ad.liveIDs,
 		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key}},
-		passOwners: &st.owners}
+		passOwners: &st.owners, recordPending: func(e pendingEntry) { ad.addPending(rp, e) }}
 	var pending []Item
 	if !st.measured {
 		// An interrupted unlock is undone first, under a short hold of the
@@ -331,12 +335,11 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 	only := passSelection(p.Items, roots, sweepBatch-st.removed)
 	a := newApplier(b, p, only)
 	if len(only) > 0 {
-		// The branches to go with their worktrees are pending until their
-		// items settle: a stop between a worktree and its branch leaves the
-		// name for the next pass (#2414 item 1).
-		ad.addPending(rp, p.Items, only)
 		a.run(ctx)
 	}
+	// A branch recorded right before its worktree's removal stays pending
+	// until its items settle: a stop between the two leaves it for the next
+	// pass (#2414 item 1).
 	ad.settlePending(rp, a.items)
 	a.pruneBuilds(ctx)
 	for _, it := range a.items {
@@ -567,18 +570,21 @@ func (a *applier) liveClear(ctx context.Context, root string) error {
 	return nil
 }
 
-// passOwners are the ledger's owners (SessionWorktreeOwners) as liveClear
-// reads them, once per repository pass (#2414 item 3): on first use, each
-// root keyed as stored and as resolved. A read that fails is not kept (the
-// pass stops on it). The ledger is only one of liveClear's signs: a live
-// session's working directory and row are read afresh every time, and
-// every re-check reads the owners anew (loadOwners).
+// passOwners are the ledger's owners (SessionWorktreeOwners) as one
+// repository pass first read them (#2414 item 3): once, on first use, each
+// root keyed as stored and as resolved, with the stored spellings of each
+// resolved root. The read only adds: right before every destructive step
+// liveClear also looks up the root afresh (SessionWorktreeOwnersOf, over
+// its spellings), so an owner recorded since the first read still holds
+// the tree. A read that fails is not kept (the pass stops on it).
 type passOwners struct {
-	mu     sync.Mutex
-	byRoot map[string][]int64 // nil = not read yet
+	mu        sync.Mutex
+	byRoot    map[string][]int64  // nil = not read yet
+	spellings map[string][]string // resolved root -> the roots as stored
 }
 
-// of are the sessions the ledger says recorded root.
+// of are the sessions that recorded root: the pass's first read of the
+// ledger and a fresh lookup of root's spellings, together.
 func (o *passOwners) of(ctx context.Context, d Deps, root string) ([]int64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -587,15 +593,27 @@ func (o *passOwners) of(ctx context.Context, d Deps, root string) ([]int64, erro
 		if err != nil {
 			return nil, err //nolint:wrapcheck // liveClear names the read
 		}
-		o.byRoot = map[string][]int64{}
+		o.byRoot, o.spellings = map[string][]int64{}, map[string][]string{}
 		for r, ids := range ledger {
 			o.byRoot[r] = append(o.byRoot[r], ids...)
-			if res := resolvePath(r); res != r {
+			res := resolvePath(r)
+			if res != r {
 				o.byRoot[res] = append(o.byRoot[res], ids...)
 			}
+			o.spellings[res] = append(o.spellings[res], r)
 		}
 	}
-	return o.byRoot[root], nil
+	spellings := []string{root, root + "/"}
+	for _, sp := range o.spellings[root] {
+		if !slices.Contains(spellings, sp) {
+			spellings = append(spellings, sp)
+		}
+	}
+	fresh, err := d.DB.SessionWorktreeOwnersOf(ctx, spellings)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // liveClear names the read
+	}
+	return slices.Concat(o.byRoot[root], fresh), nil
 }
 
 // itemFailed: the item records a failure — an error, a build folder's, or
