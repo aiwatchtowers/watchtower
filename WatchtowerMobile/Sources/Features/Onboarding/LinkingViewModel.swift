@@ -113,7 +113,7 @@ final class LinkingViewModel {
     /// The relay's account ops; the upgrade from iCloud (`RelayUpgrader`, through `AppRoot`) uses them too.
     @ObservationIgnored let relay: any RelayLinkOps
     /// The code a failure's Try Again, or its Subscribe once paying, opens again (`LinkFailure.keepsCode`).
-    @ObservationIgnored private var retryCode: URL?
+    @ObservationIgnored private(set) var retryCode: URL?
     /// The code the inline slots screen goes on with after a removal.
     @ObservationIgnored private var slotsCode: RelayCode?
     /// Hubs whose link is ending (an unlink, a removal, the account

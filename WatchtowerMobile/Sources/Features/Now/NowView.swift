@@ -110,14 +110,7 @@ struct NowView: View {
             }
             .refreshable { await env.refresh(.pull) }
             .sheet(isPresented: $showsSubscription) {
-                NavigationStack {
-                    RelaySubscriptionView()
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button(RelayBannerModel.sheetClose) { showsSubscription = false }
-                            }
-                        }
-                }
+                RelaySubscriptionSheet { showsSubscription = false }
             }
         }
     }

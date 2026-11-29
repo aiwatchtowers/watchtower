@@ -40,6 +40,8 @@ public actor HostedRelayClient {
     private var token: String?
     /// The login in flight, shared by every caller that needs a session meanwhile.
     private var loginTask: Task<String, any Error>?
+    /// The register in flight, shared the same way; cleared on the actor when it ends.
+    private var registerTask: Task<String, any Error>?
     public private(set) var accountID: String?
 
     public init(
@@ -78,8 +80,19 @@ public actor HostedRelayClient {
 
     /// Registers the device (idempotent; also a re-register): `challenge{REGISTER}`,
     /// a fresh App Attest attestation and an Ed25519 signature over the register
-    /// `clientDataHash`, then `register`. Keeps the phone's account id.
+    /// `clientDataHash`, then `register`. Keeps the phone's account id. Concurrent callers (the link flow's account
+    /// read, an account press, a transport's start) share the register in flight, so App Attest attests once (#2488).
     public func register() async throws -> String {
+        if let registerTask { return try await registerTask.value }
+        let task = Task {
+            defer { self.registerTask = nil }
+            return try await self.registerOnce()
+        }
+        registerTask = task
+        return try await task.value
+    }
+
+    private func registerOnce() async throws -> String {
         guard attestor.isSupported else { throw HostedRelayError.attestation(.notSupported) }
         let nonce = try await challengeNonce(purpose: .register)
         let hash = RelayAuthMessages.registerClientDataHash(nonce: nonce, authPub: signer.publicKey, origin: origin)

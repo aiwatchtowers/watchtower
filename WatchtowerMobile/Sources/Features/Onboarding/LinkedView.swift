@@ -18,24 +18,17 @@ struct LinkedView: View {
     }
 }
 
-/// Why the scan did not link, with a new scan when one can help, and Subscribe when Relay would link this code
-/// (#2488): once the purchase is done the sheet closes and the kept code opens again.
+/// Why the scan did not link, with a new scan when one can help, and Subscribe when Relay would lift the refusal and
+/// the code is kept (#2488): the kept code opens again once the account center says this phone pays
+/// (`LinkingViewModel.followSubscription`), whether or not the sheet is still open.
 struct LinkFailureView: View {
     @Environment(LinkingViewModel.self) private var linking
     @Environment(AppEnvironment.self) private var env
     let failure: LinkFailure
-    /// Subscribe shown whatever the build (the screenshot tour's frames, whose environment has no relay).
-    private let showsSubscribeAnyway: Bool
     @State private var showsSubscription = false
 
-    init(failure: LinkFailure, showsSubscribeAnyway: Bool = false) {
-        self.failure = failure
-        self.showsSubscribeAnyway = showsSubscribeAnyway
-    }
-
     private var offersSubscribe: Bool {
-        showsSubscribeAnyway
-            || failure.offersSubscribe(relay: env.relay.availability, hasAccountCenter: env.relayAccount != nil)
+        linking.offersSubscribe(hasAccountCenter: env.relayAccount != nil)
     }
 
     var body: some View {
@@ -71,21 +64,7 @@ struct LinkFailureView: View {
             .buttonStyle(SecondaryActionStyle())
         }
         .sheet(isPresented: $showsSubscription) {
-            NavigationStack {
-                RelaySubscriptionView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(RelayBannerModel.sheetClose) { showsSubscription = false }
-                        }
-                    }
-            }
-        }
-        // Bought, or a restore that found the subscription: the route now reads paying. Any other state (cancelled,
-        // pending, refused, not confirmed) leaves the refusal and its Subscribe.
-        .onChange(of: env.relayAccount?.purchase) { _, purchase in
-            guard showsSubscription, LinkFailure.retriesAfter(purchase) else { return }
-            showsSubscription = false
-            Task { await linking.retryFailedCode() }
+            RelaySubscriptionSheet { showsSubscription = false }
         }
     }
 
@@ -99,7 +78,8 @@ struct LinkFailureView: View {
 }
 
 /// An icon in its tone, a title, an optional detail line under it, and the
-/// actions at the bottom.
+/// actions at the bottom. Text that does not fit (the largest Dynamic Type
+/// sizes on a small iPhone) scrolls instead of being cut.
 private struct LinkOutcomeLayout<Actions: View>: View {
     let systemImage: String
     var tone: PhoneTone = .secondary
@@ -108,8 +88,17 @@ private struct LinkOutcomeLayout<Actions: View>: View {
     @ViewBuilder let actions: Actions
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            content(spaced: true)
+            ScrollView {
+                content(spaced: false)
+            }
+        }
+    }
+
+    private func content(spaced: Bool) -> some View {
         VStack(spacing: Spacing.page) {
-            Spacer()
+            if spaced { Spacer() }
             Image(systemName: systemImage)
                 .font(.system(size: PhoneMetrics.outcomeSymbol))
                 .foregroundStyle(tone.color)
@@ -117,13 +106,15 @@ private struct LinkOutcomeLayout<Actions: View>: View {
                 Text(title)
                     .font(TypeScale.screenTitle)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let detail {
                     Text(detail)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer()
+            if spaced { Spacer() }
             VStack(spacing: Spacing.medium) {
                 actions
             }

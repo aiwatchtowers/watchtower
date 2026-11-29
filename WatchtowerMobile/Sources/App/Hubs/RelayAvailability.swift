@@ -175,7 +175,8 @@ struct HostedRelayLinkOps: RelayLinkOps {
 
     /// The account read, after this phone's registration (#2488): a phone that never registered (no Settings press,
     /// no hub on Relay yet) would be refused at the read's login. `HostedRelayAccount.accountID()` registers once and
-    /// is a no-op once the account id is stored; its failure is thrown as `RelayRegistrationFailed`.
+    /// is a no-op once the account id is known, and joins a register in flight (`HostedRelayClient.register`); its
+    /// failure is thrown as `RelayRegistrationFailed`.
     func accountState() async throws -> (paying: Bool, macs: [String]) {
         try await register()
         return try await pairing().accountState()
@@ -188,6 +189,7 @@ struct HostedRelayLinkOps: RelayLinkOps {
         } catch {
             let refusal: HostedRelayPairing.Refusal = switch error as? RelaySubmitRefusal {
             case .updateRequired?: .updateRequired
+            case let .attestationBackoff(until)?: .attestationBackoff(until: until)
             default: .unreachable
             }
             throw RelayRegistrationFailed(refusal: refusal)

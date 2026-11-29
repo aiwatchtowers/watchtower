@@ -125,6 +125,7 @@
 		464D3D47D6D5457910F08763 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4EF0E3D3509281E6EB30B918 /* Assets.xcassets */; };
 		46A5780712E8154F7DC024D1 /* RelayAccountCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A200E0C0E91AC3826112E9 /* RelayAccountCenter.swift */; };
 		46E258EE2C1E84B92A1CB9B5 /* MobileTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B65C9C102B9642AC8CD236F /* MobileTestSupport.swift */; };
+		4756F4B7F6996DEC4A48678C /* LinkingViewModel+Subscribe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D7BED53DD782AA447ED968E /* LinkingViewModel+Subscribe.swift */; };
 		4775CC25932238F3DE9B47AE /* ChatWire in Frameworks */ = {isa = PBXBuildFile; productRef = CDCED5117AB558FB2DD9D223 /* ChatWire */; };
 		48392D5CA7D3AC046F4512CF /* ChatsCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47501182E29F6E1346D89BB2 /* ChatsCenter.swift */; };
 		49581B2DB8F7B23814B73BBA /* MacsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACB75AFB86CD8FA28BE4C1B3 /* MacsView.swift */; };
@@ -517,6 +518,7 @@
 		3BDA9266AD378B28E6BD60E4 /* AlertSubscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertSubscriptionTests.swift; sourceTree = "<group>"; };
 		3CE2AFF40128A95677A48428 /* SessionStartModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStartModels.swift; sourceTree = "<group>"; };
 		3D6F6F3D895505750B9F5892 /* DemoSeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoSeed.swift; sourceTree = "<group>"; };
+		3D7BED53DD782AA447ED968E /* LinkingViewModel+Subscribe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LinkingViewModel+Subscribe.swift"; sourceTree = "<group>"; };
 		3D9BD2D3D252DAA71D12ABD1 /* PromotedLinkResumer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromotedLinkResumer.swift; sourceTree = "<group>"; };
 		3E0130D4D7506019B5820AB5 /* RootTabTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabTests.swift; sourceTree = "<group>"; };
 		3E272C52F34A18EFF89EE9BC /* BoardTargetDetailModel+Thread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BoardTargetDetailModel+Thread.swift"; sourceTree = "<group>"; };
@@ -1071,6 +1073,7 @@
 				FA4C19BC528865AFEB075299 /* LinkedView.swift */,
 				004FC7832564F980605115E3 /* LinkFailure.swift */,
 				5B5B699BB78B091C005BF279 /* LinkingViewModel.swift */,
+				3D7BED53DD782AA447ED968E /* LinkingViewModel+Subscribe.swift */,
 				5874A63A0C325EAE95BA10DE /* LinkNotice.swift */,
 				4FF1DEE60B1E5462B1C74622 /* LinkRoutePolicy.swift */,
 				8D4AE5C921A6AC94DFAB6997 /* LinkSeams.swift */,
@@ -1751,6 +1754,7 @@
 				C161807B04E6D17A004BB0E6 /* LinkSteps.swift in Sources */,
 				04CDA58818884C7346F878B0 /* LinkStore.swift in Sources */,
 				C24C943474F92F1DFEDE5164 /* LinkedView.swift in Sources */,
+				4756F4B7F6996DEC4A48678C /* LinkingViewModel+Subscribe.swift in Sources */,
 				EC0F4A463518D23CE682829B /* LinkingViewModel.swift in Sources */,
 				2DBC73EB92D6356CAEC0E1DE /* MacDetailView.swift in Sources */,
 				14D352F80A2A820FE5300FDC /* MacNotShowingView.swift in Sources */,

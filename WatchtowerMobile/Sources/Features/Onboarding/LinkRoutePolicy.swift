@@ -27,6 +27,7 @@ typealias RelayAccountAnswer = (paying: Bool, macs: [String])
 /// | offers Relay | available | yes | `.relay` (also for a hub on iCloud) |
 /// | offers Relay | available | none (unreachable, backoff), device entitled | `.refuse(.relayUnreachable)` |
 /// | hub on iCloud | available | none (a failed registration included, even one asking for an update), device not entitled | `.cloudKit` |
+/// | hub on iCloud | available | a registration asking for an update, device entitled | `.refuse(.updateApp)` |
 /// | offers Relay | available | `.updateRequired` (on a hub on iCloud: of the read, not of the registration) | `.refuse(.updateApp)` |
 /// | hub on iCloud, no `relay_switch` (an older Mac) | any | not asked | `.cloudKit` |
 /// | hub on iCloud | off, or not paying | — | `.cloudKit` |
@@ -77,7 +78,8 @@ enum LinkRoutePolicy {
             case .success, .failure(.refused(.notPaying)): return .cloudKit
             case .failure(.refused(.updateRequired)): return .refuse(.updateApp)
             // A registration that failed (an update asked for included) is a read without an answer: the free
-            // iCloud path stays open (#2488).
+            // iCloud path stays open (#2488); a phone that pays is told what stops it.
+            case .failure(.notRegistered(.updateRequired)): return await entitled() ? .refuse(.updateApp) : .cloudKit
             case .failure: return await entitled() ? .refuse(.relayUnreachable) : .cloudKit
             }
         }
@@ -145,7 +147,8 @@ enum LinkRoutePolicy {
 }
 
 /// The phone's registration on the relay, run once before its first account read, failed with `refusal`
-/// (`.updateRequired` when App Attest or the relay asks for an update, else `.unreachable`).
+/// (`.updateRequired` when App Attest or the relay asks for an update, `.attestationBackoff` with its end, else
+/// `.unreachable`). Routing unwraps it (`LinkRoutePolicy.account`); every other reader of the account maps `refusal`.
 struct RelayRegistrationFailed: Error {
     let refusal: HostedRelayPairing.Refusal
 }

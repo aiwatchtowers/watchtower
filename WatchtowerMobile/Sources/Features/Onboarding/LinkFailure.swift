@@ -66,14 +66,19 @@ enum LinkFailure: Equatable {
         }
     }
 
-    /// The failure screen's hint: with Subscribe on it, a relay-only hub's says how to link (#2488); a dark build keeps
-    /// `hint`, as it has no Subscribe.
+    /// The failure screen's hint: with Subscribe on it, a refusal a subscription lifts says how to link (#2488); a
+    /// dark build keeps `hint`, as it has no Subscribe.
     func hint(offersSubscribe: Bool) -> String? {
-        if offersSubscribe, case .needsRelay = self { return Self.needsRelaySubscribeHint }
-        return hint
+        guard offersSubscribe else { return hint }
+        switch self {
+        case .needsRelay: return Self.needsRelaySubscribeHint
+        case .macOnRelay: return Self.macOnRelaySubscribeHint
+        default: return hint
+        }
     }
 
     static let needsRelaySubscribeHint = "Subscribe to Relay on this iPhone to link it, or turn on iCloud on the tower"
+    static let macOnRelaySubscribeHint = "Subscribe to Relay on this iPhone to link it, or link it when the tower is back on iCloud."
 
     /// One line, "title — hint", for any reader other than the failure
     /// screen; signIn, updateApp and updateMac keep their earlier text.
@@ -100,23 +105,16 @@ enum LinkFailure: Equatable {
         return nil
     }
 
-    /// The refusal's **Subscribe** (#2488): a Relay subscription would link this code. Shown only while the relay is
-    /// available and the app has the Relay account center (`AppEnvironment.relayAccount`); dark builds have neither.
-    func offersSubscribe(relay: RelayAvailability, hasAccountCenter: Bool) -> Bool {
-        guard hasAccountCenter, case .available = relay else { return false }
+    /// A refusal a Relay subscription lifts (#2488): its screen can lead with **Subscribe**
+    /// (`LinkingViewModel.offersSubscribe`).
+    var liftedBySubscribing: Bool {
         switch self {
-        case .needsRelay, .macOnRelay: return true
-        default: return false
+        case .needsRelay, .macOnRelay: true
+        default: false
         }
     }
 
     static let subscribeTitle = "Subscribe"
-
-    /// Whether the Subscribe sheet's purchase state opens the kept code again: only `.done` (bought and confirmed, or
-    /// a restore that found the subscription).
-    static func retriesAfter(_ purchase: RelayAccountCenter.PurchaseState?) -> Bool {
-        purchase == .done
-    }
 
     /// Whether a failure keeps the scanned code for a second open: Try Again, or the open after Subscribe.
     var keepsCode: Bool {

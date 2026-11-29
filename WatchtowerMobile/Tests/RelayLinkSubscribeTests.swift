@@ -76,7 +76,7 @@ final class RelayLinkSubscribeTests: XCTestCase {
     }
 
     /// The link ops over a `FakeHostedRelay` on which this phone never registered (no Settings press, no hub on Relay).
-    private func hostedRelay() -> (FakeHostedRelay, HostedRelayLinkOps) {
+    private func hostedRelay(entitled: Bool = false) -> (FakeHostedRelay, HostedRelayLinkOps) {
         let relayClock = ManualRelayClock(now: Date())
         let fake = FakeHostedRelay(attest: .off, clock: relayClock)
         let parts = RelayParts(
@@ -84,7 +84,7 @@ final class RelayLinkSubscribeTests: XCTestCase {
             sockets: fake.sockets, clock: relayClock
         )
         let shared = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
-        return (fake, HostedRelayLinkOps(relay: shared))
+        return (fake, HostedRelayLinkOps(relay: shared) { entitled })
     }
 
     private func registrations(_ fake: FakeHostedRelay) -> Int {
@@ -159,47 +159,120 @@ final class RelayLinkSubscribeTests: XCTestCase {
         }
     }
 
-    // MARK: - Subscribe on the refusal
+    /// A phone that holds a Relay entitlement is told to update when its registration asks for it, even for a hub on
+    /// iCloud (review round 1, F6).
+    func testAnEntitledPhoneWhoseRegistrationAsksForAnUpdateOnAnICloudCodeIsUpdateApp() async throws {
+        let (fake, ops) = hostedRelay(entitled: true)
+        fake.failNext("register", with: .unsupportedVersion)
+        let model = makeModel(relay: ops)
 
-    func testSubscribeShowsOnlyOnARelayRefusalWithRelayAvailableAndTheAccountCenter() throws {
-        let available = RelayAvailability.available(try RelayOrigin(RelaySpies.origin))
-        for failure in [LinkFailure.needsRelay(macName: "build-box"), .macOnRelay(macName: "build-box")] {
-            XCTAssertTrue(failure.offersSubscribe(relay: available, hasAccountCenter: true))
-            XCTAssertFalse(failure.offersSubscribe(relay: available, hasAccountCenter: false), "no product id")
-            XCTAssertFalse(failure.offersSubscribe(relay: .off(.notConfigured), hasAccountCenter: false), "a dark build")
-            XCTAssertFalse(failure.offersSubscribe(relay: .off(.unsupportedDevice), hasAccountCenter: true))
-        }
-        for failure in [LinkFailure.relayUnreachable, .macNotOnRelay(macName: "build-box"), .expired, .updateApp] {
-            XCTAssertFalse(failure.offersSubscribe(relay: available, hasAccountCenter: true), "\(failure)")
-        }
+        await model.open(code(transport: .cloudKit, cloudKit: true).url())
+
+        XCTAssertEqual(model.phase, .failed(.updateApp))
     }
 
-    /// With Subscribe, a relay-only hub's hint says how to link; a Mac on Relay keeps its sentence; a dark build's
-    /// screen keeps the mockup's copy (`LinkingViewModelTests.testFailureCopyMatchesTheMockup`).
+    /// A registration's attestation backoff keeps its end through the route (review round 1, F7).
+    func testARegistrationBackoffKeepsItsEnd() async throws {
+        let until = start.addingTimeInterval(30)
+        let answer = await LinkRoutePolicy.account { throw RelayRegistrationFailed(refusal: .attestationBackoff(until: until)) }
+        XCTAssertEqual(answer.map(\.paying), .failure(.notRegistered(.attestationBackoff(until: until))))
+        let origin = try RelayOrigin(RelaySpies.origin)
+        let route = await LinkRoutePolicy.route(
+            code(), relay: .available(origin), entitled: { false }, iCloudUsable: { true }, account: { answer }
+        )
+        XCTAssertEqual(route, .refuse(.relayUnreachable))
+    }
+
+    // MARK: - Subscribe on the refusal
+
+    /// Subscribe leads only a refusal a subscription lifts, with its code kept, in a build with the account center.
+    func testSubscribeShowsOnlyOnARelayRefusalThatKeptItsCodeAndWithTheAccountCenter() async throws {
+        relay.paying = false
+        for (payload, refused) in [
+            (code(), LinkFailure.needsRelay(macName: "build-box")), (code(cloudKit: true), .macOnRelay(macName: "build-box"))
+        ] {
+            let model = makeModel()
+            await model.open(payload.url())
+            XCTAssertEqual(model.phase, .failed(refused))
+            XCTAssertTrue(model.offersSubscribe(hasAccountCenter: true), "\(refused)")
+            XCTAssertFalse(model.offersSubscribe(hasAccountCenter: false), "a dark build: no account center")
+        }
+        relay.paying = true
+        relay.fail("accountState", with: HostedRelayPairing.Refusal.unreachable)
+        let unreachable = makeModel()
+        await unreachable.open(code().url())
+        XCTAssertEqual(unreachable.phase, .failed(.relayUnreachable))
+        XCTAssertFalse(unreachable.offersSubscribe(hasAccountCenter: true))
+    }
+
+    /// An iCloud link that ends because its Mac runs over Relay (`complete`) keeps no code to open again: no Subscribe,
+    /// Scan again stays (review round 1, M1).
+    func testAMacOnRelayAfterAnICloudLinkKeepsNoCodeAndOffersNoSubscribe() async throws {
+        relay.paying = false
+        let payload = mac.code(hubID: hub, macName: "Work Mac", owner: owner, now: clock.now(), transport: nil)
+        macLinks(payload)
+        host.onRelay = [hub]
+        let model = makeModel()
+
+        await model.open(payload.url())
+
+        XCTAssertEqual(model.phase, .failed(.macOnRelay(macName: "Work Mac")))
+        XCTAssertNil(model.retryCode)
+        XCTAssertFalse(model.offersSubscribe(hasAccountCenter: true))
+        XCTAssertTrue(LinkFailure.macOnRelay(macName: "Work Mac").offersScan)
+        let before = relay.ops.count
+        await model.subscriptionMoved(purchase: .done, phase: .paying(grace: false, macs: []))
+        XCTAssertEqual(model.phase, .failed(.macOnRelay(macName: "Work Mac")), "nothing to open again")
+        XCTAssertEqual(relay.ops.count, before)
+    }
+
+    /// With Subscribe, the hint says how to link; a dark build keeps the mockup's copy
+    /// (`LinkingViewModelTests.testFailureCopyMatchesTheMockup`).
     func testTheHintWithSubscribe() {
         let needsRelay = LinkFailure.needsRelay(macName: "build-box")
         XCTAssertEqual(
             needsRelay.hint(offersSubscribe: true), "Subscribe to Relay on this iPhone to link it, or turn on iCloud on the tower"
         )
         XCTAssertEqual(needsRelay.hint(offersSubscribe: false), "Relay isn't available on this iPhone")
-        XCTAssertEqual(LinkFailure.macOnRelay(macName: "Work Mac").hint(offersSubscribe: true), LinkFailure.macOnRelayHint)
+        let macOnRelay = LinkFailure.macOnRelay(macName: "Work Mac")
+        XCTAssertEqual(
+            macOnRelay.hint(offersSubscribe: true),
+            "Subscribe to Relay on this iPhone to link it, or link it when the tower is back on iCloud."
+        )
+        XCTAssertEqual(macOnRelay.hint(offersSubscribe: false), LinkFailure.macOnRelayHint)
         XCTAssertEqual(LinkFailure.relayUnreachable.hint(offersSubscribe: true), LinkFailure.relayUnreachable.hint)
     }
 
-    /// Only a done purchase (bought, or a restore that found the subscription) opens the code again.
-    func testOnlyADonePurchaseRetries() {
-        XCTAssertTrue(LinkFailure.retriesAfter(.done))
-        let others: [RelayAccountCenter.PurchaseState?] = [
-            nil, .idle, .buying, .confirming, .pending, .boughtNotConfirmed, .refused, .storeFailed, .restoring,
-            .noSubscriptionFound, .restoreFailed, .accountFailed, .transferLimit, .updateRequired
+    /// The center's answers that do not say "pays" leave the refusal and its code; a paying one opens it and links.
+    func testOnlyAnAnswerThatPaysOpensTheKeptCode() async throws {
+        relay.paying = false
+        let payload = code()
+        let model = makeModel()
+        await model.open(payload.url())
+        let reads = relay.count("accountState")
+        let product = RelayProduct(id: "relay", displayPrice: "$1")
+        let notYet: [RelayAccountCenter.PurchaseState] = [
+            .idle, .loadingProduct, .productFailed, .ready(product), .buying, .confirming, .pending, .boughtNotConfirmed,
+            .accountFailed, .restoreFailed, .restoring, .noSubscriptionFound, .refused, .transferLimit, .notImplemented,
+            .updateRequired, .storeFailed
         ]
-        for purchase in others {
-            XCTAssertFalse(LinkFailure.retriesAfter(purchase), "\(String(describing: purchase))")
+        for purchase in notYet {
+            for phase: RelayAccountCenter.Phase in [.free(ended: false), .unknown, .checking] {
+                await model.subscriptionMoved(purchase: purchase, phase: phase)
+            }
         }
+        XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")))
+        XCTAssertEqual(relay.count("accountState"), reads, "no second open")
+
+        relay.paying = true
+        macLinks(payload)
+        await model.subscriptionMoved(purchase: .idle, phase: .paying(grace: false, macs: []))
+        XCTAssertEqual(model.phase, .linked(macName: "build-box"), "the kept code, on the center's paying phase")
+        XCTAssertEqual(host.linkedCalls.last?.record.route, .hostedRelay(macDeviceID: mac.deviceID))
     }
 
-    /// Paying after the refusal: the kept code opens again and links over Relay, on either refusal.
-    func testPayingAfterTheRefusalLinksTheKeptCode() async throws {
+    /// Paying after either refusal: a `.done` purchase opens the kept code again and links over Relay.
+    func testADonePurchaseLinksTheKeptCode() async throws {
         for (payload, refused) in [
             (code(), LinkFailure.needsRelay(macName: "build-box")),
             (code(cloudKit: true), .macOnRelay(macName: "build-box"))
@@ -211,31 +284,11 @@ final class RelayLinkSubscribeTests: XCTestCase {
 
             relay.paying = true
             macLinks(payload)
-            await model.retryFailedCode()
+            await model.subscriptionMoved(purchase: .done, phase: .free(ended: false))
 
             XCTAssertEqual(model.phase, .linked(macName: "build-box"), "\(refused)")
-            XCTAssertEqual(host.linkedCalls.last?.record.route, .hostedRelay(macDeviceID: mac.deviceID))
             await model.unlink(hub)
         }
-    }
-
-    /// A purchase not done leaves the refusal with its code; a later done one still links.
-    func testNoRetryBeforeThePurchaseIsDone() async throws {
-        relay.paying = false
-        let payload = code()
-        let model = makeModel()
-        await model.open(payload.url())
-        let opensBefore = relay.count("accountState")
-
-        // What the sheet's purchase states other than `.done` do: nothing.
-        XCTAssertFalse(LinkFailure.retriesAfter(.ready(RelayProduct(id: "relay", displayPrice: "$1"))))
-        XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")))
-        XCTAssertEqual(relay.count("accountState"), opensBefore, "no second open")
-
-        relay.paying = true
-        macLinks(payload)
-        await model.retryFailedCode()
-        XCTAssertEqual(model.phase, .linked(macName: "build-box"), "the code was kept")
     }
 
     /// A code that ran out while the owner subscribed ends on the expired screen.
@@ -246,13 +299,13 @@ final class RelayLinkSubscribeTests: XCTestCase {
 
         relay.paying = true
         clock.advance(by: TimeInterval(LinkPayload.lifetime) + 600)
-        await model.retryFailedCode()
+        await model.subscriptionMoved(purchase: .done, phase: .paying(grace: false, macs: []))
 
         XCTAssertEqual(model.phase, .failed(.expired))
         XCTAssertTrue(host.pairings.isEmpty)
     }
 
-    /// A refusal that is not Relay's keeps no code: a later failure cannot reopen an earlier code.
+    /// A new scan forgets the kept code: a later failure cannot reopen an earlier code.
     func testANewScanForgetsTheKeptCode() async throws {
         relay.paying = false
         let model = makeModel()
@@ -261,8 +314,38 @@ final class RelayLinkSubscribeTests: XCTestCase {
 
         await model.open(code(transport: .cloudKit, cloudKit: true, identity: false, issuedAgo: 10_000).url())
         XCTAssertEqual(model.phase, .failed(.expired))
-        relay.paying = true
-        await model.retryFailedCode()
-        XCTAssertEqual(model.phase, .failed(.expired), "nothing kept")
+        XCTAssertNil(model.retryCode)
+    }
+
+    // MARK: - The real account center
+
+    /// The whole path (review round 1, M2/M3): the model follows a real `RelayAccountCenter` over `FakeHostedRelay`. A
+    /// cancelled Buy opens nothing; a Buy that ends `.done` opens the kept code again, sheet or no sheet (the model never
+    /// looks at it). The Mac is not on this relay, so the second open ends on `.macNotOnRelay`: the route read paying
+    /// and asked for a slot.
+    func testTheAccountCenterReachingPayingOpensTheKeptCode() async throws {
+        let bed = AccountBed()
+        let center = bed.makeCenter()
+        center.start()
+        let model = makeModel(relay: HostedRelayLinkOps(relay: bed.relay))
+        model.followSubscription(center)
+
+        await model.open(code().url())
+        XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")))
+        XCTAssertTrue(model.offersSubscribe(hasAccountCenter: true))
+
+        bed.store.purchaseResult = .cancelled
+        await center.buy()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")), "a cancelled Buy opens nothing")
+        XCTAssertFalse(bed.ops.contains("openPairing"))
+
+        let token = try await bed.register()
+        bed.sell(bed.row(token: token))
+        await center.buy()
+        XCTAssertEqual(center.purchase, .done)
+
+        try await pollBounded({ bed.ops.contains("openPairing") }, "the kept code opened again and asked for a slot")
+        try await pollBounded({ model.phase == .failed(.macNotOnRelay(macName: "build-box")) }, "\(model.phase)")
     }
 }

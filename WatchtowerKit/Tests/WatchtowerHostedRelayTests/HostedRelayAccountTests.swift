@@ -79,6 +79,37 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
         XCTAssertTrue(call.dataProtection)
     }
 
+    /// #2488: the link flow's read, an account press and a transport's start can each be the first to register;
+    /// overlapping callers share one register, so App Attest attests once.
+    func testOverlappingFirstUsesShareOneRegister() async throws {
+        let phone = try await phone(seed: 46)
+        let other = HostedRelayAccount(
+            session: HostedRelaySession(client: phone.client),
+            identity: KeychainRelayIdentity(backend: phone.keychain, group: Self.group)
+        )
+        async let viaAccount = phone.account.accountID()
+        async let viaOther = other.accountID()
+        async let viaTransport = phone.client.register()
+        let (first, second, _) = try await (viaAccount, viaOther, viaTransport)
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(registers(), 1, "one register for the three callers")
+    }
+
+    /// #2488: an id the client already registered for (a transport's `start()`, which keeps no Keychain item) is
+    /// stored without registering again.
+    func testAnIDTheClientRegisteredIsStoredWithoutASecondRegister() async throws {
+        let phone = try await phone(seed: 47)
+        _ = try await phone.client.register()
+
+        let id = try await phone.account.accountID()
+
+        XCTAssertEqual(registers(), 1)
+        let stored = try await stand.accountID(ofPhone: phone.client.deviceID)
+        XCTAssertEqual(id.uuidString.lowercased(), stored)
+        XCTAssertNotNil(phone.keychain.item("relay.account"))
+    }
+
     func testALockedKeychainCreatesNoAccountItem() async throws {
         let phone = try await phone(seed: 41)
         phone.keychain.isLocked = true

@@ -203,8 +203,26 @@ final class RelayLinkingE2ETests: XCTestCase {
 
         let account = try await bed.fake.accountID(ofPhone: bed.phone.deviceID)
         try await bed.fake.setEntitlement(accountID: account, state: "active", for: .seconds(365 * 86_400))
-        let flow = Task { await root.linking.retryFailedCode() }
-        await waitUntilParked(bed.linkClock)
+        let (ended, endedSink) = AsyncStream.makeStream(of: Void.self)
+        let flow = Task {
+            await root.linking.retryFailedCode()
+            endedSink.finish()
+        }
+        // The grant wait parks, or the retry ends without one (a refusal): whichever comes first, never a hang. Both
+        // waits end on the group's cancel.
+        let clock = bed.linkClock
+        let parked = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await clock.untilParked(); return true }
+            group.addTask {
+                for await _ in ended {}
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        XCTAssertTrue(parked, "the retry ended at \(root.linking.phase)")
+        guard parked else { return }
         XCTAssertEqual(root.linking.phase, .waiting(macName: "build-box"))
         let slot = try XCTUnwrap(LinkStore(defaults: bed.defaults).pending?.relaySlot)
         let grant = DeviceGrant(
