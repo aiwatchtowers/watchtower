@@ -64,13 +64,15 @@ final class InboxListScreenTests: XCTestCase {
             MetaItem(text: "assistant · 30 min", tone: .secondary, role: .info)
         ])
         XCTAssertNil(approval.time, "an ask row's age is in its meta line")
+        // A thread row (mockup §5): the person as its title, the message as its description, no time of its own.
         let thread = rows(waiting)[4]
-        XCTAssertEqual(thread.title, "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.")
+        XCTAssertEqual(thread.title, "Colleague A")
+        XCTAssertNil(thread.time)
         // Every waiting row's step is the waiting tone (mockup §5), the model's words kept.
         XCTAssertEqual(thread.metaItems, [
             MetaItem(text: InboxText.replyStep, tone: .waitingForYou, role: .waiting), MetaItem(text: "Slack", tone: .secondary, role: .info)
         ])
-        XCTAssertEqual(thread.detail, "Colleague A · #acme-release")
+        XCTAssertEqual(thread.detail, "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.")
         let reminder = rows(waiting)[3]
         XCTAssertEqual(reminder.metaItems.first, MetaItem(text: InboxText.done, tone: .waitingForYou, role: .waiting))
 
@@ -78,7 +80,9 @@ final class InboxListScreenTests: XCTestCase {
         XCTAssertFalse(today.isFoldable)
         let brief = try XCTUnwrap(rows(today).first { $0.id == Seed.brief })
         XCTAssertEqual(brief.icon, .session(tone: .blue, isRing: false), "unread: a filled dot")
-        XCTAssertEqual(brief.metaItems, [MetaItem(text: InboxText.dailyBrief, tone: .blue, role: .status)])
+        XCTAssertEqual(brief.metaItems, [
+            MetaItem(text: InboxText.dailyBrief, tone: .blue, role: .status), MetaItem(text: "10 days", tone: .secondary, role: .info)
+        ], "its History's length")
         XCTAssertEqual(brief.time, "08:02")
         XCTAssertEqual(brief.detail, "2 meetings · 1 urgent")
         let tracks = try XCTUnwrap(rows(today).first { $0.id == Seed.tracks })

@@ -10,6 +10,8 @@ enum InboxRoute: Hashable {
     case card(String)
     /// A ref row's detail: its card and the row's key (`InboxRefRowModel.key`).
     case row(cardID: String, row: String)
+    /// A past brief day from the brief's History, by date ("2026-11-27"), opened from its record.
+    case briefDay(String)
 }
 
 /// What the Inbox screens read off the hub besides the feed: the `inbox` capability (nil from an older hub), the
@@ -52,6 +54,8 @@ struct InboxShot {
     var revealed: [String: HorizontalEdge] = [:]
     /// The card screen opens with its ⋯ menu up.
     var showsCardMenu = false
+    /// The brief's screen opens scrolled to its History.
+    var scrollsToHistory = false
 }
 
 /// A card's meta line, as the card screen's header reads it (mobile Inbox mockup §1): "4 waiting · updated 6 min
@@ -105,7 +109,7 @@ struct InboxTabView: View {
         NavigationStack(path: $navigation.inboxPath) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
-                InboxRootScreen(center: center, inputs: inputs)
+                InboxRootScreen(center: center, inputs: inputs, revealed: shot?.revealed ?? [:])
             }
             .navigationTitle(InboxPhoneText.tabTitle)
             .hubSwitcher()
@@ -135,6 +139,10 @@ struct InboxDestination: View {
                 InboxCardDetailView(center: center, cardID: id, inputs: inputs, shot: shot)
             case let .row(cardID, row):
                 InboxRowDetailView(center: center, cardID: cardID, rowKey: row, grants: inputs.grants)
+            case let .briefDay(date):
+                InboxCardDetailView(
+                    center: center, cardID: InboxBriefHistory.cardID(date), inputs: inputs, shot: shot, gone: InboxCardDetailView.goneLine(route)
+                )
             }
         }
     }
@@ -145,6 +153,8 @@ struct InboxDestination: View {
 struct InboxRootScreen: View {
     let center: InboxCenter
     let inputs: InboxInputs
+    /// The tour's rows drawn swiped open.
+    var revealed: [String: HorizontalEdge] = [:]
     @State private var filter: InboxListFilter = .all
 
     var body: some View {
@@ -167,7 +177,7 @@ struct InboxRootScreen: View {
                 switch state {
                 case .ready, .macAway:
                     if let feed = center.feed {
-                        InboxRootList(center: center, feed: feed, inputs: inputs, filter: shown)
+                        InboxRootList(center: center, feed: feed, inputs: inputs, filter: shown, revealed: revealed)
                     }
                 case .loading:
                     InboxStateMessage(state: state, spinner: true)
@@ -271,6 +281,7 @@ struct InboxRootList: View {
     let feed: Feed
     let inputs: InboxInputs
     let filter: InboxListFilter
+    var revealed: [String: HorizontalEdge] = [:]
     @AppStorage(InboxPhoneList.earlierFoldedKey) private var earlierFolded = true
     @AppStorage(InboxThreadFolds.key) private var threadFolds = ""
 
@@ -281,7 +292,10 @@ struct InboxRootList: View {
         )
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
-            InboxListView(center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds)
+            InboxListView(
+                center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
+                revealed: revealed
+            )
             if let older = InboxListView.olderLine(feed: feed, filter: filter, hidden: center.hidden, now: inputs.now) {
                 InboxFootnote(text: older)
             }
@@ -293,8 +307,11 @@ struct InboxRootList: View {
 /// The list's groups (mockup final.html §5), as the workbench's sessions list draws its sections: a caps header
 /// with its count over one plate of rows; Earlier's header folds it; the hub's waiting cut line under Waiting for
 /// you; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders). A card row
-/// whose press the hub could not confirm shows Didn't confirm with Refresh in its place.
+/// whose press the hub could not confirm shows Didn't confirm with Refresh in its place. Each row swipes
+/// (`InboxSwipeActions`; the same presses in its context menu and to VoiceOver) and shows its last press: dimmed
+/// with no swipes while it goes, the refusal in its meta line.
 struct InboxListView: View {
+    @Environment(AppEnvironment.self) private var env
     let center: InboxCenter
     let feed: Feed
     let list: InboxPhoneList
@@ -302,8 +319,19 @@ struct InboxListView: View {
     @Binding var earlierFolded: Bool
     @Binding var threadFolds: String
     var showsEmpty = true
+    /// The tour's rows drawn swiped open, by row id.
+    var revealed: [String: HorizontalEdge] = [:]
+    @State private var replying: InboxListReply?
 
     var body: some View {
+        content
+            .sheet(item: $replying) { reply in
+                InboxReplySheet(center: center, cardID: reply.cardID, row: reply.row, place: reply.place)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if showsEmpty, list.sections.isEmpty, list.waitingMoreLine == nil {
             InboxFootnote(text: InboxPhoneText.filterEmpty).padding(.top, Spacing.large)
         }
@@ -355,15 +383,52 @@ struct InboxListView: View {
 
     @ViewBuilder
     private func row(_ row: InboxPhoneRow) -> some View {
-        // The cheap check first: a card model is built only for a row whose press is unknown.
-        if case let .card(id) = row.route, center.rowState(id) == .unknown, let card = model(id),
-           Self.showsUnconfirmed(card.card, .unknown) {
-            InboxUnconfirmedCard(center: center, card: card, framed: false)
-        } else {
+        if let card = model(row.entry.cardID) {
+            if case .card = row.route, Self.showsUnconfirmed(card.card, center.rowState(card.id)) {
+                InboxUnconfirmedCard(center: center, card: card, framed: false)
+            } else {
+                swipeRow(row, card)
+            }
+        }
+    }
+
+    private func swipeRow(_ row: InboxPhoneRow, _ card: InboxCardModel) -> some View {
+        let state = InboxSwipeActions.state(InboxSwipeActions.pressRows(row.entry, card: card), center: center)
+        let leading = swipes(InboxSwipeActions.leading(row.entry, card: card), row, card, state: state)
+        let trailing = swipes(InboxSwipeActions.trailing(row.entry, card: card), row, card, state: state)
+        return SwipeRow(leading: leading, trailing: trailing, revealed: revealed[row.id]) {
             NavigationLink(value: row.route) {
-                PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems, time: row.time, detail: row.detail)
+                PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems(pressed: state), time: row.time, detail: row.detail)
             }
             .buttonStyle(.plain)
+            .opacity(state.isPressBusy ? PhoneOpacity.busy : 1)
+            .contextMenu {
+                ForEach(leading + trailing) { swipe in
+                    Button(swipe.title, action: swipe.action)
+                }
+            }
+        }
+    }
+
+    /// The row's swipes as buttons; none while a press on it goes, could not be confirmed, or was not delivered
+    /// (its screen's named Retry is then its one action).
+    private func swipes(_ kinds: [InboxSwipe], _ row: InboxPhoneRow, _ card: InboxCardModel, state: InboxRowState?) -> [SwipeAction] {
+        if state.isPressBusy || state == .unknown || state?.isUndelivered == true { return [] }
+        return kinds.compactMap { kind in
+            guard let press = InboxSwipeActions.press(kind, row.entry, card: card, now: inputs.now) else { return nil }
+            return SwipeAction(title: InboxSwipeActions.title(kind), tone: InboxSwipeActions.tone(kind)) { run(press, card) }
+        }
+    }
+
+    private func run(_ press: InboxSwipePress, _ card: InboxCardModel) {
+        switch press {
+        case let .open(route):
+            env.navigation.inboxPath.append(route)
+        case let .reply(row):
+            let document: ArtifactDocument? = if case let .document(document) = InboxCardDocument.decode(card.card) { document } else { nil }
+            replying = InboxListReply(cardID: card.id, row: row, place: InboxRowDetailModel(row: row, document: document).place)
+        case let .send(build):
+            Task { await center.press(build) }
         }
     }
 
@@ -395,6 +460,23 @@ struct InboxListView: View {
         case .waitingForMe: nil
         }
         return folderID.flatMap { InboxFolderModel(feed: feed, folderID: $0, platform: .phone, hidden: hidden, now: now).olderLine }
+    }
+}
+
+/// A Reply swipe's sheet: the row it answers on its card, and where the reply goes.
+struct InboxListReply: Identifiable {
+    let cardID: String
+    let row: InboxRefRowModel
+    let place: String
+
+    var id: String { "\(cardID)#\(row.key)" }
+}
+
+extension InboxRowState? {
+    /// A press on its way.
+    var isPressBusy: Bool {
+        if case .busy? = self { return true }
+        return false
     }
 }
 

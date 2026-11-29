@@ -46,7 +46,8 @@ public struct InboxListModel: Equatable, Sendable {
         }
         groups = [
             Self.waitingGroup(
-                byGroup[.waiting] ?? [], ranked: filter == .all, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding
+                byGroup[.waiting] ?? [], ranked: filter == .all, platform: platform, hidden: hidden, now: now, timeZone: timeZone,
+                expanding: expanding
             ),
             Self.sessionGroup(.today, byGroup[.today] ?? [], now: now, timeZone: timeZone),
             Self.sessionGroup(.earlier, byGroup[.earlier] ?? [], now: now, timeZone: timeZone)
@@ -74,6 +75,7 @@ public struct InboxListModel: Equatable, Sendable {
     private static func waitingGroup(
         _ cards: [Card],
         ranked: Bool,
+        platform: Platform,
         hidden: InboxHiddenRows,
         now: Date,
         timeZone: TimeZone,
@@ -110,7 +112,7 @@ public struct InboxListModel: Equatable, Sendable {
             }
             let rows = waitingRefs.filter { !hidden.isHidden(InboxRefRowModel.key($0)) }
             let shown = expanding.contains(card.id) ? rows : Array(rows.prefix(threadRowsShown))
-            entries += shown.map { InboxListEntry.thread(card, ref: $0) }
+            entries += shown.map { InboxListEntry.thread(card, ref: $0, platform: platform) }
             if shown.count < rows.count { folds.append(InboxThreadFold(cardID: card.id, hidden: rows.count - shown.count)) }
             count += rows.count < waitingRefs.count ? rows.count : card.waiting
         }

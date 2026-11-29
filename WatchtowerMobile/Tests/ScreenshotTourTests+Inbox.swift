@@ -30,7 +30,11 @@ enum InboxTourFrames {
         ("6 Old Mac", "inbox-too-old"),
         ("6 Organization policy", "inbox-policy"),
         ("6 Didn't confirm", "inbox-didnt-confirm"),
-        ("6 Older cards on the Mac", "inbox-older-cards")
+        ("6 Older cards on the Mac", "inbox-older-cards"),
+        ("R5 List swipes — Reply, Later", "inbox-list-swiped"),
+        ("R5 List presses — going, refused", "inbox-list-pressed"),
+        ("R5 Brief History", "inbox-brief-history"),
+        ("R5 Past brief day", "inbox-brief-day")
     ]
 }
 
@@ -75,7 +79,7 @@ extension ScreenshotTourTests {
     static func inboxFrame(_ slug: String, now: Date) -> InboxFrame {
         typealias Seed = DemoSeed.Inbox
         let center = InboxCenter.detached()
-        center.showForTour(feed: Seed.feed(now: now))
+        center.showForTour(feed: Seed.feed(now: now), briefDays: Seed.briefDays(now: now))
         var frame = InboxFrame(shot: InboxShot(
             center: center, inputs: InboxInputs(capability: "on", hubName: DemoSeed.macName, grants: .all, now: now)
         ))
@@ -169,6 +173,23 @@ extension ScreenshotTourTests {
         case "inbox-older-cards":
             frame.path = [.folder(Seed.reportsID)]
             center.showForTour(feed: Seed.reportsFeed(now: now, more: 42))
+        case "inbox-list-swiped":
+            // Inbox redesign mockup final.html §5 "Swipe": a thread row's Reply (right) and another's Later (left).
+            frame.shot.revealed = ["\(waiting)#\(ping)": .leading, "\(waiting)#\(quick)": .trailing]
+        case "inbox-list-pressed":
+            let snooze = ActRequest(
+                requestID: "r5", target: waiting, verb: .ref, params: ActParams(refKind: .inboxItem, refID: 301, refVerb: .snooze))
+            let done = ActRequest(requestID: "r6", target: "r104", verb: .ref, params: ActParams(refKind: .reminder, refID: 104, refVerb: .done))
+            center.showForTour(feed: Seed.feed(now: now), rows: [
+                ping: .busy(snooze),
+                "reminder:104": .refused("Couldn't mark it done: the reminder was already closed on the Mac.", .resend(done, dismiss: nil))
+            ])
+        case "inbox-brief-history":
+            frame.path = [.card(Seed.brief)]
+            frame.shot.scrollsToHistory = true
+        case "inbox-brief-day":
+            let day = Seed.briefHistory(now: now)[0].date
+            frame.path = [.card(Seed.brief), .briefDay(day)]
         default:
             break
         }

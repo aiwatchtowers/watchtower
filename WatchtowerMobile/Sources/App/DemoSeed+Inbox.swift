@@ -52,7 +52,11 @@ extension DemoSeed {
             let cardRecords = try cards.map { card in
                 CloudRecordFactory.record(for: SliceRecord(kind: .inboxCard, id: card.id, modifiedAt: now, payload: try encoder.encode(card)))
             }
-            return folders + cardRecords
+            // The past brief days the hub keeps for the phone, one record per date.
+            let dayRecords = try briefDays(now: now).map { date, card in
+                CloudRecordFactory.record(for: SliceRecord(kind: .inboxBriefDay, id: date, modifiedAt: now, payload: try encoder.encode(card)))
+            }
+            return folders + cardRecords + dayRecords
         }
 
         static func folders() -> [Folder] {
@@ -143,7 +147,8 @@ extension DemoSeed {
 
         static var waitingBlocks: [[String: Any]] {
             [list(rows: waitingRows.map { row in
-                ["title": row.text, "subtitle": row.who, "badge": ["text": row.age, "tone": row.tone], "link": "", "actions": [],
+                // As the Waiting for me recipe writes a row: who and where as its title, the message as its subtitle.
+                ["title": row.who, "subtitle": row.text, "badge": ["text": row.age, "tone": row.tone], "link": "", "actions": [],
                  "ref": ["kind": "inbox_item", "id": row.id]]
             })]
         }
@@ -151,7 +156,7 @@ extension DemoSeed {
         static var waitingRefs: [RefFacts] {
             waitingRows.map { row in
                 ref(.inboxItem, row.id, waits: row.id != 304, reply: row.id != 304, link: "https://example.com/acme/thread/\(row.id)",
-                    trigger: row.trigger, title: row.text, subtitle: row.who)
+                    trigger: row.trigger, title: row.who, subtitle: row.text)
             }
         }
 
@@ -197,9 +202,47 @@ extension DemoSeed {
                 brief, rootID, .legacy, InboxText.legacyBriefTitle, source: "Plan: 2 of 4 done", at: at(8, 2), unread: true,
                 blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false, title: $0.title, subtitle: $0.note) },
                 legacy: LegacySection(
-                    kind: .morningBrief, items: items, attention: [], history: [], historyMore: false, dayTitle: "2 meetings · 1 urgent"
+                    kind: .morningBrief, items: items, attention: [], history: briefHistory(now: now), historyMore: false,
+                    dayTitle: "2 meetings · 1 urgent"
                 )
             )
+        }
+
+        /// The brief's History: ten past days, newest first, the second one unread.
+        static func briefHistory(now: Date) -> [BriefDay] {
+            let titles = [
+                "2 meetings · release review", "4 meetings · 1 urgent", "Your day", "3 meetings", "1 meeting · 2 urgent",
+                "Your day", "2 meetings", "5 meetings · 1 urgent", "Your day", "3 meetings"
+            ]
+            let calendar = Calendar.current
+            return titles.enumerated().map { offset, title in
+                let day = calendar.date(byAdding: .day, value: -(offset + 1), to: calendar.startOfDay(for: now)) ?? now
+                let date = civilDate(day)
+                return BriefDay(date: date, stamp: stamp(day.addingTimeInterval(8 * 3_600)), unread: offset == 1, title: title)
+            }
+        }
+
+        /// The past days the hub keeps for the phone (`inbox_brief_day`): the 7 newest of the History, each its day's
+        /// card, by date.
+        static func briefDays(now: Date) -> [String: InboxCard] {
+            var days: [String: InboxCard] = [:]
+            for day in briefHistory(now: now).prefix(InboxBriefHistory.phoneDays) {
+                var card = legacyBrief(now: now)
+                card.id = InboxBriefHistory.cardID(day.date)
+                card.stamp = day.stamp
+                card.unread = day.unread
+                card.group = .earlier
+                card.legacy?.history = []
+                card.legacy?.dayTitle = day.title
+                days[day.date] = card
+            }
+            return days
+        }
+
+        /// "2026-11-27" of `date`'s day here.
+        static func civilDate(_ date: Date) -> String {
+            let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+            return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
         }
 
         static var tracksBlocks: [[String: Any]] {

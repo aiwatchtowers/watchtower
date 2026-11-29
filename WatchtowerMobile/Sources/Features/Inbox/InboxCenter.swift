@@ -6,20 +6,23 @@ import WatchtowerInterface
 import WatchtowerKit
 import WatchtowerSync
 
-/// What the Inbox reads off the replica besides the feed: the two kinds' versions (a publish moves them) and the
+/// What the Inbox reads off the replica besides the feed: the three kinds' versions (a publish moves them) and the
 /// `inbox_act` rows still in the outbox or failed there.
 struct InboxReplicaSnapshot: Equatable {
     var folderVersion: Int64 = 0
     var cardVersion: Int64 = 0
     /// Every `inbox_act` row the replica holds.
     var actions: [PendingAction] = []
+    /// `inbox_brief_day`: the past brief days the brief's History opens.
+    var briefDayVersion: Int64 = 0
 
     nonisolated static func read(from db: Database, store: ReplicaStore) throws -> Self {
-        let versions = try store.kindVersions([.inboxFolder, .inboxCard], from: db)
+        let versions = try store.kindVersions([.inboxFolder, .inboxCard, .inboxBriefDay], from: db)
         return Self(
             folderVersion: versions[.inboxFolder] ?? 0,
             cardVersion: versions[.inboxCard] ?? 0,
-            actions: try store.pendingActions(from: db).filter { $0.action.kind == .inboxAct }
+            actions: try store.pendingActions(from: db).filter { $0.action.kind == .inboxAct },
+            briefDayVersion: versions[.inboxBriefDay] ?? 0
         )
     }
 }
@@ -73,7 +76,8 @@ enum InboxRowState: Equatable {
 ///   press on its way, then from the replica's `inbox_act` rows (queued: busy; failed: the hub's sentence and
 ///   Retry, kept across a relaunch until Retry, Refresh or an `ok` on the row), then from the client's answer (a
 ///   local failure). `ok` hides its row or card, also when it lands with no press waiting (the client gave up, or
-///   a relaunch); `unknown` is never sent again — a second tap does nothing until Refresh.
+///   a relaunch); a mark-read stays pressed until a feed that differs lands; `unknown` is never sent again — a
+///   second tap does nothing until Refresh.
 @MainActor
 @Observable
 final class InboxCenter {
@@ -81,6 +85,8 @@ final class InboxCenter {
     nonisolated static let feedRequest = FeedRequest(limit: 300, clip: true)
 
     private(set) var feed: Feed?
+    /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date, read with each feed.
+    private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
     /// The presses on their way, by key.
     private(set) var inflight: [String: ActRequest] = [:]
@@ -92,6 +98,9 @@ final class InboxCenter {
     private(set) var outbox = InboxOutboxModel()
     /// The screenshot tour's row states.
     private(set) var tourRows: [String: InboxRowState] = [:]
+    /// A mark-read the hub applied, shown pressed on its row until a feed that differs lands (the card still drew
+    /// unread when it was applied).
+    private(set) var awaitingFeed: [String: ActRequest] = [:]
 
     struct Answer: Equatable {
         let request: ActRequest
@@ -117,9 +126,16 @@ final class InboxCenter {
     @ObservationIgnored private(set) var reads = 0
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "InboxCenter")
 
-    init(transport: HubTransport, clock: any Clock<Duration> = ContinuousClock()) {
+    /// `link` is the client's way to the hub, `transport` itself unless a test drops it.
+    init(transport: HubTransport, clock: any Clock<Duration> = ContinuousClock(), link: (any TowerTransport)? = nil) {
         self.transport = transport
-        client = TowerClient(transport: transport, clock: clock, restartDaemon: nil, startDaemon: nil)
+        client = TowerClient(transport: link ?? transport, clock: clock, restartDaemon: nil, startDaemon: nil)
+    }
+
+    /// A card of the feed, or a past brief day the hub keeps (`brief-<date>`).
+    func card(_ id: String) -> InboxCard? {
+        if let card = feed?.cards.first(where: { $0.id == id }) { return card }
+        return InboxBriefHistory.date(of: id).flatMap { briefDays[$0] }
     }
 
     /// The tab's badge: the shown folders' `waiting` (ask #1349), while the hub publishes the Inbox (`inbox` on);
@@ -138,6 +154,7 @@ final class InboxCenter {
     func rowState(_ row: String) -> InboxRowState? {
         if let tour = tourRows[row] { return tour }
         if let request = inflight.values.first(where: { InboxPress.row(of: $0) == row }) { return .busy(request) }
+        if let request = awaitingFeed[row] { return .busy(request) }
         if let newest = actions.filter({ InboxPress.row(of: $0) == row }).max(by: { $0.createdAt < $1.createdAt }),
            let request = InboxPress.request(of: newest) {
             switch newest.state {
@@ -215,7 +232,9 @@ final class InboxCenter {
             hidden.observe(feed: feed)
             unseenPublishes = 0
         }
+        if feed != self.feed { awaitingFeed = [:] }
         self.feed = feed
+        briefDays = transport.briefDays()
     }
 
     /// The hub published the cards: the watch re-reads, and the next feed counts toward the hide.
@@ -310,7 +329,11 @@ final class InboxCenter {
         actions.removeAll { $0.state == .failed && InboxPress.row(of: $0) == row }
         // A recipe's artifact decided through its proposal (`a<id>` on the wire, `o<id>` drawn) hides with it:
         // `InboxHiddenRows.isHidden(card:)` resolves the card through its target, feed read or not.
-        if InboxPress.hides(request) { hidden.hideOnOK(row) }
+        if InboxPress.hides(request) {
+            hidden.hideOnOK(row)
+        } else if request.verb == .read, feed?.cards.first(where: { $0.id == request.target })?.unread == true {
+            awaitingFeed[row] = request
+        }
     }
 
     // MARK: - The replica
@@ -350,7 +373,7 @@ final class InboxCenter {
         replica = value
         if value.cardVersion != previous.cardVersion {
             cardsPublished()
-        } else if value.folderVersion != previous.folderVersion {
+        } else if value.folderVersion != previous.folderVersion || value.briefDayVersion != previous.briefDayVersion {
             transport.published()
         }
         actions = value.actions
@@ -386,10 +409,13 @@ final class InboxCenter {
     // MARK: - The screenshot tour
 
     /// A feed and row states as the tour shows them, with no hub behind them.
-    func showForTour(feed: Feed?, rows: [String: InboxRowState] = [:], outbox: InboxOutboxModel = InboxOutboxModel()) {
+    func showForTour(
+        feed: Feed?, rows: [String: InboxRowState] = [:], outbox: InboxOutboxModel = InboxOutboxModel(), briefDays: [String: InboxCard] = [:]
+    ) {
         self.feed = feed
         tourRows = rows
         self.outbox = outbox
+        self.briefDays = briefDays
     }
 
     /// A center over nothing: the tour's and the previews'.

@@ -8,6 +8,8 @@ import WatchtowerSync
 struct InboxRecords: Sendable {
     var folders: [Data] = []
     var cards: [Data] = []
+    /// `inbox_brief_day-<date>`: the 7 newest past brief days, each the full day card (Inbox redesign C7).
+    var briefDays: [Data] = []
 }
 
 /// Where one `inbox_act` left the outbox (mobile Inbox spec §7): the hub applied it (its result), the hub refused it
@@ -295,8 +297,26 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     /// Every Inbox record of `store`.
     static func read(_ store: ReplicaStore) throws -> InboxRecords {
         try store.reader.read { db in
-            InboxRecords(folders: try store.payloads(of: .inboxFolder, from: db), cards: try store.payloads(of: .inboxCard, from: db))
+            InboxRecords(
+                folders: try store.payloads(of: .inboxFolder, from: db), cards: try store.payloads(of: .inboxCard, from: db),
+                briefDays: try store.payloads(of: .inboxBriefDay, from: db)
+            )
         }
+    }
+
+    /// The past brief days the hub keeps for the phone, by date ("2026-11-27" of `brief-2026-11-27`). Records that
+    /// do not decode, or are not a day's card, are left out; nothing when the replica cannot be read.
+    func briefDays() -> [String: InboxCard] {
+        guard let payloads = try? records().briefDays else { return [:] }
+        var days: [String: InboxCard] = [:]
+        for payload in payloads {
+            guard let card = try? JSONDecoder().decode(InboxCard.self, from: payload), let date = InboxBriefHistory.date(of: card.id) else {
+                Self.logger.warning("an inbox brief day record does not decode")
+                continue
+            }
+            days[date] = card
+        }
+        return days
     }
 
     /// The `inbox_act` params: the generated request as JSON.

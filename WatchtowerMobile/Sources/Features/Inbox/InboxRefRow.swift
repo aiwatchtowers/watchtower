@@ -148,7 +148,8 @@ enum InboxPlanTime {
 }
 
 /// A ref row's detail (mockup §2c): who and where with the age badge, the text, the link out, and the row's
-/// verbs in the bottom bar — Snooze ▾, Reply…, Done. From the row as the card's document draws it.
+/// verbs in the bottom bar — Snooze ▾, Reply…, Done. From the row as the card's document draws it: the Waiting for me
+/// recipe's row title is "<who> · <where>", its subtitle the message.
 struct InboxRowDetailModel: Equatable {
     let who: String
     let initials: String
@@ -160,13 +161,12 @@ struct InboxRowDetailModel: Equatable {
 
     init(row: InboxRefRowModel, document: ArtifactDocument?) {
         let drawn = document.flatMap { Self.row(row.facts, in: $0) }
-        let subtitle = drawn?.subtitle ?? ""
-        let parts = subtitle.components(separatedBy: " · ")
+        let parts = (drawn?.title ?? "").components(separatedBy: " · ")
         who = parts.first ?? ""
         place = parts.dropFirst().joined(separator: " · ")
         initials = PhoneArtifactLayout.initials(who)
         badge = drawn?.badge
-        text = drawn?.title ?? ""
+        text = drawn?.subtitle ?? ""
         openTitle = row.facts.link.isEmpty ? nil : InboxPhoneText.openInDetail(InboxText.openLabel(trigger: row.facts.triggerType))
     }
 

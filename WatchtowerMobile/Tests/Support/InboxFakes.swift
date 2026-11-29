@@ -21,9 +21,10 @@ final class FakeInboxHub: @unchecked Sendable {
         if let feed { publish(feed) }
     }
 
-    /// Replaces the records with `feed`'s (each folder with its `more`).
-    func publish(_ feed: Feed) {
-        let records = (try? Self.records(feed)) ?? InboxRecords()
+    /// Replaces the records with `feed`'s (each folder with its `more`) and the past brief days' `briefDays`.
+    func publish(_ feed: Feed, briefDays: [InboxCard] = []) {
+        var records = (try? Self.records(feed)) ?? InboxRecords()
+        records.briefDays = briefDays.compactMap { try? JSONEncoder().encode($0) }
         lock.withLock { held = records }
     }
 

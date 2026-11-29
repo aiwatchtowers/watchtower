@@ -133,6 +133,31 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(entries.map(\.canDecideInline), [false, false])
     }
 
+    /// The phone's thread row (mockup final.html §5): the person as the title, the message as the description, no
+    /// time of its own. The Mac keeps the whole "<who> · <where>" (§1).
+    func testPhoneThreadRowTitleIsThePerson() throws {
+        let refs = [
+            Fix.ref(.inboxItem, 7, reply: true) {
+                $0.title = "Colleague A · #release-acme"
+                $0.subtitle = "Can you look at the release review before tonight?"
+                $0.triggerType = "mention"
+            },
+            Fix.ref(.inboxItem, 8) {
+                $0.title = "Colleague B in a DM"
+                $0.subtitle = "Quick one"
+                $0.triggerType = "dm"
+            }
+        ]
+        let card = try Fix.artifact("o1", stamp: "2026-11-16T11:35:00Z", unread: true, waiting: 2, group: .waiting, refs: refs)
+        let feed = Fix.feed(folders: [Fix.root], cards: [card])
+        let phone = try XCTUnwrap(try model(feed, platform: .phone).groups.first?.entries)
+        XCTAssertEqual(phone.map(\.title), ["Colleague A", "Colleague B in a DM"], "a title with no \" · \" stays whole")
+        XCTAssertEqual(phone.map(\.detail), ["Can you look at the release review before tonight?", "Quick one"])
+        XCTAssertEqual(phone.map(\.meta), ["Slack", "Slack"], "no age on a ref row")
+        let mac = try XCTUnwrap(try model(feed).groups.first?.entries)
+        XCTAssertEqual(mac.map(\.title), ["Colleague A · #release-acme", "Colleague B in a DM"])
+    }
+
     func testExplodedRowHiddenOnOKLeavesTheGroupAndItsCount() throws {
         var hidden = InboxHiddenRows()
         hidden.hideOnOK("inbox_item:1")

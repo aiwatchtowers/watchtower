@@ -158,10 +158,14 @@ extension InboxListEntry {
     /// One waiting ref row of a card (P3): its own words and its source
     /// ("Slack"). The meta carries no age: a ref row has no time of its own
     /// on the wire, and the card's last write would put one age on every row.
-    static func thread(_ card: Card, ref: RefFacts) -> Self {
-        Self(
+    /// The phone's title is the person alone, the part before " · "
+    /// ("Colleague A", mockup final.html §5); the Mac keeps "<who> · <where>"
+    /// (§1).
+    static func thread(_ card: Card, ref: RefFacts, platform: Platform) -> Self {
+        let title = nonEmpty(ref.title, card.title)
+        return Self(
             waiting: card, ref: ref, symbol: ref.kind == .idea ? "sparkles" : ref.reply ? "quote.bubble" : "bolt", tint: .blue,
-            title: nonEmpty(ref.title, card.title),
+            title: platform == .phone ? person(title) : title,
             meta: TowerText.sourceName(trigger: ref.triggerType),
             nextStep: threadStep(ref), detail: ref.subtitle
         )
@@ -264,6 +268,12 @@ extension InboxListEntry {
     /// "12 min", "2 h" since the card's stamp; "" without one.
     private static func age(_ card: Card, now: Date) -> String {
         InboxTime.parse(card.stamp).map { InboxTime.relative(now.timeIntervalSince($0)) } ?? ""
+    }
+
+    /// "Colleague A" of "Colleague A · #release-acme"; a title with no
+    /// " · " whole.
+    private static func person(_ title: String) -> String {
+        title.components(separatedBy: " · ").first.flatMap { $0.isEmpty ? nil : $0 } ?? title
     }
 
     private static func joined(_ parts: String...) -> String {
