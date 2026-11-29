@@ -1,0 +1,233 @@
+import Foundation
+import WatchtowerHostedRelay
+import XCTest
+@testable import WatchtowerMobile
+
+/// An account the relay gave no answer about (board #1752, ask #1954): nothing sells and nothing says Relay is on, a
+/// purchase the relay entitled is never sold again, and **Retry** (`recheck()`) is the foreground's claim-aware pass.
+@MainActor
+final class RelayAccountCenterUnknownTests: XCTestCase {
+    private func registeredBed() async throws -> (AccountBed, UUID) {
+        let bed = AccountBed()
+        let token = try await bed.register()
+        return (bed, token)
+    }
+
+    private func started(_ bed: AccountBed) async -> RelayAccountCenter {
+        let center = bed.makeCenter()
+        center.start()
+        await center.foreground()?.value
+        return center
+    }
+
+    /// The next foreground's pass, a minute later.
+    private func foreground(_ center: RelayAccountCenter, _ bed: AccountBed) async {
+        bed.clock.advance(by: .seconds(61))
+        await center.foreground()?.value
+    }
+
+    private func paying(_ bed: AccountBed, _ token: UUID) async throws {
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "active", for: .seconds(86_400 * 30))
+    }
+
+    private func targets(on bed: AccountBed) -> (relay: FakeLapseTarget, cloud: FakeLapseTarget) {
+        let relay = FakeLapseTarget(isOnRelay: true)
+        let cloud = FakeLapseTarget(isOnRelay: false)
+        bed.targets = [relay, cloud]
+        return (relay, cloud)
+    }
+
+    private func screen(_ center: RelayAccountCenter, product: RelayProduct? = nil) -> RelaySubscriptionModel {
+        RelaySubscriptionModel(
+            purchase: center.purchase, unconfirmed: center.unconfirmed, phase: center.phase,
+            config: RelayConfig(origin: nil), product: product ?? center.product, updateRequired: center.updateRequired
+        )
+    }
+
+    private let price = RelayProduct(id: "relay", displayPrice: "$4.99")
+
+    /// #1752: the relay took the purchase and the read after it failed. The row is finished, so `unconfirmed` holds nothing:
+    /// the press says it is subscribed (S26), and once closed the screen asks to check, never Subscribe.
+    func testAnEntitledPurchaseWhoseReadFailsIsBoughtNotConfirmed() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        let row = bed.row(token: token)
+        bed.sell(row)
+        bed.fake.failNext("getAccountState", with: .unspecified)
+
+        await center.buy()
+
+        XCTAssertEqual(bed.store.finished, [row])
+        XCTAssertNil(center.unconfirmed)
+        XCTAssertEqual(center.phase, .unknown)
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed)
+        XCTAssertEqual(screen(center, product: price).primary?.action, .retryConfirm)
+        center.screenClosed()
+        await center.loadProduct()
+        XCTAssertEqual(screen(center).primary?.action, .refreshAccount, "reopened, it still sells nothing")
+
+        await center.recheck()
+        XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+        XCTAssertEqual(screen(center).primary?.action, .done)
+    }
+
+    /// Review round 1: a newer read overtook the press's read. The press is not done and sells nothing; the newer paying
+    /// answer settles it.
+    func testAnEntitledPurchaseWhoseReadIsOvertakenSellsNothing() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        await center.loadProduct()
+        bed.sell(bed.row(token: token))
+        bed.http.holdReads()
+        let buy = Task { await center.buy() }
+        try await bed.until("the press's read in flight") { bed.http.heldReads == 1 }
+        let newer = Task { await center.refresh() }
+        try await bed.until("the newer read in flight") { bed.http.heldReads == 2 }
+
+        bed.http.releaseFirstRead()
+        await buy.value
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed)
+        XCTAssertNotEqual(screen(center).primary?.action, .subscribe)
+
+        bed.http.releaseReads()
+        await newer.value
+        XCTAssertEqual(center.purchase, .done)
+    }
+
+    /// Review round 2: the relay took the purchase and the read after it answered free (a race on the relay). The relay's
+    /// answer stands, as on the card and for the Macs: the press ends on the price.
+    func testAnEntitledPurchaseWhoseReadSaysFreeEndsOnThePrice() async throws {
+        let (bed, token) = try await registeredBed()
+        bed.store.productResult = price
+        let center = await started(bed)
+        await center.loadProduct()
+        bed.sell(bed.row(token: token))
+        bed.http.holdReads()
+        let buy = Task { await center.buy() }
+        try await bed.until("the press's read in flight") { bed.http.heldReads == 1 }
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "expired", for: .zero)
+
+        bed.http.releaseReads()
+        await buy.value
+
+        XCTAssertEqual(center.phase, .free(ended: true))
+        XCTAssertEqual(center.purchase, .ready(price))
+    }
+
+    /// Review round 2: S26 after an entitled submit only checks the account again. Its **Try Again** sends no other row as
+    /// a press, a row refused in this launch included.
+    func testTryAgainAfterAnEntitledSubmitSendsNoOtherRow() async throws {
+        let (bed, token) = try await registeredBed()
+        let refusedRow = bed.row(id: 3, original: "3000", token: token)
+        bed.store.unfinishedResult = [refusedRow]
+        bed.fake.failNext("submitTransaction", with: .invalidTransaction)
+        let center = await started(bed)
+        XCTAssertEqual(bed.submitted, [refusedRow.jws], "the pass sent it once and the relay refused it")
+
+        let row = bed.row(token: token)
+        bed.sell(row)
+        bed.store.unfinishedResult = [row, refusedRow]
+        bed.fake.failNext("getAccountState", with: .unspecified)
+        await center.buy()
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed)
+
+        await center.retryConfirm()
+
+        XCTAssertEqual(bed.submitted, [refusedRow.jws, row.jws], "only the press's own row, once")
+        XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+        XCTAssertEqual(center.purchase, .done)
+    }
+
+    /// Review round 2: a move control on a Done screen: it no longer says Relay is on.
+    func testAMoveControlEndsADoneScreen() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        bed.sell(bed.row(token: token))
+        await center.buy()
+        XCTAssertEqual(center.purchase, .done)
+
+        bed.emit(.control(kind: .subscriptionMoved, detail: ""))
+        try await bed.until("the move") { center.phase == .moved }
+
+        XCTAssertNotEqual(center.purchase, .done)
+        XCTAssertNotEqual(screen(center).primary?.action, .done)
+    }
+
+    /// Review round 2: **Retry** joining a pass whose read then fails reads once more, so a press of it is never a no-op.
+    func testRecheckJoiningAFailedPassReadsAgain() async throws {
+        let (bed, token) = try await registeredBed()
+        try await paying(bed, token)
+        let center = bed.makeCenter()
+        center.start()
+        bed.http.holdReads()
+        let pass = center.foreground()
+        try await bed.until("the pass's read in flight") { bed.http.heldReads == 1 }
+        let recheck = Task { await center.recheck() }
+        await Task.yield()
+        bed.fake.failNext("getAccountState", with: .unspecified)
+        bed.http.releaseReads()
+        await pass?.value
+        await recheck.value
+
+        XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+    }
+
+    /// Review round 1: **Retry** is the foreground's pass, so a renewal a failed pass left unsent goes before the answer
+    /// of the old period is applied: no Subscribe and no lapse over a period Apple renewed.
+    func testRecheckSendsAnUnsentRenewalBeforeItsAnswer() async throws {
+        let (bed, token) = try await registeredBed()
+        try await paying(bed, token)
+        let macs = targets(on: bed)
+        let center = await started(bed)
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "expired", for: .zero)
+        let renewal = bed.row(id: 2, token: token, renewal: true)
+        bed.store.unfinishedResult = [renewal]
+        bed.fake.failNext("getAccountState", with: .unspecified)
+        await foreground(center, bed)
+        XCTAssertEqual(center.phase, .unknown)
+        XCTAssertEqual(bed.submitted, [], "a failed read sends nothing")
+        let before = bed.ops.count
+
+        await center.recheck()
+
+        XCTAssertEqual(Array(bed.ops.dropFirst(before)), ["getAccountState", "submitTransaction", "getAccountState"])
+        XCTAssertEqual(bed.submitted, [renewal.jws])
+        XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+        XCTAssertEqual(macs.relay.lapses, 0, "the old period's answer waited behind the renewal")
+    }
+
+    /// Review round 1: a Keychain locked at launch left the account unknown with nothing running; **Retry** looks again.
+    func testRecheckRetriesAStartThatCouldNotReadTheIdentity() async throws {
+        let (bed, token) = try await registeredBed()
+        try await paying(bed, token)
+        bed.identityLocked = true
+        let center = bed.makeCenter()
+        center.start()
+        XCTAssertEqual(center.phase, .unknown)
+        await center.recheck()
+        XCTAssertEqual(center.phase, .unknown, "still locked: nothing runs")
+
+        bed.identityLocked = false
+        await center.recheck()
+        XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+    }
+
+    /// Review round 1: a Done screen follows a later answer. Not paying any more, it is no longer "Relay is on".
+    func testADoneFollowsALaterAnswer() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        bed.sell(bed.row(token: token))
+        await center.buy()
+        XCTAssertEqual(center.purchase, .done)
+
+        await center.recheck()
+        XCTAssertEqual(center.purchase, .done, "still paying")
+
+        bed.store.unfinishedResult = []
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "expired", for: .zero)
+        await center.recheck()
+        XCTAssertEqual(center.phase, .free(ended: true))
+        XCTAssertNotEqual(center.purchase, .done)
+        XCTAssertNotEqual(screen(center).primary?.action, .done)
+    }
+}

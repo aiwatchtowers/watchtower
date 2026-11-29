@@ -215,6 +215,9 @@ final class RelayAccountCenter {
     }
 
     @ObservationIgnored private var cancelledBuy: CancelledBuy?
+    /// S26 came from a submit the relay entitled whose read gave no answer (#1752): its **Try Again** only checks the
+    /// account (`recheck()`), never sends StoreKit's other rows as a press.
+    @ObservationIgnored private var entitledUnread = false
     /// Only the newest read writes: a slower older answer, or one a control overtook, is dropped.
     @ObservationIgnored private var readGeneration = 0
     /// When the last answered account read was applied: a slot check right after it reads nothing.
@@ -389,6 +392,7 @@ final class RelayAccountCenter {
         case .done, .noSubscriptionFound, .accountFailed, .restoreFailed, .refused, .transferLimit, .notImplemented, .updateRequired,
              .boughtNotConfirmed, .productFailed, .storeFailed:
             purchase = .idle
+            entitledUnread = false
         default:
             break
         }
@@ -486,6 +490,11 @@ final class RelayAccountCenter {
     func retryConfirm() async {
         guard !pressRunning, running else { return }
         purchase = .confirming
+        if entitledUnread {
+            await recheck()
+            endEntitled(answered: phase != .unknown)
+            return
+        }
         let rows = await currentRows()
         recomputeUnconfirmed(current: rows)
         guard !rows.isEmpty else {
@@ -546,6 +555,7 @@ final class RelayAccountCenter {
     /// nothing would re-send it and "turns on as soon as Watchtower reaches it" would be false. A relay it did not reach is
     /// S46b, whose **Try Again** runs the restore again (a move's `UNAVAILABLE`: the read says paying).
     private func confirm(_ transactions: [RelayTransaction], tracksCharge: Bool) async {
+        entitledUnread = false
         var outcome = SubmitAnswer.unreachable
         for transaction in transactions {
             let answer = await submit(transaction, byPress: true, tracksCharge: tracksCharge)
@@ -553,11 +563,8 @@ final class RelayAccountCenter {
         }
         switch outcome {
         case .entitled:
-            // Done only on a paying read. A read that failed, was overtaken or raced to "free" says nothing against the
-            // relay's yes, and the row is finished, so nothing in `unconfirmed` would hold a sale back: S26, whose
-            // **Try Again** reads again; a paying answer settles it (#1752).
-            await read()
-            purchase = Self.isPaying(phase) ? .done : .boughtNotConfirmed
+            let answer = await read()
+            endEntitled(answered: answer == .kept || answer == .lapsed)
         case .refused(let refusal):
             purchase = Self.pressState(refusal)
             await read()
@@ -565,6 +572,21 @@ final class RelayAccountCenter {
             purchase = tracksCharge ? .boughtNotConfirmed : .restoreFailed
             await read()
             if purchase == .restoreFailed, Self.isPaying(phase) { purchase = .done }
+        }
+    }
+
+    /// A press the relay entitled, after its read (#1752). Done only on a paying read. A read that failed or was overtaken
+    /// says nothing against the relay's yes, and the row is finished, so nothing in `unconfirmed` would hold a sale back:
+    /// S26, whose **Try Again** checks the account again and a paying answer settles. An answer of free or moved stands.
+    private func endEntitled(answered: Bool) {
+        entitledUnread = false
+        if Self.isPaying(phase) {
+            purchase = .done
+        } else if answered {
+            purchase = product.map(PurchaseState.ready) ?? .idle
+        } else {
+            purchase = .boughtNotConfirmed
+            entitledUnread = true
         }
     }
 
@@ -591,7 +613,10 @@ final class RelayAccountCenter {
     func recheck() async {
         if !running { start() }
         guard running else { return }
+        let joined = passTask != nil
         await startPass().value
+        // A joined pass may have read before the press: one more pass when its read gave no answer.
+        if joined, phase == .unknown { await startPass().value }
     }
 
     /// A failed read is `.unknown`, never free: no paying phone is sent back to iCloud on a network failure.
@@ -649,8 +674,7 @@ final class RelayAccountCenter {
         } else {
             phase = .free(ended: state.entitlement == .expired || state.entitlement == .revoked)
         }
-        // A Done screen follows the answer: it no longer says Relay is on.
-        if purchase == .done { purchase = product.map(PurchaseState.ready) ?? .idle }
+        endDone()
         await lapseRelayMacs()
         return .lapsed
     }
@@ -691,6 +715,12 @@ final class RelayAccountCenter {
         phase = .moved
         write(.movedAway)
         unconfirmed = nil
+        endDone()
+    }
+
+    /// A Done screen follows a later answer of no entitlement: it no longer says Relay is on.
+    private func endDone() {
+        if purchase == .done { purchase = product.map(PurchaseState.ready) ?? .idle }
     }
 
     private func write(_ newClaim: SubscriptionClaim) {
