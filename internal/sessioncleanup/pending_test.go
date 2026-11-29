@@ -690,10 +690,19 @@ func TestNoLooseRef_Shapes(t *testing.T) {
 			t.Errorf("%s: err %v, want an error %v", ref, err, wantErr)
 		}
 	}
-	for value, wantErr := range map[string]bool{"files": true, "reftable": false, "fancy": true} {
-		writeFile(t, filepath.Join(common, "config"), "[extensions]\n\trefStorage = "+value+"\n")
+	// The extension counts only in a repository of format 1: a git that
+	// reads a format-0 repository ignores it, and the refs are files.
+	for config, wantErr := range map[string]bool{
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files\n":    true,
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = reftable\n": false,
+		"[core]\n\trepositoryformatversion = 0\n[extensions]\n\trefStorage = reftable\n": true,
+		"[extensions]\n\trefStorage = reftable\n":                                        true,
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = fancy\n":    true,
+		"[core]\n\trepositoryformatversion = x\n[extensions]\n\trefStorage = reftable\n": true,
+	} {
+		writeFile(t, filepath.Join(common, "config"), config)
 		if err := r.noLooseRef(ctx, "refs/heads/file"); (err != nil) != wantErr {
-			t.Errorf("refStorage %s: err %v, want an error %v", value, err, wantErr)
+			t.Errorf("config %q: err %v, want an error %v", config, err, wantErr)
 		}
 	}
 	if err := (&repoState{}).noLooseRef(ctx, "refs/heads/file"); err == nil {
@@ -735,6 +744,30 @@ func TestNoLooseRef_StrayReftableDirInAFilesRepository(t *testing.T) {
 	}
 	if _, found, err := r.exactTip(context.Background(), "none"); err != nil || found {
 		t.Fatalf("none: found %v, err %v", found, err)
+	}
+	a.setPending(pendingEntry{Branch: "broken", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")})
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.pendingNames(), []string{"broken"}) {
+		t.Fatalf("pending %v", a.pendingNames())
+	}
+}
+
+// TestNoLooseRef_FormatZeroIgnoresTheReftableExtension (#2484 review round
+// 2): a format-0 repository whose config names reftable is a files
+// repository to the git that reads it, so its broken loose ref is seen and
+// the pending entry stays.
+func TestNoLooseRef_FormatZeroIgnoresTheReftableExtension(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	common := filepath.Join(a.repo, ".git")
+	gitIn(t, a.repo, "config", "core.repositoryformatversion", "0")
+	gitIn(t, a.repo, "config", "extensions.refStorage", "reftable")
+	writeFile(t, filepath.Join(common, "refs", "heads", "broken"), "garbage\n")
+	r := &repoState{git: systemGitCmd(t), folder: a.repo, commonDir: common}
+	if _, _, err := r.exactTip(context.Background(), "broken"); err == nil {
+		t.Fatal("a format-0 repository's reftable extension hid the broken loose ref")
 	}
 	a.setPending(pendingEntry{Branch: "broken", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")})
 	if _, err := a.run(time.Now()); err != nil {

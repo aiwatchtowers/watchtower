@@ -506,29 +506,45 @@ func (r *repoState) noLooseRef(ctx context.Context, ref string) error {
 }
 
 // refStorageIsReftable: the common dir's own config names the reftable
-// backend (`extensions.refStorage`, read by git from that file, so a git
-// without --show-ref-format answers too). Unset — or a config git cannot
-// read, which exits the same — is the files backend, whose probe is the
-// stricter one (a reftable repository's refs/heads is a file, so the probe
-// finds no loose ref there either); a value git has no backend for, or git
-// failing, is an error. A reftable/ directory alone says nothing.
+// backend in a repository of format 1 (`extensions.refStorage` and
+// `core.repositoryformatversion`, read by git from that file, so a git
+// without --show-ref-format answers too); git honours an extension only
+// from format 1, so a format-0 repository naming reftable keeps files.
+// Unset — or a config git cannot read, which exits the same — is the files
+// backend, whose probe is the stricter one (a reftable repository's
+// refs/heads is a file, so the probe finds no loose ref there either); a
+// value git has no meaning for, or git failing, is an error. A reftable/
+// directory alone says nothing.
 func (r *repoState) refStorageIsReftable(ctx context.Context) (bool, error) {
-	out, code, err := r.git.exitCode(ctx, r.folder, "config", "--file", filepath.Join(r.commonDir, "config"),
-		"--get", "extensions.refStorage")
+	storage, set, err := r.configValue(ctx, "extensions.refStorage")
 	switch {
 	case err != nil:
 		return false, err
-	case code == 1:
+	case !set || storage == "files":
 		return false, nil
+	case storage != "reftable":
+		return false, fmt.Errorf("unknown extensions.refStorage %q", storage)
 	}
-	switch v := strings.TrimSuffix(string(out), "\n"); v {
-	case "reftable":
-		return true, nil
-	case "files":
+	format, set, err := r.configValue(ctx, "core.repositoryformatversion")
+	switch {
+	case err != nil:
+		return false, err
+	case !set || format == "0":
 		return false, nil
-	default:
-		return false, fmt.Errorf("unknown extensions.refStorage %q", v)
+	case format != "1":
+		return false, fmt.Errorf("unknown core.repositoryformatversion %q", format)
 	}
+	return true, nil
+}
+
+// configValue is key's value in the common dir's own config file (`git
+// config --file`, no other scope); set false when git finds none (exit 1).
+func (r *repoState) configValue(ctx context.Context, key string) (string, bool, error) {
+	out, code, err := r.git.exitCode(ctx, r.folder, "config", "--file", filepath.Join(r.commonDir, "config"), "--get", key)
+	if err != nil || code == 1 {
+		return "", false, err
+	}
+	return strings.TrimSuffix(string(out), "\n"), true, nil
 }
 
 // errMergeUnknown: whether a pending branch is merged with a commit of its

@@ -339,16 +339,31 @@ type branchTip struct {
 }
 
 // tipOf resolves ref to its commit; "" with known=true when ref does not
-// exist, known=false when git failed otherwise.
+// exist, known=false when git failed otherwise. A local branch whose ref
+// names no commit itself (an annotated tag written by hand) counts as not
+// existing, as the batch read always left it: never peeled toward a
+// verdict (#2484 review round 2). A remote-tracking ref is peeled.
 func (g *gitState) tipOf(ctx context.Context, ref string) (sha string, known bool) {
 	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	switch {
 	case err == nil:
-		return strings.TrimSpace(out), true
+		sha = strings.TrimSpace(out)
 	case code == 1 && ctx.Err() == nil: // --quiet: a missing ref exits 1
 		return "", true
+	default:
+		return "", false
 	}
-	return "", false
+	if !strings.HasPrefix(ref, "refs/heads/") {
+		return sha, true
+	}
+	raw, _, err := g.git(ctx, "rev-parse", "--verify", "--quiet", ref)
+	switch {
+	case err != nil:
+		return "", false
+	case strings.TrimSpace(raw) != sha:
+		return "", true
+	}
+	return sha, true
 }
 
 // branchRefs reads every local and origin branch — its commit, commit time
@@ -379,7 +394,8 @@ func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 	// end with Unicode whitespace, which strings.Fields or TrimSpace would
 	// cut (#2484). A ref that names no commit (an annotated tag: no
 	// commit date) is kept by name with no sha, so lookup resolves it on
-	// its own, as the per-branch read does.
+	// its own (tipOf: a remote-tracking ref peeled, a local branch
+	// missing), as the per-branch read does.
 	for line := range strings.Lines(out) {
 		f := strings.Split(strings.TrimSuffix(line, "\n"), " ")
 		if len(f) < 4 || f[1] == "" {

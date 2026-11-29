@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -274,9 +275,47 @@ func TestBranchMerge_RefToATagObject(t *testing.T) {
 		verdicts = append(verdicts, OpenRepositoryAgainst(ctx, dir, "feature", run).BranchMerge(ctx, "tagged"))
 	}
 	for _, v := range verdicts {
-		if v == BranchMissing || v != verdicts[2] {
-			t.Fatalf("verdicts %v (ahead-behind, merged lists, per branch), want the per-branch one in every mode", verdicts)
+		if v != BranchNotMerged {
+			t.Fatalf("verdicts %v (ahead-behind, merged lists, per branch), want not merged (the tag names wt/open) in every mode", verdicts)
 		}
+	}
+}
+
+// A local branch whose ref names an annotated tag (the ref file written by
+// hand; git refuses such a branch) is missing in every read mode, as the
+// batch read always left it: it never moves toward a verdict a deletion
+// could follow (#2484 review round 2).
+func TestBranchMerge_LocalBranchToATagObjectIsMissing(t *testing.T) {
+	dir := newFeatureRepo(t)
+	gitRun(t, dir, "tag", "-a", "-m", "t", "tg", "wt/merge")
+	tag := strings.TrimSpace(gitOut(t, dir, "rev-parse", "tg"))
+	if err := os.WriteFile(filepath.Join(dir, ".git", "refs", "heads", "tagged"), []byte(tag+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for mode, refuse := range readModes() {
+		run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
+			if n == "git" && len(args) > 0 && refuse(args) {
+				return nil, 128, os.ErrPermission
+			}
+			return ExecRunner(ctx, d, in, n, args...)
+		}
+		if got := OpenRepositoryAgainst(ctx, dir, "feature", run).BranchMerge(ctx, "tagged"); got != BranchMissing {
+			t.Errorf("%s: %v, want missing", mode, got)
+		}
+	}
+}
+
+// readModes are the three ways the merge check reads the branches: the
+// batch read with %(ahead-behind), the --merged lists of a git before 2.41,
+// and each branch on its own.
+func readModes() map[string]func(args []string) bool {
+	return map[string]func(args []string) bool{
+		"ahead-behind": func([]string) bool { return false },
+		"merged lists": func(args []string) bool {
+			return args[0] == "for-each-ref" && strings.Contains(strings.Join(args, " "), "ahead-behind")
+		},
+		"per branch": func(args []string) bool { return args[0] == "for-each-ref" },
 	}
 }
 
