@@ -302,6 +302,15 @@ extension TerminalCenter {
         return Self.promptPreview(row: row)
     }
 
+    /// Claude Code's spinner word on the session's screen now (`ClaudeSpinnerVerb`),
+    /// for the Workchat live line (#2466). Display only. nil without a terminal,
+    /// without the spinner, or while the owner has scrolled the terminal back.
+    func spinnerVerb(sessionID: Int64) -> String? {
+        guard let view = processes[sessionID]?.view as? PalettedTerminalView,
+              let rows = view.screenRowsText() else { return nil }
+        return ClaudeSpinnerVerb.verb(in: rows)
+    }
+
     /// `row` without the prompt box's borders and the spaces around them.
     nonisolated static func promptPreview(row: String) -> String? {
         let border = CharacterSet(charactersIn: "│┃╭╮╰╯─━").union(.whitespaces)
@@ -315,8 +324,18 @@ extension PalettedTerminalView {
     /// (`getLine` reads the rows shown, the cursor's row is the live screen's).
     func cursorRowText() -> String? {
         guard !canScroll || scrollPosition >= 1 else { return nil }
+        return rowText(getTerminal().getCursorLocation().y)
+    }
+
+    /// Every row of the live screen, top to bottom; nil while the view is scrolled back.
+    func screenRowsText() -> [String]? {
+        guard !canScroll || scrollPosition >= 1 else { return nil }
+        return (0..<getTerminal().rows).compactMap(rowText)
+    }
+
+    private func rowText(_ row: Int) -> String? {
         let terminal = getTerminal()
-        guard let line = terminal.getLine(row: terminal.getCursorLocation().y) else { return nil }
+        guard let line = terminal.getLine(row: row) else { return nil }
         return (0..<line.count).reduce(into: "") { text, col in
             let cell = line[col]
             if cell.getCharacter() != "\u{0}" { text.append(terminal.getCharacter(for: cell)) }

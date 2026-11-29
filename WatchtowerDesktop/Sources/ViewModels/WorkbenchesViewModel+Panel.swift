@@ -442,7 +442,12 @@ extension WorkbenchesViewModel {
             store.beginOpenTrace(reopen: !store.entries.isEmpty)
             return store
         }
-        let store = SessionFeedStore(sessionID: sessionID, runner: cli?.runner)
+        // Claude Code's spinner word, off the session's terminal screen; other agents keep "Working…".
+        let store = SessionFeedStore(sessionID: sessionID, runner: cli?.runner) { [weak self] in
+            guard let self, terminalSessions.values.lazy.flatMap({ $0 }).first(where: { $0.id == sessionID })?.kind.agent == .claude
+            else { return nil }
+            return terminalCenter?.spinnerVerb(sessionID: sessionID)
+        }
         feedStores[sessionID] = store
         trimFeedStores()
         return store

@@ -755,6 +755,40 @@ final class SessionFeedStoreTests: XCTestCase {
         XCTAssertEqual(store.liveError, "Activity unavailable", "older CLI is an explicit unavailable state")
     }
 
+    func testSpinnerVerbReadOnEachPollAndKeptForTheTurn() async {
+        func live(_ turnAt: String, active: Bool = true) -> String {
+            #"{"live_ok":true,"live":{"observed_at":"2026-11-02T12:00:00Z","turn_at":""# + turnAt
+                + #"","turn_active":\#(active),"agents":[],"agents_state":"known"},"entries":[],"cursor":"c"}"#
+        }
+        let runner = FakeRunner([
+            .success(live("2026-11-02T11:59:00Z")),
+            .success(live("2026-11-02T11:59:00Z")),
+            .success(#"{"live_ok":false,"live_error":"Activity unavailable","entries":[],"cursor":"c"}"#),
+            .success(live("2026-11-02T12:00:00Z")),
+            .success(live("2026-11-02T12:00:00Z", active: false))
+        ])
+        var screen: [String?] = ["Pondering…", nil, nil, "Stale…"]
+        var reads = 0
+        let store = SessionFeedStore(sessionID: 7, runner: runner) {
+            reads += 1
+            return screen.isEmpty ? nil : screen.removeFirst()
+        }
+        await store.refresh()
+        XCTAssertEqual(store.spinnerVerb, "Pondering…")
+        await store.refresh()
+        XCTAssertEqual(store.spinnerVerb, "Pondering…", "a missed screen read keeps the turn's word")
+        await store.refresh()
+        XCTAssertEqual(store.spinnerVerb, "Pondering…", "a failed live read does not read the screen")
+        XCTAssertEqual(reads, 2)
+        await store.refresh()
+        XCTAssertNil(store.spinnerVerb, "a new turn starts without the old word")
+        await store.refresh()
+        XCTAssertNil(store.spinnerVerb, "an ended turn reads no word")
+        XCTAssertEqual(reads, 3, "the screen is read only while the turn runs")
+        store.clearActivity()
+        XCTAssertNil(store.spinnerVerb)
+    }
+
     func testLegacyFollowWithoutParentObservationStopsOnOwnCompletion() async {
         let stamp = "2026-11-02T12:00:00Z"
         let now = SessionFeedEntry.parseDate(stamp) ?? .distantPast

@@ -8,6 +8,8 @@ package enum WorkchatLivePresentation {
     package static let agentsHelp = "Show running agents"
     package static let unknownAgents = "Agent status unavailable"
     package static let working = "Working…"
+    /// VoiceOver's reading of a line that shows Claude Code's spinner word, which alone says nothing.
+    package static func verbAccessibility(_ verb: String) -> String { "Working: \(verb)" }
     package static let loading = "Loading activity…"
     package static let unavailable = "Activity unavailable"
     // The 👥 list (#2065 spec §2).
@@ -51,6 +53,8 @@ package enum WorkchatLivePresentation {
         package var stepSummary: String?
         /// The running step's own timer, beside `stepSummary`.
         package var stepElapsed: String?
+        /// VoiceOver's label for `text` when it differs from it (the spinner word); nil reads `text`.
+        package var accessibilityText: String?
     }
     package struct StepRow: Equatable, Identifiable, Sendable {
         package var id: String
@@ -104,7 +108,8 @@ package enum WorkchatLivePresentation {
         now: Date,
         done: [SessionFeedSubagent] = [],
         activityHidden: Bool = false,
-        stepsOpen: Bool = false
+        stepsOpen: Bool = false,
+        verb: String? = nil
     ) -> Row? {
         guard working else {
             // Idle or ended: only the 👥 button, and only with finished agents to list.
@@ -118,7 +123,7 @@ package enum WorkchatLivePresentation {
             let doneIDs = Set(done.map(\.toolUseID))
             counted?.agents.removeAll { doneIDs.contains($0.id) }
         }
-        var result = workingRow(snapshot: counted, error: error, loaded: loaded, stateAt: stateAt, now: now)
+        var result = workingRow(snapshot: counted, error: error, loaded: loaded, stateAt: stateAt, now: now, verb: verb)
         let unknown = result.agentsBadge == "?"
         if result.agentsBadge == nil, !done.isEmpty {
             result.agentsBadge = String(done.count)
@@ -139,6 +144,7 @@ package enum WorkchatLivePresentation {
             // The line sums up the turn; closed, it also names the running step and its timer.
             result.symbol = nil
             result.text = slot.title
+            result.accessibilityText = nil
             result.elapsed = elapsed(from: snapshot.turnAt ?? stateAt, now: now)
             result.pulse = false
             // The open call is the snapshot's `current`, never a row that merely lacks its end time.
@@ -197,7 +203,8 @@ package enum WorkchatLivePresentation {
         error: String?,
         loaded: Bool,
         stateAt: Date?,
-        now: Date
+        now: Date,
+        verb: String?
     ) -> Row {
         let stale = snapshot?.observedAt.map { now.timeIntervalSince($0) >= staleAfter } ?? false
         if error != nil || stale || (loaded && (snapshot == nil || snapshot?.observedAt == nil)) {
@@ -216,7 +223,9 @@ package enum WorkchatLivePresentation {
         let unknown = snapshot.agentsState != "known" || active.contains { $0.ref.status != "running" }
         let count = active.count + snapshot.agentsMore
         let badge = unknown ? "?" : (count > 0 ? String(count) : nil)
-        var result = Row(symbol: "ellipsis", text: workingText(snapshot), elapsed: elapsed(from: snapshot.turnAt ?? stateAt, now: now),
+        // Claude Code's spinner word (`ClaudeSpinnerVerb`) while the turn runs, else "Working…".
+        let word = snapshot.turnActive ? verb : nil
+        var result = Row(symbol: "ellipsis", text: word ?? working, elapsed: elapsed(from: snapshot.turnAt ?? stateAt, now: now),
                          agentsBadge: badge, warning: false, pulse: false, retry: false, agentsEnabled: badge != nil)
         if snapshot.turnActive, let current = snapshot.current, current.startedAt != nil {
             result.symbol = WorkchatActivityPresenter.symbol(for: current.tool)
@@ -226,10 +235,11 @@ package enum WorkchatLivePresentation {
         } else if snapshot.turnActive, let latest = snapshot.latest {
             result.symbol = WorkchatActivityPresenter.symbol(for: latest.tool)
             result.text = "Last · \(latest.summary)"
+        } else if let word {
+            result.accessibilityText = verbAccessibility(word)
         }
         return result
     }
-    private static func workingText(_ snapshot: SessionFeedLive) -> String { working }
     package static func agentsTitle(count: Int) -> String { "Running agents · \(count)" }
     /// The 👥 button's help and accessibility label, naming its count; nil without a button.
     package static func agentsLabel(_ row: Row) -> String? {

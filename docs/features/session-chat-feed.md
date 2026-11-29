@@ -130,7 +130,13 @@ Limits: no search, no paging, no chat of a session the owner did not open, no co
 The existing Desktop caption slot above the composer now uses `WorkchatLiveLine` and the pure
 `WorkchatLivePresentation`. It shows the current tool or `Last · …` (last completed tool in the
 current turn), never both as separate rows. With no recorded action it says `Working…` for both
-providers. The compact `person.2` count opens a click-only popover of flat agent rows; selecting one
+providers — except that a Claude Code session shows Claude Code's own spinner word in its place
+(#2466: `✻ Pondering… (12s · esc to interrupt)` on the terminal screen gives `Pondering…`, custom
+`spinnerVerbs` included). `SessionFeedStore` reads it from the in-process terminal view
+(`TerminalCenter.spinnerVerb`, parsed by `ClaudeSpinnerVerb`) on each live poll, no extra loop, and
+keeps it for the turn (`SpinnerVerbMemory`: a read that finds none keeps the word, a new or ended
+turn drops it); no terminal, a scrolled-back view, a changed status-line shape or a Codex session
+leave `Working…`. VoiceOver reads it as "Working: Pondering…". The compact `person.2` count opens a click-only popover of flat agent rows; selecting one
 opens its existing read-only chat in place. No extra panel, tool entries, database copies or mobile
 activity publishing. Permission prompts keep hiding the whole line. The existing serialized 3 s
 poll and off-screen gates are unchanged.
