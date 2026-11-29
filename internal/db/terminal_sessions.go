@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -50,6 +52,7 @@ type TerminalSession struct {
 	Kind            string
 	Title           string
 	TitleSource     string
+	TargetID        sql.NullInt64 // target_id: the target the session is bound to; NULL = none
 	FolderPath      string
 	ClaudeSessionID sql.NullString // the agent's own session id (Claude Code or Codex); NULL on a codex row until its first SessionStart
 	TranscriptPath  sql.NullString // agent_transcript_path; GetTerminalSession leaves it unread (sessionagent.LoadSession, TerminalTranscriptPath)
@@ -126,13 +129,13 @@ func (db *DB) GetTerminalSession(id int64) (*TerminalSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = db.QueryRow(`SELECT id, project_id, kind, title, title_source, folder_path, claude_session_id,
+	err = db.QueryRow(`SELECT id, project_id, kind, title, title_source, target_id, folder_path, claude_session_id,
 		agent_state, agent_state_at, agent_failed_at, agent_error, finished_at IS NOT NULL,
 		agent_turn_end, agent_tool_run, agent_background, agent_background_at, worktree_branch,
 		CASE WHEN chat_question IS NULL THEN '' ELSE COALESCE(chat_question_at, '') END,
 		automation_run_id, `+links+`
 		FROM terminal_sessions WHERE id = ?`, id).
-		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.FolderPath, &s.ClaudeSessionID,
+		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.TargetID, &s.FolderPath, &s.ClaudeSessionID,
 			&s.AgentState, &stateAt, &failedAt, &agentError, &s.Finished, &s.TurnEnd, &s.ToolRun,
 			&s.Background, &backgroundAt, &s.WorktreeBranch, &s.ChatQuestionAt, &s.AutomationRunID,
 			&s.WorkbenchFolderID, &s.ParentSessionID)
@@ -303,11 +306,26 @@ func parsedStampOrZero(stamp sql.NullString) time.Time {
 	return at
 }
 
-// SetTerminalSessionAITitle stores an AI title only over a provisional one:
-// an owner rename ('user') and an earlier AI title ('ai') are kept.
+// TargetSessionTitle is the title of a session bound to target targetID
+// whose text is text: the trimmed text, or "Target #<id>" when it is empty.
+// A start with a target and a later binding (SetSessionTarget) both name the
+// session with it.
+func TargetSessionTitle(targetID int64, text string) string {
+	if t := strings.TrimSpace(text); t != "" {
+		return t
+	}
+	return "Target #" + strconv.FormatInt(targetID, 10)
+}
+
+// SetTerminalSessionAITitle stores an AI title only over a provisional one
+// of a session bound to no target: an owner rename ('user'), an earlier AI
+// title ('ai') and a target-bound session's target name are kept. The
+// target_id check is what makes a binding that lands while the title's LLM
+// call runs win over it (SetSessionTarget names the session after the
+// target).
 func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 	res, err := db.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'ai'
-		WHERE id = ? AND title_source = 'auto'`, title, id)
+		WHERE id = ? AND title_source = 'auto' AND target_id IS NULL`, title, id)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d title: %w", id, err)
 	}

@@ -684,3 +684,84 @@ func TestMigration00168_AddsTargetBoundAt(t *testing.T) {
 	_, err = raw.Exec(`SELECT target_bound_at FROM terminal_sessions`)
 	require.NoError(t, err)
 }
+
+func sessionTitle(t *testing.T, d *DB, id int64) (string, string) {
+	t.Helper()
+	var title, source string
+	require.NoError(t, d.QueryRow(`SELECT title, title_source FROM terminal_sessions WHERE id = ?`, id).
+		Scan(&title, &source))
+	return title, source
+}
+
+// TestSetSessionTarget_NamesAnAutoTitledSessionAfterTheTarget (board #2464):
+// a session started without a target and bound later takes the title a start
+// with that target gives it; the title stays automatic, so a rebind follows
+// the new target and clearing the binding leaves the title alone.
+func TestSetSessionTarget_NamesAnAutoTitledSessionAfterTheTarget(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "set-target-title.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	pid := newTestWorkbench(t, d)
+	first := insertWorkbenchTargetRow(t, d, pid, "  Fix the login redirect ")
+	second := insertWorkbenchTargetRow(t, d, pid, "Ship the importer")
+	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+	_, err = d.Exec(`UPDATE terminal_sessions SET title = 'New session · 22:38', title_source = 'auto' WHERE id = ?`, s)
+	require.NoError(t, err)
+
+	require.NoError(t, d.SetSessionTarget(s, nullID(first)))
+	title, source := sessionTitle(t, d, s)
+	assert.Equal(t, "Fix the login redirect", title)
+	assert.Equal(t, "auto", source)
+
+	require.NoError(t, d.SetSessionTarget(s, nullID(second)))
+	title, _ = sessionTitle(t, d, s)
+	assert.Equal(t, "Ship the importer", title, "a rebind follows the new target")
+
+	require.NoError(t, d.SetSessionTarget(s, sql.NullInt64{}))
+	title, source = sessionTitle(t, d, s)
+	assert.Equal(t, "Ship the importer", title, "clearing the binding leaves the title")
+	assert.Equal(t, "auto", source)
+}
+
+// TestSetSessionTarget_KeepsAnOwnerOrAITitle (board #2464): binding never
+// writes over a title the owner set or an AI title.
+func TestSetSessionTarget_KeepsAnOwnerOrAITitle(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "set-target-keep.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	pid := newTestWorkbench(t, d)
+	target := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
+	for _, src := range []string{"user", "ai"} {
+		s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+		_, err = d.Exec(`UPDATE terminal_sessions SET title = 'Mine', title_source = ? WHERE id = ?`, src, s)
+		require.NoError(t, err)
+		require.NoError(t, d.SetSessionTarget(s, nullID(target)))
+		title, source := sessionTitle(t, d, s)
+		assert.Equal(t, "Mine", title, src)
+		assert.Equal(t, src, source)
+	}
+}
+
+func TestTargetSessionTitle(t *testing.T) {
+	assert.Equal(t, "Fix login", TargetSessionTitle(7, "  Fix login\n"))
+	assert.Equal(t, "Target #7", TargetSessionTitle(7, "  "))
+}
+
+// TestSetTerminalSessionAITitle_RefusesABoundSession (board #2464): an AI
+// title whose LLM call was still running when the session was bound does not
+// replace the target's name.
+func TestSetTerminalSessionAITitle_RefusesABoundSession(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "ai-title-bound.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	pid := newTestWorkbench(t, d)
+	target := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
+	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+	require.NoError(t, d.SetSessionTarget(s, nullID(target)))
+	written, err := d.SetTerminalSessionAITitle(s, "Login work")
+	require.NoError(t, err)
+	assert.False(t, written)
+	title, source := sessionTitle(t, d, s)
+	assert.Equal(t, "Fix the login redirect", title)
+	assert.Equal(t, "auto", source)
+}

@@ -799,7 +799,13 @@ extension WorkbenchesViewModel {
             NSLog("WorkbenchesViewModel: could not read session %lld for its title: %@", sessionID, error.localizedDescription)
             return
         }
-        guard let row, TerminalSessionPolicy.needsTitle(row, attempts: titleAttempts[sessionID, default: 0]),
+        guard let row else { return }
+        // A title Go wrote since the list loaded (a session bound to a target
+        // later is named after it, board #2464) shows within one poll.
+        if let projectID = row.projectID, let shown = session(sessionID, projectID: projectID), shown.title != row.title {
+            await loadSessions(projectID: projectID)
+        }
+        guard TerminalSessionPolicy.needsTitle(row, attempts: titleAttempts[sessionID, default: 0]),
               notYetTitledStreak[sessionID, default: 0] < Self.maxNotYetTitledPolls,
               row.claudeSessionID != nil, terminalCenter?.hasTranscript(row) ?? true else { return }
         do {

@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -132,7 +133,8 @@ func (db *DB) SessionBindings(workbenchID int64) ([]SessionBinding, error) {
 // SetSessionTarget binds session sessionID to targetID (invalid = clear; links
 // stay) in one transaction: target_id plus target_bound_at = now (NULL when
 // cleared) and, for a valid target, one status-stamped link of the target
-// itself. It writes no link row per leaf: the binding stamp on the session is
+// itself and, while the title is still automatic, the target's name as the
+// title (nameSessionAfterTarget). It writes no link row per leaf: the binding stamp on the session is
 // what takes the subtree's leaves for the progress count.
 func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -147,12 +149,36 @@ func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
 	}
 	if targetID.Valid {
+		if err := nameSessionAfterTarget(tx, sessionID, targetID.Int64); err != nil {
+			return err
+		}
 		if err := upsertStatusLink(tx, sessionID, targetID.Int64, now); err != nil {
 			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
+	}
+	return nil
+}
+
+// nameSessionAfterTarget gives session sessionID the title a start with
+// targetID gives it (TargetSessionTitle) while its title_source is 'auto':
+// the provisional "New session · HH:MM" or an earlier target's name, both
+// automatic, follow the binding; an owner rename ('user') and an AI title
+// ('ai') are kept. A target that is gone leaves the title as it is.
+func nameSessionAfterTarget(tx *sql.Tx, sessionID, targetID int64) error {
+	var text string
+	err := tx.QueryRow(`SELECT text FROM targets WHERE id = ?`, targetID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
+	}
+	if _, err := tx.Exec(`UPDATE terminal_sessions SET title = ? WHERE id = ? AND title_source = 'auto'`,
+		TargetSessionTitle(targetID, text), sessionID); err != nil {
+		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
 	}
 	return nil
 }

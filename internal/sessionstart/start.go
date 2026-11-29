@@ -758,10 +758,7 @@ func (s *newStart) insert(ctx context.Context) error {
 		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
 	if s.target != nil {
 		n.TargetID = s.target.id
-		n.Title = strings.TrimSpace(s.target.text)
-		if n.Title == "" {
-			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
-		}
+		n.Title = db.TargetSessionTitle(s.target.id, s.target.text)
 	}
 	if s.title != "" {
 		n.Title = s.title

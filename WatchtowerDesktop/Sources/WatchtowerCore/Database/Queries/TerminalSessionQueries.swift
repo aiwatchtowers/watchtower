@@ -17,7 +17,8 @@ package enum TerminalSessionQueryError: LocalizedError, Equatable {
 
 /// Embedded terminal sessions (spec 2026-09-30-project-workspace-sessions).
 /// The Desktop owns every write except the AI title, which Go writes with
-/// `title_source = 'ai'`.
+/// `title_source = 'ai'`, and the target name a binding gives a session
+/// still titled automatically (`db.SetSessionTarget`, board #2464).
 package enum TerminalSessionQueries {
     private static let now = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 

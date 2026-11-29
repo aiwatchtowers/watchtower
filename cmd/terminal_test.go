@@ -112,6 +112,28 @@ func TestTerminalTitle_ShellSessionIsLeftAlone(t *testing.T) {
 	assert.Zero(t, gen.calls)
 }
 
+// A session bound to a target is named after it (board #2464): no AI call,
+// and the target's name stays.
+func TestTerminalTitle_TargetBoundSessionIsLeftAlone(t *testing.T) {
+	defer setupWatchTestEnv(t)()
+	gen := &chatTitleMockGen{reply: "AI title"}
+	stubTerminalTitleGenerator(t, gen)
+	id := seedTerminalSession(t, "auto", "claude", terminalOwnerLine)
+	d, err := db.Open(filepath.Join(os.Getenv("HOME"), ".local", "share", "watchtower", "test-ws", "watchtower.db"))
+	require.NoError(t, err)
+	target, err := d.CreateTarget(db.Target{Text: "Fix login", Level: "day", Status: "todo",
+		Priority: "medium", Ownership: "mine", SourceType: "manual"})
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, target, id)
+	require.NoError(t, err)
+	require.NoError(t, d.Close())
+
+	out, err := runTerminalTitleCmd(t, id)
+	require.NoError(t, err)
+	assert.Equal(t, false, out["written"])
+	assert.Zero(t, gen.calls)
+}
+
 func TestTerminalTitle_WritesAITitle(t *testing.T) {
 	defer setupWatchTestEnv(t)()
 	gen := &chatTitleMockGen{reply: "\"Fix login redirect.\"\n"}

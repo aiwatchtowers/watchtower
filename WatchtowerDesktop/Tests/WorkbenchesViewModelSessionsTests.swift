@@ -43,14 +43,14 @@ private final class Counter {
 
 @MainActor
 final class WorkbenchesViewModelSessionsTests: XCTestCase {
-    private var pool: DatabasePool!
+    var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
     var folder: URL!
     private var processes: [FakeTerminalSession] = []
     private var center: TerminalCenter!
     private var transcripts = true
-    private var titleCalls: [Int64] = []
+    var titleCalls: [Int64] = []
     private var titleResult: Result<TerminalTitleResult, Error> = .success(.init(title: "", written: false))
     private var clock = Date(timeIntervalSince1970: 1_000_000)
 
@@ -114,7 +114,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         }
     }
 
-    private func workbenchWithFolder(_ name: String = "acme") async throws -> Int64 {
+    func workbenchWithFolder(_ name: String = "acme") async throws -> Int64 {
         let id = try await project(name)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true)
         return id
