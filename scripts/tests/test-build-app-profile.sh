@@ -18,11 +18,12 @@
 #   - FLAVOR_SUFFIX derivation, empty vs non-empty
 #   - ambient BUILD_FLAVOR without any profile        → still honored (default
 #     profile path applies no flavor requirement)
-#   - WATCHTOWER_LINK_FETCH_DENY_HOSTS is optional for every build (the
-#     owner's company domains are derived from the accounts, ask #598)
-#   - the shared-jira-check block: a public release that bakes
-#     WATCHTOWER_JIRA_CLIENT_ID/SECRET → exit 1 (#1887 D4); --dev, a
-#     non-release version and a flavoured build keep them
+#   - the corp-release-check block: a release of a profile whose flavor is
+#     not dev → exit 1 (the corp build is retired, #1988); --dev, a
+#     non-release version, the dev flavor and the public build pass
+#   - the shared-jira-check block: a release that bakes
+#     WATCHTOWER_JIRA_CLIENT_ID/SECRET → exit 1 (#1887 D4); --dev and a
+#     non-release version keep them
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -147,22 +148,9 @@ else
     note_fail "ambient BUILD_FLAVOR (got: $OUT)"
 fi
 
-# 10. The link deny list is optional: a flavour without it still builds.
-printf 'BUILD_FLAVOR=corp\n' > "$ROOT4/.env.nodeny"
-if OUT=$(env -u BUILD_FLAVOR -u WATCHTOWER_LINK_FETCH_DENY_HOSTS ENV_FILE=.env.nodeny bash "$RUNNER" "$ROOT4") && grep -q "RESULT_SUFFIX=-corp" <<< "$OUT"; then
-    echo "ok: a flavour without WATCHTOWER_LINK_FETCH_DENY_HOSTS builds"
-else
-    note_fail "a flavour must not need WATCHTOWER_LINK_FETCH_DENY_HOSTS"
-fi
-if env -u ENV_FILE -u BUILD_FLAVOR -u WATCHTOWER_LINK_FETCH_DENY_HOSTS bash "$RUNNER" "$ROOT2" > /dev/null 2>&1; then
-    echo "ok: the public build needs no link deny list"
-else
-    note_fail "the public build must not need WATCHTOWER_LINK_FETCH_DENY_HOSTS"
-fi
-
-# 11. The retired shared Atlassian app (#1887 D4): a public release whose
-# profile bakes WATCHTOWER_JIRA_CLIENT_ID/SECRET is refused; --dev, a
-# non-release version and a flavoured build may keep them.
+# 11. The retired shared Atlassian app (#1887 D4): a release whose profile
+# bakes WATCHTOWER_JIRA_CLIENT_ID/SECRET is refused; --dev and a non-release
+# version may keep them.
 JIRA_SNIPPET="$WORK_DIR/shared-jira.sh"
 sed -n "/# BEGIN shared-jira-check/,/# END shared-jira-check/p" "$BUILD_APP" > "$JIRA_SNIPPET"
 if [ "$(tail -n 1 "$JIRA_SNIPPET")" != "# END shared-jira-check" ]; then
@@ -220,10 +208,10 @@ else
     note_fail "non-release version with a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
 fi
 run_jira .env.corp false 1.2.3
-if [ "$JIRA_RC" -eq 0 ]; then
-    echo "ok: a flavoured release keeps its Jira client"
+if [ "$JIRA_RC" -eq 1 ]; then
+    echo "ok: a flavoured release with a Jira client is refused too (the corp build is retired)"
 else
-    note_fail "flavoured release with a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
+    note_fail "flavoured release with a Jira client: want exit 1, got rc=$JIRA_RC: $JIRA_OUT"
 fi
 mkdir -p "$WORK_DIR/root11n"
 JIRA_RC=0
@@ -233,6 +221,53 @@ if [ "$JIRA_RC" -eq 0 ]; then
     echo "ok: a public release without a Jira client builds"
 else
     note_fail "public release without a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
+fi
+
+# 12. The corp build is retired (#1988): a release of a profile whose flavor
+# is not dev is refused; --dev, a non-release version, the dev flavor and the
+# public build pass.
+CORP_SNIPPET="$WORK_DIR/corp-release.sh"
+sed -n "/# BEGIN corp-release-check/,/# END corp-release-check/p" "$BUILD_APP" > "$CORP_SNIPPET"
+if [ "$(tail -n 1 "$CORP_SNIPPET")" != "# END corp-release-check" ]; then
+    note_fail "corp profile refused for a release: corp-release-check block not found in build-app.sh"
+else
+    CORP_RUNNER="$WORK_DIR/corp-runner.sh"
+    cat > "$CORP_RUNNER" <<EOF
+set -euo pipefail
+PROJECT_ROOT="\$1"
+. "$SNIPPET"
+. "$CORP_SNIPPET"
+echo "RESULT_CORP=ok"
+EOF
+    ROOT12="$WORK_DIR/root12"
+    mkdir -p "$ROOT12"
+    printf 'BUILD_FLAVOR=corp\n' > "$ROOT12/.env.corp"
+    printf 'BUILD_FLAVOR=dev\n' > "$ROOT12/.env.dev"
+    # run_corp <ENV_FILE> <DEV_MODE> <VERSION>: sets CORP_RC and CORP_OUT.
+    run_corp() {
+        CORP_RC=0
+        CORP_OUT=$(env -u BUILD_FLAVOR ENV_FILE="$1" DEV_MODE="$2" VERSION="$3" bash "$CORP_RUNNER" "$ROOT12" 2>&1) || CORP_RC=$?
+    }
+    for v in 1.2.3 v1.2.3 v1.2.3-rc1; do
+        run_corp .env.corp false "$v"
+        if [ "$CORP_RC" -eq 1 ] && grep -q "the corp build is retired" <<< "$CORP_OUT"; then
+            echo "ok: corp profile refused for a release ($v)"
+        else
+            note_fail "corp profile refused for a release ($v): want exit 1 and the message, got rc=$CORP_RC: $CORP_OUT"
+        fi
+    done
+    for c in ".env.corp true 1.2.3|--dev with a corp profile" \
+             ".env.corp false local-build|a non-release corp build" \
+             ".env.dev false 1.2.3|a dev-flavor release" \
+             ".env false 1.2.3|a public release"; do
+        # shellcheck disable=SC2086 # word-split the three arguments on purpose
+        run_corp ${c%%|*}
+        if [ "$CORP_RC" -eq 0 ] && grep -q "RESULT_CORP=ok" <<< "$CORP_OUT"; then
+            echo "ok: ${c#*|} builds"
+        else
+            note_fail "${c#*|} must build: rc=$CORP_RC: $CORP_OUT"
+        fi
+    done
 fi
 
 echo ""
