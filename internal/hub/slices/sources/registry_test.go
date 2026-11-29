@@ -49,7 +49,7 @@ func TestWorkbenchOnlyPublishesNoCalendarOrTranscripts(t *testing.T) {
 func TestAllowedAddsCalendarTranscriptsAndRecordingJobs(t *testing.T) {
 	got := registryKinds(t, policy.MobileAllowed)
 	want := append(append([]string(nil), workbenchOnlyKinds...), "calendar_event", "meeting_transcript", "recording_job",
-		"chat_list", "chat_feed", "chat_page", "chat_search", "inbox_folder", "inbox_card")
+		"chat_list", "chat_feed", "chat_page", "chat_search", "inbox_folder", "inbox_card", "inbox_brief_day")
 	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("allowed kinds = %v", got)

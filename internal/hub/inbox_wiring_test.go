@@ -2,10 +2,12 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"watchtower/internal/db"
 	hubslices "watchtower/internal/hub/slices"
@@ -43,7 +45,8 @@ func sourceKinds(r *chatRig) []hubslices.Kind {
 func TestInboxWiring_TheTowerFeedsThePhoneInbox(t *testing.T) {
 	r := inboxRig(t, policy.MobileAllowed)
 	kinds := sourceKinds(r)
-	if !slices.Contains(kinds, hubslices.KindInboxFolder) || !slices.Contains(kinds, hubslices.KindInboxCard) {
+	if !slices.Contains(kinds, hubslices.KindInboxFolder) || !slices.Contains(kinds, hubslices.KindInboxCard) ||
+		!slices.Contains(kinds, hubslices.KindInboxBriefDay) {
 		t.Fatalf("sources %v", kinds)
 	}
 	for _, s := range r.w.set.Sources {
@@ -63,7 +66,8 @@ func TestInboxWiring_TheTowerFeedsThePhoneInbox(t *testing.T) {
 	}
 
 	wo := inboxRig(t, policy.MobileWorkbenchOnly)
-	if kinds := sourceKinds(wo); slices.Contains(kinds, hubslices.KindInboxFolder) || slices.Contains(kinds, hubslices.KindInboxCard) {
+	if kinds := sourceKinds(wo); slices.Contains(kinds, hubslices.KindInboxFolder) || slices.Contains(kinds, hubslices.KindInboxCard) ||
+		slices.Contains(kinds, hubslices.KindInboxBriefDay) {
 		t.Fatalf("workbench_only sources %v", kinds)
 	}
 	if on := wo.h.inboxAvailable(); on == nil || on() {
@@ -135,5 +139,55 @@ func TestInboxWiring_PhoneFeedOmitsTheJournalBeforeTheLimit(t *testing.T) {
 	}
 	if !strings.Contains(ids(mac), inboxfeed.WatchmanCardID) {
 		t.Errorf("without OmitMacOnly the feed has no journal card: %q", ids(mac))
+	}
+}
+
+// TestInboxWiring_BriefDaysGoThroughTheTower (C5): the past brief days are
+// inbox.feed's Day requests through the daemon's tower, at the tower's
+// clock: the seven newest days before today's root card; a tower that lists
+// no brief card any more leaves no inbox_brief_day record.
+func TestInboxWiring_BriefDaysGoThroughTheTower(t *testing.T) {
+	ctx := context.Background()
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	for i := range 10 {
+		date := now.AddDate(0, 0, -i).Format("2006-01-02")
+		if _, err := d.Exec(`INSERT INTO briefings (user_id, date, created_at) VALUES ('U1', ?, ?)`, date, date+"T06:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r tower.Registry
+	inboxfeed.Register(&r, nil)
+	tw := tower.New(d, tower.Options{Registry: &r, Now: func() time.Time { return now }})
+	srcs := sources.InboxSource(towerInboxFeed(tw), func() time.Time { return now })
+	days := func() []string {
+		var ids []string
+		for _, s := range srcs {
+			items, err := s.Items(ctx)
+			if err != nil {
+				t.Fatalf("%s: %v", s.Kind(), err)
+			}
+			if s.Kind() != hubslices.KindInboxBriefDay {
+				continue
+			}
+			for _, it := range items {
+				var c api.Card
+				if err := json.Unmarshal(it.Payload, &c); err != nil || c.ID != inboxfeed.BriefCardID(it.ID) {
+					t.Fatalf("record %s: %s (%v)", it.ID, it.Payload, err)
+				}
+				ids = append(ids, it.ID)
+			}
+		}
+		return ids
+	}
+	want := "2026-11-15,2026-11-14,2026-11-13,2026-11-12,2026-11-11,2026-11-10,2026-11-09"
+	if got := strings.Join(days(), ","); got != want {
+		t.Fatalf("brief days %s, want %s", got, want)
+	}
+	if _, err := d.Exec(`DELETE FROM briefings`); err != nil {
+		t.Fatal(err)
+	}
+	if got := days(); len(got) != 0 {
+		t.Fatalf("with no brief card %v", got)
 	}
 }

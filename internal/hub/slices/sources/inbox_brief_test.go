@@ -1,0 +1,283 @@
+package sources
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"watchtower/internal/db"
+	hubslices "watchtower/internal/hub/slices"
+	"watchtower/internal/inboxfeed"
+	"watchtower/internal/tower/api"
+)
+
+// seedBriefDays writes one briefing for each of the n dates ending at last,
+// newest first.
+func seedBriefDays(t *testing.T, d *db.DB, last time.Time, n int) {
+	t.Helper()
+	for i := range n {
+		date := last.AddDate(0, 0, -i).Format("2006-01-02")
+		exec(t, d, `INSERT INTO briefings (user_id, date, created_at) VALUES ('U1', ?, ?)`, date, date+"T06:00:00Z")
+	}
+}
+
+// dbFeed builds inbox.feed straight from d.
+func dbFeed(d *db.DB) InboxFeed {
+	return func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) { return inboxfeed.Build(ctx, d, o) }
+}
+
+// briefDayIDs runs one cycle (the three kinds in the publisher's order) and
+// returns the inbox_brief_day ids, sorted newest first.
+func briefDayIDs(t *testing.T, srcs []hubslices.Source) []string {
+	t.Helper()
+	checkInboxSources(t, srcs)
+	kindItems(t, srcs[0])
+	kindItems(t, srcs[1])
+	var ids []string
+	for id := range kindItems(t, srcs[2]) {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	slices.Reverse(ids)
+	return ids
+}
+
+func dates(last time.Time, n int) []string {
+	out := make([]string, n)
+	for i := range n {
+		out[i] = last.AddDate(0, 0, -i).Format("2006-01-02")
+	}
+	return out
+}
+
+// TestInboxSource_BriefDaysLastSevenOnly (C7): today plus nine past days of
+// briefings publish exactly the seven newest past dates (today's is the root
+// card's, never duplicated); a day later, with its briefing, the oldest date
+// leaves and the new past day arrives.
+func TestInboxSource_BriefDaysLastSevenOnly(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	srcs := InboxSource(dbFeed(d), func() time.Time { return now })
+
+	want := dates(now.AddDate(0, 0, -1), PhoneBriefDays)
+	if got := briefDayIDs(t, srcs); PhoneBriefDays != 7 || strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("brief days %v, want %v", got, want)
+	}
+	days := kindItems(t, srcs[2])
+	for _, date := range want {
+		var c api.Card
+		if err := json.Unmarshal(days[date], &c); err != nil {
+			t.Fatal(err)
+		}
+		if c.ID != inboxfeed.BriefCardID(date) || c.Legacy == nil || c.Legacy.Kind != api.LegacyMorningBrief ||
+			len(c.Legacy.History) != 0 || c.Blocks == "" || c.Waiting != 0 {
+			t.Fatalf("brief day %s: %+v", date, c)
+		}
+	}
+
+	now = now.AddDate(0, 0, 1)
+	seedBriefDays(t, d, now, 1)
+	want = dates(now.AddDate(0, 0, -1), PhoneBriefDays)
+	if got := briefDayIDs(t, srcs); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("a day later brief days %v, want %v", got, want)
+	}
+}
+
+// TestInboxSource_BriefCardsCarryWaitingGroupHistory: today's root brief
+// card goes out in the today group, waiting on nobody, with at most 30
+// History days.
+func TestInboxSource_BriefCardsCarryWaitingGroupHistory(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 40)
+	_, cards := inboxItems(t, InboxSource(dbFeed(d), func() time.Time { return now }))
+	var c api.Card
+	if err := json.Unmarshal(cards["brief-2026-11-16"], &c); err != nil {
+		t.Fatalf("today's brief card %s: %v", cards["brief-2026-11-16"], err)
+	}
+	if c.Group != api.GroupToday || c.Waiting != 0 || c.Legacy == nil || len(c.Legacy.History) == 0 ||
+		len(c.Legacy.History) > 30 || !c.Legacy.HistoryMore {
+		t.Fatalf("today's brief card group %q waiting %d legacy %+v", c.Group, c.Waiting, c.Legacy)
+	}
+}
+
+// TestInboxSource_BriefDaysFollowTheRootCard: the records follow the root
+// brief card the tower lists. With no root brief card (no day left) the
+// kind is empty, so the publisher deletes the records out; fewer than seven
+// past days publish what there is. The brief's switches off, the tower
+// still lists the days it has (the Mac shows them too), and so do the
+// records.
+func TestInboxSource_BriefDaysFollowTheRootCard(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	srcs := InboxSource(dbFeed(d), func() time.Time { return now })
+	if got := briefDayIDs(t, srcs); len(got) != 0 {
+		t.Fatalf("no brief: %v", got)
+	}
+	seedBriefDays(t, d, now, 3)
+	if got := briefDayIDs(t, srcs); strings.Join(got, ",") != "2026-11-15,2026-11-14" {
+		t.Fatalf("three days: %v", got)
+	}
+	off := func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
+		o.DisabledFeatures = []string{"briefing", "day-plan"}
+		return inboxfeed.Build(ctx, d, o)
+	}
+	if got := briefDayIDs(t, InboxSource(off, func() time.Time { return now })); strings.Join(got, ",") != "2026-11-15,2026-11-14" {
+		t.Fatalf("brief off with days kept: %v", got)
+	}
+	exec(t, d, `DELETE FROM briefings`)
+	if got := briefDayIDs(t, srcs); len(got) != 0 {
+		t.Fatalf("every day gone: %v", got)
+	}
+}
+
+// TestInboxSource_ADayBuildFailureKeepsTheBriefDays: one day's build failing
+// fails the inbox_brief_day kind whole (the publisher keeps every last record:
+// no partial set deletes a day), while the folder and card kinds of that
+// cycle publish; the next cycle publishes all seven again.
+func TestInboxSource_ADayBuildFailureKeepsTheBriefDays(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	fail := "2026-11-12"
+	build := func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
+		if o.Day != "" && o.Day == fail {
+			return api.Feed{}, errors.New("database is locked")
+		}
+		return inboxfeed.Build(ctx, d, o)
+	}
+	srcs := InboxSource(build, func() time.Time { return now })
+	folders, cards := inboxItems(t, srcs)
+	if len(folders) == 0 || cards["brief-2026-11-16"] == nil {
+		t.Fatalf("the other kinds: %d folders, %d cards", len(folders), len(cards))
+	}
+	if items, err := srcs[2].Items(context.Background()); err == nil {
+		t.Fatalf("a failed day build answered %d items", len(items))
+	}
+	fail = ""
+	if got := briefDayIDs(t, srcs); len(got) != PhoneBriefDays {
+		t.Fatalf("after recovery %v", got)
+	}
+}
+
+// TestInboxSource_BriefDaysAskThroughTheFeed: each day is inbox.feed's Day
+// request narrowed to the brief card's folder, clipped, without the Mac-only
+// card, at the root build's moment; one root build serves the cycle's three
+// kinds.
+func TestInboxSource_BriefDaysAskThroughTheFeed(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	var asked []inboxfeed.Options
+	build := func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
+		asked = append(asked, o)
+		return inboxfeed.Build(ctx, d, o)
+	}
+	briefDayIDs(t, InboxSource(build, func() time.Time { return now }))
+	if len(asked) != 1+PhoneBriefDays {
+		t.Fatalf("%d builds, want one root and %d days", len(asked), PhoneBriefDays)
+	}
+	if asked[0].Day != "" {
+		t.Fatalf("root build %+v", asked[0])
+	}
+	for i, o := range asked[1:] {
+		if o.Day != dates(now.AddDate(0, 0, -1), PhoneBriefDays)[i] || o.Folder == nil || *o.Folder != 1 ||
+			!o.Clip || !o.OmitMacOnly || o.Limit != 0 || !o.Now.Equal(now) {
+			t.Fatalf("day build %d: %+v", i, o)
+		}
+	}
+}
+
+// TestInboxSource_BriefDaysRebuiltAfterRestart: a new source (the hub
+// restarted) rebuilds the same records from the feed: nothing lives in the
+// source between runs.
+func TestInboxSource_BriefDaysRebuiltAfterRestart(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	clock := func() time.Time { return now }
+	first := InboxSource(dbFeed(d), clock)
+	briefDayIDs(t, first)
+	before := kindItems(t, first[2])
+	restarted := InboxSource(dbFeed(d), clock)
+	briefDayIDs(t, restarted)
+	after := kindItems(t, restarted[2])
+	if len(before) != PhoneBriefDays || len(after) != len(before) {
+		t.Fatalf("%d records, then %d", len(before), len(after))
+	}
+	for id, p := range before {
+		if string(after[id]) != string(p) {
+			t.Errorf("%s changed across a restart", id)
+		}
+	}
+}
+
+// TestInboxSource_MidnightMovesTheDayWithoutAWrite (C8): the day window and
+// a card's group move at local midnight with no write; the sources read the
+// clock at each build, and the publisher's FullDiffEvery pass
+// (TestFullDiffEvery60sCatchesClockValues) reads them within a minute.
+func TestInboxSource_MidnightMovesTheDayWithoutAWrite(t *testing.T) {
+	d := db.OpenTestDB(t)
+	exec(t, d, `INSERT INTO email_accounts (id, provider, email_address) VALUES (1, 'imap', 'owner@example.com')`)
+	exec(t, d, `INSERT INTO automations (id, slug, scope, path, name) VALUES (1, 'a', 'personal', '/recipes/a.md', 'A')`)
+	exec(t, d, `INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')`)
+	exec(t, d, `INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, created_at)
+		VALUES (1, 1, 1, 'inbox', 'One', 'B', '2026-11-16T10:00:00Z')`)
+	now := time.Date(2026, 11, 16, 23, 59, 30, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	srcs := InboxSource(dbFeed(d), func() time.Time { return now })
+	group := func() api.CardGroup {
+		var c api.Card
+		_, cards := inboxItems(t, srcs)
+		if err := json.Unmarshal(cards["o1"], &c); err != nil {
+			t.Fatalf("card o1 %s: %v", cards["o1"], err)
+		}
+		return c.Group
+	}
+	if g := group(); g != api.GroupToday {
+		t.Fatalf("before midnight the card is in %q", g)
+	}
+	want := dates(time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC), PhoneBriefDays)
+	if got := briefDayIDs(t, srcs); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("before midnight brief days %v, want %v", got, want)
+	}
+
+	now = now.Add(time.Minute) // 2026-11-17 00:00:30, nothing written
+	if g := group(); g != api.GroupEarlier {
+		t.Fatalf("after midnight the card is in %q", g)
+	}
+	want = dates(time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC), PhoneBriefDays)
+	if got := briefDayIDs(t, srcs); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("after midnight brief days %v, want %v", got, want)
+	}
+}
+
+// TestInboxSource_FolderMoreWaitingSumsItsGroups (C6): a folder's record
+// carries the Waiting rows of every More entry it has (the earlier fold's
+// and Limit's), summed; a folder with none leaves the key out.
+func TestInboxSource_FolderMoreWaitingSumsItsGroups(t *testing.T) {
+	build := func(context.Context, inboxfeed.Options) (api.Feed, error) {
+		return api.Feed{V: 1, Folders: []api.Folder{{ID: 1, Kind: api.FolderRoot}, {ID: 2}},
+			More: []api.FolderMore{
+				{FolderID: 1, Count: 4, Waiting: 1, Group: "earlier"},
+				{FolderID: 2, Count: 1},
+				{FolderID: 1, Count: 3, Waiting: 3},
+			}}, nil
+	}
+	folders, _ := inboxItems(t, InboxSource(build, nil))
+	var rec struct {
+		More        int  `json:"more"`
+		MoreWaiting *int `json:"more_waiting"`
+	}
+	if err := json.Unmarshal(folders["1"], &rec); err != nil || rec.MoreWaiting == nil || *rec.MoreWaiting != 4 || rec.More != 7 {
+		t.Fatalf("folder 1 record %s (%v)", folders["1"], err)
+	}
+	if strings.Contains(string(folders["2"]), "more_waiting") {
+		t.Fatalf("folder 2 record %s carries more_waiting", folders["2"])
+	}
+}

@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"strconv"
 	"sync"
@@ -20,12 +21,17 @@ import (
 // Needs approval and Waiting for me first, then the rest newest first).
 const PhoneInboxLimit = 300
 
+// PhoneBriefDays is how many past Morning brief days the phone opens from
+// its own inbox_brief_day records: the first History rows of the root brief
+// card. The older ones show their title only.
+const PhoneBriefDays = 7
+
 // inboxRecordBudget is the most a card's payload may be: the envelope cap
 // less its header, signature and padding.
 const inboxRecordBudget = secure.MaxEnvelopeBytes - 4096
 
-// inboxFeedReuse is how long one build serves the other kind: the two kinds
-// of one cycle, never a later retry.
+// inboxFeedReuse is how long one build serves the other kinds: the kinds of
+// one cycle, never a later retry.
 const inboxFeedReuse = 5 * time.Second
 
 // fallbackTitleChars caps the title of a card published in its fallback
@@ -37,38 +43,49 @@ const fallbackTitleChars = 200
 type InboxFeed func(ctx context.Context, o inboxfeed.Options) (api.Feed, error)
 
 // inboxFolderRecord is an inbox_folder record: the folder, how many of its
-// cards PhoneInboxLimit left out (Feed.More's entries for it, one per
-// group, summed), and the ids of its cards in the
-// feed's order. The replica keeps no publish order, so the phone lists a
-// folder's cards by CardIDs; carrying the order here keeps card records
-// order-free, so a new card changes only its own record and its folder's.
+// cards PhoneInboxLimit left out and how many of those wait on the owner
+// (Feed.More's entries for it, one per group, summed), and the ids of its
+// cards in the feed's order. The replica keeps no publish order, so the
+// phone lists a folder's cards by CardIDs; carrying the order here keeps
+// card records order-free, so a new card changes only its own record and its
+// folder's.
 type inboxFolderRecord struct {
 	api.Folder
-	More    int      `json:"more,omitempty"`
-	CardIDs []string `json:"card_ids"`
+	More        int      `json:"more,omitempty"`
+	MoreWaiting int      `json:"more_waiting,omitempty"`
+	CardIDs     []string `json:"card_ids"`
 }
 
 // InboxSource is the phone Inbox (mobile Inbox spec §6): inbox_folder-<id>,
 // one record per folder of the feed (hidden ones flagged, as the Mac's menu
-// gets them; the phone's screen models hide them), and inbox_card-<id>, one
-// per card, from one feed built with Limit PhoneInboxLimit and Clip. A
-// legacy card keeps its typed section (UTC stamps: the phone draws plan
-// times in its own zone) and carries it as a block document too
+// gets them; the phone's screen models hide them), inbox_card-<id>, one
+// per card, from one feed built with Limit PhoneInboxLimit and Clip, and
+// inbox_brief_day-<date>, the full day card of each of the root brief card's
+// first PhoneBriefDays History dates (inbox.feed's Day request for each,
+// narrowed to the brief card's folder; today's day is the root card, never
+// repeated). A legacy card keeps its typed section (UTC stamps: the phone
+// draws plan times in its own zone) and carries it as a block document too
 // (inboxlegacy); one past the record budget drops the typed items and keeps
 // the (capped) document. Any other card past the budget is published in a
-// fallback form, never failing the kind. The feed is built outside any write
-// transaction, once per cycle for both kinds; a failed build fails both
-// kinds, which keep their last records (the publisher logs the error
-// class). now nil is time.Now.
+// fallback form, never failing the kind; a day card takes the same path. The
+// feed is built outside any write transaction, once per cycle for the three
+// kinds; a failed build fails them all, which keep their last records (the
+// publisher logs the error class), and a failed day build fails
+// inbox_brief_day alone, whole, so no day leaves on a partial set. With no
+// root brief card (no day left) inbox_brief_day is empty and its records go.
+// now nil is time.Now.
 func InboxSource(build InboxFeed, now func() time.Time) []slices.Source {
 	if now == nil {
 		now = time.Now
 	}
 	f := &inboxFeedCache{build: build, now: now, served: map[slices.Kind]bool{}}
-	return []slices.Source{inboxKindSource{f, slices.KindInboxFolder}, inboxKindSource{f, slices.KindInboxCard}}
+	return []slices.Source{
+		inboxKindSource{f, slices.KindInboxFolder}, inboxKindSource{f, slices.KindInboxCard},
+		inboxKindSource{f, slices.KindInboxBriefDay},
+	}
 }
 
-// inboxFeedCache shares one build between the two kinds of a cycle: a kind
+// inboxFeedCache shares one build between the kinds of a cycle: a kind
 // that already took the cached feed, or a feed older than inboxFeedReuse,
 // builds a new one.
 type inboxFeedCache struct {
@@ -81,7 +98,8 @@ type inboxFeedCache struct {
 	served  map[slices.Kind]bool
 }
 
-func (c *inboxFeedCache) take(ctx context.Context, k slices.Kind) (*api.Feed, error) {
+// take is the cycle's feed for k and the moment it was built at.
+func (c *inboxFeedCache) take(ctx context.Context, k slices.Kind) (*api.Feed, time.Time, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
@@ -91,12 +109,12 @@ func (c *inboxFeedCache) take(ctx context.Context, k slices.Kind) (*api.Feed, er
 		// take a slot under the limit.
 		feed, err := c.build(ctx, inboxfeed.Options{Limit: PhoneInboxLimit, Clip: true, OmitMacOnly: true, Now: now})
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		c.feed, c.builtAt = &feed, now
 	}
 	c.served[k] = true
-	return c.feed, nil
+	return c.feed, c.builtAt, nil
 }
 
 type inboxKindSource struct {
@@ -107,22 +125,76 @@ type inboxKindSource struct {
 func (s inboxKindSource) Kind() slices.Kind { return s.kind }
 
 func (s inboxKindSource) Items(ctx context.Context) ([]slices.Item, error) {
-	feed, err := s.c.take(ctx, s.kind)
+	feed, at, err := s.c.take(ctx, s.kind)
 	if err != nil {
 		return nil, err
 	}
-	if s.kind == slices.KindInboxFolder {
+	switch s.kind {
+	case slices.KindInboxFolder:
 		return folderItems(feed)
+	case slices.KindInboxBriefDay:
+		return briefDayItems(ctx, s.c.build, feed, at)
+	default:
+		return cardItems(feed)
 	}
-	return cardItems(feed)
+}
+
+// briefDayItems are the inbox_brief_day records under root: one Day build
+// per date, outside any lock, at the root build's moment, so the days agree
+// with the root card's History. A date gone between the two reads is left
+// out; a failed build fails the kind.
+func briefDayItems(ctx context.Context, build InboxFeed, root *api.Feed, at time.Time) ([]slices.Item, error) {
+	brief, ok := rootBriefCard(root)
+	if !ok {
+		return []slices.Item{}, nil
+	}
+	history := brief.Legacy.History
+	history = history[:min(len(history), PhoneBriefDays)]
+	folder := brief.FolderID
+	var dates []string
+	cards := make([]api.Card, 0, len(history))
+	for _, h := range history {
+		feed, err := build(ctx, inboxfeed.Options{Folder: &folder, Clip: true, OmitMacOnly: true, Day: h.Date, Now: at})
+		if err != nil {
+			return nil, fmt.Errorf("hub slices: inbox brief day %s: %w", h.Date, err)
+		}
+		id := inboxfeed.BriefCardID(h.Date)
+		for _, c := range feed.Cards {
+			if c.ID == id {
+				cards = append(cards, c)
+				dates = append(dates, h.Date)
+				break
+			}
+		}
+	}
+	items, err := cardItems(&api.Feed{Cards: cards})
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].ID = dates[i]
+	}
+	return items, nil
+}
+
+// rootBriefCard is the feed's Morning brief card: the root one (a root
+// feed lists no other day).
+func rootBriefCard(feed *api.Feed) (api.Card, bool) {
+	for _, c := range feed.Cards {
+		if c.Legacy != nil && c.Legacy.Kind == api.LegacyMorningBrief {
+			return c, true
+		}
+	}
+	return api.Card{}, false
 }
 
 func folderItems(feed *api.Feed) ([]slices.Item, error) {
 	// A folder may have one More entry per group (the earlier fold's and
 	// Limit's): its record carries their sum.
-	more := map[int64]int{}
+	more, waiting := map[int64]int{}, map[int64]int{}
 	for _, m := range feed.More {
 		more[m.FolderID] += m.Count
+		waiting[m.FolderID] += m.Waiting
 	}
 	ids := map[int64][]string{}
 	for _, c := range feed.Cards {
@@ -134,7 +206,7 @@ func folderItems(feed *api.Feed) ([]slices.Item, error) {
 		if cardIDs == nil {
 			cardIDs = []string{}
 		}
-		payload, err := wire.Marshal(inboxFolderRecord{Folder: f, More: more[f.ID], CardIDs: cardIDs})
+		payload, err := wire.Marshal(inboxFolderRecord{Folder: f, More: more[f.ID], MoreWaiting: waiting[f.ID], CardIDs: cardIDs})
 		if err != nil {
 			return nil, err
 		}

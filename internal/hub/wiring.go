@@ -631,13 +631,16 @@ func pruneRecordingJobs(o Options, st *state.Store) {
 
 // towerInboxFeed is the phone Inbox's feed: inbox.feed through the daemon's
 // tower, as the Mac reads it (the same registration, its feature switches
-// included); nil without a tower.
+// included), for the root feed and for each past brief day (Folder and Day,
+// inbox_brief_day); nil without a tower. The tower reads at its own clock.
 func towerInboxFeed(t *tower.Tower) sources.InboxFeed {
 	if t == nil {
 		return nil
 	}
 	return func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
-		params, err := json.Marshal(api.FeedRequest{Limit: o.Limit, Clip: o.Clip, OmitMacOnly: o.OmitMacOnly})
+		params, err := json.Marshal(api.FeedRequest{
+			Folder: o.Folder, Limit: o.Limit, Clip: o.Clip, OmitMacOnly: o.OmitMacOnly, Day: o.Day,
+		})
 		if err != nil {
 			return api.Feed{}, err
 		}

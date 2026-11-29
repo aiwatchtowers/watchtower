@@ -44,28 +44,38 @@ func inboxCases(t *testing.T) []inboxCase {
 	return cases
 }
 
-// inboxItems runs both Inbox kinds once (one cycle) and returns their items
-// by record id.
+// inboxItems runs the folder and card kinds once (one cycle) and returns
+// their items by record id.
 func inboxItems(t *testing.T, srcs []hubslices.Source) (folders, cards map[string][]byte) {
 	t.Helper()
-	if len(srcs) != 2 || srcs[0].Kind() != hubslices.KindInboxFolder || srcs[1].Kind() != hubslices.KindInboxCard {
+	checkInboxSources(t, srcs)
+	return kindItems(t, srcs[0]), kindItems(t, srcs[1])
+}
+
+// checkInboxSources fails unless srcs are the three Inbox kinds in order.
+func checkInboxSources(t *testing.T, srcs []hubslices.Source) {
+	t.Helper()
+	if len(srcs) != 3 || srcs[0].Kind() != hubslices.KindInboxFolder || srcs[1].Kind() != hubslices.KindInboxCard ||
+		srcs[2].Kind() != hubslices.KindInboxBriefDay {
 		t.Fatalf("sources %v", srcs)
 	}
-	read := func(s hubslices.Source) map[string][]byte {
-		items, err := s.Items(context.Background())
-		if err != nil {
-			t.Fatalf("%s: %v", s.Kind(), err)
-		}
-		out := map[string][]byte{}
-		for _, it := range items {
-			if _, dup := out[it.ID]; dup {
-				t.Fatalf("%s: record %s twice", s.Kind(), it.ID)
-			}
-			out[it.ID] = it.Payload
-		}
-		return out
+}
+
+// kindItems reads s once and returns its items by record id.
+func kindItems(t *testing.T, s hubslices.Source) map[string][]byte {
+	t.Helper()
+	items, err := s.Items(context.Background())
+	if err != nil {
+		t.Fatalf("%s: %v", s.Kind(), err)
 	}
-	return read(srcs[0]), read(srcs[1])
+	out := map[string][]byte{}
+	for _, it := range items {
+		if _, dup := out[it.ID]; dup {
+			t.Fatalf("%s: record %s twice", s.Kind(), it.ID)
+		}
+		out[it.ID] = it.Payload
+	}
+	return out
 }
 
 func marshalWire(t *testing.T, v any) []byte {
@@ -202,9 +212,9 @@ func TestInboxSource_LimitAndClipOnThePhone(t *testing.T) {
 	}
 }
 
-// TestInboxSource_FailedBuildKeepsTheLastRecords: a failed build fails both
-// kinds (the publisher then keeps their records and logs the class); the
-// next cycle builds again.
+// TestInboxSource_FailedBuildKeepsTheLastRecords: a failed build fails every
+// Inbox kind (the publisher then keeps their records and logs the class);
+// the next cycle builds again.
 func TestInboxSource_FailedBuildKeepsTheLastRecords(t *testing.T) {
 	fail := true
 	builds := 0
@@ -226,13 +236,13 @@ func TestInboxSource_FailedBuildKeepsTheLastRecords(t *testing.T) {
 	if len(folders) != 1 || len(cards) != 1 {
 		t.Fatalf("after recovery %d folders, %d cards", len(folders), len(cards))
 	}
-	if builds != 3 {
-		t.Errorf("%d builds, want 3 (two failed, one shared)", builds)
+	if builds != 4 {
+		t.Errorf("%d builds, want 4 (three failed, one shared)", builds)
 	}
 	// A new cycle reads the database again.
 	inboxItems(t, srcs)
-	if builds != 4 {
-		t.Errorf("%d builds after a second cycle, want 4", builds)
+	if builds != 5 {
+		t.Errorf("%d builds after a second cycle, want 5", builds)
 	}
 }
 
@@ -240,7 +250,7 @@ func TestInboxSource_FailedBuildKeepsTheLastRecords(t *testing.T) {
 // workbench_only builds no Inbox source and its kinds are outside the
 // restricted set, so the hub's switch deletes their records.
 func TestInboxSource_PolicyWorkbenchOnlyPublishesNoInboxKinds(t *testing.T) {
-	for _, k := range []hubslices.Kind{hubslices.KindInboxFolder, hubslices.KindInboxCard} {
+	for _, k := range []hubslices.Kind{hubslices.KindInboxFolder, hubslices.KindInboxCard, hubslices.KindInboxBriefDay} {
 		if slices.Contains(registryKinds(t, policy.MobileWorkbenchOnly), string(k)) {
 			t.Errorf("workbench_only builds %s", k)
 		}
@@ -272,6 +282,29 @@ func TestInboxSource_EveryRecordUnder900KB(t *testing.T) {
 	build := func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) { return inboxfeed.Build(ctx, d, o) }
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	folders, cards := inboxItems(t, InboxSource(build, func() time.Time { return now }))
+
+	// Morning brief days whose attention lists run past the budget: today's
+	// root card and the past days the phone opens from inbox_brief_day (a
+	// database of their own: each day is a feed build).
+	bd := db.OpenTestDB(t)
+	exec(t, bd, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 8)
+		INSERT INTO briefings (user_id, date, attention, created_at)
+		SELECT 'U1', date('2026-11-16', '-' || i || ' days'),
+			(WITH RECURSIVE a(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM a WHERE j < 600)
+				SELECT json_group_array(json_object('text', `+long(2000)+`, 'reason', 'r', 'priority', 'high')) FROM a),
+			date('2026-11-16', '-' || i || ' days') || 'T06:00:00Z' FROM n`)
+	briefSrcs := InboxSource(dbFeed(bd), func() time.Time { return now })
+	_, briefCards := inboxItems(t, briefSrcs)
+	days := kindItems(t, briefSrcs[2])
+	if len(days) != PhoneBriefDays || briefCards["brief-2026-11-16"] == nil {
+		t.Fatalf("%d brief days, today's card %v", len(days), briefCards["brief-2026-11-16"] != nil)
+	}
+	for date, p := range days {
+		var c api.Card
+		if err := json.Unmarshal(p, &c); err != nil || c.ID != "brief-"+date || c.Blocks == "" {
+			t.Fatalf("brief day %s: %s (%v)", date, c.ID, err)
+		}
+	}
 	if len(cards) < 40 || cards["ideas"] == nil || cards["tracks"] == nil {
 		t.Fatalf("%d cards, ideas %v, tracks %v", len(cards), cards["ideas"] != nil, cards["tracks"] != nil)
 	}
@@ -282,7 +315,9 @@ func TestInboxSource_EveryRecordUnder900KB(t *testing.T) {
 		}
 	}
 	const budget = 900_000 - 1024 // the envelope cap less its header, signature and padding
-	for name, all := range map[string]map[string][]byte{"inbox_folder": folders, "inbox_card": cards} {
+	for name, all := range map[string]map[string][]byte{
+		"inbox_folder": folders, "inbox_card": cards, "inbox_card (brief)": briefCards, "inbox_brief_day": days,
+	} {
 		for id, p := range all {
 			if len(p) > budget {
 				t.Errorf("%s-%s is %d bytes", name, id, len(p))
