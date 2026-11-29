@@ -11,7 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
+
+	"watchtower/internal/proctest"
 )
 
 // Exec drops the inherited repository variables, keeps the process
@@ -295,15 +296,6 @@ func startedChild(t *testing.T, ctx context.Context, call func(ctx context.Conte
 	return pid, cancel, done
 }
 
-// waitGone returns once pid no longer exists (killed and reaped by init).
-// A child that outlived its group's kill sleeps on, and this hangs until go
-// test -timeout.
-func waitGone(pid int) {
-	for syscall.Kill(pid, 0) == nil {
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // A fetch cut off by its context is killed with its whole process group:
 // a child it started does not outlive it.
 func TestExecFetch_KillsTheProcessGroup(t *testing.T) {
@@ -315,7 +307,9 @@ func TestExecFetch_KillsTheProcessGroup(t *testing.T) {
 	if err := <-result; err == nil {
 		t.Fatal("want the cut-off run to fail")
 	}
-	waitGone(pid)
+	// A child that outlived its group's kill sleeps on, and this hangs until
+	// go test -timeout.
+	proctest.WaitProcessExit(t, pid)
 }
 
 // Under WithProcessGroup an Exec whose context ends kills the whole group —
@@ -331,7 +325,9 @@ func TestExec_WithProcessGroupReapsChildrenOnTimeout(t *testing.T) {
 	if err := <-result; err == nil {
 		t.Fatal("a cut-off run reported success")
 	}
-	waitGone(pid)
+	// A child that outlived its group's kill sleeps on, and this hangs until
+	// go test -timeout.
+	proctest.WaitProcessExit(t, pid)
 }
 
 // ExecOwnerNetwork never prompts (no terminal, no askpass, ssh in batch
@@ -424,7 +420,9 @@ func TestExecOwnerNetwork_KillsTheProcessGroup(t *testing.T) {
 	if err := <-result; err == nil {
 		t.Fatal("want the cut-off run to fail")
 	}
-	waitGone(pid)
+	// A child that outlived its group's kill sleeps on, and this hangs until
+	// go test -timeout.
+	proctest.WaitProcessExit(t, pid)
 }
 
 // TestBackgroundWriteArgsIn_NoHookAndNoFilter (#2402): a write Watchtower
