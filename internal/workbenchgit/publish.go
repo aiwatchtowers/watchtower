@@ -409,14 +409,14 @@ func Publish(ctx context.Context, o Options, req PublishRequest) (res PublishRes
 	}
 	// Only the newline goes: a folder name may start or end with a space.
 	req.Rel = filepath.ToSlash(filepath.Join(strings.TrimSuffix(string(prefix), "\n"), req.Rel))
-	if err := fetchBase(ctx, o, r, strings.TrimSpace(string(fetchURL)), req.BaseSHA); err != nil {
-		return res, failure(nil, err)
-	}
-	dir := filepath.Join(o.Scratch, strconv.FormatInt(req.ID, 10))
 	p, err := r.locatePaths(ctx)
 	if err != nil {
 		return res, failure(nil, err)
 	}
+	if err := fetchBase(ctx, o, r, p, strings.TrimSpace(string(fetchURL)), req.BaseSHA); err != nil {
+		return res, failure(nil, err)
+	}
+	dir := filepath.Join(o.Scratch, strconv.FormatInt(req.ID, 10))
 	defer removeScratch(r, p, dir)
 	if err := os.MkdirAll(o.Scratch, 0o700); err != nil {
 		return res, err
@@ -447,11 +447,25 @@ func sameRepository(a, b string) bool {
 
 // fetchBase brings the base commit into the repository's object store by
 // its id: no ref (no refspec destination, no tags followed), no
-// FETCH_HEAD, no submodule, no maintenance afterwards.
-func fetchBase(ctx context.Context, o Options, r *repo, url, sha string) error {
+// FETCH_HEAD, no submodule, no maintenance afterwards. It holds the
+// repository's worktree lock: the connectivity check after a fetch walks
+// every worktree's HEAD, and a `git worktree add` still under way has
+// registered its entry with a placeholder HEAD of zeros, which the check
+// reads as a missing object ("fatal: bad object worktrees/<n>/HEAD", #2470).
+// The lock keeps Watchtower's own adds and removals out of the fetch; the
+// owner's own git commands take no lock of ours, so a fetch can still meet
+// one of their adds (a known limit). The wait for the lock ends with ctx;
+// the hold is the fetch alone, bounded by the budget, so a parallel publish
+// of the same repository waits at most one budget for each fetch ahead of it.
+func fetchBase(ctx context.Context, o Options, r *repo, p paths, url, sha string) error {
+	unlock, err := LockWorktrees(ctx, p.commonDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ctx, cancel := context.WithTimeout(withOwnerNetwork(ctx, ghPath(o)), budget(o))
 	defer cancel()
-	_, err := r.git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
+	_, err = r.git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
 		"--no-auto-maintenance", "--upload-pack=git-upload-pack", url, sha)
 	return err
 }

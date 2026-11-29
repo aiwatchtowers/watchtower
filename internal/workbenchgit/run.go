@@ -194,7 +194,8 @@ const worktreeLockName = "watchtower-worktree.lock"
 
 // LockWorktrees takes that lock of the repository whose git common dir is
 // commonDir, waiting until ctx is done; every `git worktree add`, `remove`
-// and `prune` Watchtower runs holds it. A lock file that cannot be created
+// and `prune` Watchtower runs holds it, and so does a coach publish's fetch
+// (fetchBase, #2470). A lock file that cannot be created
 // (a read-only .git) is no failure: git then runs unserialized, as before
 // the lock existed. Any other locking failure is returned.
 func LockWorktrees(ctx context.Context, commonDir string) (func(), error) {
