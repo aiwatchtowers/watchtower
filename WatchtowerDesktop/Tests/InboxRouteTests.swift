@@ -195,10 +195,13 @@ final class InboxRouteTests: XCTestCase {
         let briefingDate = "2026-10-20"
         // A day plan for 2026-10-19 (the date the day-plan route opens),
         // briefing 1 of 2026-10-20, and the idea (5) and track (7) the
-        // helpers open: a route selects only a listed card. The read 2026-10-19
-        // is listed because the route asks for it (`FeedRequest.day`): the
-        // case is built with that request (`opts.day`).
+        // helpers open: a route selects only a listed card. A past day is
+        // listed because the route asks for it (`FeedRequest.day`): each case
+        // is built with that request (`opts.day`), 2026-10-19 here and
+        // 2026-10-20 in the briefing's case.
         let tower = try tower("desktop_route_navigate_helpers")
+        // The same seed, already on the database: serve its feed only.
+        let briefingTower = try FeedCaseTransport("desktop_route_navigate_briefing", pool: manager.dbPool)
         let briefingID = 1
 
         var state = await appState(listing: tower)
@@ -217,11 +220,11 @@ final class InboxRouteTests: XCTestCase {
         await state.navigateToDayPlan()?.value
         assertLanding(state, .day(Self.today), "today's day plan")
 
-        state = await appState(listing: tower)
+        state = await appState(listing: briefingTower)
         await state.navigateToBriefing(briefingID)?.value
         assertLanding(state, .day(briefingDate), "a briefing opens its own day")
 
-        state = await appState(listing: tower)
+        state = await appState(listing: briefingTower)
         await state.navigateToBriefing(99_999)?.value
         assertLanding(state, .day(Self.today), "a vanished briefing opens today")
     }
@@ -230,7 +233,8 @@ final class InboxRouteTests: XCTestCase {
 
     func testHomeBriefLinkOpensTheDayCard() async throws {
         let date = "2026-10-21"
-        // Briefing 1 of 2026-10-21.
+        // Briefing 1 of 2026-10-21, a past day: listed because the link asks
+        // for it (`FeedRequest.day`, the case's `opts.day`).
         let tower = try tower("desktop_route_home_brief")
         let briefingID = 1
         let state = await appState(listing: tower)

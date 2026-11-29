@@ -695,7 +695,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -750,7 +751,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -1621,7 +1623,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -1753,7 +1756,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -1854,7 +1858,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -1895,7 +1900,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -2105,7 +2111,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -2216,7 +2223,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -3025,7 +3033,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -3066,7 +3075,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -3594,7 +3604,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -3649,7 +3660,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -3899,7 +3911,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -3954,7 +3967,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -4158,7 +4172,7 @@
           "position": 0,
           "hidden": false,
           "own_hidden": false,
-          "count": 2,
+          "count": 1,
           "waiting": 0
         },
         {
@@ -4242,7 +4256,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -4311,7 +4326,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -4337,9 +4353,65 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": [
+              {
+                "date": "2026-11-15",
+                "stamp": "2026-11-15T08:00:00Z",
+                "unread": true,
+                "title": "1 meeting · 1 urgent"
+              },
+              {
+                "date": "2026-11-14",
+                "stamp": "2026-11-14T08:00:00Z",
+                "unread": false,
+                "title": "Your day"
+              }
+            ]
           }
+        }
+      ]
+    }
+  },
+  {
+    "name": "brief_counts_today_only_past",
+    "now": "2026-11-16T12:00:00Z",
+    "seed": [
+      "INSERT INTO briefings (id, user_id, date, created_at) VALUES (1, 'U1', '2026-11-14', '2026-11-14T08:00:00Z')",
+      "INSERT INTO briefings (id, user_id, date, created_at) VALUES (2, 'U1', '2026-11-15', '2026-11-15T08:00:00Z')"
+    ],
+    "opts": {},
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
         },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
         {
           "id": "brief-2026-11-15",
           "folder_id": 1,
@@ -4362,45 +4434,162 @@
           "ref_facts": [],
           "legacy": {
             "kind": "morning_brief",
-            "items": [
+            "items": [],
+            "attention": [],
+            "history": [
               {
-                "ref_kind": "plan_item",
-                "id": 1,
-                "title": "Standup",
-                "subtitle": "",
-                "preview": "",
-                "stamp": "2026-11-15T09:30:00Z",
-                "end": "2026-11-15T09:45:00Z",
-                "unread": false,
-                "high": false,
-                "stopped": false,
-                "done": true,
-                "date": "2026-11-15"
-              },
-              {
-                "ref_kind": "plan_item",
-                "id": 2,
-                "title": "Sign off",
-                "subtitle": "",
-                "preview": "",
-                "stamp": "",
-                "end": "",
-                "unread": false,
-                "high": true,
-                "stopped": false,
-                "done": false,
-                "date": "2026-11-15"
-              }
-            ],
-            "attention": [
-              {
-                "text": "Release waits on you",
-                "reason": "tag",
-                "priority": "high",
-                "source_type": "track",
-                "source_id": "1"
+                "date": "2026-11-14",
+                "stamp": "2026-11-14T08:00:00Z",
+                "unread": true,
+                "title": "Your day"
               }
             ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "brief_counts_today_only_today",
+    "now": "2026-11-16T12:00:00Z",
+    "seed": [
+      "INSERT INTO briefings (id, user_id, date, created_at) VALUES (1, 'U1', '2026-11-15', '2026-11-15T08:00:00Z')",
+      "INSERT INTO briefings (id, user_id, date, created_at) VALUES (2, 'U1', '2026-11-16', '2026-11-16T08:00:00Z')"
+    ],
+    "opts": {},
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 1,
+          "waiting": 0
+        },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
+        {
+          "id": "brief-2026-11-16",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Morning brief",
+          "source_line": "Your day · Mon 16 Nov",
+          "preview": "today",
+          "stamp": "2026-11-16T08:00:00Z",
+          "living": false,
+          "unread": true,
+          "priority": "medium",
+          "pinned": false,
+          "group": "today",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [],
+          "legacy": {
+            "kind": "morning_brief",
+            "items": [],
+            "attention": [],
+            "history": [
+              {
+                "date": "2026-11-15",
+                "stamp": "2026-11-15T08:00:00Z",
+                "unread": true,
+                "title": "Your day"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "brief_counts_today_only_client_zone",
+    "now": "2026-11-16T06:00:00Z",
+    "seed": [
+      "INSERT INTO briefings (id, user_id, date, created_at) VALUES (1, 'U1', '2026-11-15', '2026-11-15T08:00:00Z')"
+    ],
+    "opts": {
+      "tz": "America/Los_Angeles"
+    },
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 1,
+          "waiting": 0
+        },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
+        {
+          "id": "brief-2026-11-15",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Morning brief",
+          "source_line": "Your day · Sun 15 Nov",
+          "preview": "today",
+          "stamp": "2026-11-15T08:00:00Z",
+          "living": false,
+          "unread": true,
+          "priority": "medium",
+          "pinned": false,
+          "group": "today",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [],
+          "legacy": {
+            "kind": "morning_brief",
+            "items": [],
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -4491,7 +4680,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -4631,7 +4821,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -4672,7 +4863,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -4744,7 +4936,8 @@
           "legacy": {
             "kind": "watchman",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -6067,7 +6260,8 @@
                 "date": "2026-11-16"
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -6108,7 +6302,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -6149,7 +6344,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -6205,7 +6401,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -6400,33 +6597,15 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
-          }
-        },
-        {
-          "id": "brief-2026-01-01",
-          "folder_id": 1,
-          "card_kind": "legacy",
-          "title": "Morning brief",
-          "source_line": "Your day · Thu 1 Jan",
-          "preview": "",
-          "stamp": "2026-11-16T08:00:00Z",
-          "living": false,
-          "unread": true,
-          "priority": "medium",
-          "pinned": false,
-          "group": "today",
-          "blocks": "",
-          "body": "",
-          "body_clipped": false,
-          "link": "",
-          "content_hash": "",
-          "actions": [],
-          "ref_facts": [],
-          "legacy": {
-            "kind": "morning_brief",
-            "items": [],
-            "attention": []
+            "attention": [],
+            "history": [
+              {
+                "date": "2026-01-01",
+                "stamp": "2026-11-16T08:00:00Z",
+                "unread": true,
+                "title": "Your day"
+              }
+            ]
           }
         }
       ]
@@ -6524,7 +6703,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -6609,7 +6789,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -6650,7 +6831,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -6719,7 +6901,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -6775,7 +6958,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -6876,7 +7060,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -6979,7 +7164,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -7078,7 +7264,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -7174,7 +7361,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -7269,7 +7457,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -7368,7 +7557,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -7565,7 +7755,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -7662,7 +7853,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -7858,7 +8050,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -7983,7 +8176,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -8069,7 +8263,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -8110,7 +8305,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -10036,7 +10232,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -10134,7 +10331,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -10230,7 +10428,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -10792,7 +10991,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -10919,7 +11119,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -11018,7 +11219,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -11159,7 +11361,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -11298,7 +11501,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -11395,7 +11599,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -11534,7 +11739,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -11634,7 +11840,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -11734,7 +11941,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -11875,7 +12083,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -11973,7 +12182,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -12315,7 +12525,8 @@
                 "date": "2026-11-16"
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -12421,7 +12632,8 @@
               "legacy": {
                 "kind": "morning_brief",
                 "items": [],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -12538,7 +12750,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -12642,7 +12855,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -12897,7 +13111,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             }
           ]
@@ -12997,7 +13212,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -13141,7 +13357,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -13250,7 +13467,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -13283,7 +13501,7 @@
           "position": 0,
           "hidden": false,
           "own_hidden": false,
-          "count": 2,
+          "count": 1,
           "waiting": 0
         },
         {
@@ -13301,32 +13519,6 @@
         }
       ],
       "cards": [
-        {
-          "id": "brief-2026-10-20",
-          "folder_id": 1,
-          "card_kind": "legacy",
-          "title": "Morning brief",
-          "source_line": "Your day · Tue 20 Oct",
-          "preview": "",
-          "stamp": "2026-11-16T08:00:00Z",
-          "living": false,
-          "unread": true,
-          "priority": "medium",
-          "pinned": false,
-          "group": "today",
-          "blocks": "",
-          "body": "",
-          "body_clipped": false,
-          "link": "",
-          "content_hash": "",
-          "actions": [],
-          "ref_facts": [],
-          "legacy": {
-            "kind": "morning_brief",
-            "items": [],
-            "attention": []
-          }
-        },
         {
           "id": "tracks",
           "folder_id": 1,
@@ -13365,7 +13557,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -13391,7 +13584,21 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-11-16T08:00:00Z",
+                "unread": true,
+                "title": "Your day"
+              },
+              {
+                "date": "2026-10-19",
+                "stamp": "2026-04-23T08:00:00Z",
+                "unread": false,
+                "title": "Your day"
+              }
+            ]
           }
         },
         {
@@ -13432,7 +13639,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -13458,7 +13666,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -13466,13 +13675,18 @@
     "desktop": true
   },
   {
-    "name": "desktop_route_home_brief",
+    "name": "desktop_route_navigate_briefing",
     "now": "2026-11-16T12:00:00Z",
     "seed": [
       "INSERT OR IGNORE INTO slack_accounts (id, team_id, team_name, team_domain, label, current_user_id, status, error, enabled, search_last_date, created_at) VALUES (1, '', '', '', '', '1:U1', 'ok', '', 1, '', '2026-01-01T00:00:00Z')",
-      "INSERT INTO briefings (id, user_id, date, role, attention, your_day, what_happened, team_pulse, coaching, model, read_at, created_at) VALUES (1, 'U001', '2026-10-21', 'engineer', '[]', '[]', '[]', '[]', '[]', 'haiku', NULL, '2026-11-16T08:00:00Z')"
+      "INSERT INTO day_plans (id, user_id, plan_date, status, has_conflicts, generated_at, regenerate_count, created_at, updated_at) VALUES (1, 'U001', '2026-10-19', 'active', 0, '2026-04-23T08:00:00Z', 0, '2026-11-16T08:00:00Z', '2026-11-16T08:00:00Z')",
+      "INSERT INTO briefings (id, user_id, date, role, attention, your_day, what_happened, team_pulse, coaching, model, read_at, created_at) VALUES (1, 'U001', '2026-10-20', 'engineer', '[]', '[]', '[]', '[]', '[]', 'haiku', NULL, '2026-11-16T08:00:00Z')",
+      "INSERT INTO ideas (id, kind, title, essence, status, source, snooze_until, needs_review, review_reason, owner_rating, rating_comment, last_mention_at, created_at, updated_at, chat_born) VALUES (5, 'idea', 'A shared glossary', '', 'proposed', 'mined', '', 0, '', 0, '', '', '2026-11-10T09:00:00Z', '2026-11-10T09:00:00Z', 0)",
+      "INSERT INTO tracks (id, text, context, category, ownership, priority, tags, channel_ids, source_refs, has_updates, participants, requester_name, blocking, decision_summary, decision_options, sub_items, related_digest_ids, model, assignee_user_id, owner_user_id, requester_user_id, created_at, updated_at) VALUES (7, 'Launch', 'Discussed in standup', 'task', 'mine', 'medium', '[]', '[\"C001\"]', '[]', 0, '[]', '', '', '', '[]', '[]', '[]', 'haiku', '', '', '', '2026-11-16T08:00:00Z', '2026-11-16T08:00:00Z')"
     ],
-    "opts": {},
+    "opts": {
+      "day": "2026-10-20"
+    },
     "expect": {
       "v": 1,
       "built_at": "",
@@ -13487,6 +13701,202 @@
           "hidden": false,
           "own_hidden": false,
           "count": 1,
+          "waiting": 0
+        },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
+        {
+          "id": "brief-2026-10-20",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Morning brief",
+          "source_line": "Your day · Tue 20 Oct",
+          "preview": "",
+          "stamp": "2026-11-16T08:00:00Z",
+          "living": false,
+          "unread": true,
+          "priority": "medium",
+          "pinned": false,
+          "group": "today",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [],
+          "legacy": {
+            "kind": "morning_brief",
+            "items": [],
+            "attention": [],
+            "history": []
+          }
+        },
+        {
+          "id": "tracks",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Track my threads",
+          "source_line": "",
+          "preview": "1 unread",
+          "stamp": "2026-11-16T08:00:00Z",
+          "living": false,
+          "unread": true,
+          "priority": "medium",
+          "pinned": false,
+          "group": "today",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [],
+          "legacy": {
+            "kind": "tracks",
+            "items": [
+              {
+                "ref_kind": "track",
+                "id": 7,
+                "title": "Launch",
+                "subtitle": "Track",
+                "preview": "",
+                "stamp": "2026-11-16T08:00:00Z",
+                "end": "",
+                "unread": true,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": ""
+              }
+            ],
+            "attention": [],
+            "history": []
+          }
+        },
+        {
+          "id": "brief-2026-11-16",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Morning brief",
+          "source_line": "Your day · Mon 16 Nov",
+          "preview": "today",
+          "stamp": "2026-11-16T00:00:00Z",
+          "living": false,
+          "unread": false,
+          "priority": "medium",
+          "pinned": false,
+          "group": "today",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [],
+          "legacy": {
+            "kind": "morning_brief",
+            "items": [],
+            "attention": [],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-11-16T08:00:00Z",
+                "unread": true,
+                "title": "Your day"
+              },
+              {
+                "date": "2026-10-19",
+                "stamp": "2026-04-23T08:00:00Z",
+                "unread": false,
+                "title": "Your day"
+              }
+            ]
+          }
+        },
+        {
+          "id": "ideas",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Idea finder",
+          "source_line": "",
+          "preview": "1 to judge",
+          "stamp": "2026-11-10T09:00:00Z",
+          "living": false,
+          "unread": true,
+          "priority": "medium",
+          "pinned": false,
+          "group": "earlier",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [],
+          "legacy": {
+            "kind": "ideas",
+            "items": [
+              {
+                "ref_kind": "idea",
+                "id": 5,
+                "title": "A shared glossary",
+                "subtitle": "Idea · proposed",
+                "preview": "",
+                "stamp": "2026-11-10T09:00:00Z",
+                "end": "",
+                "unread": true,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": ""
+              }
+            ],
+            "attention": [],
+            "history": []
+          }
+        }
+      ]
+    },
+    "desktop": true
+  },
+  {
+    "name": "desktop_route_home_brief",
+    "now": "2026-11-16T12:00:00Z",
+    "seed": [
+      "INSERT OR IGNORE INTO slack_accounts (id, team_id, team_name, team_domain, label, current_user_id, status, error, enabled, search_last_date, created_at) VALUES (1, '', '', '', '', '1:U1', 'ok', '', 1, '', '2026-01-01T00:00:00Z')",
+      "INSERT INTO briefings (id, user_id, date, role, attention, your_day, what_happened, team_pulse, coaching, model, read_at, created_at) VALUES (1, 'U001', '2026-10-21', 'engineer', '[]', '[]', '[]', '[]', '[]', 'haiku', NULL, '2026-11-16T08:00:00Z')"
+    ],
+    "opts": {
+      "day": "2026-10-21"
+    },
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
           "waiting": 0
         },
         {
@@ -13527,7 +13937,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -13553,7 +13964,15 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": [
+              {
+                "date": "2026-10-21",
+                "stamp": "2026-11-16T08:00:00Z",
+                "unread": true,
+                "title": "Your day"
+              }
+            ]
           }
         }
       ]
@@ -13891,7 +14310,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -13989,7 +14409,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -14057,7 +14478,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -14141,7 +14563,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -14167,7 +14590,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -14304,7 +14728,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -14403,7 +14828,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -14563,7 +14989,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -16067,7 +16494,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -16197,7 +16625,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -16284,7 +16713,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -16417,7 +16847,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -16691,7 +17122,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -16866,7 +17298,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -17041,7 +17474,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -17261,7 +17695,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -17457,7 +17892,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -17582,7 +18018,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -17754,7 +18191,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -18083,7 +18521,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -18151,7 +18590,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -18177,7 +18617,8 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -18524,7 +18965,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -18592,7 +19034,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -18618,7 +19061,8 @@
               "legacy": {
                 "kind": "morning_brief",
                 "items": [],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -18897,7 +19341,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         }
       ]
@@ -19415,7 +19860,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -19484,7 +19930,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -19580,7 +20027,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -19677,6 +20125,14 @@
                 "priority": "medium",
                 "source_type": "",
                 "source_id": ""
+              }
+            ],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
               }
             ]
           }
@@ -19842,7 +20298,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -19925,7 +20382,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -19994,7 +20452,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -20118,6 +20577,14 @@
                 "priority": "medium",
                 "source_type": "",
                 "source_id": ""
+              }
+            ],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
               }
             ]
           }
@@ -20258,7 +20725,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -20327,7 +20795,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -20423,7 +20892,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -20520,6 +20990,14 @@
                 "priority": "medium",
                 "source_type": "",
                 "source_id": ""
+              }
+            ],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
               }
             ]
           }
@@ -20654,7 +21132,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -20723,7 +21202,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -20819,7 +21299,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -20845,7 +21326,15 @@
           "legacy": {
             "kind": "morning_brief",
             "items": [],
-            "attention": []
+            "attention": [],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
+              }
+            ]
           }
         }
       ]
@@ -20984,7 +21473,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -21053,7 +21543,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -21149,7 +21640,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -21246,6 +21738,14 @@
                 "priority": "medium",
                 "source_type": "",
                 "source_id": ""
+              }
+            ],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
               }
             ]
           }
@@ -21387,7 +21887,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -21456,7 +21957,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -21552,7 +22054,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -21649,6 +22152,14 @@
                 "priority": "medium",
                 "source_type": "",
                 "source_id": ""
+              }
+            ],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
               }
             ]
           }
@@ -21897,7 +22408,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -21966,7 +22478,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -22062,7 +22575,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -22159,6 +22673,14 @@
                 "priority": "medium",
                 "source_type": "",
                 "source_id": ""
+              }
+            ],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
               }
             ]
           }
@@ -22272,7 +22794,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -22341,7 +22864,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -22437,7 +22961,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -22534,6 +23059,14 @@
                     "priority": "medium",
                     "source_type": "",
                     "source_id": ""
+                  }
+                ],
+                "history": [
+                  {
+                    "date": "2026-10-20",
+                    "stamp": "2026-10-20T07:00:00Z",
+                    "unread": false,
+                    "title": "1 urgent"
                   }
                 ]
               }
@@ -22675,7 +23208,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -22744,7 +23278,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -22840,7 +23375,8 @@
                 "date": ""
               }
             ],
-            "attention": []
+            "attention": [],
+            "history": []
           }
         },
         {
@@ -22937,6 +23473,14 @@
                 "priority": "medium",
                 "source_type": "",
                 "source_id": ""
+              }
+            ],
+            "history": [
+              {
+                "date": "2026-10-20",
+                "stamp": "2026-10-20T07:00:00Z",
+                "unread": false,
+                "title": "1 urgent"
               }
             ]
           }
@@ -23050,7 +23594,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -23119,7 +23664,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -23215,7 +23761,8 @@
                     "date": ""
                   }
                 ],
-                "attention": []
+                "attention": [],
+                "history": []
               }
             },
             {
@@ -23312,6 +23859,14 @@
                     "priority": "medium",
                     "source_type": "",
                     "source_id": ""
+                  }
+                ],
+                "history": [
+                  {
+                    "date": "2026-10-20",
+                    "stamp": "2026-10-20T07:00:00Z",
+                    "unread": false,
+                    "title": "1 urgent"
                   }
                 ]
               }

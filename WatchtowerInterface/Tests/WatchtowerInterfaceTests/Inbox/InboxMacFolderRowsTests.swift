@@ -30,7 +30,7 @@ final class InboxMacFolderRowsTests: XCTestCase {
         card.stamp = stamp
         card.unread = unread
         card.automation = nil
-        card.legacy = LegacySection(kind: kind, items: items, attention: [])
+        card.legacy = LegacySection(kind: kind, items: items, attention: [], history: [], historyMore: false)
         return card
     }
 

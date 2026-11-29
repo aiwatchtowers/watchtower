@@ -78,7 +78,7 @@ func buildCase(t testing.TB, d *db.DB, c feedCase, req api.FeedRequest) api.Feed
 		t.Fatalf("%s: now: %v", c.Name, err)
 	}
 	feed, err := Build(context.Background(), d, Options{
-		Folder: req.Folder, Limit: req.Limit, Clip: req.Clip, Day: req.Day, TZ: req.TZ,
+		Folder: req.Folder, Limit: req.Limit, Clip: req.Clip, Day: req.Day, TZ: req.TZ, HistoryBefore: req.HistoryBefore,
 		Now: now.UTC(), DisabledFeatures: c.DisabledFeatures,
 	})
 	if err != nil {
@@ -184,7 +184,7 @@ func buildSteps(t testing.TB, c feedCase) (api.Feed, []api.Feed) {
 	d := seeded(t, c.Seed)
 	build := func() api.Feed {
 		feed, err := Build(context.Background(), d, Options{
-			Folder: c.Opts.Folder, Limit: c.Opts.Limit, Clip: c.Opts.Clip, Day: c.Opts.Day, TZ: c.Opts.TZ,
+			Folder: c.Opts.Folder, Limit: c.Opts.Limit, Clip: c.Opts.Clip, Day: c.Opts.Day, TZ: c.Opts.TZ, HistoryBefore: c.Opts.HistoryBefore,
 			Now: now.UTC(), DisabledFeatures: c.DisabledFeatures,
 		})
 		if err != nil {

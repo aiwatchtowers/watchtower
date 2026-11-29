@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +35,16 @@ const ideaFinderBuiltinID = "idea-finder"
 // legacy is what the root's legacy entries read (InboxFeedSnapshot's legacy
 // half).
 type legacy struct {
-	days          []day
+	// days are the root brief card's day (today's, or the newest while it
+	// is unread) and the day the client has open, at most one each.
+	days []day
+	// root is the root brief card's date ("" for none): today's (a record
+	// or the placeholder), else the newest day while it is unread.
+	root string
+	// history is the root card's History page and historyMore whether an
+	// older page exists.
+	history       []day
+	historyMore   bool
 	tracks        []track
 	stoppedTracks []track
 	ideas         []idea
@@ -44,10 +54,7 @@ type legacy struct {
 	// placeholder: today's placeholder day card is listed.
 	placeholder bool
 	today       string
-	// openDay is the day the client has open (Options.Day): listed while
-	// it has a briefing or a plan.
-	openDay    string
-	startOfDay time.Time
+	startOfDay  time.Time
 	// watchman is the morning journal's summary; nil while Watchman was
 	// never turned on.
 	watchman *db.WatchmanJournalSummary
@@ -87,15 +94,24 @@ type message struct {
 	Stamp                               time.Time
 }
 
+// briefRead is what the client asks of the Morning brief: the day it has
+// open (Options.Day, listed while it has a briefing or a plan) and the
+// History page (Options.HistoryBefore).
+type briefRead struct {
+	open, historyBefore string
+}
+
 // readLegacy reads the legacy entries at now; day is now in the client's
 // zone, whose date is the Morning brief's today; disabled are the features
 // turned off.
-func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled func(string) bool, standIn bool) (legacy, error) {
+func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled func(string) bool, standIn bool,
+	brief briefRead,
+) (legacy, error) {
 	var l legacy
 	l.startOfDay = startOfLocalDay(day)
 	l.today = day.Format("2006-01-02")
 	var err error
-	if l.days, err = readDays(ctx, tx); err != nil {
+	if err = l.readBrief(ctx, tx, day.Location(), disabled, brief); err != nil {
 		return l, err
 	}
 	if l.tracks, err = readTracks(ctx, tx, false); err != nil {
@@ -123,18 +139,68 @@ func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled fu
 	if l.watchman, err = db.WatchmanJournalSummaryTx(ctx, tx, now.Location()); err != nil {
 		return l, fmt.Errorf("inboxfeed: %w", err)
 	}
-	hasToday := false
-	for _, dd := range l.days {
-		hasToday = hasToday || dd.Date == l.today
-	}
-	if (!disabled(briefingFeatureID) || !disabled(dayPlanFeatureID)) && !hasToday {
-		known, err := db.OwnerKnownTx(ctx, tx)
-		if err != nil {
-			return l, err
-		}
-		l.placeholder = known
-	}
 	return l, nil
+}
+
+// readBrief reads the Morning brief's root day, its History page and the
+// open day. The root is today's record, else today's placeholder (the
+// owner known and the briefing or the day plan on), else the newest day
+// on or before today while it is unread (C2: a read past day stays in
+// History). A day after today (a plan made ahead) is never the root.
+func (l *legacy) readBrief(ctx context.Context, tx *sql.Tx, loc *time.Location, disabled func(string) bool,
+	brief briefRead,
+) error {
+	newest, _, err := readDays(ctx, tx, loc, nextDate(l.today), 1)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(newest) == 1 && newest[0].Date == l.today:
+		l.root, l.days = l.today, newest
+	default:
+		if !disabled(briefingFeatureID) || !disabled(dayPlanFeatureID) {
+			known, err := db.OwnerKnownTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			l.placeholder = known
+		}
+		if l.placeholder {
+			l.root = l.today
+		} else if len(newest) == 1 && newest[0].Unread {
+			l.root, l.days = newest[0].Date, newest
+		}
+	}
+	if l.root != "" {
+		before := l.root
+		if brief.historyBefore != "" && brief.historyBefore < before {
+			before = brief.historyBefore
+		}
+		if l.history, l.historyMore, err = readDays(ctx, tx, loc, before, dayPage); err != nil {
+			return err
+		}
+	}
+	if brief.open != "" && brief.open != l.root {
+		if _, err := time.Parse("2006-01-02", brief.open); err == nil {
+			open, _, err := readDays(ctx, tx, loc, nextDate(brief.open), 1)
+			if err != nil {
+				return err
+			}
+			if len(open) == 1 && open[0].Date == brief.open {
+				l.days = append(l.days, open[0])
+			}
+		}
+	}
+	return nil
+}
+
+// nextDate is the date after date ("2006-01-02"); "" when date is not one.
+func nextDate(date string) string {
+	t, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return ""
+	}
+	return t.AddDate(0, 0, 1).Format("2006-01-02")
 }
 
 // startOfLocalDay is the first instant of day's date in day's zone. Where a
@@ -150,20 +216,27 @@ func startOfLocalDay(day time.Time) time.Time {
 	return t
 }
 
-// readDays reads the Morning brief's dates (BriefingQueries.fetchDayCards,
-// the first page): each date's newest briefing and newest plan with its
-// items, newest date first.
-func readDays(ctx context.Context, tx *sql.Tx) ([]day, error) {
-	var out []day
-	err := eachRow(ctx, tx, `SELECT d.date,
+// readDays reads up to n of the Morning brief's dates, each earlier than
+// the date before ("" = every date): each date's newest briefing and newest plan
+// with its items, newest date first; more is set while an older date
+// exists. A day with no parseable time is stamped at its date's first
+// instant in loc (the client's zone).
+func readDays(ctx context.Context, tx *sql.Tx, loc *time.Location, before string, n int) (out []day, more bool, err error) {
+	where, planWhere, args := "", "", []any{}
+	if before != "" {
+		where, planWhere, args = " WHERE date < ?", " WHERE plan_date < ?", []any{before, before}
+	}
+	args = append(args, n+1)
+	err = eachRow(ctx, tx, `SELECT d.date,
 			b.id IS NOT NULL, b.read_at IS NULL, COALESCE(b.created_at, ''), COALESCE(b.attention, '[]'),
 			p.id, COALESCE(p.generated_at, '')
-		FROM (SELECT date FROM briefings UNION SELECT plan_date FROM day_plans ORDER BY date DESC LIMIT ?) d
+		FROM (SELECT date FROM briefings`+where+` UNION SELECT plan_date FROM day_plans`+planWhere+`
+			ORDER BY date DESC LIMIT ?) d
 		LEFT JOIN (SELECT *, ROW_NUMBER() OVER (PARTITION BY date ORDER BY created_at DESC, id DESC) AS pick
 			FROM briefings) b ON b.date = d.date AND b.pick = 1
 		LEFT JOIN (SELECT *, ROW_NUMBER() OVER (PARTITION BY plan_date ORDER BY id DESC) AS pick
 			FROM day_plans) p ON p.plan_date = d.date AND p.pick = 1
-		ORDER BY d.date DESC`, []any{dayPage}, func(rows *sql.Rows) error {
+		ORDER BY d.date DESC`, args, func(rows *sql.Rows) error {
 		var dd day
 		var created, attention, generated string
 		var plan sql.NullInt64
@@ -172,12 +245,16 @@ func readDays(ctx context.Context, tx *sql.Tx) ([]day, error) {
 		}
 		dd.Unread = dd.HasBriefing && dd.Unread
 		dd.HasPlan = plan.Valid
-		dd.Stamp = time.Unix(0, 0).UTC()
 		switch {
 		case dd.HasBriefing && !parseStamp(created).IsZero():
 			dd.Stamp = parseStamp(created)
 		case dd.HasPlan && !parseStamp(generated).IsZero():
 			dd.Stamp = parseStamp(generated)
+		default:
+			dd.Stamp = time.Unix(0, 0).UTC()
+			if t, err := time.ParseInLocation("2006-01-02", dd.Date, loc); err == nil {
+				dd.Stamp = startOfLocalDay(t)
+			}
 		}
 		dd.Attention = attentionOf(attention, dd.HasBriefing)
 		if plan.Valid {
@@ -187,7 +264,10 @@ func readDays(ctx context.Context, tx *sql.Tx) ([]day, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("inboxfeed: reading the Morning brief: %w", err)
+		return nil, false, fmt.Errorf("inboxfeed: reading the Morning brief: %w", err)
+	}
+	if len(out) > n {
+		out, more = out[:n], true
 	}
 	for i := range out {
 		if !out[i].HasPlan {
@@ -223,10 +303,10 @@ func readDays(ctx context.Context, tx *sql.Tx) ([]day, error) {
 				return nil
 			})
 		if err != nil {
-			return nil, fmt.Errorf("inboxfeed: reading the day plan of %s: %w", out[i].Date, err)
+			return nil, false, fmt.Errorf("inboxfeed: reading the day plan of %s: %w", out[i].Date, err)
 		}
 	}
-	return out, nil
+	return out, more, nil
 }
 
 // attentionOf is a briefing's attention items (Briefing.parsedAttention):
@@ -444,8 +524,9 @@ func readBriefs(ctx context.Context, tx *sql.Tx, now time.Time) ([]db.AgentActio
 }
 
 // legacyCards are the root's legacy entries, each stamped with its own
-// time (InboxFolderEntries.legacy): a card per Morning brief day (today's
-// and every unread one, and today's placeholder), Track my threads while a
+// time (InboxFolderEntries.legacy): the Morning brief's root card with its
+// History (today's, today's placeholder, or the newest day while unread)
+// and the day the client has open, Track my threads while a
 // track exists (stopped ones included), Idea finder while an idea exists
 // or its built-in is indexed, Messages while it stands in for Waiting for
 // me and has a message, Watchman's morning journal once Watchman was turned
@@ -456,7 +537,15 @@ func (s *snapshot) legacyCards(folder int64) []api.Card {
 	l := s.legacy
 	var out []api.Card
 	for _, d := range l.rootDays() {
-		out = append(out, dayCard(d, l.today, folder))
+		history := []api.BriefDay{}
+		more := false
+		if d.Date == l.root {
+			for _, h := range l.history {
+				history = append(history, briefDay(h))
+			}
+			more = l.historyMore
+		}
+		out = append(out, dayCard(d, l.today, folder, history, more))
 	}
 	if c, ok := tracksCard(l, folder); ok {
 		out = append(out, c)
@@ -476,15 +565,11 @@ func (s *snapshot) legacyCards(folder int64) []api.Card {
 	return out
 }
 
-// rootDays are InboxListBuilder.rootDays: today's and every unread day,
-// plus today's placeholder, newest first.
+// rootDays are the Morning brief days listed in the root: the root day
+// (today's, its placeholder, or the newest day while unread) and the day
+// the client has open, newest first.
 func (l legacy) rootDays() []day {
-	var out []day
-	for _, d := range l.days {
-		if d.Date == l.today || d.Unread || d.Date == l.openDay {
-			out = append(out, d)
-		}
-	}
+	out := slices.Clone(l.days)
 	if l.placeholder {
 		out = append(out, day{Date: l.today, Stamp: l.startOfDay})
 	}
@@ -501,6 +586,9 @@ func legacyCard(id string, folder int64, title, source, preview string, at time.
 	if section.Attention == nil {
 		section.Attention = []api.LegacyAttention{}
 	}
+	if section.History == nil {
+		section.History = []api.BriefDay{}
+	}
 	return api.Card{ID: id, FolderID: folder, CardKind: api.CardLegacy, Title: title, SourceLine: source,
 		Preview: preview, Stamp: formatStamp(at), Unread: unread, Priority: "medium",
 		Actions: []api.CardAction{}, RefFacts: []api.RefFacts{}, Legacy: &section}
@@ -508,8 +596,9 @@ func legacyCard(id string, folder int64, title, source, preview string, at time.
 
 // dayCard is a Morning brief day (InboxFolderEntries.row's legacyDay):
 // "Morning brief", "today" on today's, "Your day · Wed 22 Oct"; its plan
-// items and attention list.
-func dayCard(d day, today string, folder int64) api.Card {
+// items and attention list; history is its History page (the root card's
+// only) and more whether an older page exists.
+func dayCard(d day, today string, folder int64, history []api.BriefDay, more bool) api.Card {
 	preview := ""
 	if d.Date == today {
 		preview = "today"
@@ -519,7 +608,41 @@ func dayCard(d day, today string, folder int64) api.Card {
 		source = "Your day · " + t.Format("Mon 2 Jan")
 	}
 	return legacyCard(BriefCardID(d.Date), folder, "Morning brief", source, preview, d.Stamp, d.Unread,
-		api.LegacySection{Kind: api.LegacyMorningBrief, Items: d.PlanItems, Attention: d.Attention})
+		api.LegacySection{Kind: api.LegacyMorningBrief, Items: d.PlanItems, Attention: d.Attention,
+			History: history, HistoryMore: more})
+}
+
+// briefDay is a day of the brief card's History. Its title is the day in
+// one line: the plan's time blocks ("2 meetings") and the attention items
+// marked high ("1 urgent"), or "Your day" with neither.
+func briefDay(d day) api.BriefDay {
+	meetings, urgent := 0, 0
+	for _, it := range d.PlanItems {
+		if it.Stamp != "" {
+			meetings++
+		}
+	}
+	for _, a := range d.Attention {
+		if a.Priority == "high" {
+			urgent++
+		}
+	}
+	var parts []string
+	switch meetings {
+	case 0:
+	case 1:
+		parts = append(parts, "1 meeting")
+	default:
+		parts = append(parts, countLine(meetings, "meetings"))
+	}
+	if urgent > 0 {
+		parts = append(parts, countLine(urgent, "urgent"))
+	}
+	title := "Your day"
+	if len(parts) > 0 {
+		title = strings.Join(parts, " · ")
+	}
+	return api.BriefDay{Date: d.Date, Stamp: formatStamp(d.Stamp), Unread: d.Unread, Title: title}
 }
 
 // tracksCard is Track my threads: "N unread" over the active tracks, its

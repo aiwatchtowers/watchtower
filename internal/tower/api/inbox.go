@@ -30,6 +30,10 @@ type FeedRequest struct {
 	// day Card.Group calls today. "" or a name the tower does not know =
 	// the tower's own zone.
 	TZ string `json:"tz,omitempty"`
+	// HistoryBefore ("2006-01-02") asks for the brief card's next History
+	// page (LegacySection.HistoryMore): the days strictly before it. "" =
+	// the first page, the days before the root brief card's own.
+	HistoryBefore string `json:"history_before,omitempty"`
 }
 
 // Feed is the Inbox as one read-only snapshot: every folder with its counts
@@ -379,6 +383,26 @@ type LegacySection struct {
 	// Attention is a Morning brief day's attention list (the briefing's
 	// attention items, in order); empty for the other kinds.
 	Attention []LegacyAttention `json:"attention"`
+	// History is the root brief card's past days, newest first, at most
+	// 30 (a page: FeedRequest.HistoryBefore), never the card's own date;
+	// empty on every other card. A missing key decodes as empty.
+	History []BriefDay `json:"history"`
+	// HistoryMore is set while a page older than History exists
+	// ("Older…"). A missing key decodes as false.
+	HistoryMore bool `json:"history_more,omitempty" swift:"zero"`
+}
+
+// BriefDay is one past day of the brief card's History: it opens through
+// FeedRequest.Day.
+type BriefDay struct {
+	Date string `json:"date"`
+	// Stamp is the day's briefing time (else its plan's, else the date's
+	// first instant in the client's zone), UTC.
+	Stamp  string `json:"stamp"`
+	Unread bool   `json:"unread"`
+	// Title is the day's one-line summary, "3 meetings · 1 urgent" (the
+	// plan's time blocks, the high attention items), or "Your day".
+	Title string `json:"title"`
 }
 
 // LegacyAttention is one attention item of a Morning brief (the briefing's

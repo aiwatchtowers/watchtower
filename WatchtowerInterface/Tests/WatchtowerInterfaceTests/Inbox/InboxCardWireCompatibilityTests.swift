@@ -44,4 +44,31 @@ final class InboxCardWireCompatibilityTests: XCTestCase {
         XCTAssertNil(object["title"])
         XCTAssertNil(object["subtitle"])
     }
+
+    /// A brief card from a tower that predates its History: `history` reads
+    /// as empty and `history_more` as false (left out on encode when false);
+    /// a request without `history_before` asks for the first page.
+    func testABriefWithoutHistoryDecodes() throws {
+        let json = #"{"kind":"morning_brief","items":[],"attention":[]}"#
+        let section = try JSONDecoder().decode(LegacySection.self, from: Data(json.utf8))
+        XCTAssertEqual(section.history, [])
+        XCTAssertFalse(section.historyMore)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(section)) as? [String: Any])
+        XCTAssertNil(object["history_more"])
+
+        let request = try JSONDecoder().decode(FeedRequest.self, from: Data(#"{"day":"2026-11-14"}"#.utf8))
+        XCTAssertNil(request.historyBefore)
+    }
+
+    func testABriefHistoryRoundTrips() throws {
+        let json = #"""
+        {"kind":"morning_brief","items":[],"attention":[],"history_more":true,
+         "history":[{"date":"2026-11-15","stamp":"2026-11-15T08:00:00Z","unread":true,"title":"2 meetings · 1 urgent"}]}
+        """#
+        let section = try JSONDecoder().decode(LegacySection.self, from: Data(json.utf8))
+        XCTAssertEqual(section.history, [BriefDay(date: "2026-11-15", stamp: "2026-11-15T08:00:00Z", unread: true,
+                                                  title: "2 meetings · 1 urgent")])
+        XCTAssertTrue(section.historyMore)
+        XCTAssertEqual(try JSONDecoder().decode(LegacySection.self, from: JSONEncoder().encode(section)), section)
+    }
 }

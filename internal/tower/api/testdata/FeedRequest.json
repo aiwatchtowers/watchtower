@@ -2,5 +2,6 @@
   "folder": 10,
   "limit": 300,
   "clip": true,
-  "tz": "Europe/Berlin"
+  "tz": "Europe/Berlin",
+  "history_before": "2026-10-17"
 }
