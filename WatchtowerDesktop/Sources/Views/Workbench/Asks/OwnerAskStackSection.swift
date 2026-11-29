@@ -36,7 +36,7 @@ struct OwnerAskStackSection: View {
                 if !stack.asks.isEmpty {
                     Text("Waiting for you (\(stack.count))")
                         .sidebarSectionLabel()
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, Spacing.medium)
                         .accessibilityAddTraits(.isHeader)
                         .help(Self.keysHint)
                     ScrollView {
@@ -82,28 +82,23 @@ struct OwnerAskStackSection: View {
                 }
                 // Quick answers' notices, where the owner tapped.
                 ForEach(notices) { notice in
-                    OwnerAskQuickNoticeRow(vm: vm, notice: notice).padding(.horizontal, 12)
+                    OwnerAskQuickNoticeRow(vm: vm, notice: notice).padding(.horizontal, Spacing.medium)
                 }
                 if outsideClosed > 0 {
-                    HStack(spacing: 4) {
-                        Text(OwnerAskStack.outsideTheAppTitle).font(.caption2).foregroundStyle(.secondary)
-                        OwnerAskClosedButton(vm: vm, projectID: project.id, sessionID: nil, count: outsideClosed)
-                    }
-                    .padding(.horizontal, 12)
+                    OwnerAskClosedButton(vm: vm, projectID: project.id, sessionID: nil, count: outsideClosed,
+                                         title: OwnerAskStack.outsideTheAppTitle)
+                        .padding(.horizontal, Spacing.medium)
                 }
                 if automationClosed > 0 {
-                    HStack(spacing: 4) {
-                        Text(OwnerAskStack.automationsTitle).font(.caption2).foregroundStyle(.secondary)
-                        OwnerAskClosedButton(vm: vm, projectID: project.id, sessionID: nil, automations: true,
-                                             count: automationClosed)
-                    }
-                    .padding(.horizontal, 12)
+                    OwnerAskClosedButton(vm: vm, projectID: project.id, sessionID: nil, automations: true,
+                                         count: automationClosed, title: OwnerAskStack.automationsTitle)
+                        .padding(.horizontal, Spacing.medium)
                 }
                 if let error = asks.loadErrors[project.id] {
                     Text(error)
                         .font(.caption2)
                         .foregroundStyle(.red)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, Spacing.medium)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -152,52 +147,48 @@ private struct OwnerAskStackRow: View {
     let open: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            openButton.modifier(cardFocus)
-            if let row = OwnerAskQuickRow(ask: ask) {
-                OwnerAskQuickActions(vm: vm, ask: ask, row: row)
-                    .padding(.leading, 34)
-                    .padding(.trailing, 8)
-                    .padding(.bottom, 3)
-            }
-        }
-    }
-
-    private var openButton: some View {
-        Button(action: open) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: OwnerAskPresentation.askKindIcon(ask.kind))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 16)
-                    .accessibilityLabel(OwnerAskPresentation.askKindLabel(ask.kind))
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(ask.title).lineLimit(1).truncationMode(.tail)
-                        if ask.origin == .chat { OwnerAskChatMark(askedAt: ask.chatAskedAt) }
-                    }
-                    Text("\(Text.askNumber(ask.id)) \(Text(OwnerAskPresentation.nextStep(for: ask)).foregroundStyle(Color.accentColor)) · \(caption)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(isSelected ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 4)
-        .help(ask.title)
-        .contextMenu {
-            Button("Dismiss Ask") { Task { await vm.answerQuick(ask, with: .dismissal) } }
+        let quickRow = OwnerAskQuickRow(ask: ask)
+        // A Quick ask's one-tap row shows on every row, selected or not.
+        PanelAskRow(
+            symbol: OwnerAskPresentation.askKindIcon(ask.kind),
+            symbolTint: .accentColor,
+            symbolLabel: OwnerAskPresentation.askKindLabel(ask.kind),
+            title: ask.title,
+            meta: "",
+            linePrefix: Text.askNumber(ask.id),
+            nextStep: OwnerAskPresentation.nextStep(for: ask),
+            nextStepTint: .accentColor,
+            context: caption,
+            isSelected: isSelected,
+            showsActions: quickRow != nil,
+            openModifier: OpenButtonExtras(vm: vm, ask: ask, cardFocus: cardFocus),
+            open: open
+        ) {
+            if ask.origin == .chat { OwnerAskChatMark(askedAt: ask.chatAskedAt) }
+        } actions: {
+            if let quickRow { OwnerAskQuickActions(vm: vm, ask: ask, row: quickRow) }
         }
     }
 
     private var caption: String {
         let age = TimeFormatting.shortAge(from: ask.createdAt, now: Date())
         return [sessionTitle, age].compactMap(\.self).joined(separator: " · ")
+    }
+}
+
+/// The stack row's open button only (never its Quick buttons): Dismiss Ask
+/// on a right-click, and the keyboard (`OwnerAskCardFocus`).
+private struct OpenButtonExtras: ViewModifier {
+    let vm: WorkbenchesViewModel
+    let ask: OwnerAsk
+    let cardFocus: OwnerAskCardFocus<Int64?>
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                Button("Dismiss Ask") { Task { await vm.answerQuick(ask, with: .dismissal) } }
+            }
+            .modifier(cardFocus)
     }
 }
 

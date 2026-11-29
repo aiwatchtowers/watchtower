@@ -45,10 +45,6 @@ struct TerminalSessionRow: View {
 
     private var session: TerminalSession { row.session }
 
-    /// The state dot's column; the details line starts under the title.
-    private static let dotColumn: CGFloat = 16
-    private static let dotGap = Spacing.compact
-
     /// The details line has text to show. A running standalone terminal has
     /// none: its row stays one line, the controls beside the title. Lists
     /// the fields `opener` draws; a new one there is added here too.
@@ -58,20 +54,22 @@ struct TerminalSessionRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.tight) {
-            HStack(spacing: Spacing.small) {
-                titleLine
-                if !hasDetailText { trailingControls }
-            }
-            if hasDetailText {
-                HStack(spacing: Spacing.small) {
-                    opener
-                        .padding(.leading, Self.dotColumn + Self.dotGap)
-                        .opensSession(session, row: row, actions: actions)
-                        .accessibilityHidden(true)
-                    trailingControls
-                }
-            }
+        // The panel's row (`PanelSessionRow`, shared with the Inbox): the
+        // dot column, the title, the details line and the trailing controls.
+        PanelSessionRow(
+            title: session.title,
+            isSelected: false,
+            showsDetails: hasDetailText,
+            titleModifier: TitleLineOpens(session: session, row: row, actions: actions) { accessibleOpener },
+            detailsModifier: DetailsLineOpens(session: session, row: row, actions: actions)
+        ) {
+            SessionLiveDot(state: row.state)
+                // The state label reads the state out.
+                .accessibilityHidden(row.showsStateLabel)
+        } details: {
+            opener
+        } trailing: {
+            trailingControls
         }
         .overlay {
             if hasCursor {
@@ -83,23 +81,6 @@ struct TerminalSessionRow: View {
         }
         .listRowSeparator(.hidden)
         .contextMenu { contextMenu }
-    }
-
-    /// The dot and the title across the row's whole width; VoiceOver reads
-    /// it as the row's one named open control (`accessibleOpener`).
-    private var titleLine: some View {
-        HStack(spacing: Self.dotGap) {
-            SessionLiveDot(state: row.state)
-                .frame(width: Self.dotColumn)
-                // The state label reads the state out.
-                .accessibilityHidden(row.showsStateLabel)
-            Text(session.title)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .opensSession(session, row: row, actions: actions)
-        .accessibilityRepresentation { accessibleOpener }
     }
 
     /// The ask counts, Review Branch and the ✕: buttons of their own, outside
@@ -275,6 +256,35 @@ struct TerminalSessionRow: View {
         .accessibilityActions {
             if let quickDelete { Button("Delete session", action: quickDelete) }
         }
+    }
+}
+
+/// The dot and the title across the row's whole width; VoiceOver reads
+/// it as the row's one named open control (`accessibleOpener`).
+private struct TitleLineOpens<Opener: View>: ViewModifier {
+    let session: TerminalSession
+    let row: SessionSwitcherPresentation.Row
+    let actions: SessionRowActions
+    @ViewBuilder let opener: () -> Opener
+
+    func body(content: Content) -> some View {
+        content
+            .opensSession(session, row: row, actions: actions)
+            .accessibilityRepresentation { opener() }
+    }
+}
+
+/// The details line opens the session too; VoiceOver skips it (the title
+/// line reads it out).
+private struct DetailsLineOpens: ViewModifier {
+    let session: TerminalSession
+    let row: SessionSwitcherPresentation.Row
+    let actions: SessionRowActions
+
+    func body(content: Content) -> some View {
+        content
+            .opensSession(session, row: row, actions: actions)
+            .accessibilityHidden(true)
     }
 }
 
