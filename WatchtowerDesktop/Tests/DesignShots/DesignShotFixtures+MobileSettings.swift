@@ -101,6 +101,9 @@ enum MobileSettingsShotFixtures {
         case reprintAfterLink = "mobilePairingSAS-reprintAfterLink"
         case confirming = "mobilePairingConfirming"
         case failedAfterRelayWarning = "mobilePairingFailed-afterRelayWarning"
+        // #2488 C: the QR step when the code is Relay-only.
+        case qrRelayOnlyNoICloud = "mobilePairingQR-relayOnlyNoICloud"
+        case qrRelayOnlyTransport = "mobilePairingQR-relayOnlyTransport"
 
         var refusal: String? {
             switch self {
@@ -172,8 +175,13 @@ enum MobileSettingsShotFixtures {
 
     static func pairing(_ shot: Pairing) -> AnyView {
         let mac = shot == .relayWarningLongName ? "Design Studio Mac Pro (Basement)" : "Work Mac"
+        let relayOnly: String? = switch shot {
+        case .qrRelayOnlyNoICloud: MobilePairingModel.relayOnlyNoICloudWarning
+        case .qrRelayOnlyTransport: MobilePairingModel.relayOnlyTransportWarning
+        default: nil
+        }
         let model = MobilePairingModel(
-            streamer: nil, macName: mac, now: { now }, sleep: { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            streamer: nil, macName: mac, relayOnlyWarning: relayOnly, now: { now }, sleep: { _ in withUnsafeCurrentTask { $0?.cancel() } }
         )
         let expires = ISO8601DateFormatter().string(from: now.addingTimeInterval(581))
         let qr = #"{"event":"qr","url":"watchtower://link?d=eyJ2IjoxLCJob3N0IjoiYWNtZSJ9","expires_at":"\#(expires)"}"#
@@ -198,7 +206,7 @@ enum MobileSettingsShotFixtures {
             model.streamEnded("The hub is not running.")
         case .starting:
             break
-        case .qr:
+        case .qr, .qrRelayOnlyNoICloud, .qrRelayOnlyTransport:
             model.receive(qr)
             model.tick()
         case .waiting:

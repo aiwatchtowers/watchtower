@@ -232,7 +232,7 @@ final class MobileSettingsModelTests: XCTestCase {
         await withRelay.load()
         XCTAssertTrue(withRelay.canLink, "a relay links without iCloud")
         // One line replaces the pause line and the account line (ask #1829).
-        let offLine = "iCloud is off on this Mac. A phone with Relay can still link; linking moves this Mac to Relay."
+        let offLine = "iCloud is off on this Mac. Only an iPhone with a Relay subscription can link now; linking moves this Mac to Relay."
         XCTAssertEqual(Model.noICloudRelayLine("no_account"), offLine)
         XCTAssertEqual(withRelay.hubLine, Model.HubLine(text: offLine, tone: .warning))
         XCTAssertNil(withRelay.accountLine)
@@ -262,9 +262,7 @@ final class MobileSettingsModelTests: XCTestCase {
         let cases = [
             ("no_account", "iCloud is off on this Mac.", "Mobile isn't available on this Mac: iCloud is off."),
             ("restricted", "iCloud is restricted by your organization on this Mac.",
-             "Mobile isn't available on this Mac: iCloud is restricted by your organization."),
-            ("temporarily_unavailable", "iCloud is temporarily unavailable on this Mac.",
-             "Mobile isn't available on this Mac: iCloud account temporarily unavailable")
+             "Mobile isn't available on this Mac: iCloud is restricted by your organization.")
         ]
         let pause = Model.HubLine(text: "Paused until iCloud is available on this Mac. It goes on by itself.", tone: .warning)
         for (account, opening, oldAccountLine) in cases {
@@ -275,7 +273,7 @@ final class MobileSettingsModelTests: XCTestCase {
             cli.phones("[]")
             let withRelay = makeModel()
             await withRelay.load()
-            let line = opening + " A phone with Relay can still link; linking moves this Mac to Relay."
+            let line = opening + " Only an iPhone with a Relay subscription can link now; linking moves this Mac to Relay."
             XCTAssertEqual(Model.noICloudRelayLine(account), line, account)
             XCTAssertEqual(withRelay.hubLine, Model.HubLine(text: line, tone: .warning), account)
             XCTAssertNil(withRelay.accountLine, account)
@@ -291,10 +289,28 @@ final class MobileSettingsModelTests: XCTestCase {
         }
     }
 
+    /// #2488: a temporarily unreachable account gets no Relay code from the hub,
+    /// so a relay does not turn Link on or swap in the Relay line.
+    func testTemporarilyUnavailableAccountKeepsThePlainPause() async {
+        let cloud = #""cloudkit":{"account":"temporarily_unavailable","throttled_since":"","signed":true}"#
+        cli.status(#"{"state":"paused","reason":"no_icloud","transport":"cloudkit","# + cloud
+            + #","relay":{"state":"connected"}}"#)
+        cli.phones("[]")
+        let model = makeModel()
+        await model.load()
+        XCTAssertFalse(model.canLink)
+        XCTAssertEqual(
+            model.hubLine,
+            Model.HubLine(text: "Paused until iCloud is available on this Mac. It goes on by itself.", tone: .warning)
+        )
+        XCTAssertEqual(model.accountLine, "Mobile isn't available on this Mac: iCloud account temporarily unavailable")
+        XCTAssertNil(model.relayOnlyCodeWarning)
+    }
+
     /// An account not read yet (no `cloudkit` object, or an empty account)
     /// on a no_icloud hub with a relay reads as off, with Link on.
     func testTheRelayLineWithAnAccountNotReadYet() async {
-        let off = "iCloud is off on this Mac. A phone with Relay can still link; linking moves this Mac to Relay."
+        let off = "iCloud is off on this Mac. Only an iPhone with a Relay subscription can link now; linking moves this Mac to Relay."
         XCTAssertEqual(Model.noICloudRelayLine(""), off)
         let statuses = [
             #"{"state":"paused","reason":"no_icloud","transport":"cloudkit","relay":{"state":"connected"}}"#,

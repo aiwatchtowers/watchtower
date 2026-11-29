@@ -71,6 +71,14 @@ final class MobilePairingModel: Identifiable {
             + "iPhones linked over iCloud without Relay lose their connection until they subscribe."
     }
 
+    /// #2488 C: under the code when it is Relay-only (iCloud off with a relay,
+    /// or a hub that already runs over Relay): only a subscribed iPhone links.
+    nonisolated static let relayOnlyNoICloudWarning =
+        "iCloud is off on this Mac, so this code links only an iPhone with a Relay subscription. "
+            + "Turn on iCloud to link any iPhone for free."
+    nonisolated static let relayOnlyTransportWarning =
+        "This Mac runs over Relay: only an iPhone with a Relay subscription can link it."
+
     nonisolated static func linkQuestion(_ phone: String) -> String { "Link \u{201C}\(phone)\u{201D}?" }
     nonisolated static func linkedTitle(_ phone: String) -> String { "Linked \(phone)" }
 
@@ -98,6 +106,8 @@ final class MobilePairingModel: Identifiable {
     /// Set on a `sas` line whose `moves_to_relay` is true (Task 4's hub
     /// decides it); cleared by `start()` and every step after the code.
     private(set) var relayMoveWarning: String?
+    /// Set when the code this Mac issues is Relay-only; shown on the QR and waiting steps.
+    let relayOnlyWarning: String?
 
     /// What one `sas` line asks: the owner's answer names exactly these.
     struct Question: Equatable {
@@ -138,11 +148,13 @@ final class MobilePairingModel: Identifiable {
     init(
         streamer: (any HubPairStreaming)?,
         macName: String = "",
+        relayOnlyWarning: String? = nil,
         now: @escaping () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.streamer = streamer
         self.macName = macName
+        self.relayOnlyWarning = relayOnlyWarning
         self.now = now
         self.sleep = sleep
     }

@@ -114,6 +114,8 @@ final class MobileSettingsModel {
     private(set) var macName = ""
     /// The hub's transport as `hub status` names it (`cloudkit`, `relay`).
     private(set) var hubTransport: String?
+    /// The warning for the link sheet when the code this Mac issues is Relay-only (#2488 C).
+    private(set) var relayOnlyCodeWarning: String?
     private(set) var hubSwitchedLine: String?
     private(set) var hubLine: HubLine?
     /// The hub's Relay lines (phase 4 Task 8), one fact each, any of them at
@@ -268,7 +270,10 @@ final class MobileSettingsModel {
         // issues a Relay code (#2191, ask #1813). The app bundles its own hub,
         // and that fallback ships in the same release as this rule.
         let hasRelay = status.relay != nil
+        // Not for a temporarily unreachable account: the hub answers "try again"
+        // there, never a Relay code (#2488), so it reads as a plain pause.
         let relayLinksWithoutICloud = status.state == "paused" && status.reason == "no_icloud" && hasRelay
+            && status.cloudKit?.account != "temporarily_unavailable"
         canLink = (status.state == "running" || relayLinksWithoutICloud)
             && Self.accountAllowsLinking(transport: status.transport, account: status.cloudKit?.account, hasRelay: hasRelay)
         hubLine = if status.state == "off" {
@@ -287,6 +292,13 @@ final class MobileSettingsModel {
         accountLine = running && !relayLinksWithoutICloud ? status.cloudKit.flatMap { Self.accountLine($0.account) } : nil
         throttledSince = running ? status.cloudKit?.throttledSince : nil
         hubTransport = status.transport
+        relayOnlyCodeWarning = if relayLinksWithoutICloud {
+            MobilePairingModel.relayOnlyNoICloudWarning
+        } else if status.transport == "relay" {
+            MobilePairingModel.relayOnlyTransportWarning
+        } else {
+            nil
+        }
         let relay = running ? status.relay : nil
         relayConnection = relay.flatMap { Self.relayConnection($0, now: now()) }
         relayPushLine = relay?.pushOff == true ? HubLine(text: Self.relayPushOff, tone: .warning) : nil
@@ -488,7 +500,7 @@ final class MobileSettingsModel {
 
     func linkPhone() {
         guard canLink, pairing == nil else { return }
-        pairing = MobilePairingModel(streamer: pairStreamer, macName: macName, now: now, sleep: sleep)
+        pairing = MobilePairingModel(streamer: pairStreamer, macName: macName, relayOnlyWarning: relayOnlyCodeWarning, now: now, sleep: sleep)
     }
 
     /// The sheet closed (Done, Esc, the tab or window went away): the
