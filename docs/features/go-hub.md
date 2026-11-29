@@ -513,15 +513,15 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   `hub_off` (the hub stopped meanwhile) or `failed` (the code could not be stored), worded by the CLI
   (`hubAnswerError`), whose last stderr line Settings → Mobile shows; nothing is issued. A hub stopped with such a code on screen (Mobile off, the daemon stopping) closes its public link first, while the bridge still runs (`link.Center.CloseOnStop`, bounded 10 s, best effort); the participants' sweep is the next start's close. That start's close (`link.Center.CloseOnStart`, `CloseRestart`) runs one at a time with code issues and never touches a code the new run already issued (a pairing answered before the worker reached it): it refuses (`not_confirmed`, in the keybox only: no pair event, since a `hub pair` stream with no phone bound ends at any refusal) only the requests waiting under the earlier run's codes, and closes the public link and sweeps unless the new run opened that link itself (a code issued without share URLs leaves the inherited link to it). Cut short (the run stopping while an issue holds it, or a failed sweep), it leaves a deferred sweep due. A pairing stream that ends with its code still on screen (the sheet closed, `hub pair` stopped) closes that code's link in the background (`link.Center.CloseCode`, `CloseSheetClosed`: waiting phones read `not_confirmed`); a newer stream's code stays open, and a stream that confirmed leaves the close to `CloseUsed`. The Mac's sheet therefore outlives an occluded Settings window (another app in front, another Space, the display asleep, the window minimised, the app hidden with Cmd-H; #2188): only a closed or ordered-out window, or the tab leaving, ends the stream (`WindowPresence`, WatchtowerCore, read by the Settings view's window observer).
 - **No iCloud: a relay code instead** (#2191, F7: iCloud is not needed for linking, ask #1743). When the CloudKit
-  code is refused `no_icloud` or `icloud_unreachable`, `hubRuntime.relayCodeFallback` decides whether the Mac issues
-  a relay code (`Issue`, under `hubMu`, on the hub that refused; a hub replaced meanwhile answers `hub_off`): only
-  when the hub's relay is connected now (`relayConnected`: the hosted relay's own `Connected()`, else the link upkeep's
-  `relDown` false) and iCloud is really unusable. An account that refuses linking always counts; an unreadable account
-  or Mac iCloud user (`link.ErrOwnerUnknown`) counts only past the bridge's start (`iCloudStarting`: within
-  `bridgeStartGrace`, 30 s, of the runtime's start or of the running bridge's last launch, on the hub's monotonic
-  clock; a clock stepped back counts as outside the grace). An account change and any other failure keep their
-  refusal. Log line: `hub: no iCloud code (<class>): a Relay code instead`. A hub without a relay keeps the old
-  refusal. A relay code that replaces a CloudKit code on screen refuses that code's waiting requests `expired_code`
+  code is refused `no_icloud` (an account that refuses linking: no account, restricted, no entitlement; no retry
+  fixes it), `hubRuntime.relayCodeFallback` lets the Mac issue a relay code (`Issue`, under `hubMu`, on the hub that
+  refused; a hub replaced meanwhile answers `hub_off`), only when the hub's relay is connected now (`relayConnected`:
+  the hosted relay's own `Connected()`, else the link upkeep's `relDown` false). `icloud_unreachable` (an unreadable
+  account, the Mac's iCloud user not read: `link.ErrOwnerUnknown`, an account reported temporarily unavailable), an
+  account change and any other failure keep their refusal, which the Mac words as "try again" (#2488: a relay code
+  links only a phone with a Relay subscription, so a Mac whose iCloud merely stumbled, or whose bridge is broken,
+  does not offer one; there is no bridge start grace any more). Log line: `hub: no iCloud code (<class>): a Relay
+  code instead`. A hub without a relay keeps the old refusal. A relay code that replaces a CloudKit code on screen refuses that code's waiting requests `expired_code`
   (under the old code's nonce, so only its stream hears it) and closes it as an answering close (the public link at the
   next pass, the participants after the answer grace, `closeAtStop`). The Mac's side: Settings → Mobile keeps **Link a
   phone…** on a hub `paused`/`no_icloud` that has a relay (`MobileSettingsModel.canLink`, `accountAllowsLinking(…,
