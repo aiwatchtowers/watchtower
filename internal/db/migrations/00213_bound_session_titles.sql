@@ -6,10 +6,13 @@
 ALTER TABLE terminal_sessions ADD COLUMN title_target_id INTEGER;
 
 -- The trimmed text below uses Go's strings.TrimSpace set (db.TargetSessionTitle).
--- Rows started with a target and still named after it are target-derived.
+-- Rows started with a target (never re-bound: target_bound_at NULL) and still
+-- named after it are target-derived; a launch title later bound to a target
+-- of the same text is not.
 UPDATE terminal_sessions
 SET title_target_id = target_id
 WHERE target_id IS NOT NULL
+  AND target_bound_at IS NULL
   AND title_source = 'auto'
   AND title = (
     SELECT CASE WHEN trim(t.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) = '' THEN 'Target #' || t.id

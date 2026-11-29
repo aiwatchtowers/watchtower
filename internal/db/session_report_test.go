@@ -893,6 +893,8 @@ func TestMigration00213_NamesBoundProvisionalSessions(t *testing.T) {
 			(8, 1, 'shell', 'New session · 10:00', 'auto', '/tmp/acme', 3),
 			(9, 1, 'shell', 'Fix login', 'auto', '/tmp/acme', 1),
 			(10, 1, 'shell', 'Fix login', 'user', '/tmp/acme', 1)`,
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, title_source, folder_path, target_id, target_bound_at)
+			VALUES (11, 1, 'shell', 'Fix login', 'auto', '/tmp/acme', 1, '2026-10-01T09:00:00Z')`,
 	} {
 		_, err := raw.Exec(q)
 		require.NoError(t, err, q)
@@ -907,6 +909,7 @@ func TestMigration00213_NamesBoundProvisionalSessions(t *testing.T) {
 		5: {"New session · 22:38", sql.NullInt64{}}, 6: {"New session · later", sql.NullInt64{}},
 		7: {"Workbench setup", sql.NullInt64{}}, 8: {"Target #3", nullID(3)},
 		9: {"Fix login", nullID(1)}, 10: {"Fix login", sql.NullInt64{}},
+		11: {"Fix login", sql.NullInt64{}}, // an explicit launch title bound later to a target of that text
 	}
 	for id, w := range want {
 		var title string

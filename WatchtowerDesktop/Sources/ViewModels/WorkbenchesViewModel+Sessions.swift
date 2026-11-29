@@ -311,6 +311,10 @@ extension WorkbenchesViewModel {
     /// any agent is reopened, else a default-agent one starts. The menu's
     /// "Work on It with …" passes its agent: only a session of that agent is
     /// reopened, else one of it starts.
+    ///
+    /// `targetText` is the card's text, which can be stale: the session is
+    /// named after the freshly read target instead, and the name is recorded
+    /// as derived from it (board #2464).
     func workOn(
         targetID: Int64,
         targetText: String,
@@ -323,7 +327,7 @@ extension WorkbenchesViewModel {
         // second press while this target's start runs (`inProgress`) is
         // dropped silently, as a double click.
         guard let row = try? await startTarget(
-            targetID, title: targetText, prompt: nil, mode: .openExisting, placement: placement,
+            targetID, title: nil, prompt: nil, mode: .openExisting, placement: placement,
             askedIn: projectID ?? selectedWorkbenchID, agent: agent, worktree: worktree
         ) else { return }
         await markInProgressOnWorkOn(targetID, session: row)
@@ -495,9 +499,9 @@ extension WorkbenchesViewModel {
         }
         let agent = agent ?? currentDefaultAgent()
         let text = (title ?? found.target.text).trimmingCharacters(in: .whitespacesAndNewlines)
-        // Work on It hands in the card's text: the same name as the target's
-        // own is no title of the caller's (Go derives it and records it).
-        let fromTarget = text == found.target.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // No title (Work on It), or one that is the target's own name, is no
+        // title of the caller's: Go derives the name and records it.
+        let fromTarget = title == nil || text == found.target.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A blank brief is no brief: the work-on prompt goes instead.
         let given = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let brief = given.isEmpty
