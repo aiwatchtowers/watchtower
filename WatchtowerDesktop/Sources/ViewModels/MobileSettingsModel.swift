@@ -269,17 +269,19 @@ final class MobileSettingsModel {
         // A hub paused only for iCloud still links when it has a relay: it
         // issues a Relay code (#2191, ask #1813). The app bundles its own hub,
         // and that fallback ships in the same release as this rule.
-        let hasRelay = status.relay != nil
-        // Not for a temporarily unreachable account: the hub answers "try again"
-        // there, never a Relay code (#2488), so it reads as a plain pause.
+        // Only a connected relay, and only for an account that refuses linking:
+        // an unread or temporarily unreachable account gets "try again" from
+        // the hub, never a Relay code (#2488), so it reads as a plain pause.
+        let hasRelay = status.relay?.state == "connected"
+        let account = status.cloudKit?.account ?? ""
         let relayLinksWithoutICloud = status.state == "paused" && status.reason == "no_icloud" && hasRelay
-            && status.cloudKit?.account != "temporarily_unavailable"
+            && Self.refusingAccounts.contains(account)
         canLink = (status.state == "running" || relayLinksWithoutICloud)
             && Self.accountAllowsLinking(transport: status.transport, account: status.cloudKit?.account, hasRelay: hasRelay)
         hubLine = if status.state == "off" {
             nil
         } else if relayLinksWithoutICloud {
-            HubLine(text: Self.noICloudRelayLine(status.cloudKit?.account ?? ""), tone: .warning)
+            HubLine(text: Self.noICloudRelayLine(account), tone: .warning)
         } else {
             Self.hubLine(state: status.state, reason: status.reason)
         }
@@ -293,7 +295,7 @@ final class MobileSettingsModel {
         throttledSince = running ? status.cloudKit?.throttledSince : nil
         hubTransport = status.transport
         relayOnlyCodeWarning = if relayLinksWithoutICloud {
-            MobilePairingModel.relayOnlyNoICloudWarning
+            MobilePairingModel.relayOnlyNoICloudWarning(account)
         } else if status.transport == "relay" {
             MobilePairingModel.relayOnlyTransportWarning
         } else {
@@ -500,7 +502,11 @@ final class MobileSettingsModel {
 
     func linkPhone() {
         guard canLink, pairing == nil else { return }
-        pairing = MobilePairingModel(streamer: pairStreamer, macName: macName, relayOnlyWarning: relayOnlyCodeWarning, now: now, sleep: sleep)
+        pairing = MobilePairingModel(
+            streamer: pairStreamer, macName: macName,
+            relayOnlyWarning: { [weak self] in self?.relayOnlyCodeWarning },
+            now: now, sleep: sleep
+        )
     }
 
     /// The sheet closed (Done, Esc, the tab or window went away): the
@@ -536,6 +542,9 @@ final class MobileSettingsModel {
     /// hub (today: no account or a restricted one hides it); an account not
     /// read yet does not hide it, and a Relay hub, or a CloudKit hub with a
     /// relay (it issues a Relay code), links without iCloud.
+    /// The accounts for which the hub answers `no_icloud` (and then falls back to a Relay code).
+    nonisolated static let refusingAccounts: Set<String> = ["no_account", "restricted", "no_entitlement"]
+
     nonisolated static func accountAllowsLinking(transport: String?, account: String?, hasRelay: Bool = false) -> Bool {
         guard !hasRelay, transport == "cloudkit", let account, !account.isEmpty else { return true }
         return account == "available"

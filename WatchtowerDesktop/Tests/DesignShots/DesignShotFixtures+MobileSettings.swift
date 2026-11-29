@@ -176,12 +176,12 @@ enum MobileSettingsShotFixtures {
     static func pairing(_ shot: Pairing) -> AnyView {
         let mac = shot == .relayWarningLongName ? "Design Studio Mac Pro (Basement)" : "Work Mac"
         let relayOnly: String? = switch shot {
-        case .qrRelayOnlyNoICloud: MobilePairingModel.relayOnlyNoICloudWarning
+        case .qrRelayOnlyNoICloud: MobilePairingModel.relayOnlyNoICloudWarning("no_account")
         case .qrRelayOnlyTransport: MobilePairingModel.relayOnlyTransportWarning
         default: nil
         }
         let model = MobilePairingModel(
-            streamer: nil, macName: mac, relayOnlyWarning: relayOnly, now: { now }, sleep: { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            streamer: nil, macName: mac, relayOnlyWarning: { relayOnly }, now: { now }, sleep: { _ in withUnsafeCurrentTask { $0?.cancel() } }
         )
         let expires = ISO8601DateFormatter().string(from: now.addingTimeInterval(581))
         let qr = #"{"event":"qr","url":"watchtower://link?d=eyJ2IjoxLCJob3N0IjoiYWNtZSJ9","expires_at":"\#(expires)"}"#

@@ -147,6 +147,7 @@ extension MobileSettingsModel {
     nonisolated static func noICloudRelayLine(_ account: String) -> String {
         let why = switch account {
         case "restricted": "iCloud is restricted by your organization on this Mac."
+        case "no_entitlement": "iCloud can't be used by this build of Watchtower."
         default: "iCloud is off on this Mac."
         }
         return why + " " + relayStillLinks

@@ -73,9 +73,13 @@ final class MobilePairingModel: Identifiable {
 
     /// #2488 C: under the code when it is Relay-only (iCloud off with a relay,
     /// or a hub that already runs over Relay): only a subscribed iPhone links.
-    nonisolated static let relayOnlyNoICloudWarning =
-        "iCloud is off on this Mac, so this code links only an iPhone with a Relay subscription. "
-            + "Turn on iCloud to link any iPhone for free."
+    nonisolated static func relayOnlyNoICloudWarning(_ account: String) -> String {
+        if account == "no_account" {
+            return "iCloud is off on this Mac, so this code links only an iPhone with a Relay subscription. "
+                + "Turn on iCloud to link any iPhone for free."
+        }
+        return "iCloud can't be used on this Mac, so this code links only an iPhone with a Relay subscription."
+    }
     nonisolated static let relayOnlyTransportWarning =
         "This Mac runs over Relay: only an iPhone with a Relay subscription can link it."
 
@@ -106,8 +110,11 @@ final class MobilePairingModel: Identifiable {
     /// Set on a `sas` line whose `moves_to_relay` is true (Task 4's hub
     /// decides it); cleared by `start()` and every step after the code.
     private(set) var relayMoveWarning: String?
-    /// Set when the code this Mac issues is Relay-only; shown on the QR and waiting steps.
-    let relayOnlyWarning: String?
+    /// Set when the code this Mac issues is Relay-only; shown with a code on screen.
+    /// Read from the hub status again at every `start()` (a code already on
+    /// screen is not relabelled, the next one is).
+    private(set) var relayOnlyWarning: String?
+    @ObservationIgnored private let relayOnlyProvider: @MainActor () -> String?
 
     /// What one `sas` line asks: the owner's answer names exactly these.
     struct Question: Equatable {
@@ -148,13 +155,14 @@ final class MobilePairingModel: Identifiable {
     init(
         streamer: (any HubPairStreaming)?,
         macName: String = "",
-        relayOnlyWarning: String? = nil,
+        relayOnlyWarning: @escaping @MainActor () -> String? = { nil },
         now: @escaping () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.streamer = streamer
         self.macName = macName
-        self.relayOnlyWarning = relayOnlyWarning
+        self.relayOnlyProvider = relayOnlyWarning
+        self.relayOnlyWarning = relayOnlyWarning()
         self.now = now
         self.sleep = sleep
     }
@@ -165,6 +173,7 @@ final class MobilePairingModel: Identifiable {
         guard !closed else { return }
         generation += 1
         let run = generation
+        relayOnlyWarning = relayOnlyProvider()
         step = .starting
         qrImage = nil
         phone = ""

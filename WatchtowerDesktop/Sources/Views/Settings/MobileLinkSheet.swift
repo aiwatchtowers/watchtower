@@ -43,7 +43,7 @@ struct MobilePairingSheet: View {
             if case .waiting = model.step {
                 Text(Copy.waitingText).foregroundStyle(.secondary)
             }
-            if let warning = model.relayOnlyWarning {
+            if model.showsCode, let warning = model.relayOnlyWarning {
                 Text(warning)
                     .font(.caption)
                     .foregroundStyle(Tone.warning)
