@@ -33,8 +33,11 @@ final class ScreenshotHost {
     }
 
     /// Writes `<name>-light.png` and `<name>-dark.png`; with `endName`, also
-    /// `<endName>-light.png` and `-dark.png` scrolled to the end.
-    func capture(_ name: String, _ view: some View, endName: String? = nil, settle: Duration = .milliseconds(600)) async throws {
+    /// `<endName>-light.png` and `-dark.png` scrolled to the end. `startsAtEnd`
+    /// draws the first frames scrolled to the end already (what matters sits last).
+    func capture(
+        _ name: String, _ view: some View, endName: String? = nil, settle: Duration = .milliseconds(600), startsAtEnd: Bool = false
+    ) async throws {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw ShotError.noWindowScene
         }
@@ -46,19 +49,26 @@ final class ScreenshotHost {
             window.makeKeyAndVisible()
             // Replica observation and layout settle (a presented alert longer).
             try await Task.sleep(for: settle)
+            if startsAtEnd {
+                try await scrollToEnd(window)
+            }
             try render(window, as: "\(name)-\(suffix)")
             if let endName {
                 // Content that fits has no end to scroll to: the end shot is
                 // the screen at rest.
-                if let scroll = Self.tallScrollView(in: window) {
-                    scroll.contentOffset.y = Self.endOffset(of: scroll)
-                    try await Task.sleep(for: .milliseconds(300))
-                }
+                try await scrollToEnd(window)
                 try render(window, as: "\(endName)-\(suffix)")
             }
             window.isHidden = true
             window.rootViewController = nil
         }
+    }
+
+    /// Scrolls the window's tall scroll view to its end; content that fits stays at rest.
+    private func scrollToEnd(_ window: UIWindow) async throws {
+        guard let scroll = Self.tallScrollView(in: window) else { return }
+        scroll.contentOffset.y = Self.endOffset(of: scroll)
+        try await Task.sleep(for: .milliseconds(300))
     }
 
     /// The narrow variant's size: an iPhone SE's screen, at the largest Dynamic Type size.

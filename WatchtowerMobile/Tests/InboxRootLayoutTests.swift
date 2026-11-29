@@ -28,12 +28,19 @@ final class InboxRootLayoutTests: XCTestCase {
         XCTAssertEqual(sections.firstIndex(of: .nextMeeting), working + 1)
     }
 
+    /// The header's count is the Inbox tab's badge: Now's things and what waits in the Inbox.
     func testWaitingCountIsBothLists() {
         XCTAssertEqual(InboxRootLayout.waitingCount(now: 3, approvals: 2), 5)
         XCTAssertEqual(InboxRootLayout.waitingCount(now: 0, approvals: 0), 0)
+        for (now, inbox) in [(0, 0), (3, 0), (0, 4), (9, 5)] {
+            XCTAssertEqual(
+                InboxRootLayout.waitingCount(now: now, approvals: inbox),
+                RootTabView.Tab.inbox.badge(waitingCount: now, inboxWaiting: inbox)
+            )
+        }
     }
 
-    /// One "Nothing is waiting for you" line for both lists, never an empty Needs approval.
+    /// One "Nothing is waiting for you" line, only while the header counts nothing.
     func testOneEmptyLineForBothLists() {
         XCTAssertTrue(InboxRootLayout.showsEmptyWaiting(now: 0, approvals: 0))
         XCTAssertFalse(InboxRootLayout.showsEmptyWaiting(now: 1, approvals: 0))

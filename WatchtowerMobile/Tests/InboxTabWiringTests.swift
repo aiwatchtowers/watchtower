@@ -56,6 +56,7 @@ final class InboxTabWiringTests: XCTestCase {
         XCTAssertEqual(center.badge(capability: InboxTabState.policyOffCapability), 0)
         XCTAssertEqual(center.badge(capability: nil), 0)
         XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 14, "Now's things and the Inbox's, summed")
+        XCTAssertEqual(InboxRootLayout.waitingCount(now: 9, approvals: badge), 14, "Waiting for you counts the tab badge")
         XCTAssertEqual(RootTabView.Tab.chats.badge(waitingCount: 9, inboxWaiting: 5), 0)
         RootTabView.configureTabBarAppearance()
         XCTAssertEqual(UITabBar.appearance().standardAppearance.stackedLayoutAppearance.normal.badgeBackgroundColor, .systemOrange)
@@ -68,6 +69,10 @@ final class InboxTabWiringTests: XCTestCase {
         }
         center.showForTour(feed: hidden)
         XCTAssertEqual(center.badge(capability: "on"), 3)
+        // Only Waiting for me's rows wait (no Needs approval, nothing on Now): the header counts them, so no empty line.
+        let rootOnly = center.badge(capability: "on")
+        XCTAssertEqual(InboxRootLayout.waitingCount(now: 0, approvals: rootOnly), 3)
+        XCTAssertFalse(InboxRootLayout.showsEmptyWaiting(now: 0, approvals: rootOnly))
     }
 
     func testOptimisticHideThenTheHubWinsAfterTwoPublishes() async throws {

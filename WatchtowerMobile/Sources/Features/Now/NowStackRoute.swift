@@ -13,6 +13,20 @@ enum NowStackScreen: Equatable {
     case sessionChat(SessionChatRoute)
     case boardTarget(Int64)
 
+    /// The pushed screen's accessibility identifier, on its root: which screen a push drew, for the hosted tests.
+    var screenID: String {
+        switch self {
+        case .notDelivered: "screen.notDelivered"
+        case .event, .calendar(.event): "screen.event"
+        case .calendar(.recordings): "screen.recordings"
+        case .calendar(.recap): "screen.recap"
+        case .ask: "screen.ask"
+        case .session: "screen.session"
+        case .sessionChat: "screen.sessionChat"
+        case .boardTarget: "screen.boardTarget"
+        }
+    }
+
     /// The screen a pushed value opens; nil for the Inbox's own routes (a folder, a card, a row) and anything else.
     static func resolve(_ route: AnyHashable) -> Self? {
         switch route.base {
@@ -35,6 +49,10 @@ struct NowStackDestination: View {
     let replica: WorkbenchReplicaModel
 
     var body: some View {
+        screenView.accessibilityIdentifier(screen.screenID)
+    }
+
+    @ViewBuilder private var screenView: some View {
         switch screen {
         case .notDelivered:
             NotDeliveredView()

@@ -1,9 +1,9 @@
 import SwiftUI
 import WatchtowerKit
 
-// Now's parts on the Inbox root (three tabs spec §2): each reads the environment as the Now tab did, none owns a
-// stack, a title or a pull-to-refresh — `InboxRootScreen` composes them and the Inbox stack carries their
-// destinations (`NowStackScreen`).
+// Now's parts on the Inbox root (three tabs spec §2): `InboxRootScreen` builds one `NowModel` per tick and hands it
+// to each (Working alone builds its own on its 1 s clock); none owns a stack, a title or a pull-to-refresh, and the
+// Inbox stack carries their destinations (`NowStackScreen`).
 
 extension NowModel {
     /// Now's model of the hub on screen at `now`, as every part reads it.
@@ -35,22 +35,20 @@ struct NowTopBlocks: View {
     static let blocks: [Block] = [.relayBanner, .outbox, .backgroundAI]
 
     @Environment(AppEnvironment.self) private var env
-    @Environment(LinkingViewModel.self) private var linking
     @State private var showsSubscription = false
+    private let model: NowModel
     /// A banner to show in place of the live one (the screenshot tour's frames); its actions do nothing.
     private let banner: RelayBannerModel?
     /// Term rows to show in place of the live ones (the screenshot tour's frames).
     private let termRows: [NowTermRow]?
-    private let now: Date
 
-    init(banner: RelayBannerModel? = nil, termRows: [NowTermRow]? = nil, now: Date) {
+    init(model: NowModel, banner: RelayBannerModel? = nil, termRows: [NowTermRow]? = nil) {
+        self.model = model
         self.banner = banner
         self.termRows = termRows
-        self.now = now
     }
 
     var body: some View {
-        let model = NowModel.live(env, linking: linking, now: now)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Self.blocks, id: \.self) { block in
                 switch block {
@@ -89,18 +87,16 @@ struct NowTopBlocks: View {
 /// tower". Nothing when nothing waits: the Inbox root draws one empty line for this list and Needs approval.
 struct NowWaitingCards: View {
     @Environment(AppEnvironment.self) private var env
-    @Environment(LinkingViewModel.self) private var linking
     @State private var answerError: String?
     /// Retries of an ask's undelivered answer under way, by its outbox row.
     @State private var retrying: Set<String> = []
-    let now: Date
+    let model: NowModel
 
-    init(now: Date) {
-        self.now = now
+    init(model: NowModel) {
+        self.model = model
     }
 
     var body: some View {
-        let model = NowModel.live(env, linking: linking, now: now)
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: Spacing.regular) {
                 ForEach(model.waitingForYou) { row in
@@ -207,11 +203,11 @@ struct NowWorkingList: View {
 /// Nothing when none is left unseen.
 struct NowEndedList: View {
     @Environment(AppEnvironment.self) private var env
-    @Environment(LinkingViewModel.self) private var linking
+    let model: NowModel
+    /// When **Clear** and **Seen** mark a row seen.
     let now: Date
 
     var body: some View {
-        let model = NowModel.live(env, linking: linking, now: now)
         if !model.ended.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 NowEndedHeader(count: model.ended.count) {

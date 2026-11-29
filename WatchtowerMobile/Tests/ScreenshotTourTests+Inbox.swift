@@ -40,6 +40,8 @@ extension ScreenshotTourTests {
         var shot: InboxShot
         var path: [InboxRoute] = []
         var alone: AnyView?
+        /// The Inbox's state message sits under Now's parts on the root: the frame is drawn scrolled to it.
+        var showsStateMessage = false
     }
 
     /// Every Inbox frame in the full app (the tab bar with its badge), light and dark; the Reply… sheet on its own.
@@ -61,7 +63,9 @@ extension ScreenshotTourTests {
             } else {
                 env.navigation.tab = .inbox
                 env.navigation.inboxPath = NavigationPath(made.path)
-                try await host.capture(slug, RootTabView(inboxShot: made.shot), settle: .milliseconds(1_500))
+                try await host.capture(
+                    slug, RootTabView(inboxShot: made.shot), settle: .milliseconds(1_500), startsAtEnd: made.showsStateMessage
+                )
             }
             rows[slug] = ScreenshotHost.IndexRow(
                 number: slug, view: "InboxTabView", source: "Features/Inbox/", reached: "mockup §\(frame), light/dark"
@@ -140,9 +144,11 @@ extension ScreenshotTourTests {
             frame.path = [.card(Seed.ideas)]
         case "inbox-loading":
             center.showForTour(feed: nil)
+            frame.showsStateMessage = true
         case "inbox-empty":
             let root = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 0)
             center.showForTour(feed: Feed(v: 1, builtAt: "", folders: [root], cards: []))
+            frame.showsStateMessage = true
         case "inbox-empty-folder":
             frame.path = [.folder(Seed.teamID)]
         case "inbox-mac-away":
@@ -157,8 +163,10 @@ extension ScreenshotTourTests {
             )
         case "inbox-too-old":
             frame.shot.inputs.capability = nil
+            frame.showsStateMessage = true
         case "inbox-policy":
             frame.shot.inputs.capability = InboxTabState.policyOffCapability
+            frame.showsStateMessage = true
         case "inbox-didnt-confirm":
             let feed = Seed.reportsFeed(now: now, more: 0)
             frame.path = [.folder(Seed.reportsID)]

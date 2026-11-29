@@ -40,12 +40,14 @@ enum InboxRootLayout {
         }
     }
 
-    /// Waiting for you's count: Now's waiting things and the Needs approval row's.
+    /// Waiting for you's count, the Inbox tab's badge (`RootTabView.Tab.badge`): Now's waiting things and what waits
+    /// in the Inbox (`InboxCenter.badge(capability:)` — Needs approval and the folders' rows that wait on the owner).
     static func waitingCount(now: Int, approvals: Int) -> Int {
-        now + approvals
+        RootTabView.Tab.inbox.badge(waitingCount: now, inboxWaiting: approvals)
     }
 
-    /// One "Nothing is waiting for you" line for both lists, only when both are empty.
+    /// One "Nothing is waiting for you" line, only while the header counts nothing: no empty line under a count that
+    /// only the Inbox's folder rows make.
     static func showsEmptyWaiting(now: Int, approvals: Int) -> Bool {
         now == 0 && approvals == 0
     }
@@ -55,6 +57,8 @@ enum InboxRootLayout {
 /// scroll view. `now` is Now's clock (the tab's 30 s tick, ahead by the screenshot tour's offset); Working keeps its
 /// own 1 s clock.
 struct InboxRootScreen: View {
+    static let waitingTitle = "Waiting for you"
+
     @Environment(AppEnvironment.self) private var env
     @Environment(LinkingViewModel.self) private var linking
     let center: InboxCenter
@@ -67,6 +71,7 @@ struct InboxRootScreen: View {
             capability: inputs.capability, fetched: center.fetched, feed: center.feed, hubName: TowerText.label(inputs.hubName),
             macAway: inputs.macAway
         )
+        // One model per tick for every part but Working, which ticks its timers on its own clock.
         let model = NowModel.live(env, linking: linking, now: now)
         let meeting = NextMeetingCardModel(events: env.calendarReplica.snapshot.events, now: now, calendar: .current)
         let approvals = InboxRootLayout.showsApprovals(state) ? center.feed.flatMap { approvalsRow(in: $0) } : nil
@@ -83,7 +88,7 @@ struct InboxRootScreen: View {
                         }
                         .padding(.horizontal, Spacing.large)
                     case .nowTop:
-                        NowTopBlocks(banner: nowShot?.banner, termRows: nowShot?.termRows, now: now)
+                        NowTopBlocks(model: model, banner: nowShot?.banner, termRows: nowShot?.termRows)
                             .padding(.horizontal, Spacing.large)
                     case .waiting:
                         waiting(model, approvals: approvals)
@@ -100,7 +105,7 @@ struct InboxRootScreen: View {
                             .padding(.horizontal, Spacing.large)
                         }
                     case .ended:
-                        NowEndedList(now: now)
+                        NowEndedList(model: model, now: now)
                             .padding(.horizontal, Spacing.large)
                     case .inbox:
                         inbox(state)
@@ -111,20 +116,21 @@ struct InboxRootScreen: View {
         }
     }
 
-    /// The header with both lists' count, one empty line for both, Now's cards, then Needs approval.
+    /// The header with the tab badge's count, one empty line while it counts nothing, Now's cards, then Needs
+    /// approval with its own count.
     private func waiting(_ model: NowModel, approvals: ApprovalsRow?) -> some View {
         let nowCount = model.waitingCount ?? 0
-        let approvalsCount = approvals?.count ?? 0
-        let total = InboxRootLayout.waitingCount(now: nowCount, approvals: approvalsCount)
+        let inboxCount = center.badge(capability: inputs.capability)
+        let total = InboxRootLayout.waitingCount(now: nowCount, approvals: inboxCount)
         return VStack(alignment: .leading, spacing: 0) {
-            SectionHeader("Waiting for you", count: total > 0 ? total : nil, tone: model.waitingHeaderTone)
-            if InboxRootLayout.showsEmptyWaiting(now: nowCount, approvals: approvalsCount) {
+            SectionHeader(Self.waitingTitle, count: total > 0 ? total : nil, tone: model.waitingHeaderTone)
+            if InboxRootLayout.showsEmptyWaiting(now: nowCount, approvals: inboxCount) {
                 Text(NowModel.emptyWaitingText)
                     .font(TypeScale.rowTitle)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.small)
             }
-            NowWaitingCards(now: now)
+            NowWaitingCards(model: model)
             if let approvals {
                 NavigationLink(value: InboxRoute.folder(approvals.row.folder.id)) {
                     InboxApprovalsRow(row: approvals)

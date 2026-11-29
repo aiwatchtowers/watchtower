@@ -161,7 +161,7 @@ struct InboxDestination: View {
             case let .row(cardID, row):
                 InboxRowDetailView(center: center, cardID: cardID, rowKey: row, grants: inputs.grants)
             case .notDelivered:
-                NotDeliveredView()
+                NotDeliveredView().accessibilityIdentifier(NowStackScreen.notDelivered.screenID)
             }
         }
     }
