@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -37,8 +38,10 @@ const inboxRecordBudget = secure.MaxEnvelopeBytes - 4096
 const inboxFeedReuse = 5 * time.Second
 
 // briefDaysMaxAge is the oldest the remembered inbox_brief_day items may be
-// served at: a past day's plan or attention edited without moving the
-// History row is published within it.
+// served at. Every write the change watch sees and every applied action
+// nudges the Inbox kinds, which forgets them (Nudged), so this is a safety
+// net for an edit nothing reported: it shows within about this age plus one
+// full-diff period (slices.FullDiffEvery).
 const briefDaysMaxAge = 10 * time.Minute
 
 // fallbackTitleChars caps the title of a card published in its fallback
@@ -108,15 +111,24 @@ type inboxFeedCache struct {
 }
 
 // briefDaysMemo is the last inbox_brief_day items and what they were built
-// for: the full diff every minute serves them again without a Day build
-// while the key holds and they are younger than briefDaysMaxAge. A failed
-// build leaves it empty.
+// for: the idle full diff serves them again without a Day build while the
+// key holds, no nudge came since the build began (gen) and they are younger
+// than briefDaysMaxAge. A failed or incomplete build is not kept.
 type briefDaysMemo struct {
-	mu      sync.Mutex
-	key     string
-	builtAt time.Time
-	items   []slices.Item
+	// gen counts the nudges (forgetBriefDays); a build remembers the gen it
+	// began at, so a nudge during the build voids its result.
+	gen atomic.Uint64
+
+	mu       sync.Mutex
+	key      string
+	builtAt  time.Time
+	builtGen uint64
+	items    []slices.Item
 }
+
+// forgetBriefDays voids the remembered brief days: an Inbox write or action
+// came. It never blocks (a build may hold the memo's lock).
+func (c *inboxFeedCache) forgetBriefDays() { c.days.gen.Add(1) }
 
 // take is the cycle's feed for k and the moment it was built at.
 func (c *inboxFeedCache) take(ctx context.Context, k slices.Kind) (*api.Feed, time.Time, error) {
@@ -144,6 +156,11 @@ type inboxKindSource struct {
 
 func (s inboxKindSource) Kind() slices.Kind { return s.kind }
 
+// Nudged is the publisher's word that the kind was marked dirty: a write to
+// an Inbox table or an applied action. Every Inbox kind is nudged together,
+// and any of them forgets the brief days.
+func (s inboxKindSource) Nudged() { s.c.forgetBriefDays() }
+
 func (s inboxKindSource) Items(ctx context.Context) ([]slices.Item, error) {
 	feed, at, err := s.c.take(ctx, s.kind)
 	if err != nil {
@@ -161,10 +178,11 @@ func (s inboxKindSource) Items(ctx context.Context) ([]slices.Item, error) {
 
 // briefDayItems are the inbox_brief_day records under root, the cycle's
 // root feed built at at: the remembered items while their key (at's date and
-// the History rows they cover, each date and read flag) holds and they are
-// younger than briefDaysMaxAge, else one Day build per date. A date gone
-// between the two reads is left out; a failed build fails the kind and
-// forgets the memo, so the next cycle builds again.
+// the History rows they cover) holds, no nudge came since their build began
+// and they are younger than briefDaysMaxAge, else one Day build per date. A
+// date gone between the two reads is left out and that result is not kept;
+// a failed build fails the kind and forgets the memo, so the next cycle
+// builds again.
 func (c *inboxFeedCache) briefDayItems(ctx context.Context, root *api.Feed, at time.Time) ([]slices.Item, error) {
 	m := &c.days
 	m.mu.Lock()
@@ -177,7 +195,8 @@ func (c *inboxFeedCache) briefDayItems(ctx context.Context, root *api.Feed, at t
 	history := brief.Legacy.History
 	history = history[:min(len(history), PhoneBriefDays)]
 	key := briefDaysKey(at, brief, history)
-	if age := at.Sub(m.builtAt); m.items != nil && m.key == key && age >= 0 && age < briefDaysMaxAge {
+	gen := m.gen.Load()
+	if age := at.Sub(m.builtAt); m.items != nil && m.key == key && m.builtGen == gen && age >= 0 && age < briefDaysMaxAge {
 		return cloneItems(m.items), nil
 	}
 	m.key, m.items = "", nil
@@ -185,7 +204,11 @@ func (c *inboxFeedCache) briefDayItems(ctx context.Context, root *api.Feed, at t
 	if err != nil {
 		return nil, err
 	}
-	m.key, m.builtAt, m.items = key, at, items
+	if len(items) == len(history) {
+		// A nudge during the build moved gen past builtGen: the next
+		// cycle builds again.
+		m.key, m.builtAt, m.builtGen, m.items = key, at, gen, items
+	}
 	return cloneItems(items), nil
 }
 
@@ -222,13 +245,13 @@ func buildBriefDays(ctx context.Context, build InboxFeed, folder int64, history 
 
 // briefDaysKey is what the brief days were built for: at's date (the
 // hub's clock, the tower's zone in the daemon), the brief card's folder and
-// each History row's date and read flag.
+// each History row's date, read flag, stamp and title.
 func briefDaysKey(at time.Time, brief api.Card, history []api.BriefDay) string {
 	var b strings.Builder
 	b.WriteString(at.Format("2006-01-02"))
 	b.WriteString("|" + strconv.FormatInt(brief.FolderID, 10))
 	for _, h := range history {
-		b.WriteString("|" + h.Date + ":" + strconv.FormatBool(h.Unread))
+		b.WriteString("|" + h.Date + ":" + strconv.FormatBool(h.Unread) + ":" + h.Stamp + ":" + h.Title)
 	}
 	return b.String()
 }

@@ -94,6 +94,16 @@ type Source interface {
 	Items(ctx context.Context) ([]Item, error)
 }
 
+// NudgedSource is a Source told when its kind is marked dirty (PublishSoon,
+// PublishNow: a write the change watch saw, an applied action's nudges),
+// never by a full diff: a source that serves remembered items to the idle
+// full diff forgets them here. Nudged runs on the caller's goroutine, outside
+// the publisher's locks, and must not block.
+type NudgedSource interface {
+	Source
+	Nudged()
+}
+
 // Config wires a Publisher. Spacing 0 takes the transport's (RelaySpacing,
 // CloudKitSpacing on a CloudKit transport); Clock defaults to time.Now and
 // stamps pushed_at and the spacing rule; Linked (nil = always linked) says
@@ -286,6 +296,7 @@ func (p *Publisher) PublishSoon(kinds ...Kind) {
 	}
 	p.lastDirty = now
 	p.mu.Unlock()
+	p.tellNudged(kinds)
 	p.poke()
 }
 
@@ -314,7 +325,17 @@ func (p *Publisher) PublishNow(kinds ...Kind) {
 		delete(p.dirty, k)
 	}
 	p.mu.Unlock()
+	p.tellNudged(kinds)
 	p.poke()
+}
+
+// tellNudged tells each NudgedSource of kinds that its kind was marked.
+func (p *Publisher) tellNudged(kinds []Kind) {
+	for _, s := range p.c.Sources {
+		if n, ok := s.(NudgedSource); ok && slices.Contains(kinds, s.Kind()) {
+			n.Nudged()
+		}
+	}
 }
 
 // setHolds hands Cycle a copy of Run's held map (nil clears it).

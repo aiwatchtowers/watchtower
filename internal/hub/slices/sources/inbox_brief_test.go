@@ -260,10 +260,122 @@ func TestInboxSource_BriefDaysRememberedWhileTheKeyHolds(t *testing.T) {
 	cycle(0, "after the retry")
 
 	// Midnight with no write and no new root: the newest day stays the root
-	// card (no owner known, no placeholder), its History unchanged; the date
-	// alone moves the key.
+	// card (no owner known, no placeholder), its History unchanged. Warmed
+	// at 23:55 and crossed 5.5 minutes later, inside briefDaysMaxAge: the
+	// date alone moves the key.
+	now = time.Date(2026, 11, 16, 23, 55, 0, 0, time.UTC)
+	cycle(PhoneBriefDays, "warming before midnight")
+	now = now.Add(2 * time.Minute)
+	cycle(0, "still before midnight")
 	now = time.Date(2026, 11, 17, 0, 0, 30, 0, time.UTC)
 	cycle(PhoneBriefDays, "midnight")
+}
+
+// nudgedOf is srcs[i] as the publisher's NudgedSource.
+func nudgedOf(t *testing.T, s hubslices.Source) hubslices.NudgedSource {
+	t.Helper()
+	n, ok := s.(hubslices.NudgedSource)
+	if !ok {
+		t.Fatalf("%s is not told of its nudges", s.Kind())
+	}
+	return n
+}
+
+// TestInboxSource_ANudgeForgetsTheBriefDays: a write to a past day that
+// moves no History row (its attention text: the key holds) is served stale
+// by the memo to a full diff, but the nudge that write brings — the change
+// watch's or an applied inbox_act's, on any Inbox kind — makes the next
+// cycle build the seven again and publish the new payload.
+func TestInboxSource_ANudgeForgetsTheBriefDays(t *testing.T) {
+	for i, kind := range []string{"inbox_folder", "inbox_card", "inbox_brief_day"} {
+		t.Run(kind, func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+			seedBriefDays(t, d, now, 10)
+			exec(t, d, `UPDATE briefings SET read_at = '2026-11-16T07:00:00Z',
+				attention = '[{"text":"Old","reason":"r","priority":"medium"}]' WHERE date = '2026-11-13'`)
+			b := &dayBuildCounter{d: d}
+			srcs := InboxSource(b.build, func() time.Time { return now })
+			briefDayIDs(t, srcs)
+			exec(t, d, `UPDATE briefings SET attention = '[{"text":"New","reason":"r","priority":"medium"}]' WHERE date = '2026-11-13'`)
+			b.days = 0
+			briefDayIDs(t, srcs)
+			if day := kindItems(t, srcs[2])["2026-11-13"]; b.days != 0 || !strings.Contains(string(day), "Old") {
+				t.Fatalf("without a nudge: %d day builds, %s", b.days, day)
+			}
+			nudgedOf(t, srcs[i]).Nudged()
+			b.days = 0
+			briefDayIDs(t, srcs)
+			if b.days != PhoneBriefDays {
+				t.Fatalf("after the nudge %d day builds", b.days)
+			}
+			if day := kindItems(t, srcs[2])["2026-11-13"]; !strings.Contains(string(day), "New") {
+				t.Fatalf("after the nudge the day is %s", day)
+			}
+		})
+	}
+}
+
+// TestInboxSource_ANudgeDuringABuildVoidsIt: a write that lands while the
+// seven are being built (its nudge mid-build) is not lost: that build's
+// items go out, but are not remembered, so the next cycle builds again.
+func TestInboxSource_ANudgeDuringABuildVoidsIt(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	var srcs []hubslices.Source
+	days, nudgeOn := 0, "2026-11-12"
+	build := func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
+		if o.Day != "" {
+			days++
+			if o.Day == nudgeOn {
+				nudgedOf(t, srcs[1]).Nudged() // the publisher's nudge, from another goroutine in the hub
+			}
+		}
+		return inboxfeed.Build(ctx, d, o)
+	}
+	srcs = InboxSource(build, func() time.Time { return now })
+	if got := briefDayIDs(t, srcs); len(got) != PhoneBriefDays || days != PhoneBriefDays {
+		t.Fatalf("first cycle: %v, %d day builds", got, days)
+	}
+	nudgeOn, days = "", 0
+	briefDayIDs(t, srcs)
+	if days != PhoneBriefDays {
+		t.Fatalf("after a nudge mid-build %d day builds, want %d", days, PhoneBriefDays)
+	}
+	days = 0
+	briefDayIDs(t, srcs)
+	if days != 0 {
+		t.Fatalf("a clean build was not remembered: %d day builds", days)
+	}
+}
+
+// TestInboxSource_AnIncompleteBuildIsNotRemembered: a day gone between the
+// root read and its Day build is left out of the cycle's items, and that
+// short result is not remembered: the next cycle builds the seven again.
+func TestInboxSource_AnIncompleteBuildIsNotRemembered(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 10)
+	days, drop := 0, "2026-11-12"
+	build := func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
+		if o.Day != "" {
+			days++
+		}
+		feed, err := inboxfeed.Build(ctx, d, o)
+		if o.Day != "" && o.Day == drop {
+			feed.Cards = nil // the day's card is gone from this read
+		}
+		return feed, err
+	}
+	srcs := InboxSource(build, func() time.Time { return now })
+	if got := briefDayIDs(t, srcs); len(got) != PhoneBriefDays-1 || slices.Contains(got, drop) {
+		t.Fatalf("short cycle: %v", got)
+	}
+	drop, days = "", 0
+	if got := briefDayIDs(t, srcs); len(got) != PhoneBriefDays || days != PhoneBriefDays {
+		t.Fatalf("next cycle: %v, %d day builds", got, days)
+	}
 }
 
 // TestInboxSource_BriefDaysRebuiltAfterRestart: a new source (the hub
