@@ -32,8 +32,9 @@ import (
 // BuildCompanyName is the corp build's company: the company the bridge
 // stores the build's baked clients under. The corp build is retired (#1988):
 // no build sets it any more (it was `-X watchtower/cmd.BuildCompanyName=…`
-// from BUILD_COMPANY_NAME, last in the 0.29.0 bridge release), so the bridge
-// is a no-op on every build this tree produces; a test sets it.
+// from BUILD_COMPANY_NAME; 0.29.0 is the bridge release and 0.29.1 the last
+// corp build published), so the bridge is a no-op on every build this tree
+// produces; a test sets it.
 var BuildCompanyName = ""
 
 // companyMigratedMarker is <workspace>/company_migrated: the bridge stored

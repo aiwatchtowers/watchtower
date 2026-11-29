@@ -18,9 +18,10 @@
 #   - FLAVOR_SUFFIX derivation, empty vs non-empty
 #   - ambient BUILD_FLAVOR without any profile        → still honored (default
 #     profile path applies no flavor requirement)
-#   - the corp-release-check block: a release of a profile whose flavor is
-#     not dev → exit 1 (the corp build is retired, #1988); --dev, a
-#     non-release version, the dev flavor and the public build pass
+#   - the corp-release-check block: a profile whose flavor is neither empty
+#     nor dev → exit 1 unless --dev without NOTARIZE_PROFILE, whatever the
+#     version (the corp build is retired, #1988); the dev flavor and the
+#     public build pass
 #   - the shared-jira-check block: a release that bakes
 #     WATCHTOWER_JIRA_CLIENT_ID/SECRET → exit 1 (#1887 D4); --dev and a
 #     non-release version keep them
@@ -208,10 +209,10 @@ else
     note_fail "non-release version with a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
 fi
 run_jira .env.corp false 1.2.3
-if [ "$JIRA_RC" -eq 1 ]; then
+if [ "$JIRA_RC" -eq 1 ] && grep -q "a public release must not bake the retired shared Atlassian app" <<< "$JIRA_OUT"; then
     echo "ok: a flavoured release with a Jira client is refused too (the corp build is retired)"
 else
-    note_fail "flavoured release with a Jira client: want exit 1, got rc=$JIRA_RC: $JIRA_OUT"
+    note_fail "flavoured release with a Jira client: want exit 1 and the message, got rc=$JIRA_RC: $JIRA_OUT"
 fi
 mkdir -p "$WORK_DIR/root11n"
 JIRA_RC=0
@@ -223,9 +224,9 @@ else
     note_fail "public release without a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
 fi
 
-# 12. The corp build is retired (#1988): a release of a profile whose flavor
-# is not dev is refused; --dev, a non-release version, the dev flavor and the
-# public build pass.
+# 12. The corp build is retired (#1988): a profile whose flavor is neither
+# empty nor dev builds only with --dev and without NOTARIZE_PROFILE, whatever
+# the version; the dev flavor and the public build pass.
 CORP_SNIPPET="$WORK_DIR/corp-release.sh"
 sed -n "/# BEGIN corp-release-check/,/# END corp-release-check/p" "$BUILD_APP" > "$CORP_SNIPPET"
 if [ "$(tail -n 1 "$CORP_SNIPPET")" != "# END corp-release-check" ]; then
@@ -243,24 +244,31 @@ EOF
     mkdir -p "$ROOT12"
     printf 'BUILD_FLAVOR=corp\n' > "$ROOT12/.env.corp"
     printf 'BUILD_FLAVOR=dev\n' > "$ROOT12/.env.dev"
-    # run_corp <ENV_FILE> <DEV_MODE> <VERSION>: sets CORP_RC and CORP_OUT.
+    # run_corp <ENV_FILE> <DEV_MODE> <VERSION> [<NOTARIZE_PROFILE>]: sets CORP_RC and CORP_OUT.
     run_corp() {
         CORP_RC=0
-        CORP_OUT=$(env -u BUILD_FLAVOR ENV_FILE="$1" DEV_MODE="$2" VERSION="$3" bash "$CORP_RUNNER" "$ROOT12" 2>&1) || CORP_RC=$?
+        CORP_OUT=$(env -u BUILD_FLAVOR ENV_FILE="$1" DEV_MODE="$2" VERSION="$3" NOTARIZE_PROFILE="${4:-}" \
+            bash "$CORP_RUNNER" "$ROOT12" 2>&1) || CORP_RC=$?
     }
-    for v in 1.2.3 v1.2.3 v1.2.3-rc1; do
-        run_corp .env.corp false "$v"
+    # <DEV_MODE> <VERSION> [<NOTARIZE_PROFILE>]|<name>
+    for c in "false 1.2.3|a semver release" \
+             "false v1.2.3-rc1|a prerelease" \
+             "false v0.29.0-7-gabc1234-dirty|a Makefile git-describe version" \
+             "false local-build|a non-release version" \
+             "false 1.2 notarize-prof|a non-semver version with NOTARIZE_PROFILE" \
+             "true 1.2.3 notarize-prof|--dev with NOTARIZE_PROFILE"; do
+        # shellcheck disable=SC2086 # word-split the arguments on purpose
+        run_corp .env.corp ${c%%|*}
         if [ "$CORP_RC" -eq 1 ] && grep -q "the corp build is retired" <<< "$CORP_OUT"; then
-            echo "ok: corp profile refused for a release ($v)"
+            echo "ok: corp profile refused (${c#*|})"
         else
-            note_fail "corp profile refused for a release ($v): want exit 1 and the message, got rc=$CORP_RC: $CORP_OUT"
+            note_fail "corp profile refused (${c#*|}): want exit 1 and the message, got rc=$CORP_RC: $CORP_OUT"
         fi
     done
     for c in ".env.corp true 1.2.3|--dev with a corp profile" \
-             ".env.corp false local-build|a non-release corp build" \
-             ".env.dev false 1.2.3|a dev-flavor release" \
-             ".env false 1.2.3|a public release"; do
-        # shellcheck disable=SC2086 # word-split the three arguments on purpose
+             ".env.dev false 1.2.3 notarize-prof|a dev-flavor release" \
+             ".env false 1.2.3 notarize-prof|a public release"; do
+        # shellcheck disable=SC2086 # word-split the arguments on purpose
         run_corp ${c%%|*}
         if [ "$CORP_RC" -eq 0 ] && grep -q "RESULT_CORP=ok" <<< "$CORP_OUT"; then
             echo "ok: ${c#*|} builds"

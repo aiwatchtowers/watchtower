@@ -180,12 +180,13 @@ fi
 # END relay-origin-check
 
 # BEGIN corp-release-check (extracted verbatim by scripts/tests/test-build-app-profile.sh)
-# The corp build is retired (#1988): releases are the public build only (0.29.0
-# was the bridge release that moved corp installs onto company bundles). A
-# release (a release version as above, not --dev) of a profile whose flavor is
-# not dev is refused; --dev and non-release builds of any profile still build.
-if ! $DEV_MODE && [ -n "$FLAVOR" ] && [ "$FLAVOR" != "dev" ] \
-    && printf '%s' "$VERSION" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+'; then
+# The corp build is retired (#1988): every packaged build is the public one
+# (0.29.0 is the bridge release and 0.29.1 the last corp build published). A
+# profile whose flavor is neither empty nor dev builds only with --dev and
+# without NOTARIZE_PROFILE; any other build of it is refused, whatever the
+# version (`make app` passes a `git describe` version such as v0.29.0-7-gabc).
+if [ -n "$FLAVOR" ] && [ "$FLAVOR" != "dev" ] \
+    && { ! $DEV_MODE || [ -n "${NOTARIZE_PROFILE:-}" ]; }; then
     echo "ERROR: BUILD_FLAVOR '$FLAVOR': the corp build is retired — a release is the public build only (no BUILD_FLAVOR, or dev)" >&2
     exit 1
 fi
