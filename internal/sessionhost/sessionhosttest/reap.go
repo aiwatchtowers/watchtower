@@ -37,11 +37,17 @@ func ReapSessions(t testing.TB, socket string) {
 		t.Errorf("reap sessions: %v", err)
 		return
 	}
+	// Every group is killed before the first wait, so a session the host
+	// never reaps cannot keep the later ones alive past the run.
+	live := list[:0]
 	for _, info := range list {
 		if info.Pid <= 0 || info.Exited {
 			continue
 		}
 		_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
+		live = append(live, info)
+	}
+	for _, info := range live {
 		waitReaped(t, socket, info)
 	}
 }
