@@ -12,10 +12,10 @@ The phone has five tabs: Now, Inbox, Workbench, Chats and Calendar. Now and Inbo
 - A button leads to the rest of the phone's screens. — conversation
 - The tab-root large titles go. — conversation ("заглавия модулей — хуйня")
 - Direction approved, write the spec. — ask #1949
-- The next meeting with **Record** stays a row in the Inbox, under Working, and also shows on the Calendar tile in Apps. — ask #1949
+- The next meeting with **Record** shows in both places: a row in the Inbox right under Working, and a card with **Record** at the top of Apps (as the Apps mockup drew it). — ask #1949 ("Ещё и строкой в Inbox под Working")
 - Apps lists only what works on the phone; no Mac-only modules, no "coming soon". — ask #1949
 - Apps is a fourth tab drawn as the detached round button next to the tab bar (iOS 26 `Tab(role: .search)` slot), not a sheet: a tab keeps its own stack, so Settings → Towers and Recordings push the way they do today. — this spec (the mockup's first version drew a sheet)
-- Apps holds four tiles: Calendar, Recordings, Towers, Settings. Voice note is not a tile (it is **Record a voice note** at the bottom of Recordings, #1789); Automations is not a tile (it is a per-workbench segment of Workbench, ask #692). — this spec
+- Apps holds four tiles: Calendar, Recordings, Towers, Settings. "Towers" is the name the app already uses for that screen (`MacsView`'s title, Settings → Towers, the guide); the mockup's "Macs" was a slip. Voice note is not a tile (it is **Record a voice note** at the bottom of Recordings, #1789); Automations is not a tile (it is a per-workbench segment of Workbench, ask #692). — this spec
 
 ## Design
 
@@ -42,17 +42,33 @@ One `ScrollView` on the Inbox stack, top to bottom:
 1. **Header row** (§4): the hub switcher chip, the freshness line.
 2. Now's top blocks, unchanged: Relay banner, Waiting to send (outbox), background-AI line.
 3. **Waiting for you** — one section header whose count is the tab badge. Under it Now's waiting cards (asks, permission requests, failed sessions to continue; `NowModel.waitingForYou`, "N more on your tower"), then the Inbox's **Needs approval** cards (`InboxRootList`'s approval/reminder cards). The empty text shows only when both are empty.
-4. **Working**, **Ended** — Now's, unchanged.
-5. **Next meeting** — Now's `NextMeetingRow` with **Record**, unchanged.
+4. **Working** — Now's, unchanged.
+5. **Next meeting** — Now's `NextMeetingRow` with **Record**, unchanged, right under Working (ask #1949).
+5a. **Ended** — Now's, unchanged, after the meeting.
 6. The rest of the Inbox root: the outbox's Inbox lines, folders, root entries — as `InboxRootList` draws them today minus Needs approval.
 
-The Inbox's own states (loading, empty, older hub, organization policy, Mac away) replace only part 6 (and the Needs approval cards), never 1–5: an older hub without the Inbox still shows the owner's asks and sessions.
+The Inbox's own states (loading, empty, older hub, organization policy, Mac away) replace only part 6 (and the Needs approval cards), never 1–5a: an older hub without the Inbox still shows the owner's asks and sessions.
+
+**Everything Now's stack does today moves to the Inbox stack** — nothing is dropped:
+
+| Now today | On the Inbox stack |
+|---|---|
+| `.navigationDestination(for: NowRoute.self)` `.notDelivered` | `InboxRoute.notDelivered` (the Inbox already maps `NowRoute` to `NotDeliveredView`; that mapping becomes the only one) |
+| `NowRoute.settings`, `.macs`, `MacDetailRoute` | move to the Apps stack (§3), not the Inbox |
+| `for: String.self` → `EventDetailView` (the next-meeting row's tap) | same destination on the Inbox stack |
+| `for: CalendarRoute.self` (`.event`, `.recap` — Open recap from an event; `.recordings`) | same on the Inbox stack |
+| `AskRoute`, `SessionRoute`, `SessionChatRoute`, `BoardTargetRoute` | same on the Inbox stack |
+| `.refreshable { await env.refresh(.pull) }` | one `.refreshable` on the Inbox root `ScrollView`, the same call; the Inbox's own `.refreshable` already calls `env.refresh(.pull)`, which fetches every slice (Now's replica and the Inbox feed) in one pass, so one gesture refreshes both parts. Exactly one `.refreshable` sits on the composed screen; `NowSections` has none. |
+| `.sheet(isPresented: $showsSubscription)` → `RelaySubscriptionView` (the Relay banner's Subscribe) | the sheet moves with the banner into `NowSections`, unchanged |
+| the toolbar gear → `NowRoute.settings` | gone; Settings is an Apps tile |
+
+A test pins it: `InboxTabWiringTests.testInboxStackCarriesNowsDestinations` pushes each route above onto `inboxPath` in a hosted `InboxTabView` and asserts the pushed screen's type (the same hosting helper the screenshot tour uses).
 
 Code shape: `NowView` stops being a tab. Its content becomes `NowSections` (parts 2–5 minus the approvals, keeping its `TimelineView` 1 s tick for the timers) with the same overrides the screenshot tour uses (`banner:`, `termRows:`, `clockOffset:`). `InboxRootScreen` composes header, `NowSections`, approvals and the rest. The 30 s Inbox tick and the 1 s Now tick stay separate views so the Inbox list does not re-render every second.
 
 ### 3. Apps
 
-`AppsView`: its own `NavigationStack(path: appsPath)`, the header row (§4), then a 2-column grid of four tiles, each a `NavigationLink`:
+`AppsView`: its own `NavigationStack(path: appsPath)`, the header row (§4), the **next meeting card** (when there is one today: title, time, "in N min", **Record** — the same `NextMeetingCardModel` and Record action as the Inbox row, drawn as a card), then a 2-column grid of four tiles, each a `NavigationLink`:
 
 | Tile | Subtitle | Opens |
 |---|---|---|
@@ -65,6 +81,7 @@ The agenda keeps its **Recordings** toolbar button and its event → recap pushe
 
 ### 4. Headers
 
+- One modifier, `.tabRoot()`, applies the rule below to each of the four roots, so no root sets a title or hides its bar by hand.
 - A **tab root** (Inbox, Workbench, Chats, Apps) has no navigation title and hides its navigation bar (`.toolbar(.hidden, for: .navigationBar)` on the root content only). Its first row is the header row: the hub switcher chip on the left, the freshness line next to it where the tab shows one, and at most one action on the right. Chats' **New chat** moves from the toolbar into that row; Inbox, Workbench and Apps have none. The Now gear goes: Settings is an Apps tile.
 - Section headers carry the hierarchy: `SectionHeader` at 20 pt bold with its count (one style change in the shared component, used by every tab).
 - A **pushed screen** keeps its navigation bar with an inline (17 pt, centred) title and Back: `.navigationBarTitleDisplayMode(.inline)` on every destination of the four stacks.
@@ -136,8 +153,10 @@ The Mac app; Mac-only modules on the phone; an Automations tile; persisting the 
 | Four tabs, Apps as the round button, launch on Inbox | 1 | `RootTabTests.testFourTabsInOrder`, `testLaunchOpensTheInbox` |
 | Inbox badge = both counts | 1 | `InboxTabWiringTests` badge case |
 | Now merged into the Inbox root, states touch only the Inbox part | 2 | `InboxTabWiringTests.testNowSectionsShowWithoutTheInbox`, `testOneEmptyLineForBothLists` |
-| Next meeting row in the Inbox | 2 | new `InboxTabWiringTests.testNextMeetingRowUnderWorking` |
+| Next meeting row in the Inbox, right under Working | 2 | new `InboxTabWiringTests.testNextMeetingRowUnderWorking` (section order) |
+| Now's destinations, refresh and subscription sheet carried to the Inbox stack | 2 | `InboxTabWiringTests.testInboxStackCarriesNowsDestinations`; pull-to-refresh: `testOnePullRefreshesBoth` (one `refresh(.pull)` per gesture, counted on a fake) |
+| Next meeting card with Record in Apps | 3 | `AppsViewTests.testNextMeetingCardWithRecord` (shown with an event today, hidden without; Record starts the same capture as the Inbox row) |
 | Apps tiles and their pushes | 3 | `AppsViewTests` (tiles, subtitles, Recordings badge) |
 | Navigation helpers retargeted | 3 | `RootTabTests`, `HubSwitcherTests`, `MultiHubRecordingTests` |
-| Headers: no root titles, inline pushes, one header row | 4 | screenshot tour frames (by eye); `ChatsGateModelTests` keep `showsNewChat`/`canCreate` (the button only moves) |
+| Headers: no root titles, inline pushes, one header row | 4 | `TabRootTests.testRootsHaveNoTitleAndNoBar`: each of the four roots hosted in a `UINavigationController` has `isNavigationBarHidden == true` and an empty `navigationItem.title`; a pushed screen has its bar and `.inline` display mode; screenshot tour frames by eye; `ChatsGateModelTests` keep `showsNewChat`/`canCreate` (the button only moves) |
 | Docs and guide | 5 | `go test ./docs/guide` |
