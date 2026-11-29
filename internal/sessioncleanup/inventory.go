@@ -95,10 +95,12 @@ func readRepo(ctx context.Context, g gitCmd, folder string, display bool) (*repo
 	if r.locksBefore, err = readLocksBefore(r.commonDir); err != nil {
 		return nil, err
 	}
-	if out, err = g.output(ctx, folder, "worktree", "list", "--porcelain"); err != nil {
+	if out, err = g.output(ctx, folder, worktreeListArgs...); err != nil {
 		return nil, fmt.Errorf("listing worktrees: %w", err)
 	}
-	r.worktrees = parseWorktrees(out)
+	if r.worktrees, err = parseWorktrees(out); err != nil {
+		return nil, fmt.Errorf("listing worktrees: %w", err)
+	}
 	for i := range r.worktrees {
 		r.worktrees[i].Root = resolvePath(r.worktrees[i].Root)
 	}
@@ -133,24 +135,48 @@ func resolvePath(p string) string {
 	return filepath.Clean(p)
 }
 
-// parseWorktrees reads `git worktree list --porcelain`; the first entry is
-// the main worktree.
-func parseWorktrees(out []byte) []worktree {
+// worktreeListArgs is the one `git worktree list` the cleanup runs: NUL
+// separated (-z), so a path holding a newline is read whole.
+var worktreeListArgs = []string{"worktree", "list", "--porcelain", "-z"}
+
+// errWorktreeListParse: `git worktree list --porcelain -z` output that is
+// not whole records — nothing is judged on a list read in part.
+var errWorktreeListParse = errors.New("the worktree list could not be read whole")
+
+// parseWorktrees reads `git worktree list --porcelain -z` (worktreeListArgs):
+// NUL-terminated fields, each record ending with an empty one; the first
+// record is the main worktree. It fails closed: output that does not end a
+// record, a field before any "worktree" line, an empty or relative root or
+// no record at all is errWorktreeListParse and no list.
+func parseWorktrees(out []byte) ([]worktree, error) {
+	if len(out) == 0 || !bytes.HasSuffix(out, []byte{0, 0}) {
+		return nil, fmt.Errorf("%w: it does not end a record", errWorktreeListParse)
+	}
 	var list []worktree
 	var cur *worktree
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		key, val, _ := strings.Cut(sc.Text(), " ")
+	for _, field := range strings.Split(string(out[:len(out)-1]), "\x00") {
+		if field == "" {
+			cur = nil // the record's end
+			continue
+		}
+		key, val, _ := strings.Cut(field, " ")
 		if key == "worktree" {
+			if cur != nil || val == "" || !filepath.IsAbs(val) {
+				return nil, fmt.Errorf("%w: a record starts badly", errWorktreeListParse)
+			}
 			list = append(list, worktree{Root: filepath.Clean(val), Main: len(list) == 0})
 			cur = &list[len(list)-1]
 			continue
 		}
-		if cur != nil {
-			cur.setField(key, val)
+		if cur == nil {
+			return nil, fmt.Errorf("%w: a field outside any record", errWorktreeListParse)
 		}
+		cur.setField(key, val)
 	}
-	return list
+	if len(list) == 0 {
+		return nil, fmt.Errorf("%w: no worktree", errWorktreeListParse)
+	}
+	return list, nil
 }
 
 func (w *worktree) setField(key, val string) {

@@ -420,7 +420,7 @@ type flipGit struct {
 }
 
 func (g *flipGit) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
-	if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+	if slices.Equal(args, worktreeListArgs) {
 		g.mu.Lock()
 		g.lists++
 		at := g.at

@@ -288,13 +288,13 @@ func TestProj18_SweepUnlocksOnlyRightBeforeTheRemove(t *testing.T) {
 	}
 	lastList := -1
 	for i, op := range ops {
-		if op == "git worktree list --porcelain" && i < unlock {
+		if op == "git worktree list --porcelain -z" && i < unlock {
 			lastList = i
 		}
 	}
 	// The final re-check (its listing, then every catch) runs after the
 	// evaluation's and the first re-check's listings, before the unlock.
-	if lists := countOps(ops[:unlock], "git worktree list --porcelain"); lists < 3 || lastList < 0 {
+	if lists := countOps(ops[:unlock], "git worktree list --porcelain -z"); lists < 3 || lastList < 0 {
 		t.Fatalf("%d listings before the unlock: %v", lists, ops)
 	}
 	if strings.Count(strings.Join(ops, "\n"), "worktree unlock") != 1 {
@@ -327,7 +327,7 @@ func TestProj18_SessionStartedBeforeTheRemoveKeepsIt(t *testing.T) {
 	// the session starts right before the final one.
 	lists := 0
 	f.git = &loggingGit{log: log, before: func(args []string) *gitAnswer {
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 3 {
 				f.store.activity = append(f.store.activity, SessionActivity{ID: 99, WorkbenchID: testWorkbench,
 					Title: "other", AgentCwd: root, ReportedAt: f.clock()})
@@ -603,7 +603,7 @@ func TestLocked_LockTakenAfterTheListingIsKept(t *testing.T) {
 	f.clock = idleLater()
 	lists := 0
 	f.git = &afterGit{after: func(args []string) {
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 3 { // the final re-check's listing
 				f.lock(root)
 			}
@@ -721,7 +721,7 @@ func TestLocked_LockReplacedBeforeW3IsKept(t *testing.T) {
 	f.clock = idleLater()
 	lists := 0
 	f.git = &afterGit{after: func(args []string) {
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 3 { // the final re-check's listing
 				gitIn(t, f.repo, "worktree", "unlock", root)
 				gitIn(t, f.repo, "worktree", "lock", "--reason", "agent B", root)

@@ -180,7 +180,8 @@ struct CleanupRowView: View {
         case let .kept(reason):
             Chip(text: reason, color: Tone.status("gray"))
         case let .changedSinceCheck(reason):
-            Chip(text: reason, color: Tone.warning)
+            // Go's own words may be long: one line, the whole on hover.
+            Chip(text: reason, color: Tone.warning).lineLimit(1).help(reason)
         case .removing:
             ProgressView().controlSize(.mini).help("Removing…")
         case let .failed(error):

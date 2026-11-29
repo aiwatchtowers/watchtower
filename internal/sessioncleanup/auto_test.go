@@ -617,7 +617,7 @@ type flipOnStatus struct {
 func (g *flipOnStatus) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
 	g.mu.Lock()
 	switch {
-	case slices.Equal(args, []string{"worktree", "list", "--porcelain"}):
+	case slices.Equal(args, worktreeListArgs):
 		g.lists++
 	case len(args) > 0 && args[0] == "status" && g.lists >= g.afterLists && !g.done:
 		g.done = true
@@ -685,7 +685,7 @@ func TestProj18_QuietSessionReopenedDuringTheBranchChecksKeepsItsBranch(t *testi
 			switch {
 			case len(args) > 1 && args[0] == "worktree" && args[1] == "remove":
 				removed = true
-			case removed && slices.Equal(args, []string{"worktree", "list", "--porcelain"}):
+			case removed && slices.Equal(args, worktreeListArgs):
 				listsAfter++
 				// After the remove: the branch re-check's fresh facts, then
 				// notCheckedOutNow's re-listing — the last git call before

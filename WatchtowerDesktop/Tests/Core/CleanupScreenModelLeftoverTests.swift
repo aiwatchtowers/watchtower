@@ -310,7 +310,9 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
         var plan = try item("scratch")
         plan.key = recheck.key
         let row = leftovers(model([recheck.settled(over: plan)])).first
-        XCTAssertEqual(row?.state, .changedSinceCheck("Changed since the check"))
+        // Go's words for the re-check's cause (final review F8); the
+        // summary keeps its "changed since the check" group.
+        XCTAssertEqual(row?.state, .changedSinceCheck("Replaced since the check"))
         XCTAssertEqual(row?.canChoose, false)
         let text = Model.resultText(result, sent: [recheck.key, removed.key])
         XCTAssertEqual(text.freed, "Freed ~4.1 KB · removed 1 folder")
@@ -451,6 +453,25 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
         var odd = try item("scratch")
         odd.detail = "git lists a worktree there now"
         XCTAssertEqual(leftovers(model([odd])).first?.subtitle, "")
+    }
+
+    // MARK: Final review
+
+    /// F7: the checkout is everything before the fixed
+    /// `/.claude/worktrees/<entry>` suffix, read from the end — an entry
+    /// named `.claude` or `worktrees` included.
+    func testLeftoverCheckoutIsReadFromTheEnd() throws {
+        let scratch = try item("scratch")
+        for entry in [".claude", "worktrees", "scratch"] {
+            var named = scratch
+            named.key = scratch.key.replacingOccurrences(of: "/.claude/worktrees/scratch",
+                                                         with: "/.claude/worktrees/" + entry)
+            XCTAssertEqual(named.leftoverCheckout.last, "repo", entry)
+            XCTAssertEqual(named.leftoverFolder, "repo", entry)
+        }
+        var outside = scratch
+        outside.key = scratch.key.replacingOccurrences(of: "/.claude/worktrees/scratch", with: "/.claude/scratch")
+        XCTAssertEqual(outside.leftoverCheckout, [])
     }
 
     // MARK: Fix round 2
