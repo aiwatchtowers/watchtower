@@ -444,3 +444,182 @@ func TestLockRepositories_NilScopeIsAnError(t *testing.T) {
 		t.Fatal("Apply went on without a scope")
 	}
 }
+
+// TestSweep_FolderSwappedForAnotherSweptRepositorysWorktreeIsSkipped
+// (#2414 fix round 2): in a sweep of two folders over two repositories, a
+// folder whose directory became a worktree of the other repository during
+// the lock wait leads to a locked repository — just not its own. It is
+// skipped with a note, so a selection of its keys never reaches the other
+// repository's branches.
+func TestSweep_FolderSwappedForAnotherSweptRepositorysWorktreeIsSkipped(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other := f.otherRepo("other")
+	theirs := f.pushedWorkIn(other, "wt-b", "feat/b")
+	gitIn(t, other, "branch", "feat/x", "main") // removable in a sweep
+	gitIn(t, f.repo, "branch", "feat/x", "main")
+	f.store.bench = []string{f.repo, other}
+	aside := filepath.Join(f.base, "aside")
+	var once sync.Once
+	d := f.deps()
+	d.Lock = func(context.Context, string) (func(), error) {
+		once.Do(func() {
+			if err := os.Rename(f.repo, aside); err != nil {
+				t.Error(err)
+			}
+			if err := os.Rename(theirs, f.repo); err != nil {
+				t.Error(err)
+			}
+		})
+		return func() {}, nil
+	}
+	key := "branch:" + f.repo + ":feat/x" // the first folder's, from its earlier plan
+	res, err := Apply(context.Background(), d, Request{Sweep: true, WorkbenchID: testWorkbench}, []string{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := gitIn(t, other, "for-each-ref", "--format=%(refname)", "refs/heads/feat/x"); out == "" {
+		t.Fatal("the other repository's branch went through the first folder's key")
+	}
+	if !slices.ContainsFunc(res.Notes, func(n string) bool { return strings.Contains(n, "locked as") }) {
+		t.Fatalf("notes %q", res.Notes)
+	}
+}
+
+// TestRepoPass_PendingRecordedBeforeTheLastLiveCheck (#2414 fix round 2):
+// the entry is on disk before the final live check, and nothing but the
+// unlock stands between that check and `git worktree remove`.
+func TestRepoPass_PendingRecordedBeforeTheLastLiveCheck(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	var mu sync.Mutex
+	var events []string
+	a.liveFn = func() (map[int64]bool, error) {
+		_, err := os.Lstat(a.pendingPath())
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, fmt.Sprintf("live pending=%v", err == nil))
+		return map[int64]bool{}, nil
+	}
+	a.git = &hookGit{after: func(args []string) {
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "remove" {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, "remove")
+		}
+	}}
+
+	if res, err := a.run(time.Now()); err != nil || res.RepoChanged != 1 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	i := slices.Index(events, "remove")
+	if i < 1 || events[i-1] != "live pending=true" {
+		t.Fatalf("events %v: the last live check before the removal must already see the entry", events)
+	}
+}
+
+// hookGit is the real git calling after once each run returned.
+type hookGit struct {
+	SystemGit
+	after func(args []string)
+}
+
+func (g *hookGit) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
+	out, code, err := g.SystemGit.RunGit(ctx, dir, bin, args...)
+	g.after(args)
+	return out, code, err
+}
+
+// TestRepoPass_UnrecordablePendingKeepsTheWorktree (#2414 fix round 2):
+// a pending file that is there but cannot be read (here: over its bound)
+// is never overwritten, and the worktree whose branch could not be
+// recorded stays this pass; entries that would not fit are refused.
+func TestRepoPass_UnrecordablePendingKeepsTheWorktree(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	if err := os.MkdirAll(filepath.Dir(a.pendingPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	big := []byte(strings.Repeat("x", pendingFileMax+1))
+	if err := os.WriteFile(a.pendingPath(), big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 0 || res.RepoFailed != 1 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !exists(root) || !a.listsWorktree(root) || !a.branchExists("worktree-agent-1") {
+		t.Fatal("removed a worktree whose branch could not be recorded")
+	}
+	if body, _ := os.ReadFile(a.pendingPath()); len(body) != len(big) {
+		t.Fatal("the unreadable pending file was overwritten")
+	}
+
+	var many []pendingEntry
+	for i := range 300 {
+		many = append(many, pendingEntry{Branch: fmt.Sprintf("b%d", i), Tip: strings.Repeat("a", 40),
+			Root: "/" + strings.Repeat("r", 1024)})
+	}
+	path := filepath.Join(t.TempDir(), "p")
+	if err := writePending(path, many); !errors.Is(err, errPendingTooLarge) {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("an oversized list was written")
+	}
+}
+
+// TestPending_UnicodeWhitespaceNameIsNotMissing (#2414 fix round 2): a
+// pending branch whose name holds a non-breaking space is read by its
+// exact ref, never reported gone: the merge check's listing cannot judge
+// it, so it stays and so does its entry.
+func TestPending_UnicodeWhitespaceNameIsNotMissing(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	name := "agent one"
+	root := a.mergedClaudeWork("agent-1", name)
+	a.setPending(a.entryOf(root, name))
+	a.removeWorktreeByHand(root)
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !a.branchExists(name) {
+		t.Fatal("the branch went")
+	}
+	if got := a.pendingNames(); !slices.Equal(got, []string{name}) {
+		t.Fatalf("pending %q, want the entry kept (not reported missing)", got)
+	}
+	refs, err := readBranches(context.Background(), gitCmd{run: SystemGit{}, bin: "git"}, a.repo)
+	if err != nil || !slices.ContainsFunc(refs, func(r branchRef) bool { return r.Name == name }) {
+		t.Fatalf("listing %v, %v", refs, err)
+	}
+}
+
+// TestLiveClear_FreshLookupErrorRefusesTheRemoval (#2414 fix round 2): a
+// scoped owner lookup that fails is errLiveUnreadable: the tree stays and
+// the repository's pass is a failure.
+func TestLiveClear_FreshLookupErrorRefusesTheRemoval(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.store.ownersOfErr = errors.New("database is locked")
+	a := &applier{deps: f.deps(), req: Request{passOwners: &passOwners{},
+		liveNow: func(context.Context) ([]int64, error) { return []int64{42}, nil }}}
+	if err := a.liveClear(context.Background(), "/r/a"); !errors.Is(err, errLiveUnreadable) {
+		t.Fatalf("err %v", err)
+	}
+
+	p := newRepoPassFixture(t)
+	root := p.mergedClaudeWork("agent-1", "worktree-agent-1")
+	p.live = map[int64]bool{31: true}
+	p.store.activity = []SessionActivity{{ID: 31, WorkbenchID: 99, AgentCwd: filepath.Join(p.base, "elsewhere")}}
+	p.store.ownersOfErr = errors.New("database is locked")
+	if res, err := p.run(time.Now()); err != nil || res.RepoChanged != 0 || res.RepoFailed != 1 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !exists(root) || !p.branchExists("worktree-agent-1") {
+		t.Fatal("removed a tree whose owners could not be read")
+	}
+}

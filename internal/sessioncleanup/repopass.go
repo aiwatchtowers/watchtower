@@ -271,7 +271,7 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 	r := Request{Sweep: true, WorkbenchID: rp.workbenchID, LiveSessions: live, NoSize: true, NoTerminate: true,
 		PruneBuilds: true, repoPass: true, folder: rp.folder, allOwners: true, liveNow: ad.liveIDs,
 		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key}},
-		passOwners: &st.owners, recordPending: func(e pendingEntry) { ad.addPending(rp, e) }}
+		passOwners: &st.owners, recordPending: func(e pendingEntry) error { return ad.addPending(rp, e) }}
 	var pending []Item
 	if !st.measured {
 		// An interrupted unlock is undone first, under a short hold of the

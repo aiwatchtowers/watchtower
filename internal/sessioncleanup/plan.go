@@ -122,17 +122,21 @@ type Request struct {
 	// resolves to another repository fails (errRepositoryMoved).
 	repoKey string
 	// pendingBranches, in the repository pass's pending phase
-	// (finishPending), are the branch names its pending file still holds:
-	// the evaluation's only candidates (with onlyRoots empty: no worktree),
-	// each also needing catchPendingEvidence, and deleted with no worktree
-	// removed in the same apply.
+	// (finishPending), are the entries its pending file still holds, by
+	// branch: the evaluation's only candidates (with onlyRoots empty: no
+	// worktree), each first held to its entry (catchPendingIdentity: the
+	// recorded worktree no longer registered, the recorded tip, read
+	// byte-safe) and last to catchPendingEvidence, and deleted with no
+	// worktree removed in the same apply.
 	pendingBranches map[string]pendingEntry
 	// recordPending, in the repository pass's batches, records a branch
 	// that is to go with its worktree right before that worktree's removal
 	// (applier.notePending, pending.go); nil = nothing recorded.
-	recordPending func(pendingEntry)
-	// passOwners, in the repository pass, is the ledger's owners liveClear
-	// reads once per repository pass; nil = read at each call.
+	recordPending func(pendingEntry) error
+	// passOwners, in the repository pass, is the ledger's owners as the pass
+	// first read them, which liveClear adds to a fresh lookup of each root
+	// right before every destructive step (passOwners.of); nil = the whole
+	// ledger read at each call.
 	passOwners *passOwners
 }
 
@@ -318,8 +322,15 @@ func (b *builder) loadRepo(ctx context.Context, g gitCmd) error {
 	if !gitbin.InsideRepository(folder) {
 		return fmt.Errorf("the workbench folder %s is not in a git repository", folder)
 	}
-	b.repo, err = readRepo(ctx, g, folder, !b.req.recheck)
-	return err
+	if b.repo, err = readRepo(ctx, g, folder, !b.req.recheck); err != nil {
+		return err
+	}
+	if k, ok := b.req.scope.keyFor(folder); ok && b.repo.commonDir != k {
+		// Another repository than the one locked for this folder — even one
+		// the apply locked for another folder (#2414 fix round 2).
+		return fmt.Errorf("%w: %s leads to %s, locked as %s", errRepositoryMoved, folder, b.repo.commonDir, k)
+	}
+	return nil
 }
 
 // loadFacts reads everything the catches consult, once per evaluation.

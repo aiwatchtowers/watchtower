@@ -673,6 +673,15 @@ func writeMarker(path string, body []byte) (err error) {
 // on: any other failure of the unlock or the removal (a marker that cannot
 // be written, git that cannot run) stops it.
 func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, b *builder) {
+	// The repository pass records the branch to go with it first, so the
+	// last live check below is followed by nothing but the unlock and the
+	// removal (#2414 fix round 2). A record that cannot be made keeps the
+	// worktree this pass; an entry for a worktree that then stays is
+	// harmless (it stays registered: the entry is kept, nothing replayed).
+	if err := a.notePending(it, root); err != nil {
+		keepItem(it, ReasonCheckFailed, err.Error())
+		return
+	}
 	// The repository pass: the live runs read once more, after the final
 	// re-check's walks (#2402 fix round 1).
 	switch err := a.liveClear(ctx, root); {
@@ -701,7 +710,6 @@ func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, 
 		a.fail(it, err)
 		return
 	}
-	a.notePending(it, root)
 	rctx, cancel := context.WithTimeout(ctx, worktreeRemoveTimeout)
 	_, code, err := a.git.run.RunGit(rctx, a.folder, a.git.bin, "worktree", "remove", root)
 	cancel()

@@ -105,6 +105,9 @@ func readPending(path string) (entries []pendingEntry, skipped int, err error) {
 	return entries, skipped, nil
 }
 
+// errPendingTooLarge: the entries would not fit the file's bound.
+var errPendingTooLarge = errors.New("the pending branches would exceed their file's bound")
+
 // putPending is entries with e in place of any entry of its branch.
 func putPending(entries []pendingEntry, e pendingEntry) []pendingEntry {
 	entries = slices.DeleteFunc(entries, func(o pendingEntry) bool { return o.Branch == e.Branch })
@@ -153,23 +156,31 @@ func writePending(path string, entries []pendingEntry) error {
 		b.WriteString(e.line())
 		b.WriteByte('\n')
 	}
+	if b.Len() > pendingFileMax {
+		// It could never be read back (readPending's bound): refused.
+		return fmt.Errorf("%w: %d bytes, at most %d", errPendingTooLarge, b.Len(), pendingFileMax)
+	}
 	return fsutil.WriteFileAtomic(path, []byte(b.String()), 0o600) //nolint:wrapcheck // names the file
 }
 
 // addPending records e in the repository's pending file: called right
-// before e's worktree is removed (applier.notePending). A file that cannot
-// be read is replaced (the pending phase already said so). A write that
-// fails is logged and the removal goes on as before the file existed: the
-// branch still goes with its worktree in this apply.
-func (ad AutoDeps) addPending(rp passRepo, e pendingEntry) {
+// before e's worktree is removed (applier.notePending). It fails closed —
+// the caller then keeps the worktree this pass — when the file is there
+// but cannot be read (it is never overwritten: its entries may still be
+// pending) or the write fails or would exceed pendingFileMax.
+func (ad AutoDeps) addPending(rp passRepo, e pendingEntry) error {
 	path := ad.pendingFile(rp.key)
 	if path == "" {
-		return
+		return nil
 	}
-	entries, _, _ := readPending(path) // unreadable: replaced below
+	entries, _, err := readPending(path)
+	if err != nil {
+		return fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
+	}
 	if err := writePending(path, putPending(entries, e)); err != nil {
-		ad.logf("session cleanup: repository %s: recording the pending branch %s: %v", rp.key, e.Branch, err)
+		return fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
 	}
+	return nil
 }
 
 // settlePending drops from the repository's pending file every entry whose
@@ -290,7 +301,7 @@ func (ad AutoDeps) finishPending(ctx context.Context, d Deps, r Request, rp pass
 // recorded one — new work, or a branch cut again under that name — is not
 // the branch whose worktree the pass removed: it stays and the entry goes
 // (moved).
-func catchPendingIdentity(_ context.Context, b *builder, br branchRef) (string, string, error) {
+func catchPendingIdentity(ctx context.Context, b *builder, br branchRef) (string, string, error) {
 	e, ok := b.req.pendingBranches[br.Name]
 	if !ok {
 		return ReasonCheckFailed, "no pending entry", nil
@@ -300,10 +311,32 @@ func catchPendingIdentity(_ context.Context, b *builder, br branchRef) (string, 
 			return ReasonCheckedOut, "the worktree it was recorded with is still registered: " + w.Root, nil
 		}
 	}
-	if br.Sha != e.Tip {
-		return ReasonMoved, fmt.Sprintf("recorded at %s, now %s", short(e.Tip), short(br.Sha)), nil
+	// The tip read by its full ref name, byte for byte: no listing's
+	// parsing stands between the entry and the branch (#2414 fix round 2).
+	tip, found, err := b.repo.exactTip(ctx, br.Name)
+	switch {
+	case err != nil:
+		return "", "", err
+	case !found:
+		return ReasonNotABranch, "gone since it was recorded", nil
+	case tip != e.Tip || br.Sha != e.Tip:
+		return ReasonMoved, fmt.Sprintf("recorded at %s, now %s", short(e.Tip), short(tip)), nil
 	}
 	return "", "", nil
+}
+
+// exactTip is the commit refs/heads/<name> points at, read with
+// `rev-parse --verify` (a repository-wide read: pinned in the repository
+// pass); found false when there is no such branch.
+func (r *repoState) exactTip(ctx context.Context, name string) (string, bool, error) {
+	out, code, err := r.git.exitCode(ctx, r.folder, "rev-parse", "--verify", "--quiet", "refs/heads/"+name+"^{commit}")
+	if err != nil {
+		return "", false, fmt.Errorf("reading the branch %s: %w", name, err)
+	}
+	if code != 0 {
+		return "", false, nil
+	}
+	return strings.TrimRight(string(out), "\n"), true, nil
 }
 
 // errMergeUnknown: whether a pending branch is merged with a commit of its
@@ -322,9 +355,12 @@ func catchPendingEvidence(ctx context.Context, b *builder, br branchRef) (string
 	}
 	switch b.branchMerge(ctx, br.Name) {
 	case workbenchcheck.BranchMerged:
-	case workbenchcheck.BranchNotMerged, workbenchcheck.BranchMissing:
+	case workbenchcheck.BranchNotMerged:
 		return ReasonCreatedUnknown, "a pending branch goes only when merged with a commit of its own", nil
 	default:
+		// Missing included: catchPendingIdentity just read the branch by its
+		// exact ref, so "missing" here is the merge check's listing failing
+		// on its name (Unicode whitespace in it), not a verdict.
 		return "", "", errMergeUnknown
 	}
 	own, known := b.ownCommitInReflog(ctx, br.Name)
