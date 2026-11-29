@@ -97,9 +97,10 @@ extension InboxListEntry {
 
     /// An approval: "<proposer> · <age>", the reason, and its next step by
     /// state: a pending one "Approve or reject" (or "Review the edit" when its
-    /// content must be seen); a failed one "Retry", as `InboxApprovalModel`
-    /// offers it (none on a superseded row); never an inline decision but on
-    /// a pending one.
+    /// content must be seen); a failed one by `failedStep`: "Retry", as
+    /// `InboxApprovalModel` offers it (none on a superseded row), but a
+    /// connector call gets "Dismiss" or nothing; never an inline decision but
+    /// on a pending one.
     static func approval(_ card: Card, now: Date) -> Self {
         let approval = card.approval
         let pending = approval?.status == "pending"
@@ -138,19 +139,19 @@ extension InboxListEntry {
     static let connectorCallTool = "claude_ai_connector_call"
     static let sessionEndedWhileRunning = "session ended while the call ran; outcome unknown"
 
-    /// A due reminder: "Done", "reminder". A native reminder's stamp is its
-    /// due time ("today 4:00 PM"); the Needs approval recipe's card is stamped
-    /// with its output's write, so it shows that age instead, as other cards do.
+    /// A due reminder, "reminder". A native reminder's stamp is its due time
+    /// ("today 4:00 PM") and it offers Done; the Needs approval recipe's card
+    /// is stamped with its output's write, so it shows that age instead, and
+    /// offers Done only when it carries the reminder's ref (else no step).
     static func reminder(_ card: Card, now: Date, timeZone: TimeZone) -> Self {
-        let meta: String
-        if card.cardKind == .reminder {
-            meta = InboxTime.parse(card.stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? ""
-        } else {
-            meta = age(card, now: now)
-        }
+        let native = card.cardKind == .reminder
+        let meta = native
+            ? InboxTime.parse(card.stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? ""
+            : age(card, now: now)
+        let hasRef = native || card.refFacts.contains { $0.kind == .reminder }
         return Self(
             waiting: card, symbol: "clock", tint: .blue, title: card.title,
-            meta: meta, nextStep: TowerText.done, detail: TowerText.reminderDetail
+            meta: meta, nextStep: hasRef ? TowerText.done : nil, detail: TowerText.reminderDetail
         )
     }
 

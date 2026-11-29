@@ -240,19 +240,24 @@ final class InboxListModelTests: XCTestCase {
 
     // MARK: - P4: approvals, reminders, then the rest
 
-    /// The client keeps Go's order (Go ranks the root, `sortRoot` and
-    /// `waitingKindRank`, P4): even an order Go would never send is drawn as
-    /// sent, each exploded card's rows in its own slot.
-    func testWaitingKeepsTheFeedOrder() throws {
+    /// P4 across folders: Go ranks waiting cards within one folder and
+    /// `compose` lays the folders out root first, so All meets the ranks only
+    /// here. A feed as `compose` builds it (the root's Waiting for me, then
+    /// Needs approval's approval and recipe reminder, then an owner folder's
+    /// approval and waiting card) lists approvals, then reminders, then the
+    /// rest, each rank in the feed's order.
+    func testWaitingPartitionsAcrossFolders() throws {
+        var recipe = try Fix.artifact("o102", folder: 2, unread: true, waiting: 1, group: .waiting)
+        recipe.automation?.builtinID = "needs-approval"
         let feed = Fix.feed(folders: [Fix.root, Self.approvals, Fix.folder(10, position: 1)], cards: [
-            try waitingForMe("o1", folder: 10, threads: 2),
-            try Fix.reminder("r1"),
+            try waitingForMe("o1", folder: 1, threads: 2),
+            try Fix.approval("a5", folder: 2),
+            recipe,
             try Fix.approval("a6", folder: 10),
-            try waitingForMe("o2", folder: 1, threads: 1),
-            try Fix.approval("a5", folder: 2)
+            try waitingForMe("o10", folder: 10, threads: 1)
         ])
         XCTAssertEqual(ids(try model(feed), .waiting), [
-            "o1#inbox_item:1", "o1#inbox_item:2", "r1", "a6", "o2#inbox_item:1", "a5"
+            "a5", "a6", "o102", "o1#inbox_item:1", "o1#inbox_item:2", "o10#inbox_item:1"
         ])
     }
 
@@ -281,16 +286,19 @@ final class InboxListModelTests: XCTestCase {
     }
 
     /// A recipe card with neither a reminder ref nor a proposal (Go's
-    /// `TestNeedsApproval_MixedOrderMatchesSwift` o102) has nothing naming
-    /// it a reminder: a plain waiting row with no next step.
-    func testRecipeCardWithoutAReminderFactIsAPlainWaitingRow() throws {
-        var recipe = try Fix.artifact("o102", unread: true, waiting: 1, group: .waiting)
+    /// `TestNeedsApproval_MixedOrderMatchesSwift` o102) is a reminder by
+    /// construction (Go's `approvalCard`): a reminder row and rank, its age,
+    /// and no Done, since no ref names what Done would act on.
+    func testRecipeCardWithoutAReminderFactIsAReminderRow() throws {
+        var recipe = try Fix.artifact("o102", stamp: "2026-11-16T11:00:00Z", unread: true, waiting: 1, group: .waiting)
         recipe.automation?.builtinID = "needs-approval"
-        let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [recipe])).groups.first?.entries.first)
-        XCTAssertEqual(entry.id, "o102")
-        XCTAssertEqual(entry.style, .ask)
-        XCTAssertNil(entry.nextStep)
-        XCTAssertNotEqual(entry.symbol, "clock")
+        let feed = Fix.feed(folders: [Fix.root], cards: [try waitingForMe(threads: 1), recipe])
+        let entries = try XCTUnwrap(try model(feed).groups.first?.entries)
+        XCTAssertEqual(entries.map(\.id), ["o102", "o1#inbox_item:1"])
+        XCTAssertEqual(entries[0].style, .ask)
+        XCTAssertEqual(entries[0].symbol, "clock")
+        XCTAssertEqual(entries[0].meta, "1 h")
+        XCTAssertNil(entries[0].nextStep)
     }
 
     /// Done or Snooze on a reminder hides its ref row (`reminder:<id>`) on

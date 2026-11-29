@@ -52,11 +52,12 @@ public struct InboxListModel: Equatable, Sendable {
         waitingMoreLine = platform == .phone ? scope.cutLine(feed.more ?? []) : nil
     }
 
-    /// The waiting cards in the feed's order: Go already ranks them
-    /// (approvals, then reminders, then the rest: `sortRoot`,
-    /// `waitingKindRank`, P4) and `Limit` keeps that order, so the client
-    /// never re-ranks. A card with waiting ref rows becomes one row per row
-    /// in its own slot (P3), five at most before its fold unless it is in
+    /// Approvals, then reminders, then the rest (P4), as a stable partition
+    /// by `InboxCardClass` (Go's `waitingKindRank`), each rank in the feed's
+    /// order. Go ranks waiting cards only within one folder (`sortRoot`) and
+    /// lays the folders out one after another, root first (`compose`), so
+    /// All, which merges folders here, is the only place the ranks can meet.
+    /// A card with waiting ref rows becomes one row per row in its own slot (P3), five at most before its fold unless it is in
     /// `expanding` (P3a). The count is the rows that wait, folded or not:
     /// `Card.waiting` (Go's `waitingRows`, which counts each document row, so
     /// two rows of one record count two). Once one of a card's waiting refs
@@ -74,7 +75,8 @@ public struct InboxListModel: Equatable, Sendable {
         var entries: [InboxListEntry] = []
         var folds: [InboxThreadFold] = []
         var count = 0
-        for card in cards {
+        let ranked = [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
+        for card in ranked {
             switch InboxCardClass(card) {
             case .approval:
                 entries.append(.approval(card, now: now))
@@ -142,19 +144,19 @@ public struct InboxThreadFold: Equatable, Sendable {
     }
 }
 
-/// A waiting card's row style, symbol and tint, by Go's `waitingKindRank`
-/// classes (the order itself is Go's): an approval (native or the recipe's
-/// card with its proposal), a reminder (native, or the Needs approval
-/// recipe's card that carries a reminder ref; one with no such fact draws as
-/// a plain waiting row), or the rest.
+/// A waiting card's rank (P4) and row, exactly Go's `waitingKindRank`: an
+/// approval (native, or the recipe's card carrying its proposal), a reminder
+/// (native, or a Needs approval recipe card with no proposal: Go's
+/// `approvalCard` gives the recipe's card an `Approval` when it draws an
+/// action, so one without is a reminder by construction, ref fact or not),
+/// or the rest.
 enum InboxCardClass: Equatable {
     case approval, reminder, other
 
     init(_ card: Card) {
         if card.approval != nil || card.cardKind == .approvalNative {
             self = .approval
-        } else if card.cardKind == .reminder
-            || (card.automation?.builtinID == "needs-approval" && card.refFacts.contains { $0.kind == .reminder }) {
+        } else if card.cardKind == .reminder || card.automation?.builtinID == "needs-approval" {
             self = .reminder
         } else {
             self = .other
