@@ -204,6 +204,12 @@ struct InboxReminderCard: View {
         return InboxText.reminderLine(at: at, timeZone: timeZone)
     }
 
+    /// The reminder's press was not delivered or could not be confirmed: its recovery (`PhoneRefRowActions.retry`)
+    /// is its one button.
+    static func offersOnlyItsRecovery(_ state: InboxRowState?) -> Bool {
+        state == .unknown || state?.isUndelivered == true
+    }
+
     private func reminderButtons(_ row: InboxRefRowModel) -> some View {
         let actions = InboxRefRowActions(center: center, card: card, now: now, onReply: { _ in }, openURL: { openURL($0) })
         let drawn = actions(ArtifactRef(kind: .reminder, id: row.facts.id))
@@ -212,8 +218,9 @@ struct InboxReminderCard: View {
                 Text(error).font(TypeScale.meta).foregroundStyle(PhoneTone.red.color)
             }
             FlowRow(spacing: Spacing.regular, lineSpacing: Spacing.regular) {
-                if center.rowState(row.key)?.isUndelivered == true, let retry = drawn.retry {
-                    // Not delivered: its named Retry is the reminder's one action.
+                if Self.offersOnlyItsRecovery(center.rowState(row.key)), let retry = drawn.retry {
+                    // Not delivered: its named Retry; unconfirmed: its Refresh — the reminder's one action, Done and
+                    // Snooze would send nothing.
                     Button(retry.title, action: retry.action).buttonStyle(PhoneArtifactButtonStyle(primary: true))
                 } else {
                     ForEach(Array(row.menu.enumerated()), id: \.offset) { offset, verb in

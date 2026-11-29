@@ -139,8 +139,9 @@ final class InboxCenter {
     @ObservationIgnored private var briefDayGeneration = 0
     /// The last brief-day read failed: the next feed read or Refresh tries again (one retry at a time).
     @ObservationIgnored private var briefDaysFailed = false
-    /// Brief-day reads on their way: a retry waits for none of them to be running.
+    /// Brief-day reads on their way (superseded ones included); a retry asked meanwhile waits for the last.
     @ObservationIgnored private var briefDayReading = 0
+    @ObservationIgnored private var briefDayRetryPending = false
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "InboxCenter")
 
     /// `link` is the client's way to the hub, `transport` itself unless a test drops it.
@@ -237,20 +238,36 @@ final class InboxCenter {
     /// as they were and is tried again on the next feed read or Refresh; a read that finds none deletes them.
     func reloadBriefDays() async {
         briefDayGeneration += 1
-        briefDayReading += 1
-        defer { briefDayReading -= 1 }
-        await readBriefDays(generation: briefDayGeneration)
+        await runBriefDayRead(generation: beginBriefDayRead())
     }
 
-    /// After a failed read, the feed reads (and Refresh) share one retry: none while a read is on its way, and a
-    /// retry supersedes nothing.
+    /// After a failed read, the feed reads (and Refresh) share one retry, and a retry supersedes nothing. Asked
+    /// while a read is on its way — a superseded one included —, it is kept and runs when the last read ends.
     private func retryBriefDays() {
-        guard briefDaysFailed, briefDayReading == 0 else { return }
+        guard briefDaysFailed else { return }
+        guard briefDayReading == 0 else {
+            briefDayRetryPending = true
+            return
+        }
+        // Claimed now, on the main actor: the feed reads of this same turn find it running.
+        let generation = beginBriefDayRead()
+        Task { [weak self] in await self?.runBriefDayRead(generation: generation) }
+    }
+
+    /// One more brief-day read on its way; the generation it reads for.
+    private func beginBriefDayRead() -> Int {
         briefDayReading += 1
-        let generation = briefDayGeneration
-        Task { [weak self] in
-            await self?.readBriefDays(generation: generation)
-            self?.briefDayReading -= 1
+        return briefDayGeneration
+    }
+
+    /// Reads, then ends the read on every path (`readBriefDays` cannot fail out of it); the last read to end runs a
+    /// retry asked meanwhile.
+    private func runBriefDayRead(generation: Int) async {
+        await readBriefDays(generation: generation)
+        briefDayReading -= 1
+        if briefDayReading == 0, briefDayRetryPending {
+            briefDayRetryPending = false
+            retryBriefDays()
         }
     }
 

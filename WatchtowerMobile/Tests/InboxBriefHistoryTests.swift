@@ -209,6 +209,39 @@ final class InboxBriefHistoryTests: XCTestCase {
         XCTAssertEqual(center.briefDayReads, 1)
     }
 
+    /// A retry asked while a superseded read is still on its way is kept, not swallowed: the newer read fails first,
+    /// a feed read asks for a retry while the older read hangs, and the retry runs once the older read ends.
+    func testARetryAskedDuringASupersededReadRunsWhenItEnds() async throws {
+        let older = try encoded("2026-11-27", "2026-11-26")
+        let newest = try encoded("2026-11-27")
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let calls = Counter()
+        let center = center {
+            switch calls.next() {
+            case 1:
+                await entered.open()
+                await release.wait()
+                return older
+            case 2:
+                throw CocoaError(.fileReadCorruptFile)
+            default:
+                return newest
+            }
+        }
+        let first = Task { await center.reloadBriefDays() }
+        await entered.wait()
+        await center.reloadBriefDays()
+        XCTAssertTrue(center.briefDays.isEmpty, "the newer read failed")
+        center.apply(try feed(history: history(1)))
+        XCTAssertEqual(calls.value, 2, "the retry waits for the older read")
+        await release.open()
+        await first.value
+        try await pollBounded({ center.briefDays.count == 1 }, "the kept retry ran once the older read ended")
+        XCTAssertEqual(calls.value, 3)
+        XCTAssertEqual(Set(center.briefDays.keys), ["2026-11-27"])
+    }
+
     /// While the brief days fail to read, the feed reads share one retry at a time: several in a row start one
     /// read, never one each (each would supersede the last).
     func testFeedReadsShareOneBriefDayRetry() async throws {

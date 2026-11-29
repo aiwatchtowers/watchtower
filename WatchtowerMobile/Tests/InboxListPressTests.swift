@@ -336,4 +336,29 @@ final class InboxListPressTests: XCTestCase {
         try await pollBounded({ center.rowState(item.key) == nil }, "the item's Refresh forgets its press")
         XCTAssertEqual(center.rowState(ping.key), .unknown, "another row's Didn't confirm stays")
     }
+
+    /// A due reminder whose Done could not be confirmed: its card offers the row's Refresh as its one button, never
+    /// Done and Snooze that would send nothing; Refresh forgets that press alone.
+    func testAnUnconfirmedReminderOffersItsRefresh() async throws {
+        let feed = Seed.feed(now: now)
+        let hub = FakeInboxHub(feed: feed)
+        let center = try await startedInboxCenter(hub)
+        let card = try XCTUnwrap(feed.cards.first { $0.id == "r104" })
+        let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let row = try XCTUnwrap(model.refRows.first)
+        XCTAssertFalse(InboxReminderCard.offersOnlyItsRecovery(center.rowState(row.key)), "Done and Snooze while nothing is pending")
+        try await unknownPress(center, hub) { row.request(.done, cardID: card.id, requestID: $0) }
+
+        XCTAssertTrue(InboxReminderCard.offersOnlyItsRecovery(center.rowState(row.key)))
+        let drawn = InboxRefRowActions(center: center, card: model, now: now, onReply: { _ in }, openURL: { _ in })(
+            ArtifactRef(kind: .reminder, id: row.facts.id)
+        )
+        XCTAssertEqual(drawn.retry?.title, InboxText.refresh)
+        drawn.retry?.action()
+        try await pollBounded({ center.rowState(row.key) == nil }, "Refresh forgets the reminder's press")
+        XCTAssertFalse(InboxReminderCard.offersOnlyItsRecovery(nil))
+        let done = row.request(.done, cardID: card.id, requestID: "r")
+        XCTAssertTrue(InboxReminderCard.offersOnlyItsRecovery(.refused("Not delivered", .outbox(actionID: "a1", done))))
+        XCTAssertFalse(InboxReminderCard.offersOnlyItsRecovery(.refused("Refused", .resend(done, dismiss: nil))))
+    }
 }

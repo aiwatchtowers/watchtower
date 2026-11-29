@@ -302,10 +302,28 @@ enum InboxCardButtons {
             state.label = InboxPhoneText.retryTitle(label: action.label)
             state.note = sentence
         case let .refused(sentence, _)?: state.note = sentence
-        case .unknown?: state.note = InboxText.didntConfirmPhone
+        case .unknown?:
+            // Never sent again: Refresh, drawn with the note, forgets this button's press alone.
+            state.note = InboxText.didntConfirmPhone
+            state.recoveryTitle = InboxText.refresh
         case nil: break
         }
         return state
+    }
+
+    /// The renderer's inputs for a card screen: each button's state, its recovery (Refresh after Didn't confirm,
+    /// `refreshRows`), and the ref rows' actions.
+    @MainActor
+    static func inputs(_ model: InboxCardModel, center: InboxCenter, refRow: @escaping (ArtifactRef) -> PhoneRefRowActions) -> PhoneArtifactInputs {
+        var inputs = PhoneArtifactInputs(refRow: refRow)
+        inputs.buttonState = { state($0, model, center: center) }
+        inputs.onRecover = { index in Task { await center.refresh(rows: refreshRows(index, model)) } }
+        return inputs
+    }
+
+    /// The rows a button's Refresh forgets: that button's press alone (`InboxPress.buttonRow`).
+    static func refreshRows(_ index: Int, _ model: InboxCardModel) -> [String] {
+        [InboxPress.buttonRow(model.id, index)]
     }
 }
 
@@ -315,7 +333,7 @@ extension InboxCardDetailView {
         let actions = InboxRefRowActions(
             center: center, card: model, now: inputs.now, revealed: { shot?.revealed[$0] }, onReply: { replying = $0 }, openURL: { openURL($0) }
         )
-        return PhoneArtifactInputs(buttonState: { InboxCardButtons.state($0, model, center: center) }, refRow: { actions($0) })
+        return InboxCardButtons.inputs(model, center: center) { actions($0) }
     }
 }
 

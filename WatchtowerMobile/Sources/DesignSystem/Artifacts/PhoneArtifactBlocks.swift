@@ -445,8 +445,15 @@ struct PhoneArtifactButtons: View {
                     .opacity(state.enabled ? 1 : PhoneOpacity.disabled)
                 }
             }
-            ForEach(Array(states.compactMap(\.note).enumerated()), id: \.offset) { _, note in
-                Text(note).font(TypeScale.meta).foregroundStyle(.secondary)
+            ForEach(Array(zip(buttons, states).enumerated()), id: \.offset) { _, pair in
+                let (button, state) = pair
+                if let note = state.note {
+                    Text(note).font(TypeScale.meta).foregroundStyle(.secondary)
+                }
+                if let recovery = state.recoveryTitle {
+                    Button(recovery) { inputs.onRecover(button.index) }
+                        .buttonStyle(PhoneArtifactButtonStyle(primary: false))
+                }
             }
         }
     }
