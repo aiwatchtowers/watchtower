@@ -35,7 +35,9 @@ enum MultiFolderShotFixtures {
             shot("feed-parent", width: 600) { MultiFolderFeedParent() },
             shot("strip-child", width: 760) { MultiFolderStripChild() },
             shot("board-card-folder", width: 380) { MultiFolderBoardCards() },
-            shot("message-in-prompt", width: 760) { MultiFolderMessageInPrompt() }
+            shot("message-in-prompt", width: 760) { MultiFolderMessageInPrompt() },
+            shot("workchat-waiting-terminal", width: 600) { WorkchatStartShot(phase: .waitingInTerminal) },
+            shot("workchat-starting", width: 600) { WorkchatStartShot(phase: .starting) }
         ]
     }
 
@@ -679,6 +681,29 @@ private struct MultiFolderMessageInPrompt: View {
                 .padding(.horizontal, Spacing.medium)
                 .frame(minHeight: 36)
                 SessionPromptNoticeBar(offersDismiss: false, showInTerminal: {}, dismiss: {})
+            }
+        }
+        .detailBackground()
+    }
+}
+
+/// A Workchat over a session that is not up yet (#2465): the terminal-waiting
+/// bar over an empty feed, or Starting… where the composer goes.
+private struct WorkchatStartShot: View {
+    let phase: WorkchatStartPresentation.Phase
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkchatStartNotice(phase: phase) {}
+            SessionChatEmptyView().frame(height: 140)
+            if phase == .starting {
+                Divider()
+                Text(WorkchatStartPresentation.startingLine)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Spacing.large)
+                    .padding(.vertical, Spacing.cozy)
             }
         }
         .detailBackground()
