@@ -76,6 +76,19 @@ struct SessionChatView: View {
         return WorkchatLivePresentation.busy(vm.sessionState(session))
     }
 
+    /// What the root feed's 3 s follow and the subagent views (their
+    /// follow, working line and "Running") are given (#2465, `follows`).
+    private var activity: (rootFeed: Bool, subagents: Bool) {
+        Self.follows(busy: isActive, phase: startPhase)
+    }
+
+    /// What keeps polling: the root feed also while the terminal may wait;
+    /// the subagent views (their follow, the working line, "Running") only
+    /// while the session is busy.
+    static func follows(busy: Bool, phase: WorkchatStartPresentation.Phase) -> (rootFeed: Bool, subagents: Bool) {
+        (WorkchatStartPresentation.followsFeed(busy: busy, phase: phase), busy)
+    }
+
     private var stateKind: SessionSwitcherPresentation.State.Kind? {
         vm.session(sessionID, projectID: projectID).map { vm.sessionState($0).kind }
     }
@@ -97,11 +110,24 @@ struct SessionChatView: View {
         vm.session(sessionID, projectID: projectID) != nil && !composerShown
     }
 
+    /// Where the session stands before its agent is up (#2465): Starting…
+    /// (no run takes a line yet), the terminal maybe waiting, or ready.
+    private var startPhase: WorkchatStartPresentation.Phase {
+        vm.workchatStartPhase(sessionID: sessionID, projectID: projectID, feed: store.entries)
+    }
+
     /// The line where the composer would be once it is gone: a kind this
-    /// build does not know says so (never the finished line, A7b); a known
-    /// session that ended keeps its history readable; nil otherwise.
-    static func endedLine(kind: TerminalSession.Kind?, finishedShown: Bool) -> String? {
+    /// build does not know says so (never the finished line, A7b); a launch
+    /// refused, failed or ended with a non-zero code gives the terminal
+    /// pane's line (#2465, `WorkbenchesViewModel.launchProblem`);
+    /// a session still starting says so; a known session that ended keeps
+    /// its history readable; nil otherwise.
+    static func endedLine(
+        kind: TerminalSession.Kind?, finishedShown: Bool, starting: Bool = false, launchRefusal: String? = nil
+    ) -> String? {
         if let unsupported = kind?.unsupportedMessage { return unsupported }
+        if let launchRefusal { return launchRefusal }
+        if starting { return WorkchatStartPresentation.startingLine }
         return finishedShown ? finishedLine : nil
     }
 
@@ -141,7 +167,11 @@ struct SessionChatView: View {
             hasEarlierPage: store.hasEarlierPage)
         // An empty pane whose read failed shows the centred error block instead of a bar.
         let errorBlock = emptyShown && (store.error != nil || store.runnerMissing)
+        let phase = startPhase
         return VStack(spacing: 0) {
+            if path.isRoot {
+                WorkchatStartNotice(phase: phase, showInTerminal: showInTerminal)
+            }
             if errorBlock {
                 EmptyView()
             } else if store.runnerMissing {
@@ -161,8 +191,11 @@ struct SessionChatView: View {
             } else {
                 feed
             }
-            let ended = path.isRoot ? Self.endedLine(kind: vm.session(sessionID, projectID: projectID)?.kind,
-                                                     finishedShown: finishedShown) : nil
+            let ended = path.isRoot ? Self.endedLine(
+                kind: vm.session(sessionID, projectID: projectID)?.kind, finishedShown: finishedShown,
+                starting: phase == .starting,
+                launchRefusal: composerShown ? nil : vm.launchProblem(sessionID: sessionID, projectID: projectID)
+            ) : nil
             if let ended {
                 // No composer and no Stop once the session ended, or for a
                 // kind this build does not know (A7b).
@@ -224,9 +257,9 @@ struct SessionChatView: View {
         }
         // The main feed is polled only while it is on screen: an open
         // subagent stops it, and back at the root it is read once.
-        .task(id: MainFollowKey(state: stateKind, root: path.isRoot)) {
+        .task(id: MainFollowKey(state: stateKind, root: path.isRoot, waiting: startPhase == .waitingInTerminal)) {
             guard path.isRoot else { return }
-            await store.follow(isActive: { isActive }, isOnScreen: { vm.isTabOnScreen() })
+            await store.follow(isActive: { activity.rootFeed }, isOnScreen: { vm.isTabOnScreen() })
         }
         // The app's visibility hub (#731): back on screen after a skipped
         // read, the feed is read at once. Bound to the pane's lifetime.
@@ -250,9 +283,13 @@ struct SessionChatView: View {
         }
     }
 
-    private struct MainFollowKey: Hashable {
+    /// The root follow restarts on a new state, the root, or the
+    /// terminal-waiting notice appearing (#2465): a state that stays the
+    /// same across a resume (an open ask) still starts the follow.
+    struct MainFollowKey: Hashable {
         let state: SessionSwitcherPresentation.State.Kind?
         let root: Bool
+        let waiting: Bool
     }
 
     /// Back on screen or a new session state: the open subagent is read again.
@@ -310,6 +347,7 @@ struct SessionChatView: View {
                          // An approval (its card, or the state before the card is read) hides the step only.
                          activityHidden: activityHidden,
                          stateAt: SessionFeedEntry.parseDate(vm.sessionStatuses[sessionID]?.at),
+                         verb: store.spinnerVerb,
                          done: done, paneKey: paneKey, memory: vm.paneMemory,
                          feedLoaded: store.feedLoaded, feedError: store.error,
                          onRetry: { Task { await store.poller.refresh() } },
@@ -332,7 +370,7 @@ struct SessionChatView: View {
                 paneKey: "session-\(sessionID)/\(subagent.toolUseID)",
                 memory: vm.paneMemory,
                 status: { currentSubagentStatus(subagent) },
-                isActive: { isActive },
+                isActive: { activity.subagents },
                 isOnScreen: { vm.isTabOnScreen() },
                 onOpenSubagent: { path.push($0) },
                 highlights: highlightHandlers(),
@@ -409,7 +447,7 @@ struct SessionChatView: View {
     /// the marker, is not read while a subagent is open.
     private func statusLabel(_ subagent: SessionFeedSubagent) -> String? {
         switch subagent.status {
-        case "running": isActive ? "Running" : nil
+        case "running": activity.subagents ? "Running" : nil
         case "finished": "Finished"
         default: nil
         }

@@ -17,6 +17,8 @@ struct WorkchatLiveLine: View {
     /// reads the real snapshot.
     var activityHidden = false
     let stateAt: Date?
+    /// Claude Code's spinner word for this turn (`SessionFeedStore.spinnerVerb`); nil says "Working…".
+    var verb: String?
     /// The finished subagents of this pane, ordered (`WorkchatLivePresentation.done(from:)`).
     var done: [SessionFeedSubagent] = []
     /// The pane's key in `memory` (`"session-<id>"`, `"session-<id>/<toolUseID>"`).
@@ -44,7 +46,7 @@ struct WorkchatLiveLine: View {
             let stepsOpen = memory.stepsOpen(paneKey)
             let row = WorkchatLivePresentation.row(snapshot: snapshot, error: error, loaded: loaded, working: working,
                                                    stateAt: stateAt, now: now, done: done, activityHidden: activityHidden,
-                                                   stepsOpen: stepsOpen)
+                                                   stepsOpen: stepsOpen, verb: verb)
             // A permission card hides the steps: the slot gets no snapshot then.
             let steps = WorkchatLivePresentation.stepsSlot(snapshot: activityHidden ? nil : snapshot, error: error,
                                                            working: working, now: now)
@@ -120,6 +122,7 @@ struct WorkchatLiveLine: View {
                 .truncationMode(row.stepSummary == nil ? .middle : .tail)
                 .fixedSize(horizontal: row.stepSummary != nil, vertical: false)
                 .help(row.text)
+                .accessibilityLabel(WorkchatLivePresentation.textLabel(row, verb: verb))
             if let step = row.stepSummary {
                 Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
                 ProgressView().controlSize(.mini)

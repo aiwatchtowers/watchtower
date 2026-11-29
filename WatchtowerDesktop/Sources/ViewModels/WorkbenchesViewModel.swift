@@ -140,9 +140,14 @@ final class WorkbenchesViewModel {
     /// AppState wires its own; nil = a strip without it.
     @ObservationIgnored weak var watchman: WatchmanCenter?
 
+    /// A session's row on any workbench, from the loaded lists.
+    func terminalSession(id: Int64) -> TerminalSession? {
+        terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }
+    }
+
     /// A session's title on any workbench (the Watchman arm sheet's list).
     func sessionTitle(_ id: Int64) -> String? {
-        terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }?.title
+        terminalSession(id: id)?.title
     }
     /// The Analytics pane's period per workbench (7 days until picked).
     var analyticsPeriod: [Int64: AgentAnalyticsCenter.Period] = [:]
@@ -414,6 +419,16 @@ final class WorkbenchesViewModel {
     /// makes the worktree: the pane shows "Starting…" instead of a Resume
     /// button until the launch.
     var preparingSessions: Set<Int64> = []
+    /// New rows whose first placement recorded the workbench's preferred
+    /// mode (#2465): a later placement of a start no longer the latest
+    /// switch leaves the row's mode to the owner.
+    @ObservationIgnored var freshModeRecorded: Set<Int64> = []
+    /// An owner's choice of mode (Open in Terminal / Open in Workchat, the
+    /// strip over a report) waiting for its open's placement, by workbench
+    /// (#2465): `placeInLayout` makes it the preferred mode in the same
+    /// write that puts exactly that pane on screen under the open's ticket.
+    struct ModeChoice { let ticket: Int; let sessionID: Int64; let workchat: Bool }
+    @ObservationIgnored var pendingModeChoice: [Int64: ModeChoice] = [:]
     /// Set (by AppState): new workbench agent sessions start in Go —
     /// `workbench session start`, then the pane attaches to the run Go
     /// launched (Go hub 3 Task 8, `startInGo`). Unset (no CLI), the Swift

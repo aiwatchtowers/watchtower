@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one Claude Code or Codex conversation in an embedded terminal in a workbench folder. Use this page to read a session's state at a glance, and to start, resume and clear sessions.
+A session is one Claude Code or Codex conversation in an embedded terminal in a workbench folder. This page covers its states and starting, resuming and clearing sessions.
 
 ## Why use it
 
@@ -45,11 +45,11 @@ A caption under the session name says what the agent does. When several apply, t
 | **Idle** | grey | The turn is over; the agent waits for you. |
 | **Running** / **Not running** | green / grey | No state reported yet, or not started. |
 
-A ring instead of a filled dot means the session is not running: blue is finished, orange still has a question, purple still has checks or reviews for you. A state from before an exit, a Restart or a Watchtower restart is never shown.
+A ring instead of a filled dot means not running: blue is finished, orange still has a question, purple still has checks or reviews for you. A state from before an exit, a Restart or a Watchtower restart is never shown.
 
-Two limits: interrupting the agent (Esc, Ctrl+C) reports nothing, so it keeps saying "Working" until your next prompt; and only sessions started in Watchtower's workbench terminal report a state.
+Two limits: an interrupt (Esc, Ctrl+C) reports nothing, so it keeps saying "Working" until your next prompt; and only sessions started in Watchtower's workbench terminal report a state.
 
-After 30 minutes without news from a helper, Watchtower asks Claude Code every 30 minutes whether the session still works, and shows **Idle** on a no or after two failed checks.
+After 30 minutes without news from a helper, Watchtower asks Claude Code every 30 minutes if the session still works; a no or two failed checks show **Idle**.
 
 ### Where the agent works
 
@@ -59,7 +59,7 @@ A line under the caption shows where the agent works, such as **main folder · m
 
 A workbench automation can start an agent session, such as for a review round. It shows in SESSIONS titled "⚙ <name> · run #N" and starts in the background without taking the page. You can watch, type into, stop or resume it.
 
-The run waits until the session finishes. If you stop it or it exits, the run goes on, knowing it stopped. If Watchtower was not open when the automation asked, the session starts the next time it is.
+The run waits until the session finishes. If you stop it or it exits, the run goes on, knowing it stopped. If Watchtower was closed when the automation asked, the session starts at its next launch.
 
 ## Using it
 
@@ -104,7 +104,7 @@ action: hotkey:go-to
 
 - ⌘1…⌘9 open the first nine sessions of the list.
 - **Go to…** (⌘K on the Workbench tab) searches every workbench and session by name. Type `#` and a target number to find the session on that target.
-- The workbench name at the top of the panel is a switcher with **Find workbench**. Each row shows the new agent comments on open targets, the blocked targets and how many sessions are working now; with none working, how long ago a session was last active. ⌘[ goes back to the workbench list.
+- The workbench name at the top of the panel is a switcher with **Find workbench**. Each row shows new agent comments on open targets, blocked targets and how many sessions work now, or with none, when one was last active. ⌘[ goes back to the workbench list.
 - ⌥⌘S hides and shows the sessions panel.
 
 ### Tidy up the list
@@ -121,9 +121,9 @@ action: nav:projects
 
 - A session finished with no open ask moves into **▸ N finished** at the bottom, newest first. The group remembers if it is open; a session you look at never jumps.
 - Drag a session to reorder it; right-click for **Rename…** and **Delete…**.
-- Right-click an agent session, **Session Target**, to pick the target its progress counts; **None — Count What It Touched** resets it.
+- Right-click an agent session, **Session Target**, to pick the target its progress counts; **None — Count What It Touched** resets it. When the agent links it to a target, an automatically named session takes the target's name; a name you gave it stays.
 - Hover a **Ready to check** session for **Review Branch**, which opens its [Branch review](diff-review.md); the right-click menu has it for every session.
-- Hover a session that is finished, idle, failed or not running to get a **✕**. One click deletes it without a dialog. Any other session needs **Delete…**.
+- Hover a finished, idle, failed or not running session for a **✕** that deletes it in one click, no dialog; any other needs **Delete…**.
 - After a delete, **Undo** in the bar brings it back with its report, target links and asks for about five seconds. Then its merged or pushed worktrees and branches go in the background; one left **Not fully cleaned** stays listed ([details](worktrees-and-cleanup.md#what-a-delete-cleans-up)).
 - Quitting before the bar goes away deletes at the next launch; a busy database can hold the quit a few seconds ("Finishing session deletes…").
 

@@ -8,6 +8,17 @@ package enum WorkchatLivePresentation {
     package static let agentsHelp = "Show running agents"
     package static let unknownAgents = "Agent status unavailable"
     package static let working = "Working…"
+    /// VoiceOver's reading of the line's text: "Working: Pondering…" when it
+    /// shows Claude Code's spinner word `verb` (the word alone says nothing), else the text.
+    package static func textLabel(_ row: Row, verb: String?) -> String {
+        guard let verb, row.text == verb else { return row.text }
+        return "Working: \(verb)"
+    }
+    /// The line can show the spinner word for this snapshot: the turn runs
+    /// with no open or last tool and no steps, so `Working…` would show.
+    package static func showsVerb(_ snapshot: SessionFeedLive) -> Bool {
+        snapshot.turnActive && snapshot.current?.startedAt == nil && snapshot.latest == nil && snapshot.steps.isEmpty
+    }
     package static let loading = "Loading activity…"
     package static let unavailable = "Activity unavailable"
     // The 👥 list (#2065 spec §2).
@@ -104,7 +115,8 @@ package enum WorkchatLivePresentation {
         now: Date,
         done: [SessionFeedSubagent] = [],
         activityHidden: Bool = false,
-        stepsOpen: Bool = false
+        stepsOpen: Bool = false,
+        verb: String? = nil
     ) -> Row? {
         guard working else {
             // Idle or ended: only the 👥 button, and only with finished agents to list.
@@ -118,7 +130,7 @@ package enum WorkchatLivePresentation {
             let doneIDs = Set(done.map(\.toolUseID))
             counted?.agents.removeAll { doneIDs.contains($0.id) }
         }
-        var result = workingRow(snapshot: counted, error: error, loaded: loaded, stateAt: stateAt, now: now)
+        var result = workingRow(snapshot: counted, error: error, loaded: loaded, stateAt: stateAt, now: now, verb: verb)
         let unknown = result.agentsBadge == "?"
         if result.agentsBadge == nil, !done.isEmpty {
             result.agentsBadge = String(done.count)
@@ -197,7 +209,8 @@ package enum WorkchatLivePresentation {
         error: String?,
         loaded: Bool,
         stateAt: Date?,
-        now: Date
+        now: Date,
+        verb: String?
     ) -> Row {
         let stale = snapshot?.observedAt.map { now.timeIntervalSince($0) >= staleAfter } ?? false
         if error != nil || stale || (loaded && (snapshot == nil || snapshot?.observedAt == nil)) {
@@ -216,7 +229,9 @@ package enum WorkchatLivePresentation {
         let unknown = snapshot.agentsState != "known" || active.contains { $0.ref.status != "running" }
         let count = active.count + snapshot.agentsMore
         let badge = unknown ? "?" : (count > 0 ? String(count) : nil)
-        var result = Row(symbol: "ellipsis", text: workingText(snapshot), elapsed: elapsed(from: snapshot.turnAt ?? stateAt, now: now),
+        // Claude Code's spinner word (`ClaudeSpinnerVerb`) while the turn runs, else "Working…".
+        let word = snapshot.turnActive ? verb : nil
+        var result = Row(symbol: "ellipsis", text: word ?? working, elapsed: elapsed(from: snapshot.turnAt ?? stateAt, now: now),
                          agentsBadge: badge, warning: false, pulse: false, retry: false, agentsEnabled: badge != nil)
         if snapshot.turnActive, let current = snapshot.current, current.startedAt != nil {
             result.symbol = WorkchatActivityPresenter.symbol(for: current.tool)
@@ -229,7 +244,6 @@ package enum WorkchatLivePresentation {
         }
         return result
     }
-    private static func workingText(_ snapshot: SessionFeedLive) -> String { working }
     package static func agentsTitle(count: Int) -> String { "Running agents · \(count)" }
     /// The 👥 button's help and accessibility label, naming its count; nil without a button.
     package static func agentsLabel(_ row: Row) -> String? {

@@ -755,16 +755,17 @@ var beforeInsert func()
 // and the parent (gone: not_found; another workbench's: not_same_workbench).
 func (s *newStart) insert(ctx context.Context) error {
 	n := db.NewTerminalSession{WorkbenchID: s.wb.id, Kind: string(s.agent), FolderPath: s.wb.folder,
-		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
+		Title: db.ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
 	if s.target != nil {
 		n.TargetID = s.target.id
-		n.Title = strings.TrimSpace(s.target.text)
-		if n.Title == "" {
-			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
-		}
+		n.Title = db.TargetSessionTitle(s.target.id, s.target.text)
+		n.TitleTargetID = s.target.id
 	}
+	// An explicit title overrides the target's name and is not derived from
+	// it (the Desktop's Work on It sends none for the target's own name).
 	if s.title != "" {
 		n.Title = s.title
+		n.TitleTargetID = 0
 	}
 	n.AutomationRunID = s.automationRun
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
@@ -1386,12 +1387,6 @@ func WorkOnPrompt(targetID int64, isGroup, skillKnowsGroups bool) string {
 		noun = "group"
 	}
 	return "Work on " + noun + " #" + strconv.FormatInt(targetID, 10) + " using the " + devpack.WorkbenchSkillName + " skill."
-}
-
-// ProvisionalTitle is TerminalSessionNaming.provisional: "New session ·
-// HH:MM" in local time, until the AI title replaces it.
-func ProvisionalTitle(now time.Time) string {
-	return "New session · " + now.Local().Format("15:04")
 }
 
 // Slug is SessionStartPlacement.slug: `<target id>-<words>` (the target's

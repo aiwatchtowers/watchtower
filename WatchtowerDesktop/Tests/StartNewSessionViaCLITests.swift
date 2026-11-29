@@ -130,6 +130,92 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertNil(vm.sessionErrors[projectID])
     }
 
+    /// #2465: the Terminal | Workchat switch works while the session is
+    /// Starting…, and the launch's second placement keeps the mode chosen
+    /// meanwhile — it never records Terminal over it or swaps the pane back.
+    func testModeSwitchedWhileStartingSurvivesTheLaunch() async throws {
+        onSleep = { [weak self] id, n in
+            guard let self, n == 1 else { return }
+            vm.toggleMode(sessionID: id, projectID: projectID)
+            launchRun(row: id)
+        }
+        await vm.newSession(projectID: projectID, agent: .claude)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        let layout = vm.layout(projectID: projectID)
+        XCTAssertEqual(layout.visiblePanes, [.sessionChat(id)], "the Workchat chosen while starting stays on screen")
+        XCTAssertTrue(layout.workchatSessions.contains(id), "and stays the session's mode")
+        XCTAssertTrue(layout.prefersWorkchat, "an explicit choice is the mode the next new session opens in")
+    }
+
+    /// #2465: with Workchat chosen last, a new session opens in its Workchat
+    /// from its first placement (Starting…) on, and stays there after the launch.
+    func testNewSessionOpensInTheModeLastChosen() async throws {
+        var layout = vm.layout(projectID: projectID)
+        layout.chooseMode(true, sessionID: 9_999)
+        vm.setLayout(layout, projectID: projectID)
+        var shownWhileStarting: [WorkspacePane] = []
+        onSleep = { [weak self] id, n in
+            guard let self, n == 1 else { return }
+            shownWhileStarting = vm.layout(projectID: projectID).visiblePanes
+            XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .starting)
+            launchRun(row: id)
+        }
+        await vm.newSession(projectID: projectID, agent: .claude)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        XCTAssertEqual(shownWhileStarting, [.sessionChat(id)], "Workchat while Starting…")
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionChat(id)])
+        XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .waitingInTerminal,
+                       "live, no hook yet: the terminal may wait for an answer")
+        XCTAssertFalse(vm.freshModeRecorded.contains(id), "the start's bookkeeping ends with it (Go path)")
+    }
+
+    /// #2465 (codex P1): a new session that opens straight into Workchat and
+    /// whose launch Go refused shows the refusal where the composer goes —
+    /// the terminal pane's own line — never "Session finished".
+    func testARefusedLaunchShowsItsReasonInTheWorkchat() async throws {
+        var layout = vm.layout(projectID: projectID)
+        layout.chooseMode(true, sessionID: 9_999)
+        vm.setLayout(layout, projectID: projectID)
+        onSleep = { [weak self] id, n in if n == 1 { await self?.recordOnRow(id, failure: "launch refused: no shell") } }
+        await vm.newSession(projectID: projectID, agent: .claude)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionChat(id)])
+        let line = "[Watchtower] launch refused: no shell"
+        XCTAssertEqual(center.states[id], .unavailable(line))
+        XCTAssertEqual(vm.launchProblem(sessionID: id, projectID: projectID), line)
+        XCTAssertEqual(SessionChatView.endedLine(kind: .claude, finishedShown: true,
+                                                 launchRefusal: vm.launchProblem(sessionID: id, projectID: projectID)), line)
+        XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .none, "no start notice over it")
+    }
+
+    /// #2465: an automation's session() places no pane (no switch) but its
+    /// row still opens in the mode last chosen; a mode the owner picks for
+    /// it meanwhile is never overwritten by the start's later placement.
+    func testAStartWithNoSwitchRecordsThePreferredModeOnce() async throws {
+        var layout = vm.layout(projectID: projectID)
+        layout.chooseMode(true, sessionID: 9_999)
+        vm.setLayout(layout, projectID: projectID)
+        onSleep = { [weak self] id, n in
+            guard let self, n == 1 else { return }
+            XCTAssertTrue(vm.layout(projectID: projectID).workchatSessions.contains(id), "recorded at its first placement")
+            var picked = vm.layout(projectID: projectID)
+            picked.setMode(false, sessionID: id) // the owner's Open in Terminal while it starts
+            vm.setLayout(picked, projectID: projectID)
+            launchRun(row: id)
+        }
+        let run = try await automationRun()
+        let request = PendingSessionRequest(stepID: 1, runID: run, automationID: 3, projectID: projectID,
+                                            automationName: "Sweep", prompt: "sweep", title: "Sweep", agent: .claude)
+        _ = try await vm.startAutomationSession(request)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        XCTAssertFalse(vm.layout(projectID: projectID).showsSession(id), "no pane for a start with no switch")
+        XCTAssertFalse(vm.layout(projectID: projectID).workchatSessions.contains(id), "the owner's pick stays")
+    }
+
     func testPlaceOverrideIsPassed() async throws {
         for choice in [WorktreeChoice.folder, .worktree, .auto] {
             await vm.newSession(projectID: projectID, agent: .codex, worktree: choice)
@@ -348,8 +434,27 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(older, SessionStartResult(sessionID: 7, state: "starting", folderPath: "/tmp/acme", worktreeBranch: ""))
     }
 
+    /// Board #2464: a stale card text (the target renamed after the board
+    /// loaded) does not name the session: it takes the freshly read target's
+    /// name, recorded as derived from the target.
+    func testWorkOnWithAStaleCardTextTakesTheTargetsName() async throws {
+        let workbench = projectID
+        let targetID = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: workbench, text: "Ship it") }
+        await vm.workOn(targetID: targetID, targetText: "Old card text", projectID: projectID, agent: .claude)
+
+        XCTAssertNil(Self.value(of: "--title", in: try XCTUnwrap(startCalls.first)))
+        let stored = try await pool.read { db in
+            try Row.fetchOne(db, sql: "SELECT title, title_target_id FROM terminal_sessions WHERE target_id = ?",
+                             arguments: [targetID])
+        }
+        XCTAssertEqual(stored?["title"], "Ship it")
+        XCTAssertEqual(stored?["title_target_id"], targetID)
+    }
+
     /// Work on It, a session() step and a start with a first prompt: the
     /// target, the title and the run go on argv, the prompt on stdin only.
+    /// Work on It sends no title: the target's own name is Go's to derive
+    /// and record (board #2464).
     func testTargetBriefAndAutomationRunAreHandedToGo() async throws {
         let workbench = projectID
         let targetID = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: workbench, text: "Ship it") }
@@ -363,7 +468,7 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(startCalls.count, 2)
         let work = startCalls[0]
         XCTAssertEqual(Self.value(of: "--target", in: work), String(targetID))
-        XCTAssertEqual(Self.value(of: "--title", in: work), "Ship it")
+        XCTAssertNil(Self.value(of: "--title", in: work))
         XCTAssertTrue(work.contains("--brief-stdin"), "the work-on prompt goes on stdin")
         let step = startCalls[1]
         XCTAssertEqual(Self.value(of: "--automation-run", in: step), String(run))

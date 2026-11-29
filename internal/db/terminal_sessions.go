@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -50,6 +52,7 @@ type TerminalSession struct {
 	Kind            string
 	Title           string
 	TitleSource     string
+	TargetID        sql.NullInt64 // target_id: the target the session is bound to; NULL = none
 	FolderPath      string
 	ClaudeSessionID sql.NullString // the agent's own session id (Claude Code or Codex); NULL on a codex row until its first SessionStart
 	TranscriptPath  sql.NullString // agent_transcript_path; GetTerminalSession leaves it unread (sessionagent.LoadSession, TerminalTranscriptPath)
@@ -126,13 +129,13 @@ func (db *DB) GetTerminalSession(id int64) (*TerminalSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = db.QueryRow(`SELECT id, project_id, kind, title, title_source, folder_path, claude_session_id,
+	err = db.QueryRow(`SELECT id, project_id, kind, title, title_source, target_id, folder_path, claude_session_id,
 		agent_state, agent_state_at, agent_failed_at, agent_error, finished_at IS NOT NULL,
 		agent_turn_end, agent_tool_run, agent_background, agent_background_at, worktree_branch,
 		CASE WHEN chat_question IS NULL THEN '' ELSE COALESCE(chat_question_at, '') END,
 		automation_run_id, `+links+`
 		FROM terminal_sessions WHERE id = ?`, id).
-		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.FolderPath, &s.ClaudeSessionID,
+		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.TargetID, &s.FolderPath, &s.ClaudeSessionID,
 			&s.AgentState, &stateAt, &failedAt, &agentError, &s.Finished, &s.TurnEnd, &s.ToolRun,
 			&s.Background, &backgroundAt, &s.WorktreeBranch, &s.ChatQuestionAt, &s.AutomationRunID,
 			&s.WorkbenchFolderID, &s.ParentSessionID)
@@ -303,11 +306,50 @@ func parsedStampOrZero(stamp sql.NullString) time.Time {
 	return at
 }
 
-// SetTerminalSessionAITitle stores an AI title only over a provisional one:
-// an owner rename ('user') and an earlier AI title ('ai') are kept.
+// provisionalTitlePrefix starts every provisional title (ProvisionalTitle).
+const provisionalTitlePrefix = "New session · "
+
+// ProvisionalTitle is TerminalSessionNaming.provisional: "New session ·
+// HH:MM" in local time, until the AI title or a target's name replaces it.
+func ProvisionalTitle(now time.Time) string {
+	return provisionalTitlePrefix + now.Local().Format("15:04")
+}
+
+// IsProvisionalTitle reports whether title has ProvisionalTitle's exact
+// shape, "New session · " and two-digit HH:MM.
+func IsProvisionalTitle(title string) bool {
+	hm, ok := strings.CutPrefix(title, provisionalTitlePrefix)
+	if !ok || len(hm) != 5 || hm[2] != ':' {
+		return false
+	}
+	for i, c := range []byte(hm) {
+		if i != 2 && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// TargetSessionTitle is the title of a session bound to target targetID
+// whose text is text: the trimmed text, or "Target #<id>" when it is empty.
+// A start with a target and a later binding (SetSessionTarget) both name the
+// session with it.
+func TargetSessionTitle(targetID int64, text string) string {
+	if t := strings.TrimSpace(text); t != "" {
+		return t
+	}
+	return "Target #" + strconv.FormatInt(targetID, 10)
+}
+
+// SetTerminalSessionAITitle stores an AI title (clearing title_target_id)
+// only over a provisional one of a session bound to no target: an owner rename ('user'), an earlier AI
+// title ('ai') and a target-bound session's target name are kept. The
+// target_id check is what makes a binding that lands while the title's LLM
+// call runs win over it (SetSessionTarget names the session after the
+// target).
 func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
-	res, err := db.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'ai'
-		WHERE id = ? AND title_source = 'auto'`, title, id)
+	res, err := db.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'ai', title_target_id = NULL
+		WHERE id = ? AND title_source = 'auto' AND target_id IS NULL`, title, id)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d title: %w", id, err)
 	}
@@ -1043,6 +1085,9 @@ type NewTerminalSession struct {
 	// (00209); ParentSessionID the session starting it as a sub-session.
 	WorkbenchFolderID int64
 	ParentSessionID   int64
+	// TitleTargetID is the target Title was derived from (title_target_id,
+	// 00213); 0 = NULL, a title not derived from a target.
+	TitleTargetID int64
 }
 
 // CreateTerminalSession inserts a new session row with the same columns as
@@ -1069,11 +1114,11 @@ type contextExecer interface {
 func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSession) (int64, error) {
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions
 		(project_id, kind, title, target_id, folder_path, claude_session_id,
-		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id, title_target_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.ClaudeSessionID),
 		sessionNullText(n.WorktreeBranch), sessionNullText(n.WorktreeBase), sessionNullID(n.AutomationRunID),
-		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID))
+		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID), sessionNullID(n.TitleTargetID))
 	if err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}

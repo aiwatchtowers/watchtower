@@ -311,6 +311,10 @@ extension WorkbenchesViewModel {
     /// any agent is reopened, else a default-agent one starts. The menu's
     /// "Work on It with …" passes its agent: only a session of that agent is
     /// reopened, else one of it starts.
+    ///
+    /// `targetText` is the card's text, which can be stale: the session is
+    /// named after the freshly read target instead, and the name is recorded
+    /// as derived from it (board #2464).
     func workOn(
         targetID: Int64,
         targetText: String,
@@ -323,7 +327,7 @@ extension WorkbenchesViewModel {
         // second press while this target's start runs (`inProgress`) is
         // dropped silently, as a double click.
         guard let row = try? await startTarget(
-            targetID, title: targetText, prompt: nil, mode: .openExisting, placement: placement,
+            targetID, title: nil, prompt: nil, mode: .openExisting, placement: placement,
             askedIn: projectID ?? selectedWorkbenchID, agent: agent, worktree: worktree
         ) else { return }
         await markInProgressOnWorkOn(targetID, session: row)
@@ -495,6 +499,9 @@ extension WorkbenchesViewModel {
         }
         let agent = agent ?? currentDefaultAgent()
         let text = (title ?? found.target.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        // No title (Work on It), or one that is the target's own name, is no
+        // title of the caller's: Go derives the name and records it.
+        let fromTarget = title == nil || text == found.target.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A blank brief is no brief: the work-on prompt goes instead.
         let given = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let brief = given.isEmpty
@@ -504,7 +511,7 @@ extension WorkbenchesViewModel {
             .init(projectID: found.project.id, kind: TerminalSession.Kind(agent),
                   title: text.isEmpty ? "Target #\(targetID)" : text,
                   targetID: targetID, folderPath: found.project.folderPath,
-                  claudeSessionID: Self.newSessionID(for: agent)),
+                  claudeSessionID: Self.newSessionID(for: agent), titleFromTarget: fromTarget),
             prompt: planFirst ? "\(brief) \(TerminalLaunch.planFirstSuffix)" : brief,
             placement: placement,
             ticket: ticket,
@@ -624,7 +631,7 @@ extension WorkbenchesViewModel {
         if session.kind.isUnsupported {
             await hostReattach?.value
             if refusedAsUnsupported(session) {
-                placeInLayout(session, fresh: false, placement: placement, ticket: ticket)
+                placeInLayout(session, newRow: false, placement: placement, ticket: ticket)
                 throw TargetStartError.unsupportedAgent(session.kind.rawValue)
             }
         }
@@ -643,7 +650,7 @@ extension WorkbenchesViewModel {
         // A new row whose start is still placing it launches from that start,
         // in its own place, never from here in the folder.
         if preparingSessions.contains(session.id) {
-            placeInLayout(session, fresh: false, placement: placement, ticket: ticket)
+            placeInLayout(session, newRow: false, placement: placement, ticket: ticket)
             if checkLaunch { throw TargetStartError.inProgress }
             return session
         }
@@ -691,6 +698,10 @@ extension WorkbenchesViewModel {
             return
         }
         clearSwitchError(projectID: session.projectID, ticket: ticket)
+        // Starting… until the launch returns (#2465): the Workchat says so
+        // instead of the finished line, and a click launches nothing meanwhile.
+        preparingSessions.insert(session.id)
+        defer { preparingSessions.remove(session.id) }
         // A running process would keep its old id: `start` skips a running row.
         await terminalCenter?.close(sessionID: session.id)
         // A live run the host still holds for the row would run beside the
@@ -775,11 +786,35 @@ extension WorkbenchesViewModel {
         codeFiles.stopWatchingFolders()
     }
 
-    /// Asks for an AI title for every live session that still needs one.
+    /// Asks for an AI title for every live session that still needs one,
+    /// then shows the titles Go wrote since the lists loaded.
     func refreshTitles() async {
-        guard let center = terminalCenter else { return }
-        for id in center.liveIDs.sorted() {
-            await refreshTitle(sessionID: id)
+        if let center = terminalCenter {
+            for id in center.liveIDs.sorted() {
+                await refreshTitle(sessionID: id)
+            }
+        }
+        await reloadChangedTitles()
+    }
+
+    /// Reloads each loaded workbench list whose stored session titles differ
+    /// from the shown ones, running or not — a session bound to a target
+    /// later is named after it by Go (board #2464). One read per poll; a list
+    /// with nothing changed is not read again.
+    func reloadChangedTitles() async {
+        let shown = terminalSessions.mapValues { rows in rows.map { ($0.id, $0.title) } }
+        let ids = shown.values.flatMap { $0.map(\.0) }
+        guard !ids.isEmpty else { return }
+        let stored: [Int64: String]
+        do {
+            stored = try await dbPool.read { try TerminalSessionQueries.titles($0, ids: ids) }
+        } catch {
+            NSLog("WorkbenchesViewModel: could not read session titles: %@", error.localizedDescription)
+            return
+        }
+        for (projectID, rows) in shown.sorted(by: { $0.key < $1.key })
+        where rows.contains(where: { id, title in stored[id].map { $0 != title } ?? false }) {
+            await loadSessions(projectID: projectID)
         }
     }
 
@@ -994,6 +1029,7 @@ extension WorkbenchesViewModel {
         defer {
             startingRows[id] = nil
             preparingSessions.remove(id)
+            freshModeRecorded.remove(id)
         }
         var setup: String?
         // Go's starts of this workbench in other processes take the same
@@ -1003,7 +1039,7 @@ extension WorkbenchesViewModel {
         if let placing {
             startingRows[id] = row
             preparingSessions.insert(id)
-            placeInLayout(row, fresh: true, placement: placement, ticket: ticket)
+            placeInLayout(row, newRow: true, placement: placement, ticket: ticket)
             await loadSessions(projectID: row.projectID)
             lock = await PlacementLock.acquire(
                 path: GoSessionStartContract.lockPath(databasePath: dbPool.path, workbenchID: placing.project.id),
@@ -1019,7 +1055,7 @@ extension WorkbenchesViewModel {
             // Deleted while its place was decided: it never launches.
             if await wasDeleted(id) { throw TargetStartError.failed(Self.deletedBeforeStart(id)) }
         }
-        await activate(row, fresh: true, prompt: prompt, placement: placement, ticket: ticket, setup: setup)
+        await activate(row, fresh: true, prompt: prompt, placement: placement, ticket: ticket, setup: setup, newRow: true)
         if lock != nil {
             await waitUntilListed(row.id)
             lock?.release()
@@ -1135,7 +1171,8 @@ extension WorkbenchesViewModel {
         goStartSerials[projectID, default: 0] += 1
         let serial = goStartSerials[projectID] ?? 0
         let request = SessionStartRequest(
-            workbenchID: projectID, targetID: new.targetID, agent: agent, place: choice, title: new.title,
+            workbenchID: projectID, targetID: new.targetID, agent: agent, place: choice,
+            title: new.titleFromTarget ? nil : new.title,
             brief: prompt, automationRunID: new.automationRunID, folderID: folder.id
         )
         let id = try await callSessionStart(request, cli: cli, wait: wait, ticket: ticket).sessionID
@@ -1151,8 +1188,9 @@ extension WorkbenchesViewModel {
         defer {
             startingRows[id] = nil
             preparingSessions.remove(id)
+            freshModeRecorded.remove(id)
         }
-        placeInLayout(row, fresh: true, placement: placement, ticket: ticket)
+        placeInLayout(row, newRow: true, placement: placement, ticket: ticket)
         await loadSessions(projectID: projectID)
         await hostReattach?.value
         let outcome = await awaitGoLaunch(id, wait: wait)
@@ -1175,7 +1213,7 @@ extension WorkbenchesViewModel {
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[id] = nil }
         try await showGoOutcome(outcome, row: row, agent: agent, focus: isLatest)
-        placeInLayout(row, fresh: true, placement: placement, ticket: ticket)
+        placeInLayout(row, newRow: true, placement: placement, ticket: ticket)
         await loadSessions(projectID: projectID)
         if isLatest, let previous, previous != id { await refreshTitle(sessionID: previous) }
         if checkLaunch { try goLaunchCheck(row, outcome: outcome, agent: agent) }
@@ -1393,7 +1431,13 @@ extension WorkbenchesViewModel {
     /// could not say whether the row still runs (#1086), else nil.
     @discardableResult
     private func activate(
-        _ row: TerminalSession, fresh: Bool, prompt: String?, placement: Placement, ticket: Int?, setup: String? = nil
+        _ row: TerminalSession,
+        fresh: Bool,
+        prompt: String?,
+        placement: Placement,
+        ticket: Int?,
+        setup: String? = nil,
+        newRow: Bool = false
     ) async -> String? {
         // A row the host still runs is adopted at launch, never relaunched
         // beside it; a launch also waits for the host to take it.
@@ -1428,7 +1472,7 @@ extension WorkbenchesViewModel {
             // Asked again: a later switch may have begun during the awaits.
             if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { center.focus(row.id) }
         }
-        placeInLayout(row, fresh: fresh, placement: placement, ticket: ticket)
+        placeInLayout(row, newRow: newRow, placement: placement, ticket: ticket)
         await loadSessions(projectID: row.projectID)
         if isLatest, let previous, previous != row.id { await refreshTitle(sessionID: previous) }
         if case let .unknown(message) = gate { return message }
@@ -1457,16 +1501,36 @@ extension WorkbenchesViewModel {
     }
 
     /// Places `row` in its own project's layout when its switch is still
-    /// the latest; a fresh row opens in its terminal either way. Safe to
-    /// repeat: a start places its row at once and again after the launch.
-    private func placeInLayout(_ row: TerminalSession, fresh: Bool, placement: Placement, ticket: Int?) {
+    /// the latest. Safe to repeat: a start places its row at once and again
+    /// after the launch.
+    private func placeInLayout(_ row: TerminalSession, newRow: Bool, placement: Placement, ticket: Int?) {
         guard let projectID = row.projectID else { return }
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         var updated = layout(projectID: projectID)
-        // A new session opens in its terminal (#711): a fresh agent may
-        // stop at a trust or login prompt the Workchat cannot show.
-        if fresh { updated.setMode(false, sessionID: row.id) }
+        // A new row opens in the mode last chosen (#2465; its Workchat shows
+        // the terminal-waiting notice until the agent reports): its first
+        // placement records it — also for a start with no switch (an
+        // automation's session(), a background start) or one superseded
+        // already, none of which puts a pane on screen. A later placement
+        // records it again only while its switch is the latest: a mode the
+        // owner picked while it started — the toggle is a later switch —
+        // wins over the placement after the launch. Start fresh (not a new
+        // row) keeps the mode the session is shown in.
+        if newRow, freshModeRecorded.insert(row.id).inserted || isLatest { updated.setFreshMode(sessionID: row.id) }
         if isLatest { updated = placing(row.id, placement, in: updated) }
+        // An owner's choice of mode becomes the preferred one with the
+        // placement that shows exactly its pane (#2465): not after the
+        // open's bookkeeping, where a later switch would drop it — and only
+        // when the session opened: its run is live (launched now, adopted,
+        // or already running). A refused or failed launch, a failed resume
+        // check and a host that could not answer leave none: no choice to keep.
+        let opened = terminalCenter?.liveIDs.contains(row.id) == true
+        if isLatest, opened, let ticket, let choice = pendingModeChoice[projectID], choice.ticket == ticket,
+           choice.sessionID == row.id,
+           updated.visiblePanes.contains(choice.workchat ? .sessionChat(row.id) : .session(row.id)) {
+            updated.prefersWorkchat = choice.workchat
+            pendingModeChoice[projectID] = nil
+        }
         // A session put on screen closes the page screen over it: no
         // session is on screen while one is open (spec 2026-10-26 §3.1).
         if isLatest, placement != .background { closePageScreen(projectID: projectID) }
