@@ -3395,3 +3395,12 @@ Entry format:
 - rule-gap (candidate, dim 6/8): *a tokenizer that runs per attributed stretch (plain / inline code / link) is tested on phrases that cross a stretch boundary (`word `code``), and on any phrase whose meaning depends on the word before it.*
 - rule-gap (candidate, dim 7): *a change that moves an always-on behaviour out of a shared builder into its call sites keeps a test that goes red when any call site drops the assignment, or keeps the builder default on.*
 - outcome: TBD
+
+## 2026-11-28 — fix/update-relaunch-retry (326ace398: post-update relaunch waiter retries `/usr/bin/open` up to 10 times 0.5 s apart, because LaunchServices still lists the exited process and `open` gets procNotFound -600; 2 files +63/−9; panel: prosecutor (4) + codex (1); pr-review-toolkit lanes unavailable; judge verified by reading plus one `/bin/sh` run of the `until …; do rc=$?` idiom, which kept the failing status on bash 3.2) — verdict: approve
+
+- contested: whether `rc=$?` as the first command of an `until` body holds the condition's status. It does under macOS `/bin/sh` (bash 3.2), and the judge reproduced it. Retrying `open` without `-n` was accepted as safe, because a retry can only bring the existing app forward and never starts a second copy. [6]
+- false-positive: none dismissed. Codex's TMPDIR-with-a-space risk in the fake-`open` test is real but cannot happen on a stock macOS TMPDIR, so it was downgraded to a nit. [7]
+- miss: none late. Every lane missed whether `open` can exit 0 after sending the reopen event to a process that is already dead. That would end the loop with no app running. The owner's log shows exit 1, so the fix matches the evidence, but no test covers that path. [6]
+- weak-dimension: 8 (docs fit). The feature note's App updates paragraph still describes one `open`. Only the prosecutor saw it.
+- rule-gap (candidate, dim 6): *a comment that sums up a retry budget ("N s in all") is checked against attempts × delay. The total is (attempts − 1) × delay, since there is no sleep after the last try.*
+- outcome: TBD
