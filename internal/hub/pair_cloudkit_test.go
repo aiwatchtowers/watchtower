@@ -246,7 +246,7 @@ func TestPairOnACloudKitDesktopWithoutICloudFallsBackToARelayCode(t *testing.T) 
 	})
 }
 
-func TestPairOnACloudKitDesktopWithICloudBriefyUnavailableKeepsItsRefusalWithARelay(t *testing.T) {
+func TestPairOnACloudKitDesktopWithICloudBrieflyUnavailableKeepsItsRefusalWithARelay(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		r, ck, c := startPairDesk(t, transport.KindCloudKit)
 		ck.acct.Store(transport.AccountTemporarilyUnavailable)
@@ -255,6 +255,9 @@ func TestPairOnACloudKitDesktopWithICloudBriefyUnavailableKeepsItsRefusalWithARe
 		}
 		if n := codesStored(t, r.dir); n != 0 {
 			t.Fatalf("%d codes stored", n)
+		}
+		if n := ck.count("set_public_link:open"); n != 0 {
+			t.Fatalf("the public link opened %d times", n)
 		}
 	})
 }
@@ -428,41 +431,30 @@ type idleBridge struct{}
 func (idleBridge) Run(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 func (idleBridge) Running() bool                 { return false }
 func (idleBridge) Launches() uint64              { return 0 }
-func (idleBridge) LastLaunch() time.Time         { return time.Time{} }
 
-// An unreadable iCloud account, or the Mac's iCloud user not read, keeps its
-// refusal (try again) even with a connected relay: a relay code would link
-// only a phone with a Relay subscription, and nothing is issued.
-func TestPairWithAnUnreadableAccountKeepsItsRefusal(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		op   string
-		edit []func(*Options)
-	}{
-		{"running", "account_status", nil},
-		{"never launched", "account_status", []func(*Options){func(o *Options) {
+// An unreadable iCloud account keeps its refusal (try again) with a
+// connected relay however long the bridge has been down — a bridge that
+// never launched, past the 30 s the hub once waited for it: a relay code
+// would link only a phone with a Relay subscription, and nothing is issued.
+func TestPairWithAnUnreadableAccountKeepsItsRefusalPastTheOldBridgeGrace(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r, ck, c := startPairDesk(t, transport.KindCloudKit, func(o *Options) {
 			o.Desktop.supervise = func(cloudkit.Config) bridgeRunner { return idleBridge{} }
-		}}},
-		{"owner unread", "owner_user", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bubble(t, func(t *testing.T) {
-				r, ck, c := startPairDesk(t, transport.KindCloudKit, tc.edit...)
-				ck.failNext(tc.op, 1000)
-				if a := pairRefusal(t, c); a != ErrClassICloudUnreachable {
-					t.Fatalf("answer %s, want %s", a, ErrClassICloudUnreachable)
-				}
-				if n := codesStored(t, r.dir); n != 0 {
-					t.Fatalf("%d codes stored", n)
-				}
-			})
 		})
-	}
+		time.Sleep(time.Minute) // the bubble's clock, past the old 30 s grace
+		ck.failNext("account_status", 1000)
+		if a := pairRefusal(t, c); a != ErrClassICloudUnreachable {
+			t.Fatalf("answer %s, want %s", a, ErrClassICloudUnreachable)
+		}
+		if n := codesStored(t, r.dir); n != 0 {
+			t.Fatalf("%d codes stored", n)
+		}
+	})
 }
 
 // An iCloud account the bridge reports only for now unavailable refuses the
 // pair as retryable, with nothing issued, on a Mac without a relay.
-func TestPairOnACloudKitDesktopWithICloudBriefyUnavailableIsRetryable(t *testing.T) {
+func TestPairOnACloudKitDesktopWithICloudBrieflyUnavailableIsRetryable(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		r, ck, c := startPairDesk(t, transport.KindCloudKit, noRelay)
 		ck.acct.Store(transport.AccountTemporarilyUnavailable)
@@ -475,10 +467,9 @@ func TestPairOnACloudKitDesktopWithICloudBriefyUnavailableIsRetryable(t *testing
 	})
 }
 
-// iCloud that is only not read yet — the account unreadable inside the
-// bridge's startup grace (just after the hub started), or the Mac's user not
-// read — keeps the retryable refusal on a Mac with a relay: "try again in a
-// moment", not a move to Relay.
+// iCloud that is only not read yet — the account unreadable, or the Mac's
+// user not read — keeps the retryable refusal on a Mac with a relay: "try
+// again in a moment", not a move to Relay.
 func TestPairOnACloudKitDesktopWithICloudNotReadYetIsRetryable(t *testing.T) {
 	for _, op := range []string{"account_status", "owner_user"} {
 		t.Run(op, func(t *testing.T) {
