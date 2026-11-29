@@ -100,8 +100,12 @@ type Binding struct {
 	TurnID         string
 	TurnIDFunc     func() string
 	WorkbenchID    int64
-	ChatProjectID  int64
-	DirectApply    bool
+	// TerminalSessionID is the terminal_sessions row of the Desktop session
+	// the MCP server runs in (WATCHTOWER_TERMINAL_SESSION_ID); 0 = none. Filled
+	// only by `mcp --workbench`; a tuning proposal cites it as evidence.
+	TerminalSessionID int64
+	ChatProjectID     int64
+	DirectApply       bool
 	// Agent is `mcp --agent`: the agent a workbench session runs, when no
 	// terminal session row names it (agentLabelFor). Empty = not given.
 	Agent agentkind.Kind
@@ -379,22 +383,16 @@ func (r *Registry) List(surface string) []*Tool {
 }
 
 // visibleOn reports whether surface may see t; a surface-less tool is visible
-// everywhere but on a named-only surface.
+// everywhere.
 func visibleOn(t *Tool, surface string) bool {
 	if len(t.Surfaces) == 0 {
-		return !namedOnlySurface(surface)
+		return true
 	}
 	return slices.Contains(t.Surfaces, surface)
 }
 
-// namedOnlySurface is a surface that sees only the tools naming it: the
-// tuning chat reads no company source text (spec 2026-11-03-tuning-chat-design
-// D62), so the surface-less source reads (messages, Jira, people, …) stay off
-// it.
-func namedOnlySurface(surface string) bool { return surface == SurfaceTuning }
-
 // VisibleOn reports whether surface may see t (a surface-less tool is
-// visible everywhere but on a named-only surface) — the check Propose makes, for a caller that wants it
+// visible everywhere) — the check Propose makes, for a caller that wants it
 // before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
 
@@ -458,9 +456,8 @@ func CheckTrustable(t *Tool) error {
 }
 
 // trustSurfaceErr refuses a surface that is no trust place for t: one t is
-// not on, the workbench (DEV-06), the inbox (the owner's own press) and the
-// tuning chat (DirectApply; the card's Accept is the approval). The automation surface is a trust place
-// like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
+// not on, the workbench (DEV-06) and the inbox (the owner's own press). The
+// automation surface is a trust place like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
 // are a separate table the registry reads first.
 func trustSurfaceErr(t *Tool, surface string) error {
 	switch {
@@ -468,8 +465,6 @@ func trustSurfaceErr(t *Tool, surface string) error {
 		return fmt.Errorf("%w: workbench tools always apply in their own workbench", ErrSurfaceNotOffered)
 	case surface == InboxSurface:
 		return fmt.Errorf("%w: inbox tools run only on the owner's press, which is the approval", ErrSurfaceNotOffered)
-	case surface == SurfaceTuning:
-		return fmt.Errorf("%w: tuning tools only file a card, and the owner's Accept on it is the approval", ErrSurfaceNotOffered)
 	case strings.TrimSpace(surface) == "" || !visibleOn(t, surface):
 		return fmt.Errorf("%w: %s is not on the %q surface", ErrSurfaceNotOffered, t.Name, surface)
 	}
@@ -479,8 +474,7 @@ func trustSurfaceErr(t *Tool, surface string) error {
 // TrustSurfaces is the surfaces of t a trust level is kept for: none for a
 // read tool, and for a write tool every surface but the workbench, whose
 // write tools apply under DirectApply and never read trust (DEV-06, target
-// 167), the inbox, whose press is the owner's approval, and the tuning chat,
-// which applies directly and whose card's Accept is the approval. The automation
+// 167), and the inbox, whose press is the owner's approval. The automation
 // surface is one (spec §6.2 step 4).
 func TrustSurfaces(t *Tool) []string {
 	out := make([]string, 0, len(t.Surfaces))
@@ -488,7 +482,7 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s != WorkbenchSurface && s != InboxSurface && s != SurfaceTuning {
+		if s != WorkbenchSurface && s != InboxSurface {
 			out = append(out, s)
 		}
 	}
@@ -1114,6 +1108,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	}
 	call := Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: bindingOf(row), Retry: row.Status == "failed"}
 	call.Binding.Agent = live.Agent
+	call.Binding.TerminalSessionID = live.TerminalSessionID
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.

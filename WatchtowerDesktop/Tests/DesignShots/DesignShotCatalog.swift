@@ -652,7 +652,7 @@ enum DesignShotCatalog {
         } + ProviderFallbackShotFixtures.runtimeShots + InboxBuilderAShotFixtures.shots + InboxBuilderBShotFixtures.shots
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
-            + TuningChatShotFixtures.shots // The tuning chat over the Analytics pane (#1517).
+            + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
             + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
@@ -726,7 +726,7 @@ enum DesignShotFixtures {
         InboxFoldersShotFixtures.cleanUp()
         InboxApprovalsShotFixtures.cleanUp()
         InboxFeedStateShotFixtures.cleanUp()
-        TuningChatShotFixtures.cleanUp()
+        TuningSessionShotFixtures.cleanUp()
         ProjectPageShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()

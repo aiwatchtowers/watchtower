@@ -14,7 +14,7 @@ import (
 	"watchtower/internal/tuning"
 )
 
-// tuningDeps fills the tuning chat's readers (spec 2026-11-03-tuning-chat-design
+// tuningDeps fills the tuning session's readers (spec 2026-11-03-tuning-chat-design
 // §4.2) with the CLI's own: the agent report and session of `agents report`,
 // `usage llm`'s report, the prompt store, and the coach's environment — the
 // same home folders and git reader (coachRepoState) a CLI Accept uses, so the

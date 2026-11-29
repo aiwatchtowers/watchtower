@@ -999,25 +999,21 @@ public struct ChatSetTitleRequest: Codable, Hashable, Sendable {
     public var requestID: String
     public var conversationID: Int64
     public var title: String
-    public var ifEmpty: Bool?
 
     public init(
         requestID: String,
         conversationID: Int64,
-        title: String,
-        ifEmpty: Bool? = nil
+        title: String
     ) {
         self.requestID = requestID
         self.conversationID = conversationID
         self.title = title
-        self.ifEmpty = ifEmpty
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
         case conversationID = "conversation_id"
         case title
-        case ifEmpty = "if_empty"
     }
 }
 

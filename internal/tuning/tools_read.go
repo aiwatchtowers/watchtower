@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -24,7 +23,7 @@ const maxReportDays = 90
 // tool error.
 var ErrNotFound = errors.New("not found")
 
-// ReadTools are the tuning chat's analytics, usage, prompt, skill,
+// ReadTools are the tuning session's analytics, usage, prompt, skill,
 // instruction and proposal reads. Every one returns the owner's content, so
 // every one is CompanyData and counts against the read budget (READ-01);
 // none writes anything.
@@ -111,7 +110,7 @@ func ReadTools(deps Deps) []*tools.Tool {
 }
 
 type reportArgs struct {
-	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for the panel's workbench"`
+	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
 	Days        int      `json:"days" jsonschema:"the period in days back from now; 0 = the whole retention, at most 90"`
 	Agent       string   `json:"agent,omitempty" jsonschema:"claude or codex; omit for both agents"`
 	Sections    []string `json:"sections,omitempty" jsonschema:"the report sections to return, e.g. [\"time\",\"skills\"]; omit for all"`
@@ -119,14 +118,14 @@ type reportArgs struct {
 }
 
 type sessionListArgs struct {
-	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for the panel's workbench"`
+	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
 	Days        int    `json:"days" jsonschema:"the period in days back from now; 0 = the whole retention, at most 90"`
 	Agent       string `json:"agent,omitempty" jsonschema:"claude or codex; omit for both agents"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"sessions to return, newest first; default 50, at most 200"`
 }
 
 type sessionArgs struct {
-	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for the panel's workbench"`
+	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
 	Session     string   `json:"session" jsonschema:"the session's uuid, from list_agent_sessions"`
 	Sections    []string `json:"sections,omitempty" jsonschema:"the sections to return, e.g. [\"time\",\"lanes\"]; omit for all"`
 	Limit       int      `json:"limit,omitempty" jsonschema:"rows kept in every list section; default 50, at most 200"`
@@ -152,7 +151,7 @@ func readTool[A any](name, desc string, run func(context.Context, *db.DB, tools.
 		InputSchema: schema,
 		Access:      tools.AccessRead,
 		CompanyData: true,
-		Surfaces:    []string{tools.SurfaceTuning},
+		Surfaces:    []string{tools.WorkbenchSurface},
 		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
 			var a A
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -176,15 +175,11 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 	return workbenchOf(d, b, a.WorkbenchID)
 }
 
-// workbenchOf is the named workbench, else the tuning panel's (the binding's
-// context id), checked to exist.
+// workbenchOf is the named workbench, else the one the session is bound to,
+// checked to exist.
 func workbenchOf(d *db.DB, b tools.Binding, id int64) (int64, error) {
-	if id == 0 && b.ContextType == ContextType {
-		ctxID, err := strconv.ParseInt(b.ContextID, 10, 64)
-		if err != nil {
-			return 0, &tools.ValidationError{Msg: fmt.Sprintf("the chat's workbench %q is not a workbench id; pass workbench_id", b.ContextID), Err: err}
-		}
-		id = ctxID
+	if id == 0 {
+		id = b.WorkbenchID
 	}
 	if id <= 0 {
 		return 0, &tools.ValidationError{Msg: "workbench_id is required"}

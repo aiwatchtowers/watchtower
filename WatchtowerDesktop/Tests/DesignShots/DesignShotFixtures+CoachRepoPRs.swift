@@ -6,7 +6,7 @@ import WatchtowerTestSupport
 /// The coach's pull-request states (spec 2026-11-19 §4.6, plan Task 5). The
 /// mockups in `docs/design/mockups/coach-repo-prs/` were drawn with
 /// test-target views; these shots render the real views
-/// (`CoachAcceptedLogView`, `CoachProposalCardView`, `TuningAcceptedLine`)
+/// (`CoachAcceptedLogView`, `CoachProposalCardView`)
 /// over a `CoachCenter` whose CLI answers from a script, so the card lines
 /// and Retry come from the center's own refusal handling. Data is synthetic:
 /// `acme/repo`, PR #12 / #13.
@@ -20,7 +20,6 @@ enum CoachRepoPRsShotFixtures {
         case acceptPushFailed = "accept-push-failed"
         case acceptPRFailed = "accept-pr-failed"
         case acceptTimeout = "accept-timeout"
-        case foldedWaiting = "folded-waiting"
         case rollbackPRChanged = "rollback-pr-changed" // the Roll Back sheet of a merged PR whose file moved
     }
 
@@ -41,7 +40,6 @@ enum CoachRepoPRsShotFixtures {
         switch state {
         case .accepted: NSSize(width: 900, height: 420)
         case .rollbackRetry: NSSize(width: 900, height: 140)
-        case .foldedWaiting: NSSize(width: 460, height: 90)
         case .rollbackPRChanged: NSSize(width: 520, height: 290)
         default: NSSize(width: 900, height: 300)
         }
@@ -120,12 +118,6 @@ enum CoachRepoPRsShotFixtures {
             let diff = " # acme\n \n Build with make.\n Test with make test.\n+Lint with make lint."
             return AnyView(CoachRollbackSheet(proposal: proposal(18, title: "Name the test command in CLAUDE.md"),
                                               diff: diff, coach: center())
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .panelBackground())
-        case .foldedWaiting:
-            return AnyView(TuningAcceptedLine(proposal: proposal(16, title: "Name the test command in CLAUDE.md"),
-                                              written: nil) {}
-                .padding(Spacing.medium)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .panelBackground())
         }
