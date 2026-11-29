@@ -7,7 +7,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 # BEGIN profile-selection (extracted verbatim by scripts/tests/test-build-app-profile.sh)
 # Source the build profile if present (OAuth credentials, BUILD_FLAVOR etc.).
-# ENV_FILE selects an alternative profile (e.g. ENV_FILE=.env.b2 make app);
+# ENV_FILE selects an alternative profile (e.g. ENV_FILE=.env.dev make app);
 # relative paths resolve against the project root. An explicitly requested
 # profile that is missing is a hard error — silently building with default
 # credentials would produce an artifact indistinguishable from the right one.
@@ -43,6 +43,16 @@ if [ -n "$FLAVOR" ] && ! printf '%s' "$FLAVOR" | grep -Eq '^[A-Za-z0-9._-]+$'; t
 fi
 FLAVOR_SUFFIX="${FLAVOR:+-$FLAVOR}"
 # END profile-selection
+# BEGIN corp-flavor-check (extracted verbatim by scripts/tests/test-build-app-profile.sh)
+# The corp build is retired (#1988; 0.29.0 is the bridge release and 0.29.1
+# the last corp build published): a flavor other than empty (the public build)
+# or dev is refused for every build, --dev included. The Makefile refuses it
+# the same way for every target.
+if [ -n "$FLAVOR" ] && [ "$FLAVOR" != "dev" ]; then
+    echo "ERROR: BUILD_FLAVOR '$FLAVOR': the corp build is retired (#1988) — only the public build (no BUILD_FLAVOR) or dev builds" >&2
+    exit 1
+fi
+# END corp-flavor-check
 DESKTOP_DIR="$PROJECT_ROOT/WatchtowerDesktop"
 # Everything is built into STAGE_DIR, a sibling of build/, and promoted to
 # BUILD_DIR by scripts/app-swap.sh only at the very end — so the owner can keep
@@ -178,19 +188,6 @@ if ! $DEV_MODE && [ -z "$RELAY_ORIGIN_DEFAULT" ] \
     exit 1
 fi
 # END relay-origin-check
-
-# BEGIN corp-release-check (extracted verbatim by scripts/tests/test-build-app-profile.sh)
-# The corp build is retired (#1988): every packaged build is the public one
-# (0.29.0 is the bridge release and 0.29.1 the last corp build published). A
-# profile whose flavor is neither empty nor dev builds only with --dev and
-# without NOTARIZE_PROFILE; any other build of it is refused, whatever the
-# version (`make app` passes a `git describe` version such as v0.29.0-7-gabc).
-if [ -n "$FLAVOR" ] && [ "$FLAVOR" != "dev" ] \
-    && { ! $DEV_MODE || [ -n "${NOTARIZE_PROFILE:-}" ]; }; then
-    echo "ERROR: BUILD_FLAVOR '$FLAVOR': the corp build is retired — a release is the public build only (no BUILD_FLAVOR, or dev)" >&2
-    exit 1
-fi
-# END corp-release-check
 
 # BEGIN shared-jira-check (extracted verbatim by scripts/tests/test-build-app-profile.sh)
 # Our shared Atlassian app is retired (#1887 D4): a release (a release version

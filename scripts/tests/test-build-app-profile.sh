@@ -18,10 +18,10 @@
 #   - FLAVOR_SUFFIX derivation, empty vs non-empty
 #   - ambient BUILD_FLAVOR without any profile        → still honored (default
 #     profile path applies no flavor requirement)
-#   - the corp-release-check block: a profile whose flavor is neither empty
-#     nor dev → exit 1 unless --dev without NOTARIZE_PROFILE, whatever the
-#     version (the corp build is retired, #1988); the dev flavor and the
-#     public build pass
+#   - the corp-flavor-check block and the Makefile: a flavor other than empty
+#     or dev → exit 1 for every build, --dev and every make target included
+#     (the corp build is retired, #1988); the dev flavor and the public build
+#     pass
 #   - the shared-jira-check block: a release that bakes
 #     WATCHTOWER_JIRA_CLIENT_ID/SECRET → exit 1 (#1887 D4); --dev and a
 #     non-release version keep them
@@ -224,13 +224,13 @@ else
     note_fail "public release without a Jira client must build: rc=$JIRA_RC: $JIRA_OUT"
 fi
 
-# 12. The corp build is retired (#1988): a profile whose flavor is neither
-# empty nor dev builds only with --dev and without NOTARIZE_PROFILE, whatever
-# the version; the dev flavor and the public build pass.
-CORP_SNIPPET="$WORK_DIR/corp-release.sh"
-sed -n "/# BEGIN corp-release-check/,/# END corp-release-check/p" "$BUILD_APP" > "$CORP_SNIPPET"
-if [ "$(tail -n 1 "$CORP_SNIPPET")" != "# END corp-release-check" ]; then
-    note_fail "corp profile refused for a release: corp-release-check block not found in build-app.sh"
+# 12. The corp build is retired (#1988): a flavor other than empty or dev is
+# refused for every build, --dev included; the dev flavor and the public
+# build pass.
+CORP_SNIPPET="$WORK_DIR/corp-flavor.sh"
+sed -n "/# BEGIN corp-flavor-check/,/# END corp-flavor-check/p" "$BUILD_APP" > "$CORP_SNIPPET"
+if [ "$(tail -n 1 "$CORP_SNIPPET")" != "# END corp-flavor-check" ]; then
+    note_fail "corp profile refused: corp-flavor-check block not found in build-app.sh"
 else
     CORP_RUNNER="$WORK_DIR/corp-runner.sh"
     cat > "$CORP_RUNNER" <<EOF
@@ -251,12 +251,10 @@ EOF
             bash "$CORP_RUNNER" "$ROOT12" 2>&1) || CORP_RC=$?
     }
     # <DEV_MODE> <VERSION> [<NOTARIZE_PROFILE>]|<name>
-    for c in "false 1.2.3|a semver release" \
-             "false v1.2.3-rc1|a prerelease" \
+    for c in "false 1.2.3 notarize-prof|a release" \
              "false v0.29.0-7-gabc1234-dirty|a Makefile git-describe version" \
              "false local-build|a non-release version" \
-             "false 1.2 notarize-prof|a non-semver version with NOTARIZE_PROFILE" \
-             "true 1.2.3 notarize-prof|--dev with NOTARIZE_PROFILE"; do
+             "true 1.2.3|--dev"; do
         # shellcheck disable=SC2086 # word-split the arguments on purpose
         run_corp .env.corp ${c%%|*}
         if [ "$CORP_RC" -eq 1 ] && grep -q "the corp build is retired" <<< "$CORP_OUT"; then
@@ -265,7 +263,7 @@ EOF
             note_fail "corp profile refused (${c#*|}): want exit 1 and the message, got rc=$CORP_RC: $CORP_OUT"
         fi
     done
-    for c in ".env.corp true 1.2.3|--dev with a corp profile" \
+    for c in ".env.dev true 1.2.3|a --dev build of the dev profile" \
              ".env.dev false 1.2.3 notarize-prof|a dev-flavor release" \
              ".env false 1.2.3 notarize-prof|a public release"; do
         # shellcheck disable=SC2086 # word-split the arguments on purpose
@@ -276,6 +274,33 @@ EOF
             note_fail "${c#*|} must build: rc=$CORP_RC: $CORP_OUT"
         fi
     done
+fi
+
+# 13. The Makefile refuses a corp profile for every target (make build and
+# make install never reach build-app.sh); the dev profile and the public
+# build still parse. A dry run (-n) builds nothing.
+MAKE_ROOT="$SCRIPT_DIR/../.."
+printf 'BUILD_FLAVOR=corp\n' > "$WORK_DIR/make.corp"
+printf 'BUILD_FLAVOR=dev\n' > "$WORK_DIR/make.dev"
+make_dry() { env -u MAKEFLAGS -u MFLAGS -u BUILD_FLAVOR make --no-print-directory -n -C "$MAKE_ROOT" "$@" 2>&1; }
+for target in build install app-dev; do
+    if OUT=$(make_dry "$target" ENV_FILE="$WORK_DIR/make.corp"); then
+        note_fail "make $target with a corp profile must fail: $OUT"
+    elif grep -q "the corp build is retired" <<< "$OUT"; then
+        echo "ok: make $target refuses a corp profile"
+    else
+        note_fail "make $target with a corp profile: want the retired message, got: $OUT"
+    fi
+done
+if ! OUT=$(make_dry build BUILD_FLAVOR=corp ENV_FILE=.env) && grep -q "the corp build is retired" <<< "$OUT"; then
+    echo "ok: make build refuses an ambient corp flavor"
+else
+    note_fail "make build with an ambient corp flavor: want the retired message, got: $OUT"
+fi
+if OUT=$(make_dry build ENV_FILE="$WORK_DIR/make.dev") && grep -q "cmd.BuildFlavor=dev" <<< "$OUT"; then
+    echo "ok: make build with the dev profile parses"
+else
+    note_fail "make build with the dev profile must parse: $OUT"
 fi
 
 echo ""

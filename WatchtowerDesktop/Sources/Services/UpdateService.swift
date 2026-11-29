@@ -24,9 +24,8 @@ final class UpdateService {
 
     /// Which feed this build updates from, resolved from the build flavor.
     /// Releases are the public build only (the corp build and its gated feed
-    /// are retired, #1988); `disabled` covers every flavored build (dev, or a
-    /// `--dev` build of another profile), which must never fall back to the
-    /// public feed.
+    /// are retired, #1988); `disabled` covers the dev build, the only flavored
+    /// one this tree makes, which must never fall back to the public feed.
     enum UpdateChannel: Equatable {
         case publicGitHub
         case disabled

@@ -1,6 +1,7 @@
-# ENV_FILE selects the build profile (default .env). Alternative profiles
-# (e.g. ENV_FILE=.env.b2 make app) carry their own credentials and must set
-# BUILD_FLAVOR, which is baked into the binary and artifact names.
+# ENV_FILE selects the build profile (default .env, the public build). The
+# only other profile is dev (.env.dev, the app-dev default), which must set
+# BUILD_FLAVOR=dev; it is baked into the binary and artifact names. Any other
+# flavor is refused for every target: the corp build is retired (#1988).
 # Mirror of the build-app.sh profile-selection guards: `-include` is silent on
 # a missing file, which would bake empty credentials with exit 0 on the
 # `make build`/`make install` paths that never reach the script.
@@ -18,6 +19,10 @@ endif
 ifeq ($(strip $(BUILD_FLAVOR)),)
 $(error build profile '$(ENV_FILE)' must set BUILD_FLAVOR)
 endif
+endif
+# Mirror of build-app.sh's corp-flavor-check (ambient or from a profile).
+ifneq ($(filter-out dev,$(strip $(BUILD_FLAVOR))),)
+$(error BUILD_FLAVOR '$(strip $(BUILD_FLAVOR))': the corp build is retired (#1988) — only the public build (no BUILD_FLAVOR) or dev builds)
 endif
 export ENV_FILE
 # -trimpath for every go invocation: without it the absolute worktree path is part of the

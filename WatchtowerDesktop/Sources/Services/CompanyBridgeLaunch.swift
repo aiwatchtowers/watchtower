@@ -12,13 +12,14 @@ import WatchtowerCore
 /// app for all of them, so each needs its marker. Go owns every write; a
 /// failure is logged and retried at the next run.
 ///
-/// The corp build is retired (#1988): no release carries a corp flavor any
-/// more (0.29.0 was the bridge release, whose own copy of this runner moved
-/// its installs over before it took the public feed), so on every build this
-/// tree releases `applies` is false and nothing runs.
+/// The corp build is retired (#1988; 0.29.0 is the bridge release and 0.29.1
+/// the last corp build published, whose own copy of this runner moved their
+/// installs over before they took the public feed): build-app.sh and the
+/// Makefile refuse every flavor but dev, so `applies` is false on every build
+/// this tree makes and nothing runs.
 enum CompanyBridgeLaunch {
     /// Whether a build of this flavor bridges: a flavored build other than
-    /// dev (the corp build). The public and dev builds never run it.
+    /// dev (the retired corp build) — false on every build this tree makes.
     nonisolated static func applies(flavor: String) -> Bool {
         !flavor.isEmpty && flavor != "dev"
     }
