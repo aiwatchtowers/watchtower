@@ -39,8 +39,10 @@ A brand-new iPhone without a Relay subscription that scans it hits a dead end:
   registers. Registration happens once per phone (a stored device id makes `accountID()` a no-op), so App Attest is
   used once, not per scan. **A failed registration never breaks the free iCloud path:** for a hub on iCloud that
   offers Relay it is an account read that failed, which the policy already maps to `.cloudKit` unless the device
-  holds a Relay entitlement (table row "none (unreachable, backoff), device not entitled"); for a hub on Relay it is
-  `.relayUnreachable` / `.updateApp`, as today. Then a free phone reads `paying: false` and the route is `.needsRelay` / `.macOnRelay`, as designed.
+  holds a Relay entitlement (table row "none (unreachable, backoff), device not entitled"); a registration that
+  answers `.updateRequired` on such a code counts as that failed read too (`.cloudKit` for a non-entitled phone, not
+  `.updateApp`: the free path does not need Relay); for a hub on Relay it is `.relayUnreachable` / `.updateApp`, as
+  today. Then a free phone reads `paying: false` and the route is `.needsRelay` / `.macOnRelay`, as designed.
 - **Subscribe on the refusal.** `LinkFailure.needsRelay` and `.macOnRelay` get a primary **Subscribe** button when
   the relay is `.available` and the app has the Relay account center (product id set). It opens the existing
   `RelaySubscriptionView` as a sheet (same as Now's). The refusal keeps the scanned code (`retryCode`, as
