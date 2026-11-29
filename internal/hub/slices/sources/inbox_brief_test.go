@@ -283,9 +283,9 @@ func nudgedOf(t *testing.T, s hubslices.Source) hubslices.NudgedSource {
 
 // TestInboxSource_ANudgeForgetsTheBriefDays: a write to a past day that
 // moves no History row (its attention text: the key holds) is served stale
-// by the memo to a full diff, but the nudge that write brings — the change
-// watch's or an applied inbox_act's, on any Inbox kind — makes the next
-// cycle build the seven again and publish the new payload.
+// by the memo to a full diff, but a hard nudge (an applied inbox_act's), on
+// any Inbox kind, makes the next cycle build the seven again and publish the
+// new payload.
 func TestInboxSource_ANudgeForgetsTheBriefDays(t *testing.T) {
 	for i, kind := range []string{"inbox_folder", "inbox_card", "inbox_brief_day"} {
 		t.Run(kind, func(t *testing.T) {
@@ -303,7 +303,7 @@ func TestInboxSource_ANudgeForgetsTheBriefDays(t *testing.T) {
 			if day := kindItems(t, srcs[2])["2026-11-13"]; b.days != 0 || !strings.Contains(string(day), "Old") {
 				t.Fatalf("without a nudge: %d day builds, %s", b.days, day)
 			}
-			nudgedOf(t, srcs[i]).Nudged()
+			nudgedOf(t, srcs[i]).Nudged(true)
 			b.days = 0
 			briefDayIDs(t, srcs)
 			if b.days != PhoneBriefDays {
@@ -316,9 +316,9 @@ func TestInboxSource_ANudgeForgetsTheBriefDays(t *testing.T) {
 	}
 }
 
-// TestInboxSource_ANudgeDuringABuildVoidsIt: a write that lands while the
-// seven are being built (its nudge mid-build) is not lost: that build's
-// items go out, but are not remembered, so the next cycle builds again.
+// TestInboxSource_ANudgeDuringABuildVoidsIt: an action applied while the
+// seven are being built (its hard nudge mid-build) is not lost: that build's
+// items go out, but are not served again, so the next cycle builds again.
 func TestInboxSource_ANudgeDuringABuildVoidsIt(t *testing.T) {
 	d := db.OpenTestDB(t)
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
@@ -329,7 +329,7 @@ func TestInboxSource_ANudgeDuringABuildVoidsIt(t *testing.T) {
 		if o.Day != "" {
 			days++
 			if o.Day == nudgeOn {
-				nudgedOf(t, srcs[1]).Nudged() // the publisher's nudge, from another goroutine in the hub
+				nudgedOf(t, srcs[1]).Nudged(true) // the publisher's hard nudge, from another goroutine in the hub
 			}
 		}
 		return inboxfeed.Build(ctx, d, o)
@@ -465,4 +465,70 @@ func TestInboxSource_FolderMoreWaitingSumsItsGroups(t *testing.T) {
 	if strings.Contains(string(folders["2"]), "more_waiting") {
 		t.Fatalf("folder 2 record %s carries more_waiting", folders["2"])
 	}
+}
+
+// TestInboxSource_SoftNudgesWaitForTheSoftAge: the change watch's soft
+// nudges (any commit marks every database kind) leave the memo serving
+// while it is younger than briefDaysSoftAge, and are never lost: a cycle
+// past that age after one soft nudge, with nothing since, builds the seven.
+// A hard nudge 10 s after a build rebuilds at once; a soft one during a
+// build counts against it after the soft age.
+func TestInboxSource_SoftNudgesWaitForTheSoftAge(t *testing.T) {
+	d := db.OpenTestDB(t)
+	start := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	now := start
+	seedBriefDays(t, d, now, 10)
+	b := &dayBuildCounter{d: d}
+	srcs := InboxSource(b.build, func() time.Time { return now })
+	n := nudgedOf(t, srcs[2])
+	cycle := func(wantDays int, why string) {
+		t.Helper()
+		b.days = 0
+		briefDayIDs(t, srcs)
+		if b.days != wantDays {
+			t.Fatalf("%s: %d day builds, want %d", why, b.days, wantDays)
+		}
+	}
+	at := func(d time.Duration) { now = start.Add(d) }
+
+	cycle(PhoneBriefDays, "first build at 0 s")
+	at(10 * time.Second)
+	n.Nudged(false)
+	cycle(0, "a soft nudge 10 s after the build")
+	at(61 * time.Second)
+	cycle(PhoneBriefDays, "61 s after the build, the soft nudge kept")
+	at(70 * time.Second)
+	cycle(0, "nothing since the rebuild")
+	at(122 * time.Second)
+	cycle(0, "past the soft age with no nudge")
+
+	start = now
+	n.Nudged(false)
+	at(61 * time.Second)
+	cycle(PhoneBriefDays, "a soft nudge, a cycle 61 s after the build")
+
+	start = now
+	at(10 * time.Second)
+	n.Nudged(true)
+	cycle(PhoneBriefDays, "a hard nudge 10 s after a build")
+
+	// A soft nudge during a build: its items serve until the soft age.
+	start = now
+	soft := &dayBuildCounter{d: d}
+	var softSrcs []hubslices.Source
+	once := true
+	softBuild := func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
+		if o.Day != "" && once {
+			once = false
+			nudgedOf(t, softSrcs[0]).Nudged(false)
+		}
+		return soft.build(ctx, o)
+	}
+	softSrcs = InboxSource(softBuild, func() time.Time { return now })
+	srcs, b = softSrcs, soft
+	cycle(PhoneBriefDays, "a build with a soft nudge inside")
+	at(30 * time.Second)
+	cycle(0, "30 s later")
+	at(61 * time.Second)
+	cycle(PhoneBriefDays, "past the soft age")
 }

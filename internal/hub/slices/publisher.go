@@ -94,14 +94,17 @@ type Source interface {
 	Items(ctx context.Context) ([]Item, error)
 }
 
-// NudgedSource is a Source told when its kind is marked dirty (PublishSoon,
-// PublishNow: a write the change watch saw, an applied action's nudges),
+// NudgedSource is a Source told when its kind is about to be marked dirty,
 // never by a full diff: a source that serves remembered items to the idle
-// full diff forgets them here. Nudged runs on the caller's goroutine, outside
-// the publisher's locks, and must not block.
+// full diff forgets them here. hard is PublishNow's mark (an applied
+// action's nudges: a known edit, publish it now); PublishSoon's is soft (the
+// change watch marks every database kind on any commit, a republish). Nudged
+// runs before the mark, so a cycle that takes the mark sees what Nudged did,
+// on the caller's goroutine, outside the publisher's locks, and must not
+// block.
 type NudgedSource interface {
 	Source
-	Nudged()
+	Nudged(hard bool)
 }
 
 // Config wires a Publisher. Spacing 0 takes the transport's (RelaySpacing,
@@ -284,6 +287,7 @@ func (p *Publisher) PublishSoon(kinds ...Kind) {
 	if len(kinds) == 0 {
 		return
 	}
+	p.tellNudged(kinds, false)
 	now := p.mono()
 	p.mu.Lock()
 	if len(p.dirty) == 0 {
@@ -296,7 +300,6 @@ func (p *Publisher) PublishSoon(kinds ...Kind) {
 	}
 	p.lastDirty = now
 	p.mu.Unlock()
-	p.tellNudged(kinds)
 	p.poke()
 }
 
@@ -319,21 +322,22 @@ func (p *Publisher) PublishNow(kinds ...Kind) {
 	if len(kinds) == 0 {
 		return
 	}
+	p.tellNudged(kinds, true)
 	p.mu.Lock()
 	for _, k := range kinds {
 		p.nowDirty[k] = true
 		delete(p.dirty, k)
 	}
 	p.mu.Unlock()
-	p.tellNudged(kinds)
 	p.poke()
 }
 
-// tellNudged tells each NudgedSource of kinds that its kind was marked.
-func (p *Publisher) tellNudged(kinds []Kind) {
+// tellNudged tells each NudgedSource of kinds that its kind is being marked
+// (hard: PublishNow's). It runs before the mark and outside p.mu.
+func (p *Publisher) tellNudged(kinds []Kind, hard bool) {
 	for _, s := range p.c.Sources {
 		if n, ok := s.(NudgedSource); ok && slices.Contains(kinds, s.Kind()) {
-			n.Nudged()
+			n.Nudged(hard)
 		}
 	}
 }

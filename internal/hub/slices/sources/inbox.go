@@ -38,11 +38,17 @@ const inboxRecordBudget = secure.MaxEnvelopeBytes - 4096
 const inboxFeedReuse = 5 * time.Second
 
 // briefDaysMaxAge is the oldest the remembered inbox_brief_day items may be
-// served at. Every write the change watch sees and every applied action
-// nudges the Inbox kinds, which forgets them (Nudged), so this is a safety
-// net for an edit nothing reported: it shows within about this age plus one
-// full-diff period (slices.FullDiffEvery).
+// served at: the safety net for an edit nothing reported (no change watch),
+// shown within about this age plus one full-diff period
+// (slices.FullDiffEvery).
 const briefDaysMaxAge = 10 * time.Minute
+
+// briefDaysSoftAge is how long remembered brief days still serve after a
+// soft nudge (PublishSoon: the change watch marks every database kind on any
+// commit, so the daemon's own writes would void them every cycle). A Mac or
+// other-process edit to a past day so shows on the phone within about this
+// age plus one cycle; a hard nudge (an applied inbox_act) rebuilds at once.
+const briefDaysSoftAge = 60 * time.Second
 
 // fallbackTitleChars caps the title of a card published in its fallback
 // form.
@@ -111,24 +117,35 @@ type inboxFeedCache struct {
 }
 
 // briefDaysMemo is the last inbox_brief_day items and what they were built
-// for: the idle full diff serves them again without a Day build while the
-// key holds, no nudge came since the build began (gen) and they are younger
-// than briefDaysMaxAge. A failed or incomplete build is not kept.
+// for: a cycle serves them again without a Day build while the key holds,
+// no hard nudge came since the build began, no soft one either once they
+// are briefDaysSoftAge old, and they are younger than briefDaysMaxAge. A
+// failed or incomplete build is not kept.
 type briefDaysMemo struct {
-	// gen counts the nudges (forgetBriefDays); a build remembers the gen it
-	// began at, so a nudge during the build voids its result.
-	gen atomic.Uint64
+	// hard and soft count the nudges (forgetBriefDays); a build remembers
+	// both as they were when it began, so a nudge during the build counts
+	// against its result: a hard one voids it, a soft one once it is
+	// briefDaysSoftAge old. Neither is ever lost: the count stays moved
+	// until a build begins after it.
+	hard, soft atomic.Uint64
 
-	mu       sync.Mutex
-	key      string
-	builtAt  time.Time
-	builtGen uint64
-	items    []slices.Item
+	mu                   sync.Mutex
+	key                  string
+	builtAt              time.Time
+	builtHard, builtSoft uint64
+	items                []slices.Item
 }
 
-// forgetBriefDays voids the remembered brief days: an Inbox write or action
-// came. It never blocks (a build may hold the memo's lock).
-func (c *inboxFeedCache) forgetBriefDays() { c.days.gen.Add(1) }
+// forgetBriefDays counts a nudge against the remembered brief days: hard
+// voids them, soft once they are briefDaysSoftAge old. It never blocks (a
+// build may hold the memo's lock).
+func (c *inboxFeedCache) forgetBriefDays(hard bool) {
+	if hard {
+		c.days.hard.Add(1)
+	} else {
+		c.days.soft.Add(1)
+	}
+}
 
 // take is the cycle's feed for k and the moment it was built at.
 func (c *inboxFeedCache) take(ctx context.Context, k slices.Kind) (*api.Feed, time.Time, error) {
@@ -156,10 +173,11 @@ type inboxKindSource struct {
 
 func (s inboxKindSource) Kind() slices.Kind { return s.kind }
 
-// Nudged is the publisher's word that the kind was marked dirty: a write to
-// an Inbox table or an applied action. Every Inbox kind is nudged together,
-// and any of them forgets the brief days.
-func (s inboxKindSource) Nudged() { s.c.forgetBriefDays() }
+// Nudged is the publisher's word that the kind is being marked dirty: hard
+// for an applied action (PublishNow), soft for a database commit the change
+// watch saw or a republish (PublishSoon). Every Inbox kind is nudged
+// together, and any of them counts against the brief days.
+func (s inboxKindSource) Nudged(hard bool) { s.c.forgetBriefDays(hard) }
 
 func (s inboxKindSource) Items(ctx context.Context) ([]slices.Item, error) {
 	feed, at, err := s.c.take(ctx, s.kind)
@@ -178,8 +196,8 @@ func (s inboxKindSource) Items(ctx context.Context) ([]slices.Item, error) {
 
 // briefDayItems are the inbox_brief_day records under root, the cycle's
 // root feed built at at: the remembered items while their key (at's date and
-// the History rows they cover) holds, no nudge came since their build began
-// and they are younger than briefDaysMaxAge, else one Day build per date. A
+// the History rows they cover) holds and the nudges since their build began
+// allow (briefDaysMemo), else one Day build per date. A
 // date gone between the two reads is left out and that result is not kept;
 // a failed build fails the kind and forgets the memo, so the next cycle
 // builds again.
@@ -195,8 +213,10 @@ func (c *inboxFeedCache) briefDayItems(ctx context.Context, root *api.Feed, at t
 	history := brief.Legacy.History
 	history = history[:min(len(history), PhoneBriefDays)]
 	key := briefDaysKey(at, brief, history)
-	gen := m.gen.Load()
-	if age := at.Sub(m.builtAt); m.items != nil && m.key == key && m.builtGen == gen && age >= 0 && age < briefDaysMaxAge {
+	hard, soft := m.hard.Load(), m.soft.Load()
+	age := at.Sub(m.builtAt)
+	fresh := age >= 0 && age < briefDaysMaxAge && (m.builtSoft == soft || age < briefDaysSoftAge)
+	if m.items != nil && m.key == key && m.builtHard == hard && fresh {
 		return cloneItems(m.items), nil
 	}
 	m.key, m.items = "", nil
@@ -205,9 +225,9 @@ func (c *inboxFeedCache) briefDayItems(ctx context.Context, root *api.Feed, at t
 		return nil, err
 	}
 	if len(items) == len(history) {
-		// A nudge during the build moved gen past builtGen: the next
-		// cycle builds again.
-		m.key, m.builtAt, m.builtGen, m.items = key, at, gen, items
+		// A nudge during the build moved its count past the one kept here:
+		// it counts against these items.
+		m.key, m.builtAt, m.builtHard, m.builtSoft, m.items = key, at, hard, soft, items
 	}
 	return cloneItems(items), nil
 }

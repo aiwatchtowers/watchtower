@@ -50,6 +50,12 @@ func TestInboxWiring_TheTowerFeedsThePhoneInbox(t *testing.T) {
 		t.Fatalf("sources %v", kinds)
 	}
 	for _, s := range r.w.set.Sources {
+		// The publisher gets these sources as they are (runtime.go): a
+		// wrapper would hide Nudged and leave the brief days stale.
+		inboxKinds := []hubslices.Kind{hubslices.KindInboxFolder, hubslices.KindInboxCard, hubslices.KindInboxBriefDay}
+		if _, ok := s.(hubslices.NudgedSource); slices.Contains(inboxKinds, s.Kind()) && !ok {
+			t.Fatalf("the %s source the hub built is not a slices.NudgedSource (%T)", s.Kind(), s)
+		}
 		if s.Kind() != hubslices.KindInboxFolder {
 			continue
 		}
