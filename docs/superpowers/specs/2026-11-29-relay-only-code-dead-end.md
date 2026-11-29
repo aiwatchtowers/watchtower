@@ -23,8 +23,9 @@ A brand-new iPhone without a Relay subscription that scans it hits a dead end:
 ## Decisions
 
 - Fix all three: A (Subscribe on the phone's refusal), B (Relay-only code only on `no_icloud`), C (warning on the Mac) — ask #1945.
-- Ship fast: one short spec, three parallel lanes, no separate plan document — conversation ("давай побыстрее").
-- The phone's misreported `relayUnreachable` (problem 1) is fixed inside A: without it A's Subscribe never shows — agent, from the diagnosis (ask #1945 context).
+- Ship fast: one short spec whose sections are the tasks (each with its tests), three parallel lanes, no separate plan document — conversation ("давай побыстрее"); confirmed by this review (ask #1946).
+- The phone registers with Relay before the link's account read (problem 1) — proposed by the agent from the code reading, put to the owner in this spec's review (ask #1946). Without it a free phone never reaches `.needsRelay`, so A's Subscribe would never show.
+- New copy (the `.needsRelay` hint, the Mac's QR-sheet lines, `relayStillLinks`) — proposed by the agent, put to the owner in this review (ask #1946); the screenshots below stand in for the mockup.
 
 ## A — the phone (Task 3)
 
@@ -33,14 +34,23 @@ A brand-new iPhone without a Relay subscription that scans it hits a dead end:
   makes sure the phone is registered: `HostedRelayAccount.accountID()` (registers once with App Attest, a no-op
   when a device id is stored). A registration that fails maps as today (`.unreachable`, `.updateRequired`,
   `.attestationBackoff`); a device that cannot attest stays `RelayAvailability.off(.unsupportedDevice)` and never
-  asks. Then a free phone reads `paying: false` and the route is `.needsRelay` / `.macOnRelay`, as designed.
+  asks. **Only where the account is read today**: `LinkRoutePolicy` asks the account only for a code that offers
+  Relay (hub on Relay, or hub on iCloud with `relay_switch`) on an `.available` relay; a plain iCloud code never
+  registers. Registration happens once per phone (a stored device id makes `accountID()` a no-op), so App Attest is
+  used once, not per scan. **A failed registration never breaks the free iCloud path:** for a hub on iCloud that
+  offers Relay it is an account read that failed, which the policy already maps to `.cloudKit` unless the device
+  holds a Relay entitlement (table row "none (unreachable, backoff), device not entitled"); for a hub on Relay it is
+  `.relayUnreachable` / `.updateApp`, as today. Then a free phone reads `paying: false` and the route is `.needsRelay` / `.macOnRelay`, as designed.
 - **Subscribe on the refusal.** `LinkFailure.needsRelay` and `.macOnRelay` get a primary **Subscribe** button when
   the relay is `.available` and the app has the Relay account center (product id set). It opens the existing
   `RelaySubscriptionView` as a sheet (same as Now's). The refusal keeps the scanned code (`retryCode`, as
   `.macNotOnRelay` does). When the center reaches `paying` (purchase `.done`, or a restore that found the
   subscription), the sheet closes and the same code is opened again (`retryFailedCode()`), so the route now
   reads paying and links over Relay. A code past its lifetime meanwhile ends on the usual `.expired` screen
-  ("Show a new code on the tower"). Hint text of `.needsRelay` becomes "Subscribe to Relay on this iPhone to link
+  ("Show a new code on the tower"); so does a code the Mac closed meanwhile (the owner closed the QR sheet, #2187:
+  a code lives while its sheet is open) — the retry's hello is refused and the existing closed-code screen
+  (`LinkingViewModelTests+ClosedCode`) asks for a new code. The owner then scans a new one; the phone, now paying,
+  links. Hint text of `.needsRelay` becomes "Subscribe to Relay on this iPhone to link
   it, or turn on iCloud on the tower"; `.macOnRelay` keeps its sentence and gains the button.
 - Dark builds (App Store, no origin): no button; screens unchanged.
 
@@ -59,7 +69,8 @@ Registration races the center's own registration (a press in Settings at the sam
 `.relayUnreachable`) against `FakeHostedRelay` (new, `RelayLinkingTests`). Subscribe shows on `.needsRelay` /
 `.macOnRelay` only with relay available + center (LinkFailure/LinkingViewModel tests). Reaching paying re-opens
 the kept code and links (`RelayLinkingTests`). Cancelled purchase does not retry. Expired code → `.expired`.
-Dark build: no Subscribe. Screenshot frames R01/R03 updated.
+Dark build: no Subscribe. Screenshot frames R01/R03 updated (they are the mockup for the
+phone's new state; `make mobile-shots` renders them in the full tour) and looked at before review.
 
 **Guard tests that change:** `LinkingViewModelTests.testFailureCopyMatchesTheMockup` (new `.needsRelay` hint —
 updated with the new text), `RelayLinkingTests` :863-875 (`relayUnreachable` mapping for an unregistered phone
@@ -93,6 +104,8 @@ Doc: go-hub.md "No iCloud: a relay code instead" rewritten.
 
 **Failures.** Status stale when the sheet opens (iCloud came back a second ago): the line may show for a CloudKit
 code; harmless, the next open is right. **Writers:** none (read-only copy).
+**Look.** A `DesignShotCatalog` frame for the QR sheet with each line, rendered with `make desktop-shots` and
+looked at before review (the mockup for this line).
 **Tests (Task 2).** `MobileSettingsModelTests` (new `relayStillLinks` text, `noICloudRelayLine` rows updated);
 `MobilePairingModel` tests: line present for no_icloud+relay and relay transport, absent otherwise.
 
