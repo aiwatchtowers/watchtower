@@ -37,7 +37,7 @@ final class NowWiringTests: XCTestCase {
             )
             return BackgroundAIConsentCopy.phoneLine(beat.backgroundAI)
         }
-        XCTAssertTrue(NowView.topBlocks.contains(.backgroundAI))
+        XCTAssertTrue(NowTopBlocks.blocks.contains(.backgroundAI))
         XCTAssertEqual(line(.paused)?.hasSuffix("Allow it in Watchtower on the Mac."), true)
         XCTAssertEqual(line(.organization)?.contains("your organization"), true)
         XCTAssertNil(line(.allowed))
@@ -530,7 +530,7 @@ final class NowWiringTests: XCTestCase {
     // MARK: - The Relay banner (relay client Phase 4 Task 10)
 
     func testTheBannerSitsAboveWaitingToSend() {
-        XCTAssertEqual(NowView.topBlocks, [.chip, .freshness, .relayBanner, .outbox, .backgroundAI])
+        XCTAssertEqual(NowTopBlocks.blocks, [.relayBanner, .outbox, .backgroundAI])
     }
 
     @MainActor

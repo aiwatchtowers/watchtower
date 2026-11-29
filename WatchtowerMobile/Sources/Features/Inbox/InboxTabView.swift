@@ -10,6 +10,8 @@ enum InboxRoute: Hashable {
     case card(String)
     /// A ref row's detail: its card and the row's key (`InboxRefRowModel.key`).
     case row(cardID: String, row: String)
+    /// The outbox's Not delivered list (relay client mockup 5a), from Now's row or the Inbox's line.
+    case notDelivered
 }
 
 /// What the Inbox screens read off the hub besides the feed: the `inbox` capability (nil from an older hub), the
@@ -52,6 +54,14 @@ struct InboxShot {
     var revealed: [String: HorizontalEdge] = [:]
     /// The card screen opens with its ⋯ menu up.
     var showsCardMenu = false
+}
+
+/// The screenshot tour's overrides of Now's parts on the Inbox root: a Relay banner and term rows in place of the
+/// live ones, and how far Now's clock runs ahead (the next-meeting frame).
+struct NowShot {
+    var banner: RelayBannerModel?
+    var termRows: [NowTermRow]?
+    var clockOffset: TimeInterval = 0
 }
 
 /// One card as a list row (mockup §1): the unread dot, the title (unread keeps its weight), the meta line —
@@ -97,15 +107,17 @@ struct InboxCardRowModel: Equatable {
     }
 }
 
-/// The Inbox tab (mobile Inbox spec §7, mockups §1 and §6): the hub's state, then the root — Needs approval as a
-/// waiting card while it holds something, the owner's folders as flat rows, and the root's own entries in the
-/// Mac's order.
+/// The Inbox tab (mobile Inbox spec §7, mockups §1 and §6; three tabs spec §2): the root with Now merged in
+/// (`InboxRootScreen`), one pull-to-refresh that fetches both Now's records and the Inbox feed, and every screen
+/// either pushes on its stack.
 struct InboxTabView: View {
     @Environment(AppEnvironment.self) private var env
     private let shot: InboxShot?
+    private let nowShot: NowShot?
 
-    init(shot: InboxShot? = nil) {
+    init(shot: InboxShot? = nil, nowShot: NowShot? = nil) {
         self.shot = shot
+        self.nowShot = nowShot
     }
 
     private var center: InboxCenter { shot?.center ?? env.inbox }
@@ -115,14 +127,17 @@ struct InboxTabView: View {
         NavigationStack(path: $navigation.inboxPath) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
-                InboxRootScreen(center: center, inputs: inputs)
+                InboxRootScreen(
+                    center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot
+                )
             }
             .navigationTitle(InboxPhoneText.tabTitle)
             .hubSwitcher()
             .navigationDestination(for: InboxRoute.self) { route in
                 InboxDestination(route: route, center: center, shot: shot)
             }
-            .navigationDestination(for: NowRoute.self) { _ in NotDeliveredView() }
+            .nowDestinations(replica: env.workbenchReplica)
+            // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike.
             .refreshable { await env.refresh(.pull) }
         }
     }
@@ -145,43 +160,9 @@ struct InboxDestination: View {
                 InboxCardDetailView(center: center, cardID: id, inputs: inputs, shot: shot)
             case let .row(cardID, row):
                 InboxRowDetailView(center: center, cardID: cardID, rowKey: row, grants: inputs.grants)
+            case .notDelivered:
+                NotDeliveredView()
             }
-        }
-    }
-}
-
-/// The root over one state (mockup §6): loading, empty, an older hub, the organization's policy, or the list.
-struct InboxRootScreen: View {
-    let center: InboxCenter
-    let inputs: InboxInputs
-
-    var body: some View {
-        let state = InboxTabState.resolve(
-            capability: inputs.capability, fetched: center.fetched, feed: center.feed, hubName: TowerText.label(inputs.hubName),
-            macAway: inputs.macAway
-        )
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HubSwitcherChip(now: inputs.now).padding(.horizontal, Spacing.large)
-                if case let .macAway(_, asOf) = state {
-                    // The cards stay as of the hub's last publish (mockup §6 Mac away).
-                    Text(InboxPhoneText.asOf(LastSeen.phrase(asOf, now: inputs.now)))
-                        .font(TypeScale.meta)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, Spacing.large)
-                }
-                switch state {
-                case .ready, .macAway:
-                    if let feed = center.feed {
-                        InboxRootList(center: center, feed: feed, inputs: inputs)
-                    }
-                case .loading:
-                    InboxStateMessage(state: state, spinner: true)
-                default:
-                    InboxStateMessage(state: state, spinner: false)
-                }
-            }
-            .padding(.bottom, Spacing.large)
         }
     }
 }
@@ -217,8 +198,8 @@ struct InboxStateMessage: View {
     }
 }
 
-/// The root's list (mockup §1, §6 Mac away): the outbox's Inbox lines, Needs approval, the owner's folders, then
-/// "Inbox" over the root's own entries.
+/// The root's list (mockup §1, §6 Mac away): the outbox's Inbox lines, the owner's folders, then "Inbox" over the
+/// root's own entries. Needs approval sits under Waiting for you (`InboxRootScreen`).
 struct InboxRootList: View {
     let center: InboxCenter
     let feed: Feed
@@ -228,16 +209,8 @@ struct InboxRootList: View {
         let root = InboxRootModel(feed: feed, platform: .phone)
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
-            ForEach(root.rows, id: \.folder.id) { row in
-                if row.folder.kind == .approvals {
-                    NavigationLink(value: InboxRoute.folder(row.folder.id)) {
-                        InboxApprovalsRow(row: row, titles: approvalTitles(row.folder.id))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, Spacing.regular)
-                } else {
-                    InboxFolderLink(row: row)
-                }
+            ForEach(root.rows.filter { $0.folder.kind != .approvals }, id: \.folder.id) { row in
+                InboxFolderLink(row: row)
             }
             if let rootID = root.rootFolderID {
                 let folder = InboxFolderModel(
@@ -255,22 +228,17 @@ struct InboxRootList: View {
         }
         .padding(.horizontal, Spacing.small)
     }
-
-    private func approvalTitles(_ folderID: Int64) -> [String] {
-        feed.cards.filter { $0.folderID == folderID && !center.hidden.isHidden($0.id) }.map { $0.approval?.title ?? $0.title }
-    }
 }
 
-/// Needs approval on the root (mockup §1): a waiting card with the first proposals and the orange count.
+/// Needs approval under Waiting for you (mockup §1): a waiting card with the first proposals and the orange count.
 struct InboxApprovalsRow: View {
-    let row: InboxFolderRow
-    let titles: [String]
+    let row: InboxRootScreen.ApprovalsRow
 
     var body: some View {
         FlatRow(icon: .symbol("checkmark", tone: PhoneTone.waitingForYou), title: InboxPhoneText.needsApproval, insets: EdgeInsets()) {
-            Text(InboxPhoneText.approvalsSummary(titles))
+            Text(InboxPhoneText.approvalsSummary(row.titles))
         } trailing: {
-            InboxCount(number: row.waiting > 0 ? row.waiting : row.count, waits: true)
+            InboxCount(number: row.count, waits: true)
         }
         .card(.waiting)
     }
@@ -411,7 +379,7 @@ struct InboxOutboxLines: View {
             .padding(.top, Spacing.regular)
         }
         if let title = model.undeliveredTitle {
-            NavigationLink(value: NowRoute.notDelivered) {
+            NavigationLink(value: InboxRoute.notDelivered) {
                 HStack(spacing: Spacing.medium) {
                     Text(title).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
                     Spacer(minLength: Spacing.medium)

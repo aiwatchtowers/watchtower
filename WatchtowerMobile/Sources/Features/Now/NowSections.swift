@@ -1,195 +1,107 @@
 import SwiftUI
 import WatchtowerKit
 
-/// A screen pushed on Now's stack: Settings, from the gear (design pass
-/// spec §5); the Not delivered list, from its row (relay client mockup 5a); Settings → Macs, from a refused Mac's term
-/// row (relay client Phase 5, S61).
-enum NowRoute: Hashable, CaseIterable {
-    case settings
-    case notDelivered
-    case macs
+// Now's parts on the Inbox root (three tabs spec §2): each reads the environment as the Now tab did, none owns a
+// stack, a title or a pull-to-refresh — `InboxRootScreen` composes them and the Inbox stack carries their
+// destinations (`NowStackScreen`).
+
+extension NowModel {
+    /// Now's model of the hub on screen at `now`, as every part reads it.
+    @MainActor
+    static func live(_ env: AppEnvironment, linking: LinkingViewModel, now: Date) -> NowModel {
+        let session = env.activeSession
+        let replica = env.workbenchReplica
+        return NowModel(
+            snapshot: replica.snapshot, linked: env.linkedDevice != nil, now: now,
+            backlog: session.outboxBacklog,
+            macName: NowHubName.of(links: linking.links, hubID: session.hubID, hubName: session.hubName),
+            seenEnded: env.endedSeen.seen(hubID: session.hubID),
+            // The badge's own source: the tab's count and the rows agree.
+            typing: replica.typing,
+            answering: env.askAnswerer.isSending
+        )
+    }
 }
 
-/// The Now tab (spec §5.5, mockup 1): the Mac status chip, Waiting for you
-/// across every workbench (each row a card, a quick question with its
-/// one-tap answers), Working with timers, then the next meeting with
-/// Record. A `ScrollView`, so each row is its own link.
-struct NowView: View {
-    /// What sits at the top of the list, in order: how old the data is right under the chip (#1873), the Relay
-    /// banner above Waiting to send (Phase 1's row stays where it is).
-    enum TopBlock: Hashable {
-        case chip, freshness, relayBanner, outbox, backgroundAI
+/// What sits above Waiting for you, in order (the hub switcher and the freshness line are the Inbox's header row):
+/// the Relay banner and the refused Macs' rows, Waiting to send and Not delivered, the background-AI line. Owns the
+/// Relay banner's subscription sheet.
+struct NowTopBlocks: View {
+    enum Block: Hashable {
+        case relayBanner, outbox, backgroundAI
     }
 
-    static let topBlocks: [TopBlock] = [.chip, .freshness, .relayBanner, .outbox, .backgroundAI]
+    /// The Relay banner above Waiting to send (Phase 1's row stays where it is).
+    static let blocks: [Block] = [.relayBanner, .outbox, .backgroundAI]
 
     @Environment(AppEnvironment.self) private var env
     @Environment(LinkingViewModel.self) private var linking
-    @State private var answerError: String?
     @State private var showsSubscription = false
     /// A banner to show in place of the live one (the screenshot tour's frames); its actions do nothing.
-    private let bannerOverride: RelayBannerModel?
+    private let banner: RelayBannerModel?
     /// Term rows to show in place of the live ones (the screenshot tour's frames).
-    private let termRowsOverride: [NowTermRow]?
-    /// How far the screen's clock runs ahead of the real one (the screenshot tour's next-meeting frame).
-    private let clockOffset: TimeInterval
-    /// Retries of an ask's undelivered answer under way, by its outbox row.
-    @State private var retrying: Set<String> = []
+    private let termRows: [NowTermRow]?
+    private let now: Date
 
-    init(banner: RelayBannerModel? = nil, termRows: [NowTermRow]? = nil, clockOffset: TimeInterval = 0) {
-        bannerOverride = banner
-        termRowsOverride = termRows
-        self.clockOffset = clockOffset
-    }
-
-    private var replica: WorkbenchReplicaModel { env.workbenchReplica }
-
-    /// The hub on screen, named as its Relay banner names it.
-    private var macName: String {
-        NowHubName.of(links: linking.links, hubID: env.activeSession.hubID, hubName: env.activeSession.hubName)
+    init(banner: RelayBannerModel? = nil, termRows: [NowTermRow]? = nil, now: Date) {
+        self.banner = banner
+        self.termRows = termRows
+        self.now = now
     }
 
     var body: some View {
-        @Bindable var navigation = env.navigation
-        return NavigationStack(path: $navigation.nowPath) {
-            // The working timers tick, and the Mac turns asleep by the clock
-            // alone.
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let date = context.date.addingTimeInterval(clockOffset)
-                content(
-                    NowModel(
-                        snapshot: replica.snapshot, linked: env.linkedDevice != nil, now: date,
-                        backlog: env.activeSession.outboxBacklog, macName: macName,
-                        seenEnded: env.endedSeen.seen(hubID: env.activeSession.hubID),
-                        // The badge's own source: the tab's count and the rows agree.
-                        typing: replica.typing,
-                        answering: env.askAnswerer.isSending
-                    ),
-                    date: date
-                )
-            }
-            .navigationTitle("Now")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink(value: NowRoute.settings) {
-                        Image(systemName: "gearshape")
+        let model = NowModel.live(env, linking: linking, now: now)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Self.blocks, id: \.self) { block in
+                switch block {
+                case .relayBanner:
+                    NowRelayBanner(override: banner, termRowsOverride: termRows) { showsSubscription = true }
+                case .outbox:
+                    if let outbox = model.outbox {
+                        NowOutboxGroup(rows: outbox)
                     }
-                    .accessibilityLabel("Settings")
+                case .backgroundAI:
+                    // The Mac's background AI is paused or off (#1886); the phone cannot allow it, so no button.
+                    if let line = BackgroundAIConsentCopy.phoneLine(env.activeSession.heartbeat?.backgroundAI) {
+                        Text(line)
+                            .font(TypeScale.meta)
+                            .foregroundStyle(PhoneTone.secondary.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, Spacing.small)
+                    }
                 }
             }
-            .hubSwitcher()
-            .navigationDestination(for: NowRoute.self) { route in
-                switch route {
-                case .settings: SettingsView()
-                case .notDelivered: NotDeliveredView()
-                case .macs: MacsView()
-                }
-            }
-            .navigationDestination(for: MacDetailRoute.self) { MacDetailView(hubID: $0.hubID) }
-            .navigationDestination(for: String.self) { EventDetailView(eventID: $0) }
-            // An event detail pushed here opens its recap here (Open recap).
-            .navigationDestination(for: CalendarRoute.self) { route in
-                switch route {
-                case let .event(id): EventDetailView(eventID: id)
-                case .recordings: RecordingsListView()
-                case let .recap(id): RecapView(transcriptID: id)
-                }
-            }
-            .navigationDestination(for: AskRoute.self) { route in
-                AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id)
-            }
-            // A permission request's row opens its session (#517).
-            .navigationDestination(for: SessionRoute.self) { route in
-                WorkchatView(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
-            }
-            .navigationDestination(for: SessionChatRoute.self) { route in
-                SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
-            }
-            .navigationDestination(for: BoardTargetRoute.self) { route in
-                BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
-            }
-            .refreshable { await env.refresh(.pull) }
-            .sheet(isPresented: $showsSubscription) {
-                NavigationStack {
-                    RelaySubscriptionView()
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button(RelayBannerModel.sheetClose) { showsSubscription = false }
-                            }
+        }
+        .sheet(isPresented: $showsSubscription) {
+            NavigationStack {
+                RelaySubscriptionView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(RelayBannerModel.sheetClose) { showsSubscription = false }
                         }
-                }
+                    }
             }
         }
     }
+}
 
-    private func content(_ model: NowModel, date: Date) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Self.topBlocks, id: \.self) { block in
-                    switch block {
-                    case .chip:
-                        HubSwitcherChip(now: date)
-                    case .freshness:
-                        // The Relay banner below says when Relay does not answer.
-                        ReplicaFreshnessLine(now: date, showsOffline: false)
-                    case .relayBanner:
-                        NowRelayBanner(override: bannerOverride, termRowsOverride: termRowsOverride) { showsSubscription = true }
-                    case .outbox:
-                        if let outbox = model.outbox {
-                            NowOutboxGroup(rows: outbox)
-                        }
-                    case .backgroundAI:
-                        // The Mac's background AI is paused or off (#1886); the phone cannot allow it, so no button.
-                        if let line = BackgroundAIConsentCopy.phoneLine(env.activeSession.heartbeat?.backgroundAI) {
-                            Text(line)
-                                .font(TypeScale.meta)
-                                .foregroundStyle(PhoneTone.secondary.color)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, Spacing.small)
-                        }
-                    }
-                }
-                SectionHeader("Waiting for you", count: model.waitingCount, tone: model.waitingHeaderTone)
-                waiting(model)
-                if !model.working.isEmpty {
-                    SectionHeader("Working", count: model.working.count)
-                    working(model)
-                }
-                if !model.ended.isEmpty {
-                    NowEndedHeader(count: model.ended.count) {
-                        env.endedSeen.markSeen(model.endedKeys, hubID: env.activeSession.hubID, now: date)
-                    }
-                    VStack(spacing: Spacing.regular) {
-                        ForEach(model.ended) { row in
-                            NowEndedCard(row: row) { markSeen(row, now: date) }
-                        }
-                    }
-                }
-                if let next = NextMeetingCardModel(events: env.calendarReplica.snapshot.events, now: date, calendar: .current) {
-                    SectionHeader("Next meeting")
-                    NextMeetingRow(card: next)
-                }
-            }
-            .padding(.horizontal, Spacing.large)
-            .padding(.bottom, Spacing.large)
-        }
-        .background(Color(.systemBackground))
-        .alert("Couldn't send", isPresented: Binding(get: { answerError != nil }, set: { if !$0 { answerError = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(answerError ?? "")
-        }
+/// Waiting for you's own cards (mockup 1, #1785): each row a card with its quick answers, then "N more on your
+/// tower". Nothing when nothing waits: the Inbox root draws one empty line for this list and Needs approval.
+struct NowWaitingCards: View {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(LinkingViewModel.self) private var linking
+    @State private var answerError: String?
+    /// Retries of an ask's undelivered answer under way, by its outbox row.
+    @State private var retrying: Set<String> = []
+    let now: Date
+
+    init(now: Date) {
+        self.now = now
     }
 
-    /// One card per row, then "N more on your Mac".
-    @ViewBuilder
-    private func waiting(_ model: NowModel) -> some View {
-        if let empty = model.emptyText {
-            Text(empty)
-                .font(TypeScale.rowTitle)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Spacing.small)
-        } else {
+    var body: some View {
+        let model = NowModel.live(env, linking: linking, now: now)
+        VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: Spacing.regular) {
                 ForEach(model.waitingForYou) { row in
                     NowWaitingCard(row: row, isRetrying: isRetrying(row.answer), onPick: { pick(row, $0) }, onRetry: { retry(row.answer) })
@@ -203,32 +115,12 @@ struct NowView: View {
                     .padding(.top, Spacing.compact)
             }
         }
-    }
-
-    /// One card of flat rows split by hairlines.
-    private func working(_ model: NowModel) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(model.working.enumerated()), id: \.element.id) { index, row in
-                if index > 0 {
-                    CardRowDivider()
-                }
-                NavigationLink(value: SessionRoute(id: row.id)) {
-                    FlatRow(icon: .session(tone: .green, isRing: false), title: row.title, titleLineLimit: 1, insets: EdgeInsets()) {
-                        Text(row.meta)
-                    } trailing: {
-                        if let time = row.time {
-                            Text(time).font(TypeScale.time).foregroundStyle(.tertiary)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-                .buttonStyle(.plain)
-            }
+        .alert("Couldn't send", isPresented: Binding(get: { answerError != nil }, set: { if !$0 { answerError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(answerError ?? "")
         }
-        .card(padding: EdgeInsets(top: Spacing.small, leading: Spacing.medium, bottom: Spacing.small, trailing: Spacing.medium))
     }
-
-    // MARK: - Quick answers
 
     private func isRetrying(_ answer: NowAnswer) -> Bool {
         guard case let .notDelivered(rowID) = answer else { return false }
@@ -250,15 +142,10 @@ struct NowView: View {
         }
     }
 
-    /// **Seen** on an ended row: it leaves Now on this phone until the session ends again.
-    private func markSeen(_ row: NowWaitingRow, now: Date) {
-        guard let key = row.endedKey else { return }
-        env.endedSeen.markSeen(key, hubID: env.activeSession.hubID, now: now)
-    }
-
     /// A one-tap answer: the pick goes into the ask's draft and is sent as
     /// the full form would send it (the workchat's path).
     private func pick(_ row: NowWaitingRow, _ option: InlineAskOption) {
+        let replica = env.workbenchReplica
         guard case let .ask(askID) = row.id,
               let ask = replica.snapshot.asks.first(where: { $0.id == askID }), let quick = ask.quick else { return }
         env.askDrafts.update(askID) { $0.picks[quick.questionID] = AskQuestionPick(labels: [option.label]) }
@@ -267,6 +154,100 @@ struct NowView: View {
                 _ = try await env.askAnswerer.send(ask)
             } catch {
                 answerError = BoardWriteText.sendError(error)
+            }
+        }
+    }
+}
+
+/// Working (mockup 1): the live working sessions with their timers, one card of flat rows split by hairlines. Its
+/// own 1 s clock — the only one on the Inbox root — so the timers tick without re-rendering the rest. Nothing when
+/// no session works.
+struct NowWorkingList: View {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(LinkingViewModel.self) private var linking
+    /// How far the clock runs ahead of the real one (the screenshot tour's next-meeting frame).
+    let clockOffset: TimeInterval
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let model = NowModel.live(env, linking: linking, now: context.date.addingTimeInterval(clockOffset))
+            if !model.working.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHeader("Working", count: model.working.count)
+                    rows(model.working)
+                }
+            }
+        }
+    }
+
+    private func rows(_ working: [NowWorkingRow]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(working.enumerated()), id: \.element.id) { index, row in
+                if index > 0 {
+                    CardRowDivider()
+                }
+                NavigationLink(value: SessionRoute(id: row.id)) {
+                    FlatRow(icon: .session(tone: .green, isRing: false), title: row.title, titleLineLimit: 1, insets: EdgeInsets()) {
+                        Text(row.meta)
+                    } trailing: {
+                        if let time = row.time {
+                            Text(time).font(TypeScale.time).foregroundStyle(.tertiary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .card(padding: EdgeInsets(top: Spacing.small, leading: Spacing.medium, bottom: Spacing.small, trailing: Spacing.medium))
+    }
+}
+
+/// Ended (#1785): the sessions that stopped, finished or failed in the last 24 h, under the header with **Clear**.
+/// Nothing when none is left unseen.
+struct NowEndedList: View {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(LinkingViewModel.self) private var linking
+    let now: Date
+
+    var body: some View {
+        let model = NowModel.live(env, linking: linking, now: now)
+        if !model.ended.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                NowEndedHeader(count: model.ended.count) {
+                    env.endedSeen.markSeen(model.endedKeys, hubID: env.activeSession.hubID, now: now)
+                }
+                VStack(spacing: Spacing.regular) {
+                    ForEach(model.ended) { row in
+                        NowEndedCard(row: row) { markSeen(row) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// **Seen** on an ended row: it leaves the Inbox on this phone until the session ends again.
+    private func markSeen(_ row: NowWaitingRow) {
+        guard let key = row.endedKey else { return }
+        env.endedSeen.markSeen(key, hubID: env.activeSession.hubID, now: now)
+    }
+}
+
+/// The next meeting as a calendar row (mockup 1), tap for the event, with
+/// Record under it only within ten minutes of its start (#1785).
+struct NextMeetingRow: View {
+    let card: NextMeetingCardModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            NavigationLink(value: card.id) {
+                CalendarRow(model: card.row)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if card.showsRecord {
+                MeetingRecordButton(card: card)
             }
         }
     }
@@ -376,13 +357,14 @@ private struct NowRelayBanner: View {
     }
 }
 
-/// A refused Mac's quiet row on Now (S61): its name and the term's line in the secondary tone, opening Settings → Macs.
-/// No button of its own, no divider.
+/// A refused Mac's quiet row (S61): its name and the term's line in the secondary tone, opening Apps → Settings →
+/// Towers. No button of its own, no divider.
 private struct NowTermRowView: View {
+    @Environment(AppEnvironment.self) private var env
     let row: NowTermRow
 
     var body: some View {
-        NavigationLink(value: row.destination) {
+        Button { row.open(env.navigation) } label: {
             HStack(spacing: Spacing.medium) {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     Text(row.title).font(TypeScale.rowTitle).foregroundStyle(.primary)
@@ -481,7 +463,7 @@ private struct NowOutboxGroup: View {
             .card()
         }
         if let text = rows.notDeliveredText {
-            NavigationLink(value: NowRoute.notDelivered) {
+            NavigationLink(value: InboxRoute.notDelivered) {
                 HStack(spacing: Spacing.medium) {
                     Text(text).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
                     Spacer(minLength: Spacing.medium)
@@ -631,8 +613,8 @@ private struct NowEndedHeader: View {
     }
 }
 
-/// One Ended card (#1785): the session's row; a long press (and VoiceOver) offers **Seen**, which takes it off Now
-/// on this phone. The header's **Clear** does it for all of them.
+/// One Ended card (#1785): the session's row; a long press (and VoiceOver) offers **Seen**, which takes it off the
+/// Inbox on this phone. The header's **Clear** does it for all of them.
 private struct NowEndedCard: View {
     let row: NowWaitingRow
     let onSeen: () -> Void
@@ -644,29 +626,5 @@ private struct NowEndedCard: View {
                 Button(NowModel.seenTitle, systemImage: "eye", action: onSeen)
             }
             .accessibilityAction(named: NowModel.seenTitle, onSeen)
-    }
-}
-
-/// The next meeting as a calendar row (mockup 1), tap for the event, with
-/// Record under it only within ten minutes of its start (#1785).
-private struct NextMeetingRow: View {
-    @Environment(AppEnvironment.self) private var env
-    let card: NextMeetingCardModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            NavigationLink(value: card.id) {
-                CalendarRow(model: card.row)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if card.showsRecord {
-                RecordButton {
-                    Task { await env.recorder.recordMeeting(card.meetingEvent) }
-                }
-                .disabled(!env.canStartCapture)
-            }
-        }
     }
 }

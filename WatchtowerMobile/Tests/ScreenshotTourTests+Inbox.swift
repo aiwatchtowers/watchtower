@@ -60,14 +60,14 @@ extension ScreenshotTourTests {
                 try await host.capture(slug, alone)
             } else {
                 env.navigation.tab = .inbox
-                env.navigation.inboxPath = made.path
+                env.navigation.inboxPath = NavigationPath(made.path)
                 try await host.capture(slug, RootTabView(inboxShot: made.shot), settle: .milliseconds(1_500))
             }
             rows[slug] = ScreenshotHost.IndexRow(
                 number: slug, view: "InboxTabView", source: "Features/Inbox/", reached: "mockup §\(frame), light/dark"
             )
         }
-        env.navigation.inboxPath = []
+        env.navigation.inboxPath = NavigationPath()
         return InboxTourFrames.all.compactMap { rows[$0.slug] }
     }
 

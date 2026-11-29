@@ -33,14 +33,17 @@ final class InboxTabWiringTests: XCTestCase {
 
     private let ping = ArtifactRef(kind: .inboxItem, id: 301)
 
-    func testInboxIsTheSecondTab() {
-        XCTAssertEqual(RootTabView.Tab.allCases, [.now, .inbox, .workbench, .chats, .calendar])
+    func testInboxIsTheFirstTab() {
+        XCTAssertEqual(RootTabView.Tab.allCases, [.inbox, .workbench, .chats, .apps])
         XCTAssertEqual(RootTabView.Tab.inbox.title, "Inbox")
         XCTAssertEqual(RootTabView.Tab.inbox.systemImage, "tray")
         let navigation = AppNavigation()
-        navigation.inboxPath = [.folder(DemoSeed.Inbox.releaseID)]
+        navigation.tab = .inbox
+        navigation.inboxPath.append(InboxRoute.folder(DemoSeed.Inbox.releaseID))
+        navigation.inboxPath.append(AskRoute(id: 101))
         navigation.resetStacks()
-        XCTAssertEqual(navigation.inboxPath, [], "a hub switch starts the Inbox at its root")
+        XCTAssertTrue(navigation.inboxPath.isEmpty, "a hub switch starts the Inbox at its root")
+        XCTAssertEqual(navigation.tab, .inbox, "the tab is kept")
     }
 
     func testBadgeIsOrangeSumOfWaiting() throws {
@@ -52,8 +55,7 @@ final class InboxTabWiringTests: XCTestCase {
         // Records an organization's policy left behind (POLICY-03 deletes them on the hub) or an older hub count nothing.
         XCTAssertEqual(center.badge(capability: InboxTabState.policyOffCapability), 0)
         XCTAssertEqual(center.badge(capability: nil), 0)
-        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 5)
-        XCTAssertEqual(RootTabView.Tab.now.badge(waitingCount: 9, inboxWaiting: badge), 9)
+        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 14, "Now's things and the Inbox's, summed")
         XCTAssertEqual(RootTabView.Tab.chats.badge(waitingCount: 9, inboxWaiting: 5), 0)
         RootTabView.configureTabBarAppearance()
         XCTAssertEqual(UITabBar.appearance().standardAppearance.stackedLayoutAppearance.normal.badgeBackgroundColor, .systemOrange)
