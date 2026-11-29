@@ -755,7 +755,7 @@ var beforeInsert func()
 // and the parent (gone: not_found; another workbench's: not_same_workbench).
 func (s *newStart) insert(ctx context.Context) error {
 	n := db.NewTerminalSession{WorkbenchID: s.wb.id, Kind: string(s.agent), FolderPath: s.wb.folder,
-		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
+		Title: db.ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
 	if s.target != nil {
 		n.TargetID = s.target.id
 		n.Title = db.TargetSessionTitle(s.target.id, s.target.text)
@@ -1383,12 +1383,6 @@ func WorkOnPrompt(targetID int64, isGroup, skillKnowsGroups bool) string {
 		noun = "group"
 	}
 	return "Work on " + noun + " #" + strconv.FormatInt(targetID, 10) + " using the " + devpack.WorkbenchSkillName + " skill."
-}
-
-// ProvisionalTitle is TerminalSessionNaming.provisional: "New session ·
-// HH:MM" in local time, until the AI title replaces it.
-func ProvisionalTitle(now time.Time) string {
-	return "New session · " + now.Local().Format("15:04")
 }
 
 // Slug is SessionStartPlacement.slug: `<target id>-<words>` (the target's

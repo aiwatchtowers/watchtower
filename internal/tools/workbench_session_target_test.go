@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -198,6 +199,8 @@ func TestBindSessionTarget_MissingSessionIsRefusedDBErrorIsNot(t *testing.T) {
 func TestSetSessionTarget_NamesAnAutoTitledSession(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	auto := seedTerminalSession(t, fx.d, fx.a)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET title = ? WHERE id = ?`, db.ProvisionalTitle(time.Now()), auto)
+	require.NoError(t, err)
 	reg := askRegistry(t, fx.d, strconv.FormatInt(auto, 10))
 	mustApply(t, reg, fx.a, "set_session_target", setTargetArgs(fx.aTarget))
 	s, err := fx.d.GetTerminalSession(auto)

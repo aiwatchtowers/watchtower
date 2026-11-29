@@ -27,4 +27,18 @@ extension WorkbenchesViewModelSessionsTests {
         XCTAssertEqual(vm.sessions.first?.title, "Ship it")
         XCTAssertTrue(titleCalls.isEmpty, "a target-bound session asks for no AI title")
     }
+
+    /// A poll over a title nothing changed reads no list again.
+    func testAnUnchangedTitleCausesNoReload() async throws {
+        let p = try await workbenchWithFolder()
+        let vm = makeVM()
+        await vm.reload()
+        vm.selectedWorkbenchID = p
+        await vm.newSession(projectID: p)
+        let loads = vm.workbenchLoads[p]?.started
+
+        await vm.refreshTitles()
+
+        XCTAssertEqual(vm.workbenchLoads[p]?.started, loads)
+    }
 }

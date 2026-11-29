@@ -696,7 +696,7 @@ func sessionTitle(t *testing.T, d *DB, id int64) (string, string) {
 // TestSetSessionTarget_NamesAnAutoTitledSessionAfterTheTarget (board #2464):
 // a session started without a target and bound later takes the title a start
 // with that target gives it; the title stays automatic, so a rebind follows
-// the new target and clearing the binding leaves the title alone.
+// the new target, and clearing the binding leaves the title for now.
 func TestSetSessionTarget_NamesAnAutoTitledSessionAfterTheTarget(t *testing.T) {
 	d, err := Open(filepath.Join(t.TempDir(), "set-target-title.db"))
 	require.NoError(t, err)
@@ -723,22 +723,63 @@ func TestSetSessionTarget_NamesAnAutoTitledSessionAfterTheTarget(t *testing.T) {
 	assert.Equal(t, "auto", source)
 }
 
-// TestSetSessionTarget_KeepsAnOwnerOrAITitle (board #2464): binding never
-// writes over a title the owner set or an AI title.
-func TestSetSessionTarget_KeepsAnOwnerOrAITitle(t *testing.T) {
+// TestSetSessionTarget_RenamesOnlyADerivedName (board #2464): a binding
+// replaces an AI title (stored back as 'auto') and never an owner rename or
+// an explicit start title stored as 'auto' (`--title`, the setup session, an
+// automation run's).
+func TestSetSessionTarget_RenamesOnlyADerivedName(t *testing.T) {
 	d, err := Open(filepath.Join(t.TempDir(), "set-target-keep.db"))
 	require.NoError(t, err)
 	defer d.Close()
 	pid := newTestWorkbench(t, d)
 	target := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
-	for _, src := range []string{"user", "ai"} {
+	cases := []struct{ title, source, wantTitle, wantSource string }{
+		{"Login work", "ai", "Fix the login redirect", "auto"},
+		{"New session · 22:38", "user", "New session · 22:38", "user"},
+		{"Mine", "user", "Mine", "user"},
+		{"Workbench setup", "auto", "Workbench setup", "auto"},
+		{"⚙ Review round · run #3", "auto", "⚙ Review round · run #3", "auto"},
+		{"My explicit start title", "auto", "My explicit start title", "auto"},
+		{"New session · 9:5", "auto", "New session · 9:5", "auto"},
+	}
+	for _, c := range cases {
 		s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
-		_, err = d.Exec(`UPDATE terminal_sessions SET title = 'Mine', title_source = ? WHERE id = ?`, src, s)
+		_, err = d.Exec(`UPDATE terminal_sessions SET title = ?, title_source = ? WHERE id = ?`, c.title, c.source, s)
 		require.NoError(t, err)
 		require.NoError(t, d.SetSessionTarget(s, nullID(target)))
 		title, source := sessionTitle(t, d, s)
-		assert.Equal(t, "Mine", title, src)
-		assert.Equal(t, src, source)
+		assert.Equal(t, c.wantTitle, title, c.title)
+		assert.Equal(t, c.wantSource, source, c.title)
+	}
+}
+
+// TestSetSessionTarget_RebindKeepsAnOwnerRename (board #2464): once the owner
+// renamed a session bound earlier, a rebind leaves the name.
+func TestSetSessionTarget_RebindKeepsAnOwnerRename(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "set-target-rebind-user.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	pid := newTestWorkbench(t, d)
+	first := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
+	second := insertWorkbenchTargetRow(t, d, pid, "Ship the importer")
+	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+	_, err = d.Exec(`UPDATE terminal_sessions SET title = 'New session · 08:00', title_source = 'auto' WHERE id = ?`, s)
+	require.NoError(t, err)
+	require.NoError(t, d.SetSessionTarget(s, nullID(first)))
+	_, err = d.Exec(`UPDATE terminal_sessions SET title = 'Mine', title_source = 'user' WHERE id = ?`, s)
+	require.NoError(t, err)
+	require.NoError(t, d.SetSessionTarget(s, nullID(second)))
+	title, source := sessionTitle(t, d, s)
+	assert.Equal(t, "Mine", title)
+	assert.Equal(t, "user", source)
+}
+
+func TestIsProvisionalTitle(t *testing.T) {
+	assert.True(t, IsProvisionalTitle(ProvisionalTitle(time.Date(2026, 11, 28, 9, 5, 0, 0, time.Local))))
+	assert.True(t, IsProvisionalTitle("New session · 22:38"))
+	for _, s := range []string{"New session · 9:05", "New session · 22:38 ", "New session · ab:cd",
+		"New session ·22:38", "New session", "Workbench setup", ""} {
+		assert.False(t, IsProvisionalTitle(s), s)
 	}
 }
 
@@ -757,6 +798,8 @@ func TestSetTerminalSessionAITitle_RefusesABoundSession(t *testing.T) {
 	pid := newTestWorkbench(t, d)
 	target := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
 	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+	_, err = d.Exec(`UPDATE terminal_sessions SET title = 'New session · 22:38' WHERE id = ?`, s)
+	require.NoError(t, err)
 	require.NoError(t, d.SetSessionTarget(s, nullID(target)))
 	written, err := d.SetTerminalSessionAITitle(s, "Login work")
 	require.NoError(t, err)
@@ -764,4 +807,42 @@ func TestSetTerminalSessionAITitle_RefusesABoundSession(t *testing.T) {
 	title, source := sessionTitle(t, d, s)
 	assert.Equal(t, "Fix the login redirect", title)
 	assert.Equal(t, "auto", source)
+}
+
+// TestMigration00213_NamesBoundProvisionalSessions (board #2464): a row bound
+// to a target while still carrying the provisional title takes the target's
+// name; an explicit, owner or AI title, an unbound row and a row whose title
+// only looks provisional are left alone.
+func TestMigration00213_NamesBoundProvisionalSessions(t *testing.T) {
+	t.Parallel()
+	raw, err := sql.Open("sqlite3", ":memory:")
+	require.NoError(t, err)
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	require.NoError(t, gooseUpTo(raw, "migrations", 212))
+	for _, q := range []string{
+		`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
+		`INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id)
+			VALUES (1, '  Fix login ', 'custom', 'project', '2026-09-29', '2026-09-29', 'chat', 1),
+			       (2, ' ', 'custom', 'project', '2026-09-29', '2026-09-29', 'chat', 1)`,
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, title_source, folder_path, target_id) VALUES
+			(1, 1, 'shell', 'New session · 22:38', 'auto', '/tmp/acme', 1),
+			(2, 1, 'shell', 'New session · 09:05', 'auto', '/tmp/acme', 2),
+			(3, 1, 'shell', 'New session · 22:38', 'user', '/tmp/acme', 1),
+			(4, 1, 'shell', 'New session · 22:38', 'ai', '/tmp/acme', 1),
+			(5, 1, 'shell', 'New session · 22:38', 'auto', '/tmp/acme', NULL),
+			(6, 1, 'shell', 'New session · later', 'auto', '/tmp/acme', 1),
+			(7, 1, 'shell', 'Workbench setup', 'auto', '/tmp/acme', 1)`,
+	} {
+		_, err := raw.Exec(q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, gooseUpTo(raw, "migrations", 213))
+	want := map[int64]string{1: "Fix login", 2: "Target #2", 3: "New session · 22:38", 4: "New session · 22:38",
+		5: "New session · 22:38", 6: "New session · later", 7: "Workbench setup"}
+	for id, title := range want {
+		var got string
+		require.NoError(t, raw.QueryRow(`SELECT title FROM terminal_sessions WHERE id = ?`, id).Scan(&got))
+		assert.Equal(t, title, got, "row %d", id)
+	}
 }

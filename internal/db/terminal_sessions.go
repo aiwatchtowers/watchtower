@@ -306,6 +306,30 @@ func parsedStampOrZero(stamp sql.NullString) time.Time {
 	return at
 }
 
+// provisionalTitlePrefix starts every provisional title (ProvisionalTitle).
+const provisionalTitlePrefix = "New session · "
+
+// ProvisionalTitle is TerminalSessionNaming.provisional: "New session ·
+// HH:MM" in local time, until the AI title or a target's name replaces it.
+func ProvisionalTitle(now time.Time) string {
+	return provisionalTitlePrefix + now.Local().Format("15:04")
+}
+
+// IsProvisionalTitle reports whether title has ProvisionalTitle's exact
+// shape, "New session · " and two-digit HH:MM.
+func IsProvisionalTitle(title string) bool {
+	hm, ok := strings.CutPrefix(title, provisionalTitlePrefix)
+	if !ok || len(hm) != 5 || hm[2] != ':' {
+		return false
+	}
+	for i, c := range []byte(hm) {
+		if i != 2 && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // TargetSessionTitle is the title of a session bound to target targetID
 // whose text is text: the trimmed text, or "Target #<id>" when it is empty.
 // A start with a target and a later binding (SetSessionTarget) both name the

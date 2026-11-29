@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -132,6 +133,47 @@ func TestTerminalTitle_TargetBoundSessionIsLeftAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, false, out["written"])
 	assert.Zero(t, gen.calls)
+}
+
+// bindingTitleGen binds the session to a target while its title call runs:
+// the race between `terminal title` and set_session_target.
+type bindingTitleGen struct {
+	bind  func()
+	calls int
+}
+
+func (g *bindingTitleGen) Generate(context.Context, string, string, string) (string, *digest.Usage, string, error) {
+	g.calls++
+	g.bind()
+	return "AI title", &digest.Usage{}, "", nil
+}
+
+// A binding that lands during the AI title's LLM call wins (board #2464):
+// the AI title is not written and the target's name stays.
+func TestTerminalTitle_BindingDuringTheCallWins(t *testing.T) {
+	defer setupWatchTestEnv(t)()
+	id := seedTerminalSession(t, "auto", "claude", terminalOwnerLine)
+	d, err := db.Open(filepath.Join(os.Getenv("HOME"), ".local", "share", "watchtower", "test-ws", "watchtower.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	_, err = d.Exec(`UPDATE terminal_sessions SET title = 'New session · 22:38' WHERE id = ?`, id)
+	require.NoError(t, err)
+	target, err := d.CreateTarget(db.Target{Text: "Fix login", Level: "day", Status: "todo",
+		Priority: "medium", Ownership: "mine", SourceType: "manual"})
+	require.NoError(t, err)
+	gen := &bindingTitleGen{bind: func() {
+		require.NoError(t, d.SetSessionTarget(id, sql.NullInt64{Int64: target, Valid: true}))
+	}}
+	stubTerminalTitleGenerator(t, gen)
+
+	out, err := runTerminalTitleCmd(t, id)
+	require.NoError(t, err)
+	assert.Equal(t, 1, gen.calls)
+	assert.Equal(t, false, out["written"])
+	s, err := d.GetTerminalSession(id)
+	require.NoError(t, err)
+	assert.Equal(t, "Fix login", s.Title)
+	assert.Equal(t, "auto", s.TitleSource)
 }
 
 func TestTerminalTitle_WritesAITitle(t *testing.T) {
