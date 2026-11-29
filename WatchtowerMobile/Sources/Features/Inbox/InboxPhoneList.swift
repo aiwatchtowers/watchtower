@@ -130,9 +130,12 @@ struct InboxPhoneRow: Equatable, Identifiable {
     let detail: String
     /// A thread row opens its row (P3), any other row its card.
     let route: InboxRoute
+    /// The shared row it draws (its swipes are read off it, `InboxSwipeActions`).
+    let entry: InboxListEntry
     private let isWaiting: Bool
 
     init(_ entry: InboxListEntry) {
+        self.entry = entry
         id = entry.id
         title = entry.title
         detail = entry.detail
@@ -154,6 +157,21 @@ struct InboxPhoneRow: Equatable, Identifiable {
             metaItems = [entry.status.flatMap { $0.isEmpty ? nil : MetaItem(text: $0, tone: tone, role: .status) }, Self.secondary(entry.historyLink)]
                 .compactMap { $0 }
             time = entry.meta.isEmpty ? nil : entry.meta
+        }
+    }
+
+    /// The meta line under the row's last press (mockup §5): what goes while it goes ("Snoozing…"), the refusal in
+    /// red, Didn't confirm; else its own. A press with no words (a read mark) keeps the row's line, dimmed.
+    func metaItems(pressed state: InboxRowState?) -> [MetaItem] {
+        switch state {
+        case let .busy(request)?:
+            return InboxText.busyLabel(for: request).map { [MetaItem(text: $0, tone: .secondary, role: .info)] } ?? metaItems
+        case let .refused(sentence, _)?:
+            return [MetaItem(text: sentence, tone: .red, role: .status)]
+        case .unknown?:
+            return [MetaItem(text: InboxText.didntConfirmPhone, tone: .secondary, role: .info)]
+        case nil:
+            return metaItems
         }
     }
 

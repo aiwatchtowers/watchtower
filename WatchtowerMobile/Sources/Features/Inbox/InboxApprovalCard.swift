@@ -59,7 +59,7 @@ struct InboxApprovalCard: View {
                 .environment(\.chatHostText, .phone(hubName))
                 // Didn't confirm (the card's own line) is left only by reading the Inbox again; nothing is re-sent.
                 if Self.offersRefresh(center: center, card: card.card) {
-                    Button(InboxText.refresh) { Task { await center.refresh() } }
+                    Button(InboxText.refresh) { Task { await center.refresh(rows: Self.refreshRows(card.card)) } }
                         .buttonStyle(PhoneArtifactButtonStyle(primary: false))
                 }
             }
@@ -70,6 +70,11 @@ struct InboxApprovalCard: View {
     /// as `o<id>`), else the card's id.
     static func pressRow(_ card: InboxCard) -> String {
         InboxApprovalModel.target(of: card) ?? card.id
+    }
+
+    /// The rows the decision's Refresh forgets: its proposal's alone, never another row's Didn't confirm.
+    static func refreshRows(_ card: InboxCard) -> [String] {
+        InboxApprovalModel.target(of: card).map { [$0] } ?? []
     }
 
     /// Refresh under a decision whose press the hub could not confirm. None on a card with no decision target (an
@@ -199,6 +204,12 @@ struct InboxReminderCard: View {
         return InboxText.reminderLine(at: at, timeZone: timeZone)
     }
 
+    /// The reminder's press was not delivered or could not be confirmed: its recovery (`PhoneRefRowActions.retry`)
+    /// is its one button.
+    static func offersOnlyItsRecovery(_ state: InboxRowState?) -> Bool {
+        state == .unknown || state?.isUndelivered == true
+    }
+
     private func reminderButtons(_ row: InboxRefRowModel) -> some View {
         let actions = InboxRefRowActions(center: center, card: card, now: now, onReply: { _ in }, openURL: { openURL($0) })
         let drawn = actions(ArtifactRef(kind: .reminder, id: row.facts.id))
@@ -207,8 +218,9 @@ struct InboxReminderCard: View {
                 Text(error).font(TypeScale.meta).foregroundStyle(PhoneTone.red.color)
             }
             FlowRow(spacing: Spacing.regular, lineSpacing: Spacing.regular) {
-                if center.rowState(row.key)?.isUndelivered == true, let retry = drawn.retry {
-                    // Not delivered: its named Retry is the reminder's one action.
+                if Self.offersOnlyItsRecovery(center.rowState(row.key)), let retry = drawn.retry {
+                    // Not delivered: its named Retry; unconfirmed: its Refresh — the reminder's one action, Done and
+                    // Snooze would send nothing.
                     Button(retry.title, action: retry.action).buttonStyle(PhoneArtifactButtonStyle(primary: true))
                 } else {
                     ForEach(Array(row.menu.enumerated()), id: \.offset) { offset, verb in

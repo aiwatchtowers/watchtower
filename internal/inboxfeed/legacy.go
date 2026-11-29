@@ -651,9 +651,29 @@ func dayCard(d day, today string, folder int64, history []api.BriefDay, more boo
 	if t, err := time.Parse("2006-01-02", d.Date); err == nil {
 		source = "Your day · " + t.Format("Mon 2 Jan")
 	}
-	return legacyCard(BriefCardID(d.Date), folder, "Morning brief", source, preview, d.Stamp, d.Unread,
+	card := legacyCard(BriefCardID(d.Date), folder, "Morning brief", source, preview, d.Stamp, d.Unread,
 		api.LegacySection{Kind: api.LegacyMorningBrief, Items: d.PlanItems, Attention: d.Attention,
 			History: history, HistoryMore: more, DayTitle: briefDay(d).Title})
+	// Each plan item's facts, in item order: the phone's rows (Check,
+	// Uncheck, its row screen) read them, as on any card's rows.
+	card.RefFacts = planItemFacts(d.PlanItems)
+	return card
+}
+
+// planItemFacts are a day's plan items as row facts, built as every card's
+// are (refState.refFacts): each shown — it was read off day_plan_items with
+// its day —, none waiting (a brief day counts nothing), with its title.
+func planItemFacts(items []api.LegacyItem) []api.RefFacts {
+	st := refState{shown: map[ref]bool{}, waits: map[ref]bool{}, links: map[ref]string{}, rows: map[ref]api.RefFacts{}}
+	refs := make([]ref, 0, len(items))
+	texts := make(map[ref]rowText, len(items))
+	for _, it := range items {
+		r := ref{Kind: api.RefPlanItem, ID: it.ID}
+		st.shown[r] = true
+		refs = append(refs, r)
+		texts[r] = rowText{Title: it.Title, Subtitle: it.Subtitle}
+	}
+	return st.refFacts(refs, texts)
 }
 
 // briefDay is a day of the brief card's History. Its title is the day in

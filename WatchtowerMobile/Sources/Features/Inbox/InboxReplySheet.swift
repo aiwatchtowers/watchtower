@@ -1,7 +1,8 @@
 import SwiftUI
 import WatchtowerInterface
 
-/// Reply… on a Waiting for me row (mockup §2d): Cancel and Propose, "Reply in #place", the text, and the note that
+/// Reply… on a Waiting for me row (mockup §2d): Cancel and Propose, "Reply in #place" ("Reply" while the feed names
+/// no place: the phone never parses Go's row title for one), the text, and the note that
 /// the reply goes to Needs approval. Propose sends `reply_propose` and closes; the proposal comes back as a Needs
 /// approval card.
 struct InboxReplySheet: View {
@@ -13,7 +14,7 @@ struct InboxReplySheet: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
 
-    init(center: InboxCenter, cardID: String, row: InboxRefRowModel, place: String, text: String = "") {
+    init(center: InboxCenter, cardID: String, row: InboxRefRowModel, place: String = "", text: String = "") {
         self.center = center
         self.cardID = cardID
         self.row = row

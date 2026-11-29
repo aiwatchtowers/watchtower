@@ -37,6 +37,11 @@ final class InboxPhoneTextTests: XCTestCase {
         XCTAssertEqual(InboxPhoneText.earlierFold(9, isFolded: false), "▾ 9")
         XCTAssertEqual(InboxPhoneText.filterEmpty, "Nothing here right now.")
         XCTAssertEqual(InboxPhoneText.waitingCount(4), "4 waiting")
+        XCTAssertEqual(InboxPhoneText.later, "Later")
+        XCTAssertEqual(InboxPhoneText.markAsRead, "Mark as Read")
+        XCTAssertEqual(InboxPhoneText.historyHeader, "History")
+        XCTAssertEqual(InboxTowerText.openOnTower(.mac), "Open on the Mac")
+        XCTAssertEqual(InboxPhoneText.nothingForThisDay, "Nothing for this day.")
         let at = now.addingTimeInterval(-7_200)
         XCTAssertEqual(
             InboxPhoneText.cardHeader(automation: "Weekly mail roundup", run: 12, at: at, living: false, now: now),
@@ -108,9 +113,8 @@ final class InboxPhoneTextTests: XCTestCase {
         let row = try XCTUnwrap(model.refRows.first)
         guard case let .document(document) = ArtifactDocument.decode(card.blocks) else { return XCTFail("the demo card reads") }
         let detail = InboxRowDetailModel(row: row, document: document)
-        XCTAssertEqual(detail.who, "Colleague A")
+        XCTAssertEqual(detail.who, "Colleague A in #acme-release", "Go's row title whole, never parsed")
         XCTAssertEqual(detail.initials, "CA")
-        XCTAssertEqual(detail.place, "#acme-release")
         XCTAssertEqual(detail.badge?.text, "26 h")
         XCTAssertEqual(detail.openTitle, "Open in Slack ↗")
         XCTAssertTrue(detail.text.hasPrefix("Can you sign off"))

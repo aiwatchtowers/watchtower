@@ -32,7 +32,9 @@ final class ReplicaWiringTests: XCTestCase {
         .meetingTranscript: 1,
         .chatList: 1,
         .inboxFolder: 6,
-        .inboxCard: 12
+        .inboxCard: 12,
+        // The past brief days the demo hub keeps for the phone (`DemoSeed.Inbox.briefDays`), from the seed itself.
+        .inboxBriefDay: DemoSeed.Inbox.briefDays(now: Date()).count
     ]
 
     /// A booted demo environment also has the job of the demo phone

@@ -148,8 +148,7 @@ final class InboxTabWiringTests: XCTestCase {
         hub.transport.settle(actionID: "act-1", .applied(result: nil))
         await send.value
         XCTAssertFalse(center.hidden.isHidden(row.key), "a proposal keeps the row: it waits for the approval")
-        let detail = InboxRowDetailModel(row: row, document: try XCTUnwrap(Self.document(card)))
-        XCTAssertEqual(InboxText.replyIn(detail.place), "Reply in #acme-release")
+        XCTAssertEqual(InboxText.replyIn(""), "Reply", "the feed names no place: never \"Reply in \"")
     }
 
     func testMacOnlyActionsShowOnYourMac() throws {
@@ -232,11 +231,13 @@ final class InboxTabWiringTests: XCTestCase {
         await press.value
 
         XCTAssertEqual(InboxCardButtons.state(0, roundup, center: center).note, InboxText.didntConfirmPhone)
+        XCTAssertEqual(InboxCardButtons.state(0, roundup, center: center).recoveryTitle, InboxText.refresh, "Refresh drawn with the note")
         XCTAssertEqual(InboxText.didntConfirmPhone, "Didn't confirm — check on the Mac.")
         XCTAssertEqual(InboxText.refresh, "Refresh")
         let reads = center.reads
-        await center.refresh()
-        XCTAssertGreaterThan(center.reads, reads, "Refresh reads the Inbox again")
+        // The button's own Refresh, as the card screen wires it.
+        InboxCardButtons.inputs(roundup, center: center) { _ in PhoneRefRowActions() }.onRecover(0)
+        try await pollBounded({ center.reads > reads }, "Refresh reads the Inbox again")
         XCTAssertNil(center.rowState(InboxPress.buttonRow(roundup.id, 0)), "and the owner may press again")
     }
 

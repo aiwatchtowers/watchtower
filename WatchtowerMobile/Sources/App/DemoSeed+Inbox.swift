@@ -52,7 +52,11 @@ extension DemoSeed {
             let cardRecords = try cards.map { card in
                 CloudRecordFactory.record(for: SliceRecord(kind: .inboxCard, id: card.id, modifiedAt: now, payload: try encoder.encode(card)))
             }
-            return folders + cardRecords
+            // The past brief days the hub keeps for the phone, one record per date.
+            let dayRecords = try briefDays(now: now).map { date, card in
+                CloudRecordFactory.record(for: SliceRecord(kind: .inboxBriefDay, id: date, modifiedAt: now, payload: try encoder.encode(card)))
+            }
+            return folders + cardRecords + dayRecords
         }
 
         static func folders() -> [Folder] {
@@ -128,22 +132,24 @@ extension DemoSeed {
 
         static let waitingRows = [
             WaitingRow(
-                id: 301, who: "Colleague A · #acme-release", text: "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.",
+                id: 301, who: "Colleague A in #acme-release", text: "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.",
                 age: "26 h", tone: "warning", trigger: "mention"),
             WaitingRow(
-                id: 302, who: "Colleague B · DM", text: "Quick one: are we keeping the old login page after 2.0?", age: "5 h", tone: "neutral",
+                id: 302, who: "Colleague B in a DM", text: "Quick one: are we keeping the old login page after 2.0?", age: "5 h", tone: "neutral",
                 trigger: "dm"),
             WaitingRow(
-                id: 303, who: "ACME-412 · Jira · mentioned you", text: "@owner which build fixed the login loop?", age: "3 h", tone: "neutral",
+                id: 303, who: "ACME-412 — mentioned you", text: "@owner which build fixed the login loop?", age: "3 h", tone: "neutral",
                 trigger: "jira_comment_mention"),
             WaitingRow(
-                id: 304, who: "partner@example.com · mail", text: "Contract renewal — need your answer this week", age: "1 h", tone: "neutral",
+                id: 304, who: "partner@example.com — Contract renewal", text: "Need your answer this week", age: "1 h", tone: "neutral",
                 trigger: "email_received")
         ]
 
         static var waitingBlocks: [[String: Any]] {
             [list(rows: waitingRows.map { row in
-                ["title": row.text, "subtitle": row.who, "badge": ["text": row.age, "tone": row.tone], "link": "", "actions": [],
+                // As the Waiting for me recipe writes a row (`titleOf`): "<who> in #channel", "<who> in a DM", "<key> — …",
+                // "<address> — <subject>" as its title, the message as its subtitle.
+                ["title": row.who, "subtitle": row.text, "badge": ["text": row.age, "tone": row.tone], "link": "", "actions": [],
                  "ref": ["kind": "inbox_item", "id": row.id]]
             })]
         }
@@ -151,7 +157,7 @@ extension DemoSeed {
         static var waitingRefs: [RefFacts] {
             waitingRows.map { row in
                 ref(.inboxItem, row.id, waits: row.id != 304, reply: row.id != 304, link: "https://example.com/acme/thread/\(row.id)",
-                    trigger: row.trigger, title: row.text, subtitle: row.who)
+                    trigger: row.trigger, title: row.who, subtitle: row.text)
             }
         }
 
@@ -159,7 +165,6 @@ extension DemoSeed {
         struct PlanRow {
             let id: Int64
             let title: String
-            let note: String
             let start: Date
             let done: Bool
         }
@@ -169,37 +174,73 @@ extension DemoSeed {
             let day = calendar.startOfDay(for: now)
             let at = { (hour: Int, minute: Int) in day.addingTimeInterval(TimeInterval(hour * 3_600 + minute * 60)) }
             let plan = [
-                PlanRow(id: 401, title: "Review ACME-412 fix", note: "", start: at(9, 0), done: true),
-                PlanRow(id: 402, title: "Standup", note: "", start: at(9, 30), done: true),
-                PlanRow(id: 403, title: "Sign off the 2.0 checklist", note: "from Waiting for me", start: at(11, 0), done: false),
-                PlanRow(id: 404, title: "1:1 with colleague B", note: "calendar", start: at(14, 0), done: false)
+                PlanRow(id: 401, title: "Review ACME-412 fix", start: at(9, 0), done: true),
+                PlanRow(id: 402, title: "Standup", start: at(9, 30), done: true),
+                PlanRow(id: 403, title: "Sign off the 2.0 checklist", start: at(11, 0), done: false),
+                PlanRow(id: 404, title: "1:1 with colleague B", start: at(14, 0), done: false)
             ]
+            // As Go's day card carries them: the items with no subtitle, the rows as `inboxlegacy.Project` draws them
+            // ("✓ " on a done one), and each item's row facts — shown, never waiting, titled (`planItemFacts`).
             let items = plan.map {
                 LegacyItem(
-                    refKind: .planItem, id: $0.id, title: $0.title, subtitle: $0.note, preview: "", stamp: stamp($0.start), end: "",
+                    refKind: .planItem, id: $0.id, title: $0.title, subtitle: "", preview: "", stamp: stamp($0.start), end: "",
                     unread: false, high: false, stopped: false, done: $0.done, date: ""
                 )
             }
             let rows: [[String: Any]] = plan.map { item in
-                var row: [String: Any] = ["title": (item.done ? "✓ " : "") + item.title, "link": "", "actions": [],
-                                          "ref": ["kind": "plan_item", "id": item.id]]
-                if !item.note.isEmpty { row["subtitle"] = item.note }
-                if item.done { row["tone"] = "success" }
-                return row
+                ["title": (item.done ? "✓ " : "") + item.title, "actions": [], "ref": ["kind": "plan_item", "id": item.id]]
             }
             let blocks: [[String: Any]] = [
                 ["type": "heading", "text": "Plan · 2 of 4", "level": 2],
-                list(rows: rows, empty: "Nothing planned"),
+                list(rows: rows),
                 ["type": "heading", "text": "Attention", "level": 2],
                 ["type": "text", "markdown": "Release 2.0 tag waits on your sign-off; the docs link is the only red item."]
             ]
             return card(
                 brief, rootID, .legacy, InboxText.legacyBriefTitle, source: "Plan: 2 of 4 done", at: at(8, 2), unread: true,
-                blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false, title: $0.title, subtitle: $0.note) },
+                blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false, title: $0.title) },
                 legacy: LegacySection(
-                    kind: .morningBrief, items: items, attention: [], history: [], historyMore: false, dayTitle: "2 meetings · 1 urgent"
+                    kind: .morningBrief, items: items, attention: [], history: briefHistory(now: now), historyMore: false,
+                    dayTitle: "2 meetings · 1 urgent"
                 )
             )
+        }
+
+        /// The brief's History: ten past days, newest first, the second one unread.
+        static func briefHistory(now: Date) -> [BriefDay] {
+            let titles = [
+                "2 meetings · release review", "4 meetings · 1 urgent", "Your day", "3 meetings", "1 meeting · 2 urgent",
+                "Your day", "2 meetings", "5 meetings · 1 urgent", "Your day", "3 meetings"
+            ]
+            let calendar = Calendar.current
+            return titles.enumerated().map { offset, title in
+                let day = calendar.date(byAdding: .day, value: -(offset + 1), to: calendar.startOfDay(for: now)) ?? now
+                let date = civilDate(day)
+                return BriefDay(date: date, stamp: stamp(day.addingTimeInterval(8 * 3_600)), unread: offset == 1, title: title)
+            }
+        }
+
+        /// The past days the hub keeps for the phone (`inbox_brief_day`): the 7 newest of the History, each its day's
+        /// card, by date.
+        static func briefDays(now: Date) -> [String: InboxCard] {
+            var days: [String: InboxCard] = [:]
+            for day in briefHistory(now: now).prefix(InboxBriefHistory.phoneDays) {
+                var card = legacyBrief(now: now)
+                card.id = InboxBriefHistory.cardID(day.date)
+                card.stamp = day.stamp
+                card.unread = day.unread
+                card.group = .earlier
+                card.legacy?.history = []
+                card.legacy?.dayTitle = day.title
+                days[day.date] = card
+            }
+            return days
+        }
+
+        /// "2026-11-27" of `date`'s day here.
+        static func civilDate(_ date: Date) -> String {
+            let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+            return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
         }
 
         static var tracksBlocks: [[String: Any]] {

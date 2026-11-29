@@ -4,7 +4,7 @@ The Watchtower iPhone app is a window onto your tower: your Mac or server runnin
 
 ## Why use it
 
-You step away while a Workbench session waits on a question. The phone shows an orange card; a few taps answer it and the session goes on. **Record** sends a meeting's audio to your Mac for the transcript and recap.
+You step away while a Workbench session waits on a question. The phone shows an orange card; a few taps answer it. **Record** sends a meeting's audio to your Mac for the transcript and recap.
 
 ## How it works
 
@@ -77,7 +77,7 @@ since: 0.24.0
 -->
 
 - **Now** shows your tower's status, then **Waiting for you**, **Working**, **Ended** and the next meeting (see [Now and sessions](iphone-workbench.md#now-and-sessions)). The gear opens Settings.
-- **Inbox**: **Waiting for you**, **Today**, **Earlier** (tap it). **All ▾** picks a folder or filter. The badge counts what waits. See [Inbox](inbox.md).
+- **Inbox**: **Waiting for you**, **Today**, **Earlier**. **All ▾** picks a folder or filter. The badge counts what waits. Swipe a row to act; the brief's last 7 days open here. See [Inbox](inbox.md).
 - **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Now) or **Board** (targets with status, priority and comments). A group's done sub-targets hide behind **Show done (N)** (remembered).
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
 - **Calendar** shows your tower's events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
@@ -113,7 +113,7 @@ Three switches under Settings → **Workbench** on the phone:
 
 - **Start sessions from this phone** lets you start a session from a target, or from the Workbench's **New session** with **No target** and a task you type. It runs the Mac's default agent. The Mac decides: allow typing on its phone row, then **Allow…** on **Starting sessions off**. Until then **Start session** stays off and says why.
 - **Type into sessions from this phone** lets you send a line to a running session. The Mac must also approve: the phone row on the Mac shows **Asks to type into sessions**, and **Allow…** grants it. **Revoke** takes it back.
-- **Answer permission prompts from this phone** answers permission prompts (off by default: approvals wait at the Mac). The Mac's row shows **Asks to answer permission prompts**, with its own **Allow…**.
+- **Answer permission prompts from this phone** answers them (off by default: approvals wait at the Mac). The Mac's row shows **Asks to answer permission prompts**, with its own **Allow…**.
 
 Without the typing switch, a running session's bottom bar says so, with **Turn On**. A server tower has no Settings window: the phone shows the `watchtower hub allow` command to run there.
 
@@ -162,7 +162,7 @@ On the Mac, **Remove…** next to a phone unlinks it. On the phone, that Mac's h
 ## When it's empty or wrong
 
 - **The tower doesn't show up on the phone.** Check that Watchtower is open, **Mobile sync** is on, the Mac is awake, the build is signed and iCloud is on; then the pairing above.
-- **"This code expired" or "This code can't be used".** Press **New code** on the Mac and scan again. A code works for one phone. If it also says "This iPhone is already linked to <tower>", just close the screen.
+- **"This code expired" or "This code can't be used".** Press **New code** on the Mac and scan again. A code works for one phone. If it also says "This iPhone is already linked to <tower>", close the screen.
 - **"Sign in to iCloud on this iPhone to use Watchtower".** The phone and the Mac both need an iCloud account ("Mobile isn't available on this Mac: iCloud is off.").
 - **Another Apple ID won't link.** "This tower can't share with another Apple ID right now" means the Mac's share failed. Show a new code.
 - **"<tower> hasn't synced for a day".** No heartbeat for a day. If the Mac changed iCloud account, link again.

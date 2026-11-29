@@ -158,11 +158,12 @@ public struct InboxThreadFold: Equatable, Sendable {
 /// (native, or a Needs approval recipe card with no proposal: Go's
 /// `approvalCard` gives the recipe's card an `Approval` when it draws an
 /// action, so one without is a reminder by construction, ref fact or not),
-/// or the rest.
-enum InboxCardClass: Equatable {
+/// or the rest. Each row carries its card's (`InboxListEntry.cardClass`), so
+/// a client never re-derives it.
+public enum InboxCardClass: Equatable, Sendable {
     case approval, reminder, other
 
-    init(_ card: Card) {
+    public init(_ card: Card) {
         if card.approval != nil || card.cardKind == .approvalNative {
             self = .approval
         } else if card.cardKind == .reminder || card.automation?.builtinID == "needs-approval" {

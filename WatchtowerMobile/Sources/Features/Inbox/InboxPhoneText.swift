@@ -175,6 +175,15 @@ enum InboxPhoneText {
 
     /// A filter that lists nothing (Needs approval or Waiting for me with nothing in them).
     static let filterEmpty = "Nothing here right now."
+
+    /// A list row's snooze swipe (mockup final.html §5): its default snooze, an hour for a reminder, else a day.
+    static let later = "Later"
+    /// A list row's read swipe.
+    static let markAsRead = "Mark as Read"
+    /// The brief screen's History header.
+    static let historyHeader = "History"
+    /// A past brief day whose record the hub deleted while it was open.
+    static let nothingForThisDay = "Nothing for this day."
 }
 
 /// How long a snooze lasts (the Mac's `InboxMessagePane.snoozeChoices`, the reminder's hour) and its `until`.

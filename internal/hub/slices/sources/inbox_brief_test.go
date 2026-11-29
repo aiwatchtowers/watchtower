@@ -1,14 +1,20 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"watchtower/internal/automations/blocks"
 	"watchtower/internal/db"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/inboxfeed"
@@ -531,4 +537,102 @@ func TestInboxSource_SoftNudgesWaitForTheSoftAge(t *testing.T) {
 	cycle(0, "30 s later")
 	at(61 * time.Second)
 	cycle(PhoneBriefDays, "past the soft age")
+}
+
+// updateBriefDayRecord rewrites testdata/inbox_brief_day_record.json, the
+// phone's production-shaped past brief day (WatchtowerMobile
+// InboxBriefHistoryTests decodes it).
+var updateBriefDayRecord = flag.Bool("update-brief-day", false, "rewrite testdata/inbox_brief_day_record.json")
+
+// TestInboxSource_BriefDayRecordCarriesPlanItemFacts (#2427 Task 14): a past
+// day's inbox_brief_day record carries its plan items' row facts (shown,
+// never waiting, titled), so the phone's rows and row screen open on real
+// data; the record is pinned as the phone's fixture.
+func TestInboxSource_BriefDayRecordCarriesPlanItemFacts(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 2)
+	exec(t, d, `INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-15', '2026-11-15T07:00:00Z')`)
+	exec(t, d, `INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, start_time, status, order_index)
+		VALUES (401, 1, 'timeblock', 'manual', 'Standup', '2026-11-15T09:30:00Z', 'done', 1)`)
+	exec(t, d, `INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index)
+		VALUES (402, 1, 'backlog', 'manual', 'Sign off the checklist', 'pending', 2)`)
+	srcs := InboxSource(dbFeed(d), func() time.Time { return now })
+	checkInboxSources(t, srcs)
+	kindItems(t, srcs[0])
+	kindItems(t, srcs[1])
+	record := kindItems(t, srcs[2])["2026-11-15"]
+	var c api.Card
+	if err := json.Unmarshal(record, &c); err != nil {
+		t.Fatalf("the day's record %s: %v", record, err)
+	}
+	var facts []string
+	for _, f := range c.RefFacts {
+		facts = append(facts, fmt.Sprintf("%s:%d open=%v waits=%v %q", f.Kind, f.ID, f.Open, f.Waits, f.Title))
+	}
+	want := `[plan_item:401 open=true waits=false "Standup" plan_item:402 open=true waits=false "Sign off the checklist"]`
+	if fmt.Sprint(facts) != want {
+		t.Fatalf("facts %v, want %s", facts, want)
+	}
+	if !strings.Contains(c.Blocks, `"plan_item"`) {
+		t.Errorf("the record's document names no plan_item row: %s", c.Blocks)
+	}
+	const golden = "testdata/inbox_brief_day_record.json"
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, record, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	pretty.WriteByte('\n')
+	if *updateBriefDayRecord {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, pretty.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want2, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("%v (run with -update-brief-day)", err)
+	}
+	if !bytes.Equal(want2, pretty.Bytes()) {
+		t.Errorf("%s is stale (run with -update-brief-day):\n%s", golden, pretty.Bytes())
+	}
+}
+
+// TestInboxSource_OversizedPlanStaysABrief (#2427 Task 14): a day whose plan
+// runs past the record budget (thousands of items with long titles) is still
+// a brief with its History on the phone, never the too-large notice: its
+// plan_item facts are bounded to the rows its document draws, their titles
+// clipped as the rows' are.
+func TestInboxSource_OversizedPlanStaysABrief(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 2)
+	exec(t, d, `INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-16', '2026-11-16T07:00:00Z')`)
+	exec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+		INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index)
+		SELECT i, 1, 'backlog', 'manual', substr(replace(hex(zeroblob(2000)), '0', 'w'), 1, 2000), 'pending', i FROM n`)
+	srcs := InboxSource(dbFeed(d), func() time.Time { return now })
+	_, cards := inboxItems(t, srcs)
+	payload := cards["brief-2026-11-16"]
+	if len(payload) == 0 || len(payload) > inboxRecordBudget {
+		t.Fatalf("today's brief record: %d bytes (budget %d)", len(payload), inboxRecordBudget)
+	}
+	var c api.Card
+	if err := json.Unmarshal(payload, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.CardKind != api.CardLegacy || c.Legacy == nil || c.Legacy.Kind != api.LegacyMorningBrief || len(c.Legacy.History) != 1 {
+		t.Fatalf("not a brief with its History: kind %s, legacy %+v", c.CardKind, c.Legacy)
+	}
+	if n := len(c.RefFacts); n == 0 || n > blocks.MaxListRows {
+		t.Fatalf("%d plan facts, want 1…%d (the rows the document draws)", n, blocks.MaxListRows)
+	}
+	for _, f := range c.RefFacts {
+		if f.Kind != api.RefPlanItem || utf8.RuneCountInString(f.Title) > blocks.MaxRowTitleChars || !strings.Contains(c.Blocks, fmt.Sprintf(`"id":%d}`, f.ID)) {
+			t.Fatalf("fact %d: kind %s, %d title chars, drawn %v", f.ID, f.Kind, utf8.RuneCountInString(f.Title),
+				strings.Contains(c.Blocks, fmt.Sprintf(`"id":%d}`, f.ID)))
+		}
+	}
 }
