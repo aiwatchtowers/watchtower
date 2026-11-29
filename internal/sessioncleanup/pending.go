@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"watchtower/internal/fsutil"
@@ -24,10 +25,13 @@ import (
 // with it, the pass records that branch in a file in Watchtower's own
 // state — never in the repository: <workspace>/cleanup/pending-branches/
 // <sha256 of the resolved git common dir>, one entry per line (the branch,
-// its tip, the worktree's root), a temp file renamed over it — and drops
-// the entry once its item settled. Every repository pass first replays the
-// entries still pending: a branch goes only when the worktree it was
-// recorded with is no longer registered, its tip is still the recorded one,
+// its tip, the worktree's root, the common dir's device and inode), a temp
+// file renamed over it — and drops the entry once its item settled. Every
+// repository pass first replays the entries still pending: a branch goes
+// only when the common dir is still the directory the entry was recorded in
+// (a repository replaced at the same path drops the entry, deleting
+// nothing), the worktree it was recorded with is no longer registered, its
+// tip is still the recorded one,
 // the sweep's branch rules pass, and it is merged into the default branch
 // with a commit of its own. Only the repository pass writes the file, under
 // the repository's cleanup lock.
@@ -36,29 +40,53 @@ import (
 const pendingFileMax = 256 << 10
 
 // pendingEntry is one pending branch: its name, the tip it had when its
-// worktree was about to go, and that worktree's root.
+// worktree was about to go, that worktree's root, and the device and inode
+// of the git common dir it was recorded in (addPending sets them).
 type pendingEntry struct {
 	Branch, Tip, Root string
+	Repo              [2]uint64
 }
 
-// line is e as the file stores it: "<branch> <tip> <root>", the root in
-// unpadded URL-safe base64 (any byte of a path, no space or newline). A
-// branch name holds no space or control character (git's rules).
+// line is e as the file stores it: "<branch> <tip> <root> <dev>:<ino>",
+// the root in unpadded URL-safe base64 (any byte of a path, no space or
+// newline). A branch name holds no space or control character (git's
+// rules).
 func (e pendingEntry) line() string {
-	return e.Branch + " " + e.Tip + " " + base64.RawURLEncoding.EncodeToString([]byte(e.Root))
+	return fmt.Sprintf("%s %s %s %d:%d", e.Branch, e.Tip, base64.RawURLEncoding.EncodeToString([]byte(e.Root)),
+		e.Repo[0], e.Repo[1])
 }
 
-// parsePendingLine is line's inverse; false for a malformed line.
+// parsePendingLine is line's inverse; false for a malformed line — one
+// without the repository's identity included.
 func parsePendingLine(line string) (pendingEntry, bool) {
 	fields := strings.Split(line, " ")
-	if len(fields) != 3 || !plausibleBranchName(fields[0]) || !isObjectID(fields[1]) {
+	if len(fields) != 4 || !plausibleBranchName(fields[0]) || !isObjectID(fields[1]) {
 		return pendingEntry{}, false
 	}
 	root, err := base64.RawURLEncoding.DecodeString(fields[2])
 	if err != nil || !filepath.IsAbs(string(root)) || strings.ContainsRune(string(root), 0) {
 		return pendingEntry{}, false
 	}
-	return pendingEntry{Branch: fields[0], Tip: fields[1], Root: string(root)}, true
+	devS, inoS, ok := strings.Cut(fields[3], ":")
+	dev, derr := strconv.ParseUint(devS, 10, 64)
+	ino, ierr := strconv.ParseUint(inoS, 10, 64)
+	if !ok || derr != nil || ierr != nil || ino == 0 {
+		return pendingEntry{}, false
+	}
+	return pendingEntry{Branch: fields[0], Tip: fields[1], Root: string(root), Repo: [2]uint64{dev, ino}}, true
+}
+
+// repoIdentity is the device and inode of the git common dir commonDir.
+func repoIdentity(commonDir string) ([2]uint64, error) {
+	fi, err := os.Stat(commonDir)
+	if err != nil {
+		return [2]uint64{}, fmt.Errorf("reading %s: %w", commonDir, err)
+	}
+	dev, ino, ok := identity(fi)
+	if !ok {
+		return [2]uint64{}, fmt.Errorf("%s has no device and inode here", commonDir)
+	}
+	return [2]uint64{dev, ino}, nil
 }
 
 // isObjectID: s is a full SHA-1 or SHA-256 object id in lower-case hex.
@@ -175,6 +203,9 @@ func (ad AutoDeps) addPending(rp passRepo, e pendingEntry) (undo func(), err err
 	path := ad.pendingFile(rp.key)
 	if path == "" {
 		return nil, nil
+	}
+	if e.Repo, err = repoIdentity(rp.key); err != nil {
+		return nil, fmt.Errorf("recording the pending branch %s: %w", e.Branch, err)
 	}
 	entries, _, err := readPending(path)
 	if err != nil {
@@ -317,7 +348,10 @@ func (ad AutoDeps) finishPending(ctx context.Context, d Deps, r Request, rp pass
 }
 
 // catchPendingIdentity is the pending phase's first branch rule: the entry
-// still names this branch. While the worktree it was recorded with is
+// still names this branch, in the repository it was recorded in. A common
+// dir of another device or inode than the entry's — a repository replaced
+// at the same path, whatever its branches — keeps the branch and drops the
+// entry (moved); one that cannot be read keeps both. While the worktree it was recorded with is
 // registered (a pass that stopped before removing it), the branch stays
 // and so does the entry (checked_out: not settled). A tip other than the
 // recorded one — new work, or a branch cut again under that name — is not
@@ -327,6 +361,13 @@ func catchPendingIdentity(ctx context.Context, b *builder, br branchRef) (string
 	e, ok := b.req.pendingBranches[br.Name]
 	if !ok {
 		return ReasonCheckFailed, "no pending entry", nil
+	}
+	repo, err := repoIdentity(b.repo.commonDir)
+	switch {
+	case err != nil:
+		return "", "", err
+	case repo != e.Repo:
+		return ReasonMoved, detailPendingOtherRepository, nil
 	}
 	for _, w := range b.repo.worktrees {
 		if w.Root == e.Root || w.Root == resolvePath(e.Root) {
@@ -348,6 +389,10 @@ func catchPendingIdentity(ctx context.Context, b *builder, br branchRef) (string
 	}
 	return "", "", nil
 }
+
+// detailPendingOtherRepository: the pending entry was recorded in another
+// repository than the one at its common dir's path now.
+const detailPendingOtherRepository = "recorded in another repository at this path"
 
 // exactTip is the commit refs/heads/<name> points at (repository-wide
 // reads: pinned in the repository pass). found false only when the ref is

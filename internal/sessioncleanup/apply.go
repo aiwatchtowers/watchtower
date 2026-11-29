@@ -1093,12 +1093,16 @@ func (a *applier) ownedByRemoved(name string) bool {
 // notCheckedOutNow reads `git worktree list` once more right before the
 // delete and keeps the branch when a worktree has it checked out now.
 func (a *applier) notCheckedOutNow(ctx context.Context, it *Item) bool {
-	out, err := a.git.output(ctx, a.folder, "worktree", "list", "--porcelain")
+	out, err := a.git.output(ctx, a.folder, worktreeListArgs...)
+	var list []worktree
+	if err == nil {
+		list, err = parseWorktrees(out)
+	}
 	if err != nil {
 		a.fail(it, fmt.Errorf("re-listing worktrees: %w", err))
 		return false
 	}
-	for _, w := range parseWorktrees(out) {
+	for _, w := range list {
 		if w.Branch == it.Name {
 			keepItem(it, ReasonCheckedOut, resolvePath(w.Root))
 			return false

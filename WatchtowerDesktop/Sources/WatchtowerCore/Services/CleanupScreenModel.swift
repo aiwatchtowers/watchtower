@@ -813,7 +813,9 @@ package struct CleanupScreenModel {
                     return .changedSinceCheck(chip)
                 }
                 if CleanupScreenModel.isRecheckedLeftover(item, applied: item.settledByApply) {
-                    return .changedSinceCheck(chip)
+                    // Go's own words for what the re-check found, when the
+                    // result row carried them; the summary keeps its group.
+                    return .changedSinceCheck(item.recheckWords.isEmpty ? chip : Self.capitalized(item.recheckWords))
                 }
                 return .kept(chip)
             case .unknown:

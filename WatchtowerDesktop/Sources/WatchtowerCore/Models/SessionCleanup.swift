@@ -186,6 +186,11 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     /// re-check reads "changed since the check" only then — a plan-time
     /// `check_failed` stays "could not be checked".
     package var settledByApply = false
+    /// A leftover the apply's re-check kept (`check_failed` on the result
+    /// row): Go's words for why ("replaced since the check"), from the
+    /// result's `detail` before `settled(over:)` puts the plan row's tag
+    /// there; "" when the result carried none. Never decoded.
+    package var recheckWords = ""
 
     package var id: String { key }
 
@@ -198,12 +203,14 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     }
 
     /// The path components of the checkout (repository main checkout) a
-    /// leftover lies in — everything before `.claude/worktrees`; empty when
-    /// the key has none.
+    /// leftover lies in — everything before the fixed
+    /// `/.claude/worktrees/<entry>` suffix, read from the end (the entry
+    /// itself may be named `.claude` or `worktrees`); empty when the key
+    /// has none.
     package var leftoverCheckout: [String] {
         let components = leftoverPath.split(separator: "/").map(String.init)
-        guard let at = components.lastIndex(of: ".claude"), at > 0,
-              at + 1 < components.count, components[at + 1] == "worktrees" else { return [] }
+        let at = components.count - 3
+        guard at > 0, components[at] == ".claude", components[at + 1] == "worktrees" else { return [] }
         return Array(components[..<at])
     }
 
@@ -234,12 +241,16 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
     /// also keeps the plan row's tag, change time and (when the result has
     /// none) size: on a result row Go's `detail` carries the re-check's
     /// words ("replaced since the check"), and a kept leftover is not
-    /// measured again; it is marked `settledByApply`.
+    /// measured again; it is marked `settledByApply`, and a re-check's
+    /// `check_failed` words stay in `recheckWords`.
     package func settled(over plan: Self) -> Self {
         var item = self
         if name.isEmpty || name == key { item.name = plan.name }
         guard kind == .leftover, plan.kind == .leftover else { return item }
         item.settledByApply = true
+        if reason == .known(.checkFailed), !Self.leftoverTags.contains(detail) {
+            item.recheckWords = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         item.detail = plan.detail
         item.modifiedAt = modifiedAt ?? plan.modifiedAt
         if !bytesKnown, plan.bytesKnown {
@@ -248,6 +259,9 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
         }
         return item
     }
+
+    /// A leftover plan row's tags (`detail`): never a re-check's words.
+    private static let leftoverTags: Set<String> = ["dir", "file", "link", "former_worktree", "interrupted_removal"]
 
     /// Parses `last_commit_at` and `modified_at`; shared formatters, not
     /// one per item. Go's RFC 3339 may carry fractional seconds.

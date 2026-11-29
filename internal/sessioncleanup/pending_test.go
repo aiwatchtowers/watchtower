@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,6 +45,11 @@ func (a *autoFixture) pendingNames() []string {
 // pass would have.
 func (a *autoFixture) setPending(entries ...pendingEntry) {
 	a.t.Helper()
+	for i := range entries {
+		if entries[i].Repo == [2]uint64{} {
+			entries[i].Repo = a.repoID()
+		}
+	}
 	if err := writePending(a.pendingPath(), entries); err != nil {
 		a.t.Fatal(err)
 	}
@@ -52,7 +58,19 @@ func (a *autoFixture) setPending(entries ...pendingEntry) {
 // entryOf is the entry a pass records for root's branch right now.
 func (a *autoFixture) entryOf(root, branch string) pendingEntry {
 	a.t.Helper()
-	return pendingEntry{Branch: branch, Tip: gitIn(a.t, a.repo, "rev-parse", "refs/heads/"+branch), Root: root}
+	return pendingEntry{Branch: branch, Tip: gitIn(a.t, a.repo, "rev-parse", "refs/heads/"+branch), Root: root,
+		Repo: a.repoID()}
+}
+
+// repoID is the identity of the fixture repository's common dir, as a
+// pass records it in a pending entry.
+func (a *autoFixture) repoID() [2]uint64 {
+	a.t.Helper()
+	id, err := repoIdentity(filepath.Join(a.repo, ".git"))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return id
 }
 
 // removeWorktreeByHand removes root's worktree, keeping its branch: what a
@@ -298,10 +316,10 @@ func TestPending_FileRoundTrip(t *testing.T) {
 	}
 	tip := strings.Repeat("ab", 20)
 	entries := []pendingEntry{
-		{Branch: "feat/ünïcode", Tip: tip, Root: "/r/.claude/worktrees/a b\nc"},
-		{Branch: "a b@c", Tip: strings.Repeat("0", 64), Root: "/r/x"},
-		{Branch: "release-1.2/x.y", Tip: tip, Root: "/r/y"},
-		{Branch: "foo.lockx", Tip: tip, Root: "/r/z"},
+		{Branch: "feat/ünïcode", Tip: tip, Root: "/r/.claude/worktrees/a b\nc", Repo: [2]uint64{1, 2}},
+		{Branch: "a b@c", Tip: strings.Repeat("0", 64), Root: "/r/x", Repo: [2]uint64{0, 3}},
+		{Branch: "release-1.2/x.y", Tip: tip, Root: "/r/y", Repo: [2]uint64{1<<63 + 5, 1<<64 - 1}},
+		{Branch: "foo.lockx", Tip: tip, Root: "/r/z", Repo: [2]uint64{1, 2}},
 	}
 	if err := writePending(path, entries); err != nil {
 		t.Fatal(err)
@@ -312,7 +330,7 @@ func TestPending_FileRoundTrip(t *testing.T) {
 	if got, skipped, err := readPending(path); err != nil || skipped != 0 || !slices.Equal(got, entries) {
 		t.Fatalf("read %v, %d, %v", got, skipped, err)
 	}
-	moved := pendingEntry{Branch: "foo.lockx", Tip: strings.Repeat("cd", 20), Root: "/r/z"}
+	moved := pendingEntry{Branch: "foo.lockx", Tip: strings.Repeat("cd", 20), Root: "/r/z", Repo: [2]uint64{1, 2}}
 	if got := putPending(slices.Clone(entries), moved); len(got) != 4 || got[3] != moved {
 		t.Fatalf("put %v", got)
 	}
@@ -423,5 +441,46 @@ func TestPendingEvidence_CouldNotTellIsNoVerdict(t *testing.T) {
 	it := b.evaluateBranch(context.Background(), br)
 	if it.Action != ActionKeep || pendingSettled(e.Branch, []Item{it}) {
 		t.Fatalf("an unknown default branch settled the entry: %+v", it)
+	}
+}
+
+// TestPending_RepositoryReplacedAtThePathDeletesNothing (final review F3):
+// between two passes the repository is replaced at the same path by a copy
+// — the same branch name and tip, the pending file's name unchanged. The
+// entry names the common dir it was recorded in, so the replacement's
+// branch stays and the entry goes.
+func TestPending_RepositoryReplacedAtThePathDeletesNothing(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.git = &cancelAfterRemove{cancel: cancel}
+	a.ctx = ctx
+	if _, err := a.run(time.Now()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if !a.gone(root) || !a.branchExists("worktree-agent-1") || len(a.pendingEntries()) != 1 {
+		t.Fatal("the stopped pass did not leave the branch pending")
+	}
+	recorded := a.repoID()
+	common := filepath.Join(a.repo, ".git")
+	if err := os.Rename(common, common+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cp", "-Rp", common+"-old", common).CombinedOutput(); err != nil {
+		t.Fatalf("copying the repository: %v\n%s", err, out)
+	}
+	if a.repoID() == recorded {
+		t.Fatal("the copy has the recorded identity")
+	}
+
+	a.git, a.ctx = nil, nil
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 0 || !a.branchExists("worktree-agent-1") {
+		t.Fatalf("res %+v, err %v, branch left %v", res, err, a.branchExists("worktree-agent-1"))
+	}
+	if _, err := os.Lstat(a.pendingPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the entry of another repository stays: %v", err)
 	}
 }

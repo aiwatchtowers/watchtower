@@ -54,7 +54,9 @@ final class SessionCleanupProgressLeftoverTests: XCTestCase {
         XCTAssertEqual(row.subtitle, "folder")
         XCTAssertEqual(row.sizeText, "~4.1 KB")
         XCTAssertEqual(row.lastCommitText, "Changed 2 days ago")
-        XCTAssertEqual(row.state, .changedSinceCheck("Changed since the check"))
+        // Go's words for what the re-check found (final review F8); the
+        // summary below keeps its group.
+        XCTAssertEqual(row.state, .changedSinceCheck("Replaced since the check"))
         XCTAssertFalse(row.canChoose)
         let text = CleanupScreenModel.resultText(result, sent: applied)
         XCTAssertEqual(text.freed, "Freed ~4.1 KB · removed 1 folder")
@@ -96,5 +98,30 @@ final class SessionCleanupProgressLeftoverTests: XCTestCase {
         progress.absorbApply(.done(result), applied: [ticked.key])
         XCTAssertEqual(progress.items.first?.settledByApply, true)
         XCTAssertEqual(progress.items.first?.detail, "dir")
+        XCTAssertEqual(progress.items.first?.recheckWords, "replaced since the check")
+    }
+
+    /// Final review F8: a ticked leftover the re-check kept shows the
+    /// plan's tag and Go's own cause as the kept text; a result row without
+    /// words falls back to "Changed since the check".
+    func testARecheckedLeftoverShowsGosCause() throws {
+        let events = try events()
+        guard case let .done(result)? = events.last else { return XCTFail("no done line") }
+        var ticked = try XCTUnwrap(result.items.first { $0.reason == .known(.checkFailed) })
+        var plan = ticked
+        plan.detail = "dir"
+        ticked.detail = "process in use: zsh pid 900"
+        let settled = ticked.settled(over: plan)
+        XCTAssertEqual(settled.detail, "dir")
+        let model = CleanupScreenModel(items: [settled], checking: [], sizing: [], removing: [], now: now)
+        let row = try XCTUnwrap(model.leftoverRows(filters: CleanupFilters(), sort: .size, ascending: false).first)
+        XCTAssertEqual(row.subtitle, "folder")
+        XCTAssertEqual(row.state, .changedSinceCheck("Process in use: zsh pid 900"))
+
+        ticked.detail = ""
+        let wordless = CleanupScreenModel(items: [ticked.settled(over: plan)], checking: [], sizing: [], removing: [],
+                                          now: now)
+        let fallback = try XCTUnwrap(wordless.leftoverRows(filters: CleanupFilters(), sort: .size, ascending: false).first)
+        XCTAssertEqual(fallback.state, .changedSinceCheck("Changed since the check"))
     }
 }

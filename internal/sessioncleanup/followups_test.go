@@ -1057,7 +1057,8 @@ func TestPending_TipReadCutByTheBudgetIsTheStop(t *testing.T) {
 	t.Parallel()
 	a := newRepoPassFixture(t)
 	gitIn(t, a.repo, "branch", "topic", "main")
-	e := pendingEntry{Branch: "topic", Tip: gitIn(t, a.repo, "rev-parse", "main"), Root: filepath.Join(a.base, "gone")}
+	e := pendingEntry{Branch: "topic", Tip: gitIn(t, a.repo, "rev-parse", "main"), Root: filepath.Join(a.base, "gone"),
+		Repo: a.repoID()}
 	r := Request{Sweep: true, WorkbenchID: testWorkbench, repoPass: true, folder: a.repo, allOwners: true,
 		onlyRoots: map[string]bool{}, pendingBranches: map[string]pendingEntry{e.Branch: e}}
 	b, err := newBuilder(context.Background(), a.deps(), r)

@@ -349,7 +349,8 @@ type leftoverVerdict struct {
 }
 
 // judgeLeftover runs the catches on e: L1 a symlink, L5 not a regular file
-// or directory, L2 git data of its own, L3 a process or a session in it,
+// or directory, then W1's and claude_home's rules (homeOrFolderInLeftover),
+// L2 git data of its own, L3 a process or a session in it,
 // L4 changed within leftoverQuiet — an interrupted removal (a trash name
 // carrying the leftover marker, Watchtower's own write) is exempt from L4.
 // A directory whose children cannot be read is kept as check_failed.
@@ -362,6 +363,10 @@ func (b *builder) judgeLeftover(ctx context.Context, e leftoverEntry) leftoverVe
 		return v
 	case !mode.IsRegular() && !mode.IsDir():
 		v.reason, v.detail = ReasonLeftoverSpecial, "not a regular file or folder"
+		return v
+	}
+	if reason, detail := b.homeOrFolderInLeftover(e); reason != "" {
+		v.reason, v.detail = reason, detail
 		return v
 	}
 	interrupted := false
@@ -400,14 +405,52 @@ func (b *builder) judgeLeftover(ctx context.Context, e leftoverEntry) leftoverVe
 	return v
 }
 
-// sessionInLeftover is L3's session half: W6's rule over the agents' cwd,
-// or a live session opened (folder_path) inside path.
-func (b *builder) sessionInLeftover(ctx context.Context, path string, fi fs.FileInfo) (string, string) {
-	if reason, detail, _ := catchSessionInIt(ctx, b, worktree{Root: path}); reason != "" {
+// homeOrFolderInLeftover keeps e as a worktree is kept (catchClaudeHome,
+// W1): it lies under the owner's ~/.claude, ~/.claude or a workbench folder
+// is it or inside it (heldInside: by identity, or by a spelling equal but
+// for case and Unicode normalisation), or the home directory is unknown
+// (check_failed). Run by the plan and by the apply's re-check alike.
+func (b *builder) homeOrFolderInLeftover(e leftoverEntry) (string, string) {
+	if b.homeErr != nil {
+		return ReasonCheckFailed, "locating the home directory: " + b.homeErr.Error()
+	}
+	for _, dir := range b.claudeHome {
+		if pathWithin(e.path, dir) || heldInside(dir, resolvePath(dir), e.path, e.info) {
+			return ReasonClaudeHome, dir
+		}
+	}
+	for _, f := range b.folders {
+		if heldInside(f, f, e.path, e.info) {
+			return ReasonWorkbenchFolder, f
+		}
+	}
+	return "", ""
+}
+
+// heldInside: p (resolved: resolvePath(p)) is path or inside it by
+// insideByIdentity, or by a spelling equal to one inside path but for case
+// and Unicode normalisation (foldName) — an answer that can only keep more:
+// on a case-sensitive volume such a spelling may be another folder.
+func heldInside(p, resolved, path string, fi fs.FileInfo) bool {
+	if p == "" {
+		return false
+	}
+	if insideByIdentity(p, resolved, path, fi) {
+		return true
+	}
+	folded := foldName(path)
+	return pathWithin(foldName(filepath.Clean(p)), folded) || pathWithin(foldName(resolved), folded)
+}
+
+// sessionInLeftover is L3's session half: W6's rule over the agents' cwd
+// (sessionWorkingIn), or a live session opened (folder_path) inside path —
+// both by heldInside, never by spelling alone.
+func (b *builder) sessionInLeftover(_ context.Context, path string, fi fs.FileInfo) (string, string) {
+	if reason, detail := b.sessionWorkingIn(func(cwd string) bool { return heldInside(cwd, cwd, path, fi) }); reason != "" {
 		return reason, detail
 	}
 	for id, a := range b.activity {
-		if b.live[id] && a.Folder != "" && insideByIdentity(a.Folder, b.resolvedFolder(id, a.Folder), path, fi) {
+		if b.live[id] && a.Folder != "" && heldInside(a.Folder, b.resolvedFolder(id, a.Folder), path, fi) {
 			return ReasonSessionInIt, a.Title
 		}
 	}
@@ -479,16 +522,40 @@ func formerWorktree(dir string) (bool, error) {
 	if !found || target == "" || strings.ContainsAny(target, "\r\n\x00") {
 		return false, errors.New("its .git file cannot be parsed")
 	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(dir, target)
+	targets, err := gitdirCandidates(dir, target)
+	if err != nil {
+		return false, err
 	}
-	switch _, err := os.Lstat(target); {
-	case err == nil:
-		return false, errors.New("its .git file points at git data that exists")
-	case !errors.Is(err, fs.ErrNotExist):
-		return false, fmt.Errorf("its gitdir cannot be checked: %w", err)
+	for _, t := range targets {
+		switch _, err := os.Lstat(t); {
+		case err == nil:
+			return false, errors.New("its .git file points at git data that exists")
+		case !errors.Is(err, fs.ErrNotExist):
+			return false, fmt.Errorf("its gitdir cannot be checked: %w", err)
+		}
 	}
 	return true, nil
+}
+
+// gitdirCandidates are the paths a .git file's gitdir target may name. Git
+// itself resolves it physically — each ".." after the symlink before it —
+// as the kernel does with the unclean string, while filepath.Join or Clean
+// would cut a symlinked component away lexically. So: the target as
+// written (absolute) or appended to dir unclean (relative), the same
+// cleaned, and for a relative one joined to dir with dir's symlinks
+// resolved first. The gitdir is gone only when every candidate is; a dir
+// that cannot be resolved is an error (L2: what cannot be established is
+// kept).
+func gitdirCandidates(dir, target string) ([]string, error) {
+	if filepath.IsAbs(target) {
+		return []string{target, filepath.Clean(target)}, nil
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, fmt.Errorf("its gitdir cannot be checked: %w", err)
+	}
+	return []string{filepath.Join(resolvedDir, target), filepath.Join(dir, target),
+		dir + string(filepath.Separator) + target}, nil
 }
 
 // interruptedRemoval: dir is a trash folder an interrupted leftover
@@ -623,10 +690,15 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 		return
 	}
 	defer unix.Close(fd) //nolint:errcheck // a read-only directory handle
-	markErr := markAt(fd, nil)
-	if errors.Is(markErr, errMarkerTaken) {
-		// Nothing deleted yet: the owner's entry goes back as it was.
+	// Nothing is deleted from an unmarked trash: a delete that stopped
+	// part-way there would leave a folder no sweep recognises. Nothing
+	// deleted yet, so the owner's entry goes back as it was.
+	switch markErr := markAt(fd, nil); {
+	case errors.Is(markErr, errMarkerTaken):
 		a.putBack(it, path, trash, detailMarkerTaken)
+		return
+	case markErr != nil:
+		a.putBack(it, path, trash, "marking it for removal: "+markErr.Error())
 		return
 	}
 	d := newAtDeleter()
@@ -634,11 +706,7 @@ func (a *applier) removeLeftover(ctx context.Context, it *Item) {
 		d.mounted = a.deps.leftoverMounted
 	}
 	if err := deleteMovedDir(d, fd, trash, dev, ino); err != nil {
-		msg := "deleting: " + err.Error()
-		if markErr != nil {
-			msg += "; marking it failed too: " + markErr.Error()
-		}
-		a.failLeftover(it, msg)
+		a.failLeftover(it, "deleting: "+err.Error())
 		return
 	}
 	it.Done = true
@@ -671,14 +739,19 @@ func (a *applier) putBack(it *Item, path, trash, detail string) {
 	keepItem(it, ReasonCheckFailed, detail)
 }
 
-// listedNow reads `git worktree list --porcelain` afresh (the re-check's
-// read) after the entry moved away from path (listedAt).
+// listedNow reads `git worktree list --porcelain -z` afresh (the re-check's
+// read) after the entry moved away from path (listedAt); a list that cannot
+// be read whole is an error (the caller puts the entry back).
 func (a *applier) listedNow(ctx context.Context, path string, alternates map[string][2]uint64) (bool, error) {
-	out, err := a.git.output(ctx, a.folder, "worktree", "list", "--porcelain")
+	out, err := a.git.output(ctx, a.folder, worktreeListArgs...)
 	if err != nil {
 		return false, err
 	}
-	return listedAt(parseWorktrees(out), path, alternates, volumeCaseSensitive(filepath.Dir(path)), os.Lstat)
+	list, err := parseWorktrees(out)
+	if err != nil {
+		return false, err
+	}
+	return listedAt(list, path, alternates, volumeCaseSensitive(filepath.Dir(path)), os.Lstat)
 }
 
 // listedAt: a listed root, or an ancestor of one, is path — its name equal

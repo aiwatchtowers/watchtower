@@ -944,7 +944,7 @@ func TestLeftovers_WorktreeAddedDuringTheRenameIsPutBack(t *testing.T) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			// The case differs: git keeps the spelling it was given.
-			g.extra = "worktree " + filepath.Join(dir, "LANE") + "\nHEAD " + strings.Repeat("0", 40) + "\ndetached\n\n"
+			g.extra = "worktree " + filepath.Join(dir, "LANE") + "\x00HEAD " + strings.Repeat("0", 40) + "\x00detached\x00\x00"
 		}
 	})
 	it := findItem(t, res.Plan, key)
@@ -1192,7 +1192,7 @@ func TestLeftovers_WorktreeAddedInAnotherNormalisationIsPutBack(t *testing.T) {
 		d.leftoverRenaming = func(string) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			g.extra = "worktree " + filepath.Join(dir, "café") + "\nHEAD " + strings.Repeat("0", 40) + "\ndetached\n\n"
+			g.extra = "worktree " + filepath.Join(dir, "café") + "\x00HEAD " + strings.Repeat("0", 40) + "\x00detached\x00\x00"
 		}
 	})
 	if it := findItem(t, res.Plan, key); it.Reason != ReasonCheckFailed || it.Detail != detailLeftoverListed {
@@ -1555,7 +1555,7 @@ func TestLeftovers_NameRecreatedAfterTheMoveKeepsTheTrash(t *testing.T) {
 		d.leftoverRenaming = func(string) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			g.extra = "worktree " + filepath.Join(upper, "wt") + "\nHEAD " + strings.Repeat("0", 40) + "\ndetached\n\n"
+			g.extra = "worktree " + filepath.Join(upper, "wt") + "\x00HEAD " + strings.Repeat("0", 40) + "\x00detached\x00\x00"
 			g.onList = func() { writeFile(t, filepath.Join(upper, "wt", "README.md"), "new\n") }
 		}
 	})
@@ -1667,5 +1667,191 @@ func TestLeftovers_SessionFolderIsResolvedOnce(t *testing.T) {
 	}
 	if got := b.resolvedFolder(42, link); got != first {
 		t.Fatalf("resolved again: %q", got)
+	}
+}
+
+// TestLeftovers_WorkbenchFolderInItIsKept (final review F1): an entry that
+// is a workbench folder, or holds one, is kept as W1 keeps a worktree — in
+// the plan and in the apply's re-check of a ticked one.
+func TestLeftovers_WorkbenchFolderInItIsKept(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	is := leftoverDirAt(t, dir, "bench-is-it", leftoverOld)
+	holds := leftoverDirAt(t, dir, "bench-in-it", leftoverOld)
+	writeFile(t, filepath.Join(holds, "proj", "main.go"), "package main\n")
+	setMtime(t, holds, leftoverOld)
+	f.store.extraFolders = []string{is, filepath.Join(holds, "proj")}
+	p := sweepPlan(t, f)
+	wantLeftover(t, p, "bench-is-it", ActionKeep, ReasonWorkbenchFolder, leftoverDir)
+	wantLeftover(t, p, "bench-in-it", ActionKeep, ReasonWorkbenchFolder, leftoverDir)
+
+	f.store.extraFolders = nil
+	key := leftoverOf(t, sweepPlan(t, f), "bench-is-it").Key
+	res := f.apply(Request{Sweep: true}, []string{key}, func(d *Deps) {
+		d.rechecking = onFirstRecheck(func() { f.store.extraFolders = []string{is} })
+	})
+	if it := findItem(t, res.Plan, key); it.Done || it.Reason != ReasonWorkbenchFolder || !exists(is) {
+		t.Fatalf("%+v", it)
+	}
+}
+
+// TestLeftovers_ClaudeHomeIsKept (final review F1): an entry under the
+// owner's ~/.claude, or one ~/.claude leads into, is kept claude_home; an
+// unknown home directory keeps every entry check_failed.
+func TestLeftovers_ClaudeHomeIsKept(t *testing.T) {
+	t.Parallel()
+	t.Run("the entry is under ~/.claude", func(t *testing.T) {
+		t.Parallel()
+		f, dir := newLeftoverFixture(t)
+		leftoverDirAt(t, dir, "scratch", leftoverOld)
+		f.home = func() (string, error) { return f.repo, nil } // ~/.claude is <repo>/.claude
+		wantLeftover(t, sweepPlan(t, f), "scratch", ActionKeep, ReasonClaudeHome, leftoverDir)
+	})
+	t.Run("~/.claude is inside the entry", func(t *testing.T) {
+		t.Parallel()
+		f, dir := newLeftoverFixture(t)
+		path := leftoverDirAt(t, dir, "scratch", leftoverOld)
+		writeFile(t, filepath.Join(path, "dot-claude", "settings.json"), "{}\n")
+		setMtime(t, path, leftoverOld)
+		home := filepath.Join(f.base, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(path, "dot-claude"), filepath.Join(home, ".claude")); err != nil {
+			t.Fatal(err)
+		}
+		f.home = func() (string, error) { return home, nil }
+		wantLeftover(t, sweepPlan(t, f), "scratch", ActionKeep, ReasonClaudeHome, leftoverDir)
+	})
+	t.Run("the home directory is unknown", func(t *testing.T) {
+		t.Parallel()
+		f, dir := newLeftoverFixture(t)
+		leftoverDirAt(t, dir, "scratch", leftoverOld)
+		f.home = func() (string, error) { return "", errors.New("no home") }
+		wantLeftover(t, sweepPlan(t, f), "scratch", ActionKeep, ReasonCheckFailed, leftoverDir)
+	})
+}
+
+// TestLeftovers_WorktreePathWithANewlineIsKnown (final review F2): git
+// lists a worktree whose path holds a newline — read whole (-z), it is a
+// worktree, never a leftover.
+func TestLeftovers_WorktreePathWithANewlineIsKnown(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	root := filepath.Join(dir, "two\nlines")
+	gitIn(t, f.repo, "worktree", "add", "-q", "-b", "feat/nl", root, "main")
+	setMtime(t, root, leftoverOld)
+	p := sweepPlan(t, f)
+	if n := leftoverCount(p); n != 0 {
+		t.Fatalf("%d leftover(s): %+v", n, p.Items)
+	}
+	if !hasItem(p, "worktree:"+root) {
+		t.Fatalf("the worktree is not listed whole: %+v", p.Items)
+	}
+}
+
+// TestParseWorktrees_FailsClosed (final review F2): output that is not
+// whole records yields no list at all.
+func TestParseWorktrees_FailsClosed(t *testing.T) {
+	t.Parallel()
+	good := "worktree /r\x00HEAD " + strings.Repeat("a", 40) + "\x00branch refs/heads/main\x00\x00" +
+		"worktree /r/.claude/worktrees/a\nb\x00HEAD " + strings.Repeat("b", 40) + "\x00locked why\nnot\x00\x00"
+	list, err := parseWorktrees([]byte(good))
+	if err != nil || len(list) != 2 || !list[0].Main || list[0].Branch != "main" ||
+		list[1].Root != "/r/.claude/worktrees/a\nb" || !list[1].Locked {
+		t.Fatalf("list %+v, err %v", list, err)
+	}
+	for name, bad := range map[string]string{
+		"empty":             "",
+		"cut mid-record":    good[:len(good)-1],
+		"cut mid-field":     good[:len(good)-5],
+		"newline format":    "worktree /r\nHEAD " + strings.Repeat("a", 40) + "\n\n",
+		"field first":       "HEAD " + strings.Repeat("a", 40) + "\x00worktree /r\x00\x00",
+		"relative root":     "worktree r\x00\x00",
+		"record not closed": "worktree /r\x00worktree /s\x00\x00",
+	} {
+		if list, err := parseWorktrees([]byte(bad)); !errors.Is(err, errWorktreeListParse) || list != nil {
+			t.Errorf("%s: list %+v, err %v", name, list, err)
+		}
+	}
+}
+
+// TestLeftovers_GitdirThroughALinkIsGitData (final review F4): a relative
+// gitdir through a symlink and ".." is resolved as git resolves it (the
+// link first): git data that exists there keeps the entry (L2), where a
+// lexical join would have called it a former worktree.
+func TestLeftovers_GitdirThroughALinkIsGitData(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	elsewhere := filepath.Join(f.base, "elsewhere")
+	if err := os.MkdirAll(filepath.Join(elsewhere, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(elsewhere, "gd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "lane")
+	writeFile(t, filepath.Join(path, ".git"), "gitdir: l/../gd\n")
+	if err := os.Symlink(filepath.Join(elsewhere, "sub"), filepath.Join(path, "l")); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, path, leftoverOld)
+	wantLeftover(t, sweepPlan(t, f), "lane", ActionKeep, ReasonLeftoverGitData, leftoverDir)
+
+	// The same pointer whose target is gone everywhere is a former worktree.
+	if err := os.Remove(filepath.Join(elsewhere, "gd")); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, path, leftoverOld)
+	wantLeftover(t, sweepPlan(t, f), "lane", ActionRemove, ReasonLeftover, leftoverFormer)
+}
+
+// TestLeftovers_AgentCwdInAnotherSpellingIsInside (final review F5): an
+// agent whose reported cwd names the leftover in another case or Unicode
+// normalisation keeps it (L3), as a live session's folder does.
+func TestLeftovers_AgentCwdInAnotherSpellingIsInside(t *testing.T) {
+	t.Parallel()
+	f, dir := newLeftoverFixture(t)
+	leftoverDirAt(t, dir, "agent-in-it", leftoverOld)
+	leftoverDirAt(t, dir, "café", leftoverOld)
+	f.store.activity = []SessionActivity{
+		{ID: 41, Title: "agent", AgentCwd: filepath.Join(dir, "AGENT-IN-IT", "sub"), ReportedAt: leftoverNow.Add(-time.Minute)},
+		{ID: 43, Title: "nfd", AgentCwd: filepath.Join(dir, "café"), ReportedAt: leftoverNow.Add(-time.Minute)},
+	}
+	p := sweepPlan(t, f)
+	wantLeftover(t, p, "agent-in-it", ActionKeep, ReasonSessionInIt, leftoverDir)
+	wantLeftover(t, p, "café", ActionKeep, ReasonSessionInIt, leftoverDir)
+}
+
+// TestLeftovers_UnmarkableTrashIsPutBack (final review F6): a trash folder
+// the marker cannot be written into (any error, not only a foreign marker)
+// is moved back untouched and kept check_failed — nothing is deleted.
+func TestLeftovers_UnmarkableTrashIsPutBack(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	f, dir := newLeftoverFixture(t)
+	path := filepath.Join(dir, "sealed")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, path, leftoverOld)
+	if err := os.Chmod(path, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(path, 0o755)
+		for _, n := range leftoverTrashIn(t, dir) {
+			_ = os.Chmod(filepath.Join(dir, n), 0o755)
+		}
+	})
+	key := leftoverOf(t, sweepPlan(t, f), "sealed").Key
+	it := findItem(t, f.apply(Request{Sweep: true}, []string{key}, nil).Plan, key)
+	if it.Done || it.Error != "" || it.Reason != ReasonCheckFailed || !strings.HasPrefix(it.Detail, "marking it for removal: ") {
+		t.Fatalf("%+v", it)
+	}
+	if !exists(path) || len(leftoverTrashIn(t, dir)) != 0 {
+		t.Fatal("the entry was not put back")
 	}
 }

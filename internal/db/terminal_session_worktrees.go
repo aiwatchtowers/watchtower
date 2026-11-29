@@ -405,8 +405,9 @@ type FinishedSessionForCleanup struct {
 // Go, not by string order. SQL only drops the rows no stamp of which
 // reaches since, comparing the first 19 characters (to the second, the
 // layouts' common part; every writer stores UTC with a Z), so it never
-// drops a row Go would keep, and a long-quiet history is not read. A stamp that does not parse skips its row (it
-// is not known to have ended), an unreadable cleanup_at reads as never.
+// drops a row Go would keep, and a long-quiet history is not read. A stamp
+// that does not parse skips its row (it is not known to have ended), an
+// unreadable cleanup_at reads as never.
 func (db *DB) EndedSessionsForCleanup(ctx context.Context, since, quietBefore time.Time) ([]FinishedSessionForCleanup, error) {
 	sinceStamp := AgentStateStamp(since)
 	rows, err := db.QueryContext(ctx, `SELECT id, project_id, COALESCE(finished_at, ''), COALESCE(last_active_at, ''),
