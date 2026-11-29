@@ -28,8 +28,8 @@ final class HubTransportTests: XCTestCase {
         let approvals = { (cards: [InboxCard]) in cards.filter { $0.folderID == DemoSeed.Inbox.approvalsID }.map(\.id) }
         XCTAssertEqual(approvals(assembled.cards), approvals(feed.cards), "Needs approval lists as the feed does")
 
-        // An older hub's folders list no card ids: inboxfeed.Limit's order — Needs approval's open entries, the
-        // pinned card, then newest first.
+        // An older hub's folders list no card ids: the transport falls back to its own order — Needs approval's
+        // open entries, the pinned card, then newest first (not the feed's Limit tiers).
         let unpositioned = InboxRecords(folders: try records.folders.map { payload in
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
             object["card_ids"] = nil

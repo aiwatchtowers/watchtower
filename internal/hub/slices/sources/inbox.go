@@ -37,7 +37,8 @@ const fallbackTitleChars = 200
 type InboxFeed func(ctx context.Context, o inboxfeed.Options) (api.Feed, error)
 
 // inboxFolderRecord is an inbox_folder record: the folder, how many of its
-// cards PhoneInboxLimit left out (Feed.More), and the ids of its cards in the
+// cards PhoneInboxLimit left out (Feed.More's entries for it, one per
+// group, summed), and the ids of its cards in the
 // feed's order. The replica keeps no publish order, so the phone lists a
 // folder's cards by CardIDs; carrying the order here keeps card records
 // order-free, so a new card changes only its own record and its folder's.
@@ -117,9 +118,11 @@ func (s inboxKindSource) Items(ctx context.Context) ([]slices.Item, error) {
 }
 
 func folderItems(feed *api.Feed) ([]slices.Item, error) {
+	// A folder may have one More entry per group (the earlier fold's and
+	// Limit's): its record carries their sum.
 	more := map[int64]int{}
 	for _, m := range feed.More {
-		more[m.FolderID] = m.Count
+		more[m.FolderID] += m.Count
 	}
 	ids := map[int64][]string{}
 	for _, c := range feed.Cards {

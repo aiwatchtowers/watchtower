@@ -423,3 +423,29 @@ func TestInboxSource_FoldersCarryTheirCardOrder(t *testing.T) {
 		t.Errorf("an untouched folder's record changed")
 	}
 }
+
+// TestInboxSource_FolderMoreSumsItsGroups: the earlier fold and Limit can
+// each leave a More entry for one folder; its record carries their sum, not
+// the last one read.
+func TestInboxSource_FolderMoreSumsItsGroups(t *testing.T) {
+	build := func(context.Context, inboxfeed.Options) (api.Feed, error) {
+		return api.Feed{V: 1, Folders: []api.Folder{{ID: 1, Kind: api.FolderRoot}, {ID: 2}},
+			More: []api.FolderMore{
+				{FolderID: 1, Count: 4, Group: "earlier"},
+				{FolderID: 2, Count: 1},
+				{FolderID: 1, Count: 3, Waiting: 2},
+			}}, nil
+	}
+	folders, _ := inboxItems(t, InboxSource(build, nil))
+	for id, want := range map[string]int{"1": 7, "2": 1} {
+		var rec struct {
+			More int `json:"more"`
+		}
+		if err := json.Unmarshal(folders[id], &rec); err != nil {
+			t.Fatalf("folder %s record %s: %v", id, folders[id], err)
+		}
+		if rec.More != want {
+			t.Errorf("folder %s more = %d, want %d", id, rec.More, want)
+		}
+	}
+}

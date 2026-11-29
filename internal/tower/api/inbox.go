@@ -51,7 +51,10 @@ type Feed struct {
 	BuiltAt string   `json:"built_at"`
 	Folders []Folder `json:"folders"`
 	Cards   []Card   `json:"cards"`
-	// More counts, per folder, the cards Limit left out.
+	// More counts, per folder and group, the cards Limit and the earlier
+	// fold left out: a folder appears at most once per FolderMore.Group
+	// (the fold's "earlier" entries first, then Limit's ""), so a reader
+	// sums a folder's entries.
 	More []FolderMore `json:"more,omitempty"`
 }
 
@@ -96,7 +99,8 @@ type Folder struct {
 }
 
 // FolderMore is how many of a folder's cards FeedRequest.Limit (or
-// FeedRequest.EarlierLimit's fold) left out.
+// FeedRequest.EarlierLimit's fold) left out; one entry per folder per
+// Group.
 type FolderMore struct {
 	FolderID int64 `json:"folder_id"`
 	Count    int   `json:"count"`
