@@ -1304,6 +1304,7 @@ public struct Feed: Codable, Hashable, Sendable {
 public struct FeedRequest: Codable, Hashable, Sendable {
     public var folder: Int64?
     public var limit: Int?
+    public var earlierLimit: Int?
     public var clip: Bool?
     public var omitMacOnly: Bool?
     public var day: String?
@@ -1313,6 +1314,7 @@ public struct FeedRequest: Codable, Hashable, Sendable {
     public init(
         folder: Int64? = nil,
         limit: Int? = nil,
+        earlierLimit: Int? = nil,
         clip: Bool? = nil,
         omitMacOnly: Bool? = nil,
         day: String? = nil,
@@ -1321,6 +1323,7 @@ public struct FeedRequest: Codable, Hashable, Sendable {
     ) {
         self.folder = folder
         self.limit = limit
+        self.earlierLimit = earlierLimit
         self.clip = clip
         self.omitMacOnly = omitMacOnly
         self.day = day
@@ -1331,6 +1334,7 @@ public struct FeedRequest: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case folder
         case limit
+        case earlierLimit = "earlier_limit"
         case clip
         case omitMacOnly = "omit_mac_only"
         case day
@@ -1439,18 +1443,46 @@ public enum FolderKind: Codable, Hashable, Sendable {
 public struct FolderMore: Codable, Hashable, Sendable {
     public var folderID: Int64
     public var count: Int
+    public var group: String
+    public var waiting: Int
 
     public init(
         folderID: Int64,
-        count: Int
+        count: Int,
+        group: String,
+        waiting: Int
     ) {
         self.folderID = folderID
         self.count = count
+        self.group = group
+        self.waiting = waiting
     }
 
     enum CodingKeys: String, CodingKey {
         case folderID = "folder_id"
         case count
+        case group
+        case waiting
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.folderID = try container.decode(Int64.self, forKey: .folderID)
+        self.count = try container.decode(Int.self, forKey: .count)
+        self.group = try container.decodeIfPresent(String.self, forKey: .group) ?? ""
+        self.waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.folderID, forKey: .folderID)
+        try container.encode(self.count, forKey: .count)
+        if self.group != "" {
+            try container.encode(self.group, forKey: .group)
+        }
+        if self.waiting != 0 {
+            try container.encode(self.waiting, forKey: .waiting)
+        }
     }
 }
 

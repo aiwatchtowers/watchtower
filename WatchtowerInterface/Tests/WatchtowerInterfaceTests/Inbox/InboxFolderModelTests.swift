@@ -42,7 +42,7 @@ final class InboxFolderModelTests: XCTestCase {
     func testOlderLineWhenMoreIsPositive() throws {
         let folder = try model(try Fix.golden())
         XCTAssertEqual(folder.olderLine, "42 older cards are on your Mac.")
-        let none = try model(Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 0)]))
+        let none = try model(Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 0, group: "", waiting: 0)]))
         XCTAssertNil(none.olderLine)
     }
 

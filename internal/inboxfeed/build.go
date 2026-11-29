@@ -37,6 +37,9 @@ type Options struct {
 	Folder *int64
 	// Limit caps the cards (0 = none): see Limit.
 	Limit int
+	// EarlierLimit caps the earlier cards before Limit counts them (0 =
+	// none): see FoldEarlier.
+	EarlierLimit int
 	// Clip clips each body to ClipBytes on a rune boundary.
 	Clip bool
 	// OmitMacOnly leaves out the cards only the Mac has a pane for —
@@ -110,13 +113,13 @@ func compose(s *snapshot, o Options) api.Feed {
 		}
 		cards = append(cards, s.cards(f)...)
 	}
+	if o.EarlierLimit > 0 {
+		cards, feed.More = FoldEarlier(cards, o.EarlierLimit)
+	}
 	if o.Limit > 0 {
-		var approvals *int64
-		if s.tree.hasApprovals() {
-			id := s.tree.approvalsID()
-			approvals = &id
-		}
-		cards, feed.More = Limit(cards, approvals, o.Limit)
+		var more []api.FolderMore
+		cards, more = Limit(cards, o.Limit)
+		feed.More = append(feed.More, more...)
 	}
 	for i := range cards {
 		ap := cards[i].Approval

@@ -60,6 +60,23 @@ final class InboxCardWireCompatibilityTests: XCTestCase {
         XCTAssertNil(request.historyBefore)
     }
 
+    /// A More entry from a tower that predates the limit tiers: `group` reads
+    /// as "" (Limit's cut) and `waiting` as 0, both left out on encode when
+    /// empty; a request without `earlier_limit` folds nothing.
+    func testAMoreWithoutGroupAndWaitingDecodes() throws {
+        let more = try JSONDecoder().decode(FolderMore.self, from: Data(#"{"folder_id":3,"count":7}"#.utf8))
+        XCTAssertEqual(more, FolderMore(folderID: 3, count: 7, group: "", waiting: 0))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(more)) as? [String: Any])
+        XCTAssertNil(object["group"])
+        XCTAssertNil(object["waiting"])
+
+        let cut = FolderMore(folderID: 3, count: 7, group: "earlier", waiting: 4)
+        XCTAssertEqual(try JSONDecoder().decode(FolderMore.self, from: JSONEncoder().encode(cut)), cut)
+
+        let request = try JSONDecoder().decode(FeedRequest.self, from: Data(#"{"limit":300}"#.utf8))
+        XCTAssertNil(request.earlierLimit)
+    }
+
     func testABriefHistoryRoundTrips() throws {
         let json = #"""
         {"kind":"morning_brief","items":[],"attention":[],"history_more":true,

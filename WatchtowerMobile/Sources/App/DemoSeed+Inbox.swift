@@ -366,7 +366,7 @@ extension DemoSeed {
             ]
             return Feed(
                 v: 1, builtAt: stamp(now), folders: [folders()[0], reports], cards: grouped(cards, now: now),
-                more: more > 0 ? [FolderMore(folderID: reportsID, count: more)] : nil
+                more: more > 0 ? [FolderMore(folderID: reportsID, count: more, group: "", waiting: 0)] : nil
             )
         }
 
