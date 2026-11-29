@@ -51,10 +51,18 @@ package final class ReportProblemModel: Identifiable {
     /// What the last Open said; a save failure's notice gives way back to it.
     private var openNotice: Notice = .none
 
+    /// The main window the sheet is presented on (with File → New Window
+    /// there can be several): the one `AppState.reportProblem()` fronted, or
+    /// the window it opened, which claims the sheet when it appears. Nil
+    /// until then. Only that window's host presents the sheet.
+    package var presentingWindow: ObjectIdentifier?
+
     /// The running diagnostics collection, nil when none runs.
     @ObservationIgnored package private(set) var collection: Task<Void, Never>?
 
-    @ObservationIgnored private let runner: any CLIRunnerProtocol
+    /// Evaluated on every collection (the first and each Retry), so a CLI
+    /// installed after a "missing" failure is found by Retry.
+    @ObservationIgnored private let runner: () -> any CLIRunnerProtocol
     @ObservationIgnored private let appVersion: String
     @ObservationIgnored private let macOS: String
     @ObservationIgnored private let iPhoneOn: Bool
@@ -65,7 +73,7 @@ package final class ReportProblemModel: Identifiable {
     @ObservationIgnored private let writeFile: (String, URL) throws -> Void
 
     package init(
-        runner: any CLIRunnerProtocol,
+        runner: @autoclosure @escaping () -> any CLIRunnerProtocol,
         appVersion: String,
         macOS: String,
         iPhoneOn: Bool,
@@ -107,6 +115,14 @@ package final class ReportProblemModel: Identifiable {
 
     /// Save Diagnostics…: in every state but collecting.
     package var canSave: Bool { !isCollecting }
+
+    /// Copy Report: whenever the diagnostics are in (the button shows only
+    /// after an Open offered it).
+    package var canCopyReport: Bool { !isCollecting }
+
+    /// Copy Link: the link needs what Open needs, so clearing the text after
+    /// a failed Open disables it.
+    package var canCopyLink: Bool { canOpen }
 
     /// "Describe the problem to continue." under the field: the diagnostics
     /// are in but Open waits for text. A corporate build has no Open.
@@ -184,13 +200,13 @@ package final class ReportProblemModel: Identifiable {
     }
 
     package func copyReport() {
-        guard !isCollecting else { return }
+        guard canCopyReport else { return }
         writePasteboard(report)
         notice = .copied(.report)
     }
 
     package func copyLink() {
-        guard canOpen else { return }
+        guard canCopyLink else { return }
         writePasteboard(makeLink().url.absoluteString)
         notice = .copied(.link)
     }
@@ -226,7 +242,7 @@ package final class ReportProblemModel: Identifiable {
 
     private func collect() {
         phase = .collecting
-        let runner = runner
+        let runner = runner()
         let args = arguments
         collection = Task { [weak self] in
             let result = await Self.run(runner, args: args)

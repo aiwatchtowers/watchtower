@@ -8,16 +8,24 @@ extension AppState {
     /// never lands behind Settings or nowhere), then presents the sheet. A
     /// second call while it is shown keeps the same model: the one presented
     /// sheet comes forward with its text, and no second collection starts.
+    /// The window it fronts presents the sheet (`presentingWindow`); a second
+    /// call fronts that window first. `runner` is resolved again on every
+    /// collection, so Retry finds a CLI installed after a "missing" failure.
     func reportProblem(
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate,
-        runner: any CLIRunnerProtocol = AppState.reportProblemRunner(),
+        runner: @autoclosure @escaping () -> any CLIRunnerProtocol = AppState.reportProblemRunner(),
         buildFlavor: String? = Bundle.main.object(forInfoDictionaryKey: "WTBuildFlavor") as? String
     ) {
-        bringMainWindowForward(windows: windows, activate: activate)
-        guard reportProblemModel == nil else { return }
+        if let model = reportProblemModel {
+            let all = windows ?? NSApp?.windows ?? []
+            let presenting = all.filter { ObjectIdentifier($0) == model.presentingWindow }
+            bringMainWindowForward(windows: presenting + all, activate: activate)
+            return
+        }
+        let shown = bringMainWindowForward(windows: windows, activate: activate)
         let model = ReportProblemModel(
-            runner: runner,
+            runner: runner(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
             macOS: Self.reportProblemMacOS(ProcessInfo.processInfo.operatingSystemVersion),
             iPhoneOn: Self.reportProblemIPhoneOn(
@@ -31,8 +39,24 @@ extension AppState {
                 NSPasteboard.general.setString(text, forType: .string)
             }
         )
+        model.presentingWindow = shown.map(ObjectIdentifier.init)
         reportProblemModel = model
         model.start()
+    }
+
+    /// The sheet `window`'s host presents: the open one when `window` is its
+    /// presenting window, nil in every other main window.
+    func reportProblemModel(presentedIn window: ObjectIdentifier?) -> ReportProblemModel? {
+        guard let model = reportProblemModel, let window, model.presentingWindow == window else { return nil }
+        return model
+    }
+
+    /// A main window's host appeared, or the sheet opened while no window
+    /// was visible: the first window to look claims a sheet nobody presents
+    /// yet (the window `reportProblem()` just opened).
+    func claimReportProblem(for window: ObjectIdentifier?) {
+        guard let model = reportProblemModel, model.presentingWindow == nil, let window else { return }
+        model.presentingWindow = window
     }
 
     /// Every way the sheet goes away (Cancel, Done, Esc, the window closing):

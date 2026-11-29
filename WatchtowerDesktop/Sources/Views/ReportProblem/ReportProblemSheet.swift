@@ -5,15 +5,24 @@ import UniformTypeIdentifiers
 import WatchtowerCore
 
 /// Presents Help → Report a Problem…'s one sheet on the main window (#1527).
-/// Every way it goes away — Cancel/Done, Esc, the binding cleared by
-/// SwiftUI, the window closing under it — ends in `closeReportProblem`.
+/// Every main window carries this host (File → New Window opens more); only
+/// the model's `presentingWindow` presents the sheet, so one sheet shows and
+/// another window closing never takes the draft with it. Every way the sheet
+/// goes away — Cancel/Done, Esc, the binding cleared by SwiftUI, the window
+/// closing under it — ends in `closeReportProblem`.
 struct ReportProblemSheetHost: ViewModifier {
     @Bindable var appState: AppState
+    /// This host's window, read once it is in one.
+    @State private var window: ObjectIdentifier?
 
     func body(content: Content) -> some View {
-        content.sheet(item: presented) { model in
-            Self.sheet(for: model, appState: appState)
-        }
+        content
+            .background(HostWindowReader { window = $0 })
+            .sheet(item: Self.presented(appState: appState, window: window)) { model in
+                Self.sheet(for: model, appState: appState)
+            }
+            .onChange(of: appState.reportProblemModel?.id, initial: true) { appState.claimReportProblem(for: window) }
+            .onChange(of: window) { appState.claimReportProblem(for: window) }
     }
 
     /// The presented sheet with both of its close paths: the Cancel/Done
@@ -21,20 +30,48 @@ struct ReportProblemSheetHost: ViewModifier {
     /// under it. Internal so the dismissal tests host exactly this view.
     static func sheet(for model: ReportProblemModel, appState: AppState) -> some View {
         ReportProblemSheet(model: model) { appState.closeReportProblem(model) }
-            // The mockups' width; the buttons stack when it is narrower.
-            .frame(minWidth: 360, idealWidth: 600, maxWidth: 600)
+            .frame(
+                minWidth: ReportProblemSheet.minWidth,
+                idealWidth: ReportProblemSheet.width,
+                maxWidth: ReportProblemSheet.width
+            )
             .onDisappear { appState.closeReportProblem(model) }
     }
 
-    /// Internal for the dismissal test.
-    var presented: Binding<ReportProblemModel?> {
+    /// `window`'s binding: the sheet only when `window` presents it, and a
+    /// clear closes only that sheet. Internal for the dismissal tests.
+    static func presented(appState: AppState, window: ObjectIdentifier?) -> Binding<ReportProblemModel?> {
         Binding(
-            get: { appState.reportProblemModel },
+            get: { appState.reportProblemModel(presentedIn: window) },
             set: { next in
-                guard next == nil, let shown = appState.reportProblemModel else { return }
+                guard next == nil, let shown = appState.reportProblemModel(presentedIn: window) else { return }
                 appState.closeReportProblem(shown)
             }
         )
+    }
+}
+
+/// Reports the window its view is in (nil once it leaves it).
+private struct HostWindowReader: NSViewRepresentable {
+    let changed: (ObjectIdentifier?) -> Void
+
+    func makeNSView(context: Context) -> ReaderView {
+        let view = ReaderView()
+        view.changed = changed
+        return view
+    }
+
+    func updateNSView(_ nsView: ReaderView, context: Context) { nsView.changed = changed }
+
+    final class ReaderView: NSView {
+        var changed: (ObjectIdentifier?) -> Void = { _ in }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let window = window.map(ObjectIdentifier.init)
+            // Never mutate SwiftUI state inside its view update.
+            DispatchQueue.main.async { [changed] in changed(window) }
+        }
     }
 }
 
@@ -47,6 +84,15 @@ struct ReportProblemSheet: View {
     @Environment(\.openURL) private var openURL
 
     private typealias Copy = ReportProblemCopy
+
+    /// The mockups' width (`docs/design/mockups/report-a-problem/`).
+    static let width: CGFloat = 600
+    /// The narrowest the sheet goes; the buttons stack below the mockups' width.
+    static let minWidth: CGFloat = 360
+    /// "What happened?" field: about four lines of body text, as in the mockups.
+    static let fieldHeight: CGFloat = 72
+    /// The diagnostics block's tallest height (about 15 lines) before it scrolls.
+    static let diagnosticsMaxHeight: CGFloat = 220
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
@@ -88,7 +134,7 @@ struct ReportProblemSheet: View {
                     .font(.body)
                     .accessibilityLabel(Copy.fieldLabel)
                     .scrollContentBackground(.hidden)
-                    .frame(height: 72)
+                    .frame(height: Self.fieldHeight)
                 if model.text.isEmpty {
                     Text(model.isCorp ? Copy.corpFieldPlaceholder : Copy.fieldPlaceholder)
                         .foregroundStyle(.tertiary)
@@ -127,10 +173,18 @@ struct ReportProblemSheet: View {
                         Button(Copy.retry) { model.retry() }.buttonStyle(.kitSecondary)
                     }
                 case .ready:
-                    Text(model.diagnosticsText)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // Up to 20 recent errors make the block tall: it scrolls
+                    // past `diagnosticsMaxHeight` so the buttons stay on screen,
+                    // and hugs a shorter block.
+                    ScrollView {
+                        Text(model.diagnosticsText)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: Self.diagnosticsMaxHeight)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(Spacing.medium)
@@ -151,10 +205,14 @@ struct ReportProblemSheet: View {
                 if model.offersCopyReport || model.offersCopyLink {
                     HStack(spacing: Spacing.regular) {
                         if model.offersCopyReport {
-                            Button(Copy.copyReport) { model.copyReport() }.buttonStyle(.kitSecondary)
+                            Button(Copy.copyReport) { model.copyReport() }
+                                .buttonStyle(.kitSecondary)
+                                .disabled(!model.canCopyReport)
                         }
                         if model.offersCopyLink {
-                            Button(Copy.copyLink) { model.copyLink() }.buttonStyle(.kitSecondary)
+                            Button(Copy.copyLink) { model.copyLink() }
+                                .buttonStyle(.kitSecondary)
+                                .disabled(!model.canCopyLink)
                         }
                     }
                 }

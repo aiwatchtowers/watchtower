@@ -15,24 +15,26 @@ import XCTest
 enum ReportProblemShotFixtures {
     enum Frame: String, CaseIterable {
         case collecting, empty, filled, busy, failed, opened, tooLong, browserFailed, saveFailed, corp
+        /// All 20 recent errors: the diagnostics block scrolls, the buttons stay.
+        case manyErrors
     }
 
     static var shots: [DesignShot] {
         Frame.allCases.map { frame in
-            DesignShot(name: "report-problem-\(frame.rawValue)", size: NSSize(width: 600, height: 0)) {
-                sheet(frame)
-            }
+            DesignShot(name: "report-problem-\(frame.rawValue)", prepare: {
+                await sheet(frame)
+            }, size: NSSize(width: 600, height: 0))
         } + [
-            DesignShot(name: "report-problem-filled-narrow", size: NSSize(width: 360, height: 0)) {
-                sheet(.filled)
-            },
+            DesignShot(name: "report-problem-filled-narrow", prepare: {
+                await sheet(.filled)
+            }, size: NSSize(width: 360, height: 0)),
             DesignShot(name: "report-problem-settings-entry", size: NSSize(width: 480, height: 0)) {
                 AnyView(settingsEntry)
             }
         ]
     }
 
-    /// One model per frame, built once: `make` runs three times per shot.
+    /// One model per frame, built once (the narrow shot reuses `.filled`).
     private static var models: [Frame: ReportProblemModel] = [:]
 
     /// Stops the collecting frame's run (`DesignShotFixtures.cleanUp`).
@@ -41,8 +43,9 @@ enum ReportProblemShotFixtures {
         models = [:]
     }
 
-    private static func sheet(_ frame: Frame) -> AnyView {
-        let model = models[frame] ?? build(frame)
+    private static func sheet(_ frame: Frame) async -> AnyView {
+        let model: ReportProblemModel
+        if let built = models[frame] { model = built } else { model = await build(frame) }
         models[frame] = model
         return AnyView(ReportProblemSheet(model: model) {})
     }
@@ -53,7 +56,7 @@ enum ReportProblemShotFixtures {
         var errorDescription: String? { "you do not have permission to save in that folder." }
     }
 
-    private static func build(_ frame: Frame) -> ReportProblemModel {
+    private static func build(_ frame: Frame) async -> ReportProblemModel {
         let runner: FakeCLIRunner
         switch frame {
         case .collecting:
@@ -66,6 +69,8 @@ enum ReportProblemShotFixtures {
             runner = FakeCLIRunner(stdout: answerJSON(busySample, partial: true))
         case .corp:
             runner = FakeCLIRunner(stdout: answerJSON(sample(corp: true), flavor: "corp"))
+        case .manyErrors:
+            runner = FakeCLIRunner(stdout: answerJSON(sample(corp: false, errors: 20)))
         default:
             runner = FakeCLIRunner(stdout: answerJSON(sample(corp: false)))
         }
@@ -81,7 +86,8 @@ enum ReportProblemShotFixtures {
         )
         model.start()
         guard frame != .collecting else { return model }
-        settle(model)
+        await model.collection?.value
+        XCTAssertNil(model.collection, "the fixture's collection finished")
 
         switch frame {
         case .collecting, .empty: break
@@ -107,15 +113,6 @@ enum ReportProblemShotFixtures {
         }
     }
 
-    /// Spins the main run loop until the collection ended (≤ 2 s).
-    private static func settle(_ model: ReportProblemModel) {
-        let deadline = Date().addingTimeInterval(2)
-        while model.collection != nil, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        XCTAssertNil(model.collection, "the fixture's collection finished")
-    }
-
     // MARK: - Sample data
 
     private static let typed = "After I reconnected Gmail the Inbox stopped showing new mail. Sync Now did not help."
@@ -137,7 +134,7 @@ enum ReportProblemShotFixtures {
         return try! JSONSerialization.data(withJSONObject: object)
     }
 
-    private static func sample(corp: Bool) -> String { """
+    private static func sample(corp: Bool, errors: Int = 3) -> String { """
     Watchtower 0.27.0 (commit 1a2b3c4, flavor: \(corp ? "corp" : "default")) · app 0.27.0
     macOS 15.5 · Apple M3
     Config: ok
@@ -146,13 +143,25 @@ enum ReportProblemShotFixtures {
     Sources: Slack 1 ok · Gmail 2 (1 needs sign-in) · Jira 1 ok
     Daemon: running · last cycle 4 min ago, done
     Recent errors (last 20):
-      2026-11-04 09:12Z  gmail-sync  auth
-      2026-11-04 08:42Z  gmail-sync  auth
-      2026-11-03 22:10Z  digests     timeout
+    \(errorLines(errors))
     Crash: none in the logs
     Logs: watchtower.log 4 MB · daemon.log 12 KB (not attached)
     Database: schema 166 · 1.2 GB · managed by organization: \(corp ? "yes" : "no")
     """ }
+
+    /// `count` recent-error lines, newest first: the three the mockups show,
+    /// then older sample runs.
+    private static func errorLines(_ count: Int) -> String {
+        let first = [
+            "  2026-11-04 09:12Z  gmail-sync  auth",
+            "  2026-11-04 08:42Z  gmail-sync  auth",
+            "  2026-11-03 22:10Z  digests     timeout"
+        ]
+        let older = (0..<max(0, count - first.count)).map { index in
+            "  2026-11-03 \(String(format: "%02d", 21 - index % 22)):05Z  sync        network"
+        }
+        return (first + older).prefix(count).joined(separator: "\n")
+    }
 
     private static let busySample = """
     Watchtower 0.27.0 (commit 1a2b3c4, flavor: default) · app 0.27.0

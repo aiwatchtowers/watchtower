@@ -24,16 +24,9 @@ final class ReportProblemPresentationTests: XCTestCase {
         super.tearDown()
     }
 
-    /// A runner that never answers until its task is cancelled.
-    private func blockingRunner() -> FakeCLIRunner {
-        let runner = FakeCLIRunner()
-        runner.blockUntilCancelled = true
-        return runner
-    }
-
     // MARK: - Arguments
 
-    func testIPhoneArgumentFollowsMobileSync() throws {
+    func testIPhoneArgumentFollowsMobileSync() async throws {
         // The Go hub serves Mobile and the organization allows it.
         XCTAssertTrue(AppState.reportProblemIPhoneOn(hubState: "running", mobileSyncMode: "allowed"))
         XCTAssertTrue(AppState.reportProblemIPhoneOn(hubState: "waiting", mobileSyncMode: "workbench_only"))
@@ -50,9 +43,10 @@ final class ReportProblemPresentationTests: XCTestCase {
         appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
-        let args = try XCTUnwrap(waitForInvocation(runner))
-        XCTAssertEqual(Array(args.prefix(4)), ["diagnostics", "--json", "--app-version", args[3]])
-        XCTAssertEqual(Array(args.suffix(2)), ["--iphone", "off"])
+        await runner.untilInvocations(1)
+        let args = try XCTUnwrap(runner.invocations.first)
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        XCTAssertEqual(args, ["diagnostics", "--json", "--app-version", appVersion, "--iphone", "off"])
     }
 
     func testMacOSVersionIsMajorMinor() {
@@ -92,7 +86,7 @@ final class ReportProblemPresentationTests: XCTestCase {
         XCTAssertEqual(events, ["activate", "front"], "the window behind Settings comes forward, then the sheet")
     }
 
-    func testSecondOpenReusesSheet() throws {
+    func testSecondOpenReusesSheet() async throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
         let runner = blockingRunner()
@@ -107,7 +101,7 @@ final class ReportProblemPresentationTests: XCTestCase {
         XCTAssertTrue(appState.reportProblemModel === first, "the same sheet, not a second one")
         XCTAssertEqual(first.text, "The sync stopped.")
         XCTAssertEqual(fronted, 1, "the second call still brings the window forward")
-        _ = waitForInvocation(runner)
+        await runner.untilInvocations(1)
         XCTAssertEqual(runner.invocations.count, 1)
         XCTAssertTrue(second.invocations.isEmpty, "no second collection")
     }
@@ -125,13 +119,13 @@ final class ReportProblemPresentationTests: XCTestCase {
 
     // MARK: - Closing
 
-    func testCloseCancelsTheRunAndDropsTheModel() throws {
+    func testCloseCancelsTheRunAndDropsTheModel() async throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
         let runner = blockingRunner()
         appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
         let model = try XCTUnwrap(appState.reportProblemModel)
-        _ = waitForInvocation(runner)
+        await runner.untilInvocations(1)
         appState.closeReportProblem(model)
         XCTAssertNil(appState.reportProblemModel)
         XCTAssertNil(model.collection, "the run is cancelled: the runner terminates the child")
@@ -153,29 +147,31 @@ final class ReportProblemPresentationTests: XCTestCase {
     }
 
     /// Opens the sheet over a run that never answers.
-    private func openCollecting(_ appState: AppState) throws -> ReportProblemModel {
+    private func openCollecting(_ appState: AppState) async throws -> ReportProblemModel {
         appState.openMainWindow = {}
         let runner = blockingRunner()
         appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
         let model = try XCTUnwrap(appState.reportProblemModel)
-        _ = waitForInvocation(runner)
+        await runner.untilInvocations(1)
         XCTAssertNotNil(model.collection)
         return model
     }
 
     /// Esc or a programmatic dismiss: SwiftUI clears the host's binding.
-    func testBindingClearedCancels() throws {
+    func testBindingClearedCancels() async throws {
         let appState = try makeAppState()
-        let model = try openCollecting(appState)
-        ReportProblemSheetHost(appState: appState).presented.wrappedValue = nil
+        let model = try await openCollecting(appState)
+        let window = ObjectIdentifier(NSObject())
+        appState.claimReportProblem(for: window)
+        ReportProblemSheetHost.presented(appState: appState, window: window).wrappedValue = nil
         XCTAssertNil(appState.reportProblemModel)
         XCTAssertNil(model.collection, "the run is cancelled")
     }
 
     /// Cancel (Esc presses it too) on the very view the host presents.
-    func testCancelButtonCancels() throws {
+    func testCancelButtonCancels() async throws {
         let appState = try makeAppState()
-        let model = try openCollecting(appState)
+        let model = try await openCollecting(appState)
         let sheet = ReportProblemSheetHost.sheet(for: model, appState: appState)
         try sheet.inspect().find(button: ReportProblemCopy.cancel).tap()
         XCTAssertNil(appState.reportProblemModel)
@@ -185,9 +181,9 @@ final class ReportProblemPresentationTests: XCTestCase {
     /// The window closes under the sheet: the presented view leaves the
     /// hierarchy and its `onDisappear` closes it. The window is never
     /// ordered in.
-    func testSheetLeavingTheWindowCancels() throws {
+    func testSheetLeavingTheWindowCancels() async throws {
         let appState = try makeAppState()
-        let model = try openCollecting(appState)
+        let model = try await openCollecting(appState)
         let host = NSHostingView(rootView: AnyView(ReportProblemSheetHost.sheet(for: model, appState: appState)))
         host.frame = NSRect(x: 0, y: 0, width: 600, height: 700)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -195,14 +191,12 @@ final class ReportProblemPresentationTests: XCTestCase {
         window.contentView = host
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         XCTAssertTrue(appState.reportProblemModel === model, "on screen: nothing closed yet")
+        let closed = expectation(description: "the sheet closed")
+        withObservationTracking { _ = appState.reportProblemModel } onChange: { closed.fulfill() }
         host.rootView = AnyView(EmptyView())
         host.layoutSubtreeIfNeeded()
-        let deadline = Date().addingTimeInterval(2)
-        while appState.reportProblemModel != nil, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await fulfillment(of: [closed], timeout: 2)
         XCTAssertNil(appState.reportProblemModel)
         XCTAssertNil(model.collection, "the run is cancelled")
     }
@@ -218,17 +212,123 @@ final class ReportProblemPresentationTests: XCTestCase {
         XCTAssertEqual(model.phase, .failed(.missing))
     }
 
-    // MARK: - Helpers
+    // MARK: - Several main windows (File → New Window)
 
-    /// Spins the main run loop until the runner was called (≤ 2 s).
-    @discardableResult
-    private func waitForInvocation(_ runner: FakeCLIRunner) -> [String]? {
-        let deadline = Date().addingTimeInterval(2)
-        while runner.invocations.isEmpty, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        return runner.invocations.first
+    private func mainWindow() -> RecordingWindow {
+        let window = RecordingWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.identifier = NSUserInterfaceItemIdentifier("main-AppWindow-1")
+        return window
     }
+
+    /// Two windows' hosts: only the fronted one presents the sheet, and the
+    /// other one's binding never closes it.
+    func testOnlyTheFrontedWindowPresents() throws {
+        let appState = try makeAppState()
+        let (front, other) = (mainWindow(), mainWindow())
+        appState.reportProblem(windows: [front, other], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        let frontHost = ReportProblemSheetHost.presented(appState: appState, window: ObjectIdentifier(front))
+        let otherHost = ReportProblemSheetHost.presented(appState: appState, window: ObjectIdentifier(other))
+        XCTAssertTrue(frontHost.wrappedValue === model)
+        XCTAssertNil(otherHost.wrappedValue, "one sheet, on one window")
+
+        appState.claimReportProblem(for: ObjectIdentifier(other))
+        otherHost.wrappedValue = nil
+        XCTAssertTrue(appState.reportProblemModel === model, "the other window keeps the draft")
+        XCTAssertNotNil(model.collection)
+        XCTAssertNil(otherHost.wrappedValue)
+
+        frontHost.wrappedValue = nil
+        XCTAssertNil(appState.reportProblemModel)
+    }
+
+    /// No window was visible: the one `reportProblem()` opened claims the
+    /// sheet when its host appears; a later window does not take it over.
+    func testOpenedWindowClaimsTheSheet() throws {
+        let appState = try makeAppState()
+        appState.openMainWindow = {}
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        let (opened, later) = (ObjectIdentifier(mainWindow()), ObjectIdentifier(mainWindow()))
+        XCTAssertNil(appState.reportProblemModel(presentedIn: opened), "not claimed yet")
+        appState.claimReportProblem(for: opened)
+        appState.claimReportProblem(for: later)
+        XCTAssertTrue(appState.reportProblemModel(presentedIn: opened) === model)
+        XCTAssertNil(appState.reportProblemModel(presentedIn: later))
+    }
+
+    /// A second Report a Problem… fronts the window with the sheet, not
+    /// merely the first main window.
+    func testSecondOpenFrontsThePresentingWindow() throws {
+        let appState = try makeAppState()
+        let (first, presenting) = (mainWindow(), mainWindow())
+        var fronted: [String] = []
+        first.onFront = { fronted.append("first") }
+        presenting.onFront = { fronted.append("presenting") }
+        appState.reportProblem(windows: [presenting], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        fronted = []
+        appState.reportProblem(windows: [first, presenting], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        XCTAssertEqual(fronted, ["presenting"])
+    }
+
+    // MARK: - Retry and the copy buttons
+
+    /// The CLI was missing on the first run and is there on Retry: the
+    /// runner is resolved again and the typed text stays.
+    func testRetryFindsTheCLIInstalledAfterAMissingRun() async throws {
+        let appState = try makeAppState()
+        appState.openMainWindow = {}
+        var runners = [
+            FakeCLIRunner(error: CLIRunnerError.binaryNotFound),
+            FakeCLIRunner(stdout: Self.answerJSON)
+        ]
+        appState.reportProblem(windows: [], activate: {}, runner: runners.removeFirst(), buildFlavor: nil)
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        await model.collection?.value
+        XCTAssertEqual(model.phase, .failed(.missing))
+        model.text = "The sync stopped."
+        model.retry()
+        await model.collection?.value
+        guard case .ready = model.phase else { return XCTFail("Retry found the CLI: \(model.phase)") }
+        XCTAssertEqual(model.text, "The sync stopped.")
+        XCTAssertTrue(runners.isEmpty)
+    }
+
+    /// Copy Link stays on screen after a failed Open but is disabled once
+    /// the text is cleared, as its guard is.
+    func testCopyLinkButtonFollowsItsGuard() async throws {
+        let model = ReportProblemModel(
+            runner: FakeCLIRunner(stdout: Self.answerJSON), appVersion: "0.27.0", macOS: "15.5",
+            iPhoneOn: false, isCorp: false, openURL: { _ in false }, writePasteboard: { _ in }
+        )
+        model.start()
+        await model.collection?.value
+        model.text = "The sync stopped."
+        model.openIssue()
+        let sheet = ReportProblemSheet(model: model) {}
+        XCTAssertFalse(try sheet.inspect().find(button: ReportProblemCopy.copyLink).isDisabled())
+        model.text = ""
+        XCTAssertTrue(try sheet.inspect().find(button: ReportProblemCopy.copyLink).isDisabled())
+    }
+
+    /// One line: the app decodes the last line of stdout.
+    private static let answerJSON = Data((
+        #"{"text":"Watchtower 0.27.0","version":"0.27.0","macos":"15.5","chip":"Apple M3","#
+            + #""provider":"Claude","flavor":"default","sources":[],"partial":false}"#
+    ).utf8)
+}
+
+/// A runner that never answers until its task is cancelled. File scope, so
+/// `reportProblem(runner:)`'s autoclosure captures no test case.
+private func blockingRunner() -> FakeCLIRunner {
+    let runner = FakeCLIRunner()
+    runner.blockUntilCancelled = true
+    return runner
 }
 
 /// Reports itself visible and records fronting, without a real window server.

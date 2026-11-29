@@ -127,12 +127,12 @@ final class ReportProblemModelTests: XCTestCase {
     }
 
     private func makeModel(
-        _ runner: FakeRunner,
+        _ runner: @autoclosure @escaping () -> FakeRunner,
         iPhoneOn: Bool = false,
         isCorp: Bool = false
     ) -> ReportProblemModel {
         ReportProblemModel(
-            runner: runner,
+            runner: runner(),
             appVersion: "0.27.0",
             macOS: "15.5",
             iPhoneOn: iPhoneOn,
@@ -403,6 +403,39 @@ final class ReportProblemModelTests: XCTestCase {
         XCTAssertEqual(pasteboard, [opened[0].absoluteString])
         XCTAssertEqual(model.notice, .copied(.link))
         XCTAssertEqual(model.noticeText, ReportProblemCopy.linkCopied)
+    }
+
+    /// Copy Link's enabled state follows its guard: offered after a failed
+    /// Open, disabled (and doing nothing) once the text is cleared.
+    func testCopyLinkDisabledOnceTextCleared() async {
+        let (model, _) = await collected(.answer(Fixture.json()))
+        model.text = "The sync stopped."
+        openResult = false
+        model.openIssue()
+        XCTAssertTrue(model.offersCopyLink)
+        XCTAssertTrue(model.canCopyLink)
+        model.text = ""
+        XCTAssertTrue(model.offersCopyLink, "still offered: it reflects the last Open")
+        XCTAssertFalse(model.canCopyLink)
+        model.copyLink()
+        XCTAssertTrue(pasteboard.isEmpty)
+        XCTAssertTrue(model.canCopyReport, "Copy Report needs only the diagnostics")
+    }
+
+    /// Each collection resolves its runner again: a CLI missing on the first
+    /// attempt is found by Retry, and the typed text stays.
+    func testRetryResolvesTheRunnerAgain() async {
+        var runners = [FakeRunner(.failure(CLIRunnerError.binaryNotFound)), FakeRunner(.answer(Fixture.json()))]
+        let model = makeModel(runners.removeFirst())
+        model.start()
+        await model.collection?.value
+        XCTAssertEqual(model.phase, .failed(.missing))
+        model.text = "The sync stopped."
+        model.retry()
+        await model.collection?.value
+        XCTAssertEqual(model.phase, .ready(Fixture.answer))
+        XCTAssertEqual(model.text, "The sync stopped.")
+        XCTAssertTrue(runners.isEmpty)
     }
 
     func testClipboardWrittenOnlyByCopyButtons() async {
