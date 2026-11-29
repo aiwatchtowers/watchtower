@@ -163,6 +163,11 @@ enum InboxPhoneText {
         "\(isFolded ? "▸" : "▾") \(count)"
     }
 
+    /// A filter's waiting number as VoiceOver reads it: "4 waiting".
+    static func waitingCount(_ n: Int) -> String {
+        "\(n) waiting"
+    }
+
     /// A filter that lists nothing (Needs approval or Waiting for me with nothing in them).
     static let filterEmpty = "Nothing here right now."
 }

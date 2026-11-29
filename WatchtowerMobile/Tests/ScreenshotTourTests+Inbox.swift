@@ -112,7 +112,8 @@ extension ScreenshotTourTests {
         case "inbox-approvals":
             frame.path = [.folder(Seed.approvalsID)]
         case "inbox-approve-changed":
-            frame.path = [.folder(Seed.approvalsID)]
+            // Needs approval's list, then the proposal opened: its decision card says it changed on the Mac.
+            frame.path = [.folder(Seed.approvalsID), .card(Seed.replyProposal)]
             let feed = Seed.feed(now: now)
             if let slack = feed.cards.first(where: { $0.id == Seed.slackProposal }),
                let reply = feed.cards.first(where: { $0.id == Seed.replyProposal }) {

@@ -29,6 +29,19 @@ final class InboxApprovalModelTests: XCTestCase {
         XCTAssertEqual(model.request(.reject, requestID: "r2").params.argsSHA256, "beef")
     }
 
+    /// The tower decides only a proposal's own card (`a<id>`, `inboxfeed` `KindAction`): the needs-approval
+    /// recipe's artifact (`o<id>`) carrying the proposal names it by its `action` ref, as the Mac does.
+    func testRecipeCardDecidesItsActionNotTheArtifact() throws {
+        var card = try Fix.approval("o12")
+        card.cardKind = .artifact
+        card.refFacts = [Fix.ref(.inboxItem, 3), Fix.ref(.action, 7)]
+        let model = InboxApprovalModel(card: card, platform: .phone, grants: .all)
+        XCTAssertEqual(model.target, "a7")
+        XCTAssertEqual(model.approve(requestID: "r1").target, "a7")
+        XCTAssertEqual(model.request(.reject, requestID: "r2").target, "a7")
+        XCTAssertEqual(InboxApprovalModel(card: try Fix.approval(), platform: .phone, grants: .all).target, "a5")
+    }
+
     func testEditIsMacOnly() throws {
         let card = try Fix.approval()
         let mac = InboxApprovalModel(card: card, platform: .mac, grants: .all)

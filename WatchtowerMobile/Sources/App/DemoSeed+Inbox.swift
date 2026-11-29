@@ -76,7 +76,8 @@ extension DemoSeed {
             [
                 card(
                     waitingForMe, rootID, .artifact, "Waiting for me", source: "Waiting for me", at: now.addingTimeInterval(-360),
-                    living: true, unread: true, pinned: true, waiting: waitingRefs.filter(\.waits).count, blocks: waitingBlocks,
+                    living: true, unread: true, pinned: true, waiting: waitingRefs.filter(\.waits).count,
+                    automation: CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 0), blocks: waitingBlocks,
                     refs: waitingRefs
                 ),
                 legacyBrief(now: now),

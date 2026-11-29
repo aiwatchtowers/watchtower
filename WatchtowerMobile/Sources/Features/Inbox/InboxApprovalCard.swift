@@ -81,7 +81,7 @@ struct InboxApprovalCard: View {
                 }
             },
             state: { _ in
-                InboxApprovalState.make(card: card, rowState: center.rowState(card.id), grants: grants, hubAway: hubAway,
+                InboxApprovalState.make(card: card, rowState: center.rowState(model.target), grants: grants, hubAway: hubAway,
                                         hubName: hubName, now: now, host: host)
             },
             retry: { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } },
@@ -97,7 +97,7 @@ struct InboxApprovalCard: View {
                 InboxTargetRow.view(targetRow, canRetry: grants.permissions, host: host) { press(.retry) }
             },
             resend: { _ in
-                if case let .refused(_, retry)? = center.rowState(card.id) {
+                if case let .refused(_, retry)? = center.rowState(model.target) {
                     Task { await center.retry(retry) }
                 }
             }

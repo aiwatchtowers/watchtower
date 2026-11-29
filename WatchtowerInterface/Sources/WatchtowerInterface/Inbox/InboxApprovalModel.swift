@@ -15,6 +15,12 @@ public struct InboxApprovalModel: Equatable, Sendable {
     }
 
     public let cardID: String
+    /// What an `approval` act names: the proposal's own card `a<id>` (the
+    /// tower decides only `a<id>`, `inboxfeed` `KindAction`). A recipe's
+    /// artifact carrying the proposal (`o<id>`) names it by its `action` ref,
+    /// as the Mac's `ActionStripViewModel.decide` does; the card's id only
+    /// when it carries none.
+    public let target: String
     public let approval: Approval?
     public let canApprove: Bool
     /// Why Approve is not offered on the phone: "Approve on the Mac" without
@@ -30,6 +36,7 @@ public struct InboxApprovalModel: Equatable, Sendable {
 
     public init(card: Card, platform: Platform, grants: Grants, now: Date = Date()) {
         cardID = card.id
+        target = Self.target(of: card)
         approval = card.approval
         let status = card.approval?.status ?? ""
         let pending = status == "pending"
@@ -52,6 +59,12 @@ public struct InboxApprovalModel: Equatable, Sendable {
         targetRow = Self.targetRow(card.approval, status: status, now: now)
     }
 
+    /// `target` of `card`.
+    public static func target(of card: Card) -> String {
+        guard card.cardKind != .approvalNative else { return card.id }
+        return card.refFacts.first { $0.kind == .action }.map { "a\($0.id)" } ?? card.id
+    }
+
     /// Approve, pinned to the arguments drawn.
     public func approve(requestID: String) -> ActRequest {
         request(.approve, requestID: requestID)
@@ -61,7 +74,7 @@ public struct InboxApprovalModel: Equatable, Sendable {
     public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest {
         ActRequest(
             requestID: requestID,
-            target: cardID,
+            target: target,
             verb: .approval,
             params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
         )

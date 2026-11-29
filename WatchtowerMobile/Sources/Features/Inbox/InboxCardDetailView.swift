@@ -38,7 +38,10 @@ struct InboxCardDetailView: View {
         let header = InboxCardHeader(model, now: inputs.now)
         return ScrollView {
             VStack(alignment: .leading, spacing: Spacing.small) {
-                Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
+                // A decision card carries its own context line.
+                if !InboxCardRowModel.isDecision(model.card) {
+                    Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
+                }
                 if center.rowState(model.id) == .unknown {
                     InboxUnconfirmedCard(center: center, card: model).padding(.horizontal, Spacing.small)
                 }
@@ -68,14 +71,20 @@ struct InboxCardDetailView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Waiting for me lists rows that are done one by one (mockup §2): no Done for the whole card.
-            if model.card.cardKind == .artifact, !header.showsTitle {
+            if Self.showsArtifactBar(model.card, header: header) {
                 bar(model)
             }
         }
         .sheet(item: $replying) { row in
             InboxReplySheet(center: center, cardID: model.id, row: row, place: InboxRowDetailModel(row: row, document: document(model)).place)
         }
+    }
+
+    /// Dismiss and Done under an artifact: they close the drawn version (`closeOutput`). Waiting for me lists rows
+    /// that are done one by one (mockup §2), and a recipe's artifact carrying a proposal is decided by its decision
+    /// card, never closed: neither has the bar.
+    static func showsArtifactBar(_ card: InboxCard, header: InboxCardHeader) -> Bool {
+        card.cardKind == .artifact && !header.showsTitle && !InboxCardRowModel.isDecision(card)
     }
 
     @ViewBuilder
@@ -272,7 +281,7 @@ struct InboxCardHeader: Equatable {
         let waits = card.refFacts.contains { $0.open && $0.waits }
         showsTitle = (card.pinned && waits) || card.legacy?.kind == .tracks || card.legacy?.kind == .ideas
         if showsTitle {
-            line = InboxCardRowModel(model, now: now, showsPreview: false).meta
+            line = InboxCardRowModel(model, now: now).meta
         } else if let automation = card.automation, let at {
             line = InboxPhoneText.cardHeader(automation: automation.name, run: automation.runID, at: at, living: card.living, now: now)
         } else {

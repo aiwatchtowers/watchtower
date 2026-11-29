@@ -1,3 +1,4 @@
+import ChatUI
 import Foundation
 import WatchtowerInterface
 @testable import WatchtowerSync
@@ -65,8 +66,13 @@ final class InboxListScreenTests: XCTestCase {
         XCTAssertNil(approval.time, "an ask row's age is in its meta line")
         let thread = rows(waiting)[4]
         XCTAssertEqual(thread.title, "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.")
-        XCTAssertEqual(thread.metaItems.map(\.text), [InboxText.replyStep, "Slack"])
+        // Every waiting row's step is the waiting tone (mockup §5), the model's words kept.
+        XCTAssertEqual(thread.metaItems, [
+            MetaItem(text: InboxText.replyStep, tone: .waitingForYou, role: .waiting), MetaItem(text: "Slack", tone: .secondary, role: .info)
+        ])
         XCTAssertEqual(thread.detail, "Colleague A · #acme-release")
+        let reminder = rows(waiting)[3]
+        XCTAssertEqual(reminder.metaItems.first, MetaItem(text: InboxText.done, tone: .waitingForYou, role: .waiting))
 
         let today = folded.sections[1]
         XCTAssertFalse(today.isFoldable)
@@ -96,15 +102,8 @@ final class InboxListScreenTests: XCTestCase {
     }
 
     func testAllMenuNamesFiltersAndFolders() {
-        var feed = Seed.feed(now: now)
-        // Go's Waiting for me card carries its built-in automation (P2).
-        feed.cards = feed.cards.map { card in
-            var card = card
-            if card.id == Seed.waitingForMe {
-                card.automation = CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 0)
-            }
-            return card
-        }
+        // The seed's Waiting for me card carries its built-in automation, as Go's does (P2).
+        let feed = Seed.feed(now: now)
         let menu = InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now)
         XCTAssertEqual(menu.items.map(\.title), ["All", "Needs approval", "Waiting for me", "Release acme 2.0", "QA", "Blockers", "Team"])
         XCTAssertEqual(menu.items.map(\.filter), [
@@ -129,6 +128,111 @@ final class InboxListScreenTests: XCTestCase {
         XCTAssertEqual(hiddenMenu.shown(.folder(Seed.blockersID)), .folder(Seed.blockersID))
         XCTAssertEqual(InboxFilterPicker.title(menu.items[1]), "Needs approval  4")
         XCTAssertEqual(InboxFilterPicker.title(menu.items[4]), "   QA")
+        XCTAssertEqual(InboxFilterPicker.spokenTitle(menu.items[1]), "Needs approval, 4 waiting")
+        XCTAssertEqual(InboxFilterPicker.spokenTitle(menu.items[3]), "Release acme 2.0, 2")
+        XCTAssertEqual(InboxFilterPicker.spokenTitle(menu.items[4]), "QA")
+    }
+
+    /// APPROVAL-01: Needs approval keeps its settled rows (approved, executing), counted 0; its menu entry stays
+    /// while the folder holds any, and goes once it holds nothing.
+    func testNeedsApprovalStaysWhileItHoldsSettledRows() throws {
+        var feed = Seed.feed(now: now)
+        var settled = try XCTUnwrap(feed.cards.first { $0.id == Seed.slackProposal })
+        settled.approval?.status = "approved"
+        settled.waiting = 0
+        settled.group = .earlier
+        feed.cards = feed.cards.filter { $0.folderID != Seed.approvalsID } + [settled]
+        feed.folders = feed.folders.map { folder in
+            var folder = folder
+            if folder.id == Seed.approvalsID { (folder.count, folder.waiting) = (0, 0) }
+            return folder
+        }
+        let entry = try XCTUnwrap(InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now).items.first { $0.filter == .needsApproval })
+        XCTAssertEqual(entry.number, 0)
+        XCTAssertFalse(entry.waits)
+        XCTAssertEqual(list(feed, .needsApproval).sections.flatMap { rows($0).map(\.id) }, [Seed.slackProposal])
+        feed.cards.removeAll { $0.folderID == Seed.approvalsID }
+        XCTAssertFalse(InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now).items.contains { $0.filter == .needsApproval })
+    }
+
+    /// All's number is the tab badge: the hub's limit kept 300 of 301 waiting cards, and All still says 301, with
+    /// the "1 more waiting" line under the 300 rows.
+    func testAllNumberIsTheBadgeWithTheHubsCut() throws {
+        let cards = (1...300).map { n in
+            Seed.card("o\(n)", Seed.rootID, .artifact, "Card \(n)", source: "Digest", at: now.addingTimeInterval(-Double(n) * 60), waiting: 1)
+        }
+        let root = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 301, waiting: 301)
+        let feed = Feed(
+            v: 1, builtAt: "", folders: [root], cards: cards, more: [FolderMore(folderID: Seed.rootID, count: 1, group: "", waiting: 1)]
+        )
+        let menu = InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now)
+        XCTAssertEqual(menu.items.first?.number, 301)
+        XCTAssertEqual(menu.items.first?.number, InboxRootModel(feed: feed, platform: .phone).badge, "All = the tab badge")
+        let all = list(feed)
+        XCTAssertEqual(all.sections.first.map { rows($0).count }, 300)
+        XCTAssertEqual(all.waitingMoreLine, "1 more waiting — open on the Mac")
+    }
+
+    /// Needs approval names its own cut and its older cards, as the pushed folder did.
+    func testNeedsApprovalShowsItsOlderLine() {
+        var feed = Seed.feed(now: now)
+        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 5, group: "", waiting: 0)]
+        XCTAssertEqual(
+            InboxListView.olderLine(feed: feed, filter: .needsApproval, hidden: InboxHiddenRows(), now: now), InboxText.olderCards(5)
+        )
+        XCTAssertNil(InboxListView.olderLine(feed: feed, filter: .waitingForMe, hidden: InboxHiddenRows(), now: now))
+        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 5, group: "", waiting: 2)]
+        XCTAssertEqual(list(feed, .needsApproval).waitingMoreLine, "2 more waiting — open on the Mac")
+    }
+
+    /// An approve press that came back unknown keeps the approval's row (it still opens the proposal, whose own
+    /// card says Didn't confirm); only a card's own press (Run now) draws Didn't confirm in the row's place.
+    func testDecisionPressUnknownKeepsItsRow() throws {
+        let center = InboxCenter.detached()
+        let feed = Seed.feed(now: now)
+        center.showForTour(feed: feed, rows: [Seed.slackProposal: .unknown, Seed.roundup: .unknown])
+        let approval = try XCTUnwrap(feed.cards.first { $0.id == Seed.slackProposal })
+        XCTAssertFalse(InboxListView.showsUnconfirmed(approval, center.rowState(Seed.slackProposal)))
+        XCTAssertEqual(rows(try XCTUnwrap(list(feed).sections.first)).first?.route, .card(Seed.slackProposal), "still opens the proposal")
+        let state = InboxApprovalState.make(
+            card: approval, rowState: center.rowState(Seed.slackProposal), grants: .all, hubAway: false, hubName: "Acme Mac", now: now
+        )
+        XCTAssertEqual(state.line, InboxText.didntConfirmPhone, "the opened decision card says Didn't confirm")
+        XCTAssertFalse(state.canAnswer)
+        let roundup = try XCTUnwrap(feed.cards.first { $0.id == Seed.roundup })
+        XCTAssertTrue(InboxListView.showsUnconfirmed(roundup, center.rowState(Seed.roundup)))
+    }
+
+    /// A recipe's artifact carrying a proposal is decided by its decision card: no artifact Done/Dismiss bar
+    /// (`closeOutput`), which would close it without deciding.
+    func testDecisionCardHasNoArtifactBar() throws {
+        let recipe = Seed.card(
+            "o812", Seed.approvalsID, .artifact, "Create a Jira issue", source: "Needs approval", at: now, waiting: 1,
+            refs: [Seed.ref(.action, 77, waits: true)],
+            approval: Seed.approval("create_jira_issue", "Create a Jira issue", "Checklist link broken", "args-77")
+        )
+        let model = InboxCardModel(card: recipe, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        XCTAssertFalse(InboxCardDetailView.showsArtifactBar(recipe, header: InboxCardHeader(model, now: now)))
+        let roundup = try XCTUnwrap(Seed.feed(now: now).cards.first { $0.id == Seed.roundup })
+        let plain = InboxCardModel(card: roundup, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        XCTAssertTrue(InboxCardDetailView.showsArtifactBar(roundup, header: InboxCardHeader(plain, now: now)))
+        XCTAssertEqual(InboxApprovalModel.target(of: recipe), "a77")
+    }
+
+    /// An idea the list reads "Approve, not now or reject" opens its row screen with those verdicts in the bar.
+    func testIdeaToJudgeHasItsVerdictsInTheRowScreen() throws {
+        let center = InboxCenter.detached()
+        let feed = Seed.feed(now: now)
+        center.showForTour(feed: feed)
+        let ideas = try XCTUnwrap(feed.cards.first { $0.id == Seed.ideas })
+        let model = InboxCardModel(card: ideas, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let actions = InboxRefRowActions(center: center, card: model, now: now, onReply: { _ in }, openURL: { _ in })
+        let verdicts = InboxRowDetailView.verdicts(actions(ArtifactRef(kind: .idea, id: 601))).map(\.title)
+        XCTAssertTrue(verdicts.contains(InboxText.approve), "\(verdicts)")
+        XCTAssertTrue(verdicts.contains(InboxText.reject), "\(verdicts)")
+        XCTAssertEqual(verdicts.count, 3, "Approve, Not now, Reject")
+        let quiet = InboxRowDetailView.verdicts(actions(ArtifactRef(kind: .idea, id: 602)))
+        XCTAssertEqual(quiet.count, 0, "an active idea has no verdict to give")
     }
 
     func testFolderRouteOpensFilteredList() {
@@ -143,9 +247,14 @@ final class InboxListScreenTests: XCTestCase {
         XCTAssertEqual(routed, list(feed, .folder(Seed.releaseID)), "the route draws what the menu's folder draws")
         // A folder lists only its own cards: the root's are not there.
         XCTAssertFalse(routed.sections.flatMap { rows($0) }.contains { $0.id == Seed.brief })
-        // Needs approval keeps its decision cards (mockup §3), drawn by the folder screen rather than the list.
-        XCTAssertTrue(InboxFolderView.drawsDecisionCards(feed: feed, folderID: Seed.approvalsID))
-        XCTAssertFalse(InboxFolderView.drawsDecisionCards(feed: feed, folderID: Seed.releaseID))
+        // Needs approval has one look, as on the Mac: its rows, each opening the decision card.
+        let approvals = InboxFolderView.list(
+            feed: feed, folderID: Seed.approvalsID, hidden: InboxHiddenRows(), now: now, expanding: [], earlierFolded: true
+        )
+        XCTAssertEqual(approvals.sections.flatMap { rows($0).map(\.route) }, [
+            .card(Seed.slackProposal), .card(Seed.replyProposal), .card("a103"), .card("r104")
+        ])
+        XCTAssertEqual(approvals.sections, list(feed, .needsApproval).sections)
     }
 
     func testWaitingMoreLine() throws {

@@ -207,6 +207,27 @@ final class InboxApprovalServicesTests: XCTestCase {
         XCTAssertEqual(hub.requests.first?.params.approvalVerb, .retry)
     }
 
+    /// The needs-approval recipe's artifact (`o<id>`) carrying a proposal: the tower decides only `a<id>`, so its
+    /// Approve names the proposal by the card's `action` ref (Reject alike: `InboxApprovalModelTests`).
+    func testRecipeArtifactDecidesItsActionRef() async throws {
+        var seeded = feed
+        let recipe = DemoSeed.Inbox.card(
+            "o812", DemoSeed.Inbox.approvalsID, .artifact, "Create a Jira issue", source: "Needs approval", at: now, waiting: 1,
+            refs: [DemoSeed.Inbox.ref(.action, 77, waits: true, title: "ACME · Checklist link broken", subtitle: "from your reaction")],
+            approval: DemoSeed.Inbox.approval("create_jira_issue", "Create a Jira issue", "Checklist link broken", "args-77")
+        )
+        seeded.cards.append(recipe)
+        let hub = FakeInboxHub(feed: seeded)
+        let center = try await startedInboxCenter(hub)
+        let (services, action) = try services(center, "o812")
+        XCTAssertEqual(action.id, 77)
+        services.decide(action, .approve(patch: nil))
+        try await pollBounded({ hub.requests.count == 1 }, "Approve queued")
+        XCTAssertEqual(hub.requests.first?.target, "a77")
+        XCTAssertEqual(hub.requests.first?.verb, .approval)
+        XCTAssertEqual(hub.requests.first?.params.argsSHA256, "args-77")
+    }
+
     func testApproveAndRejectPinTheArgsAndRejectNeedsNoGrant() async throws {
         let hub = FakeInboxHub(feed: feed)
         let center = try await startedInboxCenter(hub)

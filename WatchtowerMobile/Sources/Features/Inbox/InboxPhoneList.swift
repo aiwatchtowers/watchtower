@@ -143,13 +143,14 @@ struct InboxPhoneRow: Equatable, Identifiable {
         case .unread: icon = .session(tone: .blue, isRing: false)
         case .read: icon = .session(tone: .secondary, isRing: true)
         }
-        let tone = PhoneTone(entry.statusTone)
         switch entry.style {
         case .ask:
-            metaItems = [entry.nextStep.map { MetaItem(text: $0, tone: tone, role: .waiting) }, Self.secondary(entry.meta)]
+            // A waiting row's step is the waiting tone, whatever the row's hue (spec §2 "Rows", mockup §5).
+            metaItems = [entry.nextStep.map { MetaItem(text: $0, tone: .waitingForYou, role: .waiting) }, Self.secondary(entry.meta)]
                 .compactMap { $0 }
             time = nil
         case .session:
+            let tone = PhoneTone(entry.statusTone)
             metaItems = [entry.status.flatMap { $0.isEmpty ? nil : MetaItem(text: $0, tone: tone, role: .status) }, Self.secondary(entry.historyLink)]
                 .compactMap { $0 }
             time = entry.meta.isEmpty ? nil : entry.meta
@@ -204,18 +205,20 @@ struct InboxFilterMenu: Equatable {
 
     let items: [Item]
 
+    /// All's number is the tab badge (the shown folders' Go `waiting`, the cards the hub's limit cut included);
+    /// Waiting for me's, the waiting rows it lists. Needs approval stays while its folder holds anything, settled
+    /// rows included (APPROVAL-01), with 0 once nothing waits.
     init(feed: Feed, hidden: InboxHiddenRows, now: Date) {
-        let root = InboxRootModel(feed: feed, platform: .phone)
-        func waiting(_ filter: InboxListFilter) -> Int {
-            InboxListModel(feed: feed, filter: filter, platform: .phone, hidden: hidden, now: now)
-                .groups.first { $0.group == .waiting }?.count ?? 0
-        }
-        let all = waiting(.all)
-        let mine = waiting(.waitingForMe)
+        // The Mac's rows: the phone's root drops Needs approval at count 0, which counts no settled row.
+        let root = InboxRootModel(feed: feed, platform: .mac)
+        let all = InboxRootModel(feed: feed, platform: .phone).badge
+        let mine = InboxListModel(feed: feed, filter: .waitingForMe, platform: .phone, hidden: hidden, now: now)
+            .groups.first { $0.group == .waiting }?.count ?? 0
         var items = [
             Item(filter: .all, title: InboxText.filterAll, symbol: "tray", number: all, waits: all > 0, depth: 0)
         ]
-        if let approvals = root.rows.first(where: { $0.folder.kind == .approvals }) {
+        if let approvals = root.rows.first(where: { $0.folder.kind == .approvals }),
+           approvals.count >= 1 || feed.cards.contains(where: { $0.folderID == approvals.folder.id }) {
             items.append(Self.item(approvals, filter: .needsApproval, symbol: "checkmark.circle"))
         }
         items.append(Item(filter: .waitingForMe, title: InboxText.waitingForMe, symbol: "quote.bubble", number: mine, waits: mine > 0, depth: 0))

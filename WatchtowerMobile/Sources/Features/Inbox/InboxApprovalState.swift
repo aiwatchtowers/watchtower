@@ -89,13 +89,14 @@ enum InboxApprovalState {
 }
 
 extension ChatAgentAction {
-    /// A Needs approval entry (`a<id>`) as the shared card reads it: the feed's display args (never hashed) and the
+    /// A Needs approval entry (`a<id>`, or the recipe's artifact carrying one) as the shared card reads it: the feed's display args (never hashed) and the
     /// digest Approve pins (`args_sha256`, AGENT-07). An entry from an older hub has no `args_display`; its body is
     /// the summary (`InboxApprovalState.summary`).
     init(inboxCard card: InboxCard) {
         let approval = card.approval
         self.init(
-            id: Int64(card.id.dropFirst()) ?? 0,
+            // The proposal's own id: `a<id>`, or a recipe artifact's `action` ref.
+            id: Int64(InboxApprovalModel.target(of: card).dropFirst()) ?? 0,
             tool: approval?.tool ?? "",
             external: approval?.external ?? false,
             argsJSON: approval?.argsDisplay ?? "",

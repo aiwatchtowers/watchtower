@@ -2,10 +2,10 @@ import SwiftUI
 import WatchtowerInterface
 
 /// One folder pushed on the Inbox stack (`InboxRoute.folder`; mockups §1 Owner folder, §3 Needs approval, §6 Empty
-/// folder and Older cards). An owner folder is the root's list with the folder's filter fixed (Inbox redesign
-/// mockup final.html §5): its subfolders as flat rows, then Waiting for you, Today and Earlier, and the line
-/// counting the cards that stayed on the Mac; with nothing in it, it says where its cards come from. Needs
-/// approval keeps its decision cards (mockup §3), each with Approve and Reject in place.
+/// folder and Older cards): the root's list with the folder's filter fixed (Inbox redesign mockup final.html §5) —
+/// its subfolders as flat rows, then Waiting for you, Today and Earlier, and the line counting the cards that
+/// stayed on the Mac; with nothing in it, it says where its cards come from. An approval's row opens its decision
+/// card, as the Mac's list does.
 struct InboxFolderView: View {
     let center: InboxCenter
     let folderID: Int64
@@ -32,11 +32,6 @@ struct InboxFolderView: View {
         InboxPhoneList(feed: feed, filter: .folder(folderID), hidden: hidden, now: now, expanding: expanding, earlierFolded: earlierFolded)
     }
 
-    /// Needs approval draws its decision cards rather than the list.
-    static func drawsDecisionCards(feed: Feed, folderID: Int64) -> Bool {
-        feed.folders.first { $0.id == folderID }?.kind == .approvals
-    }
-
     @ViewBuilder
     private func content(_ feed: Feed) -> some View {
         let model = InboxFolderModel(
@@ -55,18 +50,15 @@ struct InboxFolderView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if Self.drawsDecisionCards(feed: feed, folderID: folderID) {
-                        decisions(model)
-                    } else {
-                        ForEach(subfolders, id: \.folder.id) { InboxFolderLink(row: $0) }
-                        let list = Self.list(
-                            feed: feed, folderID: folderID, hidden: center.hidden, now: inputs.now,
-                            expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded
-                        )
-                        InboxListView(
-                            center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds
-                        )
-                    }
+                    ForEach(subfolders, id: \.folder.id) { InboxFolderLink(row: $0) }
+                    let list = Self.list(
+                        feed: feed, folderID: folderID, hidden: center.hidden, now: inputs.now,
+                        expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded
+                    )
+                    InboxListView(
+                        center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
+                        showsEmpty: subfolders.isEmpty
+                    )
                     if let older = model.olderLine {
                         InboxFootnote(text: older)
                     }
@@ -74,19 +66,6 @@ struct InboxFolderView: View {
                 .padding(.horizontal, Spacing.small)
                 .padding(.bottom, Spacing.large)
             }
-        }
-    }
-
-    /// Needs approval's cards (mockup §3), under Waiting for you / Today / Earlier when there is more than one group.
-    @ViewBuilder
-    private func decisions(_ model: InboxFolderModel) -> some View {
-        if model.sections.count > 1 {
-            ForEach(model.sections, id: \.title) { section in
-                SectionHeader(section.title)
-                InboxCardList(center: center, cards: section.cards, inputs: inputs, showsPreview: true)
-            }
-        } else {
-            InboxCardList(center: center, cards: model.cards, inputs: inputs, showsPreview: true)
         }
     }
 

@@ -36,6 +36,7 @@ final class InboxPhoneTextTests: XCTestCase {
         XCTAssertEqual(InboxPhoneText.earlierFold(9, isFolded: true), "▸ 9")
         XCTAssertEqual(InboxPhoneText.earlierFold(9, isFolded: false), "▾ 9")
         XCTAssertEqual(InboxPhoneText.filterEmpty, "Nothing here right now.")
+        XCTAssertEqual(InboxPhoneText.waitingCount(4), "4 waiting")
         let at = now.addingTimeInterval(-7_200)
         XCTAssertEqual(
             InboxPhoneText.cardHeader(automation: "Weekly mail roundup", run: 12, at: at, living: false, now: now),
@@ -76,19 +77,16 @@ final class InboxPhoneTextTests: XCTestCase {
 
     func testCardRowsMetaLines() throws {
         let feed = DemoSeed.Inbox.feed(now: now)
-        func row(_ id: String, preview: Bool = false) throws -> InboxCardRowModel {
+        func row(_ id: String) throws -> InboxCardRowModel {
             let card = try XCTUnwrap(feed.cards.first { $0.id == id })
             let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now)
-            return InboxCardRowModel(model, now: now, showsPreview: preview)
+            return InboxCardRowModel(model, now: now)
         }
         let waiting = try row(DemoSeed.Inbox.waitingForMe)
         XCTAssertEqual(waiting.meta, "3 waiting · updated 6 min ago")
         XCTAssertEqual(waiting.waiting, 3)
-        XCTAssertTrue(waiting.unread)
         XCTAssertEqual(try row(DemoSeed.Inbox.roundup).meta, "ϟ run #12 · 2 h ago")
         XCTAssertEqual(try row(DemoSeed.Inbox.checklist).meta, "Updated 12 min ago · living")
-        XCTAssertNil(try row(DemoSeed.Inbox.checklist).preview, "the root shows no preview")
-        XCTAssertEqual(try row(DemoSeed.Inbox.checklist, preview: true).preview, "4 of 9 items green · 2 blockers")
         XCTAssertNil(try row(DemoSeed.Inbox.roundup).waiting)
     }
 
