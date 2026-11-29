@@ -310,6 +310,7 @@ struct SessionChatView: View {
                          // An approval (its card, or the state before the card is read) hides the step only.
                          activityHidden: activityHidden,
                          stateAt: SessionFeedEntry.parseDate(vm.sessionStatuses[sessionID]?.at),
+                         verb: store.spinnerVerb,
                          done: done, paneKey: paneKey, memory: vm.paneMemory,
                          feedLoaded: store.feedLoaded, feedError: store.error,
                          onRetry: { Task { await store.poller.refresh() } },

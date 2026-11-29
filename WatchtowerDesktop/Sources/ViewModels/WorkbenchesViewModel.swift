@@ -140,9 +140,14 @@ final class WorkbenchesViewModel {
     /// AppState wires its own; nil = a strip without it.
     @ObservationIgnored weak var watchman: WatchmanCenter?
 
+    /// A session's row on any workbench, from the loaded lists.
+    func terminalSession(id: Int64) -> TerminalSession? {
+        terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }
+    }
+
     /// A session's title on any workbench (the Watchman arm sheet's list).
     func sessionTitle(_ id: Int64) -> String? {
-        terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }?.title
+        terminalSession(id: id)?.title
     }
     /// The Analytics pane's period per workbench (7 days until picked).
     var analyticsPeriod: [Int64: AgentAnalyticsCenter.Period] = [:]

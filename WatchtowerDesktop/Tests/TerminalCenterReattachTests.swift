@@ -83,12 +83,12 @@ final class TerminalCenterReattachTests: XCTestCase {
     /// The host's control connection: the first one the client opened.
     private var control: FakeSessionHostTransport { transports[0] }
 
-    private func sessionRow() async throws -> TerminalSession {
+    private func sessionRow(kind: TerminalSession.Kind = .claude) async throws -> TerminalSession {
         let folder = FileManager.default.temporaryDirectory.path
         return try await pool.write { db in
             let projectID = try TestDatabase.insertWorkbench(db, name: "acme", folder: folder)
             return try TerminalSessionQueries.create(db, .init(
-                projectID: projectID, kind: .claude, title: "s", folderPath: folder,
+                projectID: projectID, kind: kind, title: "s", folderPath: folder,
                 claudeSessionID: UUID().uuidString.lowercased()
             ))
         }
@@ -674,6 +674,84 @@ final class TerminalCenterReattachTests: XCTestCase {
         await hosted.connecting?.value
         try XCTUnwrap(transports.last).push(.json(.attached, info))
         return (hosted, info)
+    }
+
+    /// #2466: the live line's spinner word comes off this session's own
+    /// screen, and never while the host link is down — the screen is frozen
+    /// then and must not name a later turn.
+    func testSpinnerWordReadsTheSessionsScreenAndNoneWhileTheHostLinkIsDown() async throws {
+        let row = try await sessionRow()
+        let (hosted, info) = try await attachedRun(row)
+        await vm.loadSessions(projectID: row.projectID)
+        let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        view.feedOutput(Array("✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────".utf8)[...])
+        XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Pondering…")
+        XCTAssertEqual(vm.spinnerVerb(sessionID: row.id), "Pondering…", "the store's reader for a Claude row")
+        XCTAssertNil(center.spinnerVerb(sessionID: row.id + 1), "another session has no terminal")
+
+        control.failedLists = 1000
+        try XCTUnwrap(transports.last).hangUp()
+        await hosted.settled()
+        XCTAssertNotNil(center.hostLinks[row.id])
+        XCTAssertNil(center.spinnerVerb(sessionID: row.id), "lost link: the screen is frozen")
+
+        control.failedLists = 0
+        center.reconnect(sessionID: row.id)
+        XCTAssertEqual(center.hostLinks[row.id], .reconnecting)
+        XCTAssertNil(center.spinnerVerb(sessionID: row.id), "reconnecting")
+        await hosted.settled()
+        try XCTUnwrap(transports.last).push(.json(.attached, info))
+        XCTAssertNil(center.hostLinks[row.id])
+        // The reattach repaints the screen; the agent's next frame names the word again.
+        view.feedOutput(Array("✻ Noodling… (14s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────".utf8)[...])
+        XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Noodling…", "reattached")
+        hosted.detachFromHost()
+    }
+
+    /// #2466 verify round: another window taking the run over reports neither
+    /// an exit nor a lost link, but the screen left here is frozen: no word.
+    func testSpinnerWordIsNoneOnceAnotherWindowTookTheRunOver() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        let frame = "✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────\r\n"
+        view.feedOutput(Array(frame.utf8)[...])
+        XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Pondering…")
+
+        try XCTUnwrap(transports.last).push(.json(.error, SessionHostErrorMessage(message: SessionHostErrorMessage.takenOver)))
+        XCTAssertEqual(hosted.pid, 0, "taken over")
+        XCTAssertNil(center.hostLinks[row.id], "no lost link is reported")
+        XCTAssertTrue(exits.isEmpty, "nor an exit")
+        view.feedOutput(Array(frame.utf8)[...]) // the frozen screen still shows a spinner
+        XCTAssertNil(center.spinnerVerb(sessionID: row.id))
+        hosted.detachFromHost()
+    }
+
+    /// #2466 final round: a run that exited leaves its last frame on screen: no word.
+    func testSpinnerWordIsNoneOnceTheRunExited() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        view.feedOutput(Array("✻ Pondering… (12s · esc to interrupt)\r\n\r\n───────\r\n> \r\n───────\r\n".utf8)[...])
+        XCTAssertEqual(center.spinnerVerb(sessionID: row.id), "Pondering…")
+
+        try XCTUnwrap(transports.last).push(.json(.exit, SessionHostExit(code: 0)))
+        await hosted.settled()
+        XCTAssertEqual(center.states[row.id], .exited(0))
+        XCTAssertNil(center.spinnerVerb(sessionID: row.id), "the spinner is still drawn, the run is over")
+    }
+
+    /// A Codex session's own status line gives no word through the view
+    /// model's reader: its live line keeps "Working…".
+    func testSpinnerWordIsNoneForACodexScreen() async throws {
+        let row = try await sessionRow(kind: .codex)
+        let (hosted, _) = try await attachedRun(row)
+        await vm.loadSessions(projectID: row.projectID)
+        XCTAssertEqual(vm.terminalSession(id: row.id)?.kind, .codex)
+        let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        view.feedOutput(Array("• Working (12s • esc to interrupt)\r\n\r\n› Ask Codex\r\n".utf8)[...])
+        XCTAssertNil(vm.spinnerVerb(sessionID: row.id))
+        hosted.detachFromHost()
     }
 
     /// Closing a session that lost its host connection stops the run with

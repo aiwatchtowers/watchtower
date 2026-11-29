@@ -423,9 +423,7 @@ extension WorkbenchesViewModel {
         guard let sessionControl else { return nil }
         let model = WorkchatModel(
             sessionID: sessionID, control: sessionControl, lineDelivery: lineDelivery, attachmentStore: attachmentStore,
-            kind: { [weak self] in
-                self?.terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == sessionID }?.kind
-            },
+            kind: { [weak self] in self?.terminalSession(id: sessionID)?.kind },
             promptPreview: { [weak self] in self?.terminalCenter?.promptPreview(sessionID: $0) }
         )
         workchatModels[sessionID] = model
@@ -442,10 +440,20 @@ extension WorkbenchesViewModel {
             store.beginOpenTrace(reopen: !store.entries.isEmpty)
             return store
         }
-        let store = SessionFeedStore(sessionID: sessionID, runner: cli?.runner)
+        let store = SessionFeedStore(sessionID: sessionID, runner: cli?.runner) { [weak self] in
+            self?.spinnerVerb(sessionID: sessionID)
+        }
         feedStores[sessionID] = store
         trimFeedStores()
         return store
+    }
+
+    /// The Workchat store's reader of Claude Code's spinner word on the
+    /// session's terminal screen (`TerminalCenter.spinnerVerb`). No agent
+    /// check (LLMTRANSPORT-01): the parser matches only Claude Code's
+    /// spinner line, so a Codex screen or a shell gives nil and keeps "Working…".
+    func spinnerVerb(sessionID: Int64) -> String? {
+        terminalCenter?.spinnerVerb(sessionID: sessionID)
     }
 
     /// A Workchat pane came on screen: its store is the most recently shown

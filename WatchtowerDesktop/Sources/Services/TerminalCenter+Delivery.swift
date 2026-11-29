@@ -302,6 +302,21 @@ extension TerminalCenter {
         return Self.promptPreview(row: row)
     }
 
+    /// Claude Code's spinner word on the session's screen now (`ClaudeSpinnerVerb`),
+    /// for the Workchat live line (#2466). Display only. nil without a terminal,
+    /// without the spinner, while the owner has scrolled the terminal back, or
+    /// while the session host's link is reconnecting or lost (`hostLinks`), or
+    /// once the process no longer owns a live terminal (pid 0: not started, or
+    /// another window took the run over, which reports neither an exit nor a
+    /// lost link), or once the run is not `.running` (it exited): the screen
+    /// is frozen then and must not name a later turn.
+    func spinnerVerb(sessionID: Int64) -> String? {
+        guard states[sessionID] == .running, hostLinks[sessionID] == nil, let process = processes[sessionID], process.pid != 0,
+              let view = process.view as? PalettedTerminalView,
+              let rows = view.screenRowsText() else { return nil }
+        return ClaudeSpinnerVerb.verb(in: rows)
+    }
+
     /// `row` without the prompt box's borders and the spaces around them.
     nonisolated static func promptPreview(row: String) -> String? {
         let border = CharacterSet(charactersIn: "│┃╭╮╰╯─━").union(.whitespaces)
@@ -315,11 +330,27 @@ extension PalettedTerminalView {
     /// (`getLine` reads the rows shown, the cursor's row is the live screen's).
     func cursorRowText() -> String? {
         guard !canScroll || scrollPosition >= 1 else { return nil }
+        return rowText(getTerminal().getCursorLocation().y)
+    }
+
+    /// Every row of the live screen, top to bottom; nil while the view is scrolled back.
+    func screenRowsText() -> [String]? {
+        guard !canScroll || scrollPosition >= 1 else { return nil }
+        return (0..<getTerminal().rows).compactMap(rowText)
+    }
+
+    /// A screen row as text: a never-written cell (a column the program
+    /// skipped with cursor moves) reads as a space, a wide character's
+    /// continuation cell adds nothing; trailing blanks dropped.
+    private func rowText(_ row: Int) -> String? {
         let terminal = getTerminal()
-        guard let line = terminal.getLine(row: terminal.getCursorLocation().y) else { return nil }
-        return (0..<line.count).reduce(into: "") { text, col in
+        guard let line = terminal.getLine(row: row) else { return nil }
+        // A row can hold more cells than the screen is wide after a resize: only the shown columns count.
+        let text = (0..<min(line.count, terminal.cols)).reduce(into: "") { text, col in
             let cell = line[col]
-            if cell.getCharacter() != "\u{0}" { text.append(terminal.getCharacter(for: cell)) }
+            guard cell.width > 0 else { return }
+            text.append(cell.getCharacter() == "\u{0}" ? " " : terminal.getCharacter(for: cell))
         }
+        return String(text.reversed().drop(while: \.isWhitespace).reversed())
     }
 }

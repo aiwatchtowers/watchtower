@@ -130,8 +130,21 @@ Limits: no search, no paging, no chat of a session the owner did not open, no co
 The existing Desktop caption slot above the composer now uses `WorkchatLiveLine` and the pure
 `WorkchatLivePresentation`. It shows the current tool or `Last · …` (last completed tool in the
 current turn), never both as separate rows. With no recorded action it says `Working…` for both
-providers. The compact `person.2` count opens a click-only popover of flat agent rows; selecting one
-opens its existing read-only chat in place. No extra panel, tool entries, database copies or mobile
+providers — except that a Claude Code session shows Claude Code's own spinner word in its place
+(#2466: `✻ Pondering… (12s · esc to interrupt)` on the terminal screen gives `Pondering…`, custom
+`spinnerVerbs` and the bare early-turn `✻ Pondering…` included). Only the status area counts: the
+block of rows just above the live prompt box (at most four non-blank rows under its bottom border;
+a box quoted higher up does not count), or the last three rows when no live box shows, so a
+transcript line higher up never becomes the word. `SessionFeedStore` reads it from the in-process terminal view
+(`TerminalCenter.spinnerVerb`, parsed by `ClaudeSpinnerVerb`) on each live poll whose line could
+show it (`WorkchatLivePresentation.showsVerb`), no extra loop, and keeps it for the turn
+(`SpinnerVerbMemory`: a read that finds none keeps the word, a new or ended turn drops it). No
+terminal, a scrolled-back view, a host link reconnecting or lost, a run taken over by another
+window (pid 0), a changed status-line shape or a Codex session (no agent check, LLMTRANSPORT-01:
+its status line simply does not parse) leave `Working…`. VoiceOver reads it as "Working: Pondering…".
+
+The compact `person.2` count opens a click-only popover of flat agent rows; selecting one opens its
+existing read-only chat in place. No extra panel, tool entries, database copies or mobile
 activity publishing. Permission prompts keep hiding the whole line. The existing serialized 3 s
 poll and off-screen gates are unchanged.
 
