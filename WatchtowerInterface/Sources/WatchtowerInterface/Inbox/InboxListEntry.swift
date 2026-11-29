@@ -1,0 +1,276 @@
+import Foundation
+
+/// A row's hue (Inbox redesign D10): muted, not grey. Each client maps it to
+/// its own colours; blue is also the unread dot's, red is kept for `high`.
+public enum InboxTone: Sendable {
+    case amber, blue, purple, green, teal, pink, tertiary
+}
+
+/// One row of the Inbox list (Inbox redesign spec §2 "Rows", mockup
+/// `final.html`): a waiting row in the sessions panel's ask style, or a
+/// session-style row for Today and Earlier. Words only; the clients draw it.
+public struct InboxListEntry: Identifiable, Equatable, Sendable {
+    public enum Style: Sendable {
+        /// A Waiting for you row (the sessions panel's ask row).
+        case ask
+        /// A Today or Earlier row (the sessions panel's session row).
+        case session
+    }
+
+    public enum Dot: Sendable {
+        /// Amber: the card waits, read or not (`Card.waiting` comes from the data).
+        case waiting
+        case unread
+        /// Hollow.
+        case read
+    }
+
+    /// The card id, or "<card id>#<ref kind>:<ref id>" for an exploded row (P3).
+    public let id: String
+    public let cardID: String
+    /// `InboxRefRowModel.key` of an exploded row; nil for a card's own row.
+    public let refKey: String?
+    public let style: Style
+    public let dot: Dot
+    /// An SF Symbol.
+    public let symbol: String
+    public let tint: InboxTone
+    public let title: String
+    /// An ask row's "agent · 12 min", "Slack · 25 min", "today 4:00 PM"; a
+    /// session row's time ("08:00", "Nov 14").
+    public let meta: String
+    /// An ask row's coloured next step ("Approve or reject", "Reply",
+    /// "Review the edit", "Done"); nil on a session row.
+    public let nextStep: String?
+    /// A session row's status ("Daily brief", "Journal", "Read"); nil on an ask row.
+    public let status: String?
+    /// The colour of `nextStep` or `status`.
+    public let statusTone: InboxTone
+    /// The one description line.
+    public let detail: String
+    /// The brief's "30 days"; nil when there is no history to open.
+    public let historyLink: String?
+    /// Approve and Reject may be drawn in the row: true only for a pending
+    /// approval whose content need not be seen first; false for a Confluence
+    /// edit or a claude.ai connector call (`contentMustBeSeen`), for an
+    /// approval that is not pending (failed, settled) and for every
+    /// non-approval.
+    public let canDecideInline: Bool
+    /// An exploded row's ref.
+    private let ref: RefFacts?
+
+    /// The tools whose proposal is approved only with its content in view (a
+    /// Confluence edit, a claude.ai connector call): their rows read "Review
+    /// the edit" and offer no inline Approve.
+    static let contentMustBeSeen: Set = ["edit_confluence_page", connectorCallTool]
+
+    /// The ref `inbox.act` request of `verb` on an exploded row's ref (P3b):
+    /// a thread row's Reply, Snooze, Done and Dismiss act on that row only,
+    /// never on the card. nil on a card's own row.
+    public func refRequest(_ verb: RefVerb, requestID: String, until: String? = nil) -> ActRequest? {
+        ref.map { InboxRefRowModel.request(verb, facts: $0, cardID: cardID, requestID: requestID, until: until, eventID: nil) }
+    }
+}
+
+// MARK: - Building the rows
+
+extension InboxListEntry {
+    /// The fields every ask row shares.
+    private init(
+        waiting card: Card,
+        ref: RefFacts? = nil,
+        symbol: String,
+        tint: InboxTone,
+        title: String,
+        meta: String,
+        nextStep: String?,
+        detail: String,
+        canDecideInline: Bool = false
+    ) {
+        let key = ref.map(InboxRefRowModel.key)
+        self.init(
+            id: key.map { "\(card.id)#\($0)" } ?? card.id, cardID: card.id, refKey: key, style: .ask, dot: .waiting,
+            symbol: symbol, tint: tint, title: title, meta: meta, nextStep: nextStep, status: nil, statusTone: tint,
+            detail: detail, historyLink: nil, canDecideInline: canDecideInline, ref: ref
+        )
+    }
+
+    /// An approval: "<proposer> · <age>", the reason, and its next step by
+    /// state: a pending one "Approve or reject" (or "Review the edit" when its
+    /// content must be seen); a failed one by `failedStep`: "Retry", as
+    /// `InboxApprovalModel` offers it (none on a superseded row), but a
+    /// connector call gets "Dismiss" or nothing; never an inline decision but
+    /// on a pending one.
+    static func approval(_ card: Card, now: Date) -> Self {
+        let approval = card.approval
+        let pending = approval?.status == "pending"
+        let inline = pending && approval.map { !contentMustBeSeen.contains($0.tool) } == true
+        let nextStep: String? = switch approval?.status {
+        case "pending"?: inline ? TowerText.approveOrReject : TowerText.reviewTheEdit
+        case "failed"?: failedStep(approval)
+        default: nil
+        }
+        let proposer = approval?.proposer ?? ""
+        return Self(
+            waiting: card, symbol: "checkmark.circle", tint: .amber,
+            title: nonEmpty(approval?.title, card.title),
+            meta: joined(proposer.isEmpty ? card.sourceLine : proposer, age(card, now: now)),
+            nextStep: nextStep,
+            detail: nonEmpty(approval?.reason, approval?.summary, card.preview),
+            canDecideInline: inline
+        )
+    }
+
+    /// A failed approval's step, as the Mac's card offers it
+    /// (`ChatUI.AgentActionCard.settledOffer`, mirrored: WatchtowerChat is not
+    /// a dependency here): a session-applied connector call whose session
+    /// ended mid-call (`ConnectorCallProposal.awaitsDismissal`; the feed lists
+    /// it only until dismissed) is dismissed, never retried; another
+    /// connector call has no step; any other tool retries unless superseded.
+    private static func failedStep(_ approval: Approval?) -> String? {
+        guard let approval else { return nil }
+        if approval.tool == connectorCallTool {
+            return approval.error == sessionEndedWhileRunning ? TowerText.dismiss : nil
+        }
+        return approval.superseded ? nil : TowerText.retry
+    }
+
+    /// `ConnectorCallProposal.tool` and `.sessionEndedWhileRunning` (WatchtowerChat).
+    static let connectorCallTool = "claude_ai_connector_call"
+    static let sessionEndedWhileRunning = "session ended while the call ran; outcome unknown"
+
+    /// A due reminder, "reminder". A native reminder's stamp is its due time
+    /// ("today 4:00 PM") and it offers Done; the Needs approval recipe's card
+    /// is stamped with its output's write, so it shows that age instead, and
+    /// offers Done only when it carries the reminder's ref (else no step).
+    static func reminder(_ card: Card, now: Date, timeZone: TimeZone) -> Self {
+        let native = card.cardKind == .reminder
+        let meta = native
+            ? InboxTime.parse(card.stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? ""
+            : age(card, now: now)
+        let hasRef = native || card.refFacts.contains { $0.kind == .reminder }
+        return Self(
+            waiting: card, symbol: "clock", tint: .blue, title: card.title,
+            meta: meta, nextStep: hasRef ? TowerText.done : nil, detail: TowerText.reminderDetail
+        )
+    }
+
+    /// One waiting ref row of a card (P3): its own words and its source
+    /// ("Slack"). The meta carries no age: a ref row has no time of its own
+    /// on the wire, and the card's last write would put one age on every row.
+    static func thread(_ card: Card, ref: RefFacts) -> Self {
+        Self(
+            waiting: card, ref: ref, symbol: ref.kind == .idea ? "sparkles" : ref.reply ? "quote.bubble" : "bolt", tint: .blue,
+            title: nonEmpty(ref.title, card.title),
+            meta: TowerText.sourceName(trigger: ref.triggerType),
+            nextStep: threadStep(ref), detail: ref.subtitle
+        )
+    }
+
+    /// A ref row's next step, from the buttons the row offers
+    /// (`InboxRefRowModel.macButtons`): Reply while it can be replied to and
+    /// no reply waits; an idea awaiting a verdict its verdicts; Done where
+    /// the row has it; else Open.
+    private static func threadStep(_ ref: RefFacts) -> String {
+        let buttons = InboxRefRowModel.macButtons(ref)
+        if buttons.contains(.reply), !ref.replyWaiting { return TowerText.replyStep }
+        if ref.kind == .idea, ref.waits { return buttons.contains(.notNow) ? TowerText.approveNotNowOrReject : TowerText.approveOrReject }
+        if buttons.contains(.done) || buttons.contains(.check) { return TowerText.done }
+        return TowerText.openStep
+    }
+
+    /// A waiting card with no waiting row to explode (its rows are not on the
+    /// wire): one row, opened to act.
+    static func waitingCard(_ card: Card, now: Date) -> Self {
+        Self(
+            waiting: card, symbol: symbol(card), tint: tint(card), title: card.title,
+            meta: joined(card.sourceLine, age(card, now: now)), nextStep: nil, detail: card.preview
+        )
+    }
+
+    /// A Today or Earlier row: dot, title, time, status, description.
+    static func session(_ card: Card, now: Date, timeZone: TimeZone) -> Self {
+        let words = sessionWords(card)
+        return Self(
+            id: card.id, cardID: card.id, refKey: nil, style: .session, dot: card.unread ? .unread : .read,
+            symbol: symbol(card), tint: tint(card), title: card.title,
+            meta: InboxTime.parse(card.stamp).map { InboxTime.stamped($0, now: now, timeZone: timeZone) } ?? "",
+            nextStep: nil, status: words.status, statusTone: words.tone, detail: words.detail,
+            historyLink: historyLink(card), canDecideInline: false, ref: nil
+        )
+    }
+
+    /// A session row's status and description by kind: the brief and
+    /// Watchman keep their own status; another card reads "Read" once read,
+    /// else its source (or its count line, "2 unread", when it has no source).
+    private static func sessionWords(_ card: Card) -> (status: String, tone: InboxTone, detail: String) {
+        switch card.legacy?.kind {
+        case .morningBrief?:
+            // Go's own title of the day (`LegacySection.dayTitle`, the one
+            // History gives it once past); "" from an older tower.
+            return (TowerText.dailyBrief, .blue, card.legacy?.dayTitle ?? "")
+        case .watchman?:
+            // Go's night line ("Tonight · 4 decided · 1 unsure"); the card
+            // carries no unsure count of its own.
+            return (TowerText.journal, .purple, nonEmpty(card.sourceLine, card.preview))
+        default:
+            break
+        }
+        let items = (card.legacy?.items ?? []).prefix(2).map(\.title).joined(separator: " · ")
+        if !card.unread {
+            return (TowerText.read, .tertiary, nonEmpty(card.preview, items))
+        }
+        if !card.sourceLine.isEmpty {
+            return (card.sourceLine, .blue, nonEmpty(card.preview, items))
+        }
+        return (card.preview, .blue, items)
+    }
+
+    /// The brief's "N days" (at most a page, 30); nil without history. No
+    /// field carries Watchman's nights (P5), so its row has no link.
+    private static func historyLink(_ card: Card) -> String? {
+        guard card.legacy?.kind == .morningBrief, let n = card.legacy?.history.count, n > 0 else { return nil }
+        return TowerText.historyDays(min(30, n))
+    }
+
+    private static func symbol(_ card: Card) -> String {
+        switch InboxCardClass(card) {
+        case .approval: return "checkmark.circle"
+        case .reminder: return "clock"
+        case .other: break
+        }
+        switch card.legacy?.kind {
+        case .morningBrief?: return "sun.max"
+        case .watchman?: return "eye"
+        case .ideas?: return "sparkles"
+        default: return "bolt"
+        }
+    }
+
+    private static func tint(_ card: Card) -> InboxTone {
+        switch InboxCardClass(card) {
+        case .approval: return .amber
+        case .reminder: return .blue
+        case .other: break
+        }
+        switch card.legacy?.kind {
+        case .morningBrief?: return .blue
+        case .watchman?: return .purple
+        case .ideas?: return .pink
+        default: return .teal
+        }
+    }
+
+    /// "12 min", "2 h" since the card's stamp; "" without one.
+    private static func age(_ card: Card, now: Date) -> String {
+        InboxTime.parse(card.stamp).map { InboxTime.relative(now.timeIntervalSince($0)) } ?? ""
+    }
+
+    private static func joined(_ parts: String...) -> String {
+        parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private static func nonEmpty(_ values: String?...) -> String {
+        values.lazy.compactMap { $0 }.first { !$0.isEmpty } ?? ""
+    }
+}

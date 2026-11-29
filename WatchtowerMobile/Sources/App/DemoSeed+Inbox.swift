@@ -83,7 +83,7 @@ extension DemoSeed {
                 card(
                     tracks, rootID, .legacy, "Track my threads", source: InboxText.withNews(2), at: now.addingTimeInterval(-4_200),
                     blocks: tracksBlocks, refs: [501, 502, 503].map { ref(.track, $0, waits: false) },
-                    legacy: LegacySection(kind: .tracks, items: [], attention: [], history: [], historyMore: false)
+                    legacy: LegacySection(kind: .tracks, items: [], attention: [], history: [], historyMore: false, dayTitle: "")
                 ),
                 card(
                     ideas, rootID, .legacy, "Idea finder", source: InboxText.toJudge(1), at: now.addingTimeInterval(-4_800),
@@ -93,7 +93,7 @@ extension DemoSeed {
                         ref(.idea, 602, waits: false, ideaKind: "idea", ideaStatus: "active"),
                         ref(.idea, 603, waits: false, ideaKind: "decision", ideaStatus: "active")
                     ],
-                    legacy: LegacySection(kind: .ideas, items: [], attention: [], history: [], historyMore: false)
+                    legacy: LegacySection(kind: .ideas, items: [], attention: [], history: [], historyMore: false, dayTitle: "")
                 ),
                 card(
                     roundup, rootID, .artifact, "Weekly mail roundup", source: "Weekly mail roundup", at: now.addingTimeInterval(-7_200),
@@ -188,7 +188,9 @@ extension DemoSeed {
             return card(
                 brief, rootID, .legacy, InboxText.legacyBriefTitle, source: "Plan: 2 of 4 done", at: at(8, 2), unread: true,
                 blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false) },
-                legacy: LegacySection(kind: .morningBrief, items: items, attention: [], history: [], historyMore: false)
+                legacy: LegacySection(
+                    kind: .morningBrief, items: items, attention: [], history: [], historyMore: false, dayTitle: "2 meetings · 1 urgent"
+                )
             )
         }
 

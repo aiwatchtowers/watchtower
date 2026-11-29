@@ -408,6 +408,11 @@ type LegacySection struct {
 	// HistoryMore is set while a page older than History exists
 	// ("Older…"). A missing key decodes as false.
 	HistoryMore bool `json:"history_more,omitempty" swift:"zero"`
+	// DayTitle is a Morning brief day card's own day in one line, the
+	// title its BriefDay carries in History once the day is past ("3
+	// meetings · 1 urgent", "Your day"); "" on every other card. Omitted
+	// when "" (swift:"zero": a payload without it decodes as "").
+	DayTitle string `json:"day_title,omitempty" swift:"zero"`
 }
 
 // BriefDay is one past day of the brief card's History: it opens through

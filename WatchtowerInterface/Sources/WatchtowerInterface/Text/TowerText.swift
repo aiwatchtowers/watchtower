@@ -180,6 +180,48 @@ public extension TowerText {
         return openIn("Slack")
     }
 
+    // The Inbox list (Inbox redesign mockup `final.html`): its filters, its
+    // waiting group and its rows.
+    static let waitingForYou = "Waiting for you"
+    static let filterAll = "All"
+    static let needsApproval = "Needs approval"
+    static let waitingForMe = "Waiting for me"
+    /// A waiting row's next step.
+    static let approveOrReject = "Approve or reject"
+    static let replyStep = "Reply"
+    static let reviewTheEdit = "Review the edit"
+    /// An idea awaiting a verdict (a note has no Not now).
+    static let approveNotNowOrReject = "Approve, not now or reject"
+    /// A waiting row with no step of its own: open it to act.
+    static let openStep = "Open"
+    /// Waiting for me's line when the hub's limit cut waiting cards it cannot name.
+    static let moreWaitingNotShown = "More waiting items not shown — open on the Mac"
+    static let reminderDetail = "reminder"
+    /// A session row's status.
+    static let dailyBrief = "Daily brief"
+    static let journal = "Journal"
+    static let read = "Read"
+    /// The brief row's history link: "30 days", "1 day".
+    static func historyDays(_ n: Int) -> String { n == 1 ? "1 day" : "\(n) days" }
+    /// The phone's line for waiting cards the hub's limit cut.
+    static func waitingMore(_ n: Int) -> String { "\(n) more waiting — open on the Mac" }
+    /// An inbox item's source by its trigger, for a waiting row's meta
+    /// ("Slack · 25 min"); "" for a trigger with no outside source. Mail is
+    /// Gmail or IMAP, so it is named "Mail" as `openLabel` names it.
+    static func sourceName(trigger: String) -> String {
+        if trigger.hasPrefix("jira_") { return "Jira" }
+        if trigger.hasPrefix("linear_") { return "Linear" }
+        if trigger.hasPrefix("email_") { return "Mail" }
+        if trigger.hasPrefix("calendar_") { return "Calendar" }
+        return ["mention", "dm", "thread_reply", "reaction"].contains(trigger) ? "Slack" : ""
+    }
+    /// A due reminder's time: "today 4:00 PM" on `now`'s day, else "Nov 18, 9:30 AM".
+    static func reminderDue(_ at: Date, now: Date, timeZone: TimeZone) -> String {
+        InboxTime.isSameDay(at, now, timeZone: timeZone)
+            ? "today \(InboxTime.format(at, "h:mm a", timeZone))"
+            : InboxTime.format(at, "MMM d, h:mm a", timeZone)
+    }
+
     /// The line a row or button shows while `request` runs (mockup §2, §3,
     /// §4); nil for a request drawn with a spinner alone.
     static func busyLabel(for request: ActRequest) -> String? {

@@ -53,6 +53,39 @@ final class TowerTextInboxTests: XCTestCase {
         XCTAssertEqual(TowerText.tryAgain, "Try again")
     }
 
+    /// The Inbox list's words (Inbox redesign mockup `final.html`).
+    func testInboxListStringsArePinned() throws {
+        XCTAssertEqual(TowerText.waitingForYou, "Waiting for you")
+        XCTAssertEqual(TowerText.filterAll, "All")
+        XCTAssertEqual(TowerText.needsApproval, "Needs approval")
+        XCTAssertEqual(TowerText.waitingForMe, "Waiting for me")
+        XCTAssertEqual(TowerText.approveOrReject, "Approve or reject")
+        XCTAssertEqual(TowerText.replyStep, "Reply")
+        XCTAssertEqual(TowerText.reviewTheEdit, "Review the edit")
+        XCTAssertEqual(TowerText.approveNotNowOrReject, "Approve, not now or reject")
+        XCTAssertEqual(TowerText.openStep, "Open")
+        XCTAssertEqual(TowerText.moreWaitingNotShown, "More waiting items not shown — open on the Mac")
+        XCTAssertEqual(TowerText.reminderDetail, "reminder")
+        XCTAssertEqual(TowerText.dailyBrief, "Daily brief")
+        XCTAssertEqual(TowerText.journal, "Journal")
+        XCTAssertEqual(TowerText.read, "Read")
+        XCTAssertEqual(TowerText.historyDays(1), "1 day")
+        XCTAssertEqual(TowerText.historyDays(30), "30 days")
+        XCTAssertEqual(TowerText.waitingMore(10), "10 more waiting — open on the Mac")
+        XCTAssertEqual(TowerText.sourceName(trigger: "mention"), "Slack")
+        XCTAssertEqual(TowerText.sourceName(trigger: "dm"), "Slack")
+        XCTAssertEqual(TowerText.sourceName(trigger: "jira_assigned"), "Jira")
+        XCTAssertEqual(TowerText.sourceName(trigger: "linear_comment_mention"), "Linear")
+        XCTAssertEqual(TowerText.sourceName(trigger: "email_received"), "Mail")
+        XCTAssertEqual(TowerText.sourceName(trigger: "calendar_invite"), "Calendar")
+        XCTAssertEqual(TowerText.sourceName(trigger: "target_due"), "")
+        XCTAssertEqual(TowerText.sourceName(trigger: ""), "")
+        let utc = try Fix.zone("UTC")
+        let now = try Fix.date("2026-11-16T12:00:00Z")
+        XCTAssertEqual(TowerText.reminderDue(try Fix.date("2026-11-16T16:00:00Z"), now: now, timeZone: utc), "today 4:00 PM")
+        XCTAssertEqual(TowerText.reminderDue(try Fix.date("2026-11-18T09:30:00Z"), now: now, timeZone: utc), "Nov 18, 9:30 AM")
+    }
+
     func testRefreshFailedFormatsTheTimeInTheGivenZone() throws {
         // 08:14 UTC is 09:14 in Berlin.
         let shownAt = try Fix.date("2026-11-16T08:14:00Z")

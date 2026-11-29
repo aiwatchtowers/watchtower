@@ -338,10 +338,10 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 		}
 		if len(payload) > inboxRecordBudget && c.Legacy != nil {
 			// A long legacy list: its document (capped) stands alone. The
-			// brief's History page (at most 30 small rows) stays: the phone
-			// opens the inbox_brief_day records from it.
+			// brief's History page (at most 30 small rows) and its day title
+			// stay: the phone opens the inbox_brief_day records from it.
 			c.Legacy = &api.LegacySection{Kind: c.Legacy.Kind, Items: []api.LegacyItem{}, Attention: []api.LegacyAttention{},
-				History: c.Legacy.History, HistoryMore: c.Legacy.HistoryMore}
+				History: c.Legacy.History, HistoryMore: c.Legacy.HistoryMore, DayTitle: c.Legacy.DayTitle}
 			if payload, err = wire.Marshal(c); err != nil {
 				return nil, err
 			}

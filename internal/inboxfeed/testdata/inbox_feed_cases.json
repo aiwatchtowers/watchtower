@@ -2137,7 +2137,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -4398,7 +4399,8 @@
                 "unread": false,
                 "title": "Your day"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         }
       ]
@@ -4474,7 +4476,8 @@
                 "unread": true,
                 "title": "Your day"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         }
       ]
@@ -4550,7 +4553,8 @@
                 "unread": true,
                 "title": "Your day"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         }
       ]
@@ -4620,7 +4624,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -6292,7 +6297,8 @@
               }
             ],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "1 meeting"
           }
         },
         {
@@ -6636,7 +6642,8 @@
                 "unread": true,
                 "title": "Your day"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         }
       ]
@@ -6933,7 +6940,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -12557,7 +12565,8 @@
               }
             ],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -12664,7 +12673,8 @@
                 "kind": "morning_brief",
                 "items": [],
                 "attention": [],
-                "history": []
+                "history": [],
+                "day_title": "Your day"
               }
             }
           ]
@@ -12782,7 +12792,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -13499,7 +13510,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -13629,7 +13641,8 @@
                 "unread": false,
                 "title": "Your day"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         },
         {
@@ -13698,7 +13711,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -13773,7 +13787,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -13855,7 +13870,8 @@
                 "unread": false,
                 "title": "Your day"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         },
         {
@@ -13969,7 +13985,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -14003,7 +14020,8 @@
                 "unread": true,
                 "title": "Your day"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         }
       ]
@@ -14510,7 +14528,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -14622,7 +14641,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -16657,7 +16677,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         }
       ]
@@ -16745,7 +16766,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -16879,7 +16901,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -17154,7 +17177,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -17330,7 +17354,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -17506,7 +17531,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -17727,7 +17753,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -17924,7 +17951,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -18050,7 +18078,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -18223,7 +18252,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -18649,7 +18679,8 @@
             "kind": "morning_brief",
             "items": [],
             "attention": [],
-            "history": []
+            "history": [],
+            "day_title": "Your day"
           }
         },
         {
@@ -19093,7 +19124,8 @@
                 "kind": "morning_brief",
                 "items": [],
                 "attention": [],
-                "history": []
+                "history": [],
+                "day_title": "Your day"
               }
             },
             {
@@ -20165,7 +20197,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "3 meetings · 1 urgent"
           }
         },
         {
@@ -20617,7 +20650,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "3 meetings · 1 urgent"
           }
         }
       ]
@@ -21030,7 +21064,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "3 meetings · 1 urgent"
           }
         }
       ]
@@ -21365,7 +21400,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "Your day"
           }
         }
       ]
@@ -21778,7 +21814,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "3 meetings · 1 urgent"
           }
         }
       ]
@@ -22192,7 +22229,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "3 meetings · 1 urgent"
           }
         }
       ]
@@ -22713,7 +22751,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "3 meetings · 1 urgent"
           }
         }
       ]
@@ -23099,7 +23138,8 @@
                     "unread": false,
                     "title": "1 urgent"
                   }
-                ]
+                ],
+                "day_title": "3 meetings · 1 urgent"
               }
             }
           ]
@@ -23513,7 +23553,8 @@
                 "unread": false,
                 "title": "1 urgent"
               }
-            ]
+            ],
+            "day_title": "3 meetings · 1 urgent"
           }
         }
       ]
@@ -23899,7 +23940,8 @@
                     "unread": false,
                     "title": "1 urgent"
                   }
-                ]
+                ],
+                "day_title": "3 meetings · 1 urgent"
               }
             }
           ]
