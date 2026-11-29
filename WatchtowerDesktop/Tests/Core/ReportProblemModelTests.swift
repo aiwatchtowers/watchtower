@@ -114,6 +114,7 @@ final class ReportProblemModelTests: XCTestCase {
     private var opened: [URL] = []
     private var openResult = true
     private var pasteboard: [String] = []
+    private var pasteboardTakes = true
     private var written: [(String, URL)] = []
     private var writeError: Error?
 
@@ -122,26 +123,31 @@ final class ReportProblemModelTests: XCTestCase {
         opened = []
         openResult = true
         pasteboard = []
+        pasteboardTakes = true
         written = []
         writeError = nil
     }
 
     private func makeModel(
         _ runner: @autoclosure @escaping () -> FakeRunner,
-        iPhoneOn: Bool = false,
+        iPhoneOn: @autoclosure @escaping () -> Bool = false,
         isCorp: Bool = false
     ) -> ReportProblemModel {
         ReportProblemModel(
             runner: runner(),
             appVersion: "0.27.0",
             macOS: "15.5",
-            iPhoneOn: iPhoneOn,
+            iPhoneOn: iPhoneOn(),
             isCorp: isCorp,
             openURL: { [weak self] url in
                 self?.opened.append(url)
                 return self?.openResult ?? false
             },
-            writePasteboard: { [weak self] in self?.pasteboard.append($0) },
+            writePasteboard: { [weak self] in
+                guard let self, pasteboardTakes else { return false }
+                pasteboard.append($0)
+                return true
+            },
             writeFile: { [weak self] text, url in
                 if let writeError = self?.writeError { throw writeError }
                 self?.written.append((text, url))
@@ -420,6 +426,36 @@ final class ReportProblemModelTests: XCTestCase {
         model.copyLink()
         XCTAssertTrue(pasteboard.isEmpty)
         XCTAssertTrue(model.canCopyReport, "Copy Report needs only the diagnostics")
+    }
+
+    /// The pasteboard refused the text: no "copied" notice.
+    func testFailedPasteboardWriteShowsNoCopiedNotice() async {
+        let (model, _) = await collected(.answer(Fixture.json()))
+        model.text = "The sync stopped."
+        openResult = false
+        model.openIssue()
+        pasteboardTakes = false
+        model.copyLink()
+        XCTAssertEqual(model.notice, .browserFailed)
+        model.copyReport()
+        XCTAssertEqual(model.notice, .browserFailed)
+        pasteboardTakes = true
+        model.copyReport()
+        XCTAssertEqual(model.notice, .copied(.report))
+    }
+
+    /// `--iphone` is read on every collection: Retry after the hub came up
+    /// sends `on`.
+    func testRetryReadsTheIPhoneStateAgain() async {
+        let runner = FakeRunner(.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "")))
+        var hubUp = false
+        let model = makeModel(runner, iPhoneOn: hubUp)
+        model.start()
+        await model.collection?.value
+        hubUp = true
+        model.retry()
+        await model.collection?.value
+        XCTAssertEqual(runner.calls.map { $0.last }, ["off", "on"])
     }
 
     /// Each collection resolves its runner again: a CLI missing on the first

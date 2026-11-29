@@ -81,7 +81,10 @@ enum ReportProblemShotFixtures {
             iPhoneOn: frame == .busy,
             isCorp: frame == .corp,
             openURL: { _ in frame != .browserFailed },
-            writePasteboard: { _ in XCTFail("a shot never writes the pasteboard") },
+            writePasteboard: { _ in
+                XCTFail("a shot never writes the pasteboard")
+                return false
+            },
             writeFile: { _, _ in throw NoPermission() }
         )
         model.start()

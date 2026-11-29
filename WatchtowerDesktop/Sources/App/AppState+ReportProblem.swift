@@ -28,15 +28,16 @@ extension AppState {
             runner: runner(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
             macOS: Self.reportProblemMacOS(ProcessInfo.processInfo.operatingSystemVersion),
+            // Read on every collection, so Retry sees a hub status that arrived late.
             iPhoneOn: Self.reportProblemIPhoneOn(
-                hubState: hubCenter?.status?.state,
-                mobileSyncMode: managedPolicy.policy.mobileSyncMode
+                hubState: self.hubCenter?.status?.state,
+                mobileSyncMode: self.managedPolicy.policy.mobileSyncMode
             ),
             isCorp: Self.isCorpBuild(buildFlavor),
             openURL: { NSWorkspace.shared.open($0) },
             writePasteboard: { text in
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
+                return NSPasteboard.general.setString(text, forType: .string)
             }
         )
         model.presentingWindow = shown.map(ObjectIdentifier.init)

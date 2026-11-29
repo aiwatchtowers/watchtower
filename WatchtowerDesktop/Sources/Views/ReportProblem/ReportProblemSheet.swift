@@ -38,13 +38,16 @@ struct ReportProblemSheetHost: ViewModifier {
             .onDisappear { appState.closeReportProblem(model) }
     }
 
-    /// `window`'s binding: the sheet only when `window` presents it, and a
-    /// clear closes only that sheet. Internal for the dismissal tests.
+    /// `window`'s binding: the sheet only when `window` presents it. A clear
+    /// closes only the sheet shown when the binding was made, so a late
+    /// dismissal of a closed sheet never takes a reopened one with it.
+    /// Internal for the dismissal tests.
     static func presented(appState: AppState, window: ObjectIdentifier?) -> Binding<ReportProblemModel?> {
-        Binding(
+        let shown = appState.reportProblemModel(presentedIn: window)
+        return Binding(
             get: { appState.reportProblemModel(presentedIn: window) },
             set: { next in
-                guard next == nil, let shown = appState.reportProblemModel(presentedIn: window) else { return }
+                guard next == nil, let shown else { return }
                 appState.closeReportProblem(shown)
             }
         )

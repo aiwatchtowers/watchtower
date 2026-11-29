@@ -275,6 +275,52 @@ final class ReportProblemPresentationTests: XCTestCase {
         XCTAssertEqual(fronted, ["presenting"])
     }
 
+    /// A dismissal that lands after the sheet was closed and reopened in the
+    /// same window closes only the sheet it was made for.
+    func testLateClearOfAnOldBindingKeepsTheReopenedSheet() throws {
+        let appState = try makeAppState()
+        appState.openMainWindow = {}
+        let window = ObjectIdentifier(mainWindow())
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.claimReportProblem(for: window)
+        let old = try XCTUnwrap(appState.reportProblemModel)
+        let oldBinding = ReportProblemSheetHost.presented(appState: appState, window: window)
+        appState.closeReportProblem(old)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.claimReportProblem(for: window)
+        let reopened = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(reopened) }
+        oldBinding.wrappedValue = nil
+        XCTAssertTrue(appState.reportProblemModel === reopened)
+        XCTAssertNotNil(reopened.collection)
+    }
+
+    /// The real host in a window that is never ordered in: it reads its
+    /// window, claims the sheet `reportProblem()` opened a window for, and
+    /// presents it there.
+    func testHostedWindowClaimsAndPresentsTheSheet() async throws {
+        let appState = try makeAppState()
+        appState.openMainWindow = {}
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        XCTAssertNil(model.presentingWindow)
+
+        let claimed = expectation(description: "the window claimed the sheet")
+        withObservationTracking { _ = model.presentingWindow } onChange: { claimed.fulfill() }
+        let host = NSHostingView(rootView: Color.clear.modifier(ReportProblemSheetHost(appState: appState)))
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        await fulfillment(of: [claimed], timeout: 2)
+
+        XCTAssertEqual(model.presentingWindow, ObjectIdentifier(window))
+        XCTAssertTrue(appState.reportProblemModel(presentedIn: ObjectIdentifier(window)) === model)
+    }
+
     // MARK: - Retry and the copy buttons
 
     /// The CLI was missing on the first run and is there on Retry: the
@@ -304,7 +350,7 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testCopyLinkButtonFollowsItsGuard() async throws {
         let model = ReportProblemModel(
             runner: FakeCLIRunner(stdout: Self.answerJSON), appVersion: "0.27.0", macOS: "15.5",
-            iPhoneOn: false, isCorp: false, openURL: { _ in false }, writePasteboard: { _ in }
+            iPhoneOn: false, isCorp: false, openURL: { _ in false }, writePasteboard: { _ in true }
         )
         model.start()
         await model.collection?.value

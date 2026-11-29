@@ -60,26 +60,30 @@ package final class ReportProblemModel: Identifiable {
     /// The running diagnostics collection, nil when none runs.
     @ObservationIgnored package private(set) var collection: Task<Void, Never>?
 
-    /// Evaluated on every collection (the first and each Retry), so a CLI
-    /// installed after a "missing" failure is found by Retry.
+    /// Evaluated on every collection (the first and each Retry), inside the
+    /// collection's task and off the main actor (a cold CLI lookup checks
+    /// files), so a CLI installed after a "missing" failure is found by Retry.
     @ObservationIgnored private let runner: () -> any CLIRunnerProtocol
     @ObservationIgnored private let appVersion: String
     @ObservationIgnored private let macOS: String
-    @ObservationIgnored private let iPhoneOn: Bool
+    /// `--iphone on|off`, read on every collection: a Retry after the hub
+    /// reported its status sends the current answer.
+    @ObservationIgnored private let iPhoneOn: () -> Bool
     /// A corporate build: Save Diagnostics… only, no GitHub, no Discussions.
     @ObservationIgnored package let isCorp: Bool
     @ObservationIgnored private let openURL: (URL) -> Bool
-    @ObservationIgnored private let writePasteboard: (String) -> Void
+    /// True when the pasteboard took the text.
+    @ObservationIgnored private let writePasteboard: (String) -> Bool
     @ObservationIgnored private let writeFile: (String, URL) throws -> Void
 
     package init(
         runner: @autoclosure @escaping () -> any CLIRunnerProtocol,
         appVersion: String,
         macOS: String,
-        iPhoneOn: Bool,
+        iPhoneOn: @autoclosure @escaping () -> Bool,
         isCorp: Bool,
         openURL: @escaping (URL) -> Bool,
-        writePasteboard: @escaping (String) -> Void,
+        writePasteboard: @escaping (String) -> Bool,
         writeFile: @escaping (String, URL) throws -> Void = ReportProblemModel.writeAtomically
     ) {
         self.runner = runner
@@ -200,14 +204,12 @@ package final class ReportProblemModel: Identifiable {
     }
 
     package func copyReport() {
-        guard canCopyReport else { return }
-        writePasteboard(report)
+        guard canCopyReport, writePasteboard(report) else { return }
         notice = .copied(.report)
     }
 
     package func copyLink() {
-        guard canCopyLink else { return }
-        writePasteboard(makeLink().url.absoluteString)
+        guard canCopyLink, writePasteboard(makeLink().url.absoluteString) else { return }
         notice = .copied(.link)
     }
 
@@ -233,7 +235,7 @@ package final class ReportProblemModel: Identifiable {
     // MARK: - Private
 
     private var arguments: [String] {
-        ["diagnostics", "--json", "--app-version", appVersion, "--iphone", iPhoneOn ? "on" : "off"]
+        ["diagnostics", "--json", "--app-version", appVersion, "--iphone", iPhoneOn() ? "on" : "off"]
     }
 
     private func makeLink() -> (url: URL, shortened: Bool) {
@@ -242,9 +244,10 @@ package final class ReportProblemModel: Identifiable {
 
     private func collect() {
         phase = .collecting
-        let runner = runner()
+        let resolve = runner
         let args = arguments
         collection = Task { [weak self] in
+            let runner = await Self.resolve(resolve)
             let result = await Self.run(runner, args: args)
             // A cancelled run (the sheet closed) changes nothing, even when
             // the runner still answers.
@@ -252,6 +255,11 @@ package final class ReportProblemModel: Identifiable {
             self.phase = result
             self.collection = nil
         }
+    }
+
+    /// Runs the lookup on the cooperative pool, not the main actor.
+    nonisolated private static func resolve(_ make: () -> any CLIRunnerProtocol) async -> any CLIRunnerProtocol {
+        make()
     }
 
     private static func run(_ runner: any CLIRunnerProtocol, args: [String]) async -> Phase {
