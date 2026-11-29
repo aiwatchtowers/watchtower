@@ -218,19 +218,6 @@ final class InboxListPanelTests: XCTestCase {
         XCTAssertEqual(runner.invocations.filter { $0.contains("route") }.count, 1, "never retried")
     }
 
-    func testDropRowOnSwitcherItemRoutes() async throws {
-        XCTAssertEqual(InboxCardDrop.cardID(from: Data("o105".utf8)), "o105")
-        XCTAssertNil(InboxCardDrop.cardID(from: nil))
-        XCTAssertNil(InboxCardDrop.cardID(from: Data([0xFF, 0xFE])))
-
-        let fx = try await fixture(try InboxListFeeds.mockup())
-        let menu = InboxListSwitcherMenu(vm: fx.vm)
-        try menu.inspect().find(InboxFolderMenu.self).actualView().onAction(.dropCard(cardID: "o105", folderID: 10))
-        for _ in 0..<500 where fx.runner.invocations.isEmpty { await Task.yield() }
-        XCTAssertEqual(fx.runner.invocations.first { $0.contains("route") }?.prefix(6),
-                       ["inbox", "folders", "route", "2", "--folder", "10"])
-    }
-
     // MARK: - The reading pane through the whole composition
 
     private static let release: Int64 = 3

@@ -23,9 +23,6 @@ enum InboxFolderMenuAction: Equatable {
     /// A drop that moves nothing: the drag ends at once (`draggedID` and the
     /// indicator clear).
     case endDrag
-    /// A list row dropped on a folder (`InboxCardDrop`): its automation
-    /// moves there (`ActionStripViewModel.moveCard`).
-    case dropCard(cardID: String, folderID: Int64)
 }
 
 /// The Inbox's folder tree (spec "The Inbox screen" 1): the root and its
@@ -38,7 +35,7 @@ enum InboxFolderMenuAction: Equatable {
 struct InboxFolderMenu: View {
     let content: InboxFolderMenuContent
     /// The switcher's section: owner folders only, no footer (the menu has
-    /// its own New Folder…), and a list row dropped on a folder moves there.
+    /// its own New Folder…).
     var ownerFoldersOnly = false
     var onAction: (InboxFolderMenuAction) -> Void = { _ in }
 
@@ -190,9 +187,8 @@ struct InboxFolderMenu: View {
         .opacity(row.hidden || pending ? 0.5 : 1)
         .contentShape(Rectangle())
         .onTapGesture { onAction(.select(row.id)) }
-        .onDrop(of: [.inboxFolder, .inboxCard], delegate: FolderDropDelegate(
-            rowID: row.id, draggedID: content.draggedID, indicator: content.dropIndicator,
-            takesCards: ownerFoldersOnly && row.kind == .owner, onAction: onAction))
+        .onDrop(of: [.inboxFolder], delegate: FolderDropDelegate(
+            rowID: row.id, draggedID: content.draggedID, indicator: content.dropIndicator, onAction: onAction))
         .contextMenu {
             InboxMenuItems(entries: menuEntries(row), readOnly: content.isReadOnly) {
                 onAction(.menu(folderID: row.id, $0))
@@ -386,8 +382,6 @@ struct FolderDropDelegate: DropDelegate {
     let draggedID: Int64?
     /// Where the model allows the drop now.
     let indicator: InboxFolderDrop?
-    /// A dragged list row lands here (the switcher's owner folders).
-    var takesCards = false
     let onAction: (InboxFolderMenuAction) -> Void
 
     /// The top of a row places the folder before it; the rest, into it.
@@ -398,12 +392,10 @@ struct FolderDropDelegate: DropDelegate {
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        if takesCards, info.hasItemsConforming(to: [.inboxCard]) { return true }
-        return draggedID != nil && info.hasItemsConforming(to: [.inboxFolder])
+        draggedID != nil && info.hasItemsConforming(to: [.inboxFolder])
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        if takesCards, info.hasItemsConforming(to: [.inboxCard]) { return DropProposal(operation: .move) }
         let drop = drop(info)
         onAction(.dragOver(drop))
         return DropProposal(operation: indicator == drop ? .move : .forbidden)
@@ -417,14 +409,6 @@ struct FolderDropDelegate: DropDelegate {
     /// live drag carries: the id in the drop must be `draggedID`. Every exit
     /// that moves nothing ends the drag.
     func performDrop(info: DropInfo) -> Bool {
-        if takesCards, let provider = info.itemProviders(for: [.inboxCard]).first {
-            let (onAction, folderID) = (onAction, rowID)
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.inboxCard.identifier) { data, _ in
-                guard let cardID = InboxCardDrop.cardID(from: data) else { return }
-                DispatchQueue.main.async { onAction(.dropCard(cardID: cardID, folderID: folderID)) }
-            }
-            return true
-        }
         let drop = drop(info)
         guard let draggedID, indicator == drop,
               let provider = info.itemProviders(for: [.inboxFolder]).first else {

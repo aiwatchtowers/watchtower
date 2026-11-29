@@ -67,6 +67,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         var actRefusal: String?
         var actAnswer = ActResult()
         var feedRequests: [FeedRequest] = []
+        var feedRefusal: String?
     }
 
     package let fixture: Case
@@ -203,6 +204,12 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         set { state.withLock { $0.actAnswer = newValue } }
     }
 
+    /// The sentence every `inbox.feed` read is refused with from now on; nil answers the feed.
+    package var feedRefusal: String? {
+        get { state.withLock { $0.feedRefusal } }
+        set { state.withLock { $0.feedRefusal = newValue } }
+    }
+
     /// Awaited before an `inbox.act` is answered (a test holding a press).
     package var actGate: (@Sendable () async -> Void)?
 
@@ -218,6 +225,9 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
                 $0.served = step
                 $0.feedReads += 1
                 $0.feedRequests.append(params ?? FeedRequest())
+            }
+            if let sentence = feedRefusal {
+                return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: sentence))
             }
             return try Self.ok(request, feed)
         case TowerCommand.inboxAct.rawValue:

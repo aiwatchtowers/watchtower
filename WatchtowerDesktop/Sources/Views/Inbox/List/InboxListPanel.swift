@@ -54,10 +54,14 @@ struct InboxListPanel: View {
                     }
                     .padding(.bottom, Spacing.regular)
                 }
-                // A route's row (Earlier unfolded for it) comes into view.
+                // A route's row (Earlier unfolded for it) comes into view,
+                // and the selected row when the list appears.
                 .onChange(of: vm.selectedEntryID) { _, id in
                     guard let id else { return }
                     withAnimation(Motion.panel) { proxy.scrollTo(id) }
+                }
+                .onAppear {
+                    if let id = vm.selectedEntryID { proxy.scrollTo(id) }
                 }
             }
         }
@@ -72,13 +76,13 @@ struct InboxListPanel: View {
             groupTitle("\(group.title) (\(group.count))")
             waitingRows(group)
         case .earlier:
-            PanelFoldButton(title: group.title, count: group.count, isFolded: vm.earlierFolded,
-                            help: vm.earlierFolded ? "Show the earlier cards" : "Hide the earlier cards") {
-                vm.earlierFolded.toggle()
+            PanelFoldButton(title: group.title, count: group.count, isFolded: !vm.showsEarlier,
+                            help: vm.showsEarlier ? "Hide the earlier cards" : "Show the earlier cards") {
+                vm.toggleEarlier()
             }
             .padding(.horizontal, Spacing.medium)
             .padding(.top, Spacing.regular)
-            if !vm.earlierFolded {
+            if vm.showsEarlier {
                 sessionRows(group)
             }
         default:
@@ -151,7 +155,7 @@ struct InboxListPanel: View {
 
 /// Needs approval's ⋯ under the list's header (the folder column's row ⋯
 /// before): Edit the Look…, Turn Off or On, Run History, and why its last
-/// press failed. It stays reachable while the built-in runs.
+/// press failed. Off while one of its presses runs.
 struct InboxApprovalsMenuLine: View {
     let menu: InboxArtifactMenuModel
     let isEnabled: Bool
@@ -166,8 +170,10 @@ struct InboxApprovalsMenuLine: View {
                 Spacer(minLength: 0)
                 InboxMoreMenu(
                     entries: InboxArtifactMenuContent.approvalsEntries(isEnabled: isEnabled),
-                    help: "Needs approval Options", readOnly: menu.approvalsPressing
+                    help: "Needs approval Options"
                 ) { command in Task { await menu.performApprovals(command) } }
+                // A press runs (and `performApprovals` takes no other): the whole menu waits.
+                .disabled(menu.approvalsPressing)
             }
             if let error = menu.approvalsError {
                 Text(error)

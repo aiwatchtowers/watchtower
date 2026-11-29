@@ -151,6 +151,7 @@ final class ActionStripActionsViewTests: XCTestCase {
         XCTAssertThrowsError(try sut.inspect().find(ReactionCheatSheetView.self))
         XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheet"))
         XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.folderList"))
+        XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.emptyFolder"))
 
         await vm.refresh()
         XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.loading"))

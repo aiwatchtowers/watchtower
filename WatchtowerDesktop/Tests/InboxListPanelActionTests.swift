@@ -279,12 +279,124 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertTrue(tower.acts.isEmpty)
     }
 
-    func testARouteIntoEarlierUnfoldsIt() async throws {
+    func testARouteIntoEarlierUnfoldsItForThisShowingOnly() async throws {
         let (vm, _) = try await following("desktop_output_lists_open")
-        XCTAssertTrue(vm.earlierFolded)
+        XCTAssertFalse(vm.showsEarlier)
         await vm.open(folder: nil, select: .card(.output(5)))
         XCTAssertEqual(vm.selectedEntryID, "o5")
-        XCTAssertFalse(vm.earlierFolded)
+        XCTAssertTrue(vm.showsEarlier)
+        XCTAssertTrue(vm.earlierFolded, "the owner's fold is not changed")
+        let saved = UserDefaults(suiteName: try XCTUnwrap(suites.last))?.object(forKey: ActionStripViewModel.earlierFoldedKey)
+        XCTAssertNil(saved, "nothing saved")
+        vm.setOnScreen(false)
+        XCTAssertFalse(vm.showsEarlier, "the next showing folds it again")
+    }
+
+    // MARK: - Round 2
+
+    /// Retry repeats the failed press the record holds, whichever surface made it.
+    func testRetryRepeatsTheRecordsLastFailedPress() async throws {
+        let (vm, tower) = try await following("desktop_folder_pane_reply_row")
+        let row = "o1#inbox_item:1"
+        tower.actRefusal = "Couldn't mark it done: the database is busy."
+        await vm.pressThread(row, verb: .resolve)
+        XCTAssertEqual(vm.rowErrors[.message(1)]?.press, .done)
+        // The card pane's Hide on the same record fails next.
+        await vm.hideMessage(1)
+        XCTAssertEqual(vm.rowErrors[.message(1)]?.press, .hide)
+        tower.actRefusal = nil
+        await vm.retryThread(row)
+        XCTAssertEqual(tower.acts.last?.target, "o1")
+        XCTAssertEqual(tower.acts.last?.params, ActParams(refKind: .inboxItem, refID: 1, refVerb: .dismiss))
+    }
+
+    /// An idea row's verdicts show busy and failed, and a failed Not Now
+    /// keeps its date for Retry.
+    func testIdeaRowNotNowFailureAndRetry() async throws {
+        let (vm, tower) = try await following("desktop_rows_idea_refs")
+        let row = try XCTUnwrap(vm.listEntries.first { $0.refKey?.hasPrefix("idea:") == true })
+        let ideaID = try XCTUnwrap(Int(row.refKey?.split(separator: ":").last ?? ""))
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        tower.actGate = { for await _ in gate { break } }
+        tower.actRefusal = "Couldn't save the verdict."
+        let until = "2025-11-20T09:00:00Z"
+        let press = Task { await vm.pressThread(row.id, verb: .notNow, until: until) }
+        await waitForActs(tower, 1)
+        XCTAssertTrue(vm.isWritingEntry(row.id), "an idea row shows busy")
+        open.yield()
+        await press.value
+        XCTAssertEqual(vm.entryFailure(row.id), "Couldn't save the verdict.")
+        XCTAssertEqual(vm.rowErrors[.idea(ideaID)]?.press, .notNow(until: until), "not Done")
+        tower.actGate = nil
+        tower.actRefusal = nil
+        await vm.retryThread(row.id)
+        XCTAssertEqual(tower.acts.last?.params.refVerb, .notNow)
+        XCTAssertEqual(tower.acts.last?.params.until, until)
+    }
+
+    /// Past midnight a failed read is tried again on the next poll; once a
+    /// feed of the new day lands, polls read nothing more.
+    func testMidnightReadIsRetriedUntilAFeedLands() async throws {
+        let clock = TestClock(InboxListFeeds.now)
+        let (vm, tower) = try await serving(try InboxListFeeds.mockup()) { clock.now }
+        let loader = try XCTUnwrap(vm.feedLoader)
+        clock.now = InboxListFeeds.now.addingTimeInterval(86_400)
+        tower.feedRefusal = "The daemon is restarting."
+        let reads = tower.feedReads
+        await vm.pollTick()
+        while let read = loader.pendingRead { await read.value }
+        await vm.pollTick()
+        while let read = loader.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, reads + 2, "the failed read is tried again")
+        tower.feedRefusal = nil
+        await vm.pollTick()
+        while let read = loader.pendingRead { await read.value }
+        // The app lists every answer (`attach`'s onFeed).
+        vm.receiveTowerFeed(try XCTUnwrap(loader.feed))
+        let landed = tower.feedReads
+        await vm.pollTick()
+        while let read = loader.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, landed, "the new day's feed landed")
+    }
+
+    func testMidnightPollWaitsWhileTheInboxIsHidden() async throws {
+        let clock = TestClock(InboxListFeeds.now)
+        let (vm, tower) = try await serving(try InboxListFeeds.mockup()) { clock.now }
+        vm.setOnScreen(false)
+        clock.now = InboxListFeeds.now.addingTimeInterval(86_400)
+        let reads = tower.feedReads
+        await vm.pollTick()
+        XCTAssertEqual(tower.feedReads, reads)
+    }
+
+    /// A route's folder hidden later: the list shows All, the owner's own
+    /// saved pick (Waiting for me) stays.
+    func testAHiddenRoutedFolderKeepsTheSavedPick() async throws {
+        let (vm, _) = try await serving(try InboxListFeeds.mockup())
+        vm.setListFilter(.waitingForMe)
+        await vm.open(folder: 10, select: nil)
+        XCTAssertEqual(vm.listFilter, .folder(10))
+        var hidden = try InboxListFeeds.mockup()
+        hidden.folders = [InboxListFeeds.root, InboxListFeeds.approvals,
+                          InboxListFeeds.folder(10, title: "Release acme 2.0", position: 1, hidden: true)]
+        vm.receiveTowerFeed(hidden)
+        XCTAssertEqual(vm.listFilter, .all)
+        let saved = UserDefaults(suiteName: try XCTUnwrap(suites.last))?.object(forKey: ActionStripViewModel.folderKey)
+        XCTAssertEqual(saved as? String, "waiting-for-me")
+    }
+
+    /// A route's older day stays requested until the owner picks another
+    /// row; then the feed is read without it.
+    func testPickingAnotherRowDropsTheRoutesDayAndRereads() async throws {
+        let (vm, tower) = try await serving(try InboxListFeeds.mockup())
+        await vm.open(folder: nil, select: .card(.day("2025-11-10")))
+        XCTAssertEqual(vm.feedRequest().day, "2025-11-10")
+        let reads = tower.feedReads
+        await vm.selectListEntry("a3", byOwner: true)
+        XCTAssertNil(vm.feedRequest().day)
+        while let read = vm.feedLoader?.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, reads + 1)
+        XCTAssertNil(tower.feedRequests.last?.day)
     }
 
     // MARK: - 15, 19: words

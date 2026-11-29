@@ -122,27 +122,19 @@ enum InboxRowContextMenu {
     }
 }
 
-/// The context menu and the drag of a list row: the drag carries its card,
-/// which a folder of the "Inbox ⌄" menu takes (`InboxCardDrop`).
+/// A list row's context menu.
 struct InboxRowMenuModifier: ViewModifier {
     let vm: ActionStripViewModel
     let entry: InboxListEntry
 
-    @ViewBuilder
     func body(content: Content) -> some View {
         let card = vm.feedCard(entry.cardID)
-        let menu = content.contextMenu {
+        return content.contextMenu {
             if let card {
                 InboxRowMenuItems(items: InboxRowContextMenu.items(for: entry, vm: vm)) { command in
                     Task { await InboxRowContextMenu.perform(command, on: entry, card: card, vm: vm) }
                 }
             }
-        }
-        // Only a row whose automation can move lifts a drag.
-        if card.map(ActionStripViewModel.isMovable) ?? false {
-            menu.onDrag { InboxCardDrop.provider(entry.cardID) }
-        } else {
-            menu
         }
     }
 }
