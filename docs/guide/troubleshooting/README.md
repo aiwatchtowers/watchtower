@@ -22,7 +22,15 @@ Find what you see on the screen in the first column; the second column opens the
 Nothing here? Run `watchtower status` and `watchtower logs` in a terminal ([Command line](../reference/cli.md)) and read the last lines for the failing step.
 
 ## Report a problem
-<!-- learn: none -->
+<!-- learn
+id: troubleshooting-report-a-problem
+title: Report a problem from the app
+text: Choose **Help → Report a Problem…**, describe it, and a GitHub bug form opens with a privacy-safe report filled in.
+area: setup
+level: basics
+kind: tip
+since: next
+-->
 
 Choose **Help → Report a Problem…** (or **Report a Problem…** next to **Open Logs** in **Settings → System**), describe what happened, and press **Open GitHub Issue**. Review the text in Watchtower first: pressing the button puts your description and the report into the link, so GitHub receives them when the form loads in your browser, before you submit. They become public only when you submit the form there, and Watchtower itself sends nothing.
 
