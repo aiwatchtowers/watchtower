@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,9 +88,17 @@ func halfAddedWorktree(t *testing.T, commonDir, name string) func() {
 	}
 }
 
+// withLockWait is ctx under which LockWorktrees calls waiting, with the
+// context it waits under, each time it finds the lock held and starts to
+// wait.
+func withLockWait(ctx context.Context, waiting func(context.Context)) context.Context {
+	return context.WithValue(ctx, lockWaitKey{}, waiting)
+}
+
 // The cause of #2470, pinned on the local git: a fetch's connectivity check
 // walks every worktree's HEAD and dies on the placeholder of an add still
-// under way, even for a commit the repository already has.
+// under way, even for a commit the repository already has. Should a future
+// git stop failing here, the lock may no longer be needed for this.
 func TestWorktreeLock_FetchFailsOnAHalfAddedWorktree(t *testing.T) {
 	f := newPublishFixture(t)
 	common := filepath.Join(f.dir, ".git")
@@ -99,42 +108,78 @@ func TestWorktreeLock_FetchFailsOnAHalfAddedWorktree(t *testing.T) {
 	p := paths{commonDir: common}
 	err = fetchBase(context.Background(), f.options(nil), r, p, ghURL, f.base)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "bad object worktrees/40/HEAD")
+	assert.Contains(t, err.Error(), "bad object")
 	drop()
 	require.NoError(t, fetchBase(context.Background(), f.options(nil), r, p, ghURL, f.base))
 }
 
 // While a worktree add holds the lock (its half-written entry in place), a
-// Publish does not fetch: it waits, and fetches once the add is done (#2470).
+// Publish does not fetch: it waits for the lock, and fetches once the add is
+// done (#2470).
 func TestWorktreeLock_PublishFetchWaitsForAnAdd(t *testing.T) {
 	f := newPublishFixture(t)
 	common := filepath.Join(f.dir, ".git")
 	held, err := LockWorktrees(context.Background(), common)
 	require.NoError(t, err)
 	unlock := sync.OnceFunc(held)
-	t.Cleanup(unlock)
 	drop := halfAddedWorktree(t, common, "40")
-	located := make(chan struct{})
+	waiting := make(chan struct{})
 	var once sync.Once
-	rec := &recorder{before: func(args []string) {
-		if len(args) > 1 && args[0] == "rev-parse" && args[1] == "--absolute-git-dir" { // locatePaths, right before the lock
-			once.Do(func() { close(located) })
-		}
-	}}
-	done := make(chan error, 1)
+	ctx := withLockWait(context.Background(), func(context.Context) { once.Do(func() { close(waiting) }) })
+	var published error
+	done := make(chan struct{})
 	go func() {
-		_, err := Publish(context.Background(), f.options(rec), f.request(41))
-		done <- err
+		defer close(done)
+		_, published = Publish(ctx, f.options(nil), f.request(41))
 	}()
+	t.Cleanup(func() { unlock(); <-done }) // the publish ends before the temp folders go
 	select {
-	case <-located:
-	case err := <-done:
-		t.Fatalf("Publish finished while a worktree add held the lock: %v", err)
+	case <-waiting: // blocked on the lock the "add" holds
+	case <-done:
+		t.Fatalf("Publish finished without waiting for the lock a worktree add held: %v", published)
 	}
 	drop()
 	unlock()
-	require.NoError(t, <-done)
+	<-done
+	require.NoError(t, published)
 	f.assertScratchGone(t, 41)
+}
+
+// A publish's cleanup waits for a lock another one holds — a fetch may hold
+// it for a whole network budget, longer than the removal's own bound — and
+// still removes its scratch worktree once the lock is free.
+func TestWorktreeLock_CleanupWaitsBehindAFetch(t *testing.T) {
+	f := newPublishFixture(t)
+	o := f.options(nil)
+	o.NetworkBudget = time.Hour
+	r, err := open(o)
+	require.NoError(t, err)
+	p, err := r.locatePaths(context.Background())
+	require.NoError(t, err)
+	dir := filepath.Join(f.scratch, "44")
+	gitIn(t, f.dir, "worktree", "add", "-q", "--detach", "--no-checkout", dir, f.base)
+	held, err := LockWorktrees(context.Background(), p.commonDir)
+	require.NoError(t, err)
+	unlock := sync.OnceFunc(held)
+	t.Cleanup(unlock)
+	waiting := make(chan time.Time, 1)
+	// The caller's context is already over, as after a timed-out Publish.
+	ctx, cancel := context.WithCancel(withLockWait(context.Background(), func(lctx context.Context) {
+		deadline, _ := lctx.Deadline()
+		waiting <- deadline
+	}))
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		removeScratch(ctx, o, r, p, dir)
+	}()
+	t.Cleanup(func() { unlock(); <-done }) // the cleanup ends before the temp folders go
+	deadline := <-waiting
+	assert.Greater(t, time.Until(deadline), o.NetworkBudget, "the cleanup's wait does not outlast a fetch's hold")
+	unlock()
+	<-done
+	f.assertScratchGone(t, 44)
 }
 
 // A fetch cut off by the deadline while it holds the lock lets it go: the

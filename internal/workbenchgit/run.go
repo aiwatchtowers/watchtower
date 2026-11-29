@@ -205,8 +205,18 @@ func LockWorktrees(ctx context.Context, commonDir string) (func(), error) {
 		return func() {}, nil //nolint:nilerr // no lock file can be created: git runs unserialized, as before the lock
 	}
 	_ = f.Close()
+	if waiting, ok := ctx.Value(lockWaitKey{}).(func(context.Context)); ok {
+		if unlock, free, err := fsutil.TryLockFile(path); err == nil && free {
+			return unlock, nil
+		}
+		waiting(ctx)
+	}
 	return fsutil.LockFile(ctx, path)
 }
+
+// lockWaitKey carries a test's func that LockWorktrees calls when it finds
+// the lock held and starts to wait (withLockWait, tests only).
+type lockWaitKey struct{}
 
 // paths is where the folder's repository lives.
 type paths struct {

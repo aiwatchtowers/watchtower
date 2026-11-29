@@ -417,7 +417,7 @@ func Publish(ctx context.Context, o Options, req PublishRequest) (res PublishRes
 		return res, failure(nil, err)
 	}
 	dir := filepath.Join(o.Scratch, strconv.FormatInt(req.ID, 10))
-	defer removeScratch(r, p, dir)
+	defer removeScratch(ctx, o, r, p, dir)
 	if err := os.MkdirAll(o.Scratch, 0o700); err != nil {
 		return res, err
 	}
@@ -456,7 +456,9 @@ func sameRepository(a, b string) bool {
 // owner's own git commands take no lock of ours, so a fetch can still meet
 // one of their adds (a known limit). The wait for the lock ends with ctx;
 // the hold is the fetch alone, bounded by the budget, so a parallel publish
-// of the same repository waits at most one budget for each fetch ahead of it.
+// of the same repository waits at most one budget for each fetch ahead of it,
+// and so can a session placement (CreateWorktree, EnsureWorktree) or a
+// session cleanup's removal in that repository behind a coach fetch.
 func fetchBase(ctx context.Context, o Options, r *repo, p paths, url, sha string) error {
 	unlock, err := LockWorktrees(ctx, p.commonDir)
 	if err != nil {
@@ -473,18 +475,29 @@ func fetchBase(ctx context.Context, o Options, r *repo, p paths, url, sha string
 // removeScratch removes this request's scratch worktree — its folder and
 // its registration — and nothing else of the repository's: no `worktree
 // prune`, which would also drop the owner's worktrees whose folder is
-// missing (an unmounted volume). It runs under its own short context so a
-// timed-out Publish still cleans up. Best effort: what it cannot remove the
-// next Publish of this id removes first.
-func removeScratch(r *repo, p paths, dir string) {
-	ctx, cancel := context.WithTimeout(context.Background(), FetchTimeout)
+// missing (an unmounted volume). It runs under its own contexts, free of
+// ctx's end (only its values are kept), so a timed-out Publish still cleans
+// up: the wait for the worktree lock outlasts another publish's fetch
+// holding it (the budget, fetchBase) by FetchTimeout, and the removal itself
+// has FetchTimeout. Best effort: what it cannot remove the next Publish of
+// this id removes first.
+func removeScratch(ctx context.Context, o Options, r *repo, p paths, dir string) {
+	base := context.WithoutCancel(ctx)
+	lctx, cancel := context.WithTimeout(base, budget(o)+FetchTimeout)
 	defer cancel()
-	unlock, err := LockWorktrees(ctx, p.commonDir)
+	unlock, err := LockWorktrees(lctx, p.commonDir)
 	if err != nil {
+		reason := "the lock failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			reason = "the wait for the lock timed out"
+		}
+		log.Printf("workbenchgit: scratch worktree %s left for the next publish of its id: %s", filepath.Base(dir), reason)
 		return
 	}
 	defer unlock()
-	clearScratch(ctx, r, p, dir)
+	rctx, cancel := context.WithTimeout(base, FetchTimeout)
+	defer cancel()
+	clearScratch(rctx, r, p, dir)
 }
 
 // clearScratch is removeScratch's work; the caller holds the worktree lock.
