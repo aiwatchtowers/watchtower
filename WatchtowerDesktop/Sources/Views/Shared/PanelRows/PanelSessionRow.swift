@@ -7,10 +7,18 @@ enum PanelDot {
 }
 
 /// The dot drawn for a `PanelDot`, at the sessions panel's state-dot size.
+/// VoiceOver reads `label` ("Unread"); without one the dot is hidden from it.
 struct PanelDotView: View {
     let dot: PanelDot
+    var label: String?
 
     var body: some View {
+        image
+            .accessibilityHidden(label == nil)
+            .accessibilityLabel(label ?? "")
+    }
+
+    @ViewBuilder private var image: some View {
         switch dot {
         case let .filled(color):
             Image(systemName: "circle.fill").font(.system(size: IconSize.stateDot)).foregroundStyle(color)
@@ -32,13 +40,13 @@ struct PanelSessionRow<
     /// The dot's column; the details line starts under the title.
     static var dotColumn: CGFloat { IconSize.composer }
     static var dotGap: CGFloat { Spacing.compact }
-    /// The Workbench ask row's selection (no kit token has these values).
-    private static var selectionRadius: CGFloat { 5 }
-    private static var selectionOpacity: Double { 0.15 }
 
     let title: String
     let isSelected: Bool
     let showsDetails: Bool
+    /// Inside the selection fill, around the row (the Inbox's rows; the
+    /// Workbench draws its own row padding and passes none).
+    var selectionInset: CGFloat = 0
     /// Applied to the title line (dot and title), and to the details line
     /// only: the trailing slot stays outside both, so its buttons keep their
     /// own clicks.
@@ -83,10 +91,8 @@ struct PanelSessionRow<
                 }
             }
         }
-        .background(
-            isSelected ? Color.accentColor.opacity(Self.selectionOpacity) : .clear,
-            in: RoundedRectangle(cornerRadius: Self.selectionRadius)
-        )
+        .padding(selectionInset)
+        .panelRowSelection(isSelected)
     }
 
     private var titleLine: some View {
@@ -112,15 +118,18 @@ where Dot == PanelDotView, Details == PanelSessionDetails, TitleModifier == Empt
         statusTint: Color,
         detail: String?,
         isSelected: Bool,
+        dotLabel: String? = nil,
+        selectionInset: CGFloat = 0,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.init(
             title: title, isSelected: isSelected, showsDetails: status != nil || detail != nil,
             titleModifier: EmptyModifier(), detailsModifier: EmptyModifier(),
-            dot: { PanelDotView(dot: dot) },
+            dot: { PanelDotView(dot: dot, label: dotLabel) },
             details: { PanelSessionDetails(status: status, statusSymbol: statusSymbol, statusTint: statusTint, detail: detail) },
             trailing: trailing
         )
+        self.selectionInset = selectionInset
     }
 }
 

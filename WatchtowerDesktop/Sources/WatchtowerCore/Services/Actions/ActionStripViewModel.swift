@@ -125,6 +125,10 @@ package final class ActionStripViewModel {
     /// The folder the owner last picked in the menu, remembered per viewer;
     /// one that no longer exists opens the root.
     package static let folderKey = "inbox.folder"
+    /// Earlier's fold (Inbox redesign: folded until the owner opens it).
+    package static let earlierFoldedKey = "inbox.earlierFolded"
+    /// The cards whose "▸ N more threads" fold is open (P3a).
+    package static let threadFoldsKey = "inbox.expandedThreadFolds"
     /// The safety-net poll while on screen (board #731): daemon and CLI
     /// writes come from other processes, which GRDB observation cannot see.
     private static let pollInterval: Duration = .seconds(30)
@@ -149,6 +153,8 @@ package final class ActionStripViewModel {
         self.actionFeed = AgentActionFeed(dbPool: dbPool, cliRunner: cliRunner, automationsWake: automationsWake)
         self.folderMenu = InboxFolderMenuModel(
             dbPool: dbPool, runner: { cliRunner ?? findCLI() }, clock: clock)
+        self.earlierFolded = defaults.object(forKey: Self.earlierFoldedKey) as? Bool ?? true
+        self.expandedThreadFolds = Set(defaults.stringArray(forKey: Self.threadFoldsKey) ?? [])
     }
 
     /// `count()`, or 0 when its table does not exist yet (an older schema).
@@ -261,6 +267,7 @@ package final class ActionStripViewModel {
             rebuildSections()
             keepSelectionListed(was: before)
             keepEntryListed(was: entriesBefore)
+            autoSelect()
         } catch {
             // The previous feed, tree and entries stay under the error line.
             lastError = error.localizedDescription
@@ -304,10 +311,17 @@ package final class ActionStripViewModel {
     /// gets is laid over the folders and re-reads the panes' records.
     package func attach(_ loader: InboxFeedLoader) {
         feedLoader = loader
-        loader.request = { [weak self] in FeedRequest(day: self?.openDay) }
+        loader.request = { [weak self] in self?.feedRequest() ?? FeedRequest(tz: TimeZone.current.identifier) }
         loader.onFeed = { [weak self] feed in self?.receiveTowerFeed(feed) }
         if let feed = loader.feed { receiveTowerFeed(feed) }
         syncFeedWatch()
+    }
+
+    /// Every feed read's params: the whole tree (the list filters on the
+    /// client, `InboxListModel`), the day a route opened, and the owner's
+    /// zone, which Go's groups and brief count read (`FeedRequest.TZ`).
+    package func feedRequest() -> FeedRequest {
+        FeedRequest(day: openDay, tz: TimeZone.current.identifier)
     }
 
     /// Takes a feed: the lists switch to it at once over the records already
@@ -320,6 +334,9 @@ package final class ActionStripViewModel {
         rebuildSections()
         keepSelectionListed(was: before)
         keepEntryListed(was: entriesBefore)
+        keepListFilterShown(feed)
+        dropLeftThreadFolds(feed)
+        autoSelect()
         Task { await refresh() }
     }
 
@@ -484,13 +501,7 @@ package final class ActionStripViewModel {
     /// The menu picked a folder: its list, nothing selected yet. The pick
     /// is remembered (`inbox.folder`); a route's folder never is.
     package func selectFolder(_ id: Int64) {
-        openDay = nil
-        folderMenu.select(id)
-        defaults.set(folderMenu.selectedFolderID, forKey: Self.folderKey)
-        feedLoader?.navigate(to: folderMenu.selectedFolderID)
-        entrySelection = nil
-        legacyList = nil
-        selection = nil
+        setListFilter(listFilter(forFolder: id))
     }
 
     /// Opens an entry: an artifact or a day writes its read mark on opening
@@ -507,6 +518,12 @@ package final class ActionStripViewModel {
     private func showEntry(_ id: String?) -> InboxSelection? {
         entrySelection = id
         guard let entry = selectedEntry else { return nil }
+        return show(entry)
+    }
+
+    /// Shows `entry` in the pane (a legacy entry opens its list) and returns
+    /// the card whose opening `select` still has to write, else nil.
+    private func show(_ entry: InboxFolderEntry) -> InboxSelection? {
         if let list = entry.legacyList {
             openLegacy(list)
             return nil
@@ -537,8 +554,8 @@ package final class ActionStripViewModel {
     /// The first read: the folder the owner last picked, or the root when
     /// it no longer exists (or none was saved).
     private func restoreSavedFolder() {
-        guard let saved = defaults.object(forKey: Self.folderKey) as? NSNumber else { return }
-        folderMenu.select(saved.int64Value)
+        listFilter = Self.storedFilter(defaults.object(forKey: Self.folderKey), tree: folderMenu.tree)
+        folderMenu.select(folderID(for: listFilter))
     }
 
     /// Back from a legacy list to its folder.
@@ -563,6 +580,254 @@ package final class ActionStripViewModel {
         // artifact or a day is selected, and no read mark is written — a
         // poll or refresh never marks anything read (STRIP-02).
         _ = showEntry(below ?? before[..<index].last(where: listed.contains))
+    }
+
+    // MARK: - The list panel (Inbox redesign Task 9)
+
+    /// What the list shows ("Inbox ⌄ <filter>"), kept per viewer under
+    /// `folderKey` (`storedValue`); All until the first read restores it.
+    package private(set) var listFilter: InboxListFilter = .all
+    /// The list row selected (`InboxListEntry.id`); its card is in the pane.
+    package private(set) var selectedEntryID: String?
+    /// A route (`open(folder:select:)`) is under way: the reads it makes
+    /// select nothing by themselves.
+    @ObservationIgnored private var routing = false
+    /// Earlier's fold ("Earlier ▸ N"), remembered; folded by default.
+    package var earlierFolded: Bool {
+        didSet { defaults.set(earlierFolded, forKey: Self.earlierFoldedKey) }
+    }
+    /// The cards whose "▸ N more threads" fold is open (P3a), remembered;
+    /// a card that leaves the feed drops out.
+    package private(set) var expandedThreadFolds: Set<String>
+
+    /// The list over the tower's feed: Go's groups, counts and order
+    /// (`InboxListModel`), filtered here; nil without a feed.
+    package var listModel: InboxListModel? {
+        guard let towerFeed else { return nil }
+        return InboxListModel(
+            feed: towerFeed, filter: listFilter, platform: .mac, hidden: InboxHiddenRows(), now: clock(),
+            expanding: expandedThreadFolds)
+    }
+
+    /// Every listed row, in the list's order (folded Earlier rows included).
+    package var listEntries: [InboxListEntry] {
+        listModel?.groups.flatMap(\.entries) ?? []
+    }
+
+    package var selectedListEntry: InboxListEntry? {
+        guard let selectedEntryID else { return nil }
+        return listEntries.first { $0.id == selectedEntryID }
+    }
+
+    /// The selected row's card as the pane draws it (its record from the last
+    /// GRDB read); nil while nothing is selected or the record is not read yet.
+    package var selectedCardEntry: InboxFolderEntry? {
+        guard let entry = selectedListEntry, let towerFeed, hasRead else { return nil }
+        return InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: clock())
+    }
+
+    /// The menu picked a filter: the list shows it, the first waiting row
+    /// selected (never marked read). The pick is remembered (`folderKey`).
+    package func setListFilter(_ filter: InboxListFilter) {
+        openDay = nil
+        listFilter = filter
+        defaults.set(Self.storedValue(filter), forKey: Self.folderKey)
+        folderMenu.select(folderID(for: filter))
+        feedLoader?.navigate(to: folderMenu.selectedFolderID)
+        entrySelection = nil
+        legacyList = nil
+        selection = nil
+        selectedEntryID = nil
+        autoSelect()
+    }
+
+    /// Selects row `id` and shows its card. Only the owner's own click or
+    /// key (`byOwner`) writes the card's read mark (STRIP-02).
+    package func selectListEntry(_ id: String?, byOwner: Bool) async {
+        guard let opening = showListEntry(id), byOwner else { return }
+        await select(opening)
+    }
+
+    /// The automatic selection (entering the Inbox, a filter picked, the
+    /// selected row gone): the first waiting row, or none. It writes nothing.
+    /// A row still listed stays selected; a card a route or a legacy list
+    /// put in the pane stays there while no row is selected.
+    package func autoSelect() {
+        guard !routing else { return }
+        if isListed(entryID: selectedEntryID) {
+            // Its card's record arrived after the row was selected: show it
+            // now (a route's own selection is left as it is).
+            if selection == nil, legacyList == nil, entrySelection == nil { _ = showListEntry(selectedEntryID) }
+            return
+        }
+        if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }
+        let waiting = listModel?.groups.first { $0.group == .waiting }?.entries.first
+        _ = showListEntry(waiting?.id)
+    }
+
+    /// Opens or closes card `cardID`'s "▸ N more threads" fold (P3a).
+    package func toggleThreadFold(_ cardID: String) {
+        if expandedThreadFolds.contains(cardID) {
+            expandedThreadFolds.remove(cardID)
+        } else {
+            expandedThreadFolds.insert(cardID)
+        }
+        defaults.set(expandedThreadFolds.sorted(), forKey: Self.threadFoldsKey)
+    }
+
+    /// A press on an exploded row (P3b): one `inbox.act ref` on that row's
+    /// ref (`InboxListEntry.refRequest`), never on the card.
+    package func pressThread(_ entryID: String, verb: RefVerb, until: String? = nil) async {
+        guard let entry = listEntries.first(where: { $0.id == entryID }),
+              let request = entry.refRequest(verb, requestID: "", until: until) else { return }
+        await towerWrite(.ref(entryID), target: request.target, verb: request.verb, params: request.params)
+    }
+
+    /// A press on row `entryID` is under way: its buttons wait.
+    package func isWritingEntry(_ entryID: String) -> Bool {
+        pendingWrites.isPending(CardKey.ref(entryID))
+    }
+
+    /// Move Automation to Folder ▸ and a row dropped on a menu folder: the
+    /// card's automation routes to `folderID` (`InboxFoldersCLI.route` at
+    /// the menu's revision, through `folderMenu`), which moves all its cards.
+    /// Never retried: a lost race says so (`InboxFolderMenuModel.routeMenuChanged`).
+    package func moveCard(_ cardID: String, to folderID: Int64) async {
+        guard let card = feedCard(cardID), Self.isMovable(card), let automation = card.automation else { return }
+        if let reason = await folderMenu.route(automation.id, to: .folder(folderID)) {
+            lastError = Self.moveFailure(reason)
+            return
+        }
+        feedLoader?.reload()
+        await refresh()
+    }
+
+    /// An artifact with an automation behind it; approvals and legacy cards never move.
+    nonisolated package static func isMovable(_ card: Card) -> Bool {
+        card.automation != nil && card.approval == nil && card.legacy == nil
+            && (card.cardKind == .artifact || card.cardKind == .notice) && card.id.hasPrefix("o")
+    }
+
+    nonisolated package static func moveFailure(_ reason: String) -> String {
+        "Couldn't move it: \(reason)"
+    }
+
+    /// Mark as Read: an unread artifact's or day's read mark (the opening's
+    /// `inbox.act read`). Go has no unread verb, so nothing marks unread.
+    package func markCardRead(_ cardID: String) async {
+        guard let item = Self.readSelection(cardID), let opening = towerOpening(item) else { return }
+        await towerWrite(.opening(item), target: opening.target, verb: .read, params: opening.params)
+    }
+
+    /// The card can be marked read from the list: it is unread and has a read mark.
+    package func canMarkRead(_ cardID: String) -> Bool {
+        feedCard(cardID)?.unread == true && Self.readSelection(cardID) != nil
+    }
+
+    nonisolated static func readSelection(_ cardID: String) -> InboxSelection? {
+        if cardID.hasPrefix("brief-") { return .day(String(cardID.dropFirst("brief-".count))) }
+        guard cardID.first == "o", let id = Int64(cardID.dropFirst()) else { return nil }
+        return .output(id)
+    }
+
+    /// The filter a folder id reads as: the root is All, Needs approval its own.
+    package func listFilter(forFolder id: Int64) -> InboxListFilter {
+        let tree = folderMenu.tree
+        if id == tree.approvals?.id { return .needsApproval }
+        if id == tree.root.id || tree.folder(id) == nil { return .all }
+        return .folder(id)
+    }
+
+    /// The folder whose entries back `filter` (the folder menu's selection).
+    private func folderID(for filter: InboxListFilter) -> Int64 {
+        let tree = folderMenu.tree
+        switch filter {
+        case let .folder(id): return tree.folder(id) == nil ? tree.root.id : id
+        case .needsApproval: return (tree.approvals ?? tree.root).id
+        case .all, .waitingForMe: return tree.root.id
+        }
+    }
+
+    private func isListed(entryID: String?) -> Bool {
+        guard let entryID else { return false }
+        return listEntries.contains { $0.id == entryID }
+    }
+
+    /// `selectListEntry` without its read mark.
+    private func showListEntry(_ id: String?) -> InboxSelection? {
+        selectedEntryID = id
+        entrySelection = nil
+        guard let entry = selectedCardEntry else {
+            legacyList = nil
+            selection = nil
+            return nil
+        }
+        if entry.legacyList == nil { legacyList = nil }
+        return show(entry)
+    }
+
+    /// A folder the filter names was hidden or deleted: the list shows All.
+    private func keepListFilterShown(_ feed: Feed) {
+        guard case let .folder(id) = listFilter else { return }
+        if !Self.folderIDs(InboxRootModel(feed: feed, platform: .mac).rows).contains(id) { listFilter = .all }
+    }
+
+    /// The menu's folders, every level.
+    nonisolated package static func folderIDs(_ rows: [WatchtowerInterface.InboxFolderRow]) -> Set<Int64> {
+        rows.reduce(into: Set<Int64>()) { ids, row in
+            ids.insert(row.folder.id)
+            ids.formUnion(folderIDs(row.children))
+        }
+    }
+
+    private func dropLeftThreadFolds(_ feed: Feed) {
+        let kept = expandedThreadFolds.filter { id in feed.cards.contains { $0.id == id } }
+        guard kept != expandedThreadFolds else { return }
+        expandedThreadFolds = kept
+        defaults.set(kept.sorted(), forKey: Self.threadFoldsKey)
+    }
+
+    /// A route (`open(folder:select:)`) ends in the list: its folder as the
+    /// filter (not remembered) and the row of the card it opened.
+    private func showRouteInList() {
+        listFilter = listFilter(forFolder: folderMenu.selectedFolderID)
+        let target = entrySelection ?? legacyList.map { InboxFolderEntry.legacy($0).id }
+        guard let target, let towerFeed else {
+            selectedEntryID = nil
+            return
+        }
+        let now = clock()
+        selectedEntryID = listEntries.first { entry in
+            InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: now)?.id == target
+        }?.id
+    }
+
+    /// `filter` as `folderKey` keeps it: a folder as its id (the old build's
+    /// form, so it still opens that folder), the rest as a word.
+    nonisolated package static func storedValue(_ filter: InboxListFilter) -> Any {
+        switch filter {
+        case .all: "all"
+        case .needsApproval: "needs-approval"
+        case .waitingForMe: "waiting-for-me"
+        case let .folder(id): NSNumber(value: id)
+        }
+    }
+
+    /// What `folderKey` holds, as a filter over `tree` (N3): nothing → All;
+    /// an old build's folder id → Needs approval, the root's → All, an owner
+    /// folder's → that folder, one gone since → All; a word → its filter.
+    nonisolated package static func storedFilter(_ value: Any?, tree: InboxFolderTree) -> InboxListFilter {
+        if let number = value as? NSNumber, !(value is String) {
+            let id = number.int64Value
+            if id == tree.approvals?.id { return .needsApproval }
+            guard let folder = tree.folder(id), folder.kind == .owner else { return .all }
+            return .folder(id)
+        }
+        switch value as? String {
+        case "needs-approval"?: return .needsApproval
+        case "waiting-for-me"?: return .waitingForMe
+        default: return .all
+        }
     }
 
     // MARK: - Needs approval's note
@@ -651,6 +916,8 @@ package final class ActionStripViewModel {
     /// card the next refresh would drop. The route's folder is not
     /// remembered (`inbox.folder` keeps the owner's own pick).
     package func open(folder: Int64?, select entry: InboxRoute.Entry?) async {
+        routing = true
+        defer { routing = false }
         await refresh()
         closeLegacy()
         entrySelection = nil
@@ -667,6 +934,7 @@ package final class ActionStripViewModel {
         case let .card(item):
             await openCard(item, keepFolder: folder != nil)
         }
+        showRouteInList()
     }
 
     /// A legacy entry's list over the root, its entry selected.
@@ -1190,6 +1458,8 @@ package final class ActionStripViewModel {
         case targetPress(String)
         /// The card's read mark on opening.
         case opening(InboxSelection)
+        /// A press on one exploded list row (P3b), by its entry id.
+        case ref(String)
     }
 
     /// A row's press whose write lives outside the strip (an idea verdict

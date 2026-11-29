@@ -23,15 +23,23 @@ enum InboxFolderMenuAction: Equatable {
     /// A drop that moves nothing: the drag ends at once (`draggedID` and the
     /// indicator clear).
     case endDrag
+    /// A list row dropped on a folder (`InboxCardDrop`): its automation
+    /// moves there (`ActionStripViewModel.moveCard`).
+    case dropCard(cardID: String, folderID: Int64)
 }
 
-/// The Inbox's first column (spec "The Inbox screen" 1): the root and its
+/// The Inbox's folder tree (spec "The Inbox screen" 1): the root and its
 /// count, Needs approval, the owner folders as a disclosure tree with icons
-/// and counts, **+ New Folder** and **+ New Artifact…** at the bottom, and
-/// the state lines (reload, CLI unavailable, a refused write). No model and
-/// no CLI: values in, presses out.
+/// and counts (the waiting ones first, in the accent), **+ New Folder** and
+/// **+ New Artifact…** at the bottom, and the state lines (reload, CLI
+/// unavailable, a refused write). The "Inbox ⌄" menu (`InboxListSwitcherMenu`)
+/// draws its owner folders only, with its own footer. No model and no CLI:
+/// values in, presses out.
 struct InboxFolderMenu: View {
     let content: InboxFolderMenuContent
+    /// The switcher's section: owner folders only, no footer (the menu has
+    /// its own New Folder…), and a list row dropped on a folder moves there.
+    var ownerFoldersOnly = false
     var onAction: (InboxFolderMenuAction) -> Void = { _ in }
 
     /// New Folder and Rename put the cursor in their field.
@@ -47,22 +55,27 @@ struct InboxFolderMenu: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: Spacing.tight) {
-                        ForEach(content.visibleRows) { row in
+                        ForEach(shownRows) { row in
                             if content.dropIndicator == InboxFolderDrop(targetID: row.id, placement: .before) {
-                                dropLine(depth: row.depth)
+                                dropLine(depth: indent(row.depth))
                             }
                             folderRow(row)
                             if let refusal = content.refusal, refusal.folderID == row.id {
-                                refusalLine(refusal.message, depth: row.depth)
+                                refusalLine(refusal.message, depth: indent(row.depth))
                             }
                             if let draft = content.folderDraft, case let .create(parentID) = draft.target,
                                let parent = draftParent(parentID), lastVisibleDescendant(of: parent) == row.id {
-                                draftField(draft, depth: parent.depth + 1)
+                                draftField(draft, depth: indent(parent.depth + 1))
                                     .id(Self.draftFieldID)
                             }
                             if let summary = content.deleteConfirmation, summary.folderID == row.id {
-                                deleteConfirmation(summary, depth: row.depth)
+                                deleteConfirmation(summary, depth: indent(row.depth))
                             }
+                        }
+                        // The switcher with no owner folder yet: New Folder…'s field.
+                        if ownerFoldersOnly, shownRows.isEmpty, let draft = content.folderDraft,
+                           case .create = draft.target {
+                            draftField(draft, depth: 0).id(Self.draftFieldID)
                         }
                     }
                     .padding(Spacing.regular)
@@ -74,12 +87,25 @@ struct InboxFolderMenu: View {
                     withAnimation(Motion.panel) { proxy.scrollTo(Self.draftFieldID) }
                 }
             }
-            footer
-                .padding(.horizontal, Spacing.regular)
-                .padding(.bottom, Spacing.regular)
+            if ownerFoldersOnly {
+                stateLines.padding(.horizontal, Spacing.regular)
+            } else {
+                footer
+                    .padding(.horizontal, Spacing.regular)
+                    .padding(.bottom, Spacing.regular)
+            }
         }
         .controlSize(.small)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var shownRows: [InboxFolderRow] {
+        ownerFoldersOnly ? content.visibleRows.filter { $0.kind == .owner } : content.visibleRows
+    }
+
+    /// A row's indent: the switcher's owner folders start at the left edge.
+    private func indent(_ depth: Int) -> Int {
+        ownerFoldersOnly ? max(0, depth - 1) : depth
     }
 
     // MARK: - Rows
@@ -87,7 +113,7 @@ struct InboxFolderMenu: View {
     @ViewBuilder
     private func folderRow(_ row: InboxFolderRow) -> some View {
         if let draft = content.folderDraft, draft.target == .rename(row.id) {
-            draftField(draft, depth: row.depth)
+            draftField(draft, depth: indent(row.depth))
         } else if row.kind == .owner {
             // Only an owner folder lifts a drag: the root and Needs approval
             // never move. A row's kind never changes, so the branch keeps its
@@ -132,7 +158,13 @@ struct InboxFolderMenu: View {
                 if pending {
                     ProgressView().controlSize(.mini)
                 } else {
-                    if row.count >= 1 {
+                    if row.waiting >= 1 {
+                        Text("\(row.waiting)")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityLabel("\(row.waiting) waiting")
+                    } else if row.count >= 1 {
                         Text("\(row.count)")
                             .font(.caption)
                             .monospacedDigit()
@@ -147,7 +179,7 @@ struct InboxFolderMenu: View {
                 }
             }
         }
-        .padding(.leading, Spacing.medium * CGFloat(row.depth))
+        .padding(.leading, Spacing.medium * CGFloat(indent(row.depth)))
         .kitRow(isSelected: selected)
         .overlay {
             if content.dropIndicator == InboxFolderDrop(targetID: row.id, placement: .into) {
@@ -158,8 +190,9 @@ struct InboxFolderMenu: View {
         .opacity(row.hidden || pending ? 0.5 : 1)
         .contentShape(Rectangle())
         .onTapGesture { onAction(.select(row.id)) }
-        .onDrop(of: [.inboxFolder], delegate: FolderDropDelegate(
-            rowID: row.id, draggedID: content.draggedID, indicator: content.dropIndicator, onAction: onAction))
+        .onDrop(of: [.inboxFolder, .inboxCard], delegate: FolderDropDelegate(
+            rowID: row.id, draggedID: content.draggedID, indicator: content.dropIndicator,
+            takesCards: ownerFoldersOnly && row.kind == .owner, onAction: onAction))
         .contextMenu {
             InboxMenuItems(entries: menuEntries(row), readOnly: content.isReadOnly) {
                 onAction(.menu(folderID: row.id, $0))
@@ -303,20 +336,27 @@ struct InboxFolderMenu: View {
             }
             .buttonStyle(.kitQuiet)
             .disabled(content.isReadOnly)
-            if let refusal = content.refusal,
-               !content.visibleRows.contains(where: { $0.id == refusal.folderID }) {
-                refusalLine(refusal.message, depth: 0)
-            }
-            if let note = content.note {
-                Text(note.text)
-                    .font(.caption)
-                    .foregroundStyle(Tone.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Spacing.regular)
-                    .padding(.horizontal, Spacing.regular)
-            }
+            stateLines
         }
         .padding(.top, Spacing.regular)
+    }
+
+    /// A refused write about no listed row, and the menu's note (reloaded,
+    /// CLI unavailable).
+    @ViewBuilder
+    private var stateLines: some View {
+        if let refusal = content.refusal,
+           !shownRows.contains(where: { $0.id == refusal.folderID }) {
+            refusalLine(refusal.message, depth: 0)
+        }
+        if let note = content.note {
+            Text(note.text)
+                .font(.caption)
+                .foregroundStyle(Tone.warning)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Spacing.regular)
+                .padding(.horizontal, Spacing.regular)
+        }
     }
 }
 
@@ -346,6 +386,8 @@ struct FolderDropDelegate: DropDelegate {
     let draggedID: Int64?
     /// Where the model allows the drop now.
     let indicator: InboxFolderDrop?
+    /// A dragged list row lands here (the switcher's owner folders).
+    var takesCards = false
     let onAction: (InboxFolderMenuAction) -> Void
 
     /// The top of a row places the folder before it; the rest, into it.
@@ -356,10 +398,12 @@ struct FolderDropDelegate: DropDelegate {
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        draggedID != nil && info.hasItemsConforming(to: [.inboxFolder])
+        if takesCards, info.hasItemsConforming(to: [.inboxCard]) { return true }
+        return draggedID != nil && info.hasItemsConforming(to: [.inboxFolder])
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
+        if takesCards, info.hasItemsConforming(to: [.inboxCard]) { return DropProposal(operation: .move) }
         let drop = drop(info)
         onAction(.dragOver(drop))
         return DropProposal(operation: indicator == drop ? .move : .forbidden)
@@ -373,6 +417,14 @@ struct FolderDropDelegate: DropDelegate {
     /// live drag carries: the id in the drop must be `draggedID`. Every exit
     /// that moves nothing ends the drag.
     func performDrop(info: DropInfo) -> Bool {
+        if takesCards, let provider = info.itemProviders(for: [.inboxCard]).first {
+            let (onAction, folderID) = (onAction, rowID)
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.inboxCard.identifier) { data, _ in
+                guard let cardID = InboxCardDrop.cardID(from: data) else { return }
+                DispatchQueue.main.async { onAction(.dropCard(cardID: cardID, folderID: folderID)) }
+            }
+            return true
+        }
         let drop = drop(info)
         guard let draggedID, indicator == drop,
               let provider = info.itemProviders(for: [.inboxFolder]).first else {

@@ -21,6 +21,15 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
 
         private enum CodingKeys: String, CodingKey { case name, seed, expect, desktop, steps }
 
+        /// A case with no Go fixture behind it: `expect` served as is.
+        package init(name: String, expect: Feed) {
+            self.name = name
+            seed = []
+            self.expect = expect
+            desktop = true
+            steps = []
+        }
+
         package init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             name = try container.decode(String.self, forKey: .name)
@@ -71,6 +80,13 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         }
         guard found.desktop else { throw FixtureError.notDesktop(name) }
         fixture = found
+        self.pool = pool
+    }
+
+    /// A tower serving `feed` as is (a hand-built feed, no Go case): its
+    /// reads and acts are recorded like a case's; no step ever lands.
+    package init(serving feed: Feed, pool: DatabasePool) {
+        fixture = Case(name: "serving", expect: feed)
         self.pool = pool
     }
 

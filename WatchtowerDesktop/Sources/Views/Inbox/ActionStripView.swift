@@ -265,23 +265,41 @@ struct ActionStripActionsView: View {
     /// draws their native card, with its argument editor, in its place.
     @State private var editingActions: Set<Int64> = []
 
-    /// The Inbox's header and the strip's error line above all three
-    /// columns (b-01), then the folder menu and the selected folder.
+    /// The list panel's width (Inbox redesign: the Workbench's sessions panel's place and look).
+    static let listPanelWidth = PanelSplitWidth(key: "inbox.listPanelWidth", range: 280...480, ideal: 340)
+    @AppStorage(Self.listPanelWidth.key) private var listWidth = Self.listPanelWidth.ideal
+    @State private var liveListWidth: Double?
+
+    /// The strip's error line over the whole Inbox (b-01), then the list
+    /// panel on the leading side (the sessions panel's surface and resize
+    /// handle) and the card pane.
     var body: some View {
         VStack(spacing: 0) {
-            header
             if let message = vm.lastError {
                 errorBanner(message)
             }
-            HSplitView {
-                InboxFolderMenuColumn(model: vm.folderMenu, onOpenAux: openAux, onCommand: folderMenuCommand,
-                                      onNewArtifact: onNewArtifact, onSelect: selectFolder)
-                    .frame(minWidth: PaneWidth.sideListMin, idealWidth: PaneWidth.sideListIdeal,
-                           maxWidth: PaneWidth.sideListMax, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                listPanel
+                    .frame(width: liveListWidth ?? Self.listPanelWidth.clamped(listWidth))
+                    .frame(maxHeight: .infinity)
+                    .panelSurface()
+                PanelResizeHandle(width: $listWidth, liveWidth: $liveListWidth, range: Self.listPanelWidth.range)
                 inbox
                     .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    private var listPanel: some View {
+        InboxListPanel(
+            vm: vm, now: now, showsCheatSheetButton: !showsInlineCheatSheet,
+            onCheatSheet: { openAux(.reactionCommands) }, onNewAutomation: onNewArtifact, onOpenAux: openAux,
+            onCardAction: onCardAction,
+            onApprovalsNote: { Task { await vm.pressApprovalsNote(turnOn: onTurnOnApprovals, runHistory: onRunHistory) } },
+            onSelect: {
+                aux = nil
+                ideasRow = nil
+            })
     }
 
     private var inbox: some View {
@@ -337,12 +355,6 @@ struct ActionStripActionsView: View {
         "Delete “\(artifactMenu?.pendingDelete?.name ?? "")”?"
     }
 
-    /// A folder-menu ⋯ press the menu does not carry out: Needs approval's.
-    private func folderMenuCommand(_ folderID: Int64, _ command: InboxMenuCommand) {
-        guard vm.folderMenu.tree.folder(folderID)?.kind == .approvals, let artifactMenu else { return }
-        Task { await artifactMenu.performApprovals(command, fromFolder: folderID) }
-    }
-
     /// `card`'s ⋯ in the reading pane.
     private func artifactMenuState(_ card: AutomationOutputCard) -> InboxArtifactMenuState? {
         guard let artifactMenu else { return nil }
@@ -354,52 +366,11 @@ struct ActionStripActionsView: View {
         ) { command in Task { await artifactMenu.perform(command, on: card) } }
     }
 
-    /// The artifact a list row stands for.
-    private func artifactCard(_ rowID: String) -> AutomationOutputCard? {
-        for entry in vm.folderEntries {
-            if case let .artifact(card) = entry, entry.id == rowID { return card }
-        }
-        return nil
-    }
-
-    /// An artifact row's context menu: its ⋯.
-    private func rowContextMenu(_ row: InboxFolderListRow) -> [InboxMenuEntry] {
-        guard row.kind == .artifact, let artifactMenu, let card = artifactCard(row.id),
-              !artifactMenu.isDisabled(card) else { return [] }
-        return artifactMenu.content(for: card).entries
-    }
-
-    private var folderKind: InboxFolderKind {
-        (vm.folderMenu.tree.folder(vm.folderMenu.selectedFolderID) ?? vm.folderMenu.tree.root).kind
-    }
-
-    /// The empty root keeps the cheat sheet inline while nothing in the
-    /// Inbox waits (every folder's count is 0); then its `?` is not shown.
+    /// The empty Inbox keeps the cheat sheet inline while nothing in it
+    /// waits (every folder's count is 0); then its `?` is not shown.
     private var showsInlineCheatSheet: Bool {
-        vm.hasRead && vm.legacyList == nil && aux == nil && folderKind == .root && vm.folderEntries.isEmpty
+        vm.hasRead && vm.legacyList == nil && aux == nil && vm.listEntries.isEmpty && vm.listFilter == .all
             && vm.folderMenu.snapshot.counts.values.allSatisfy { $0 == 0 }
-    }
-
-    /// The Inbox's title and the `?` (reaction commands), above the menu,
-    /// the list and the reading pane.
-    private var header: some View {
-        HStack(spacing: Spacing.regular) {
-            Text("Inbox").font(.headline)
-            Spacer(minLength: 0)
-            if !showsInlineCheatSheet {
-                Button {
-                    openAux(.reactionCommands)
-                } label: {
-                    Image(systemName: "questionmark.circle")
-                }
-                .buttonStyle(.kitIcon(isOn: false))
-                .help("Reaction commands")
-                .accessibilityLabel("Reaction commands")
-                .accessibilityIdentifier("actionStrip.cheatSheetButton")
-            }
-        }
-        .padding(.horizontal, Spacing.medium)
-        .padding(.vertical, Spacing.regular)
     }
 
     /// A legacy list's way back to the root, its title and the Idea
@@ -424,6 +395,9 @@ struct ActionStripActionsView: View {
         .padding(.vertical, Spacing.regular)
     }
 
+    /// The card pane: the first read's failure or spinner, what the list's
+    /// header opened, a legacy card's list, the selected card, or the empty
+    /// Inbox's state.
     @ViewBuilder
     private var content: some View {
         if !vm.hasRead, let reason = vm.firstReadError {
@@ -435,64 +409,55 @@ struct ActionStripActionsView: View {
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("inbox.loading")
+        } else if let aux {
+            auxPane(aux)
         } else if let list = vm.legacyList {
             legacySplit(list)
-        } else if folderKind == .approvals {
-            if let aux {
-                auxPane(aux)
-            } else {
-                approvalsPane
-            }
-        } else if vm.folderEntries.isEmpty, aux == nil {
-            folderList
+        } else if let entry = vm.selectedCardEntry {
+            cardPane(entry)
+        } else if vm.listEntries.isEmpty {
+            emptyPane
         } else {
-            PanelSplit(isPanelShown: true, width: inboxPaneWidth) {
-                folderList
-            } panel: {
-                if let aux {
-                    auxPane(aux)
-                } else {
-                    readingPane(vm.selectedEntry)
-                }
+            readingPane(nil).detailBackground()
+        }
+    }
+
+    /// The selected card: an approval alone on its card (as Needs approval's
+    /// stack drew each), anything else in today's reading pane.
+    @ViewBuilder
+    private func cardPane(_ entry: InboxFolderEntry) -> some View {
+        switch entry {
+        case .approval, .builtinNotice:
+            ScrollView {
+                approvalCard(entry)
+                    .padding(Spacing.page)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .detailBackground()
+        default:
+            readingPane(entry).detailBackground()
         }
     }
 
-    // MARK: - A folder's list and reading pane
-
-    private var folderList: some View {
-        // Labeled: with several closures a trailing one would be ambiguous.
-        // swiftlint:disable trailing_closure
-        InboxFolderContentList(
-            content: vm.folderList,
-            onSelect: { id in
-                aux = nil
-                Task { await vm.selectEntry(id) }
-            },
+    /// The empty list's card pane: the filter's empty state, then why the
+    /// Inbox is empty without an owner (OWNER-02) and the reaction cheat
+    /// sheet while nothing waits.
+    private var emptyPane: some View {
+        let folder = vm.folderMenu.tree.folder(vm.folderMenu.selectedFolderID) ?? vm.folderMenu.tree.root
+        return InboxFolderContentList(
+            content: InboxFolderListContent(folderKind: folder.kind, folderTitle: folder.title, rows: [], selection: nil),
             onNewArtifact: onNewArtifact,
-            onMenu: entryMenu,
-            contextMenu: rowContextMenu,
-            emptyState: emptyState,
-            emptyExtra: { rootEmptyExtra }
-        )
-        // swiftlint:enable trailing_closure
+            emptyState: emptyState
+        ) { rootEmptyExtra }
         .accessibilityIdentifier(showsInlineCheatSheet ? "actionStrip.cheatSheet" : "inbox.folderList")
-        .task(id: listedArtifacts.map(\.automationID)) { await artifactMenu?.prepare(listedArtifacts) }
+        .detailBackground()
     }
 
-    /// The artifacts the folder's list shows (their rows' context menus).
-    private var listedArtifacts: [AutomationOutputCard] {
-        vm.folderEntries.compactMap { entry in
-            if case let .artifact(card) = entry { card } else { nil }
-        }
-    }
-
-    /// Under the empty root: why it is empty without an owner (OWNER-02),
+    /// Under the empty list: why it is empty without an owner (OWNER-02),
     /// and the reaction cheat sheet while nothing in the Inbox waits.
     @ViewBuilder
     private var rootEmptyExtra: some View {
-        if folderKind == .root {
+        if vm.listFilter == .all {
             if !ownerKnown {
                 NoOwnerEmptyState(openConnections: onOpenConnections)
             }
@@ -500,18 +465,6 @@ struct ActionStripActionsView: View {
                 cheatSheet.frame(maxWidth: .infinity)
             }
         }
-    }
-
-    /// A legacy entry's own ⋯ (the Idea finder's Find Ideas in Past
-    /// Messages…), or an artifact row's context menu.
-    private func entryMenu(_ entryID: String, _ command: InboxMenuCommand) {
-        if let card = artifactCard(entryID), let artifactMenu {
-            Task { await artifactMenu.perform(command, on: card) }
-            return
-        }
-        guard command == .findIdeasInPastMessages, ideas != nil else { return }
-        vm.openLegacy(.ideas)
-        openIdeasRow(.findIdeas)
     }
 
     /// The entry's pane: an artifact (with its ⋯) or a day card in today's reading pane.
@@ -661,31 +614,6 @@ struct ActionStripActionsView: View {
 
     // MARK: - Needs approval
 
-    private var approvalsPane: some View {
-        let entries = vm.folderEntries
-        // Labeled: with several closures a trailing one would be ambiguous.
-        // swiftlint:disable trailing_closure
-        return NeedsApprovalPane(
-            count: entries.count,
-            note: vm.approvalsNoteContent,
-            menu: artifactMenu == nil ? []
-                : InboxArtifactMenuContent.approvalsEntries(isEnabled: vm.folderMenu.approvalsEnabled),
-            menuError: artifactMenu?.approvalsError,
-            menuWorking: artifactMenu?.approvalsPressing ?? false,
-            onNote: { Task { await vm.pressApprovalsNote(turnOn: onTurnOnApprovals, runHistory: onRunHistory) } },
-            onMenu: { command in Task { await artifactMenu?.performApprovals(command) } },
-            emptyState: emptyState,
-            scrollTarget: vm.entrySelection,
-            cards: {
-                ForEach(entries) { entry in
-                    approvalCard(entry).id(entry.id)
-                }
-            }
-        )
-        // swiftlint:enable trailing_closure
-        .detailBackground()
-    }
-
     /// One Needs approval card: a native proposal is today's card; a
     /// reminder, a notice and the recipe's card are today's reading pane on
     /// a card fill.
@@ -806,13 +734,6 @@ struct ActionStripActionsView: View {
         case .findIdeas:
             InboxIdeaBackfillRow(ideas: ideas, range: $backfillRange) { ideasRow = nil }
         }
-    }
-
-    /// A folder picked in the menu: its list, nothing open.
-    private func selectFolder(_ id: Int64) {
-        aux = nil
-        ideasRow = nil
-        vm.selectFolder(id)
     }
 
     /// The menu's and header's pane opens in the reading pane in place of the selected card.

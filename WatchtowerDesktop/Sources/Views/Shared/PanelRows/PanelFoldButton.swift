@@ -9,13 +9,23 @@ struct PanelFoldButton: View {
     let count: Int
     var unit: String?
     let isFolded: Bool
+    /// The tooltip, over the whole fold (title and button); nil draws none.
+    var help: String?
     let toggle: () -> Void
 
-    init(title: String, count: Int, unit: String? = nil, isFolded: Bool, toggle: @escaping () -> Void) {
+    init(
+        title: String,
+        count: Int,
+        unit: String? = nil,
+        isFolded: Bool,
+        help: String? = nil,
+        toggle: @escaping () -> Void
+    ) {
         self.title = title
         self.count = count
         self.unit = unit
         self.isFolded = isFolded
+        self.help = help
         self.toggle = toggle
     }
 
@@ -27,6 +37,14 @@ struct PanelFoldButton: View {
     }
 
     var body: some View {
+        if let help {
+            fold.help(help)
+        } else {
+            fold
+        }
+    }
+
+    @ViewBuilder private var fold: some View {
         if title.isEmpty {
             button
         } else {

@@ -1,0 +1,194 @@
+import Foundation
+import GRDB
+import XCTest
+import WatchtowerInterface
+import WatchtowerTestSupport
+
+/// Feeds for the Inbox list panel's tests (Inbox redesign Task 9), built
+/// from the Go golden `internal/tower/api/testdata/Feed.json` and small
+/// edits of its cards, as `WatchtowerInterfaceTests`' `InboxFixtures` does.
+/// Sample data only: acme, colleague A/B.
+enum InboxListFeeds {
+    private static let golden = Result { () throws -> Feed in
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // the repository
+            .appendingPathComponent("internal/tower/api/testdata/Feed.json")
+        return try JSONDecoder().decode(Feed.self, from: Data(contentsOf: url))
+    }
+
+    private static func goldenCard(_ id: String) throws -> Card {
+        try XCTUnwrap(golden.get().cards.first { $0.id == id })
+    }
+
+    /// The feed's moment and the list's (`InboxListModel` reads `now`).
+    static let now = Date(timeIntervalSince1970: 1_763_294_400) // 2025-11-16T12:00:00Z
+
+    static let root = folder(1, kind: .root, parent: nil, title: "Inbox")
+    static let approvals = folder(2, kind: .approvals, title: "Needs approval")
+    /// The owner folder the mockup's menu shows.
+    static let release = folder(10, title: "Release acme 2.0", position: 1)
+
+    static func folder(
+        _ id: Int64,
+        kind: FolderKind = .owner,
+        parent: Int64? = 1,
+        title: String? = nil,
+        position: Int = 0,
+        count: Int = 0,
+        waiting: Int = 0,
+        hidden: Bool = false
+    ) -> Folder {
+        Folder(id: id, kind: kind, slug: "f\(id)", title: title ?? "Folder \(id)", icon: "", parentID: parent,
+               position: position, hidden: hidden, ownHidden: hidden, count: count, waiting: waiting)
+    }
+
+    static func feed(folders: [Folder] = [root, approvals, release], cards: [Card]) -> Feed {
+        Feed(v: 1, builtAt: "2025-11-16T12:00:00Z", folders: folders, cards: cards, more: nil)
+    }
+
+    /// An artifact of automation `automation` ("Weekly mail roundup").
+    static func artifact(
+        _ id: String,
+        folder: Int64 = 1,
+        automation: Int64 = 2,
+        title: String? = nil,
+        unread: Bool = false,
+        waiting: Int = 0,
+        group: CardGroup = .earlier,
+        refs: [RefFacts] = []
+    ) throws -> Card {
+        var card = try goldenCard("o1")
+        card.id = id
+        card.folderID = folder
+        card.title = title ?? "Card \(id)"
+        card.stamp = "2025-11-16T11:00:00Z"
+        card.unread = unread
+        card.waiting = waiting
+        card.group = group
+        card.actions = []
+        card.refFacts = refs
+        card.automation = CardAutomation(id: automation, name: "Weekly mail roundup", builtinID: "", runID: 3)
+        return card
+    }
+
+    /// A Waiting for me card with `n` waiting threads (inbox items 1...n).
+    static func threads(_ id: String = "o7", n: Int) throws -> Card {
+        let refs = (1...n).map { index in
+            ref(.inboxItem, Int64(index), reply: true) {
+                $0.title = "Colleague \(index) · #release-acme"
+                $0.subtitle = "Line \(index)"
+                $0.triggerType = "mention"
+            }
+        }
+        var card = try artifact(id, automation: 1, title: "Waiting for me", unread: true, waiting: n,
+                                group: .waiting, refs: refs)
+        card.automation = CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 7)
+        return card
+    }
+
+    /// A pending native approval of `tool`.
+    static func approval(_ id: String, tool: String = "create_target", title: String) throws -> Card {
+        var card = try goldenCard("a5")
+        card.id = id
+        card.folderID = 2
+        card.stamp = "2025-11-16T11:48:00Z"
+        card.waiting = 1
+        card.group = .waiting
+        card.approval?.tool = tool
+        card.approval?.status = "pending"
+        card.approval?.title = title
+        card.approval?.proposer = "agent"
+        return card
+    }
+
+    static func reminder(_ id: String) throws -> Card {
+        var card = try artifact(id, folder: 2, title: "Call the contractor", unread: true, waiting: 1,
+                                group: .waiting, refs: [ref(.reminder, 9)])
+        card.cardKind = .reminder
+        card.stamp = "2025-11-16T16:00:00Z"
+        card.automation = nil
+        return card
+    }
+
+    static func brief(history days: Int) throws -> Card {
+        var card = try goldenCard("tracks")
+        card.id = "brief-2025-11-16"
+        card.title = "Morning brief"
+        card.stamp = "2025-11-16T08:00:00Z"
+        card.unread = true
+        card.group = .today
+        card.legacy?.kind = .morningBrief
+        card.legacy?.items = []
+        card.legacy?.dayTitle = "3 meetings · 2 urgent"
+        card.legacy?.history = (0..<days).map {
+            BriefDay(date: "2025-10-\(String(format: "%02d", $0 + 1))", stamp: "", unread: false, title: "Your day")
+        }
+        return card
+    }
+
+    static func legacy(_ id: String, kind: LegacyKind, title: String, group: CardGroup = .today) throws -> Card {
+        var card = try goldenCard("tracks")
+        card.id = id
+        card.title = title
+        card.stamp = "2025-11-16T09:00:00Z"
+        card.group = group
+        card.legacy?.kind = kind
+        card.legacy?.items = []
+        return card
+    }
+
+    static func ref(
+        _ kind: RefKind,
+        _ id: Int64,
+        open: Bool = true,
+        waits: Bool = true,
+        reply: Bool = false,
+        edit: (inout RefFacts) -> Void = { _ in }
+    ) -> RefFacts {
+        var facts = RefFacts(
+            kind: kind, id: id, open: open, waits: waits, reply: reply, replyWaiting: false, link: "",
+            triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: ""
+        )
+        edit(&facts)
+        return facts
+    }
+
+    /// The mockup's list: six rows waiting (an approval, two threads, a
+    /// save, a Confluence edit, a reminder), three today, nine earlier.
+    static func mockup() throws -> Feed {
+        var cards = [
+            try approval("a1", title: "Create target “Upgrade SDK to 4.2”"),
+            try threads(n: 2),
+            try approval("a3", tool: "save_automation", title: "Save “Weekly mail roundup”"),
+            try approval("a10", tool: "edit_confluence_page", title: "Page edit “Runbook acme”"),
+            try reminder("r1"),
+            try brief(history: 30),
+            try legacy("watchman", kind: .watchman, title: "Watchman — night of Nov 15"),
+            try legacy("ideas", kind: .ideas, title: "Idea finder")
+        ]
+        cards += try (1...9).map { try artifact("o\(100 + $0)", title: "Digest \($0)") }
+        return feed(cards: cards)
+    }
+}
+
+extension FeedCaseTransport {
+    /// A tower serving `feed` (no Go case behind it) over `pool`, whose
+    /// folder tree is seeded to match the feed's folders.
+    static func serving(_ feed: Feed, pool: DatabasePool) throws -> FeedCaseTransport {
+        try pool.write { db in
+            for folder in feed.folders {
+                try db.execute(
+                    sql: """
+                        INSERT OR REPLACE INTO inbox_folders (id, kind, parent_id, slug, title, icon, position)
+                        VALUES (?, ?, ?, ?, ?, '', ?)
+                        """,
+                    arguments: [folder.id, folder.kind.rawValue, folder.parentID, folder.slug, folder.title,
+                                folder.position])
+            }
+            try db.execute(sql: "INSERT OR IGNORE INTO inbox_folder_state (id, revision) VALUES (1, 1)")
+        }
+        return FeedCaseTransport(serving: feed, pool: pool)
+    }
+}
