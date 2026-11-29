@@ -920,3 +920,20 @@ func TestMigration00213_NamesBoundProvisionalSessions(t *testing.T) {
 		assert.Equal(t, w.titleTarget, titleTarget, "row %d", id)
 	}
 }
+
+// TestSetSessionTarget_DoesNotRenameADeletingRow (PROJ-17): a row the owner
+// is deleting keeps its title.
+func TestSetSessionTarget_DoesNotRenameADeletingRow(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "set-target-deleting.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	pid := newTestWorkbench(t, d)
+	target := insertWorkbenchTargetRow(t, d, pid, "Fix the login redirect")
+	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
+	_, err = d.Exec(`UPDATE terminal_sessions SET title = 'New session · 22:38',
+		delete_requested_at = '2026-11-29T10:00:00Z' WHERE id = ?`, s)
+	require.NoError(t, err)
+	require.NoError(t, d.SetSessionTarget(s, nullID(target)))
+	title, _ := sessionTitle(t, d, s)
+	assert.Equal(t, "New session · 22:38", title)
+}

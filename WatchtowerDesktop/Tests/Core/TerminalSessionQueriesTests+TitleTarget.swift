@@ -61,15 +61,18 @@ extension TerminalSessionQueriesTests {
     }
 
     /// More ids than one statement binds are read in chunks; ids past the
-    /// first chunk are found too, a gone id is left out.
+    /// first chunk are found too, a gone or deleting row is left out.
     func testTitlesReadsMoreIDsThanOneChunk() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let project = try TestDatabase.insertWorkbench(db)
             let first = try TerminalSessionQueries.create(db, session(project, "One", target: nil, fromTarget: false))
             let last = try TerminalSessionQueries.create(db, session(project, "Two", target: nil, fromTarget: false))
+            let deleting = try TerminalSessionQueries.create(db, session(project, "Three", target: nil, fromTarget: false))
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-11-29T10:00:00Z' WHERE id = ?",
+                           arguments: [deleting.id])
             let gone = (1...(2 * TerminalSessionQueries.titlesChunk)).map { Int64(1_000_000 + $0) }
-            let titles = try TerminalSessionQueries.titles(db, ids: [first.id] + gone + [last.id])
+            let titles = try TerminalSessionQueries.titles(db, ids: [first.id, deleting.id] + gone + [last.id])
             XCTAssertEqual(titles, [first.id: "One", last.id: "Two"])
         }
     }

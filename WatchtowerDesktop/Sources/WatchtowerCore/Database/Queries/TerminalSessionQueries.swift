@@ -390,15 +390,18 @@ package enum TerminalSessionQueries {
     /// The most ids one `titles` statement binds.
     package static let titlesChunk = 500
 
-    /// The stored titles of rows `ids` (a gone row is left out), read
-    /// `titlesChunk` ids per statement.
+    /// The stored titles of rows `ids` (a gone or deleting row is left out:
+    /// a listed row is never deleting), read `titlesChunk` ids per statement.
     package static func titles(_ db: Database, ids: [Int64]) throws -> [Int64: String] {
         var titles: [Int64: String] = [:]
         for start in stride(from: 0, to: ids.count, by: titlesChunk) {
             let chunk = Array(ids[start..<min(start + titlesChunk, ids.count)])
             let rows = try Row.fetchAll(
                 db,
-                sql: "SELECT id, title FROM terminal_sessions WHERE id IN (\(databaseQuestionMarks(count: chunk.count)))",
+                sql: """
+                    SELECT id, title FROM terminal_sessions
+                    WHERE id IN (\(databaseQuestionMarks(count: chunk.count))) AND delete_requested_at IS NULL
+                    """,
                 arguments: StatementArguments(chunk)
             )
             for row in rows { titles[row["id"]] = row["title"] }

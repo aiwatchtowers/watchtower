@@ -172,11 +172,14 @@ func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 // or was derived from a target (title_target_id set: a start with a target or
 // an earlier binding). An owner rename ('user') and an explicit start title
 // (`--title`, the setup session, an automation run's; title_target_id NULL)
-// are kept. A missing session or target leaves the title as it is.
+// are kept. A missing or deleting session, or a missing target, leaves the
+// title as it is.
 func nameSessionAfterTarget(tx *sql.Tx, sessionID, targetID int64) error {
 	var title, source string
 	var titleTarget sql.NullInt64
-	err := tx.QueryRow(`SELECT title, title_source, title_target_id FROM terminal_sessions WHERE id = ?`, sessionID).
+	// A row the owner is deleting is not renamed (PROJ-17).
+	err := tx.QueryRow(`SELECT title, title_source, title_target_id FROM terminal_sessions
+		WHERE id = ? AND `+NotDeletingSQL, sessionID).
 		Scan(&title, &source, &titleTarget)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
