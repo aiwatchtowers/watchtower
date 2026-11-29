@@ -17,6 +17,7 @@ Stage 1 of #1170 (spec `docs/superpowers/specs/2026-11-15-mobile-inbox-design.md
   - `waiting` is the part of `count` that waits on the owner: the open approvals where Needs approval lists them (the root on a tree without it), plus every artifact's rows whose record waits. An unread plain artifact, an idea to judge, an unread message or briefing and a failed built-in move count but do not wait.
 - **Cards** come in list order: folders in pre-order, and each folder's entries in its own order (`InboxFolderEntries.build`):
   - Needs approval lists the failed built-in moves (`notice` cards), then every open approval (native cards above the recipe's), then the settled rows (see below).
+  - The recipe's card (`o<id>`) carries its picked proposal's `agent_actions` id as `approval.action_id`: an `approval` act names `a<action_id>` (only `a<id>` cards are decided), never a row of the card's document (`TestNeedsApproval_RecipeCardNamesItsProposal`). A native card omits it.
   - The root lists its cards by `group` (`waiting`, `today`, `earlier`): in `waiting` the approvals, then the due reminders, then the rest; each newest `stamp` first (`sortRoot`, `groups.go`). On a tree without Needs approval its approval entries sort with them.
   - An owner folder lists its artifacts by `group`, each newest `stamp` first.
 - **Waiting and group** (`groups.go`, `TestFeed_*` in `groups_test.go`):

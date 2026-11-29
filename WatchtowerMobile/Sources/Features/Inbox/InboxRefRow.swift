@@ -242,7 +242,10 @@ struct InboxRowDetailView: View {
                 .padding(.top, Spacing.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { bar(row, actions) }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                let state = actions(ArtifactRef(kind: ArtifactRefKind(rawValue: row.facts.kind.rawValue) ?? .inboxItem, id: row.facts.id))
+                bar(row, actions, state: state)
+            }
         } else {
             // Closed or hidden meanwhile: nothing left to act on.
             Color.clear.onAppear { dismiss() }
@@ -269,11 +272,41 @@ struct InboxRowDetailView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func bar(_ row: InboxRefRowModel, _ actions: InboxRefRowActions) -> some View {
+    /// The row's own verdicts, drawn in its bar: an idea to judge's Approve, Not now and Reject (the list's
+    /// "Approve, not now or reject"), as the card draws them inline (`InboxRefRowActions`); none on any other row.
+    /// Off, not gone, while a press on the row is on its way.
+    static func verdicts(_ state: PhoneRefRowActions) -> [PhoneMenuEntry] {
+        state.inline.map { entry in
+            var entry = entry
+            entry.enabled = entry.enabled && state.busyLabel == nil
+            return entry
+        }
+    }
+
+    /// The bar's named Retry of a refused or Not delivered press on the row ("Retry Approve"), as the card's row
+    /// offers it.
+    static func retryTitle(_ state: PhoneRefRowActions) -> String? {
+        state.retry?.title
+    }
+
+    private func bar(_ row: InboxRefRowModel, _ actions: InboxRefRowActions, state: PhoneRefRowActions) -> some View {
         let done = row.menu.first { [.resolve, .done, .check].contains($0) }
         let snoozes = row.menu.contains(.snooze)
         return BottomActionBar {
             HStack(spacing: Spacing.regular) {
+                if let retry = state.retry {
+                    Button(retry.title, action: retry.action).buttonStyle(ProminentActionStyle())
+                }
+                ForEach(Array(Self.verdicts(state).enumerated()), id: \.element.id) { index, verdict in
+                    Group {
+                        if index == 0, state.retry == nil {
+                            Button(verdict.title, action: verdict.action).buttonStyle(ProminentActionStyle())
+                        } else {
+                            Button(verdict.title, action: verdict.action).buttonStyle(SecondaryActionStyle())
+                        }
+                    }
+                    .disabled(!verdict.enabled)
+                }
                 if snoozes {
                     Menu {
                         ForEach(row.facts.kind == .reminder ? [InboxSnooze.hour] : InboxSnooze.menu, id: \.self) { choice in

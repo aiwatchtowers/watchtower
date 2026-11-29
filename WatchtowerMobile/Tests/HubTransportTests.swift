@@ -49,6 +49,20 @@ final class HubTransportTests: XCTestCase {
         )
     }
 
+    /// Ruling C6: a folder record's `more_waiting` (Go's `inboxFolderRecord.MoreWaiting`, the waiting cards the
+    /// limit cut) reaches `FolderMore.waiting`, which the phone's "N more waiting — open on the Mac" reads.
+    func testFolderRecordMoreWaitingBecomesFolderMoreWaiting() throws {
+        let folder = { (extra: String) in
+            Data((#"{"id": 1, "kind": "root", "slug": "inbox", "title": "Inbox", "icon": "", "position": 0, "hidden": false, "#
+                + #""own_hidden": false, "count": 3, "waiting": 1, "card_ids": []"# + extra + "}").utf8)
+        }
+        let cut = try HubTransport.assemble(InboxRecords(folders: [folder(#", "more": 9, "more_waiting": 4"#)], cards: []))
+        XCTAssertEqual(cut.more, [FolderMore(folderID: 1, count: 9, group: "", waiting: 4)])
+        let older = try HubTransport.assemble(InboxRecords(folders: [folder(#", "more": 9"#)], cards: []))
+        XCTAssertEqual(older.more, [FolderMore(folderID: 1, count: 9, group: "", waiting: 0)], "an older hub sends no more_waiting")
+        XCTAssertNil(try HubTransport.assemble(InboxRecords(folders: [folder("")], cards: [])).more)
+    }
+
     func testActEnqueuesInboxActWithTheRequestJSON() async throws {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)

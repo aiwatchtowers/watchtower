@@ -157,3 +157,36 @@ func TestClip_RecipeDisclosure(t *testing.T) {
 		t.Errorf("small: %d lines, clipped %v", len(diff), clipped)
 	}
 }
+
+// The recipe's artifact names the proposal it carries (Approval.ActionID,
+// what a client's approval act targets as a<id>): the one its output_key
+// picked, even when its document lists another action row first.
+func TestNeedsApproval_RecipeCardNamesItsProposal(t *testing.T) {
+	blocks := `{"v":1,"blocks":[{"type":"list","rows":[{"title":"Other","ref":{"kind":"action","id":1}},` +
+		`{"title":"Mine","ref":{"kind":"action","id":2}}]}]}`
+	feed := buildFeed(t, []string{seedApprovalsBuiltin, seedApprovalsRun,
+		actionSeed(1, "pending", "2026-11-16T09:00:00Z", "", ""),
+		actionSeed(2, "pending", "2026-11-16T09:10:00Z", "", ""),
+		"INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, created_at, output_key, content_hash, " +
+			"written_at, changed_at, blocks_json) VALUES (100, 10, 10, 'inbox', 'Approve action:2', 'Approve it.', " +
+			"'2026-11-16T09:11:00Z', 'action:2', 'h100', '2026-11-16T09:11:00Z', '2026-11-16T09:11:00Z', '" + blocks + "')"},
+		Options{})
+	var recipe *api.Card
+	for i, c := range feed.Cards {
+		if c.ID == OutputCardID(100) {
+			recipe = &feed.Cards[i]
+		}
+		if c.CardKind == api.CardApprovalNative && c.Approval != nil && c.Approval.ActionID != 0 {
+			t.Errorf("native card %s carries action_id %d; its own id names it", c.ID, c.Approval.ActionID)
+		}
+	}
+	if recipe == nil || recipe.Approval == nil {
+		t.Fatalf("no recipe card with its approval in %v", feed.Cards)
+	}
+	if len(recipe.RefFacts) == 0 || recipe.RefFacts[0].ID != 1 {
+		t.Fatalf("control: the document lists action 1 first, got %+v", recipe.RefFacts)
+	}
+	if recipe.Approval.ActionID != 2 {
+		t.Errorf("Approval.ActionID = %d, want the picked proposal 2", recipe.Approval.ActionID)
+	}
+}

@@ -207,6 +207,130 @@ final class InboxApprovalServicesTests: XCTestCase {
         XCTAssertEqual(hub.requests.first?.params.approvalVerb, .retry)
     }
 
+    /// The needs-approval recipe's artifact (`o<id>`) carrying proposal 77 (`Approval.actionID`, what Go picked),
+    /// its document listing another action row first.
+    private func recipe(actionID: Int64? = 77) -> InboxCard {
+        var approval = DemoSeed.Inbox.approval("create_jira_issue", "Create a Jira issue", "Checklist link broken", "args-77")
+        approval.actionID = actionID
+        return DemoSeed.Inbox.card(
+            "o812", DemoSeed.Inbox.approvalsID, .artifact, "Create a Jira issue", source: "Needs approval", at: now, waiting: 1,
+            refs: [
+                DemoSeed.Inbox.ref(.action, 99, waits: true, title: "Another proposal", subtitle: ""),
+                DemoSeed.Inbox.ref(.action, 77, waits: true, title: "ACME · Checklist link broken", subtitle: "from your reaction")
+            ],
+            approval: approval
+        )
+    }
+
+    private func center(with card: InboxCard) async throws -> (FakeInboxHub, InboxCenter) {
+        var seeded = feed
+        seeded.cards.append(card)
+        let hub = FakeInboxHub(feed: seeded)
+        return (hub, try await startedInboxCenter(hub))
+    }
+
+    /// The tower decides only `a<id>`: the recipe's card names the proposal Go picked, never a row of its document.
+    /// On `ok` both the proposal and the drawn card hide, so the row leaves the list and its buttons do not return.
+    func testRecipeArtifactDecidesItsPickedProposalAndHidesOnOK() async throws {
+        let (hub, center) = try await center(with: recipe())
+        let (services, action) = try services(center, "o812")
+        XCTAssertEqual(action.id, 77)
+        services.decide(action, .approve(patch: nil))
+        try await pollBounded({ hub.requests.count == 1 }, "Approve queued")
+        XCTAssertEqual(hub.requests.first?.target, "a77")
+        XCTAssertEqual(hub.requests.first?.verb, .approval)
+        XCTAssertEqual(hub.requests.first?.params.argsSHA256, "args-77")
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        try await pollBounded({ center.hidden.isHidden("a77") }, "the proposal hides on ok")
+        let feed = try XCTUnwrap(center.feed)
+        let drawn = try XCTUnwrap(feed.cards.first { $0.id == "o812" })
+        XCTAssertTrue(center.hidden.isHidden(card: drawn), "the drawn card hides through its target")
+        let list = InboxPhoneList(feed: feed, filter: .all, hidden: center.hidden, now: now, expanding: [], earlierFolded: false)
+        XCTAssertFalse(list.sections.flatMap(\.items).contains { $0.id == "o812" }, "the list no longer draws it")
+    }
+
+    /// A recipe's card from an older tower names no proposal: no buttons, and nothing is ever sent.
+    func testRecipeArtifactWithoutAProposalIDOffersNoDecision() async throws {
+        let card = recipe(actionID: nil)
+        let state = InboxApprovalState.make(card: card, rowState: nil, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        XCTAssertFalse(state.showsButtons)
+        XCTAssertEqual(state.line, "Update Watchtower on your Mac to decide here")
+        XCTAssertEqual(InboxPhoneText.decideAfterUpdate(.mac), "Update Watchtower on your Mac to decide here")
+        let (hub, center) = try await center(with: card)
+        let (services, action) = try services(center, "o812")
+        services.decide(action, .approve(patch: nil))
+        services.decide(action, .reject)
+        await center.refresh()
+        XCTAssertEqual(hub.requests.count, 0)
+    }
+
+    /// A failed recipe approval from an older tower draws no control that `press` would drop: no Retry, Dismiss or
+    /// Try again, only the line saying to update the tower.
+    func testFailedRecipeWithoutAProposalIDShowsNoLiveControl() async throws {
+        var card = recipe(actionID: nil)
+        card.approval?.status = "failed"
+        card.approval?.error = "the project was archived"
+        let line = InboxPhoneText.decideAfterUpdate(.mac)
+        let state = InboxApprovalState.make(card: card, rowState: nil, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        XCTAssertFalse(state.showsButtons)
+        XCTAssertEqual(state.settledNote, line)
+        let (_, center) = try await center(with: card)
+        let (services, action) = try services(center, "o812")
+        XCTAssertNil(services.retry)
+        XCTAssertNil(services.dismiss)
+        XCTAssertNil(services.decisionOverride?(action))
+        XCTAssertEqual(AgentActionCard.settledRow(for: action, services: services, offersRetry: true, state: state), .note(line))
+        XCTAssertNotEqual(line, ChatText.approveElsewhere(.mac))
+    }
+
+    /// An approval whose press came back unknown, native and recipe: the card screen draws no "Run … now" banner,
+    /// the decision card offers Refresh, and Refresh clears it.
+    func testUnknownDecisionOffersRefreshNotRunNow() async throws {
+        for card in [try XCTUnwrap(feed.cards.first { $0.id == DemoSeed.Inbox.slackProposal }), recipe()] {
+            let (hub, center) = try await center(with: card)
+            let (services, action) = try services(center, card.id)
+            services.decide(action, .approve(patch: nil))
+            try await pollBounded({ hub.requests.count == 1 }, "Approve queued")
+            hub.transport.settle(actionID: "act-1", .unknown)
+            try await pollBounded({ InboxApprovalCard.offersRefresh(center: center, card: card) }, "\(card.id): Didn't confirm")
+            XCTAssertFalse(InboxCardDetailView.showsUnconfirmedBanner(card, center.rowState(card.id)), card.id)
+            await center.refresh()
+            XCTAssertFalse(InboxApprovalCard.offersRefresh(center: center, card: card), "\(card.id): Refresh clears it")
+        }
+        let native = try XCTUnwrap(feed.cards.first { $0.id == DemoSeed.Inbox.slackProposal })
+        XCTAssertFalse(InboxCardDetailView.showsUnconfirmedBanner(native, .unknown), "never Run now on a native decision")
+    }
+
+    /// The recipe's artifact still offers Run now, keyed on its own `o<id>`: an unknown Run now there keeps its
+    /// Didn't confirm banner with Refresh, which clears it (the decision card's Refresh watches `a<id>` only).
+    func testUnknownRunNowOnARecipeArtifactShowsItsRecovery() async throws {
+        try await assertRunNowRecovery(recipe())
+    }
+
+    /// An older tower's recipe card has no proposal id, so no decision can be pressed on it: an unknown on `o<id>`
+    /// is its Run now's and keeps the same recovery.
+    func testUnknownRunNowOnAnOlderTowersRecipeShowsItsRecovery() async throws {
+        try await assertRunNowRecovery(recipe(actionID: nil))
+    }
+
+    private func assertRunNowRecovery(_ recipeCard: InboxCard) async throws {
+        var card = recipeCard
+        card.automation = CardAutomation(id: 10, name: "Needs approval", builtinID: "needs-approval", runID: 3)
+        let (hub, center) = try await center(with: card)
+        let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let first = Task { await center.press { model.request(.runNow, requestID: $0) } }
+        try await pollBounded({ hub.requests.count == 1 }, "Run now queued")
+        XCTAssertEqual(hub.requests.first?.target, "o812")
+        hub.transport.settle(actionID: "act-1", .unknown)
+        await first.value
+        XCTAssertEqual(center.rowState("o812"), .unknown)
+        XCTAssertTrue(InboxCardDetailView.showsUnconfirmedBanner(card, center.rowState("o812")), "the card screen shows Run now's outcome")
+        XCTAssertTrue(InboxListView.showsUnconfirmed(card, center.rowState("o812")), "and so does the list row")
+        XCTAssertFalse(InboxApprovalCard.offersRefresh(center: center, card: card), "the decision itself is not unknown")
+        await center.refresh()
+        XCTAssertNil(center.rowState("o812"), "Refresh clears it")
+    }
+
     func testApproveAndRejectPinTheArgsAndRejectNeedsNoGrant() async throws {
         let hub = FakeInboxHub(feed: feed)
         let center = try await startedInboxCenter(hub)

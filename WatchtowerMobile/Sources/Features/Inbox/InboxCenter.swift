@@ -308,6 +308,8 @@ final class InboxCenter {
             dismissRow(failed.id)
         }
         actions.removeAll { $0.state == .failed && InboxPress.row(of: $0) == row }
+        // A recipe's artifact decided through its proposal (`a<id>` on the wire, `o<id>` drawn) hides with it:
+        // `InboxHiddenRows.isHidden(card:)` resolves the card through its target, feed read or not.
         if InboxPress.hides(request) { hidden.hideOnOK(row) }
     }
 

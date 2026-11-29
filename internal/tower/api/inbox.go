@@ -353,6 +353,12 @@ type Approval struct {
 	// (tools.SlackSendNeedsWorkspace): the phone offers no Approve even
 	// when its display args were clipped. Additive and optional on the wire.
 	NeedsWorkspace bool `json:"needs_workspace,omitempty"`
+	// ActionID is the proposal's agent_actions id on the needs-approval
+	// recipe's artifact (o<id>) that carries it: the card an approval act
+	// names is a<ActionID>, since the tower decides only a<id> cards. 0
+	// (omitted) on a native card, whose own id is a<id>, and from an older
+	// tower; a client then draws no decision on a recipe's card.
+	ActionID int64 `json:"action_id,omitempty"`
 }
 
 // DiffKind is one diff line's kind.

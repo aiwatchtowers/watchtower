@@ -26,7 +26,38 @@ final class InboxApprovalModelTests: XCTestCase {
         XCTAssertEqual(model.approve(requestID: "r1"), ActRequest(
             requestID: "r1", target: "a5", verb: .approval, params: ActParams(approvalVerb: .approve, argsSHA256: "beef")
         ))
-        XCTAssertEqual(model.request(.reject, requestID: "r2").params.argsSHA256, "beef")
+        XCTAssertEqual(model.request(.reject, requestID: "r2")?.params.argsSHA256, "beef")
+    }
+
+    /// The tower decides only a proposal's own card (`a<id>`, `inboxfeed` `KindAction`): the needs-approval
+    /// recipe's artifact (`o<id>`) carrying the proposal names the one Go picked (`Approval.actionID`), never a row
+    /// of its document, so two action refs in either order decide the same proposal.
+    func testRecipeCardDecidesItsPickedProposal() throws {
+        var card = try Fix.approval("o12") { $0.actionID = 9 }
+        card.cardKind = .artifact
+        card.refFacts = [Fix.ref(.action, 7), Fix.ref(.action, 9)]
+        let model = InboxApprovalModel(card: card, platform: .phone, grants: .all)
+        XCTAssertEqual(model.target, "a9")
+        XCTAssertEqual(model.approve(requestID: "r1")?.target, "a9")
+        XCTAssertEqual(model.request(.reject, requestID: "r2")?.target, "a9")
+        card.refFacts.reverse()
+        XCTAssertEqual(InboxApprovalModel(card: card, platform: .phone, grants: .all).target, "a9")
+        XCTAssertEqual(InboxApprovalModel(card: try Fix.approval(), platform: .phone, grants: .all).target, "a5")
+    }
+
+    /// A recipe card from an older tower names no proposal: nothing is offered, since the tower would refuse it.
+    func testRecipeCardWithoutAProposalIDOffersNoDecision() throws {
+        var card = try Fix.approval("o12")
+        card.cardKind = .artifact
+        card.refFacts = [Fix.ref(.action, 7)]
+        let model = InboxApprovalModel(card: card, platform: .phone, grants: .all)
+        XCTAssertNil(model.target)
+        XCTAssertNil(model.approve(requestID: "r1"), "nothing to send")
+        XCTAssertFalse(model.canApprove)
+        XCTAssertFalse(model.canReject)
+        var failed = try Fix.approval("o13") { $0.status = "failed" }
+        failed.cardKind = .artifact
+        XCTAssertFalse(InboxApprovalModel(card: failed, platform: .phone, grants: .all).canRetry)
     }
 
     func testEditIsMacOnly() throws {

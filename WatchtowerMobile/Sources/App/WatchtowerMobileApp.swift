@@ -472,6 +472,8 @@ struct ReadyRootView: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     DemoTourBanner { demoTour.exit() }
                 }
+                // The tour's view settings (the Inbox's folds) live in its own suite, cleared with it.
+                .defaultAppStorage(UserDefaults(suiteName: AppRoot.tourDefaultsSuite) ?? .standard)
         } else {
             AppRootView(root: root)
                 .environment(\.startDemoTour, startTour)

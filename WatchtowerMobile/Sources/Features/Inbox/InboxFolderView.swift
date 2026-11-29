@@ -1,14 +1,17 @@
 import SwiftUI
 import WatchtowerInterface
 
-/// One folder pushed from the root (mockups §1 Owner folder, §3 Needs approval, §6 Empty folder and Older cards):
-/// its subfolders as flat rows, then its cards — under "In this folder" below subfolders, else under the phone's
-/// Needs your decision / Today / Earlier when there is more than one group — and the line counting the cards that
-/// stayed on the Mac. An owner folder with nothing in it says where its cards come from.
+/// One folder pushed on the Inbox stack (`InboxRoute.folder`; mockups §1 Owner folder, §3 Needs approval, §6 Empty
+/// folder and Older cards): the root's list with the folder's filter fixed (Inbox redesign mockup final.html §5) —
+/// its subfolders as flat rows, then Waiting for you, Today and Earlier, and the line counting the cards that
+/// stayed on the Mac; with nothing in it, it says where its cards come from. An approval's row opens its decision
+/// card, as the Mac's list does.
 struct InboxFolderView: View {
     let center: InboxCenter
     let folderID: Int64
     let inputs: InboxInputs
+    @AppStorage(InboxPhoneList.earlierFoldedKey) private var earlierFolded = true
+    @AppStorage(InboxThreadFolds.key) private var threadFolds = ""
 
     var body: some View {
         Group {
@@ -20,6 +23,13 @@ struct InboxFolderView: View {
         }
         .navigationTitle(center.feed?.folders.first { $0.id == folderID }?.title ?? "")
         .navigationBarTitleDisplayMode(.large)
+    }
+
+    /// The list the route draws: the folder's filter, as the root's menu chooses it.
+    static func list(
+        feed: Feed, folderID: Int64, hidden: InboxHiddenRows, now: Date, expanding: Set<String>, earlierFolded: Bool
+    ) -> InboxPhoneList {
+        InboxPhoneList(feed: feed, filter: .folder(folderID), hidden: hidden, now: now, expanding: expanding, earlierFolded: earlierFolded)
     }
 
     @ViewBuilder
@@ -41,17 +51,14 @@ struct InboxFolderView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(subfolders, id: \.folder.id) { InboxFolderLink(row: $0) }
-                    if !subfolders.isEmpty, !model.cards.isEmpty {
-                        SectionHeader(InboxText.inThisFolder)
-                    }
-                    if subfolders.isEmpty, model.sections.count > 1 {
-                        ForEach(model.sections, id: \.title) { section in
-                            SectionHeader(section.title)
-                            InboxCardList(center: center, cards: section.cards, inputs: inputs, showsPreview: true)
-                        }
-                    } else {
-                        InboxCardList(center: center, cards: model.cards, inputs: inputs, showsPreview: true)
-                    }
+                    let list = Self.list(
+                        feed: feed, folderID: folderID, hidden: center.hidden, now: inputs.now,
+                        expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded
+                    )
+                    InboxListView(
+                        center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
+                        showsEmpty: subfolders.isEmpty
+                    )
                     if let older = model.olderLine {
                         InboxFootnote(text: older)
                     }

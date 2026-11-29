@@ -40,7 +40,7 @@ public struct InboxListModel: Equatable, Sendable {
         let scope = InboxListScope(feed.folders, filter: filter)
         title = scope.title
         var byGroup: [CardGroup: [Card]] = [:]
-        for card in feed.cards where !hidden.isHidden(card.id) {
+        for card in feed.cards where !hidden.isHidden(card: card) {
             let card = InboxGrouping.normalized(card, now: now, timeZone: timeZone)
             if scope.lists(card) { byGroup[card.group, default: []].append(card) }
         }
@@ -250,9 +250,8 @@ private struct InboxListScope {
     /// The line for waiting cards the limit cut (`FolderMore` of Limit's
     /// cut, group ""; the Earlier fold never waits) from the listed folders;
     /// under Waiting for me, whose cut cards are not named, a line with no
-    /// count while any shown folder had some cut. On the phone it shows only
-    /// once `HubTransport` reads the folder record's `more_waiting` (Task 13,
-    /// ruling C6); until then the phone's `FolderMore.waiting` is 0.
+    /// count while any shown folder had some cut. The phone's `HubTransport`
+    /// reads it off the folder record's `more_waiting` (ruling C6).
     func cutLine(_ more: [FolderMore]) -> String? {
         let cut = more.filter { $0.group != "earlier" && $0.waiting > 0 }
             .compactMap { entry in tree.drawnID(of: entry.folderID).map { (drawn: $0, waiting: entry.waiting) } }

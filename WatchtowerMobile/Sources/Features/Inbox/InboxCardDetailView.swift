@@ -19,7 +19,7 @@ struct InboxCardDetailView: View {
     @State private var markedRead = false
 
     var body: some View {
-        if let card = center.feed?.cards.first(where: { $0.id == cardID }), !center.hidden.isHidden(cardID) {
+        if let card = center.feed?.cards.first(where: { $0.id == cardID }), !center.hidden.isHidden(card: card) {
             let model = InboxCardModel(
                 card: card, platform: .phone, grants: inputs.grants, blocksReadable: InboxCardDocument.readable(card), now: inputs.now,
                 hidden: center.hidden
@@ -38,8 +38,11 @@ struct InboxCardDetailView: View {
         let header = InboxCardHeader(model, now: inputs.now)
         return ScrollView {
             VStack(alignment: .leading, spacing: Spacing.small) {
-                Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
-                if center.rowState(model.id) == .unknown {
+                // A decision card carries its own context line.
+                if !InboxCardRowModel.isDecision(model.card) {
+                    Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
+                }
+                if Self.showsUnconfirmedBanner(model.card, center.rowState(model.id)) {
                     InboxUnconfirmedCard(center: center, card: model).padding(.horizontal, Spacing.small)
                 }
                 content(model)
@@ -68,8 +71,7 @@ struct InboxCardDetailView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Waiting for me lists rows that are done one by one (mockup §2): no Done for the whole card.
-            if model.card.cardKind == .artifact, !header.showsTitle {
+            if Self.showsArtifactBar(model.card, header: header) {
                 bar(model)
             }
         }
@@ -78,9 +80,26 @@ struct InboxCardDetailView: View {
         }
     }
 
+    /// "Run … now · Didn't confirm" over a card whose own press (Run now) the hub could not confirm. Never over a
+    /// decision card: its press state lives on the proposal it names, and its card shows Didn't confirm with Refresh.
+    static func showsUnconfirmedBanner(_ card: InboxCard, _ state: InboxRowState?) -> Bool {
+        InboxListView.showsUnconfirmed(card, state)
+    }
+
+    /// Dismiss and Done under an artifact: they close the drawn version (`closeOutput`). Waiting for me lists rows
+    /// that are done one by one (mockup §2), and a recipe's artifact carrying a proposal is decided by its decision
+    /// card, never closed: neither has the bar.
+    static func showsArtifactBar(_ card: InboxCard, header: InboxCardHeader) -> Bool {
+        card.cardKind == .artifact && !header.showsTitle && !InboxCardRowModel.isDecision(card)
+    }
+
     @ViewBuilder
     private func content(_ model: InboxCardModel) -> some View {
-        if let banner = model.unsupportedBanner {
+        if InboxCardRowModel.isDecision(model.card) {
+            // An approval or a reminder opened from the list (mockup final.html §5 "Card"): its decision card, with
+            // Approve and Reject (or Done and Snooze) as Needs approval draws them.
+            InboxApprovalCard(center: center, card: model, inputs: inputs).padding(.horizontal, Spacing.small)
+        } else if let banner = model.unsupportedBanner {
             Text(banner)
                 .font(TypeScale.meta)
                 .card()
@@ -268,7 +287,7 @@ struct InboxCardHeader: Equatable {
         let waits = card.refFacts.contains { $0.open && $0.waits }
         showsTitle = (card.pinned && waits) || card.legacy?.kind == .tracks || card.legacy?.kind == .ideas
         if showsTitle {
-            line = InboxCardRowModel(model, now: now, showsPreview: false).meta
+            line = InboxCardRowModel(model, now: now).meta
         } else if let automation = card.automation, let at {
             line = InboxPhoneText.cardHeader(automation: automation.name, run: automation.runID, at: at, living: card.living, now: now)
         } else {

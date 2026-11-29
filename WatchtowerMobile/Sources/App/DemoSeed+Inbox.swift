@@ -76,22 +76,30 @@ extension DemoSeed {
             [
                 card(
                     waitingForMe, rootID, .artifact, "Waiting for me", source: "Waiting for me", at: now.addingTimeInterval(-360),
-                    living: true, unread: true, pinned: true, waiting: waitingRefs.filter(\.waits).count, blocks: waitingBlocks,
+                    living: true, unread: true, pinned: true, waiting: waitingRefs.filter(\.waits).count,
+                    automation: CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 0), blocks: waitingBlocks,
                     refs: waitingRefs
                 ),
                 legacyBrief(now: now),
                 card(
                     tracks, rootID, .legacy, "Track my threads", source: InboxText.withNews(2), at: now.addingTimeInterval(-4_200),
-                    blocks: tracksBlocks, refs: [501, 502, 503].map { ref(.track, $0, waits: false) },
+                    blocks: tracksBlocks, refs: [
+                        ref(.track, 501, waits: false, title: "Budget approval for Q1", subtitle: "Finance asked for the revised numbers by Friday."),
+                        ref(.track, 502, waits: false, title: "Hiring: backend role", subtitle: "Second-round slot moved to Thursday."),
+                        ref(.track, 503, waits: false, title: "Office move", subtitle: "Track")
+                    ],
                     legacy: LegacySection(kind: .tracks, items: [], attention: [], history: [], historyMore: false, dayTitle: "")
                 ),
                 card(
                     ideas, rootID, .legacy, "Idea finder", source: InboxText.toJudge(1), at: now.addingTimeInterval(-4_800),
                     blocks: ideasBlocks,
                     refs: [
-                        ref(.idea, 601, waits: true, ideaKind: "idea", ideaStatus: "proposed"),
-                        ref(.idea, 602, waits: false, ideaKind: "idea", ideaStatus: "active"),
-                        ref(.idea, 603, waits: false, ideaKind: "decision", ideaStatus: "active")
+                        ref(.idea, 601, waits: true, ideaKind: "idea", ideaStatus: "proposed", title: "Self-serve release notes page",
+                            subtitle: "Idea · proposed · from #acme-release"),
+                        ref(.idea, 602, waits: false, ideaKind: "idea", ideaStatus: "active", title: "Shared on-call calendar",
+                            subtitle: "Idea · active"),
+                        ref(.idea, 603, waits: false, ideaKind: "decision", ideaStatus: "active", title: "Keep the old login page until 2.1",
+                            subtitle: "Decision")
                     ],
                     legacy: LegacySection(kind: .ideas, items: [], attention: [], history: [], historyMore: false, dayTitle: "")
                 ),
@@ -121,13 +129,13 @@ extension DemoSeed {
         static let waitingRows = [
             WaitingRow(
                 id: 301, who: "Colleague A · #acme-release", text: "Can you sign off the 2.0 checklist before 15:00? QA is done on our side.",
-                age: "26 h", tone: "warning", trigger: "slack_mention"),
+                age: "26 h", tone: "warning", trigger: "mention"),
             WaitingRow(
                 id: 302, who: "Colleague B · DM", text: "Quick one: are we keeping the old login page after 2.0?", age: "5 h", tone: "neutral",
-                trigger: "slack_dm"),
+                trigger: "dm"),
             WaitingRow(
                 id: 303, who: "ACME-412 · Jira · mentioned you", text: "@owner which build fixed the login loop?", age: "3 h", tone: "neutral",
-                trigger: "jira_mention"),
+                trigger: "jira_comment_mention"),
             WaitingRow(
                 id: 304, who: "partner@example.com · mail", text: "Contract renewal — need your answer this week", age: "1 h", tone: "neutral",
                 trigger: "email_received")
@@ -187,7 +195,7 @@ extension DemoSeed {
             ]
             return card(
                 brief, rootID, .legacy, InboxText.legacyBriefTitle, source: "Plan: 2 of 4 done", at: at(8, 2), unread: true,
-                blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false) },
+                blocks: blocks, refs: plan.map { ref(.planItem, $0.id, waits: false, title: $0.title, subtitle: $0.note) },
                 legacy: LegacySection(
                     kind: .morningBrief, items: items, attention: [], history: [], historyMore: false, dayTitle: "2 meetings · 1 urgent"
                 )
@@ -280,7 +288,7 @@ extension DemoSeed {
                 card(
                     "r104", approvalsID, .reminder, "Answer colleague A about the budget", source: "Reminder", at: now.addingTimeInterval(-3_600),
                     waiting: 1, preview: "Answer colleague A about the budget", link: "https://example.com/acme/thread/budget",
-                    refs: [ref(.reminder, 104, waits: true)]
+                    refs: [ref(.reminder, 104, waits: true, title: "Answer colleague A about the budget", subtitle: "Reminder")]
                 )
             ]
         }
@@ -352,8 +360,9 @@ extension DemoSeed {
             ]
         }
 
-        /// A folder of reports for mockup §6's Didn't confirm and Older cards frames: `more` cards left on the hub.
-        static func reportsFeed(now: Date, more: Int) -> Feed {
+        /// A folder of reports for mockup §6's Didn't confirm and Older cards frames: `more` cards left on the hub,
+        /// `moreWaiting` of them waiting (the folder record's `more_waiting`).
+        static func reportsFeed(now: Date, more: Int, moreWaiting: Int = 0) -> Feed {
             let reports = folder(reportsID, .owner, "Reports", icon: "doc.text", parent: rootID, position: 4, count: 2)
             let monday = Calendar.current.date(byAdding: .day, value: -2, to: now) ?? now
             let cards = [
@@ -368,7 +377,7 @@ extension DemoSeed {
             ]
             return Feed(
                 v: 1, builtAt: stamp(now), folders: [folders()[0], reports], cards: grouped(cards, now: now),
-                more: more > 0 ? [FolderMore(folderID: reportsID, count: more, group: "", waiting: 0)] : nil
+                more: more > 0 ? [FolderMore(folderID: reportsID, count: more, group: "", waiting: moreWaiting)] : nil
             )
         }
 

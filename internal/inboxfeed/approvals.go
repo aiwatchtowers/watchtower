@@ -92,6 +92,9 @@ func (s *snapshot) approvalCard(a approval, folder int64) api.Card {
 		c.Title, c.Unread = approvalTitle(o), true
 		if o.Kind == db.ApprovalKindAction {
 			c.Approval = s.approvalOf(actionRowOfOpen(o))
+			// The picked proposal, never a row of the card's document: the
+			// approval act names a<id> (KindAction).
+			c.Approval.ActionID = o.ID
 		} else {
 			s.recipeReminders[c.ID] = true
 		}

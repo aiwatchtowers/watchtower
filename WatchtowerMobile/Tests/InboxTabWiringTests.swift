@@ -179,7 +179,7 @@ final class InboxTabWiringTests: XCTestCase {
         let with = InboxApprovalModel(card: proposal, platform: .phone, grants: .all, now: now)
         XCTAssertTrue(with.canApprove)
         XCTAssertNil(with.approveNote)
-        XCTAssertEqual(with.approve(requestID: "r").params.argsSHA256, "args-101", "Approve pins the arguments drawn")
+        XCTAssertEqual(with.approve(requestID: "r")?.params.argsSHA256, "args-101", "Approve pins the arguments drawn")
 
         // The card draws without the grant (the disabled line in place of Approve).
         let model = try card(DemoSeed.Inbox.slackProposal, in: center, grants: Grants(permissions: false, typing: false))
