@@ -54,6 +54,7 @@
   - `NowTermRow.open(_ navigation: AppNavigation)` = `navigation.showTowerSettings(hubID: hubID, detail: false)` — a refused Mac's row in the Inbox opens Apps → Settings → Towers (it pushed `NowRoute.macs` on Now's stack before).
   - `LinkHost.openInbox()` (renamed from `openNow`).
   - Now's parts, each a view reading `env` like `NowView` did, none with a stack, a title or a `.refreshable`: `NowTopBlocks(banner: RelayBannerModel?, termRows: [NowTermRow]?, now: Date)` (Relay banner, outbox, background-AI line, term rows; owns the Relay subscription sheet), `NowWaitingCards(now: Date)` (cards and "N more on your tower"), `NowWorkingList(clockOffset: TimeInterval)` (its own 1 s `TimelineView`, the only 1 s tick on the screen), `NowEndedList(now: Date)`, `NextMeetingRow(card:)`.
+  - `enum NowStackScreen: Equatable { case notDelivered, event(String), calendar(CalendarRoute), ask(String), session(String), sessionChat(SessionChatRoute), boardTarget(Int64) }` (the associated id types are those of `AskRoute.id`, `SessionRoute.id`, `BoardTargetRoute.id` — use the real ones if they differ) and `static func NowStackScreen.resolve(_ route: AnyHashable) -> NowStackScreen?` (nil for the Inbox's own routes); `View.nowDestinations(replica:)` registers one `navigationDestination` per route type (`InboxRoute.notDelivered` aside, which the Inbox stack maps), each building its view from `resolve`.
   - `MeetingRecordButton(card: NextMeetingCardModel)` — the one view that calls `env.recorder.recordMeeting(card.meetingEvent)`, disabled unless `env.canStartCapture`; used by `NextMeetingRow` and (Task 2) the Apps card.
   - `enum InboxRootSection: Equatable { case header, nowTop, waiting, working, nextMeeting, ended, inbox }`; `static func InboxRootLayout.sections(hasWorking: Bool, hasMeeting: Bool, hasEnded: Bool) -> [InboxRootSection]`; `static func InboxRootLayout.showsApprovals(_ state: InboxTabState) -> Bool` (true for `.ready` and `.macAway`, false otherwise: no feed, no Needs approval row; the state message replaces only `.inbox`); `static func InboxRootLayout.waitingCount(now: Int, approvals: Int) -> Int`; `static func InboxRootLayout.showsEmptyWaiting(now: Int, approvals: Int) -> Bool`.
   - `InboxRootScreen` draws `ForEach(InboxRootLayout.sections(...))` and nothing outside it, under one 30 s `TimelineView`; `.waiting` = `NowWaitingCards` then, when `showsApprovals(state)`, `InboxApprovalsRow`.
@@ -244,7 +245,7 @@ git commit -m "feat(mobile): compact tab headers — no root titles, one header 
 
 - [ ] **Step 2: Tour frames**
 
-Add the four frames with `IndexRow`s (view, source file, how reached).
+Add the six frames with `IndexRow`s (view, source file, how reached).
 
 - [ ] **Step 3: Verify**
 
