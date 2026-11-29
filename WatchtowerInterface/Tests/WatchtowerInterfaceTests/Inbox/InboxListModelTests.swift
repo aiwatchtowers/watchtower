@@ -261,6 +261,19 @@ final class InboxListModelTests: XCTestCase {
         ])
     }
 
+    /// Needs approval keeps Go's own order, natives above the recipe's cards
+    /// (`approvalCards`, APPROVAL-01): a native due reminder listed before a
+    /// recipe-backed action stays first there; only All partitions.
+    func testNeedsApprovalKeepsTheFeedOrder() throws {
+        var action = try Fix.artifact("o101", folder: 2, unread: true, waiting: 1, group: .waiting)
+        action.automation?.builtinID = "needs-approval"
+        action.approval = try XCTUnwrap(try Fix.approval().approval)
+        let feed = Fix.feed(folders: [Fix.root, Self.approvals], cards: [try Fix.reminder("r1", folder: 2), action])
+        XCTAssertEqual(ids(try model(feed, filter: .needsApproval), .waiting), ["r1", "o101"])
+        XCTAssertEqual(ids(try model(feed, filter: .folder(2)), .waiting), ["r1", "o101"])
+        XCTAssertEqual(ids(try model(feed), .waiting), ["o101", "r1"], "All partitions across folders (P4)")
+    }
+
     /// Go's root order (`TestFeed_RootOrderGroupThenKindThenStamp`: a1, o102,
     /// r1, o1) is kept; the Needs approval recipe's card drawing a due
     /// reminder (an artifact with a reminder ref, no proposal and no kind of

@@ -45,20 +45,26 @@ public struct InboxListModel: Equatable, Sendable {
             if scope.lists(card) { byGroup[card.group, default: []].append(card) }
         }
         groups = [
-            Self.waitingGroup(byGroup[.waiting] ?? [], hidden: hidden, now: now, timeZone: timeZone, expanding: expanding),
+            Self.waitingGroup(
+                byGroup[.waiting] ?? [], ranked: filter == .all, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding
+            ),
             Self.sessionGroup(.today, byGroup[.today] ?? [], now: now, timeZone: timeZone),
             Self.sessionGroup(.earlier, byGroup[.earlier] ?? [], now: now, timeZone: timeZone)
         ].compactMap { $0 }
         waitingMoreLine = platform == .phone ? scope.cutLine(feed.more ?? []) : nil
     }
 
-    /// Approvals, then reminders, then the rest (P4), as a stable partition
-    /// by `InboxCardClass` (Go's `waitingKindRank`), each rank in the feed's
-    /// order. Go ranks waiting cards only within one folder (`sortRoot`) and
-    /// lays the folders out one after another, root first (`compose`), so
-    /// All, which merges folders here, is the only place the ranks can meet.
-    /// A card with waiting ref rows becomes one row per row in its own slot (P3), five at most before its fold unless it is in
-    /// `expanding` (P3a). The count is the rows that wait, folded or not:
+    /// The waiting cards. Under All (`ranked`) they are approvals, then
+    /// reminders, then the rest (P4): a stable partition by `InboxCardClass`
+    /// (Go's `waitingKindRank`), each rank in the feed's order. Go ranks
+    /// waiting cards only within one folder (`sortRoot`) and lays the folders
+    /// out one after another, root first (`compose`), so All, which merges
+    /// folders, is the only place the ranks can meet. Every other filter keeps
+    /// the feed's order: Go leaves Needs approval unranked on purpose, natives
+    /// above the recipe's cards (`approvalCards`, APPROVAL-01), and an owner
+    /// folder or Waiting for me is already in Go's order. A card with waiting
+    /// ref rows becomes one row per row in its own slot (P3), five at most
+    /// before its fold unless it is in `expanding` (P3a). The count is the rows that wait, folded or not:
     /// `Card.waiting` (Go's `waitingRows`, which counts each document row, so
     /// two rows of one record count two). Once one of a card's waiting refs
     /// is hidden on `ok` the client cannot know how many document rows it
@@ -67,6 +73,7 @@ public struct InboxListModel: Equatable, Sendable {
     /// claiming something still waits).
     private static func waitingGroup(
         _ cards: [Card],
+        ranked: Bool,
         hidden: InboxHiddenRows,
         now: Date,
         timeZone: TimeZone,
@@ -75,8 +82,10 @@ public struct InboxListModel: Equatable, Sendable {
         var entries: [InboxListEntry] = []
         var folds: [InboxThreadFold] = []
         var count = 0
-        let ranked = [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
-        for card in ranked {
+        let ordered = ranked
+            ? [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
+            : cards
+        for card in ordered {
             switch InboxCardClass(card) {
             case .approval:
                 entries.append(.approval(card, now: now))
