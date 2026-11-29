@@ -25,6 +25,8 @@ enum InboxFixtures {
         pinned: Bool = false,
         unread: Bool = false,
         living: Bool = false,
+        waiting: Int = 0,
+        group: CardGroup = .today,
         actions: [CardAction] = [],
         refs: [RefFacts] = []
     ) throws -> Card {
@@ -36,6 +38,8 @@ enum InboxFixtures {
         card.pinned = pinned
         card.unread = unread
         card.living = living
+        card.waiting = waiting
+        card.group = group
         card.actions = actions
         card.refFacts = refs
         return card
@@ -49,6 +53,36 @@ enum InboxFixtures {
         var approval = try XCTUnwrap(card.approval)
         edit(&approval)
         card.approval = approval
+        return card
+    }
+
+    /// A due reminder's native card (Go's `reminderCard`), waiting.
+    static func reminder(_ id: String, folder: Int64 = 1, stamp: String = "2026-11-16T16:00:00Z") throws -> Card {
+        var card = try artifact(id, folder: folder, stamp: stamp, unread: true, waiting: 1, group: .waiting, refs: [ref(.reminder, 9)])
+        card.cardKind = .reminder
+        card.title = "Call the contractor"
+        card.sourceLine = "Reminder"
+        card.automation = nil
+        return card
+    }
+
+    /// The golden's legacy card (`tracks`) as `kind`, with `edit`.
+    static func legacy(
+        _ id: String,
+        kind: LegacyKind,
+        stamp: String = "2026-11-16T08:00:00Z",
+        unread: Bool = true,
+        group: CardGroup = .today,
+        edit: (inout Card) -> Void = { _ in }
+    ) throws -> Card {
+        var card = try XCTUnwrap(golden().cards.first { $0.id == "tracks" })
+        card.id = id
+        card.stamp = stamp
+        card.unread = unread
+        card.group = group
+        card.legacy?.kind = kind
+        card.legacy?.items = []
+        edit(&card)
         return card
     }
 
