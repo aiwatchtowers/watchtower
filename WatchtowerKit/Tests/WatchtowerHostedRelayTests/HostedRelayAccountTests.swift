@@ -88,13 +88,16 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
             session: HostedRelaySession(client: phone.client),
             identity: KeychainRelayIdentity(backend: phone.keychain, group: Self.group)
         )
-        // The first caller's register is held at the relay; the others start while it is.
-        let viaAccount = Task { try await phone.account.accountID() }
+        // The first caller's register is held at the relay; the others start while it is. A first caller that ends
+        // before its register reached the relay wakes the wait, so the test fails instead of hanging.
+        let viaAccount = Task {
+            defer { gate.wake() }
+            return try await phone.account.accountID()
+        }
         await gate.untilHeld()
+        XCTAssertEqual(gate.registerRequests, 1, "the first register is held")
         let viaOther = Task { try await other.accountID() }
         let viaTransport = Task { try await phone.client.registerIfNeeded() }
-        for _ in 0..<1_000 { await Task.yield() }
-        XCTAssertEqual(gate.registerRequests, 1, "the others joined the held register")
         gate.release()
 
         let first = try await viaAccount.value
@@ -547,6 +550,7 @@ private final class RegisterGateHTTP: RelayHTTP, @unchecked Sendable {
     private var inner: (any RelayHTTP)?
     private var requests = 0
     private var released = false
+    private var woken = false
     private var held: [CheckedContinuation<Void, Never>] = []
     private var heldWatchers: [CheckedContinuation<Void, Never>] = []
 
@@ -558,16 +562,26 @@ private final class RegisterGateHTTP: RelayHTTP, @unchecked Sendable {
     /// `register` requests that reached the relay.
     var registerRequests: Int { lock.withLock { requests } }
 
-    /// Returns once a register is held.
+    /// Returns once a register is held, or after `wake()`.
     func untilHeld() async {
         await withCheckedContinuation { continuation in
             let now = lock.withLock {
-                if !held.isEmpty { return true }
+                if !held.isEmpty || woken { return true }
                 heldWatchers.append(continuation)
                 return false
             }
             if now { continuation.resume() }
         }
+    }
+
+    /// Ends every `untilHeld` wait, held or not (the first caller ended).
+    func wake() {
+        let watchers = lock.withLock {
+            woken = true
+            defer { heldWatchers = [] }
+            return heldWatchers
+        }
+        watchers.forEach { $0.resume() }
     }
 
     func release() {

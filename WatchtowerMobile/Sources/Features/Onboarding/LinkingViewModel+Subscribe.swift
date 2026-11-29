@@ -37,6 +37,10 @@ final class LinkSubscription {
     var sheetShown = false
     /// The center's answer last handed to `subscriptionMoved`: only a change into paying since it opens the code.
     @ObservationIgnored var lastAnswer: RelayCenterAnswer?
+    /// The center's answer when the current scan began: a refusal compares with it (`retryIfPayingSinceTheScan`).
+    @ObservationIgnored var answerAtScan: RelayCenterAnswer?
+    /// The center followed (`followSubscription`); nil in a dark build.
+    @ObservationIgnored weak var center: RelayAccountCenter?
 }
 
 /// Subscribe on a refusal a Relay subscription lifts (#2488): the screen leads with **Subscribe** while the scanned code
@@ -55,8 +59,27 @@ extension LinkingViewModel {
     /// Follows `center` for the life of the app: its answer now is the baseline, and every change of its purchase or
     /// phase is handed to `subscriptionMoved`. Observation re-arms before the answer is acted on, so no change is missed.
     func followSubscription(_ center: RelayAccountCenter) {
+        subscription.center = center
         subscription.lastAnswer = RelayCenterAnswer(center)
         observe(center)
+    }
+
+    /// A new scan (`open`): the kept code and the sheet go, and the center's answer now is what a refusal of this
+    /// scan compares with.
+    func subscriptionScanStarted() {
+        retryCode = nil
+        subscription.sheetShown = false
+        subscription.answerAtScan = subscription.center.map { RelayCenterAnswer($0) }
+    }
+
+    /// A refusal that kept its code, just shown: when the center turned paying while this scan read the account (a
+    /// purchase that landed during the read, whose move `subscriptionMoved` could not act on), the kept code opens
+    /// again at once. A paying answer older than the scan does not (the read said free); the retry is a new scan whose
+    /// baseline is paying, so it happens at most once per code.
+    func retryIfPayingSinceTheScan() async {
+        guard let center = subscription.center, offersSubscribe(hasAccountCenter: true),
+              RelayCenterAnswer(center).paysNewly(since: subscription.answerAtScan) else { return }
+        await retryFailedCode()
     }
 
     private func observe(_ center: RelayAccountCenter) {

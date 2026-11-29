@@ -111,8 +111,8 @@ final class LinkingViewModel {
     @ObservationIgnored private var relayFarewellResent = false
     /// The relay's account ops (off: never asked); the upgrade from iCloud (`RelayUpgrader`, through `AppRoot`) uses them too.
     @ObservationIgnored let relay: any RelayLinkOps
-    /// The code a failure's Try Again, or its Subscribe once paying, opens again (`LinkFailure.keepsCode`).
-    @ObservationIgnored private(set) var retryCode: URL?
+    /// The code Try Again, or Subscribe once paying, opens again (`LinkFailure.keepsCode`); written by this model only.
+    @ObservationIgnored var retryCode: URL?
     let subscription = LinkSubscription() // Subscribe's sheet and the account center's last answer (#2488)
     /// The code the inline slots screen goes on with after a removal.
     @ObservationIgnored private var slotsCode: RelayCode?
@@ -198,11 +198,11 @@ final class LinkingViewModel {
         }
     }
 
-    /// Closes the scanner, a failure or the Linked screen (not a running
-    /// link).
+    /// Closes the scanner, a failure (its Subscribe sheet with it) or the Linked screen (not a running link).
     func dismiss() {
         guard !isBusy else { return }
         if case .slotsFull = phase { closeSlots() }
+        subscription.sheetShown = false
         phase = .idle
     }
 
@@ -219,7 +219,7 @@ final class LinkingViewModel {
     /// steps 1–5 for the code's hub, added to the linked ones.
     func open(_ url: URL) async {
         guard !isBusy else { return }
-        retryCode = nil
+        subscriptionScanStarted()
         guard let (payload, hubKeys) = readCode(url) else { return }
         // A confirmed Relay link of this hub: one attempt to finish it, whatever the code (its expiry included); no
         // hello, no relay pairing call of the code's own.
@@ -280,6 +280,7 @@ final class LinkingViewModel {
         case let .refuse(failure):
             retryCode = failure.keepsCode ? url : nil
             phase = .failed(failure)
+            await retryIfPayingSinceTheScan()
         case let .relay(mac, authPub):
             // A saved link to this Mac ends only once the pairing slot is open (`connectRelay`): a refused slot, or
             // the slots screen closed without a removal, leaves it as it was.
@@ -1756,6 +1757,7 @@ extension LinkingViewModel {
             let failure = Self.openFailure(error, code: payload)
             retryCode = failure.keepsCode ? payload.url() : nil
             phase = .failed(failure)
+            await retryIfPayingSinceTheScan()
         }
     }
 
@@ -2087,9 +2089,7 @@ extension LinkingViewModel {
         phase = .checking
         await confirmRelay(pending, record: record, slot: slot)
     }
-}
 
-extension LinkingViewModel {
     /// Try Again, or Subscribe once bought: the same code once more (its expiry checked again).
     func retryFailedCode() async {
         guard case .failed = phase, let url = retryCode else { return }

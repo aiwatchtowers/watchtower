@@ -386,3 +386,74 @@ final class RelayLinkSubscribeTests: XCTestCase {
         try await pollBounded({ model.phase == .failed(.macNotOnRelay(macName: "build-box")) }, "\(model.phase)")
     }
 }
+
+extension RelayLinkSubscribeTests {
+    /// A center that pays: this phone registered on `bed` and bought.
+    private func payingCenter(_ bed: AccountBed) async throws -> RelayAccountCenter {
+        let center = bed.makeCenter()
+        center.start()
+        let token = try await bed.register()
+        bed.sell(bed.row(token: token))
+        await center.buy()
+        XCTAssertEqual(center.purchase, .done)
+        return center
+    }
+
+    /// Review round 3: a purchase that lands while the scan reads the account (the read answers "free", stale) opens
+    /// the kept code again at once when the refusal shows: the second read says paying and the phone links.
+    func testAPurchaseDuringTheScansReadOpensTheKeptCodeAtOnce() async throws {
+        let bed = AccountBed()
+        let center = bed.makeCenter()
+        center.start()
+        let model = makeModel()
+        model.followSubscription(center)
+        let payload = code()
+        macLinks(payload)
+        relay.fail("accountState", with: HostedRelayPairing.Refusal.notPaying)
+        relay.park("accountState")
+
+        let scan = Task { await model.open(payload.url()) }
+        try await pollBounded({ self.relay.isParked("accountState") }, "the scan reads the account")
+        let token = try await bed.register()
+        bed.sell(bed.row(token: token))
+        await center.buy()
+        XCTAssertEqual(center.purchase, .done)
+        relay.release("accountState")
+        await scan.value
+
+        XCTAssertEqual(model.phase, .linked(macName: "build-box"))
+        XCTAssertEqual(relay.count("accountState"), 2, "the stale read, then the retry's")
+    }
+
+    /// Review round 3: a center already paying when the scan began, and a read that says free, show the refusal with
+    /// Subscribe and open nothing again (no loop).
+    func testAPayingAnswerOlderThanTheScanOpensNothing() async throws {
+        let bed = AccountBed()
+        let center = try await payingCenter(bed)
+        relay.paying = false
+        let model = makeModel()
+        model.followSubscription(center)
+
+        await model.open(code().url())
+
+        XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")))
+        XCTAssertEqual(relay.count("accountState"), 1)
+        XCTAssertTrue(model.offersSubscribe(hasAccountCenter: true))
+    }
+
+    /// Review round 3: the sheet goes when the refusal is closed and when a new code is opened.
+    func testTheSheetClosesOnDismissAndOnANewScan() async throws {
+        relay.paying = false
+        let model = makeModel()
+        await model.open(code().url())
+        model.subscription.sheetShown = true
+        model.dismiss()
+        XCTAssertFalse(model.subscription.sheetShown, "closed with the refusal")
+
+        await model.open(code().url())
+        model.subscription.sheetShown = true
+        await model.open(code(cloudKit: true).url())
+        XCTAssertFalse(model.subscription.sheetShown, "a new code")
+        XCTAssertEqual(model.phase, .failed(.macOnRelay(macName: "build-box")))
+    }
+}

@@ -257,6 +257,7 @@ final class FakeRelayOps: RelayLinkOps, @unchecked Sendable {
     func phoneDeviceID() throws -> String { Self.phoneID }
 
     func accountState() async throws -> (paying: Bool, macs: [String]) {
+        await waitIfParked("accountState")
         try call("accountState")
         return lock.withLock { (state.paying, state.slots) }
     }
