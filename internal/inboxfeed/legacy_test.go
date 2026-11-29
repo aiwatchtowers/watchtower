@@ -118,6 +118,44 @@ func TestLegacy_NewestDayWhenTodayHasNone(t *testing.T) {
 	}
 }
 
+// Once the newest day is read, it stays the root while older days exist,
+// so its History (unread days included) keeps an entry point; a single
+// read day lists nothing (TestLegacy_OpenDayListedOnlyWithARecord).
+func TestLegacy_ReadNewestDayStaysForItsHistory(t *testing.T) {
+	feed := buildFeed(t, []string{
+		"INSERT INTO briefings (id, user_id, date, created_at) VALUES (1, 'U1', '2026-11-14', '2026-11-14T08:00:00Z')",
+		"INSERT INTO briefings (id, user_id, date, read_at, created_at) VALUES " +
+			"(2, 'U1', '2026-11-15', '2026-11-15T09:00:00Z', '2026-11-15T08:00:00Z')",
+	}, Options{})
+	if got := fmt.Sprint(cardIDs(feed.Cards)); got != "[brief-2026-11-15]" {
+		t.Fatalf("cards %s", got)
+	}
+	c := cardByID(t, feed, "brief-2026-11-15")
+	if c.Unread || len(c.Legacy.History) != 1 || c.Legacy.History[0].Date != "2026-11-14" || !c.Legacy.History[0].Unread {
+		t.Errorf("read newest day %+v history %+v", c, c.Legacy.History)
+	}
+}
+
+// A history day's title counts the plan's time blocks by their kind (ones
+// without a start included, a backlog item with one left out) and the
+// attention items marked high.
+func TestLegacy_HistoryTitleCountsTimeBlocks(t *testing.T) {
+	feed := buildFeed(t, []string{
+		"INSERT INTO briefings (id, user_id, date, read_at, created_at) VALUES (1, 'U1', '2026-11-16', '2026-11-16T09:00:00Z', '2026-11-16T08:00:00Z')",
+		"INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-15', '2026-11-15T07:00:00Z')",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index) " +
+			"VALUES (1, 1, 'timeblock', 'calendar', 'Standup', 'pending', 1)",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index) " +
+			"VALUES (3, 1, 'timeblock', 'calendar', 'Review', 'pending', 3)",
+		"INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, start_time, status, order_index) " +
+			"VALUES (2, 1, 'backlog', 'manual', 'Sign off', '2026-11-15T10:00:00Z', 'pending', 2)",
+	}, Options{})
+	h := cardByID(t, feed, "brief-2026-11-16").Legacy.History
+	if len(h) != 1 || h[0].Title != "2 meetings" {
+		t.Fatalf("history %+v", h)
+	}
+}
+
 // A briefing with no parseable time and no plan is stamped at its date's
 // first instant in the client's zone, never at epoch 0.
 func TestLegacy_HistoryUnparseableTime(t *testing.T) {
@@ -134,6 +172,14 @@ func TestLegacy_HistoryUnparseableTime(t *testing.T) {
 	}, Options{TZ: "Europe/Berlin", Day: "2026-11-14"})
 	if got := cardByID(t, berlin, "brief-2026-11-14").Stamp; got != "2026-11-13T23:00:00Z" {
 		t.Errorf("Berlin's midnight is %s", got)
+	}
+	// America/Santiago skips 2026-09-06 00:00 (the day starts at 01:00,
+	// UTC-3): the stamp is that day's first instant, never 09-05 23:00.
+	santiago := buildFeed(t, []string{
+		"INSERT INTO briefings (id, user_id, date, created_at) VALUES (1, 'U1', '2026-09-06', 'garbage')",
+	}, Options{TZ: "America/Santiago"})
+	if got := cardByID(t, santiago, "brief-2026-09-06").Stamp; got != "2026-09-06T04:00:00Z" {
+		t.Errorf("Santiago's first instant of 2026-09-06 is %s", got)
 	}
 }
 
@@ -159,6 +205,10 @@ func TestLegacy_HistoryBeforePagesWithoutRepeat(t *testing.T) {
 	first := page("")
 	if len(first.History) != 30 || !first.HistoryMore {
 		t.Fatalf("page 1: %d days, more %v", len(first.History), first.HistoryMore)
+	}
+	// A HistoryBefore that is not a date asks for the first page.
+	if bad := page("2026-11-0x"); fmt.Sprint(bad.History) != fmt.Sprint(first.History) || !bad.HistoryMore {
+		t.Errorf("an unparseable HistoryBefore: %d days, more %v", len(bad.History), bad.HistoryMore)
 	}
 	last := first.History[len(first.History)-1].Date
 	second := page(last)
