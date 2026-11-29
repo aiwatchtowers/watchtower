@@ -47,16 +47,34 @@ struct InboxApprovalCard: View {
         if card.card.cardKind == .reminder {
             InboxReminderCard(center: center, card: card, now: now, timeZone: timeZone)
         } else {
-            AgentActionCard(
-                action: ChatAgentAction(inboxCard: card.card),
-                services: Self.services(center: center, card: card.card, grants: grants, hubAway: hubAway, hubName: hubName,
-                                        now: now, host: host),
-                contextLabel: card.sourceLine.isEmpty ? nil : card.sourceLine,
-                offersRetry: card.card.approval?.superseded != true
-            )
-            .environment(\.chatUIStyle, PhoneChatStyle())
-            .environment(\.chatHostText, .phone(hubName))
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                AgentActionCard(
+                    action: ChatAgentAction(inboxCard: card.card),
+                    services: Self.services(center: center, card: card.card, grants: grants, hubAway: hubAway, hubName: hubName,
+                                            now: now, host: host),
+                    contextLabel: card.sourceLine.isEmpty ? nil : card.sourceLine,
+                    offersRetry: card.card.approval?.superseded != true
+                )
+                .environment(\.chatUIStyle, PhoneChatStyle())
+                .environment(\.chatHostText, .phone(hubName))
+                // Didn't confirm (the card's own line) is left only by reading the Inbox again; nothing is re-sent.
+                if Self.offersRefresh(center: center, card: card.card) {
+                    Button(InboxText.refresh) { Task { await center.refresh() } }
+                        .buttonStyle(PhoneArtifactButtonStyle(primary: false))
+                }
+            }
         }
+    }
+
+    /// The row a decision's press state lives on: the proposal `a<id>` the act names (a recipe's artifact is drawn
+    /// as `o<id>`), else the card's id.
+    static func pressRow(_ card: InboxCard) -> String {
+        InboxApprovalModel.target(of: card) ?? card.id
+    }
+
+    /// Refresh under a decision whose press the hub could not confirm.
+    static func offersRefresh(center: InboxCenter, card: InboxCard) -> Bool {
+        center.rowState(pressRow(card)) == .unknown
     }
 
     /// The shared card's services on a Needs approval entry (§12.3): Approve (pinned to the digest drawn) and Reject,
@@ -68,8 +86,11 @@ struct InboxApprovalCard: View {
     ) -> ChatApprovalServices {
         let model = InboxApprovalModel(card: card, platform: .phone, grants: grants, now: now)
         let press: (ApprovalVerb) -> Void = { verb in
+            // A recipe's card from an older tower names no proposal: the tower would refuse it.
+            guard model.target != nil else { return }
             Task { await center.press { model.request(verb, requestID: $0) } }
         }
+        let row = pressRow(card)
         let targetRow = model.targetRow
         return ChatApprovalServices(
             decide: { _, answer in
@@ -81,7 +102,7 @@ struct InboxApprovalCard: View {
                 }
             },
             state: { _ in
-                InboxApprovalState.make(card: card, rowState: center.rowState(model.target), grants: grants, hubAway: hubAway,
+                InboxApprovalState.make(card: card, rowState: center.rowState(row), grants: grants, hubAway: hubAway,
                                         hubName: hubName, now: now, host: host)
             },
             retry: { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } },
@@ -97,7 +118,7 @@ struct InboxApprovalCard: View {
                 InboxTargetRow.view(targetRow, canRetry: grants.permissions, host: host) { press(.retry) }
             },
             resend: { _ in
-                if case let .refused(_, retry)? = center.rowState(model.target) {
+                if case let .refused(_, retry)? = center.rowState(row) {
                     Task { await center.retry(retry) }
                 }
             }

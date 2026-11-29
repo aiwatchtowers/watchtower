@@ -42,7 +42,7 @@ struct InboxCardDetailView: View {
                 if !InboxCardRowModel.isDecision(model.card) {
                     Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
                 }
-                if center.rowState(model.id) == .unknown {
+                if Self.showsUnconfirmedBanner(model.card, center.rowState(model.id)) {
                     InboxUnconfirmedCard(center: center, card: model).padding(.horizontal, Spacing.small)
                 }
                 content(model)
@@ -78,6 +78,12 @@ struct InboxCardDetailView: View {
         .sheet(item: $replying) { row in
             InboxReplySheet(center: center, cardID: model.id, row: row, place: InboxRowDetailModel(row: row, document: document(model)).place)
         }
+    }
+
+    /// "Run … now · Didn't confirm" over a card whose own press (Run now) the hub could not confirm. Never over a
+    /// decision card: its press state lives on the proposal it names, and its card shows Didn't confirm with Refresh.
+    static func showsUnconfirmedBanner(_ card: InboxCard, _ state: InboxRowState?) -> Bool {
+        InboxListView.showsUnconfirmed(card, state)
     }
 
     /// Dismiss and Done under an artifact: they close the drawn version (`closeOutput`). Waiting for me lists rows

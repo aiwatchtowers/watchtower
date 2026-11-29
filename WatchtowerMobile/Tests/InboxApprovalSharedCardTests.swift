@@ -207,18 +207,32 @@ final class InboxApprovalServicesTests: XCTestCase {
         XCTAssertEqual(hub.requests.first?.params.approvalVerb, .retry)
     }
 
-    /// The needs-approval recipe's artifact (`o<id>`) carrying a proposal: the tower decides only `a<id>`, so its
-    /// Approve names the proposal by the card's `action` ref (Reject alike: `InboxApprovalModelTests`).
-    func testRecipeArtifactDecidesItsActionRef() async throws {
-        var seeded = feed
-        let recipe = DemoSeed.Inbox.card(
+    /// The needs-approval recipe's artifact (`o<id>`) carrying proposal 77 (`Approval.actionID`, what Go picked),
+    /// its document listing another action row first.
+    private func recipe(actionID: Int64? = 77) -> InboxCard {
+        var approval = DemoSeed.Inbox.approval("create_jira_issue", "Create a Jira issue", "Checklist link broken", "args-77")
+        approval.actionID = actionID
+        return DemoSeed.Inbox.card(
             "o812", DemoSeed.Inbox.approvalsID, .artifact, "Create a Jira issue", source: "Needs approval", at: now, waiting: 1,
-            refs: [DemoSeed.Inbox.ref(.action, 77, waits: true, title: "ACME · Checklist link broken", subtitle: "from your reaction")],
-            approval: DemoSeed.Inbox.approval("create_jira_issue", "Create a Jira issue", "Checklist link broken", "args-77")
+            refs: [
+                DemoSeed.Inbox.ref(.action, 99, waits: true, title: "Another proposal", subtitle: ""),
+                DemoSeed.Inbox.ref(.action, 77, waits: true, title: "ACME · Checklist link broken", subtitle: "from your reaction")
+            ],
+            approval: approval
         )
-        seeded.cards.append(recipe)
+    }
+
+    private func center(with card: InboxCard) async throws -> (FakeInboxHub, InboxCenter) {
+        var seeded = feed
+        seeded.cards.append(card)
         let hub = FakeInboxHub(feed: seeded)
-        let center = try await startedInboxCenter(hub)
+        return (hub, try await startedInboxCenter(hub))
+    }
+
+    /// The tower decides only `a<id>`: the recipe's card names the proposal Go picked, never a row of its document.
+    /// On `ok` both the proposal and the drawn card hide, so the row leaves the list and its buttons do not return.
+    func testRecipeArtifactDecidesItsPickedProposalAndHidesOnOK() async throws {
+        let (hub, center) = try await center(with: recipe())
         let (services, action) = try services(center, "o812")
         XCTAssertEqual(action.id, 77)
         services.decide(action, .approve(patch: nil))
@@ -226,6 +240,42 @@ final class InboxApprovalServicesTests: XCTestCase {
         XCTAssertEqual(hub.requests.first?.target, "a77")
         XCTAssertEqual(hub.requests.first?.verb, .approval)
         XCTAssertEqual(hub.requests.first?.params.argsSHA256, "args-77")
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        try await pollBounded({ center.hidden.isHidden("o812") }, "the drawn card hides on ok")
+        XCTAssertTrue(center.hidden.isHidden("a77"))
+        let feed = try XCTUnwrap(center.feed)
+        let list = InboxPhoneList(feed: feed, filter: .all, hidden: center.hidden, now: now, expanding: [], earlierFolded: false)
+        XCTAssertFalse(list.sections.flatMap(\.items).contains { $0.id == "o812" }, "the list no longer draws it")
+    }
+
+    /// A recipe's card from an older tower names no proposal: no buttons, and nothing is ever sent.
+    func testRecipeArtifactWithoutAProposalIDOffersNoDecision() async throws {
+        let card = recipe(actionID: nil)
+        let state = InboxApprovalState.make(card: card, rowState: nil, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        XCTAssertFalse(state.showsButtons)
+        let (hub, center) = try await center(with: card)
+        let (services, action) = try services(center, "o812")
+        services.decide(action, .approve(patch: nil))
+        services.decide(action, .reject)
+        await center.refresh()
+        XCTAssertEqual(hub.requests.count, 0)
+    }
+
+    /// An approval whose press came back unknown, native and recipe: the card screen draws no "Run … now" banner,
+    /// the decision card offers Refresh, and Refresh clears it.
+    func testUnknownDecisionOffersRefreshNotRunNow() async throws {
+        for card in [try XCTUnwrap(feed.cards.first { $0.id == DemoSeed.Inbox.slackProposal }), recipe()] {
+            let (hub, center) = try await center(with: card)
+            let (services, action) = try services(center, card.id)
+            services.decide(action, .approve(patch: nil))
+            try await pollBounded({ hub.requests.count == 1 }, "Approve queued")
+            hub.transport.settle(actionID: "act-1", .unknown)
+            try await pollBounded({ InboxApprovalCard.offersRefresh(center: center, card: card) }, "\(card.id): Didn't confirm")
+            XCTAssertFalse(InboxCardDetailView.showsUnconfirmedBanner(card, center.rowState(card.id)), card.id)
+            XCTAssertFalse(InboxCardDetailView.showsUnconfirmedBanner(card, .unknown), "\(card.id): never Run now on a decision")
+            await center.refresh()
+            XCTAssertFalse(InboxApprovalCard.offersRefresh(center: center, card: card), "\(card.id): Refresh clears it")
+        }
     }
 
     func testApproveAndRejectPinTheArgsAndRejectNeedsNoGrant() async throws {

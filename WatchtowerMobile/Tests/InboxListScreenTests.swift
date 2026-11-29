@@ -155,6 +155,42 @@ final class InboxListScreenTests: XCTestCase {
         XCTAssertFalse(InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now).items.contains { $0.filter == .needsApproval })
     }
 
+    /// Needs approval stays on the menu while the hub's limit cut every one of its cards (`FolderMore.count`).
+    func testNeedsApprovalStaysWhenEveryCardIsCut() throws {
+        var feed = Seed.feed(now: now)
+        feed.cards.removeAll { $0.folderID == Seed.approvalsID }
+        feed.folders = feed.folders.map { folder in
+            var folder = folder
+            if folder.id == Seed.approvalsID { (folder.count, folder.waiting) = (0, 0) }
+            return folder
+        }
+        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 3, group: "", waiting: 0)]
+        let entry = try XCTUnwrap(InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now).items.first { $0.filter == .needsApproval })
+        XCTAssertEqual(entry.number, 0)
+    }
+
+    /// A failed idea verdict offers its named Retry in the row screen's bar; a verdict on its way is off, not gone.
+    func testIdeaVerdictRetryAndBusyInTheRowScreen() throws {
+        let feed = Seed.feed(now: now)
+        let ideas = try XCTUnwrap(feed.cards.first { $0.id == Seed.ideas })
+        let model = InboxCardModel(card: ideas, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let approve = ActRequest(
+            requestID: "r1", target: Seed.ideas, verb: .ref, params: ActParams(refKind: .idea, refID: 601, refVerb: .approve)
+        )
+        func state(_ row: InboxRowState) -> PhoneRefRowActions {
+            let center = InboxCenter.detached()
+            center.showForTour(feed: feed, rows: ["idea:601": row])
+            return InboxRefRowActions(center: center, card: model, now: now, onReply: { _ in }, openURL: { _ in })(
+                ArtifactRef(kind: .idea, id: 601)
+            )
+        }
+        let refused = state(.refused("The idea changed on the Mac.", .resend(approve, dismiss: nil)))
+        XCTAssertEqual(InboxRowDetailView.retryTitle(refused)?.hasPrefix(InboxText.retry), true, "a named Retry")
+        let busy = InboxRowDetailView.verdicts(state(.busy(approve)))
+        XCTAssertEqual(busy.count, 3, "the verdicts stay drawn")
+        XCTAssertTrue(busy.allSatisfy { !$0.enabled }, "and are off while the press is on its way")
+    }
+
     /// All's number is the tab badge: the hub's limit kept 300 of 301 waiting cards, and All still says 301, with
     /// the "1 more waiting" line under the 300 rows.
     func testAllNumberIsTheBadgeWithTheHubsCut() throws {
@@ -216,7 +252,6 @@ final class InboxListScreenTests: XCTestCase {
         let roundup = try XCTUnwrap(Seed.feed(now: now).cards.first { $0.id == Seed.roundup })
         let plain = InboxCardModel(card: roundup, platform: .phone, grants: .all, blocksReadable: true, now: now)
         XCTAssertTrue(InboxCardDetailView.showsArtifactBar(roundup, header: InboxCardHeader(plain, now: now)))
-        XCTAssertEqual(InboxApprovalModel.target(of: recipe), "a77")
     }
 
     /// An idea the list reads "Approve, not now or reject" opens its row screen with those verdicts in the bar.

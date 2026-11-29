@@ -355,7 +355,9 @@ struct InboxListView: View {
 
     @ViewBuilder
     private func row(_ row: InboxPhoneRow) -> some View {
-        if case let .card(id) = row.route, let card = model(id), Self.showsUnconfirmed(card.card, center.rowState(id)) {
+        // The cheap check first: a card model is built only for a row whose press is unknown.
+        if case let .card(id) = row.route, center.rowState(id) == .unknown, let card = model(id),
+           Self.showsUnconfirmed(card.card, .unknown) {
             InboxUnconfirmedCard(center: center, card: card, framed: false)
         } else {
             NavigationLink(value: row.route) {

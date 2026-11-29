@@ -2574,7 +2574,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "action_id": 1
           }
         },
         {
@@ -17088,7 +17089,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "action_id": 2
           }
         }
       ]
@@ -17662,7 +17664,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "action_id": 1
           }
         }
       ]
@@ -17863,7 +17866,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "action_id": 1
           }
         }
       ]

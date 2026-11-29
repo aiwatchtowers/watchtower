@@ -24,6 +24,10 @@ enum InboxApprovalState {
         case .dismiss where !grants.permissions: ChatText.dismissElsewhere(host)
         default: nil
         }
+        if model.target == nil {
+            // A recipe's card from an older tower names no proposal to decide: no buttons, decide on the tower.
+            return ChatApprovalState(showsButtons: false, canAnswer: false, line: ChatText.approveElsewhere(host))
+        }
         switch rowState {
         case let .busy(request)?:
             let line = hubAway ? InboxPhoneText.waitingToSendLine(hub: hubName) : InboxPhoneText.busyLine(for: request)
@@ -95,8 +99,8 @@ extension ChatAgentAction {
     init(inboxCard card: InboxCard) {
         let approval = card.approval
         self.init(
-            // The proposal's own id: `a<id>`, or a recipe artifact's `action` ref.
-            id: Int64(InboxApprovalModel.target(of: card).dropFirst()) ?? 0,
+            // The proposal's own id: `a<id>`, or the one a recipe's artifact names (`Approval.actionID`).
+            id: InboxApprovalModel.target(of: card).flatMap { Int64($0.dropFirst()) } ?? 0,
             tool: approval?.tool ?? "",
             external: approval?.external ?? false,
             argsJSON: approval?.argsDisplay ?? "",

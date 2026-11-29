@@ -207,7 +207,7 @@ struct InboxFilterMenu: Equatable {
 
     /// All's number is the tab badge (the shown folders' Go `waiting`, the cards the hub's limit cut included);
     /// Waiting for me's, the waiting rows it lists. Needs approval stays while its folder holds anything, settled
-    /// rows included (APPROVAL-01), with 0 once nothing waits.
+    /// rows included (APPROVAL-01) and cards the hub's limit cut, with 0 once nothing waits.
     init(feed: Feed, hidden: InboxHiddenRows, now: Date) {
         // The Mac's rows: the phone's root drops Needs approval at count 0, which counts no settled row.
         let root = InboxRootModel(feed: feed, platform: .mac)
@@ -218,7 +218,8 @@ struct InboxFilterMenu: Equatable {
             Item(filter: .all, title: InboxText.filterAll, symbol: "tray", number: all, waits: all > 0, depth: 0)
         ]
         if let approvals = root.rows.first(where: { $0.folder.kind == .approvals }),
-           approvals.count >= 1 || feed.cards.contains(where: { $0.folderID == approvals.folder.id }) {
+           approvals.count >= 1 || feed.cards.contains(where: { $0.folderID == approvals.folder.id })
+            || (feed.more ?? []).contains(where: { $0.folderID == approvals.folder.id && $0.count >= 1 }) {
             items.append(Self.item(approvals, filter: .needsApproval, symbol: "checkmark.circle"))
         }
         items.append(Item(filter: .waitingForMe, title: InboxText.waitingForMe, symbol: "quote.bubble", number: mine, waits: mine > 0, depth: 0))

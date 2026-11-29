@@ -242,6 +242,7 @@ public struct Approval: Codable, Hashable, Sendable {
     public var argsComplete: Bool?
     public var external: Bool?
     public var needsWorkspace: Bool?
+    public var actionID: Int64?
 
     public init(
         tool: String,
@@ -264,7 +265,8 @@ public struct Approval: Codable, Hashable, Sendable {
         argsDisplay: String? = nil,
         argsComplete: Bool? = nil,
         external: Bool? = nil,
-        needsWorkspace: Bool? = nil
+        needsWorkspace: Bool? = nil,
+        actionID: Int64? = nil
     ) {
         self.tool = tool
         self.title = title
@@ -287,6 +289,7 @@ public struct Approval: Codable, Hashable, Sendable {
         self.argsComplete = argsComplete
         self.external = external
         self.needsWorkspace = needsWorkspace
+        self.actionID = actionID
     }
 
     enum CodingKeys: String, CodingKey {
@@ -311,6 +314,7 @@ public struct Approval: Codable, Hashable, Sendable {
         case argsComplete = "args_complete"
         case external
         case needsWorkspace = "needs_workspace"
+        case actionID = "action_id"
     }
 
     public init(from decoder: Decoder) throws {
@@ -336,6 +340,7 @@ public struct Approval: Codable, Hashable, Sendable {
         self.argsComplete = try container.decodeIfPresent(Bool.self, forKey: .argsComplete)
         self.external = try container.decodeIfPresent(Bool.self, forKey: .external)
         self.needsWorkspace = try container.decodeIfPresent(Bool.self, forKey: .needsWorkspace)
+        self.actionID = try container.decodeIfPresent(Int64.self, forKey: .actionID)
     }
 }
 

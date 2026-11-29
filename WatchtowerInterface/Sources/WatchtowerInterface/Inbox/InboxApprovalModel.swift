@@ -17,10 +17,11 @@ public struct InboxApprovalModel: Equatable, Sendable {
     public let cardID: String
     /// What an `approval` act names: the proposal's own card `a<id>` (the
     /// tower decides only `a<id>`, `inboxfeed` `KindAction`). A recipe's
-    /// artifact carrying the proposal (`o<id>`) names it by its `action` ref,
-    /// as the Mac's `ActionStripViewModel.decide` does; the card's id only
-    /// when it carries none.
-    public let target: String
+    /// artifact carrying the proposal (`o<id>`) names it by the id Go picked
+    /// (`Approval.actionID`), never by a row of its document. nil when an
+    /// older tower sent none: nothing can be decided here, so no decision is
+    /// offered (`canApprove`, `canReject`, `canRetry` are false).
+    public let target: String?
     public let approval: Approval?
     public let canApprove: Bool
     /// Why Approve is not offered on the phone: "Approve on the Mac" without
@@ -43,7 +44,8 @@ public struct InboxApprovalModel: Equatable, Sendable {
         let failed = status == "failed"
         let mayDecide = platform == .mac || grants.permissions
         let draftOnMac = platform == .phone && card.approval?.tool == "save_automation"
-        canApprove = pending && mayDecide && !draftOnMac
+        let decidable = target != nil
+        canApprove = pending && mayDecide && !draftOnMac && decidable
         if !pending || platform == .mac {
             approveNote = nil
         } else if draftOnMac {
@@ -51,18 +53,18 @@ public struct InboxApprovalModel: Equatable, Sendable {
         } else {
             approveNote = grants.permissions ? nil : TowerText.approveOnTheMac
         }
-        canReject = pending
-        canRetry = failed && mayDecide && card.approval?.superseded != true
+        canReject = pending && decidable
+        canRetry = failed && mayDecide && card.approval?.superseded != true && decidable
         let editable = card.approval?.editOnMac == true && pending
         canEdit = editable && platform == .mac
         editNote = editable && platform == .phone ? TowerText.editOnYourMac : nil
         targetRow = Self.targetRow(card.approval, status: status, now: now)
     }
 
-    /// `target` of `card`.
-    public static func target(of card: Card) -> String {
+    /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
+    public static func target(of card: Card) -> String? {
         guard card.cardKind != .approvalNative else { return card.id }
-        return card.refFacts.first { $0.kind == .action }.map { "a\($0.id)" } ?? card.id
+        return card.approval?.actionID.flatMap { $0 > 0 ? "a\($0)" : nil }
     }
 
     /// Approve, pinned to the arguments drawn.
@@ -70,11 +72,13 @@ public struct InboxApprovalModel: Equatable, Sendable {
         request(.approve, requestID: requestID)
     }
 
-    /// An approval verb, pinned to the arguments drawn.
+    /// An approval verb, pinned to the arguments drawn. Only sent while
+    /// `target` is known (the `can…` flags); the card's id otherwise, which
+    /// the tower refuses.
     public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest {
         ActRequest(
             requestID: requestID,
-            target: target,
+            target: target ?? cardID,
             verb: .approval,
             params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
         )
