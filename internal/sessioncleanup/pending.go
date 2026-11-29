@@ -1,20 +1,17 @@
 package sessioncleanup
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"watchtower/internal/fsutil"
 	"watchtower/internal/workbenchcheck"
@@ -354,11 +351,11 @@ func catchPendingIdentity(ctx context.Context, b *builder, br branchRef) (string
 
 // exactTip is the commit refs/heads/<name> points at (repository-wide
 // reads: pinned in the repository pass). found false only when the ref is
-// not there by two accounts: `show-ref --verify` exits 1, and neither a
-// loose ref file nor a packed-refs line names it (refAbsent). Anything
-// else — git failing (exit 128 included), a ref file git ignores as
-// broken, a ref that is there but whose commit cannot be read — is an
-// error: no verdict, the entry stays.
+// not there by two accounts of git's: `show-ref --verify` exits 1, and
+// `for-each-ref` lists no ref of exactly that name (refAbsent). Anything
+// else — git failing (exit 128 included), the two disagreeing, a ref that
+// is there but whose commit cannot be read — is an error: no verdict, the
+// entry stays.
 func (r *repoState) exactTip(ctx context.Context, name string) (string, bool, error) {
 	ref := "refs/heads/" + name
 	_, code, err := r.git.exitCode(ctx, r.folder, "show-ref", "--verify", "--quiet", ref)
@@ -366,7 +363,7 @@ func (r *repoState) exactTip(ctx context.Context, name string) (string, bool, er
 	case err != nil:
 		return "", false, fmt.Errorf("reading the branch %s: %w", name, err)
 	case code != 0:
-		absent, err := r.refAbsent(ref)
+		absent, err := r.refAbsent(ctx, ref)
 		if err == nil && !absent {
 			err = errors.New("git does not read it, yet the ref is there")
 		}
@@ -385,53 +382,23 @@ func (r *repoState) exactTip(ctx context.Context, name string) (string, bool, er
 	return strings.TrimRight(string(out), "\n"), true, nil
 }
 
-// packedRefsMax bounds the packed-refs read of refAbsent.
-const packedRefsMax = 64 << 20
-
-// refAbsent: ref has no loose file under the common dir and no line in
-// its packed-refs, read without following a symlink, never blocking and
-// bounded. A reftable repository, or a read that fails, cannot say: an
-// error.
-func (r *repoState) refAbsent(ref string) (bool, error) {
-	if _, err := os.Lstat(filepath.Join(r.commonDir, "reftable")); err == nil {
-		return false, errors.New("a reftable repository: its refs cannot be read here")
+// refAbsent: git lists no ref named exactly ref (`for-each-ref`, a
+// repository-wide read: pinned in the repository pass), so any ref backend
+// answers and a branch and a ref under it (topic, topic/next) are told
+// apart. A non-zero exit cannot say: an error. A loose ref git ignores as
+// broken reads as absent, as it does to git itself.
+func (r *repoState) refAbsent(ctx context.Context, ref string) (bool, error) {
+	out, code, err := r.git.exitCode(ctx, r.folder, "for-each-ref", "--format=%(refname)", ref)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("git for-each-ref exited %d", code)
 	}
-	switch _, err := os.Lstat(filepath.Join(r.commonDir, filepath.FromSlash(ref))); {
-	case err == nil:
-		return false, nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return false, err //nolint:wrapcheck // exactTip names the branch
-	}
-	path := filepath.Join(r.commonDir, "packed-refs")
-	lfi, err := os.Lstat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return true, nil
-	case err != nil:
-		return false, err //nolint:wrapcheck // exactTip names the branch
-	case !lfi.Mode().IsRegular():
-		return false, fmt.Errorf("%s: %w", path, errNotSmallRegular)
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return false, err //nolint:wrapcheck // exactTip names the branch
+		return false, err
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(io.LimitReader(f, packedRefsMax+1))
-	sc.Buffer(make([]byte, 64<<10), 64<<10)
-	read := 0
-	for sc.Scan() {
-		line := sc.Text()
-		read += len(line) + 1
-		if !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "^") && strings.HasSuffix(line, " "+ref) {
+	for line := range strings.Lines(string(out)) {
+		if strings.TrimSuffix(line, "\n") == ref {
 			return false, nil
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return false, err //nolint:wrapcheck // exactTip names the branch
-	}
-	if read > packedRefsMax {
-		return false, fmt.Errorf("%s is over %d bytes", path, packedRefsMax)
 	}
 	return true, nil
 }

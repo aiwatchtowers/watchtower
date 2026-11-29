@@ -125,6 +125,12 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 				errRepositoryMoved, strings.Join(replaced, ", "))
 		}
 		r.scope.locked = slices.DeleteFunc(r.scope.locked, func(k string) bool { return slices.Contains(replaced, k) })
+		// Its folders are left out before anything reads the replacement.
+		for f, k := range r.scope.keyOf {
+			if slices.Contains(replaced, k) {
+				r.scope.unlocked[f] = fmt.Sprintf("%s: its repository %s was replaced while waiting for the lock, not cleaned up", f, k)
+			}
+		}
 	}
 	// Undo an unlock an interrupted apply left (#2402 §3), under the
 	// repository locks taken above, before any fact is loaded.

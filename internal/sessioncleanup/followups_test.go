@@ -483,7 +483,11 @@ func TestSweep_FolderSwappedForAnotherSweptRepositorysWorktreeIsSkipped(t *testi
 	if out := gitIn(t, other, "for-each-ref", "--format=%(refname)", "refs/heads/feat/x"); out == "" {
 		t.Fatal("the other repository's branch went through the first folder's key")
 	}
-	if !slices.ContainsFunc(res.Notes, func(n string) bool { return strings.Contains(n, "locked as") }) {
+	// Since fix round 5 the replaced directory is caught right after the
+	// locks (was replaced while waiting), before its repository is read.
+	if !slices.ContainsFunc(res.Notes, func(n string) bool {
+		return strings.Contains(n, f.repo+": ") && strings.Contains(n, "not cleaned up")
+	}) {
 		t.Fatalf("notes %q", res.Notes)
 	}
 }
@@ -838,6 +842,11 @@ func TestRepoPass_CheckoutReplacedAfterDiscoveryDeletesNothing(t *testing.T) {
 			gitIn(t, other, "worktree", "remove", wt)
 			tip := gitIn(t, other, "rev-parse", "refs/heads/feat/x")
 			a.setPending(pendingEntry{Branch: "feat/x", Tip: tip, Root: wt})
+			// A registered worktree of the replacement with an unlock marker:
+			// no hold may restore it there.
+			wy := filepath.Join(a.base, "wt-y")
+			gitIn(t, other, "worktree", "add", "-q", "-b", "feat/y", wy, "main")
+			writeFile(t, filepath.Join(adminOf(t, wy), unlockMarker), planReason)
 			g := &dirLog{}
 			a.git = g
 			swapped := -1
@@ -866,6 +875,10 @@ func TestRepoPass_CheckoutReplacedAfterDiscoveryDeletesNothing(t *testing.T) {
 					strings.Contains(op, "worktree lock") {
 					t.Fatalf("wrote in the replacement: %s", op)
 				}
+			}
+			admin := filepath.Join(a.repo, ".git", "worktrees", "wt-y")
+			if !exists(filepath.Join(admin, unlockMarker)) || exists(filepath.Join(admin, lockFile)) {
+				t.Fatal("the replacement's unlock marker was restored")
 			}
 		})
 	}
@@ -902,10 +915,12 @@ func TestApply_ReplacedRepositoryIsNotRestored(t *testing.T) {
 	}
 }
 
-// TestPending_UnconfirmedAbsenceKeepsTheEntry (#2414 fix round 4): a
-// branch git ignores as broken (a malformed loose ref) is not confirmed
-// absent, and a show-ref that fails (exit 128) says nothing: the entry
-// stays either way.
+// TestPending_UnconfirmedAbsenceKeepsTheEntry (#2414 fix rounds 4–5):
+// absence is git's word twice over (show-ref exits 1, for-each-ref lists
+// no such ref). A show-ref that fails (exit 128), or a for-each-ref that
+// does, says nothing: the entry stays. A loose ref git itself ignores as
+// broken is absent to git (fix round 5 replaced the file probing): the
+// entry settles, the file is left alone.
 func TestPending_UnconfirmedAbsenceKeepsTheEntry(t *testing.T) {
 	t.Parallel()
 	t.Run("malformed loose ref", func(t *testing.T) {
@@ -916,7 +931,19 @@ func TestPending_UnconfirmedAbsenceKeepsTheEntry(t *testing.T) {
 		if _, err := a.run(time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(a.pendingNames(), []string{"broken"}) || !exists(filepath.Join(a.repo, ".git", "refs", "heads", "broken")) {
+		if len(a.pendingNames()) != 0 || !exists(filepath.Join(a.repo, ".git", "refs", "heads", "broken")) {
+			t.Fatalf("pending %v", a.pendingNames())
+		}
+	})
+	t.Run("for-each-ref fails", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		a.setPending(pendingEntry{Branch: "gone-branch", Tip: strings.Repeat("a", 40), Root: filepath.Join(a.base, "gone")})
+		a.git = &failExactListing{}
+		if _, err := a.run(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(a.pendingNames(), []string{"gone-branch"}) {
 			t.Fatalf("pending %v", a.pendingNames())
 		}
 	})
@@ -934,4 +961,114 @@ func TestPending_UnconfirmedAbsenceKeepsTheEntry(t *testing.T) {
 			t.Fatalf("pending %v", a.pendingNames())
 		}
 	})
+}
+
+// failExactListing is the real git whose `for-each-ref` of one exact
+// branch ref fails (the absence check), every other run as usual.
+type failExactListing struct{ SystemGit }
+
+func (g *failExactListing) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
+	if len(args) == 3 && args[0] == "for-each-ref" && strings.HasPrefix(args[2], "refs/heads/") {
+		return nil, 128, &GitError{Args: args, Code: 128, Stderr: "fatal: injected failure"}
+	}
+	return g.SystemGit.RunGit(ctx, dir, bin, args...)
+}
+
+// TestPending_NamespaceReuseAndCrashSettle (#2414 fix round 5): an entry
+// whose branch is gone settles even when the ref namespace was reused — a
+// branch under it (topic → topic/next) or the reverse — and after a crash
+// right after its delete; no entry is stuck, so the file cannot grow until
+// it refuses every removal.
+func TestPending_NamespaceReuseAndCrashSettle(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ recorded, after string }{
+		"topic then topic/next":  {"topic", "topic/next"},
+		"topic/next then topic":  {"topic/next", "topic"},
+		"crash after the delete": {"topic", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newRepoPassFixture(t)
+			gitIn(t, a.repo, "branch", c.recorded, "main")
+			a.setPending(pendingEntry{Branch: c.recorded, Tip: gitIn(t, a.repo, "rev-parse", "main"),
+				Root: filepath.Join(a.base, "gone")})
+			gitIn(t, a.repo, "branch", "-D", c.recorded)
+			if c.after != "" {
+				gitIn(t, a.repo, "branch", c.after, "main")
+			}
+			if _, err := a.run(time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if got := a.pendingNames(); len(got) != 0 {
+				t.Fatalf("pending %v: a gone branch's entry is stuck", got)
+			}
+			if c.after != "" && !a.branchExists(c.after) {
+				t.Fatalf("%s went", c.after)
+			}
+		})
+	}
+}
+
+// TestSweep_ReplacedRepositoryOfSeveralIsNeverRead (#2414 fix round 5): in
+// a sweep of two folders, the repository of one replaced at its path
+// during the wait is left out with a note before anything reads it; the
+// other folder is evaluated.
+func TestSweep_ReplacedRepositoryOfSeveralIsNeverRead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other, third := f.otherRepo("other"), f.otherRepo("third")
+	f.store.bench = []string{f.repo, other}
+	g := &dirLog{}
+	f.git = g
+	swapped := -1
+	var once sync.Once
+	d := f.deps()
+	d.Lock = func(context.Context, string) (func(), error) {
+		once.Do(func() {
+			if err := os.Rename(other, filepath.Join(f.base, "other-aside")); err != nil {
+				t.Error(err)
+			}
+			if err := os.Rename(third, other); err != nil {
+				t.Error(err)
+			}
+			swapped = len(g.list())
+		})
+		return func() {}, nil
+	}
+	res, err := Apply(context.Background(), d, Request{Sweep: true, WorkbenchID: testWorkbench}, []string{"worktree:/none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Notes, func(n string) bool { return strings.Contains(n, "was replaced while waiting") }) {
+		t.Fatalf("notes %q", res.Notes)
+	}
+	for _, op := range g.list()[swapped:] {
+		if strings.HasPrefix(op, other+":") {
+			t.Fatalf("read the replacement: %s", op)
+		}
+	}
+}
+
+// TestPending_TipReadCutByTheBudgetIsTheStop (#2414 fix round 5): a
+// pending branch whose exact read fails because the pass's ctx ran out is
+// marked as the stop, so the repository's pass does not count it as a
+// failure.
+func TestPending_TipReadCutByTheBudgetIsTheStop(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	gitIn(t, a.repo, "branch", "topic", "main")
+	e := pendingEntry{Branch: "topic", Tip: gitIn(t, a.repo, "rev-parse", "main"), Root: filepath.Join(a.base, "gone")}
+	r := Request{Sweep: true, WorkbenchID: testWorkbench, repoPass: true, folder: a.repo, allOwners: true,
+		onlyRoots: map[string]bool{}, pendingBranches: map[string]pendingEntry{e.Branch: e}}
+	b, err := newBuilder(context.Background(), a.deps(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.checkedOutIn, b.checkedOutStaying = map[string]string{}, map[string]string{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	items := b.branchItems(ctx, nil)
+	if len(items) != 1 || items[0].Reason != ReasonCheckFailed || !items[0].stopped || passFailure(items) != "" {
+		t.Fatalf("items %+v, failure %q", items, passFailure(items))
+	}
 }

@@ -868,9 +868,11 @@ func (b *builder) branchItems(ctx context.Context, worktreeItems []Item) []Item 
 			// never because a listing missed it (#2414 fix round 4).
 			var err error
 			if sha, ok, err = b.repo.exactTip(ctx, name); err != nil {
-				items = append(items, Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name,
-					Action: ActionKeep, Reason: ReasonCheckFailed, Detail: err.Error()})
-				b.report.checked(items[len(items)-1])
+				it := Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name,
+					Action: ActionKeep, Reason: ReasonCheckFailed, Detail: err.Error()}
+				markFailure(ctx, &it) // a budget run out here is the stop, not a failure
+				items = append(items, it)
+				b.report.checked(it)
 				continue
 			}
 		}
