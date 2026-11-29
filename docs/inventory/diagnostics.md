@@ -10,7 +10,7 @@
 > test or remove a contract must be raised as a question before touching
 > code.
 
-**Module:** `cmd/diagnostics.go`, `internal/diagnostics/`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ReportProblem/`
+**Module:** `cmd/diagnostics.go`, `internal/diagnostics/`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ReportProblem/`, `WatchtowerDesktop/Sources/Views/ReportProblem/`, `WatchtowerDesktop/Sources/App/AppState+ReportProblem.swift`
 **Last full audit:** 2026-11-11
 
 ## DIAG-01 — The diagnostics carry kinds, counts, states and error classes only
