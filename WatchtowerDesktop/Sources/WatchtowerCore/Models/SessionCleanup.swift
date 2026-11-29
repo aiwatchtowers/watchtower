@@ -197,14 +197,18 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
         return parts.count == 3 ? String(parts[2]) : ""
     }
 
-    /// The folder (repository main checkout) a leftover lies in: the path
-    /// component before `.claude/worktrees`; "" when the key has none.
-    package var leftoverFolder: String {
+    /// The path components of the checkout (repository main checkout) a
+    /// leftover lies in — everything before `.claude/worktrees`; empty when
+    /// the key has none.
+    package var leftoverCheckout: [String] {
         let components = leftoverPath.split(separator: "/").map(String.init)
         guard let at = components.lastIndex(of: ".claude"), at > 0,
-              at + 1 < components.count, components[at + 1] == "worktrees" else { return "" }
-        return components[at - 1]
+              at + 1 < components.count, components[at + 1] == "worktrees" else { return [] }
+        return Array(components[..<at])
     }
+
+    /// The checkout's folder name ("" when the key has none).
+    package var leftoverFolder: String { leftoverCheckout.last ?? "" }
 
     /// The key of the branch item this worktree goes with: `branchKey`, or
     /// from a CLI without it the one-folder key `branch:<branch>`. Never

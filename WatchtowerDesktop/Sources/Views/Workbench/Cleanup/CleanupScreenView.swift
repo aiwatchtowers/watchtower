@@ -20,7 +20,6 @@ struct CleanupScreenView: View {
     @FocusState private var focused: Bool
 
     static let title = "Clean up worktrees and branches"
-    static let subtitle = "Nothing goes until you select it and confirm. Unsaved or unpushed work is never removed."
 
     var body: some View {
         // "Checked 1 min ago", "active 9 days ago" move on by themselves.
@@ -37,6 +36,13 @@ struct CleanupScreenView: View {
             focused = true
             // Back on a page whose apply ended meanwhile: its keeps show too.
             unfoldKeptAfterApply()
+            vm.normalizeCleanupFilters(projectID: projectID)
+            // A Retry that asked while the screen was away.
+            if vm.takeCleanupConfirmationRequest(projectID: projectID) { confirming = true }
+        }
+        .onChange(of: vm.cleanupScreenProgress(projectID: projectID)) {
+            // Every update of the run: a plan without leftovers drops the filter.
+            vm.normalizeCleanupFilters(projectID: projectID)
         }
         .onChange(of: isDone) { _, done in
             // A row kept at apply time moves to Kept: show it.
@@ -125,14 +131,8 @@ struct CleanupScreenView: View {
             }
         }
         .onChange(of: state.needsConfirmation) { _, ask in
-            // Retry with a leftover ticked since the last confirmation.
-            guard ask else { return }
-            vm.cleanupScreens[projectID]?.needsConfirmation = false
-            confirming = true
-        }
-        .onChange(of: model.hasLeftovers) { _, has in
-            // A plan without leftovers: the Leftovers filter goes back to All.
-            if !has, state.filters.kind == .leftovers { vm.cleanupScreens[projectID]?.filters.kind = .all }
+            // Retry with ticks changed since the last confirmation.
+            if ask, vm.takeCleanupConfirmationRequest(projectID: projectID) { confirming = true }
         }
     }
 
@@ -140,14 +140,22 @@ struct CleanupScreenView: View {
     /// above the list or the empty state.
     @ViewBuilder
     private func notes(_ progress: SessionCleanupProgress?) -> some View {
-        let lines = CleanupScreenModel.noteLines(progress?.notes ?? [])
-        if !lines.isEmpty {
+        let notes = progress?.notes ?? []
+        let shown = CleanupScreenModel.shownNotes(notes)
+        if !shown.lines.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                ForEach(Array(shown.lines.enumerated()), id: \.offset) { _, line in
                     Label(line, systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(Tone.warning)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(2)
+                        .help(line)
+                }
+                if let more = shown.more {
+                    Text(more)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help(CleanupScreenModel.noteLines(notes).joined(separator: "\n"))
                 }
             }
             .padding(.bottom, Spacing.cozy)
@@ -158,11 +166,11 @@ struct CleanupScreenView: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
             Text(Self.title)
                 .font(.headline)
-            Text(Self.subtitle)
+            Text(CleanupScreenModel.screenSubtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .help(Self.subtitle)
+                .help(CleanupScreenModel.screenSubtitle)
         }
     }
 

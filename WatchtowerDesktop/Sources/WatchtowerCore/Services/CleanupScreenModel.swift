@@ -156,7 +156,7 @@ package struct CleanupScreenModel {
         let leftovers = live.filter { $0.kind == .leftover }
         let context = BuildContext(
             checking: checking, sizing: sizing, removing: removing, now: now,
-            qualifiesLeftovers: Self.qualifiesLeftovers(leftovers)
+            folderLabels: Self.qualifiesLeftovers(leftovers) ? Self.folderLabels(leftovers.map(\.leftoverCheckout)) : [:]
         )
         entries = live.compactMap { item in
             if item.kind == .worktree {
@@ -173,8 +173,26 @@ package struct CleanupScreenModel {
     /// Leftovers carry their folder (the repository they lie in) when two
     /// share a name or they come from more than one folder of the bench.
     private static func qualifiesLeftovers(_ leftovers: [Item]) -> Bool {
-        let folders = Set(leftovers.map(\.leftoverFolder).filter { !$0.isEmpty })
-        return folders.count > 1 || Set(leftovers.map(\.name)).count < leftovers.count
+        let checkouts = Set(leftovers.map(\.leftoverCheckout).filter { !$0.isEmpty })
+        return checkouts.count > 1 || Set(leftovers.map(\.name)).count < leftovers.count
+    }
+
+    /// Each checkout's label: its folder name, or — when two checkouts
+    /// share it — the shortest path suffix that tells it from every other
+    /// ("clients/api", "internal/api"). Keyed by the joined path.
+    package static func folderLabels(_ checkouts: [[String]]) -> [String: String] {
+        let distinct = Array(Set(checkouts.filter { !$0.isEmpty }))
+        var labels: [String: String] = [:]
+        for checkout in distinct {
+            let others = distinct.filter { $0 != checkout }
+            var length = 1
+            while length < checkout.count,
+                  others.contains(where: { Array($0.suffix(length)) == Array(checkout.suffix(length)) }) {
+                length += 1
+            }
+            labels[checkout.joined(separator: "/")] = checkout.suffix(length).joined(separator: "/")
+        }
+        return labels
     }
 
     // MARK: Rows
@@ -244,8 +262,23 @@ package struct CleanupScreenModel {
         }
     }
 
+    /// The notes the screen shows above the list: at most
+    /// `shownNoteLimit`, then "and N more notes" (all of them in its help),
+    /// so many notes never squeeze the list away.
+    package static func shownNotes(_ notes: [String]) -> (lines: [String], more: String?) {
+        let all = noteLines(notes)
+        let rest = all.count - shownNoteLimit
+        return (Array(all.prefix(shownNoteLimit)), rest > 0 ? "and \(rest) more \(rest == 1 ? "note" : "notes")" : nil)
+    }
+
+    package static let shownNoteLimit = 3
+
     package static let subagentRecordsNote =
         "Claude Code's subagent records could not be read; nothing was adopted from them."
+
+    /// The screen's line beside its title.
+    package static let screenSubtitle = "Nothing goes until you select it and confirm. A worktree or branch with "
+        + "unsaved or unpushed work is never removed."
 
     package static let leftoverSectionTitle = "Not worktrees"
     package static let leftoverSectionSubtitle = "Folders and files git does not know"
@@ -295,10 +328,13 @@ package struct CleanupScreenModel {
 
     package static let worktreeMessage = "Each one is checked again right before it goes: anything with unsaved or "
         + "unpushed work, or that changed since the check, is kept."
-    package static let leftoverOnlyMessage =
-        "Each one is checked again right before it goes: anything that changed since the check is kept."
-    package static let mixedMessage = "Each one is checked again right before it goes: anything that changed since "
-        + "the check is kept, and so is any worktree or branch with unsaved or unpushed work."
+    /// Go re-checks a leftover's identity, use and top level (the entry and
+    /// its direct children) only: a deeper edit is not seen.
+    package static let leftoverOnlyMessage = "Each one is checked again right before it goes; a folder or file that "
+        + "was replaced, is in use, or changed at its top level is kept."
+    package static let mixedMessage = "Each one is checked again right before it goes. A worktree or branch with "
+        + "unsaved or unpushed work, or that changed since the check, is kept; so is a folder or file that was "
+        + "replaced, is in use, or changed at its top level."
 
     /// The confirmation's warning lines under those names: the
     /// not-worktrees line when a leftover is ticked, then the former
@@ -662,7 +698,8 @@ package struct CleanupScreenModel {
         var sizing: Set<String>
         var removing: Set<String>
         var now: Date
-        var qualifiesLeftovers: Bool
+        /// Checkout path → label; empty when leftovers need no folder.
+        var folderLabels: [String: String]
 
         private static let applyTimeReasons: Set<SessionCleanupReason.Code> = [
             .moved, .gitRefused, .notInPlan, .notAttempted, .worktreeKept, .bundleExists
@@ -710,7 +747,7 @@ package struct CleanupScreenModel {
             let canChoose = state == .leftover && Self.sendable(item)
             let pending = checking.contains(item.key) || sizing.contains(item.key)
             let title = item.name.isEmpty ? item.key : item.name
-            let folder = qualifiesLeftovers ? item.leftoverFolder : ""
+            let folder = folderLabels[item.leftoverCheckout.joined(separator: "/")] ?? ""
             let row = CleanupRow(
                 id: item.key,
                 kind: .leftover,

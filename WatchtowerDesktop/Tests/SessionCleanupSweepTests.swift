@@ -430,30 +430,52 @@ final class SessionCleanupSweepTests: XCTestCase {
         XCTAssertEqual(applyCalls(runner).count, 1, "nothing applied without the owner's confirmation")
     }
 
-    /// Retry sends the confirmed ticks only: a worktree ticked since stays.
-    func testRetrySendsOnlyTheConfirmedTicks() async throws {
+    /// Any tick made since the confirmation — a worktree too — or none of
+    /// the confirmed ones still ticked: Retry asks again, never applies
+    /// silently or does nothing.
+    func testRetryAsksAgainWhenTheTicksChanged() async throws {
         let (plan, keys) = try goLeftoverPlan()
         let runner = RepliedCleanupStreamer(replies: [
             .success(plan), .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "git missing")),
             .success(SweepFixture.applied)
         ])
-        let (vm, cleanup) = makeVM(runner)
+        let (vm, _) = makeVM(runner)
         await vm.openCleanupScreen(projectID: workbenchID).value
         let scratch = try XCTUnwrap(keys["scratch"]), worktree = try XCTUnwrap(keys["agent-live"])
         tick(vm, [scratch])
         _ = await vm.applyCleanupScreen(projectID: workbenchID)
+
         tick(vm, [scratch, worktree])
-
         vm.retryCleanup(projectID: workbenchID)
-        await until("the second apply") {
-            if case .done = cleanup.cleanupPhase(for: .workbench(self.workbenchID)) { return true }
-            return false
-        }
+        XCTAssertTrue(vm.takeCleanupConfirmationRequest(projectID: workbenchID))
+        XCTAssertFalse(vm.takeCleanupConfirmationRequest(projectID: workbenchID), "taken once, never sticks")
 
-        XCTAssertEqual(applyCalls(runner).count, 2)
+        tick(vm, [])
+        vm.retryCleanup(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, true, "nothing confirmed is still ticked")
+
+        // Back to exactly what was confirmed: Retry resets the request and applies.
+        tick(vm, [scratch])
+        vm.retryCleanup(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
+        await until("the second apply") { self.applyCalls(runner).count == 2 }
         XCTAssertEqual(applyCalls(runner)[1], applyCalls(runner)[0], "the confirmed leftover alone, again")
         XCTAssertFalse(applyCalls(runner)[1].contains(worktree))
-        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
+    }
+
+    /// A re-plan without leftovers takes the screen off the Leftovers filter.
+    func testTheLeftoversFilterGoesBackToAllWhenThePlanHasNone() async throws {
+        let (plan, _) = try goLeftoverPlan()
+        let runner = RepliedCleanupStreamer(replies: [.success(plan), .success(SweepFixture.plan)])
+        let (vm, _) = makeVM(runner)
+        await vm.openCleanupScreen(projectID: workbenchID).value
+        vm.cleanupScreens[workbenchID]?.filters.kind = .leftovers
+        vm.normalizeCleanupFilters(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.filters.kind, .leftovers, "kept while leftovers are listed")
+
+        await vm.refreshCleanup(projectID: workbenchID).value
+        vm.normalizeCleanupFilters(projectID: workbenchID)
+        XCTAssertEqual(vm.cleanupScreens[workbenchID]?.filters.kind, .all)
     }
 
     // MARK: - Leaving the page

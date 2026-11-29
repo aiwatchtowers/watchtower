@@ -365,10 +365,12 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
                        "Each one is checked again right before it goes: anything with unsaved or unpushed work, "
                        + "or that changed since the check, is kept.")
         XCTAssertEqual(m.confirmationMessage(for: [scratch]),
-                       "Each one is checked again right before it goes: anything that changed since the check is kept.")
+                       "Each one is checked again right before it goes; a folder or file that was replaced, "
+                       + "is in use, or changed at its top level is kept.")
         XCTAssertEqual(m.confirmationMessage(for: [worktree, scratch]),
-                       "Each one is checked again right before it goes: anything that changed since the check is kept, "
-                       + "and so is any worktree or branch with unsaved or unpushed work.")
+                       "Each one is checked again right before it goes. A worktree or branch with unsaved or "
+                       + "unpushed work, or that changed since the check, is kept; so is a folder or file that was "
+                       + "replaced, is in use, or changed at its top level.")
         XCTAssertEqual(m.confirmationMessage(for: []), Model.worktreeMessage)
     }
 
@@ -434,5 +436,40 @@ final class CleanupScreenModelLeftoverTests: XCTestCase {
         var odd = try item("scratch")
         odd.detail = "git lists a worktree there now"
         XCTAssertEqual(leftovers(model([odd])).first?.subtitle, "")
+    }
+
+    // MARK: Fix round 2
+
+    /// Two checkouts named alike: the shortest path suffix that tells them
+    /// apart labels each.
+    func testCollidingFolderNamesGetTheShortestDistinguishingPath() throws {
+        let scratch = try item("scratch")
+        var first = scratch, second = scratch
+        first.key = scratch.key.replacingOccurrences(of: "<base>/repo/", with: "<base>/clients/api/")
+        second.key = scratch.key.replacingOccurrences(of: "<ino9>", with: "<ino10>")
+            .replacingOccurrences(of: "<base>/repo/", with: "<base>/internal/api/")
+        XCTAssertEqual(first.leftoverFolder, "api")
+        XCTAssertEqual(first.leftoverCheckout.suffix(2), ["clients", "api"])
+        let m = model([first, second])
+        XCTAssertEqual(Set(leftovers(m).map(\.subtitle)), ["folder · in clients/api", "folder · in internal/api"])
+        XCTAssertEqual(m.tickedLeftovers(for: [first.key, second.key]).names.map(\.text),
+                       ["scratch (clients/api)", "scratch (internal/api)"])
+        XCTAssertEqual(Model.folderLabels([["a", "x", "api"], ["b", "x", "api"], ["c", "web"]]),
+                       ["a/x/api": "a/x/api", "b/x/api": "b/x/api", "c/web": "web"])
+    }
+
+    func testTheScreenSubtitleGuaranteesWorktreesAndBranchesOnly() {
+        XCTAssertEqual(Model.screenSubtitle, "Nothing goes until you select it and confirm. A worktree or branch "
+            + "with unsaved or unpushed work is never removed.")
+    }
+
+    func testManyNotesAreCappedWithAMoreLine() {
+        let notes = (1...5).map { "note \($0)" }
+        let shown = Model.shownNotes(notes)
+        XCTAssertEqual(shown.lines, ["note 1", "note 2", "note 3"])
+        XCTAssertEqual(shown.more, "and 2 more notes")
+        XCTAssertEqual(Model.shownNotes(Array(notes.prefix(4))).more, "and 1 more note")
+        XCTAssertNil(Model.shownNotes(Array(notes.prefix(3))).more)
+        XCTAssertEqual(Model.shownNoteLimit, 3)
     }
 }

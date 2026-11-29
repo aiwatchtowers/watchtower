@@ -126,28 +126,48 @@ extension WorkbenchesViewModel {
     }
 
     /// The result bar's **Retry**: after a failed apply, a new apply of the
-    /// rows the owner confirmed for it and still ticks (it re-plans first,
-    /// as every apply does) — but a leftover ticked since was never
-    /// confirmed, so the confirmation opens again instead (its contents are
-    /// deleted unchecked by git). After a failed plan, a new plan (the rows
-    /// already listed stay until it lists its own, ask #631).
+    /// rows the owner confirmed for it (it re-plans first, as every apply
+    /// does) — but when the ticks changed since that confirmation (a row
+    /// ticked since, of any kind, or none of the confirmed ones still
+    /// ticked) the confirmation opens again instead: nothing goes that the
+    /// owner did not confirm, and Retry is never a silent no-op. After a
+    /// failed plan, a new plan (the rows already listed stay until it lists
+    /// its own, ask #631).
     func retryCleanup(projectID: Int64) {
         guard let state = cleanupScreens[projectID], let center = sessionCleanup,
               case .failed = center.cleanupPhase(for: state.scope) else { return }
+        cleanupScreens[projectID]?.needsConfirmation = false
         // Every plan empties `sentKeys` and every apply fills it, so an
         // empty set means the failed run was a plan.
         if state.sentKeys.isEmpty {
             refreshCleanup(projectID: projectID)
             return
         }
-        let model = cleanupScreenModel(projectID: projectID)
-        let unconfirmed = (model?.tickedLeftoverIDs(state.ticks) ?? []).subtracting(state.confirmedTicks)
-        guard unconfirmed.isEmpty else {
+        let live = cleanupScreenModel(projectID: projectID)?.liveTicks(state.ticks) ?? []
+        let confirmed = live.intersection(state.confirmedTicks)
+        guard !confirmed.isEmpty, live.subtracting(state.confirmedTicks).isEmpty else {
             cleanupScreens[projectID]?.needsConfirmation = true
             return
         }
-        let confirmed = state.ticks.intersection(state.confirmedTicks)
         Task { await self.applyCleanupScreen(projectID: projectID, ticks: confirmed) }
+    }
+
+    /// The **Leftovers** filter goes back to **All** once the screen's plan
+    /// lists no leftover (its segment is gone): run when the screen
+    /// appears and on every update of its run.
+    func normalizeCleanupFilters(projectID: Int64) {
+        guard let state = cleanupScreens[projectID], state.filters.kind == .leftovers,
+              let model = cleanupScreenModel(projectID: projectID) else { return }
+        let shown = model.shownFilters(state.filters)
+        if shown != state.filters { cleanupScreens[projectID]?.filters = shown }
+    }
+
+    /// The confirmation Retry asked for, taken once by the screen (on
+    /// appear or when it is set), so the flag never sticks.
+    func takeCleanupConfirmationRequest(projectID: Int64) -> Bool {
+        guard cleanupScreens[projectID]?.needsConfirmation == true else { return false }
+        cleanupScreens[projectID]?.needsConfirmation = false
+        return true
     }
 
     /// False while any cleanup apply of the workbench runs — the screen's,
