@@ -131,7 +131,7 @@ text: **Not worktrees** on the Clean Up screen lists stray folders and files in 
 area: development
 level: power
 kind: feature
-since: next
+since: 0.29.8
 action: nav:projects
 -->
 - Deleting a session (**Delete…**, the ✕ or ⌘⌫) cleans it up once its **Undo** bar goes away ([What a delete cleans up](#what-a-delete-cleans-up)).
