@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
-	"time"
 
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/proctest"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 )
@@ -48,9 +48,7 @@ func testSessionHost(t *testing.T) string {
 		for _, info := range list {
 			if info.Pid > 0 && !info.Exited {
 				_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
-				for syscall.Kill(info.Pid, 0) == nil { // not our child: no wait to block on
-					time.Sleep(10 * time.Millisecond)
-				}
+				proctest.WaitProcessExit(t, info.Pid) // not our child: a process event, not wait(2)
 			}
 		}
 	})

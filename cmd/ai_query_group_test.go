@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/proctest"
 	"watchtower/internal/providers/transport"
 )
 
@@ -63,7 +64,7 @@ func cliTreeStub(t *testing.T, name, version string) (bin string, grandchild fun
 		// Wait until both are gone (reaped by their parent or by init), so
 		// no stub outlives the test.
 		for _, pid := range killed {
-			waitFor(t, "the SIGKILLed stub reaped", func() bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
+			proctest.WaitProcessExit(t, pid)
 		}
 	})
 	return bin, grandchild
@@ -92,9 +93,7 @@ func assertTreeDiesOnCancel(t *testing.T, p ai.Provider, grandchild func() int) 
 	cancel()
 	// The query ends only once no descendant holds its stdout any more.
 	<-done
-	waitFor(t, "the CLI's grandchild gone after the cancel", func() bool {
-		return syscall.Kill(pid, 0) == syscall.ESRCH
-	})
+	proctest.WaitProcessExit(t, pid) // the CLI's grandchild gone after the cancel
 }
 
 // groupTestConfig is a workspace whose provider runs the stub bin, with

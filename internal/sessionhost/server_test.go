@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/proctest"
 )
 
 // socketPath returns a short socket path; t.TempDir paths can exceed the
@@ -180,12 +182,10 @@ func (c *client) launchAgent(row int64, agent, script string, env ...string) Ses
 	return info
 }
 
-// reap kills pid's process group and waits until the host reaped the child.
+// reap kills pid's process group and waits until the child has exited.
 func reap(t *testing.T, pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	for syscall.Kill(pid, 0) == nil {
-		time.Sleep(10 * time.Millisecond)
-	}
+	proctest.WaitProcessExit(t, pid)
 }
 
 func errMsg(t *testing.T, p []byte) string {

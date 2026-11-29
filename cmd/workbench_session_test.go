@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/proctest"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
 )
@@ -48,7 +49,7 @@ func sessionHostForTest(t *testing.T) string {
 		for _, info := range list {
 			if info.Pid > 0 && !info.Exited {
 				_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
-				waitFor(t, "the stub session gone", func() bool { return syscall.Kill(info.Pid, 0) != nil })
+				proctest.WaitProcessExit(t, info.Pid)
 			}
 		}
 	})
