@@ -46,6 +46,9 @@ type Options struct {
 	// Day is a Morning brief day the client has open (FeedRequest.Day):
 	// listed while it has a briefing or a day plan.
 	Day string
+	// HistoryBefore asks for the brief card's History page of the days
+	// strictly before it (FeedRequest.HistoryBefore); "" = the first page.
+	HistoryBefore string
 	// DisabledFeatures are the feature registry ids turned off (the
 	// config's switches, as `features list` reports them "disabled"): the
 	// Mac's own feature list. Attention detection off ("secretary-inbox")
@@ -84,11 +87,10 @@ func Build(ctx context.Context, d *db.DB, o Options) (api.Feed, error) {
 		return api.Feed{}, fmt.Errorf("inboxfeed: opening the read: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	s, err := read(ctx, tx, o.Now, day, o.DisabledFeatures)
+	s, err := read(ctx, tx, o.Now, day, o.DisabledFeatures, briefRead{open: o.Day, historyBefore: o.HistoryBefore})
 	if err != nil {
 		return api.Feed{}, err
 	}
-	s.legacy.openDay = o.Day
 	if o.OmitMacOnly {
 		s.legacy.watchman = nil
 	}
@@ -179,8 +181,9 @@ type snapshot struct {
 }
 
 // read reads the snapshot at now with the features off in disabled; day is
-// now in the client's zone, for the groups and the Morning brief's today.
-func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string) (*snapshot, error) {
+// now in the client's zone, for the groups and the Morning brief's today;
+// brief is the Morning brief's open day and History page.
+func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string, brief briefRead) (*snapshot, error) {
 	off := func(id string) bool { return slices.Contains(disabled, id) }
 	t, err := readTree(ctx, tx)
 	if err != nil {
@@ -214,7 +217,7 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 		}
 		return !s.waitingForMe.hides(o.AutomationID)
 	})
-	if s.legacy, err = readLegacy(ctx, tx, now, day, off, s.waitingForMe.standIn); err != nil {
+	if s.legacy, err = readLegacy(ctx, tx, now, day, off, s.waitingForMe.standIn, brief); err != nil {
 		return nil, err
 	}
 	// The Messages card's items carry their facts too (Reply, an open
@@ -234,7 +237,7 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	if err := readApprovalExtras(ctx, tx, s); err != nil {
 		return nil, err
 	}
-	legacy, err := legacyCounts(ctx, tx, t, now, s.waitingForMe.standIn, len(s.notices))
+	legacy, err := legacyCounts(ctx, tx, t, now, s.legacy.today, s.waitingForMe.standIn, len(s.notices))
 	if err != nil {
 		return nil, err
 	}

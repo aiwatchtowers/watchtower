@@ -385,6 +385,32 @@ public enum ApprovalVerb: Codable, Hashable, Sendable {
     }
 }
 
+public struct BriefDay: Codable, Hashable, Sendable {
+    public var date: String
+    public var stamp: String
+    public var unread: Bool
+    public var title: String
+
+    public init(
+        date: String,
+        stamp: String,
+        unread: Bool,
+        title: String
+    ) {
+        self.date = date
+        self.stamp = stamp
+        self.unread = unread
+        self.title = title
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case date
+        case stamp
+        case unread
+        case title
+    }
+}
+
 public struct Card: Codable, Hashable, Sendable {
     public var id: String
     public var folderID: Int64
@@ -1282,6 +1308,7 @@ public struct FeedRequest: Codable, Hashable, Sendable {
     public var omitMacOnly: Bool?
     public var day: String?
     public var tz: String?
+    public var historyBefore: String?
 
     public init(
         folder: Int64? = nil,
@@ -1289,7 +1316,8 @@ public struct FeedRequest: Codable, Hashable, Sendable {
         clip: Bool? = nil,
         omitMacOnly: Bool? = nil,
         day: String? = nil,
-        tz: String? = nil
+        tz: String? = nil,
+        historyBefore: String? = nil
     ) {
         self.folder = folder
         self.limit = limit
@@ -1297,6 +1325,7 @@ public struct FeedRequest: Codable, Hashable, Sendable {
         self.omitMacOnly = omitMacOnly
         self.day = day
         self.tz = tz
+        self.historyBefore = historyBefore
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1306,6 +1335,7 @@ public struct FeedRequest: Codable, Hashable, Sendable {
         case omitMacOnly = "omit_mac_only"
         case day
         case tz
+        case historyBefore = "history_before"
     }
 }
 
@@ -1830,21 +1860,29 @@ public struct LegacySection: Codable, Hashable, Sendable {
     public var kind: LegacyKind
     public var items: [LegacyItem]
     public var attention: [LegacyAttention]
+    public var history: [BriefDay]
+    public var historyMore: Bool
 
     public init(
         kind: LegacyKind,
         items: [LegacyItem],
-        attention: [LegacyAttention]
+        attention: [LegacyAttention],
+        history: [BriefDay],
+        historyMore: Bool
     ) {
         self.kind = kind
         self.items = items
         self.attention = attention
+        self.history = history
+        self.historyMore = historyMore
     }
 
     enum CodingKeys: String, CodingKey {
         case kind
         case items
         case attention
+        case history
+        case historyMore = "history_more"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1852,6 +1890,19 @@ public struct LegacySection: Codable, Hashable, Sendable {
         self.kind = try container.decode(LegacyKind.self, forKey: .kind)
         self.items = try container.decodeIfPresent([LegacyItem].self, forKey: .items) ?? []
         self.attention = try container.decodeIfPresent([LegacyAttention].self, forKey: .attention) ?? []
+        self.history = try container.decodeIfPresent([BriefDay].self, forKey: .history) ?? []
+        self.historyMore = try container.decodeIfPresent(Bool.self, forKey: .historyMore) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.items, forKey: .items)
+        try container.encode(self.attention, forKey: .attention)
+        try container.encode(self.history, forKey: .history)
+        if self.historyMore != false {
+            try container.encode(self.historyMore, forKey: .historyMore)
+        }
     }
 }
 
