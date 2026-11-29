@@ -234,7 +234,7 @@ final class InboxTabWiringTests: XCTestCase {
         XCTAssertEqual(InboxText.didntConfirmPhone, "Didn't confirm — check on the Mac.")
         XCTAssertEqual(InboxText.refresh, "Refresh")
         let reads = center.reads
-        await center.refresh()
+        await center.refresh(rows: [InboxPress.buttonRow(roundup.id, 0)])
         XCTAssertGreaterThan(center.reads, reads, "Refresh reads the Inbox again")
         XCTAssertNil(center.rowState(InboxPress.buttonRow(roundup.id, 0)), "and the owner may press again")
     }

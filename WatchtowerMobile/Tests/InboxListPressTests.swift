@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerDesign
 import WatchtowerInterface
 @testable import WatchtowerSync
 import XCTest
@@ -264,5 +265,75 @@ final class InboxListPressTests: XCTestCase {
         hub.transport.settle(actionID: "act-1", .applied(result: nil))
         await press.value
         XCTAssertNil(InboxSwipeActions.state(InboxSwipeActions.pressRows(entry, card: model), center: center))
+    }
+
+    // MARK: - Didn't confirm: each Refresh forgets its own press
+
+    /// A press the hub answered `unknown`, on a center over `hub`.
+    private func unknownPress(_ center: InboxCenter, _ hub: FakeInboxHub, _ request: @escaping @Sendable (String) -> ActRequest) async throws {
+        let sent = hub.requests.count
+        let press = Task { await center.press(request) }
+        try await pollBounded({ hub.requests.count == sent + 1 }, "the press queued")
+        hub.transport.settle(actionID: "act-\(sent + 1)", .unknown)
+        await press.value
+    }
+
+    /// Run now, a decision and a reply could not be confirmed: the Run now banner's and the decision card's Refresh
+    /// each forget their own press only, so the reply is never sent again unchecked.
+    func testABannersRefreshKeepsAnotherDidntConfirm() async throws {
+        let feed = Seed.feed(now: now)
+        let hub = FakeInboxHub(feed: feed)
+        let center = try await startedInboxCenter(hub)
+        let roundup = try XCTUnwrap(feed.cards.first { $0.id == Seed.roundup })
+        let roundupModel = InboxCardModel(card: roundup, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let slack = try XCTUnwrap(feed.cards.first { $0.id == Seed.slackProposal })
+        let waiting = try XCTUnwrap(feed.cards.first { $0.id == Seed.waitingForMe })
+        let ping = try XCTUnwrap(
+            InboxCardModel(card: waiting, platform: .phone, grants: .all, blocksReadable: true, now: now).refRows.first { $0.facts.id == 301 }
+        )
+        try await unknownPress(center, hub) { roundupModel.request(.runNow, requestID: $0) }
+        try await unknownPress(center, hub) {
+            ActRequest(requestID: $0, target: Seed.slackProposal, verb: .approval, params: ActParams(approvalVerb: .approve, argsSHA256: "args-101"))
+        }
+        try await unknownPress(center, hub) { ping.replyRequest(text: "On it", cardID: waiting.id, requestID: $0) }
+        XCTAssertEqual([center.rowState(roundup.id), center.rowState(Seed.slackProposal), center.rowState(ping.key)], [.unknown, .unknown, .unknown])
+
+        XCTAssertEqual(InboxUnconfirmedCard.refreshRows(roundup), [roundup.id])
+        await center.refresh(rows: InboxUnconfirmedCard.refreshRows(roundup))
+        XCTAssertNil(center.rowState(roundup.id), "Run now's banner forgets Run now")
+        XCTAssertEqual(center.rowState(Seed.slackProposal), .unknown)
+        XCTAssertEqual(center.rowState(ping.key), .unknown)
+
+        XCTAssertEqual(InboxApprovalCard.refreshRows(slack), [Seed.slackProposal])
+        await center.refresh(rows: InboxApprovalCard.refreshRows(slack))
+        XCTAssertNil(center.rowState(Seed.slackProposal), "the decision's Refresh forgets the decision")
+        XCTAssertEqual(center.rowState(ping.key), .unknown, "the reply's Didn't confirm stays: it is never re-sent unchecked")
+    }
+
+    /// A brief's plan item whose Check could not be confirmed offers its own Refresh, on its row and in its row
+    /// screen's bar; it forgets that item's press alone.
+    func testAPlanItemsUnknownCheckOffersItsRefresh() async throws {
+        let feed = Seed.feed(now: now)
+        let hub = FakeInboxHub(feed: feed)
+        let center = try await startedInboxCenter(hub)
+        let waiting = try XCTUnwrap(feed.cards.first { $0.id == Seed.waitingForMe })
+        let ping = try XCTUnwrap(
+            InboxCardModel(card: waiting, platform: .phone, grants: .all, blocksReadable: true, now: now).refRows.first { $0.facts.id == 301 }
+        )
+        try await unknownPress(center, hub) { ping.replyRequest(text: "On it", cardID: waiting.id, requestID: $0) }
+
+        let brief = try XCTUnwrap(feed.cards.first { $0.id == Seed.brief })
+        let model = InboxCardModel(card: brief, platform: .phone, grants: .all, blocksReadable: true, now: now)
+        let item = try XCTUnwrap(model.refRows.first { $0.facts.id == 403 })
+        try await unknownPress(center, hub) { item.request(.check, cardID: brief.id, requestID: $0) }
+        let actions = InboxRefRowActions(center: center, card: model, now: now, onReply: { _ in }, openURL: { _ in })
+        let state = actions(ArtifactRef(kind: .planItem, id: 403))
+        XCTAssertEqual(state.error, InboxText.didntConfirmPhone)
+        XCTAssertEqual(state.retry?.title, InboxText.refresh, "on the brief's row")
+        XCTAssertEqual(InboxRowDetailView.retryTitle(state), InboxText.refresh, "and in its row screen's bar")
+
+        state.retry?.action()
+        try await pollBounded({ center.rowState(item.key) == nil }, "the item's Refresh forgets its press")
+        XCTAssertEqual(center.rowState(ping.key), .unknown, "another row's Didn't confirm stays")
     }
 }

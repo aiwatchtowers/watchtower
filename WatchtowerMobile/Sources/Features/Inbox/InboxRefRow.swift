@@ -90,7 +90,11 @@ struct InboxRefRowActions {
         case let .refused(sentence, retry)?:
             actions.error = sentence
             actions.retry = (state?.retryTitle ?? InboxText.retry, { [center] in Task { await center.retry(retry) } })
-        case .unknown?: actions.error = InboxText.didntConfirmPhone
+        case .unknown?:
+            // Never sent again: the row's own Refresh forgets that press (no other row's) and reads the Inbox again.
+            actions.error = InboxText.didntConfirmPhone
+            let key = row.key
+            actions.retry = (InboxText.refresh, { [center] in Task { await center.refresh(rows: [key]) } })
         case nil: break
         }
         return actions

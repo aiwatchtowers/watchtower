@@ -260,7 +260,7 @@ final class InboxApprovalServicesTests: XCTestCase {
         let (services, action) = try services(center, "o812")
         services.decide(action, .approve(patch: nil))
         services.decide(action, .reject)
-        await center.refresh()
+        await center.refresh(rows: InboxApprovalCard.refreshRows(card))
         XCTAssertEqual(hub.requests.count, 0)
     }
 
@@ -294,7 +294,7 @@ final class InboxApprovalServicesTests: XCTestCase {
             hub.transport.settle(actionID: "act-1", .unknown)
             try await pollBounded({ InboxApprovalCard.offersRefresh(center: center, card: card) }, "\(card.id): Didn't confirm")
             XCTAssertFalse(InboxCardDetailView.showsUnconfirmedBanner(card, center.rowState(card.id)), card.id)
-            await center.refresh()
+            await center.refresh(rows: InboxApprovalCard.refreshRows(card))
             XCTAssertFalse(InboxApprovalCard.offersRefresh(center: center, card: card), "\(card.id): Refresh clears it")
         }
         let native = try XCTUnwrap(feed.cards.first { $0.id == DemoSeed.Inbox.slackProposal })
@@ -327,7 +327,7 @@ final class InboxApprovalServicesTests: XCTestCase {
         XCTAssertTrue(InboxCardDetailView.showsUnconfirmedBanner(card, center.rowState("o812")), "the card screen shows Run now's outcome")
         XCTAssertTrue(InboxListView.showsUnconfirmed(card, center.rowState("o812")), "and so does the list row")
         XCTAssertFalse(InboxApprovalCard.offersRefresh(center: center, card: card), "the decision itself is not unknown")
-        await center.refresh()
+        await center.refresh(rows: InboxUnconfirmedCard.refreshRows(card))
         XCTAssertNil(center.rowState("o812"), "Refresh clears it")
     }
 

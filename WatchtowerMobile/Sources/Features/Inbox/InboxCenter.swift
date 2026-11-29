@@ -137,8 +137,10 @@ final class InboxCenter {
     /// Brief-day reads applied so far (tests wait on it), and the newest one started.
     @ObservationIgnored private(set) var briefDayReads = 0
     @ObservationIgnored private var briefDayGeneration = 0
-    /// The last brief-day read failed: the next feed read or Refresh tries again.
+    /// The last brief-day read failed: the next feed read or Refresh tries again (one retry at a time).
     @ObservationIgnored private var briefDaysFailed = false
+    /// Brief-day reads on their way: a retry waits for none of them to be running.
+    @ObservationIgnored private var briefDayReading = 0
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "InboxCenter")
 
     /// `link` is the client's way to the hub, `transport` itself unless a test drops it.
@@ -230,33 +232,57 @@ final class InboxCenter {
         }
     }
 
-    /// The past brief days, read off the main actor. Only the newest read applies (one started later supersedes
-    /// it, whichever ends first). A read that fails keeps the days as they were and is tried again on the next feed
-    /// read or Refresh; a read that finds none deletes them.
+    /// The past brief days, read off the main actor, because their version moved (or at start): this read
+    /// supersedes any on its way — only the newest applies, whichever ends first. A read that fails keeps the days
+    /// as they were and is tried again on the next feed read or Refresh; a read that finds none deletes them.
     func reloadBriefDays() async {
         briefDayGeneration += 1
+        briefDayReading += 1
+        defer { briefDayReading -= 1 }
+        await readBriefDays(generation: briefDayGeneration)
+    }
+
+    /// After a failed read, the feed reads (and Refresh) share one retry: none while a read is on its way, and a
+    /// retry supersedes nothing.
+    private func retryBriefDays() {
+        guard briefDaysFailed, briefDayReading == 0 else { return }
+        briefDayReading += 1
         let generation = briefDayGeneration
+        Task { [weak self] in
+            await self?.readBriefDays(generation: generation)
+            self?.briefDayReading -= 1
+        }
+    }
+
+    private func readBriefDays(generation: Int) async {
         let transport = transport
-        let result = await Task.detached { Result { try transport.briefDays() } }.value
+        let result: Result<[String: InboxCard], Error> = await Task.detached {
+            do {
+                return .success(try await transport.briefDays())
+            } catch {
+                return .failure(error)
+            }
+        }.value
         guard generation == briefDayGeneration else { return }
         briefDayReads += 1
         switch result {
         case let .success(days):
             briefDays = days
             briefDaysFailed = false
-        case .failure:
+        case let .failure(error):
+            // Logged once per streak of failures, not on every retry.
+            if !briefDaysFailed {
+                Self.logger.error("inbox brief days not read: \(String(describing: type(of: error)), privacy: .public)")
+            }
             briefDaysFailed = true
         }
     }
 
     /// Didn't confirm's Refresh (also a row's, while a press on it seems stuck): the unconfirmed presses forgotten
     /// (the owner looks first, then may press again), a read's wait dropped, and the feed again.
-    func refresh() async {
-        await refresh { _ in true }
-    }
-
-    /// A row's own Refresh (`InboxRowRecovery.refresh`): the unconfirmed presses and read waits of `rows` alone
-    /// forgotten — never another row's Didn't confirm —, then the feed again.
+    /// Refresh, always a row's own (`InboxRowRecovery.refresh`, a card's Didn't confirm banner, a ref row's Didn't
+    /// confirm): the unconfirmed presses and read waits of `rows` alone forgotten — never another row's Didn't
+    /// confirm, which a second press could then send unchecked —, then the feed again.
     func refresh(rows: [String]) async {
         let rows = Set(rows)
         await refresh { rows.contains($0) }
@@ -272,7 +298,7 @@ final class InboxCenter {
             dismissRow(row.id)
         }
         actions.removeAll { row in unknown.contains { $0.id == row.id } }
-        if briefDaysFailed { Task { await reloadBriefDays() } }
+        retryBriefDays()
         await reload()
     }
 
@@ -286,7 +312,7 @@ final class InboxCenter {
         }
         settleReads(feed, published: published)
         self.feed = feed
-        if briefDaysFailed { Task { [weak self] in await self?.reloadBriefDays() } }
+        retryBriefDays()
     }
 
     /// Each awaited read against `feed`: settled when its card reads as read, is gone or was redrawn; counted when

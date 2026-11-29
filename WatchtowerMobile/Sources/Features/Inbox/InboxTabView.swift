@@ -571,19 +571,24 @@ struct InboxFootnote: View {
 }
 
 /// A card whose press the hub could not confirm (mockup §6 Didn't confirm): it is never sent again; Refresh
-/// reads the Inbox once more.
+/// forgets that card's own press (Run now, `refreshRows`) — no other row's — and reads the Inbox once more.
 struct InboxUnconfirmedCard: View {
     let center: InboxCenter
     let card: InboxCardModel
     /// On its own card; false inside a list's plate, which is the card.
     var framed = true
 
+    /// The rows its Refresh forgets: the card's own press (Run now) alone.
+    static func refreshRows(_ card: InboxCard) -> [String] {
+        [card.id]
+    }
+
     var body: some View {
         let content = VStack(alignment: .leading, spacing: Spacing.compact) {
             Text(InboxPhoneText.runNowTitle(card.card.automation?.name ?? card.title)).font(TypeScale.rowEmphasis)
             Text(card.sourceLine).font(TypeScale.meta).foregroundStyle(.secondary)
             Text(InboxText.didntConfirmPhone).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
-            Button(InboxText.refresh) { Task { await center.refresh() } }
+            Button(InboxText.refresh) { Task { await center.refresh(rows: Self.refreshRows(card.card)) } }
                 .buttonStyle(PhoneArtifactButtonStyle(primary: false))
                 .padding(.top, Spacing.compact)
         }

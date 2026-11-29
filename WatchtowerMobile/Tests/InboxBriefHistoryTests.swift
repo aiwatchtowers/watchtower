@@ -133,7 +133,8 @@ final class InboxBriefHistoryTests: XCTestCase {
     }
 
     /// A past day's `inbox_brief_day` record exactly as the Go hub writes it (its golden,
-    /// `internal/hub/slices/sources/testdata/inbox_brief_day_record.json`).
+    /// `internal/hub/slices/sources/testdata/inbox_brief_day_record.json`). It is read from the repository through
+    /// `#filePath`, which works only where the tests run beside the checkout (the simulator), not on a device.
     private func goRecord() throws -> Data {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try Data(contentsOf: repo.appendingPathComponent("internal/hub/slices/sources/testdata/inbox_brief_day_record.json"))
@@ -172,7 +173,7 @@ final class InboxBriefHistoryTests: XCTestCase {
     // MARK: - Reading the brief days
 
     /// A center whose brief days come from `read`, called off the main actor.
-    private func center(briefDays read: @escaping @Sendable () throws -> [Data]) -> InboxCenter {
+    private func center(briefDays read: @escaping @Sendable () async throws -> [Data]) -> InboxCenter {
         let none: @Sendable () throws -> InboxRecords = { InboxRecords() }
         let refuse: HubTransport.Enqueue = { _ in throw CancellationError() }
         return InboxCenter(transport: HubTransport(records: none, briefDays: read, enqueue: refuse))
@@ -182,34 +183,49 @@ final class InboxBriefHistoryTests: XCTestCase {
         try dates.map { try JSONEncoder().encode(dayCard($0)) }
     }
 
-    /// Two reads overlap and the older ends last: only the newer applies.
+    /// Two reads overlap and the older ends last: only the newer applies. The first read is held by an async gate,
+    /// so nothing blocks a thread and nothing waits on the clock.
     func testOnlyTheNewestBriefDayReadApplies() async throws {
         let older = try encoded("2026-11-27", "2026-11-26")
         let newer = try encoded("2026-11-27")
-        let gate = DispatchSemaphore(value: 0)
-        let entered = DispatchSemaphore(value: 0)
+        let entered = AsyncGate()
+        let release = AsyncGate()
         let calls = Counter()
         let center = center {
             if calls.next() == 1 {
-                entered.signal()
-                gate.wait()
+                await entered.open()
+                await release.wait()
                 return older
             }
             return newer
         }
         let first = Task { await center.reloadBriefDays() }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().async {
-                entered.wait()
-                done.resume()
-            }
-        }
+        await entered.wait()
         await center.reloadBriefDays()
         XCTAssertEqual(Set(center.briefDays.keys), ["2026-11-27"])
-        gate.signal()
+        await release.open()
         await first.value
         XCTAssertEqual(Set(center.briefDays.keys), ["2026-11-27"], "the older read ended last: dropped")
         XCTAssertEqual(center.briefDayReads, 1)
+    }
+
+    /// While the brief days fail to read, the feed reads share one retry at a time: several in a row start one
+    /// read, never one each (each would supersede the last).
+    func testFeedReadsShareOneBriefDayRetry() async throws {
+        let calls = Counter()
+        let center = center {
+            _ = calls.next()
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        await center.reloadBriefDays()
+        XCTAssertEqual(calls.value, 1)
+        let feed = try feed(history: history(1))
+        center.apply(feed)
+        center.apply(feed)
+        center.apply(feed)
+        try await pollBounded({ center.briefDayReads == 2 }, "the one retry")
+        XCTAssertEqual(calls.value, 2, "three feed reads, one retry")
+        XCTAssertTrue(center.briefDays.isEmpty)
     }
 
     /// A read that fails keeps the days and is tried again on the next feed read; a read that finds none deletes them.
@@ -244,10 +260,29 @@ private final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
+    var value: Int { lock.withLock { count } }
+
     func next() -> Int {
         lock.withLock {
             count += 1
             return count
         }
+    }
+}
+
+/// A one-shot gate a test opens: `wait()` suspends (no thread blocked) until `open()`.
+private actor AsyncGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }

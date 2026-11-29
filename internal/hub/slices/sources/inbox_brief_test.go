@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"watchtower/internal/automations/blocks"
 	"watchtower/internal/db"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/inboxfeed"
@@ -595,5 +597,42 @@ func TestInboxSource_BriefDayRecordCarriesPlanItemFacts(t *testing.T) {
 	}
 	if !bytes.Equal(want2, pretty.Bytes()) {
 		t.Errorf("%s is stale (run with -update-brief-day):\n%s", golden, pretty.Bytes())
+	}
+}
+
+// TestInboxSource_OversizedPlanStaysABrief (#2427 Task 14): a day whose plan
+// runs past the record budget (thousands of items with long titles) is still
+// a brief with its History on the phone, never the too-large notice: its
+// plan_item facts are bounded to the rows its document draws, their titles
+// clipped as the rows' are.
+func TestInboxSource_OversizedPlanStaysABrief(t *testing.T) {
+	d := db.OpenTestDB(t)
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	seedBriefDays(t, d, now, 2)
+	exec(t, d, `INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, 'U1', '2026-11-16', '2026-11-16T07:00:00Z')`)
+	exec(t, d, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+		INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, title, status, order_index)
+		SELECT i, 1, 'backlog', 'manual', substr(replace(hex(zeroblob(2000)), '0', 'w'), 1, 2000), 'pending', i FROM n`)
+	srcs := InboxSource(dbFeed(d), func() time.Time { return now })
+	_, cards := inboxItems(t, srcs)
+	payload := cards["brief-2026-11-16"]
+	if len(payload) == 0 || len(payload) > inboxRecordBudget {
+		t.Fatalf("today's brief record: %d bytes (budget %d)", len(payload), inboxRecordBudget)
+	}
+	var c api.Card
+	if err := json.Unmarshal(payload, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.CardKind != api.CardLegacy || c.Legacy == nil || c.Legacy.Kind != api.LegacyMorningBrief || len(c.Legacy.History) != 1 {
+		t.Fatalf("not a brief with its History: kind %s, legacy %+v", c.CardKind, c.Legacy)
+	}
+	if n := len(c.RefFacts); n == 0 || n > blocks.MaxListRows {
+		t.Fatalf("%d plan facts, want 1…%d (the rows the document draws)", n, blocks.MaxListRows)
+	}
+	for _, f := range c.RefFacts {
+		if f.Kind != api.RefPlanItem || utf8.RuneCountInString(f.Title) > blocks.MaxRowTitleChars || !strings.Contains(c.Blocks, fmt.Sprintf(`"id":%d}`, f.ID)) {
+			t.Fatalf("fact %d: kind %s, %d title chars, drawn %v", f.ID, f.Kind, utf8.RuneCountInString(f.Title),
+				strings.Contains(c.Blocks, fmt.Sprintf(`"id":%d}`, f.ID)))
+		}
 	}
 }

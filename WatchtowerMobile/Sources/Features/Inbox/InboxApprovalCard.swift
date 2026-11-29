@@ -59,7 +59,7 @@ struct InboxApprovalCard: View {
                 .environment(\.chatHostText, .phone(hubName))
                 // Didn't confirm (the card's own line) is left only by reading the Inbox again; nothing is re-sent.
                 if Self.offersRefresh(center: center, card: card.card) {
-                    Button(InboxText.refresh) { Task { await center.refresh() } }
+                    Button(InboxText.refresh) { Task { await center.refresh(rows: Self.refreshRows(card.card)) } }
                         .buttonStyle(PhoneArtifactButtonStyle(primary: false))
                 }
             }
@@ -70,6 +70,11 @@ struct InboxApprovalCard: View {
     /// as `o<id>`), else the card's id.
     static func pressRow(_ card: InboxCard) -> String {
         InboxApprovalModel.target(of: card) ?? card.id
+    }
+
+    /// The rows the decision's Refresh forgets: its proposal's alone, never another row's Didn't confirm.
+    static func refreshRows(_ card: InboxCard) -> [String] {
+        InboxApprovalModel.target(of: card).map { [$0] } ?? []
     }
 
     /// Refresh under a decision whose press the hub could not confirm. None on a card with no decision target (an

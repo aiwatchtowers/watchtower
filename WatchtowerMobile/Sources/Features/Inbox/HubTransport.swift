@@ -73,7 +73,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     private let records: @Sendable () throws -> InboxRecords
     /// The `inbox_brief_day-<date>` payloads: the 7 newest past brief days, each the full day card (Inbox redesign
     /// C7). Read on their own, never with the feed.
-    private let briefDayRecords: @Sendable () throws -> [Data]
+    private let briefDayRecords: @Sendable () async throws -> [Data]
     private let enqueue: Enqueue
     private let lock = NSLock()
     /// The press waiting for each action id.
@@ -89,7 +89,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
 
     init(
         records: @escaping @Sendable () throws -> InboxRecords,
-        briefDays: @escaping @Sendable () throws -> [Data] = { [] },
+        briefDays: @escaping @Sendable () async throws -> [Data] = { [] },
         enqueue: @escaping Enqueue
     ) {
         self.records = records
@@ -309,16 +309,10 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     }
 
     /// The past brief days the hub keeps for the phone, by date ("2026-11-27" of `brief-2026-11-27`). Records that
-    /// do not decode, or are not a day's card, are left out and logged. A replica that cannot be read is logged and
-    /// throws: a failed read is never an empty one (which deletes the days).
-    func briefDays() throws -> [String: InboxCard] {
-        let payloads: [Data]
-        do {
-            payloads = try briefDayRecords()
-        } catch {
-            Self.logger.error("inbox brief days not read: \(String(describing: type(of: error)), privacy: .public)")
-            throw error
-        }
+    /// do not decode, or are not a day's card, are left out and logged. A replica that cannot be read throws (the
+    /// center logs it once per streak): a failed read is never an empty one (which deletes the days).
+    func briefDays() async throws -> [String: InboxCard] {
+        let payloads = try await briefDayRecords()
         var days: [String: InboxCard] = [:]
         for payload in payloads {
             guard let card = try? JSONDecoder().decode(InboxCard.self, from: payload), let date = InboxBriefHistory.date(of: card.id) else {
