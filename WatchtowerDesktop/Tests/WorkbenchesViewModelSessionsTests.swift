@@ -43,14 +43,14 @@ private final class Counter {
 
 @MainActor
 final class WorkbenchesViewModelSessionsTests: XCTestCase {
-    private var pool: DatabasePool!
+    var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
     var folder: URL!
     private var processes: [FakeTerminalSession] = []
     private var center: TerminalCenter!
     private var transcripts = true
-    private var titleCalls: [Int64] = []
+    var titleCalls: [Int64] = []
     private var titleResult: Result<TerminalTitleResult, Error> = .success(.init(title: "", written: false))
     private var clock = Date(timeIntervalSince1970: 1_000_000)
 
@@ -97,11 +97,11 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         return try await pool.write { try TestDatabase.insertWorkbench($0, name: name, folder: path) }
     }
 
-    private var acme: String { folder.appendingPathComponent("acme").path }
+    var acme: String { folder.appendingPathComponent("acme").path }
 
     /// `legacyClosed` sets `closed_at` the way the removed Close action did:
     /// such a row must behave as an ordinary session that is not running.
-    private func insertSession(
+    func insertSession(
         _ new: TerminalSessionQueries.NewSession, legacyClosed: Bool = false
     ) async throws -> TerminalSession {
         try await pool.write { db in
@@ -114,7 +114,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         }
     }
 
-    private func workbenchWithFolder(_ name: String = "acme") async throws -> Int64 {
+    func workbenchWithFolder(_ name: String = "acme") async throws -> Int64 {
         let id = try await project(name)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true)
         return id

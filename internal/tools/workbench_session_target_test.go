@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -190,4 +191,29 @@ func TestBindSessionTarget_MissingSessionIsRefusedDBErrorIsNot(t *testing.T) {
 	_, err = BindSessionTarget(fx.d, fx.a, s, fx.aTarget)
 	require.Error(t, err)
 	assert.False(t, errors.As(err, &ve), "a database error is not a refusal: %v", err)
+}
+
+// Board #2464: a session started without a target ("New session · HH:MM")
+// and bound later through set_session_target is named after the target; an
+// owner rename is kept.
+func TestSetSessionTarget_NamesAnAutoTitledSession(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	auto := seedTerminalSession(t, fx.d, fx.a)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET title = ? WHERE id = ?`, db.ProvisionalTitle(time.Now()), auto)
+	require.NoError(t, err)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(auto, 10))
+	mustApply(t, reg, fx.a, "set_session_target", setTargetArgs(fx.aTarget))
+	s, err := fx.d.GetTerminalSession(auto)
+	require.NoError(t, err)
+	assert.Equal(t, "Alpha feature", s.Title)
+	assert.Equal(t, "auto", s.TitleSource)
+
+	owned := seedTerminalSession(t, fx.d, fx.a)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET title = 'My name', title_source = 'user' WHERE id = ?`, owned)
+	require.NoError(t, err)
+	_, err = BindSessionTarget(fx.d, fx.a, owned, fx.aTarget)
+	require.NoError(t, err)
+	s, err = fx.d.GetTerminalSession(owned)
+	require.NoError(t, err)
+	assert.Equal(t, "My name", s.Title)
 }

@@ -434,8 +434,27 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(older, SessionStartResult(sessionID: 7, state: "starting", folderPath: "/tmp/acme", worktreeBranch: ""))
     }
 
+    /// Board #2464: a stale card text (the target renamed after the board
+    /// loaded) does not name the session: it takes the freshly read target's
+    /// name, recorded as derived from the target.
+    func testWorkOnWithAStaleCardTextTakesTheTargetsName() async throws {
+        let workbench = projectID
+        let targetID = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: workbench, text: "Ship it") }
+        await vm.workOn(targetID: targetID, targetText: "Old card text", projectID: projectID, agent: .claude)
+
+        XCTAssertNil(Self.value(of: "--title", in: try XCTUnwrap(startCalls.first)))
+        let stored = try await pool.read { db in
+            try Row.fetchOne(db, sql: "SELECT title, title_target_id FROM terminal_sessions WHERE target_id = ?",
+                             arguments: [targetID])
+        }
+        XCTAssertEqual(stored?["title"], "Ship it")
+        XCTAssertEqual(stored?["title_target_id"], targetID)
+    }
+
     /// Work on It, a session() step and a start with a first prompt: the
     /// target, the title and the run go on argv, the prompt on stdin only.
+    /// Work on It sends no title: the target's own name is Go's to derive
+    /// and record (board #2464).
     func testTargetBriefAndAutomationRunAreHandedToGo() async throws {
         let workbench = projectID
         let targetID = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: workbench, text: "Ship it") }
@@ -449,7 +468,7 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(startCalls.count, 2)
         let work = startCalls[0]
         XCTAssertEqual(Self.value(of: "--target", in: work), String(targetID))
-        XCTAssertEqual(Self.value(of: "--title", in: work), "Ship it")
+        XCTAssertNil(Self.value(of: "--title", in: work))
         XCTAssertTrue(work.contains("--brief-stdin"), "the work-on prompt goes on stdin")
         let step = startCalls[1]
         XCTAssertEqual(Self.value(of: "--automation-run", in: step), String(run))

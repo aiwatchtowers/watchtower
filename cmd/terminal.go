@@ -85,7 +85,8 @@ var terminalTitleCmd = &cobra.Command{
 	Short: "Name an embedded coding-agent session from the owner's first messages",
 	Long: `Generates a short name for a Claude Code or Codex terminal session from the
 owner's first messages in its transcript and stores it with title_source='ai'.
-A shell session, an owner-chosen title or an earlier AI title is left alone,
+A shell session, a session bound to a target (it is named after the target),
+an owner-chosen title or an earlier AI title is left alone,
 and a session with no owner message yet (or a transcript in a format this
 reader does not parse) makes no AI call: the command prints
 {"title":"","written":false} and exits 0.`,
@@ -122,7 +123,7 @@ func runTerminalTitle(cmd *cobra.Command, args []string) error {
 	}
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	kind, isAgent := agentkind.Parse(sess.Kind)
-	if !isAgent || sess.TitleSource != "auto" || !sess.ClaudeSessionID.Valid {
+	if !isAgent || sess.TitleSource != "auto" || sess.TargetID.Valid || !sess.ClaudeSessionID.Valid {
 		return enc.Encode(terminalTitleResult{Title: sess.Title, Written: false})
 	}
 

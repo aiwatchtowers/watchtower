@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -129,11 +130,13 @@ func (db *DB) SessionBindings(workbenchID int64) ([]SessionBinding, error) {
 	return out, nil
 }
 
-// SetSessionTarget binds session sessionID to targetID (invalid = clear; links
-// stay) in one transaction: target_id plus target_bound_at = now (NULL when
-// cleared) and, for a valid target, one status-stamped link of the target
-// itself. It writes no link row per leaf: the binding stamp on the session is
-// what takes the subtree's leaves for the progress count.
+// SetSessionTarget binds session sessionID to targetID (invalid = clear;
+// links stay) in one transaction: target_id plus target_bound_at = now (NULL
+// when cleared) and, for a valid target, one status-stamped link of the
+// target itself and the target's name as the title when the current title is
+// a derived one (nameSessionAfterTarget). It writes no link row per leaf: the
+// binding stamp on the session is what takes the subtree's leaves for the
+// progress count. Clearing leaves the title as it is.
 func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	boundAt := sql.NullString{String: now, Valid: targetID.Valid}
@@ -142,6 +145,11 @@ func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if targetID.Valid {
+		if err := nameSessionAfterTarget(tx, sessionID, targetID.Int64); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`UPDATE terminal_sessions SET target_id = ?, target_bound_at = ? WHERE id = ?`,
 		targetID, boundAt, sessionID); err != nil {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
@@ -153,6 +161,47 @@ func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
+	}
+	return nil
+}
+
+// nameSessionAfterTarget gives session sessionID the title a start with
+// targetID gives it (TargetSessionTitle), with title_source 'auto' and
+// title_target_id = targetID, when its current title is a derived name: an
+// AI title ('ai'), or an 'auto' one that is provisional (IsProvisionalTitle)
+// or was derived from a target (title_target_id set: a start with a target or
+// an earlier binding). An owner rename ('user') and an explicit start title
+// (`--title`, the setup session, an automation run's; title_target_id NULL)
+// are kept. A missing or deleting session, or a missing target, leaves the
+// title as it is.
+func nameSessionAfterTarget(tx *sql.Tx, sessionID, targetID int64) error {
+	var title, source string
+	var titleTarget sql.NullInt64
+	// A row the owner is deleting is not renamed (PROJ-17).
+	err := tx.QueryRow(`SELECT title, title_source, title_target_id FROM terminal_sessions
+		WHERE id = ? AND `+NotDeletingSQL, sessionID).
+		Scan(&title, &source, &titleTarget)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
+	}
+	derived := source == "ai" || (source == "auto" && (IsProvisionalTitle(title) || titleTarget.Valid))
+	if !derived {
+		return nil
+	}
+	var text string
+	err = tx.QueryRow(`SELECT text FROM targets WHERE id = ?`, targetID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
+	}
+	if _, err := tx.Exec(`UPDATE terminal_sessions SET title = ?, title_source = 'auto', title_target_id = ? WHERE id = ?`,
+		TargetSessionTitle(targetID, text), targetID, sessionID); err != nil {
+		return fmt.Errorf("naming terminal session %d after target %d: %w", sessionID, targetID, err)
 	}
 	return nil
 }

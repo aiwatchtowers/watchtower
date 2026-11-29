@@ -311,6 +311,10 @@ extension WorkbenchesViewModel {
     /// any agent is reopened, else a default-agent one starts. The menu's
     /// "Work on It with …" passes its agent: only a session of that agent is
     /// reopened, else one of it starts.
+    ///
+    /// `targetText` is the card's text, which can be stale: the session is
+    /// named after the freshly read target instead, and the name is recorded
+    /// as derived from it (board #2464).
     func workOn(
         targetID: Int64,
         targetText: String,
@@ -323,7 +327,7 @@ extension WorkbenchesViewModel {
         // second press while this target's start runs (`inProgress`) is
         // dropped silently, as a double click.
         guard let row = try? await startTarget(
-            targetID, title: targetText, prompt: nil, mode: .openExisting, placement: placement,
+            targetID, title: nil, prompt: nil, mode: .openExisting, placement: placement,
             askedIn: projectID ?? selectedWorkbenchID, agent: agent, worktree: worktree
         ) else { return }
         await markInProgressOnWorkOn(targetID, session: row)
@@ -495,6 +499,9 @@ extension WorkbenchesViewModel {
         }
         let agent = agent ?? currentDefaultAgent()
         let text = (title ?? found.target.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        // No title (Work on It), or one that is the target's own name, is no
+        // title of the caller's: Go derives the name and records it.
+        let fromTarget = title == nil || text == found.target.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A blank brief is no brief: the work-on prompt goes instead.
         let given = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let brief = given.isEmpty
@@ -504,7 +511,7 @@ extension WorkbenchesViewModel {
             .init(projectID: found.project.id, kind: TerminalSession.Kind(agent),
                   title: text.isEmpty ? "Target #\(targetID)" : text,
                   targetID: targetID, folderPath: found.project.folderPath,
-                  claudeSessionID: Self.newSessionID(for: agent)),
+                  claudeSessionID: Self.newSessionID(for: agent), titleFromTarget: fromTarget),
             prompt: planFirst ? "\(brief) \(TerminalLaunch.planFirstSuffix)" : brief,
             placement: placement,
             ticket: ticket,
@@ -779,11 +786,35 @@ extension WorkbenchesViewModel {
         codeFiles.stopWatchingFolders()
     }
 
-    /// Asks for an AI title for every live session that still needs one.
+    /// Asks for an AI title for every live session that still needs one,
+    /// then shows the titles Go wrote since the lists loaded.
     func refreshTitles() async {
-        guard let center = terminalCenter else { return }
-        for id in center.liveIDs.sorted() {
-            await refreshTitle(sessionID: id)
+        if let center = terminalCenter {
+            for id in center.liveIDs.sorted() {
+                await refreshTitle(sessionID: id)
+            }
+        }
+        await reloadChangedTitles()
+    }
+
+    /// Reloads each loaded workbench list whose stored session titles differ
+    /// from the shown ones, running or not — a session bound to a target
+    /// later is named after it by Go (board #2464). One read per poll; a list
+    /// with nothing changed is not read again.
+    func reloadChangedTitles() async {
+        let shown = terminalSessions.mapValues { rows in rows.map { ($0.id, $0.title) } }
+        let ids = shown.values.flatMap { $0.map(\.0) }
+        guard !ids.isEmpty else { return }
+        let stored: [Int64: String]
+        do {
+            stored = try await dbPool.read { try TerminalSessionQueries.titles($0, ids: ids) }
+        } catch {
+            NSLog("WorkbenchesViewModel: could not read session titles: %@", error.localizedDescription)
+            return
+        }
+        for (projectID, rows) in shown.sorted(by: { $0.key < $1.key })
+        where rows.contains(where: { id, title in stored[id].map { $0 != title } ?? false }) {
+            await loadSessions(projectID: projectID)
         }
     }
 
@@ -1140,7 +1171,8 @@ extension WorkbenchesViewModel {
         goStartSerials[projectID, default: 0] += 1
         let serial = goStartSerials[projectID] ?? 0
         let request = SessionStartRequest(
-            workbenchID: projectID, targetID: new.targetID, agent: agent, place: choice, title: new.title,
+            workbenchID: projectID, targetID: new.targetID, agent: agent, place: choice,
+            title: new.titleFromTarget ? nil : new.title,
             brief: prompt, automationRunID: new.automationRunID, folderID: folder.id
         )
         let id = try await callSessionStart(request, cli: cli, wait: wait, ticket: ticket).sessionID

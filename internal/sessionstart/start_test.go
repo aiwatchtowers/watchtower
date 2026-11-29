@@ -599,3 +599,30 @@ func TestOriginEnvFollowsTheRun(t *testing.T) {
 	assert.Equal(t, []string{aiconsent.EnvOrigin + "=background", aiconsent.EnvAdmitted + "=phase:x"},
 		originEnv(aiconsent.WithAdmitted(ctx, "phase:x"), d, 999999))
 }
+
+func titleTargetOf(t *testing.T, w *world, id int64) sql.NullInt64 {
+	t.Helper()
+	var v sql.NullInt64
+	require.NoError(t, w.db.QueryRow(`SELECT title_target_id FROM terminal_sessions WHERE id = ?`, id).Scan(&v))
+	return v
+}
+
+// Board #2464: a start with a target and no title of its own (the Desktop's
+// Work on It sends none for the target's own name) records the title as
+// derived from the target; an explicit title does not, and a later binding
+// keeps it.
+func TestSessionStartRecordsATargetDerivedTitle(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship the thing")
+	other := w.target("Fix the bug")
+	res, err := Begin(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid)})
+	require.NoError(t, err)
+	assert.Equal(t, "Ship the thing", w.row(res.SessionID).title)
+	assert.Equal(t, sql.NullInt64{Int64: tid, Valid: true}, titleTargetOf(t, w, res.SessionID))
+
+	res, err = Begin(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Title: "Nightly sweep"})
+	require.NoError(t, err)
+	assert.False(t, titleTargetOf(t, w, res.SessionID).Valid)
+	require.NoError(t, w.db.SetSessionTarget(res.SessionID, sql.NullInt64{Int64: other, Valid: true}))
+	assert.Equal(t, "Nightly sweep", w.row(res.SessionID).title, "an explicit start title stays on rebind")
+}
