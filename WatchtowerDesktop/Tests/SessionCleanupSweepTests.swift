@@ -136,6 +136,12 @@ final class SessionCleanupSweepTests: XCTestCase {
         vm.cleanupScreens[workbenchID]?.ticks = ticks
     }
 
+    /// The screen model's live ticks, as the view passes them.
+    private func liveTicks(_ vm: WorkbenchesViewModel) -> Set<String> {
+        let ticks = vm.cleanupScreens[workbenchID]?.ticks ?? []
+        return vm.cleanupScreenModel(projectID: workbenchID)?.liveTicks(ticks) ?? []
+    }
+
     // MARK: - Plan and apply
 
     func testSweepPlanPassesAllLiveSessions() async {
@@ -458,14 +464,14 @@ final class SessionCleanupSweepTests: XCTestCase {
 
         // Nothing ticked: Retry is off and does nothing (no empty sheet).
         tick(vm, [])
-        XCTAssertFalse(vm.canRetryCleanup(projectID: workbenchID))
+        XCTAssertFalse(vm.canRetryCleanup(projectID: workbenchID, liveTicks: liveTicks(vm)))
         vm.retryCleanup(projectID: workbenchID)
         XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
         XCTAssertEqual(applyCalls(runner).count, 1)
 
         // Back to exactly what was confirmed: Retry resets the request and applies.
         tick(vm, [scratch])
-        XCTAssertTrue(vm.canRetryCleanup(projectID: workbenchID))
+        XCTAssertTrue(vm.canRetryCleanup(projectID: workbenchID, liveTicks: liveTicks(vm)))
         vm.retryCleanup(projectID: workbenchID)
         XCTAssertEqual(vm.cleanupScreens[workbenchID]?.needsConfirmation, false)
         await until("the second apply") { self.applyCalls(runner).count == 2 }

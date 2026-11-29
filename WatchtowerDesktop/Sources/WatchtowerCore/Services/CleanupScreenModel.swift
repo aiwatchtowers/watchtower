@@ -336,14 +336,16 @@ package struct CleanupScreenModel {
     /// What Go re-checks for a leftover: its identity (replaced), its use,
     /// and the one-hour quiet window (L4) — not every change since the
     /// check.
+    /// L4 sees only the entry's and its direct children's change times.
     package static let leftoverOnlyMessage = "Each one is checked again right before it goes: one that was replaced, "
-        + "is in use, or changed in the last hour is kept."
+        + "is in use, or changed at its top level in the last hour is kept. " + deeperChangeLine
     package static let mixedMessage = "Each one is checked again right before it goes. A worktree or branch with "
         + "unsaved or unpushed work, or that changed since the check, is kept; so is a folder or file that was "
-        + "replaced, is in use, or changed in the last hour."
-    /// Added when an interrupted removal is ticked: it is exempt from the
+        + "replaced, is in use, or changed at its top level in the last hour. " + deeperChangeLine
+    package static let deeperChangeLine = "A change deeper inside a folder is not noticed."
+    /// Added when an interrupted removal is ticked: it skips only the
     /// one-hour window (its marker is Watchtower's own write).
-    package static let interruptedRemovalLine = "An interrupted removal is finished as it is."
+    package static let interruptedRemovalLine = "An interrupted removal is finished unless it was replaced or is in use."
 
     /// The confirmation's warning lines under those names: the
     /// not-worktrees line when a leftover is ticked, then the former

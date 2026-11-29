@@ -92,7 +92,8 @@ struct CleanupScreenView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 CleanupStatusLine(
-                    vm: vm, projectID: projectID, state: state, progress: progress, now: now
+                    vm: vm, projectID: projectID, state: state, progress: progress, now: now,
+                    liveTicks: model.liveTicks(state.ticks)
                 )
                 .padding(.top, Spacing.cozy)
                 .padding(.bottom, Spacing.medium)
@@ -299,6 +300,8 @@ struct CleanupStatusLine: View {
     let state: CleanupScreenState
     let progress: SessionCleanupProgress?
     let now: Date
+    /// The screen model's live ticks: whether Retry has anything to send.
+    var liveTicks: Set<String> = []
 
     var body: some View {
         let stage = progress?.stage ?? .listing
@@ -389,7 +392,7 @@ struct CleanupStatusLine: View {
             Button("Retry") { vm.retryCleanup(projectID: projectID) }
                 .buttonStyle(.kitQuiet)
                 // After a failed apply with nothing ticked there is nothing to retry.
-                .disabled(!vm.canRefreshCleanup(projectID: projectID) || !vm.canRetryCleanup(projectID: projectID))
+                .disabled(!vm.canRefreshCleanup(projectID: projectID) || !vm.canRetryCleanup(projectID: projectID, liveTicks: liveTicks))
             dismiss
         }
     }

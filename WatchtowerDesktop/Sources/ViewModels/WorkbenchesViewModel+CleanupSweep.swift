@@ -168,11 +168,11 @@ extension WorkbenchesViewModel {
 
     /// **Retry** can act: after a failed plan always; after a failed apply
     /// only while a row is ticked (with none it would ask to remove
-    /// nothing).
-    func canRetryCleanup(projectID: Int64) -> Bool {
+    /// nothing). `liveTicks`: the rendered model's live selection
+    /// (`CleanupScreenModel.liveTicks`), so no second model is built.
+    func canRetryCleanup(projectID: Int64, liveTicks: Set<String>) -> Bool {
         guard let state = cleanupScreens[projectID] else { return false }
-        if state.sentKeys.isEmpty { return true }
-        return !(cleanupScreenModel(projectID: projectID)?.liveTicks(state.ticks) ?? []).isEmpty
+        return state.sentKeys.isEmpty || !liveTicks.isEmpty
     }
 
     /// The confirmation Retry asked for, taken once by the screen (on
