@@ -70,6 +70,7 @@ The old iPhone says the subscription moved and goes back to iCloud. A subscripti
 - **"Relay couldn't confirm this purchase. Try Restore Purchases."** Press it. If it still fails, **Manage Subscription** cancels it at Apple, and [Apple's refund page](https://reportaproblem.apple.com) refunds it.
 - **"Relay can't take purchases right now. You're not charged again; try again later."** Try later, or cancel and ask for a refund as above.
 - **"No subscription found on this Apple ID."** Check the Apple ID.
+- **"Couldn't check your subscription. Check your connection."** Relay didn't answer, so there's no **Subscribe** until it does. Press **Retry**.
 - **"Update Watchtower from the App Store to use Relay."** Update the app.
 
 ### "Relay unavailable" and Switch to iCloud

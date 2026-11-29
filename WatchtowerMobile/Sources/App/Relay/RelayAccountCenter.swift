@@ -553,8 +553,10 @@ final class RelayAccountCenter {
         }
         switch outcome {
         case .entitled:
+            // Done only on a paying read. A failed read leaves the account unknown and the row finished, so nothing in
+            // `unconfirmed` would hold a sale back: the screen shows "Couldn't check" until a read answers (#1752).
             await read()
-            purchase = .done
+            purchase = Self.isPaying(phase) ? .done : product.map(PurchaseState.ready) ?? .idle
         case .refused(let refusal):
             purchase = Self.pressState(refusal)
             await read()

@@ -101,6 +101,37 @@ final class RelayAccountCenterTests: XCTestCase {
         XCTAssertNil(center.unconfirmed)
     }
 
+    /// #1752: the relay took the purchase and the read after it failed. The row is finished, so `unconfirmed` holds nothing,
+    /// and the screen must not sell again: the press is over and the account is unknown, never `.done` over it.
+    func testAnEntitledPurchaseWhoseReadFailsIsUnknownNotSubscribe() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        let row = bed.row(token: token)
+        bed.sell(row)
+        bed.fake.failNext("getAccountState", with: .unspecified)
+
+        await center.buy()
+
+        XCTAssertEqual(bed.store.finished, [row])
+        XCTAssertNil(center.unconfirmed)
+        XCTAssertEqual(center.phase, .unknown)
+        XCTAssertNotEqual(center.purchase, .done)
+        let screen = { (product: RelayProduct?) in
+            RelaySubscriptionModel(
+                purchase: center.purchase, unconfirmed: center.unconfirmed, phase: center.phase,
+                config: RelayConfig(origin: nil), product: product, updateRequired: center.updateRequired
+            )
+        }
+        XCTAssertEqual(screen(RelayProduct(id: "relay", displayPrice: "$4.99")).primary?.action, .refreshAccount)
+        center.screenClosed()
+        await center.loadProduct()
+        XCTAssertEqual(screen(center.product).primary?.action, .refreshAccount, "reopened, it still sells nothing")
+
+        await center.refresh()
+        XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+        XCTAssertEqual(screen(center.product).primary?.action, .done)
+    }
+
     func testAKilledPurchaseIsSubmittedAtTheNextLaunch() async throws {
         let (bed, token) = try await registeredBed()
         let row = bed.row(token: token)

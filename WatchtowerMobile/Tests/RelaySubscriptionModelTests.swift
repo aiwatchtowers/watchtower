@@ -251,6 +251,42 @@ final class RelaySubscriptionModelTests: XCTestCase {
         }
     }
 
+    /// Ask #1954: with no answer from the relay the phone may be paying, so nothing sells. "Couldn't check" and **Retry**,
+    /// which reads the account again.
+    func testAnUnknownAccountOffersNoSubscribe() {
+        let states: [RelayAccountCenter.PurchaseState] = [
+            .idle, .loadingProduct, .ready(price), .productFailed, .storeFailed, .noSubscriptionFound, .done
+        ]
+        for purchase in states {
+            for product in [price, nil] {
+                let shown = model(purchase, phase: .unknown, product: product)
+                XCTAssertEqual(shown.primary, Model.Button(title: "Retry", action: .refreshAccount), "\(purchase)")
+                XCTAssertEqual(shown.line, "Couldn't check your subscription. Check your connection.", "\(purchase)")
+                XCTAssertTrue(shown.lineIsError, "\(purchase)")
+                XCTAssertNil(shown.lead, "\(purchase)")
+                XCTAssertEqual(shown.bullets, [], "\(purchase)")
+                XCTAssertTrue(shown.showsRestore, "\(purchase)")
+            }
+        }
+    }
+
+    /// A running press, an unconfirmed purchase, a press's account failure and the update latch keep their own frame.
+    func testAnUnknownAccountKeepsThePressAndTheOtherAnswers() {
+        XCTAssertEqual(model(.buying, phase: .unknown, product: price).primary?.title, "Waiting for the App Store…")
+        XCTAssertEqual(model(.restoring, phase: .unknown).primary?.title, "Restoring…")
+        XCTAssertEqual(model(.idle, unconfirmed: .notReached, phase: .unknown).line, notReached)
+        XCTAssertEqual(model(.accountFailed, phase: .unknown).primary?.action, .retryAccount)
+        XCTAssertEqual(model(.ready(price), phase: .unknown, updateRequired: true).line, tooOld)
+        XCTAssertEqual(model(.refused, phase: .unknown).line, refused)
+    }
+
+    /// Only an answer sells: a known free phone, never subscribed or ended, still sees **Subscribe**.
+    func testAKnownFreeAccountStillSells() {
+        for phase: RelayAccountCenter.Phase in [.free(ended: false), .free(ended: true)] {
+            XCTAssertEqual(model(.ready(price), phase: phase).primary?.action, .subscribe, "\(phase)")
+        }
+    }
+
     func testManageSubscriptionOnEveryDefiniteRefusal() throws {
         let url = try XCTUnwrap(URL(string: "https://apps.apple.com/account/subscriptions"))
         for purchase: RelayAccountCenter.PurchaseState in [.refused, .transferLimit, .notImplemented] {
