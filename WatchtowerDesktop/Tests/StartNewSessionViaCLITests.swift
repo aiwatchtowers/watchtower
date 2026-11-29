@@ -170,6 +170,51 @@ final class StartNewSessionViaCLITests: XCTestCase {
                        "live, no hook yet: the terminal may wait for an answer")
     }
 
+    /// #2465 (codex P1): a new session that opens straight into Workchat and
+    /// whose launch Go refused shows the refusal where the composer goes —
+    /// the terminal pane's own line — never "Session finished".
+    func testARefusedLaunchShowsItsReasonInTheWorkchat() async throws {
+        var layout = vm.layout(projectID: projectID)
+        layout.chooseMode(true, sessionID: 9_999)
+        vm.setLayout(layout, projectID: projectID)
+        onSleep = { [weak self] id, n in if n == 1 { await self?.recordOnRow(id, failure: "launch refused: no shell") } }
+        await vm.newSession(projectID: projectID, agent: .claude)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionChat(id)])
+        let line = "[Watchtower] launch refused: no shell"
+        XCTAssertEqual(center.states[id], .unavailable(line))
+        XCTAssertEqual(vm.launchRefusal(sessionID: id), line)
+        XCTAssertEqual(SessionChatView.endedLine(kind: .claude, finishedShown: true,
+                                                 launchRefusal: vm.launchRefusal(sessionID: id)), line)
+        XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .none, "no start notice over it")
+    }
+
+    /// #2465: an automation's session() places no pane (no switch) but its
+    /// row still opens in the mode last chosen; a mode the owner picks for
+    /// it meanwhile is never overwritten by the start's later placement.
+    func testAStartWithNoSwitchRecordsThePreferredModeOnce() async throws {
+        var layout = vm.layout(projectID: projectID)
+        layout.chooseMode(true, sessionID: 9_999)
+        vm.setLayout(layout, projectID: projectID)
+        onSleep = { [weak self] id, n in
+            guard let self, n == 1 else { return }
+            XCTAssertTrue(vm.layout(projectID: projectID).workchatSessions.contains(id), "recorded at its first placement")
+            var picked = vm.layout(projectID: projectID)
+            picked.setMode(false, sessionID: id) // the owner's Open in Terminal while it starts
+            vm.setLayout(picked, projectID: projectID)
+            launchRun(row: id)
+        }
+        let run = try await automationRun()
+        let request = PendingSessionRequest(stepID: 1, runID: run, automationID: 3, projectID: projectID,
+                                            automationName: "Sweep", prompt: "sweep", title: "Sweep", agent: .claude)
+        _ = try await vm.startAutomationSession(request)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        XCTAssertFalse(vm.layout(projectID: projectID).showsSession(id), "no pane for a start with no switch")
+        XCTAssertFalse(vm.layout(projectID: projectID).workchatSessions.contains(id), "the owner's pick stays")
+    }
+
     func testPlaceOverrideIsPassed() async throws {
         for choice in [WorktreeChoice.folder, .worktree, .auto] {
             await vm.newSession(projectID: projectID, agent: .codex, worktree: choice)

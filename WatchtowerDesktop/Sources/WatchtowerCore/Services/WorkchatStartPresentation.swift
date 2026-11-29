@@ -21,18 +21,27 @@ package enum WorkchatStartPresentation {
 
     package static let startingLine = "The session is starting…"
     package static let waitingNotice = "The terminal may be waiting for an answer before the agent starts."
-    package static let showTerminal = "Show Terminal"
 
     /// `preparing`: the session is still placed and launched. `live`: its
     /// run is up. `status`: its hook status (nil when not read yet). The
-    /// agent has reported this run once a hook state of the run is trusted
-    /// (`at`) or the SessionStart hook marked the run (`runMarked`) — the
-    /// two facts `SessionControl.isIdle` lets a Workchat line go on, so the
-    /// notice leaves exactly when a held line may be delivered. A status not
-    /// read yet counts as not reported: the notice shows.
-    package static func phase(preparing: Bool, live: Bool, status: SessionAgentStatus?) -> Phase {
+    /// agent is up once its hooks reported this run (`hooksReported`: a
+    /// trusted hook state or the SessionStart mark — the facts
+    /// `SessionControl.isIdle` lets a Workchat line go on), or once the feed
+    /// shows an agent entry of this run (`agentSpokeThisRun`): past the
+    /// trust and login prompts, in a folder whose hooks never report too. A
+    /// status not read yet counts as not reported: the notice shows.
+    package static func phase(
+        preparing: Bool, live: Bool, status: SessionAgentStatus?, agentSpokeThisRun: Bool = false
+    ) -> Phase {
         guard live else { return preparing ? .starting : .none }
-        let reported = status.map { $0.at != nil || $0.runMarked } ?? false
-        return reported ? .none : .waitingInTerminal
+        let up = status?.hooksReported == true || agentSpokeThisRun
+        return up ? .none : .waitingInTerminal
+    }
+
+    /// Whether `entries` hold an agent line dated at or after the run's
+    /// start. No start known, or an undated line: no (the notice stays).
+    package static func agentSpoke(in entries: [SessionFeedEntry], since runStart: Date?) -> Bool {
+        guard let runStart else { return false }
+        return entries.contains { $0.kind == "agent" && ($0.at.map { $0 >= runStart } ?? false) }
     }
 }

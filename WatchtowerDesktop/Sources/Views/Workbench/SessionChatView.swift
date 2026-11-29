@@ -97,17 +97,22 @@ struct SessionChatView: View {
         vm.session(sessionID, projectID: projectID) != nil && !composerShown
     }
 
-    /// The session is still placed and launched (#2465): no run takes a line yet.
-    private var starting: Bool {
-        vm.workchatStartPhase(sessionID: sessionID, projectID: projectID) == .starting
+    /// Where the session stands before its agent is up (#2465): Starting…
+    /// (no run takes a line yet), the terminal maybe waiting, or ready.
+    private var startPhase: WorkchatStartPresentation.Phase {
+        vm.workchatStartPhase(sessionID: sessionID, projectID: projectID, feed: store.entries)
     }
 
     /// The line where the composer would be once it is gone: a kind this
-    /// build does not know says so (never the finished line, A7b); a session
-    /// still starting says so (#2465); a known session that ended keeps its
-    /// history readable; nil otherwise.
-    static func endedLine(kind: TerminalSession.Kind?, finishedShown: Bool, starting: Bool = false) -> String? {
+    /// build does not know says so (never the finished line, A7b); a launch
+    /// refused or failed gives its reason, the terminal pane's line (#2465);
+    /// a session still starting says so; a known session that ended keeps
+    /// its history readable; nil otherwise.
+    static func endedLine(
+        kind: TerminalSession.Kind?, finishedShown: Bool, starting: Bool = false, launchRefusal: String? = nil
+    ) -> String? {
         if let unsupported = kind?.unsupportedMessage { return unsupported }
+        if let launchRefusal { return launchRefusal }
         if starting { return WorkchatStartPresentation.startingLine }
         return finishedShown ? finishedLine : nil
     }
@@ -148,7 +153,11 @@ struct SessionChatView: View {
             hasEarlierPage: store.hasEarlierPage)
         // An empty pane whose read failed shows the centred error block instead of a bar.
         let errorBlock = emptyShown && (store.error != nil || store.runnerMissing)
+        let phase = startPhase
         return VStack(spacing: 0) {
+            if path.isRoot {
+                WorkchatStartNotice(phase: phase, showInTerminal: showInTerminal)
+            }
             if errorBlock {
                 EmptyView()
             } else if store.runnerMissing {
@@ -168,8 +177,10 @@ struct SessionChatView: View {
             } else {
                 feed
             }
-            let ended = path.isRoot ? Self.endedLine(kind: vm.session(sessionID, projectID: projectID)?.kind,
-                                                     finishedShown: finishedShown, starting: starting) : nil
+            let ended = path.isRoot ? Self.endedLine(
+                kind: vm.session(sessionID, projectID: projectID)?.kind, finishedShown: finishedShown,
+                starting: phase == .starting, launchRefusal: composerShown ? nil : vm.launchRefusal(sessionID: sessionID)
+            ) : nil
             if let ended {
                 // No composer and no Stop once the session ended, or for a
                 // kind this build does not know (A7b).

@@ -30,7 +30,7 @@ action: nav:projects
 
 Workchat is a session's second mode, in the same place as its terminal, which keeps running while hidden. It is available for Claude Code and Codex sessions in a workbench.
 
-A session opens in the mode you last showed it in, a new one in the mode you last picked. Until its agent is up, Workchat warns of a possible trust prompt: **Show Terminal**.
+A session opens in the mode you last showed it in, a new one in the mode you last picked. Until its agent is up, Workchat warns of a possible trust prompt: **Show in Terminal**.
 
 Claude Code's own notices show as quiet lines. When a helper agent or a background command finishes, its line shows a green ✓ (worked), a red ✕ (failed) or a grey mark (stopped or unknown), the agent's name and how it went, such as `finished · 9 tools · 43.5k tokens · 1m 29s`. Click it for the result, **Open output** and **Details** (the task's ids). A message from another session is one grey line; click it for details.
 

@@ -52,12 +52,21 @@ extension WorkbenchesViewModel {
     }
 
     /// Where a Workchat over session `id` stands before its agent is up
-    /// (#2465): Starting…, waiting on the terminal, or ready.
-    func workchatStartPhase(sessionID id: Int64, projectID: Int64) -> WorkchatStartPresentation.Phase {
+    /// (#2465): Starting…, waiting on the terminal, or ready. `feed`: the
+    /// Workchat's entries — an agent line of this run ends the wait too.
+    func workchatStartPhase(sessionID id: Int64, projectID: Int64, feed: [SessionFeedEntry] = []) -> WorkchatStartPresentation.Phase {
         let live = session(id, projectID: projectID).map { sessionState($0).live } ?? false
+        let spoke = WorkchatStartPresentation.agentSpoke(in: feed, since: terminalCenter?.startedAt[id])
         return WorkchatStartPresentation.phase(
-            preparing: preparingSessions.contains(id), live: live, status: sessionStatuses[id]
+            preparing: preparingSessions.contains(id), live: live, status: sessionStatuses[id], agentSpokeThisRun: spoke
         )
+    }
+
+    /// Why session `id`'s run was refused or could not launch — the line its
+    /// terminal pane shows (`TerminalCenter.State.unavailable`); nil otherwise.
+    func launchRefusal(sessionID id: Int64) -> String? {
+        if case let .unavailable(reason)? = terminalCenter?.states[id] { return reason }
+        return nil
     }
 
     /// Whether a live session's agent sits at its prompt after a turn of
@@ -179,7 +188,7 @@ extension WorkbenchesViewModel {
         guard await loadSessions(projectID: projectID), isLatestSwitch(ticket, projectID: projectID),
               terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return }
         var updated = layout(projectID: projectID)
-        Self.revealTerminal(sessionID, keeping: .board, in: &updated)
+        Self.revealTerminal(sessionID, keeping: .board, remembered: false, in: &updated)
         setLayout(updated, projectID: projectID)
     }
 
@@ -244,7 +253,10 @@ extension WorkbenchesViewModel {
     /// Terminal keeps the view on screen beside it in a split: a session
     /// already in a slot (or the live one) comes back as is; otherwise the
     /// most recent open session is resumed, or a new one starts.
-    func showView(_ view: WorkspaceView, project: Workbench) async {
+    /// `remembered`: the twin switch is the owner's choice of mode, so it is
+    /// the one a fresh start opens in too (#2465); false for the Session tab
+    /// (`showSessionTab`), which only restores the recorded mode.
+    func showView(_ view: WorkspaceView, project: Workbench, remembered: Bool = true) async {
         var updated = layout(projectID: project.id)
         guard !updated.isShowing(view) else { return }
         switch view {
@@ -258,7 +270,7 @@ extension WorkbenchesViewModel {
             // The twin switch's Workchat half: the session's Workchat in
             // place of the pane on screen, its mode recorded (#711).
             guard let id = sessionViewTarget(projectID: project.id) else { return }
-            updated.chooseMode(true, sessionID: id)
+            updated.record(true, sessionID: id, remembered: remembered)
             updated.show(.sessionChat(id))
         case .report, .changes, .chat:
             guard let id = sessionViewTarget(projectID: project.id) else { return }
@@ -272,7 +284,7 @@ extension WorkbenchesViewModel {
             // The twin switch's Terminal half over a Workchat: its own
             // session's terminal, in place (#711).
             guard let id = WorkspaceLayout.sessionID(of: updated.primary) else { return }
-            updated.toggleMode(sessionID: id)
+            updated.toggleMode(sessionID: id, remembered: remembered)
         case .terminal:
             let id = updated.sessionIDs.first ?? updated.shownSessionIDs.first ?? activeSessionID(projectID: project.id)
             // A Workchat on screen stays beside its session's terminal.
@@ -285,17 +297,19 @@ extension WorkbenchesViewModel {
                 await openMostRecentSession(project: project, placement: .keeping(kept))
                 return
             }
-            Self.revealTerminal(id, keeping: kept, in: &updated)
+            Self.revealTerminal(id, keeping: kept, remembered: remembered, in: &updated)
         }
         beginSwitch(projectID: project.id)
         setLayout(updated, projectID: project.id)
     }
 
     /// Session `id`'s terminal on screen beside `kept`, and Terminal its
-    /// mode (and the workbench's, #2465) from now on — unless its Workchat
-    /// stays beside it.
-    private static func revealTerminal(_ id: Int64, keeping kept: WorkspacePane, in layout: inout WorkspaceLayout) {
-        if kept != .sessionChat(id) { layout.chooseMode(false, sessionID: id) }
+    /// mode from now on — and the workbench's when `remembered` (#2465) —
+    /// unless its Workchat stays beside it.
+    private static func revealTerminal(
+        _ id: Int64, keeping kept: WorkspacePane, remembered: Bool, in layout: inout WorkspaceLayout
+    ) {
+        if kept != .sessionChat(id) { layout.record(false, sessionID: id, remembered: remembered) }
         layout.reveal(.session(id), keeping: kept)
     }
 
@@ -332,20 +346,35 @@ extension WorkbenchesViewModel {
     /// as the mode it opens in — resumed if not running. The open places the
     /// session by its recorded mode, so the mode is written first; an open
     /// that does not put the session on screen (it was deleted, its row
-    /// could not be read) gives the previous mode — and the workbench's
-    /// preferred one (#2465) — back, so only an open that succeeded keeps it.
+    /// could not be read) gives the previous mode back, so only an open that
+    /// succeeded keeps it. The workbench's preferred mode (#2465) is written
+    /// only after the open put the session on screen, and only while no
+    /// later switch began: a failed or superseded open never touches it.
     func showSession(_ id: Int64, workchat: Bool, inPane slot: WorkspacePane, projectID: Int64) async {
-        beginSwitch(projectID: projectID)
+        let ticket = beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         let previous = updated.pane(forSession: id).isWorkchat
-        let preferred = updated.prefersWorkchat
-        updated.chooseMode(workchat, sessionID: id)
+        updated.setMode(workchat, sessionID: id)
         setLayout(updated, projectID: projectID)
-        await showInPane(slot, item: .session(id), projectID: projectID)
+        await showInPane(slot, item: .session(id), projectID: projectID, ticket: ticket)
         var after = layout(projectID: projectID)
-        guard !after.showsSession(id), after.pane(forSession: id).isWorkchat == workchat else { return }
+        if after.showsSession(id) {
+            preferIfShown(id, workchat: workchat, ticket: ticket, projectID: projectID)
+            return
+        }
+        guard after.pane(forSession: id).isWorkchat == workchat else { return }
         after.setMode(previous, sessionID: id)
-        if after.prefersWorkchat == workchat { after.prefersWorkchat = preferred }
+        setLayout(after, projectID: projectID)
+    }
+
+    /// The owner's choice of mode for session `id` became the workbench's
+    /// preferred one (#2465) — once the open that made it shows the session
+    /// in that mode, and only when no later switch began since `ticket`.
+    private func preferIfShown(_ id: Int64, workchat: Bool, ticket: Int, projectID: Int64) {
+        var after = layout(projectID: projectID)
+        guard isLatestSwitch(ticket, projectID: projectID), after.showsSession(id),
+              after.pane(forSession: id).isWorkchat == workchat, after.prefersWorkchat != workchat else { return }
+        after.prefersWorkchat = workchat
         setLayout(after, projectID: projectID)
     }
 
@@ -361,9 +390,9 @@ extension WorkbenchesViewModel {
         await showSession(sessionID, workchat: false, projectID: projectID)
     }
 
-    /// The Workchat's Show in Terminal (#711) and its start notice's Show
-    /// Terminal (#2465): the session's terminal on screen, recorded as its
-    /// mode — a detour, so the workbench's preferred mode stays. A Workchat
+    /// The Workchat's Show in Terminal (#711), its start notice's and the
+    /// prompt notice's (#2465): the session's terminal on screen, recorded as
+    /// its mode — a detour, so the workbench's preferred mode stays. A Workchat
     /// in a slot swaps to it in place; a terminal already on screen stays;
     /// otherwise the session opens like a panel click.
     func showTerminalFromWorkchat(sessionID id: Int64, projectID: Int64) async {
@@ -379,17 +408,16 @@ extension WorkbenchesViewModel {
     }
 
     /// `remembered`: the owner chose the mode (Open in Terminal / Open in
-    /// Workchat), so it is the workbench's preferred one too (#2465).
+    /// Workchat), so it becomes the workbench's preferred one too once the
+    /// session is on screen in it (#2465, `preferIfShown`).
     private func showSession(_ id: Int64, workchat: Bool, projectID: Int64, remembered: Bool = true) async {
         if selectedWorkbenchID != projectID { selectedWorkbenchID = projectID }
+        let ticket = beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
-        if remembered {
-            updated.chooseMode(workchat, sessionID: id)
-        } else {
-            updated.setMode(workchat, sessionID: id)
-        }
+        updated.setMode(workchat, sessionID: id)
         setLayout(updated, projectID: projectID)
-        await showSession(id: id)
+        await showSession(id: id, ticket: ticket)
+        if remembered { preferIfShown(id, workchat: workchat, ticket: ticket, projectID: projectID) }
     }
 
     /// The session ⌃` acts on: the one on screen, when the toggle would
@@ -680,11 +708,11 @@ extension WorkbenchesViewModel {
     func showSessionTab(project: Workbench) async {
         var updated = layout(projectID: project.id)
         guard let id = sessionViewTarget(projectID: project.id), updated.pane(forSession: id).isWorkchat else {
-            await showView(.terminal, project: project)
+            await showView(.terminal, project: project, remembered: false)
             return
         }
         guard updated.isSplit else {
-            await showView(.chat, project: project)
+            await showView(.chat, project: project, remembered: false)
             return
         }
         updated.reveal(.sessionChat(id), keeping: updated.visiblePanes.first ?? updated.primary)
@@ -703,8 +731,8 @@ extension WorkbenchesViewModel {
 
     /// A pane's own picker: `slot` shows `item` instead. A session is opened
     /// there (resumed if not running).
-    func showInPane(_ slot: WorkspacePane, item: WorkspacePane, projectID: Int64) async {
-        let ticket = beginSwitch(projectID: projectID)
+    func showInPane(_ slot: WorkspacePane, item: WorkspacePane, projectID: Int64, ticket: Int? = nil) async {
+        let ticket = ticket ?? beginSwitch(projectID: projectID)
         guard case let .session(id) = item else {
             var updated = layout(projectID: projectID)
             updated.replace(slot, with: item)

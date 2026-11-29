@@ -414,6 +414,10 @@ final class WorkbenchesViewModel {
     /// makes the worktree: the pane shows "Starting…" instead of a Resume
     /// button until the launch.
     var preparingSessions: Set<Int64> = []
+    /// New rows whose first placement recorded the workbench's preferred
+    /// mode (#2465): a later placement of a start no longer the latest
+    /// switch leaves the row's mode to the owner.
+    @ObservationIgnored var freshModeRecorded: Set<Int64> = []
     /// Set (by AppState): new workbench agent sessions start in Go —
     /// `workbench session start`, then the pane attaches to the run Go
     /// launched (Go hub 3 Task 8, `startInGo`). Unset (no CLI), the Swift

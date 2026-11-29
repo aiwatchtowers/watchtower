@@ -594,6 +594,22 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(off.prefersWorkchat)
     }
 
+    /// Both modes in a split, one expanded: the expansion moves to the
+    /// other, and that destination is the mode recorded (codex P2-6).
+    func testToggleModeOfAnExpandedSplitRecordsTheDestination() {
+        var l = WorkspaceLayout(primary: .session(7), secondary: .sessionChat(7), expanded: .session(7), dividerFraction: 0.5)
+        l.setMode(true, sessionID: 7) // a record that disagrees with the expansion
+        l.toggleMode(sessionID: 7)
+        XCTAssertEqual(l.expanded, .sessionChat(7))
+        XCTAssertTrue(l.workchatSessions.contains(7))
+        XCTAssertTrue(l.prefersWorkchat)
+        l.setMode(false, sessionID: 7)
+        l.toggleMode(sessionID: 7)
+        XCTAssertEqual(l.expanded, .session(7))
+        XCTAssertFalse(l.workchatSessions.contains(7))
+        XCTAssertFalse(l.prefersWorkchat)
+    }
+
     /// A layout saved before #2465 has no `prefersWorkchat`: Terminal, with
     /// its remembered sessions as saved; the field round-trips.
     func testOldLayoutDecodesWithoutThePreferredMode() throws {

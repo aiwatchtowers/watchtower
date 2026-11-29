@@ -343,8 +343,13 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         let slots = [primary, secondary].compactMap(\.self)
         let from: WorkspacePane, to: WorkspacePane
         if slots.contains(terminal), slots.contains(chat) {
-            record(toChat, sessionID: id, remembered: remembered)
-            if let shown = expanded, shown == terminal || shown == chat { expanded = shown == terminal ? chat : terminal }
+            // An expansion of one moves to the other: that is the mode now on screen.
+            if let shown = expanded, shown == terminal || shown == chat {
+                expanded = shown == terminal ? chat : terminal
+                record(shown == terminal, sessionID: id, remembered: remembered)
+            } else {
+                record(toChat, sessionID: id, remembered: remembered)
+            }
             return
         } else if slots.contains(chat) {
             (from, to) = (chat, terminal)
@@ -358,7 +363,8 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         record(to == chat, sessionID: id, remembered: remembered)
     }
 
-    private mutating func record(_ workchat: Bool, sessionID id: Int64, remembered: Bool) {
+    /// `chooseMode` when `remembered` (the owner's choice), else `setMode`.
+    package mutating func record(_ workchat: Bool, sessionID id: Int64, remembered: Bool) {
         if remembered { chooseMode(workchat, sessionID: id) } else { setMode(workchat, sessionID: id) }
     }
 

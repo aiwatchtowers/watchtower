@@ -32,4 +32,22 @@ final class WorkchatStartPresentationTests: XCTestCase {
         XCTAssertEqual(WorkchatStartPresentation.phase(preparing: false, live: true,
                                                        status: status(at: "2026-11-01T10:00:00Z")), .none)
     }
+
+    /// A folder whose hooks never report (F5): an agent line of this run
+    /// ends the wait; a line from before the run, an undated one or an
+    /// unknown run start does not (the notice stays).
+    func testAnAgentLineOfThisRunEndsTheWait() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let before = SessionFeedEntry(id: "a", kind: "agent", at: start.addingTimeInterval(-1), text: "old")
+        let owner = SessionFeedEntry(id: "b", kind: "owner", at: start.addingTimeInterval(5), text: "hi")
+        let undated = SessionFeedEntry(id: "c", kind: "agent", text: "?")
+        let after = SessionFeedEntry(id: "d", kind: "agent", at: start.addingTimeInterval(5), text: "hello")
+        XCTAssertFalse(WorkchatStartPresentation.agentSpoke(in: [before, owner, undated], since: start))
+        XCTAssertFalse(WorkchatStartPresentation.agentSpoke(in: [after], since: nil))
+        XCTAssertTrue(WorkchatStartPresentation.agentSpoke(in: [before, after], since: start))
+        XCTAssertEqual(WorkchatStartPresentation.phase(preparing: false, live: true, status: status(at: nil),
+                                                       agentSpokeThisRun: true), .none)
+        XCTAssertEqual(WorkchatStartPresentation.phase(preparing: false, live: true, status: nil,
+                                                       agentSpokeThisRun: false), .waitingInTerminal)
+    }
 }
