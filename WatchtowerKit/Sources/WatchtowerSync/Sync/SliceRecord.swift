@@ -74,6 +74,9 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     case inboxFolder = "inbox_folder"
     /// One Inbox card, `inbox_card-<card id>` (the generated `Card`; a legacy card's `blocks` from the hub).
     case inboxCard = "inbox_card"
+    /// One past Morning brief day the phone opens from its History, `inbox_brief_day-<yyyy-MM-dd>` (the generated
+    /// day `Card`, as `inbox_card`'s; the root brief card's first seven History dates).
+    case inboxBriefDay = "inbox_brief_day"
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"

@@ -2170,7 +2170,8 @@
       "action_kind": "inbox_act",
       "slice_kinds": [
         "inbox_card",
-        "inbox_folder"
+        "inbox_folder",
+        "inbox_brief_day"
       ]
     }
   ],

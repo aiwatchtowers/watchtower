@@ -74,7 +74,8 @@ type Config struct {
 	ChatRouting func(context.Context) *chatengine.RoutingCatalog
 
 	// InboxFeed (nil = no Inbox on the phone) builds the Inbox feed for
-	// inbox_folder and inbox_card (published only under "allowed").
+	// inbox_folder, inbox_card and inbox_brief_day (published only under
+	// "allowed"); the brief days are its Day requests.
 	InboxFeed InboxFeed
 }
 
@@ -148,11 +149,11 @@ var ChangeTables = withInboxTables(map[string][]slices.Kind{
 	"agent_actions":            {slices.KindChatList, slices.KindChatFeed},
 })
 
-// withInboxTables adds inbox_folder and inbox_card to every table inbox.feed
-// reads (inboxfeed.ChangeTables, its registration's).
+// withInboxTables adds inbox_folder, inbox_card and inbox_brief_day to every
+// table inbox.feed reads (inboxfeed.ChangeTables, its registration's).
 func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 	for _, table := range inboxfeed.ChangeTables {
-		m[table] = append(m[table], slices.KindInboxFolder, slices.KindInboxCard)
+		m[table] = append(m[table], slices.KindInboxFolder, slices.KindInboxCard, slices.KindInboxBriefDay)
 	}
 	return m
 }
@@ -163,8 +164,8 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 //     requests, alerts, the session chat and the report;
 //   - allowed: those plus calendar events, meeting transcripts, recording
 //     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search) and
-//     the Inbox (inbox_folder, inbox_card, when InboxFeed is set): company
-//     data, so never under workbench_only;
+//     the Inbox (inbox_folder, inbox_card, inbox_brief_day, when InboxFeed
+//     is set): company data, so never under workbench_only;
 //   - any other mode (off, unknown): nothing; unknown modes fail closed on
 //     purpose, so a mistyped policy never widens what the phone sees.
 //
