@@ -637,7 +637,7 @@ enum DesignShotCatalog {
             // Settings → Mobile → Diagnostics (go hub phase 4 Task 9), mockup §22–§23.
             DesignShot(name: frame.name, size: frame.size) { MobileDiagnosticsShotFixtures.screen(frame) }
         } + CleanupShotFixtures.Frame.allCases.map { frame in
-            // The Clean Up screen (#1107), mockup frames A–G.
+            // The Clean Up screen (#1107), mockup frames A–G; leftovers (#2404) H–N.
             DesignShot(name: "workbench-cleanup-\(frame.rawValue)", size: NSSize(width: 1040, height: frame.height)) {
                 CleanupShotFixtures.screen(frame)
             }
