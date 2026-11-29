@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,13 +50,18 @@ type passRepo struct {
 	// them, and a re-check fails once the folder left that bench.
 	folder      string
 	workbenchID int64
+	// id is the common dir's directory as Stat saw it at discovery: every
+	// hold of the lock checks the repository is still that one (#2414 fix
+	// round 4).
+	id os.FileInfo
 }
 
 // repositoryPass is AutoRun's second part: the repository pass of every
-// repository of the workbenches' folders, one after the other, counted in
-// out. A workbench whose folders cannot be read is a failure that leaves
-// the others alone; when ctx is done the pass stops with ctx's error and
-// the next pass starts again from scratch.
+// repository of the workbenches' folders, one after the other from where
+// the rotation says (PassRotation), counted in out. A workbench whose
+// folders cannot be read is a failure that leaves the others alone; when
+// ctx is done the pass stops with ctx's error and the next pass starts
+// again from scratch, at the repository after the last one reached.
 func (ad AutoDeps) repositoryPass(ctx context.Context, out *AutoResult) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("the repository pass stopped: %w", err)
@@ -64,11 +70,12 @@ func (ad AutoDeps) repositoryPass(ctx context.Context, out *AutoResult) error {
 	if err != nil {
 		return fmt.Errorf("listing the workbenches for the repository pass: %w", err)
 	}
-	repos := ad.passRepos(ctx, wbs, out)
+	repos := ad.Rotation.order(ad.passRepos(ctx, wbs, out))
 	for _, rp := range repos {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("the repository pass stopped: %w", err)
 		}
+		ad.Rotation.reached(rp.key)
 		items, err := ad.passRepository(ctx, rp)
 		if err != nil && ctx.Err() != nil {
 			// What went, and what failed, before the stop counts; the step
@@ -86,6 +93,48 @@ func (ad AutoDeps) repositoryPass(ctx context.Context, out *AutoResult) error {
 		return fmt.Errorf("the repository pass stopped: %w", err)
 	}
 	return nil
+}
+
+// PassRotation is where the repository pass starts (#2414 item 2): one
+// pass walks the repositories under one budget, so without it the first
+// ones could take every pass's time and the rest never get a turn. Each
+// pass starts at the repository after the last one the pass before it
+// reached, wrapping around. It lives in memory, one per daemon process
+// (AutoRun is its only user): a restart starts from the first repository.
+type PassRotation struct {
+	mu   sync.Mutex
+	last string // the git common dir of the last repository reached
+}
+
+// order is repos sorted by key, starting at the first key after the last
+// one reached — whether or not that one is still listed — and wrapping
+// around; as given with no rotation.
+func (pr *PassRotation) order(repos []passRepo) []passRepo {
+	if pr == nil {
+		return repos
+	}
+	pr.mu.Lock()
+	last := pr.last
+	pr.mu.Unlock()
+	sorted := slices.SortedFunc(slices.Values(repos), func(x, y passRepo) int { return strings.Compare(x.key, y.key) })
+	i := 0
+	if last != "" {
+		i = slices.IndexFunc(sorted, func(rp passRepo) bool { return rp.key > last })
+		if i < 0 {
+			i = 0
+		}
+	}
+	return slices.Concat(sorted[i:], sorted[:i])
+}
+
+// reached notes that the pass got to the repository keyed key.
+func (pr *PassRotation) reached(key string) {
+	if pr == nil {
+		return
+	}
+	pr.mu.Lock()
+	pr.last = key
+	pr.mu.Unlock()
 }
 
 // countPassRepo counts one repository's pass in out — changed when it
@@ -163,7 +212,13 @@ func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) 
 				continue
 			}
 			seen[keys[0]] = true
-			repos = append(repos, passRepo{key: keys[0], folder: resolvePath(f), workbenchID: wb})
+			id, err := os.Stat(keys[0])
+			if err != nil {
+				out.RepoFailed++
+				ad.logf("session cleanup: workbench %d: its repository %s could not be read: %v", wb, keys[0], err)
+				continue
+			}
+			repos = append(repos, passRepo{key: keys[0], folder: resolvePath(f), workbenchID: wb, id: id})
 		}
 	}
 	return repos
@@ -175,6 +230,7 @@ type passState struct {
 	measured bool     // order was read (before the first batch's lock)
 	next     int      // order[:next] were taken by a batch
 	removed  int      // worktrees removed so far
+	owners   passOwners
 }
 
 // passRepository runs one repository's pass: batches of at most sweepBatch
@@ -214,16 +270,21 @@ func (ad AutoDeps) passRepository(ctx context.Context, rp passRepo) ([]Item, err
 }
 
 // passBatch is one batch under the repository's lock: undo an interrupted
-// unlock first (restoreScope), read the facts, take the next candidates,
-// plan them in sweep mode, remove the ones that may go (up to what is left
-// of sweepBatch) with their branches, and prune the builds of those kept
+// unlock first (restoreScope) — in the pass's first hold, then finish the
+// branches an earlier pass left pending (finishPending) — read the facts,
+// take the next candidates, plan them in sweep mode, remove the ones that
+// may go (up to what is left of sweepBatch) with their branches, recorded
+// as pending until their items settle, and prune the builds of those kept
 // for their work. more = candidates are left and the pass may go on.
 func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st *passState) ([]Item, bool, error) {
 	ctx = withBackgroundWrites(ctx, rp.key)
 	d := ad.tryingDeps()
 	r := Request{Sweep: true, WorkbenchID: rp.workbenchID, LiveSessions: live, NoSize: true, NoTerminate: true,
 		PruneBuilds: true, repoPass: true, folder: rp.folder, allOwners: true, liveNow: ad.liveIDs,
-		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key}}}
+		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key},
+			keyID: map[string]os.FileInfo{rp.key: rp.id}},
+		passOwners: &st.owners, recordPending: func(e pendingEntry) (func(), error) { return ad.addPending(rp, e) }}
+	var pending []Item
 	if !st.measured {
 		// An interrupted unlock is undone first, under a short hold of the
 		// lock (final review residual R2): a measure that fails below still
@@ -233,10 +294,20 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 		if err != nil {
 			return nil, false, err
 		}
+		if err := heldRepoIsTheOne(r); err != nil {
+			release()
+			return nil, false, err
+		}
 		for _, note := range restoreScope(ctx, d, r) {
 			ad.logf("session cleanup: repository %s: %s", rp.key, note)
 		}
+		// Then the branches an earlier pass left pending (#2414 item 1),
+		// in the same hold.
+		pending, err = ad.finishPending(ctx, d, r, rp)
 		release()
+		if err != nil {
+			return pending, false, err
+		}
 		// The candidates are measured outside the lock (final review F2): an
 		// idle walk may take nestedScanBudget per worktree, and the owner's
 		// Clean Up waits for this lock. Measuring only selects: each batch
@@ -244,11 +315,11 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 		// every removal and prune.
 		mb, err := newBuilder(ctx, d, r)
 		if err != nil {
-			return nil, false, err
+			return pending, false, err
 		}
 		st.order, st.measured = mb.passCandidates(ctx), true
 		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+			return pending, false, ctx.Err()
 		}
 	}
 	// The lock of the repository found at discovery, not of whatever the
@@ -256,19 +327,22 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 	// still resolves to it (Request.repoKey).
 	unlock, err := d.Lock(ctx, rp.key)
 	if err != nil {
-		return nil, false, err
+		return pending, false, err
 	}
 	defer unlock()
+	if err := heldRepoIsTheOne(r); err != nil {
+		return pending, false, err
+	}
 	for _, note := range restoreScope(ctx, d, r) {
 		ad.logf("session cleanup: repository %s: %s", rp.key, note)
 	}
 	b, err := newBuilder(ctx, d, r)
 	if err != nil {
-		return nil, false, err
+		return pending, false, err
 	}
 	roots := st.take(b)
 	if len(roots) == 0 {
-		return nil, false, ctx.Err()
+		return pending, false, ctx.Err()
 	}
 	b.req.onlyRoots = map[string]bool{}
 	for _, root := range roots {
@@ -282,16 +356,31 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 	if len(only) > 0 {
 		a.run(ctx)
 	}
+	// A branch recorded right before its worktree's removal stays pending
+	// until its items settle: a stop between the two leaves it for the next
+	// pass (#2414 item 1).
+	ad.settlePending(rp, a.items)
 	a.pruneBuilds(ctx)
 	for _, it := range a.items {
 		if it.Kind == KindWorktree && it.Done {
 			st.removed++
 		}
 	}
+	items := slices.Concat(pending, a.items)
 	if a.halt != nil {
-		return a.items, false, fmt.Errorf("stopped: %w", a.halt)
+		return items, false, fmt.Errorf("stopped: %w", a.halt)
 	}
-	return a.items, st.next < len(st.order) && st.removed < sweepBatch, ctx.Err()
+	return items, st.next < len(st.order) && st.removed < sweepBatch, ctx.Err()
+}
+
+// heldRepoIsTheOne checks, right after a hold of the lock and before
+// anything runs in the repository (the restore included), that its common
+// dir is the directory found at discovery, not one put at that path since.
+func heldRepoIsTheOne(r Request) error {
+	if replaced := r.scope.replacedKeys(); len(replaced) > 0 {
+		return fmt.Errorf("%w: %s is not the directory locked under that path", errRepositoryMoved, replaced[0])
+	}
+	return nil
 }
 
 // take is the next batch of st.order: at most sweepBatch roots still
@@ -476,15 +565,13 @@ func (a *applier) liveClear(ctx context.Context, root string) error {
 	if len(live) == 0 {
 		return nil
 	}
-	ledger, err := a.deps.DB.SessionWorktreeOwners(ctx)
+	po := a.req.passOwners
+	if po == nil {
+		po = &passOwners{}
+	}
+	owners, err := po.of(ctx, a.deps, root)
 	if err != nil {
 		return fmt.Errorf("%w: the session worktree owners: %w", errLiveUnreadable, err)
-	}
-	var owners []int64
-	for r, ids := range ledger {
-		if r == root || resolvePath(r) == root {
-			owners = append(owners, ids...)
-		}
 	}
 	for _, id := range live {
 		if slices.Contains(owners, id) {
@@ -510,6 +597,52 @@ func (a *applier) liveClear(ctx context.Context, root string) error {
 		}
 	}
 	return nil
+}
+
+// passOwners are the ledger's owners (SessionWorktreeOwners) as one
+// repository pass first read them (#2414 item 3): once, on first use, each
+// root keyed as stored and as resolved, with the stored spellings of each
+// resolved root. The read only adds: right before every destructive step
+// liveClear also looks up the root afresh (SessionWorktreeOwnersOf, over
+// its spellings), so an owner recorded since the first read still holds
+// the tree. A read that fails is not kept (the pass stops on it).
+type passOwners struct {
+	mu        sync.Mutex
+	byRoot    map[string][]int64  // nil = not read yet
+	spellings map[string][]string // resolved root -> the roots as stored
+}
+
+// of are the sessions that recorded root: the pass's first read of the
+// ledger and a fresh lookup of root's spellings, together.
+func (o *passOwners) of(ctx context.Context, d Deps, root string) ([]int64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.byRoot == nil {
+		ledger, err := d.DB.SessionWorktreeOwners(ctx)
+		if err != nil {
+			return nil, err //nolint:wrapcheck // liveClear names the read
+		}
+		o.byRoot, o.spellings = map[string][]int64{}, map[string][]string{}
+		for r, ids := range ledger {
+			o.byRoot[r] = append(o.byRoot[r], ids...)
+			res := resolvePath(r)
+			if res != r {
+				o.byRoot[res] = append(o.byRoot[res], ids...)
+			}
+			o.spellings[res] = append(o.spellings[res], r)
+		}
+	}
+	spellings := []string{root, root + "/"}
+	for _, sp := range o.spellings[root] {
+		if !slices.Contains(spellings, sp) {
+			spellings = append(spellings, sp)
+		}
+	}
+	fresh, err := d.DB.SessionWorktreeOwnersOf(ctx, spellings)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // liveClear names the read
+	}
+	return slices.Concat(o.byRoot[root], fresh), nil
 }
 
 // itemFailed: the item records a failure — an error, a build folder's, or

@@ -70,6 +70,14 @@ type AutoDeps struct {
 	// Deps.DB.BenchFolders): the repository pass covers each distinct
 	// repository of their folders. nil = no repository pass.
 	Workbenches func(ctx context.Context) ([]int64, error)
+	// StateDir is the workspace's data directory (Watchtower's own state,
+	// never a repository): the repository pass keeps its pending branches
+	// under <StateDir>/cleanup/pending-branches (pending.go). "" = none
+	// kept.
+	StateDir string
+	// Rotation is where the repository pass starts (PassRotation): the
+	// caller keeps one for the process. nil = always the first repository.
+	Rotation *PassRotation
 	// budget derives a part's ctx from the pass's; nil = context.WithTimeout.
 	// A test's seam.
 	budget func(context.Context, time.Duration) (context.Context, context.CancelFunc)

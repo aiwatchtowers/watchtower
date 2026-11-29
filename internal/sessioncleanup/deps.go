@@ -273,6 +273,10 @@ type Store interface {
 	// SessionWorktreeOwners maps each root any session of any workbench
 	// recorded to those sessions: the repository pass's owners (#2402).
 	SessionWorktreeOwners(ctx context.Context) (map[string][]int64, error)
+	// SessionWorktreeOwnersOf are the sessions that recorded any of roots
+	// (spelled as stored): the repository pass's fresh lookup right before
+	// each destructive step (#2414).
+	SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error)
 	// AllSessionActivity is every terminal session of every workbench (and
 	// standalone ones): an agent of another workbench over the same
 	// repository can work inside a worktree too (W6).

@@ -105,11 +105,20 @@ type autoFixture struct {
 	rechecking func()
 	// held is whether a run holds the repository lock right now.
 	held atomic.Bool
+	// stateDir is AutoDeps.StateDir: a folder under base.
+	stateDir string
+	// rotation is AutoDeps.Rotation; nil = none.
+	rotation *PassRotation
+	// onTryLock, when set, runs at each lock taken (1-based count), right
+	// before TryLock returns it.
+	onTryLock func(n int)
 }
 
 func newAutoFixture(t *testing.T) *autoFixture {
 	t.Helper()
-	return &autoFixture{fixture: newFixture(t), live: map[int64]bool{}, results: &fakeResults{}}
+	f := newFixture(t)
+	return &autoFixture{fixture: f, live: map[int64]bool{}, results: &fakeResults{},
+		stateDir: filepath.Join(f.base, "state")}
 }
 
 func (a *autoFixture) run(now time.Time) (AutoResult, error) {
@@ -155,11 +164,16 @@ func (a *autoFixture) run(now time.Time) (AutoResult, error) {
 				return nil, false, nil
 			}
 			taken++
+			if a.onTryLock != nil {
+				a.onTryLock(taken)
+			}
 			a.locked = append(a.locked, repo)
 			a.held.Store(true)
 			return func() { a.held.Store(false) }, true, nil
 		},
-		Logf: a.logf,
+		Logf:     a.logf,
+		StateDir: a.stateDir,
+		Rotation: a.rotation,
 	}, now)
 }
 

@@ -158,21 +158,33 @@ func (b *builder) sameLockAsListed(admin string, now lockSeen) bool {
 // readLocksBefore reads the lock file of every admin dir under commonDir,
 // right before the listing (fix round 3, R3-1): a lock the listing shows
 // is judged only while it is still this one. No git runs; an admin dir
-// whose lock cannot be read is left out (its lock is never judged).
-func readLocksBefore(commonDir string) map[string]lockSeen {
+// whose lock cannot be read is left out (its lock is never judged). A lock
+// that is there but is no regular file (a FIFO, a symlink, a directory)
+// is an error (#2414 item 8): `git worktree list` would open it and wait
+// on a FIFO, so the repository is not evaluated, before any git runs on
+// its worktrees.
+func readLocksBefore(commonDir string) (map[string]lockSeen, error) {
 	base := filepath.Join(commonDir, "worktrees")
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return nil
-	}
 	out := map[string]lockSeen{}
+	entries, err := os.ReadDir(base)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return out, nil // no linked worktree: no lock to judge
+	case err != nil:
+		return nil, fmt.Errorf("reading the worktrees' locks under %s: %w", base, err)
+	}
 	for _, e := range entries {
 		admin := filepath.Join(base, e.Name())
+		path := filepath.Join(admin, lockFile)
+		if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("the lock %s is not a regular file (%v): git would stall on it, the repository is skipped",
+				path, fi.Mode().Type())
+		}
 		if seen, err := readLockFile(admin); err == nil && seen.exists {
 			out[admin] = seen
 		}
 	}
-	return out
+	return out, nil
 }
 
 // judge records the lock W3 let pass for root.
@@ -220,6 +232,12 @@ func (b *builder) mergedWithOwnWork(ctx context.Context, branch string) bool {
 	if branch == "" || b.repo.defaultBranch == "" {
 		return false
 	}
+	return b.branchMerge(ctx, branch) == workbenchcheck.BranchMerged && b.hasOwnCommit(ctx, branch)
+}
+
+// branchMerge is the drift check's verdict on branch against the default
+// branch (which must be known): BranchUnknown when git could not say.
+func (b *builder) branchMerge(ctx context.Context, branch string) workbenchcheck.BranchMerge {
 	g := b.repo.git
 	run := func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 		if name != "git" {
@@ -237,7 +255,7 @@ func (b *builder) mergedWithOwnWork(ctx context.Context, branch string) bool {
 		return in.RunGitInput(ctx, dir, g.bin, stdin, args...)
 	}
 	repo := workbenchcheck.OpenRepositoryAgainst(ctx, b.repo.folder, b.repo.defaultBranch, run)
-	return repo.BranchMerge(ctx, branch) == workbenchcheck.BranchMerged && b.hasOwnCommit(ctx, branch)
+	return repo.BranchMerge(ctx, branch)
 }
 
 // hasOwnCommit is W3's evidence that a branch the merge check let pass has
@@ -410,14 +428,21 @@ func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, kn
 // its ref alone. An error — git cannot run, the branch is gone — is no
 // evidence.
 func (b *builder) ownCommitByReach(ctx context.Context, branch string) bool {
+	own, err := b.ownCommitByReachErr(ctx, branch)
+	return err == nil && own
+}
+
+// ownCommitByReachErr is ownCommitByReach telling "no commit of its own"
+// (false, nil) from "git could not say" (an error).
+func (b *builder) ownCommitByReachErr(ctx context.Context, branch string) (bool, error) {
 	g, dir := b.repo.git, b.repo.folder
 	own, err := g.output(ctx, dir, "rev-list", "-1", "refs/heads/"+branch, "--not",
 		"--exclude="+branch, "--branches", "--exclude=origin/"+branch, "--remotes")
 	if err != nil {
-		return false
+		return false, err
 	}
 	if strings.TrimSpace(string(own)) != "" {
-		return true
+		return true, nil
 	}
 	// Against the default branch's refs that exist; none: every commit is
 	// outside, so no evidence.
@@ -425,13 +450,16 @@ func (b *builder) ownCommitByReach(ctx context.Context, branch string) bool {
 	for _, ref := range []string{"refs/heads/" + b.repo.defaultBranch, "refs/remotes/origin/" + b.repo.defaultBranch} {
 		switch _, code, err := g.exitCode(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); {
 		case err != nil:
-			return false
+			return false, err
 		case code == 0:
 			args = append(args, ref)
 		}
 	}
 	outside, err := g.output(ctx, dir, args...)
-	return err == nil && strings.TrimSpace(string(outside)) == ""
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(outside)) == "", nil
 }
 
 // restoreScope runs restoreLocks in every repository whose lock the apply
@@ -645,6 +673,24 @@ func writeMarker(path string, body []byte) (err error) {
 // on: any other failure of the unlock or the removal (a marker that cannot
 // be written, git that cannot run) stops it.
 func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, b *builder) {
+	// The repository pass records the branch to go with it first, so the
+	// last live check below is followed by nothing but the unlock and the
+	// removal (#2414 fix round 2). A record that cannot be made keeps the
+	// worktree this pass; an entry for a worktree that then stays is
+	// harmless (it stays registered), and one for a worktree kept before
+	// `git worktree remove` ran is taken back (#2414 fix round 3); once the
+	// removal ran, or may have, it stays.
+	undo, err := a.notePending(it, root)
+	if err != nil {
+		keepItem(it, ReasonCheckFailed, err.Error())
+		return
+	}
+	removing := false
+	defer func() {
+		if !removing && undo != nil {
+			undo()
+		}
+	}()
 	// The repository pass: the live runs read once more, after the final
 	// re-check's walks (#2402 fix round 1).
 	switch err := a.liveClear(ctx, root); {
@@ -673,6 +719,7 @@ func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, 
 		a.fail(it, err)
 		return
 	}
+	removing = true
 	rctx, cancel := context.WithTimeout(ctx, worktreeRemoveTimeout)
 	_, code, err := a.git.run.RunGit(rctx, a.folder, a.git.bin, "worktree", "remove", root)
 	cancel()

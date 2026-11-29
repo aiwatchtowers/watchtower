@@ -345,6 +345,12 @@ func (b *builder) branchCatches() []branchCatch {
 	if b.req.Sweep {
 		own = catchBranchRecentOwner
 	}
+	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
+		// The pending phase (pending.go): the entry's identity first, the
+		// merge evidence last.
+		return []branchCatch{catchPendingIdentity, catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed,
+			catchPendingEvidence}
+	}
 	return []branchCatch{catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed}
 }
 
