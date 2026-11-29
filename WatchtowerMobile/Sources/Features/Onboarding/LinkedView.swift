@@ -25,7 +25,6 @@ struct LinkFailureView: View {
     @Environment(LinkingViewModel.self) private var linking
     @Environment(AppEnvironment.self) private var env
     let failure: LinkFailure
-    @State private var showsSubscription = false
 
     private var offersSubscribe: Bool {
         linking.offersSubscribe(hasAccountCenter: env.relayAccount != nil)
@@ -35,7 +34,7 @@ struct LinkFailureView: View {
         LinkOutcomeLayout(systemImage: "exclamationmark.triangle", title: failure.title, detail: failure.hint(offersSubscribe: offersSubscribe)) {
             if offersSubscribe {
                 Button {
-                    showsSubscription = true
+                    linking.subscription.sheetShown = true
                 } label: {
                     Text(LinkFailure.subscribeTitle)
                 }
@@ -63,8 +62,9 @@ struct LinkFailureView: View {
             }
             .buttonStyle(SecondaryActionStyle())
         }
-        .sheet(isPresented: $showsSubscription) {
-            RelaySubscriptionSheet { showsSubscription = false }
+        // The model owns the sheet: it closes it when the kept code opens again (`subscriptionMoved`).
+        .sheet(isPresented: Binding(get: { linking.subscription.sheetShown }, set: { linking.subscription.sheetShown = $0 })) {
+            RelaySubscriptionSheet { linking.subscription.sheetShown = false }
         }
     }
 

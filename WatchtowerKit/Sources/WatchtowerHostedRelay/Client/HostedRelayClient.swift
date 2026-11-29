@@ -78,10 +78,21 @@ public actor HostedRelayClient {
 
     // MARK: - Register and login
 
+    /// The phone's first use of the relay (#2488): the account id this client already registered for, else one
+    /// `register` (joining one in flight). The link flow's account read, an account press and a transport's start all
+    /// come here, so App Attest attests once. A phone's id that is no UUID is never reused: the next call registers again
+    /// (and the caller refuses the answer, `HostedRelayAccount.accountID()`).
+    public func registerIfNeeded() async throws -> String {
+        if let accountID, kind != .phone || UUID(uuidString: accountID) != nil { return accountID }
+        _ = try await register()
+        guard let accountID else { throw HostedRelayError.undecodable(status: 200) }
+        return accountID
+    }
+
     /// Registers the device (idempotent; also a re-register): `challenge{REGISTER}`,
     /// a fresh App Attest attestation and an Ed25519 signature over the register
-    /// `clientDataHash`, then `register`. Keeps the phone's account id. Concurrent callers (the link flow's account
-    /// read, an account press, a transport's start) share the register in flight, so App Attest attests once (#2488).
+    /// `clientDataHash`, then `register`. Keeps the phone's account id. Concurrent callers share the register in
+    /// flight (#2488).
     public func register() async throws -> String {
         if let registerTask { return try await registerTask.value }
         let task = Task {

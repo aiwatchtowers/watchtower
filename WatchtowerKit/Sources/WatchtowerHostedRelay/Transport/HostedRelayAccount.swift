@@ -62,16 +62,14 @@ public struct HostedRelayAccount: Sendable {
         session.client
     }
 
-    /// The stored id, else the one this process's client already registered for (a transport's `start()` registers
-    /// without the Keychain), else `register` once (joining one in flight); kept in `relay.account`. Never registers
-    /// while one is known; a locked Keychain throws before any call. An answer that is no UUID is
+    /// The stored id, else `HostedRelayClient.registerIfNeeded()` (the id this process's client already registered for,
+    /// as a transport's `start()` does without the Keychain, else one register, joining one in flight); kept in
+    /// `relay.account`. A locked Keychain throws before any call. An answer that is no UUID is
     /// `HostedRelayError.undecodable` and nothing is stored.
     public func accountID() async throws -> UUID {
         if let stored = try identity.accountID() { return stored }
-        if await client.accountID == nil {
-            _ = try await refusing("register") { try await client.register() }
-        }
-        guard let text = await client.accountID, let id = UUID(uuidString: text) else {
+        let text = try await refusing("register") { try await client.registerIfNeeded() }
+        guard let id = UUID(uuidString: text) else {
             Self.logger.error("relay register: the account id is no UUID")
             throw HostedRelayError.undecodable(status: 200)
         }

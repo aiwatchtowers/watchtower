@@ -109,11 +109,11 @@ final class LinkingViewModel {
     @ObservationIgnored private let clock: any LinkClock
     /// `retryFarewells` sent a kept relay farewell: `retrySlotRemovals` gives it `farewellReadPause`.
     @ObservationIgnored private var relayFarewellResent = false
-    /// The relay's account ops (off: never asked).
-    /// The relay's account ops; the upgrade from iCloud (`RelayUpgrader`, through `AppRoot`) uses them too.
+    /// The relay's account ops (off: never asked); the upgrade from iCloud (`RelayUpgrader`, through `AppRoot`) uses them too.
     @ObservationIgnored let relay: any RelayLinkOps
     /// The code a failure's Try Again, or its Subscribe once paying, opens again (`LinkFailure.keepsCode`).
     @ObservationIgnored private(set) var retryCode: URL?
+    let subscription = LinkSubscription() // Subscribe's sheet and the account center's last answer (#2488)
     /// The code the inline slots screen goes on with after a removal.
     @ObservationIgnored private var slotsCode: RelayCode?
     /// Hubs whose link is ending (an unlink, a removal, the account

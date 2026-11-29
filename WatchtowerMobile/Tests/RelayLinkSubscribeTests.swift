@@ -221,7 +221,7 @@ final class RelayLinkSubscribeTests: XCTestCase {
         XCTAssertFalse(model.offersSubscribe(hasAccountCenter: true))
         XCTAssertTrue(LinkFailure.macOnRelay(macName: "Work Mac").offersScan)
         let before = relay.ops.count
-        await model.subscriptionMoved(purchase: .done, phase: .paying(grace: false, macs: []))
+        await model.subscriptionMoved(to: RelayCenterAnswer(purchase: .done, phase: .paying(grace: false, macs: [])))
         XCTAssertEqual(model.phase, .failed(.macOnRelay(macName: "Work Mac")), "nothing to open again")
         XCTAssertEqual(relay.ops.count, before)
     }
@@ -258,7 +258,7 @@ final class RelayLinkSubscribeTests: XCTestCase {
         ]
         for purchase in notYet {
             for phase: RelayAccountCenter.Phase in [.free(ended: false), .unknown, .checking] {
-                await model.subscriptionMoved(purchase: purchase, phase: phase)
+                await model.subscriptionMoved(to: RelayCenterAnswer(purchase: purchase, phase: phase))
             }
         }
         XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")))
@@ -266,7 +266,7 @@ final class RelayLinkSubscribeTests: XCTestCase {
 
         relay.paying = true
         macLinks(payload)
-        await model.subscriptionMoved(purchase: .idle, phase: .paying(grace: false, macs: []))
+        await model.subscriptionMoved(to: RelayCenterAnswer(purchase: .idle, phase: .paying(grace: false, macs: [])))
         XCTAssertEqual(model.phase, .linked(macName: "build-box"), "the kept code, on the center's paying phase")
         XCTAssertEqual(host.linkedCalls.last?.record.route, .hostedRelay(macDeviceID: mac.deviceID))
     }
@@ -284,25 +284,62 @@ final class RelayLinkSubscribeTests: XCTestCase {
 
             relay.paying = true
             macLinks(payload)
-            await model.subscriptionMoved(purchase: .done, phase: .free(ended: false))
+            await model.subscriptionMoved(to: RelayCenterAnswer(purchase: .done, phase: .free(ended: false)))
 
             XCTAssertEqual(model.phase, .linked(macName: "build-box"), "\(refused)")
             await model.unlink(hub)
         }
     }
 
-    /// A code that ran out while the owner subscribed ends on the expired screen.
-    func testAnExpiredKeptCodeEndsOnTheExpiredScreen() async throws {
+    /// A code that ran out while the owner subscribed ends on the expired screen, with the sheet closed by the model so
+    /// it does not cover that screen (review round 2).
+    func testAnExpiredKeptCodeEndsOnTheExpiredScreenWithTheSheetClosed() async throws {
         relay.paying = false
         let model = makeModel()
         await model.open(code().url())
+        model.subscription.sheetShown = true
 
         relay.paying = true
         clock.advance(by: TimeInterval(LinkPayload.lifetime) + 600)
-        await model.subscriptionMoved(purchase: .done, phase: .paying(grace: false, macs: []))
+        await model.subscriptionMoved(to: RelayCenterAnswer(purchase: .done, phase: .paying(grace: false, macs: [])))
 
         XCTAssertEqual(model.phase, .failed(.expired))
+        XCTAssertFalse(model.subscription.sheetShown)
         XCTAssertTrue(host.pairings.isEmpty)
+    }
+
+    /// Only a move into paying opens the code (review round 2): an answer already paying when the refusal came, or a
+    /// `.done` left over from an earlier press, changes nothing when something else moves (the sheet loading its
+    /// price); the move into `.done` afterwards opens it once.
+    func testOnlyAMoveIntoPayingOpensTheKeptCode() async throws {
+        let free = RelayAccountCenter.Phase.free(ended: false)
+        let stalePaying = RelayAccountCenter.Phase.paying(grace: false, macs: [])
+        for (baseline, unrelated) in [
+            (RelayCenterAnswer(purchase: .idle, phase: stalePaying), RelayCenterAnswer(purchase: .loadingProduct, phase: stalePaying)),
+            (RelayCenterAnswer(purchase: .done, phase: free), RelayCenterAnswer(purchase: .loadingProduct, phase: free))
+        ] {
+            relay.paying = false
+            let model = makeModel()
+            model.subscription.lastAnswer = baseline
+            let payload = code()
+            await model.open(payload.url())
+            model.subscription.sheetShown = true
+            let reads = relay.count("accountState")
+
+            await model.subscriptionMoved(to: unrelated)
+            XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")), "\(baseline)")
+            XCTAssertEqual(relay.count("accountState"), reads, "no second open: \(baseline)")
+            XCTAssertTrue(model.subscription.sheetShown)
+
+            relay.paying = true
+            macLinks(payload)
+            await model.subscriptionMoved(to: RelayCenterAnswer(purchase: .buying, phase: baseline.phase))
+            await model.subscriptionMoved(to: RelayCenterAnswer(purchase: .done, phase: baseline.phase))
+            XCTAssertEqual(relay.count("accountState"), reads + 1, "one open: \(baseline)")
+            XCTAssertEqual(model.phase, .linked(macName: "build-box"), "\(baseline)")
+            XCTAssertFalse(model.subscription.sheetShown)
+            await model.unlink(hub)
+        }
     }
 
     /// A new scan forgets the kept code: a later failure cannot reopen an earlier code.

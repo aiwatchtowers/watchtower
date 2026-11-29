@@ -193,9 +193,9 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         loginNotBefore = nil
         wantsSocket = true
         for zone in CloudZoneID.allCases { resyncHolds[zone] = .distantPast }
-        if !attached, await client.accountID == nil {
+        if !attached {
             do {
-                _ = try await call(nil) { try await self.client.register() }
+                _ = try await call(nil) { try await self.client.registerIfNeeded() }
             } catch {
                 Self.logger.error("relay start: register failed")
             }
