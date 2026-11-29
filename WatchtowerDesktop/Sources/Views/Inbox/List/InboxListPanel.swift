@@ -20,31 +20,45 @@ struct InboxListPanel: View {
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
     /// Needs approval's note's button (Turn On, Run History).
     var onApprovalsNote: () -> Void = {}
-    /// Under the empty list (the cheat sheet, the missing owner's line).
-    var emptyExtra: AnyView?
-    /// A row was clicked (the pane closes what the header opened).
-    var onSelect: () -> Void = {}
+    /// Needs approval's ⋯ (Edit the Look…, Turn Off/On, Run History); nil
+    /// (tests, shots) draws none.
+    var artifactMenu: InboxArtifactMenuModel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             InboxListSwitcher(
                 vm: vm, showsCheatSheetButton: showsCheatSheetButton, onCheatSheet: onCheatSheet,
                 onNewAutomation: onNewAutomation, onOpenAux: onOpenAux)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    if vm.listFilter == .needsApproval, let note = vm.approvalsNoteContent {
-                        NeedsApprovalNote(content: note, onPress: onApprovalsNote)
-                            .padding(.horizontal, Spacing.regular)
+            if vm.listFilter == .needsApproval, let artifactMenu {
+                InboxApprovalsMenuLine(menu: artifactMenu, isEnabled: vm.folderMenu.approvalsEnabled)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                        if vm.listFilter == .needsApproval, let note = vm.approvalsNoteContent {
+                            NeedsApprovalNote(content: note, onPress: onApprovalsNote)
+                                .padding(.horizontal, Spacing.regular)
+                        }
+                        let model = vm.listModel
+                        ForEach(model?.groups ?? [], id: \.group) { group in
+                            groupView(group)
+                        }
+                        if model?.groups.isEmpty ?? true, vm.towerFeed != nil {
+                            Text("Nothing here")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, Spacing.wide)
+                                .accessibilityIdentifier("inbox.emptyList")
+                        }
                     }
-                    let model = vm.listModel
-                    ForEach(model?.groups ?? [], id: \.group) { group in
-                        groupView(group)
-                    }
-                    if model?.groups.isEmpty ?? true {
-                        empty
-                    }
+                    .padding(.bottom, Spacing.regular)
                 }
-                .padding(.bottom, Spacing.regular)
+                // A route's row (Earlier unfolded for it) comes into view.
+                .onChange(of: vm.selectedEntryID) { _, id in
+                    guard let id else { return }
+                    withAnimation(Motion.panel) { proxy.scrollTo(id) }
+                }
             }
         }
         .onAppear { vm.autoSelect() }
@@ -98,6 +112,7 @@ struct InboxListPanel: View {
         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
             InboxWaitingRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id,
                             onCardAction: onCardAction) { select(entry) }
+                .id(entry.id)
             if index == entries.count - 1 || entries[index + 1].cardID != entry.cardID {
                 threadFold(entry.cardID, group: group)
             }
@@ -124,26 +139,45 @@ struct InboxListPanel: View {
 
     private func sessionRows(_ group: InboxListGroup) -> some View {
         ForEach(group.entries) { entry in
-            InboxSessionRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id,
-                            onCardAction: onCardAction) { select(entry) }
+            InboxSessionRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id) { select(entry) }
+                .id(entry.id)
         }
-    }
-
-    @ViewBuilder
-    private var empty: some View {
-        if vm.towerFeed != nil {
-            Text("Nothing here")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, Spacing.wide)
-                .accessibilityIdentifier("inbox.emptyList")
-        }
-        if let emptyExtra { emptyExtra }
     }
 
     private func select(_ entry: InboxListEntry) {
-        onSelect()
         Task { await vm.selectListEntry(entry.id, byOwner: true) }
+    }
+}
+
+/// Needs approval's ⋯ under the list's header (the folder column's row ⋯
+/// before): Edit the Look…, Turn Off or On, Run History, and why its last
+/// press failed. It stays reachable while the built-in runs.
+struct InboxApprovalsMenuLine: View {
+    let menu: InboxArtifactMenuModel
+    let isEnabled: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.compact) {
+                Text("Needs approval").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if menu.approvalsPressing {
+                    ProgressView().controlSize(.mini)
+                }
+                Spacer(minLength: 0)
+                InboxMoreMenu(
+                    entries: InboxArtifactMenuContent.approvalsEntries(isEnabled: isEnabled),
+                    help: "Needs approval Options", readOnly: menu.approvalsPressing
+                ) { command in Task { await menu.performApprovals(command) } }
+            }
+            if let error = menu.approvalsError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(Tone.error)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.bottom, Spacing.small)
+        .accessibilityIdentifier("inbox.approvalsMenu")
     }
 }

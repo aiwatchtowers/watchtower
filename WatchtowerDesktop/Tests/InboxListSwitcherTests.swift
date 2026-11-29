@@ -71,7 +71,6 @@ final class InboxListSwitcherTests: XCTestCase {
         let filters = InboxSwitcherFilters.entries(vm)
         XCTAssertEqual(filters.map(\.title), ["All", "Needs approval", "Waiting for me"])
         XCTAssertEqual(filters.map(\.count), [6, 4, 2], "All is the badge; Waiting for me its waiting rows")
-        XCTAssertTrue(filters.allSatisfy(\.countIsWaiting))
 
         let rows = vm.folderMenu.content.rows.filter { $0.kind == .owner }
         XCTAssertEqual(rows.map(\.title), ["Release acme 2.0", "Team", "Digests"])

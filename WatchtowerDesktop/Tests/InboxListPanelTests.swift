@@ -85,13 +85,14 @@ final class InboxListPanelTests: XCTestCase {
         XCTAssertEqual(fx.vm.selectedEntryID, "a1", "entering selects the first waiting row")
         await fx.vm.selectListEntry("a1", byOwner: true)
         let sut = panel(fx.vm)
-        for label in ["Approve", "Reject", "Discuss…"] {
+        // Approve needs the proposal's record (`InboxListPanelActionTests`); this feed has none.
+        for label in ["Reject", "Discuss…"] {
             XCTAssertNoThrow(try sut.inspect().find(button: label), label)
         }
-        let approves = try sut.inspect().findAll(ViewType.Button.self) { button in
-            (try? button.labelView().text().string()) == "Approve"
+        let rejects = try sut.inspect().findAll(ViewType.Button.self) { button in
+            (try? button.labelView().text().string()) == "Reject"
         }
-        XCTAssertEqual(approves.count, 1, "only the selected row shows its buttons")
+        XCTAssertEqual(rejects.count, 1, "only the selected row shows its buttons")
 
         // A thread row offers its own Reply…, Done and Dismiss.
         await fx.vm.selectListEntry("o7#inbox_item:1", byOwner: true)
@@ -109,7 +110,7 @@ final class InboxListPanelTests: XCTestCase {
         XCTAssertEqual(fx.vm.selectedListEntry?.nextStep, "Review the edit")
         XCTAssertEqual(fx.vm.selectedListEntry?.canDecideInline, false)
         XCTAssertThrowsError(try sut.inspect().find(button: "Approve"))
-        XCTAssertThrowsError(try sut.inspect().find(button: "Reject"))
+        XCTAssertNoThrow(try sut.inspect().find(button: "Reject"), "rejected without its content, never approved")
         XCTAssertNoThrow(try sut.inspect().find(button: "Discuss…"))
     }
 
@@ -169,9 +170,9 @@ final class InboxListPanelTests: XCTestCase {
         let fx = try await fixture(try InboxListFeeds.mockup())
         fx.vm.earlierFolded = false
 
-        let approval = try menu(fx, "a1")
-        XCTAssertEqual(titles(approval), ["Approve"])
-        XCTAssertEqual(approval.first?.command, .primary)
+        // An approval offers nothing but its Approve (`InboxListPanelActionTests`
+        // checks it against the native card): no record here, so nothing.
+        XCTAssertEqual(titles(try menu(fx, "a1")), [])
         XCTAssertFalse(titles(try menu(fx, "a10")).contains("Approve"), "a Confluence edit is approved in its card")
 
         // An unread artifact of the root (Earlier): Open, Mark as Read, the
@@ -236,14 +237,15 @@ final class InboxListPanelTests: XCTestCase {
 
     /// Go's case `name` with the owner folder `release` (3) listed, its
     /// artifact opened by the owner.
-    private func folderPane(_ name: String) async throws -> Fixture {
+    private func folderPane(_ name: String, folder: Int64? = InboxListPanelTests.release) async throws -> Fixture {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)
         let tower = try FeedCaseTransport.seeded(name, pool: pool)
         let runner = FakeCLIRunner()
         let vm = ActionStripViewModel(dbPool: pool, cliRunner: runner, defaults: try defaults())
         await vm.follow(tower)
-        vm.setListFilter(.folder(Self.release))
+        guard let folder else { return Fixture(vm: vm, tower: tower, runner: runner) }
+        vm.setListFilter(.folder(folder))
         let first = try XCTUnwrap(vm.listModel?.groups.flatMap(\.entries).first, "the routed artifact is listed")
         await vm.selectListEntry(first.id, byOwner: true)
         return Fixture(vm: vm, tower: tower, runner: runner)
@@ -293,8 +295,19 @@ final class InboxListPanelTests: XCTestCase {
         let args = try XCTUnwrap(fx.runner.invocations.first).joined(separator: " ")
         XCTAssertTrue(args.contains(InboxReplyPolicy.reason(host: "Release checklist")), args)
 
-        // Needs approval with nothing selected draws no artifact ⋯.
+    }
+
+    /// An approval selected under Needs approval draws its card with no artifact ⋯.
+    func testApprovalCardDrawsNoArtifactMenu() async throws {
+        let fx = try await folderPane("desktop_output_with_run_proposal_and_reminder", folder: nil)
+        let menu = InboxArtifactMenuModel(folderMenu: fx.vm.folderMenu, hooks: .init(
+            automations: { nil }, setBuiltinEnabled: { _, _ in nil }, openEditor: { _, _ in },
+            openRunHistory: { _ in }, refresh: {}))
         fx.vm.setListFilter(.needsApproval)
+        guard case .approval? = fx.vm.selectedCardEntry else {
+            return XCTFail("an approval is selected: \(String(describing: fx.vm.selectedCardEntry?.id))")
+        }
+        XCTAssertNoThrow(try actionsView(fx.vm, menu: menu).inspect().find(MacAgentActionCard.self))
         XCTAssertThrowsError(try actionsView(fx.vm, menu: menu).inspect().find(InboxArtifactMenuButton.self))
     }
 }

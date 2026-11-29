@@ -24,7 +24,7 @@ struct InboxWaitingRow: View {
             context: entry.detail,
             isSelected: isSelected,
             showsActions: isSelected,
-            openModifier: InboxRowMenuModifier(vm: vm, entry: entry, onCardAction: onCardAction),
+            openModifier: InboxRowMenuModifier(vm: vm, entry: entry),
             open: open,
             titleAccessory: { EmptyView() },
             actions: { InboxWaitingRowActions(vm: vm, entry: entry, onCardAction: onCardAction) }
@@ -33,13 +33,17 @@ struct InboxWaitingRow: View {
 }
 
 /// The selected waiting row's buttons, per kind, each on an `inbox.act` path
-/// the card already has (no new verbs):
-/// - an approval: Approve and Reject while it may be decided here
-///   (`canDecideInline`: not a Confluence edit nor a connector call), its
-///   failed step (Retry or Dismiss, `InboxListEntry`'s own), and Discuss…;
-/// - a reminder: Done and Snooze 1h;
+/// the card already has (no new verbs). One button per row is prominent
+/// (mockup §1); the rest are grey plates, Dismiss grey text.
+/// - an approval: Approve only where its native card offers it
+///   (`InboxRowActions.offersApprove`, STRIP-03), at the digest the row
+///   showed; Reject while pending; its failed step (Retry or Dismiss,
+///   `InboxListEntry`'s own); Discuss…;
+/// - a reminder (native or Needs approval's recipe card): Done and Snooze 1h
+///   on the reminder itself;
 /// - a thread row (P3b): Reply…, and its row's own Done, Dismiss or verdicts
-///   (`InboxRefRowModel`), on that row only.
+///   (`InboxRefRowModel`), on that row only; a refused press stays under it
+///   with Retry.
 struct InboxWaitingRowActions: View {
     let vm: ActionStripViewModel
     let entry: InboxListEntry
@@ -47,15 +51,24 @@ struct InboxWaitingRowActions: View {
 
     var body: some View {
         let card = vm.feedCard(entry.cardID)
-        HStack(spacing: Spacing.regular) {
-            if let card, card.approval != nil || card.cardKind == .approvalNative {
-                approvalButtons(card)
-            } else if let card, entry.refKey == nil, card.cardKind == .reminder {
-                reminderButtons(card)
-            } else if let facts = refFacts(card) {
-                threadButtons(facts)
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.regular) {
+                if let card, card.approval != nil || card.cardKind == .approvalNative {
+                    approvalButtons(card)
+                } else if let card, entry.refKey == nil, ActionStripViewModel.isReminder(card) {
+                    reminderButtons(card)
+                } else if let facts = refFacts(card) {
+                    threadButtons(facts)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            if let failure = vm.entryFailure(entry.id) {
+                HStack(spacing: Spacing.regular) {
+                    Text(failure).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
+                    Button("Retry") { Task { await vm.retryThread(entry.id) } }
+                        .buttonStyle(.kitSecondary)
+                }
+            }
         }
         .controlSize(.small)
     }
@@ -67,13 +80,12 @@ struct InboxWaitingRowActions: View {
         let id = InboxRowActions.actionID(card)
         let record = id.flatMap { id in vm.actionRows.first { $0.id == id } }
         let busy = id.map { vm.actionFeed.inFlight.contains($0) } ?? false
-        if entry.canDecideInline, let id {
-            Button("Approve") {
-                guard let record else { return }
-                Task { await vm.approve(id, shownArgs: record.argsJSON) }
-            }
-            .buttonStyle(.kitPrimary)
-            .disabled(record == nil || busy)
+        if let id, let digest = InboxRowActions.approveDigest(entry, card: card, record: record) {
+            Button("Approve") { Task { await vm.approve(id, digest: digest) } }
+                .buttonStyle(.kitPrimary)
+                .disabled(busy)
+        }
+        if let id, card.approval?.status == "pending" {
             Button("Reject") { Task { await vm.reject(id) } }
                 .buttonStyle(.kitSecondary)
                 .disabled(busy)
@@ -83,20 +95,19 @@ struct InboxWaitingRowActions: View {
                 .buttonStyle(.kitSecondary)
                 .disabled(busy)
         }
+        Button("Discuss…") { onCardAction(InboxRowActions.discuss(card, entry: entry)) }
+            .buttonStyle(.kitSecondary)
         if let id, entry.nextStep == InboxRowActions.dismissStep {
-            Button(InboxRowActions.dismissStep) { Task { await vm.dismiss(id) } }
-                .buttonStyle(.kitQuiet)
+            InboxDismissButton { Task { await vm.dismiss(id) } }
                 .disabled(busy)
         }
-        Button("Discuss…") { onCardAction(InboxRowActions.discuss(card, entry: entry)) }
-            .buttonStyle(.kitQuiet)
     }
 
     // MARK: - A reminder
 
     @ViewBuilder
     private func reminderButtons(_ card: Card) -> some View {
-        if let id = Int64(card.id.dropFirst()) {
+        if let id = ActionStripViewModel.reminderID(card) {
             let busy = vm.isWriting(reminder: id)
             Button("Done") { Task { await vm.markReminderDone(id) } }
                 .buttonStyle(.kitPrimary)
@@ -105,7 +116,7 @@ struct InboxWaitingRowActions: View {
                 let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
                 Task { await vm.snoozeReminder(id, until: until) }
             }
-            .buttonStyle(.kitQuiet)
+            .buttonStyle(.kitSecondary)
             .disabled(busy)
         }
     }
@@ -116,7 +127,8 @@ struct InboxWaitingRowActions: View {
     private func threadButtons(_ facts: RefFacts) -> some View {
         let model = InboxRefRowModel(facts: facts, platform: .mac, grants: Grants(permissions: true, typing: true))
         let busy = vm.isWritingEntry(entry.id)
-        if facts.kind == .inboxItem, model.canReply, !facts.replyWaiting {
+        let replies = facts.kind == .inboxItem && model.canReply && !facts.replyWaiting
+        if replies {
             Button("Reply…") {
                 // The composer opens at once, in the card the row stands for.
                 vm.startReply(Int(facts.id))
@@ -124,25 +136,38 @@ struct InboxWaitingRowActions: View {
             }
             .buttonStyle(.kitPrimary)
         }
-        ForEach(InboxRowActions.threadPresses(model), id: \.label) { press in
-            threadButton(press).disabled(busy)
+        let presses = InboxRowActions.threadPresses(model)
+        ForEach(Array(presses.enumerated()), id: \.element.label) { index, press in
+            threadButton(press, prominent: !replies && index == 0).disabled(busy)
         }
     }
 
-    /// Dismiss is the quiet one, as the mockup's grey Dismiss.
     @ViewBuilder
-    private func threadButton(_ press: InboxRowActions.ThreadPress) -> some View {
-        let button = Button(press.label) { Task { await vm.pressThread(entry.id, verb: press.verb) } }
+    private func threadButton(_ press: InboxRowActions.ThreadPress, prominent: Bool) -> some View {
+        let action = { Task { await vm.pressThread(entry.id, verb: press.verb) } }
         if press.verb == .dismiss {
-            button.buttonStyle(.kitQuiet)
+            InboxDismissButton { _ = action() }
+        } else if prominent {
+            Button(press.label) { _ = action() }.buttonStyle(.kitPrimary)
         } else {
-            button.buttonStyle(.kitSecondary)
+            Button(press.label) { _ = action() }.buttonStyle(.kitSecondary)
         }
     }
 
     private func refFacts(_ card: Card?) -> RefFacts? {
         guard let card, let key = entry.refKey else { return nil }
         return card.refFacts.first { InboxRefRowModel.key($0) == key }
+    }
+}
+
+/// The mockup's grey Dismiss: quiet text in the secondary colour.
+struct InboxDismissButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(InboxRowActions.dismissStep, action: action)
+            .buttonStyle(.kitQuiet)
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -157,6 +182,17 @@ enum InboxRowActions {
     static func actionID(_ card: Card) -> Int64? {
         if card.id.first == "a" { return Int64(card.id.dropFirst()) }
         return card.refFacts.first { $0.kind == .action }?.id
+    }
+
+    /// The digest an inline or menu Approve pins: the displayed approval's
+    /// `argsSHA256`, only while the row may decide (`canDecideInline`) and
+    /// its native card offers Approve (`MacAgentActionCard.rowButtons`,
+    /// STRIP-03: never a pending `save_automation`, which opens its draft,
+    /// nor a Slack send still waiting for its workspace pick). Nil: no Approve.
+    static func approveDigest(_ entry: InboxListEntry, card: Card, record: AgentAction?) -> String? {
+        guard entry.canDecideInline, let record, let digest = card.approval?.argsSHA256, !digest.isEmpty,
+              MacAgentActionCard.rowButtons(for: record, sessionHolds: false).contains(.approve) else { return nil }
+        return digest
     }
 
     /// Discuss…: AI Chat with the card attached and its first message in the

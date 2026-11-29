@@ -2,6 +2,7 @@ import ChatWire
 import GRDB
 import SwiftUI
 import WatchtowerCore
+import WatchtowerInterface
 import ChatUI
 
 /// The Inbox tab's content: the folder menu and the selected folder
@@ -288,6 +289,12 @@ struct ActionStripActionsView: View {
                     .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // The owner picked a row or a filter (a click, Open, Reply…): the
+        // card replaces what the header opened in the pane.
+        .onChange(of: vm.ownerPicks) { _, _ in
+            aux = nil
+            ideasRow = nil
+        }
     }
 
     private var listPanel: some View {
@@ -296,10 +303,7 @@ struct ActionStripActionsView: View {
             onCheatSheet: { openAux(.reactionCommands) }, onNewAutomation: onNewArtifact, onOpenAux: openAux,
             onCardAction: onCardAction,
             onApprovalsNote: { Task { await vm.pressApprovalsNote(turnOn: onTurnOnApprovals, runHistory: onRunHistory) } },
-            onSelect: {
-                aux = nil
-                ideasRow = nil
-            })
+            artifactMenu: artifactMenu)
     }
 
     private var inbox: some View {
@@ -444,13 +448,28 @@ struct ActionStripActionsView: View {
     /// sheet while nothing waits.
     private var emptyPane: some View {
         let folder = vm.folderMenu.tree.folder(vm.folderMenu.selectedFolderID) ?? vm.folderMenu.tree.root
-        return InboxFolderContentList(
-            content: InboxFolderListContent(folderKind: folder.kind, folderTitle: folder.title, rows: [], selection: nil),
-            onNewArtifact: onNewArtifact,
-            emptyState: emptyState
-        ) { rootEmptyExtra }
-        .accessibilityIdentifier(showsInlineCheatSheet ? "actionStrip.cheatSheet" : "inbox.folderList")
+        return ScrollView {
+            TabEmptyState(copyKey: Self.emptyCopyKey(vm.listFilter), folderTitle: folder.title, context: emptyState,
+                          onTabAction: onNewArtifact) {
+                rootEmptyExtra
+            }
+            .padding(.top, Spacing.wide)
+            .frame(maxWidth: .infinity)
+        }
+        .accessibilityIdentifier(showsInlineCheatSheet ? "actionStrip.cheatSheet" : "inbox.emptyFolder")
         .detailBackground()
+    }
+
+    /// The empty list's words by its filter: Waiting for me is Messages'
+    /// "No messages waiting", never "Your Inbox is empty".
+    static func emptyCopyKey(_ filter: InboxListFilter) -> String {
+        switch filter {
+        case .all: InboxFolderListContent(folderKind: .root, folderTitle: "", rows: [], selection: nil).emptyCopyKey
+        case .needsApproval:
+            InboxFolderListContent(folderKind: .approvals, folderTitle: "", rows: [], selection: nil).emptyCopyKey
+        case .folder: InboxFolderListContent(folderKind: .owner, folderTitle: "", rows: [], selection: nil).emptyCopyKey
+        case .waitingForMe: InboxLegacyList.messages.emptyCopyKey
+        }
     }
 
     /// Under the empty list: why it is empty without an owner (OWNER-02),

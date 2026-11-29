@@ -10,7 +10,6 @@ struct InboxSessionRow: View {
     let vm: ActionStripViewModel
     let entry: InboxListEntry
     let isSelected: Bool
-    var onCardAction: (InboxCardCommand) -> Void = { _ in }
     let open: () -> Void
 
     var body: some View {
@@ -32,7 +31,7 @@ struct InboxSessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(InboxRowMenuModifier(vm: vm, entry: entry, onCardAction: onCardAction))
+        .modifier(InboxRowMenuModifier(vm: vm, entry: entry))
         .help(entry.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

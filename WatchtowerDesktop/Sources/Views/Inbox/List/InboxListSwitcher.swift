@@ -14,6 +14,9 @@ struct InboxListSwitcher: View {
     var onNewAutomation: () -> Void = {}
     var onOpenAux: (InboxAuxPane) -> Void = { _ in }
     @State private var showsMenu = false
+    /// A list row dragged over the header: the menu opens, so its folders
+    /// can take the drop.
+    @State private var dragHovers = false
 
     var body: some View {
         HStack(spacing: Spacing.compact) {
@@ -35,6 +38,10 @@ struct InboxListSwitcher: View {
             .buttonStyle(.plain)
             .help("Show a folder")
             .accessibilityLabel("Inbox, \(vm.listModel?.title ?? "All")")
+            .onDrop(of: [.inboxCard], isTargeted: $dragHovers) { _ in false }
+            .onChange(of: dragHovers) { _, hovers in
+                if hovers { showsMenu = true }
+            }
             .popover(isPresented: $showsMenu, arrowEdge: .bottom) {
                 InboxListSwitcherMenu(vm: vm, onOpenAux: { pane in
                     showsMenu = false
@@ -171,9 +178,8 @@ enum InboxSwitcherFilters {
         let filter: InboxListFilter
         let title: String
         let symbol: String
+        /// What waits under the filter (drawn in the accent).
         let count: Int
-        /// The number counts what waits (the accent); every filter's does.
-        var countIsWaiting: Bool { true }
         var id: String { title }
     }
 
