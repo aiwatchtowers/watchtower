@@ -199,7 +199,10 @@ extension WorkbenchesViewModel {
         guard await loadSessions(projectID: projectID), isLatestSwitch(ticket, projectID: projectID),
               terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return }
         var updated = layout(projectID: projectID)
-        Self.revealTerminal(sessionID, keeping: .board, remembered: false, in: &updated)
+        // A new session: it opens in the workbench's preferred mode (#2465),
+        // which this placement never writes.
+        updated.setFreshMode(sessionID: sessionID)
+        updated.reveal(updated.pane(forSession: sessionID), keeping: .board)
         setLayout(updated, projectID: projectID)
     }
 

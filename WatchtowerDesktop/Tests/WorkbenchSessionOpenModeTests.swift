@@ -129,9 +129,21 @@ final class WorkbenchSessionOpenModeTests: XCTestCase {
         vm.drill(into: p)
         await vm.showTerminal(sessionID: one.id, projectID: p)
         XCTAssertFalse(vm.layout.prefersWorkchat)
+        // A suspends in its list read (the session is unknown), B chooses
+        // meanwhile, then A resumes and fails.
+        let read = vm.readWorkbenchSessions
+        var gate: CheckedContinuation<Void, Never>?
+        vm.readWorkbenchSessions = { id in
+            await withCheckedContinuation { gate = $0 }
+            return try await read(id)
+        }
         let a = Task { await vm.showSession(9_999, workchat: true, inPane: .board, projectID: p) }
-        for _ in 0..<10_000 where !vm.layout.workchatSessions.contains(9_999) { await Task.yield() }
+        for _ in 0..<100_000 where gate == nil { await Task.yield() }
+        let suspended = try XCTUnwrap(gate, "A waits in its read")
+        XCTAssertTrue(vm.layout.workchatSessions.contains(9_999), "A's speculative session mode is written")
         vm.toggleMode(sessionID: one.id, projectID: p) // B: Workchat chosen while A waits
+        vm.readWorkbenchSessions = read
+        suspended.resume()
         await a.value
 
         XCTAssertTrue(vm.layout.prefersWorkchat, "B's choice stands")
@@ -323,5 +335,48 @@ final class WorkbenchSessionOpenModeTests: XCTestCase {
         XCTAssertTrue(busy.rootFeed)
         XCTAssertTrue(busy.subagents)
         XCTAssertFalse(SessionChatView.follows(busy: false, phase: .none).rootFeed)
+    }
+
+    /// Round 5, item 1: a Codex resume whose saved-session check fails
+    /// launches nothing; Open in Workchat there is no choice to keep.
+    func testAFailedCodexResumeCheckIsNoChoice() async throws {
+        let p = try await workbench()
+        let folderPath = folder.appendingPathComponent("acme").path
+        let row = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(projectID: p, kind: .codex, title: "codex", folderPath: folderPath,
+                                                        claudeSessionID: UUID().uuidString.lowercased()))
+        }
+        let vm = makeVM()
+        vm.resolveAgentHome = { _ in nil } // the check cannot resolve Codex's home: it fails
+        await vm.reload()
+        vm.drill(into: p)
+        await vm.showWorkchat(sessionID: row.id, projectID: p)
+        XCTAssertTrue(vm.sessionErrors[p]?.hasPrefix("Could not check") == true, String(describing: vm.sessionErrors[p]))
+        XCTAssertFalse(center.liveIDs.contains(row.id))
+        XCTAssertFalse(vm.layout.prefersWorkchat)
+    }
+
+    /// Round 5, item 2: a phone-started session is a new session — shown in
+    /// the workbench's preferred mode, which its placement never writes.
+    func testAPhoneStartedSessionOpensInThePreferredMode() async throws {
+        let p = try await workbench()
+        let one = try await session(p, "one")
+        let two = try await session(p, "two")
+        let vm = makeVM()
+        await vm.reload()
+        vm.drill(into: p)
+        var layout = vm.layout
+        layout.chooseMode(true, sessionID: 9_999)
+        vm.layout = layout
+        await vm.showPhoneStartedSession(one.id, projectID: p)
+        XCTAssertTrue(vm.layout.visiblePanes.contains(.sessionChat(one.id)))
+        XCTAssertTrue(vm.layout.prefersWorkchat)
+
+        layout = vm.layout
+        layout.prefersWorkchat = false
+        vm.layout = layout
+        await vm.showPhoneStartedSession(two.id, projectID: p)
+        XCTAssertTrue(vm.layout.visiblePanes.contains(.session(two.id)))
+        XCTAssertFalse(vm.layout.prefersWorkchat)
     }
 }

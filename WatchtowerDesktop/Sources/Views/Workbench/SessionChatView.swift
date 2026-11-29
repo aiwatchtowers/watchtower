@@ -76,11 +76,10 @@ struct SessionChatView: View {
         return WorkchatLivePresentation.busy(vm.sessionState(session))
     }
 
-    /// The root feed's 3 s follow (#2465): the agent is busy, or the
-    /// terminal may still wait — then the agent's first line of the run is
-    /// read and ends the notice. Subagent views stay on `isActive`.
-    private var followsRootFeed: Bool {
-        Self.follows(busy: isActive, phase: startPhase).rootFeed
+    /// What the root feed's 3 s follow and the subagent views (their
+    /// follow, working line and "Running") are given (#2465, `follows`).
+    private var activity: (rootFeed: Bool, subagents: Bool) {
+        Self.follows(busy: isActive, phase: startPhase)
     }
 
     /// What keeps polling: the root feed also while the terminal may wait;
@@ -260,7 +259,7 @@ struct SessionChatView: View {
         // subagent stops it, and back at the root it is read once.
         .task(id: MainFollowKey(state: stateKind, root: path.isRoot, waiting: startPhase == .waitingInTerminal)) {
             guard path.isRoot else { return }
-            await store.follow(isActive: { followsRootFeed }, isOnScreen: { vm.isTabOnScreen() })
+            await store.follow(isActive: { activity.rootFeed }, isOnScreen: { vm.isTabOnScreen() })
         }
         // The app's visibility hub (#731): back on screen after a skipped
         // read, the feed is read at once. Bound to the pane's lifetime.
@@ -370,7 +369,7 @@ struct SessionChatView: View {
                 paneKey: "session-\(sessionID)/\(subagent.toolUseID)",
                 memory: vm.paneMemory,
                 status: { currentSubagentStatus(subagent) },
-                isActive: { isActive },
+                isActive: { activity.subagents },
                 isOnScreen: { vm.isTabOnScreen() },
                 onOpenSubagent: { path.push($0) },
                 highlights: highlightHandlers(),
@@ -447,7 +446,7 @@ struct SessionChatView: View {
     /// the marker, is not read while a subagent is open.
     private func statusLabel(_ subagent: SessionFeedSubagent) -> String? {
         switch subagent.status {
-        case "running": isActive ? "Running" : nil
+        case "running": activity.subagents ? "Running" : nil
         case "finished": "Finished"
         default: nil
         }
