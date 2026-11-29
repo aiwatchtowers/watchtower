@@ -46,6 +46,19 @@ struct StatusBarView: View {
 
             Spacer()
 
+            // Subscription plan limits — the menu bar's text, shown here even
+            // when the menu bar toggle hides it; nil when the feature is off
+            // or no provider has numbers. Click opens Usage → Plans.
+            if let planLine = appState.planUsageCenter?.menuBarLabel(showText: true) {
+                Text(planLine)
+                    .monospacedDigit()
+                    .contentShape(Rectangle())
+                    .onTapGesture { openPlans() }
+                    .help(PlansScreenCopy.open)
+
+                Divider().frame(height: 12)
+            }
+
             // Stats
             if let stats {
                 HStack(spacing: 12) {
@@ -110,6 +123,11 @@ struct StatusBarView: View {
                 NSLog("StatusBarView: failed to load backfill line: %@", error.localizedDescription)
             }
         }
+    }
+
+    private func openPlans() {
+        appState.selectedDestination = .usage
+        UserDefaults.standard.set(UsageView.Tab.plan.rawValue, forKey: UsageView.selectedTabKey)
     }
 
     private func formatNumber(_ n: Int) -> String {
