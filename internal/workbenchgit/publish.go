@@ -366,7 +366,9 @@ var (
 // refs/heads/<Branch> on origin and nothing else (ErrPushFailed), then
 // reuse the open pull request of that branch or create one (ErrPRFailed).
 // The owner's working copy, HEAD and refs are never touched. Each network
-// call runs under the budget (ErrTimeout).
+// call runs under the budget (ErrTimeout); the scratch cleanup may outlast
+// ctx by up to budget + 2×FetchTimeout while another fetch holds the
+// worktree lock.
 func Publish(ctx context.Context, o Options, req PublishRequest) (res PublishResult, err error) {
 	defer overBudget(&err)
 	switch {

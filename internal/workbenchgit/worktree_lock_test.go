@@ -175,7 +175,12 @@ func TestWorktreeLock_CleanupWaitsBehindAFetch(t *testing.T) {
 		removeScratch(ctx, o, r, p, dir)
 	}()
 	t.Cleanup(func() { unlock(); <-done }) // the cleanup ends before the temp folders go
-	deadline := <-waiting
+	var deadline time.Time
+	select {
+	case deadline = <-waiting:
+	case <-done:
+		t.Fatal("the cleanup never waited for the held lock")
+	}
 	assert.Greater(t, time.Until(deadline), o.NetworkBudget, "the cleanup's wait does not outlast a fetch's hold")
 	unlock()
 	<-done
