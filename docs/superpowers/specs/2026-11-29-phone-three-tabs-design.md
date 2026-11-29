@@ -61,10 +61,11 @@ The Inbox's own states (loading, empty, older hub, organization policy, Mac away
 | `.refreshable { await env.refresh(.pull) }` | one `.refreshable` on the Inbox root `ScrollView`, the same call; the Inbox's own `.refreshable` already calls `env.refresh(.pull)`, which fetches every slice (Now's replica and the Inbox feed) in one pass, so one gesture refreshes both parts. Exactly one `.refreshable` sits on the composed screen; `NowSections` has none. |
 | `.sheet(isPresented: $showsSubscription)` → `RelaySubscriptionView` (the Relay banner's Subscribe) | the sheet moves with the banner into `NowSections`, unchanged |
 | the toolbar gear → `NowRoute.settings` | gone; Settings is an Apps tile |
+| a refused Mac's term row (`NowTermRow.destination = NowRoute.macs`) | the row opens Apps → Settings → Towers (`showTowerSettings(hubID:detail: false)`), the screen it opened before, now on the Apps stack |
 
 A test pins it: `InboxTabWiringTests.testInboxStackCarriesNowsDestinations` pushes each route above onto `inboxPath` in a hosted `InboxTabView` and asserts the pushed screen's type (the same hosting helper the screenshot tour uses).
 
-Code shape: `NowView` stops being a tab. Its content becomes `NowSections` (parts 2–5 minus the approvals, keeping its `TimelineView` 1 s tick for the timers) with the same overrides the screenshot tour uses (`banner:`, `termRows:`, `clockOffset:`). `InboxRootScreen` composes header, `NowSections`, approvals and the rest. The 30 s Inbox tick and the 1 s Now tick stay separate views so the Inbox list does not re-render every second.
+Code shape: `NowView` stops being a tab. Its content becomes separate views (top blocks, waiting cards, Working with its own 1 s `TimelineView` — the only 1 s tick on the screen — Ended, the meeting row) with the same overrides the screenshot tour uses (`banner:`, `termRows:`, `clockOffset:`). `InboxRootScreen` composes header, `NowSections`, approvals and the rest. The 30 s Inbox tick and the 1 s Now tick stay separate views so the Inbox list does not re-render every second.
 
 ### 3. Apps
 
@@ -83,7 +84,7 @@ The agenda keeps its **Recordings** toolbar button and its event → recap pushe
 
 - One modifier, `.tabRoot()`, applies the rule below to each of the four roots, so no root sets a title or hides its bar by hand.
 - A **tab root** (Inbox, Workbench, Chats, Apps) has no navigation title and hides its navigation bar (`.toolbar(.hidden, for: .navigationBar)` on the root content only). Its first row is the header row: the hub switcher chip on the left, the freshness line next to it where the tab shows one, and at most one action on the right. Chats' **New chat** moves from the toolbar into that row; Inbox, Workbench and Apps have none. The Now gear goes: Settings is an Apps tile.
-- Section headers carry the hierarchy: `SectionHeader` at 20 pt bold with its count (one style change in the shared component, used by every tab).
+- Section headers on the tab roots carry the hierarchy: a new `SectionHeader` style, 20 pt bold with its count, used on every tab root; pushed screens keep today's caps headers.
 - A **pushed screen** keeps its navigation bar with an inline (17 pt, centred) title and Back: `.navigationBarTitleDisplayMode(.inline)` on every destination of the four stacks.
 
 ### 5. Navigation

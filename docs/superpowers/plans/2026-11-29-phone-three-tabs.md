@@ -26,8 +26,8 @@
 
 ## Review Focus
 
-1. A tap on the next-meeting row or an ask card in the Inbox opens nothing because its destination was not carried from Now's stack → `InboxStackRouteTests` (Task 1).
-2. An older hub or an Inbox turned off by policy hides the owner's asks along with the folders → `InboxRootLayoutTests.testInboxStateTouchesOnlyTheInboxPart` (Task 1).
+1. A tap on the next-meeting row or an ask card in the Inbox opens nothing because its destination was not carried from Now's stack → `InboxTabHostedTests.testInboxStackCarriesNowsDestinations` (Task 1, a live `InboxTabView`); a refused Mac's row → `NowTermRowTests` (Task 1).
+2. An older hub or an Inbox turned off by policy hides the owner's asks along with the folders → `InboxRootLayoutTests.testInboxStateTouchesOnlyTheInboxPart` and `InboxTabHostedTests.testNowSectionsShowWithoutTheInbox` (Task 1).
 3. A hub switch while Apps has Settings → Towers pushed leaves the old hub's screen on top → `HubSwitcherTests` Apps case (Task 1).
 4. The Apps tab is read by VoiceOver as "Search" → Task 1 Step 7 (simulator check, fallback to a plain tab).
 5. A tab root without a bar loses pull-to-refresh or the Chats New chat button → `FetchCadenceWiringTests.testOnePullRefreshesBoth` (Task 1), `ChatsGateModelTests` stay green and the header-row button is wired to the same `act(.newChat)` (Task 3).
@@ -39,11 +39,11 @@
 **Depends on:** none
 
 **Files:**
-- Modify: `WatchtowerMobile/Sources/App/RootTabView.swift`, `App/AppNavigation.swift`, `App/AppEnvironment.swift` (`showRecordings`), `App/AppRoot.swift` (`openNow` → `openInbox`), `Features/Onboarding/LinkSeams.swift`, `Features/Onboarding/LinkingViewModel.swift`
-- Create: `Sources/Features/Now/NowSections.swift` (Now's content and its subscription sheet, no stack), `Sources/Features/Now/NowStackRoute.swift` (route → screen resolver and the `.nowDestinations(...)` modifier), `Sources/Features/Inbox/InboxRootLayout.swift`, `Sources/Features/Apps/AppsView.swift` (skeleton: stack + four plain links)
+- Modify: `WatchtowerMobile/Sources/App/RootTabView.swift`, `App/AppNavigation.swift`, `App/AppEnvironment.swift` (`showRecordings`), `App/AppRoot.swift` (`openNow` → `openInbox`), `Features/Onboarding/LinkSeams.swift`, `Features/Onboarding/LinkingViewModel.swift`, `Features/Now/NowModel.swift` (`NowTermRow.destination` goes, `open(_:)` arrives)
+- Create: `Sources/Features/Now/NowSections.swift` (Now's parts as separate views, no stack), `Sources/Features/Now/NowStackRoute.swift` (route → screen resolver and the `.nowDestinations(replica:)` modifier), `Sources/Features/Inbox/InboxRootLayout.swift`, `Sources/Features/Apps/AppsView.swift` (skeleton: stack + four plain links), `Sources/Features/Calendar/MeetingRecordButton.swift`
 - Delete: `Sources/Features/Now/NowView.swift` (its private row views move into `NowSections.swift`)
-- Modify: `Features/Inbox/InboxTabView.swift` (compose layout; approvals row moves into Waiting for you), `Features/Calendar/AgendaView.swift` (body without its own `NavigationStack`, renamed `AgendaScreen`; destinations move to the Apps stack)
-- Test: `WatchtowerMobile/Tests/RootTabTests.swift`, `InboxTabWiringTests.swift`, `WorkbenchWiringTests.swift`, `ContinueWaitsTests.swift`, `HubSwitcherTests.swift`, `MultiHubRecordingTests.swift`, `ScreenshotTourTests.swift`, `ScreenshotTourTests+Inbox.swift`, new `InboxRootLayoutTests.swift`, new `InboxStackRouteTests.swift`, plus the link fakes of `openNow`
+- Modify: `Features/Inbox/InboxTabView.swift` (compose the layout; the approvals row moves into Waiting for you; lines 125 and 414 `NowRoute` → `InboxRoute.notDelivered`), `Features/Calendar/AgendaView.swift` (body without its own `NavigationStack`, renamed `AgendaScreen`; line 48 `calendarPath.append(.recordings)` → `appsPath.append(CalendarRoute.recordings)`, line 91 `calendarPath.append(.event(id))` → `appsPath.append(CalendarRoute.event(id))`; its destinations move to the Apps stack)
+- Test: `WatchtowerMobile/Tests/RootTabTests.swift`, `InboxTabWiringTests.swift`, `WorkbenchWiringTests.swift` (52–55), `ContinueWaitsTests.swift` (156), `HubSwitcherTests.swift` (164–171), `MultiHubRecordingTests.swift` (174–186), `NotificationRouterTests.swift` (150, 159: `.now` → `.inbox`), `RecordingsWiringTests.swift` (548–553: `appsPath`), `NowTermRowTests.swift` (42), `Support/LinkingFakes.swift` (731: `openInbox`), `ScreenshotTourTests.swift` (875, 1494: `.now` → `.inbox`; 1634: `calendarPath` → `appsPath`; every `NowView(...)` frame), `ScreenshotTourTests+Inbox.swift`, `FetchCadenceWiringTests.swift`; new `InboxRootLayoutTests.swift`, `InboxStackRouteTests.swift`, `InboxTabHostedTests.swift`, `Support/HostedStack.swift`
 
 **Interfaces:**
 - Produces:
@@ -51,10 +51,14 @@
   - `enum AppsRoute: Hashable, CaseIterable { case calendar, recordings, macs, settings }`.
   - `InboxRoute` gains `case notDelivered`. `NowRoute` is deleted.
   - `AppNavigation`: `var tab: RootTabView.Tab = .inbox`; `var inboxPath = NavigationPath()`; `var appsPath = NavigationPath()`; `nowPath`, `calendarPath` removed; `showRecordings()` → `.apps`, path `[AppsRoute.recordings]`; `showTowerSettings(hubID:detail:)` → `.apps`, path `[AppsRoute.settings, AppsRoute.macs, MacDetailRoute?]`; `resetStacks()` clears inbox, apps, chats, workbench.
+  - `NowTermRow.open(_ navigation: AppNavigation)` = `navigation.showTowerSettings(hubID: hubID, detail: false)` — a refused Mac's row in the Inbox opens Apps → Settings → Towers (it pushed `NowRoute.macs` on Now's stack before).
   - `LinkHost.openInbox()` (renamed from `openNow`).
-  - `NowSections(banner: RelayBannerModel? = nil, termRows: [NowTermRow]? = nil, clockOffset: TimeInterval = 0, approvals: AnyView? = nil)` — Now's parts with the approvals view slotted after Now's waiting cards; its own 1 s `TimelineView`; no `.refreshable`.
-  - `enum NowStackScreen: Equatable { case notDelivered, event(String), calendar(CalendarRoute), ask(String), session(String), sessionChat(SessionChatRoute), boardTarget(Int64) }` and `static func NowStackScreen.resolve(_ route: AnyHashable) -> NowStackScreen?` (use the real id types of `AskRoute`, `SessionRoute`, `BoardTargetRoute`); `View.nowDestinations(replica:)` registers one `navigationDestination` per route type and builds the view from `resolve`.
-  - `enum InboxRootSection: Equatable { case header, nowTop, waiting, working, nextMeeting, ended, inbox }` and `static func InboxRootLayout.sections(hasWorking: Bool, hasMeeting: Bool, hasEnded: Bool) -> [InboxRootSection]`; `static func InboxRootLayout.waitingCount(now: Int, approvals: Int) -> Int`; `static func InboxRootLayout.showsEmptyWaiting(now: Int, approvals: Int) -> Bool`; `static func InboxRootLayout.inboxStateReplaces(_ state: InboxTabState) -> Set<InboxRootSection>` (always `[.inbox]` plus the approvals slot — never a Now section).
+  - Now's parts, each a view reading `env` like `NowView` did, none with a stack, a title or a `.refreshable`: `NowTopBlocks(banner: RelayBannerModel?, termRows: [NowTermRow]?, now: Date)` (Relay banner, outbox, background-AI line, term rows; owns the Relay subscription sheet), `NowWaitingCards(now: Date)` (cards and "N more on your tower"), `NowWorkingList(clockOffset: TimeInterval)` (its own 1 s `TimelineView`, the only 1 s tick on the screen), `NowEndedList(now: Date)`, `NextMeetingRow(card:)`.
+  - `MeetingRecordButton(card: NextMeetingCardModel)` — the one view that calls `env.recorder.recordMeeting(card.meetingEvent)`, disabled unless `env.canStartCapture`; used by `NextMeetingRow` and (Task 2) the Apps card.
+  - `enum InboxRootSection: Equatable { case header, nowTop, waiting, working, nextMeeting, ended, inbox }`; `static func InboxRootLayout.sections(hasWorking: Bool, hasMeeting: Bool, hasEnded: Bool) -> [InboxRootSection]`; `static func InboxRootLayout.showsApprovals(_ state: InboxTabState) -> Bool` (true for `.ready` and `.macAway`, false otherwise: no feed, no Needs approval row; the state message replaces only `.inbox`); `static func InboxRootLayout.waitingCount(now: Int, approvals: Int) -> Int`; `static func InboxRootLayout.showsEmptyWaiting(now: Int, approvals: Int) -> Bool`.
+  - `InboxRootScreen` draws `ForEach(InboxRootLayout.sections(...))` and nothing outside it, under one 30 s `TimelineView`; `.waiting` = `NowWaitingCards` then, when `showsApprovals(state)`, `InboxApprovalsRow`.
+  - `InboxTabView(shot: InboxShot? = nil, nowShot: NowShot? = nil)` with `struct NowShot { var banner: RelayBannerModel?; var termRows: [NowTermRow]?; var clockOffset: TimeInterval }` — the screenshot tour's former `NowView(...)` overrides.
+  - Test support `HostedStack` (`Tests/Support/HostedStack.swift`): `init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel)` puts the view in a key `UIWindow`; `func pump(until: () -> Bool) -> Bool` runs at most 20 turns of `CATransaction.flush(); RunLoop.main.run(mode: .default, before: .distantPast)` and returns whether the predicate held — no wall-clock waits; `var navigationController: UINavigationController?` (first one in the window's hierarchy).
 
 - [ ] **Step 1: Rewrite the tab and navigation tests (failing)**
 
@@ -69,11 +73,10 @@ func testSwitchToRelayOpensThisHubInSettings() // expects .apps, appsPath.count 
 func testSettingsIsAnAppsTile() { XCTAssertEqual(AppsRoute.allCases, [.calendar, .recordings, .macs, .settings]) }
 ```
 `InboxTabWiringTests`: tab list `[.inbox, .workbench, .chats, .apps]`; `Tab.inbox.badge(waitingCount: 9, inboxWaiting: 5) == 14`; `Tab.chats.badge(waitingCount: 9, inboxWaiting: 5) == 0`; the hub-switch reset asserts `navigation.inboxPath.isEmpty`.
-`WorkbenchWiringTests` 52–55 and `ContinueWaitsTests` 156: `.now` → `.inbox` (with `inboxWaiting: 0`), `.calendar` → `.apps`.
-`HubSwitcherTests` 164–171: `tab = .apps`, `appsPath` holds `AppsRoute.recordings` and `CalendarRoute.recap(7)`; after the switch `appsPath.isEmpty` and `tab == .apps`.
-`MultiHubRecordingTests` 174–186: `.apps`, `appsPath.count == 1` after one and after two `showRecordings()`.
+`NowTermRowTests` line 42: `row.open(navigation)` → `navigation.tab == .apps`, `navigation.appsPath.count == 2`.
+The other listed tests: the mechanical retargets named in **Files**.
 
-- [ ] **Step 2: Layout and route tests (failing)**
+- [ ] **Step 2: Layout, route and refresh tests (failing)**
 
 `InboxRootLayoutTests`:
 ```swift
@@ -86,30 +89,35 @@ func testSectionOrder() {
 func testNextMeetingRowUnderWorking() // index(of: .nextMeeting) == index(of: .working) + 1 when both present
 func testWaitingCountIsBothLists() { XCTAssertEqual(InboxRootLayout.waitingCount(now: 3, approvals: 2), 5) }
 func testOneEmptyLineForBothLists() // showsEmptyWaiting(0,0) true; (1,0) false; (0,1) false
-func testInboxStateTouchesOnlyTheInboxPart() // for every InboxTabState case except .ready: result ⊆ [.inbox], never contains .waiting/.working/.nextMeeting/.ended
+func testInboxStateTouchesOnlyTheInboxPart() // showsApprovals: .ready, .macAway → true; .loading, .empty, older hub, policy → false; sections(...) never depend on the state
 ```
-`InboxStackRouteTests.testInboxStackCarriesNowsDestinations`: `resolve` maps `InboxRoute.notDelivered` → `.notDelivered`, an event id `String` → `.event`, `CalendarRoute.recap(7)` → `.calendar(.recap(7))`, `CalendarRoute.recordings` → `.calendar(.recordings)`, an `AskRoute`, a `SessionRoute`, a `SessionChatRoute`, a `BoardTargetRoute` → their cases; `InboxRoute.folder(1)` → nil (the Inbox's own destination handles it).
-
-`FetchCadenceWiringTests.testOnePullRefreshesBoth`: on the wired fake hub used by the file's other tests, one `env.refresh(.pull)` records exactly one fetch, and after it both `env.workbenchReplica.snapshot` and `env.inbox.feed` reflect the fake's new records (Now's part and the Inbox's part come from that one fetch). `NowSections` must carry no `.refreshable` — the reviewer checks it.
+`InboxStackRouteTests.testResolve`: `resolve` maps `InboxRoute.notDelivered` → `.notDelivered`, an event id `String` → `.event`, `CalendarRoute.recap(7)` → `.calendar(.recap(7))`, `CalendarRoute.recordings` → `.calendar(.recordings)`, an `AskRoute`, a `SessionRoute`, a `SessionChatRoute`, a `BoardTargetRoute` → their cases; `InboxRoute.folder(1)` → nil.
+`InboxTabHostedTests` (demo env, `HostedStack` over `InboxTabView()`):
+```swift
+func testInboxStackCarriesNowsDestinations() // for each route above: env.navigation.inboxPath = NavigationPath([route]); XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 2 }, "\(route)"); then inboxPath = NavigationPath() and pump back to 1
+func testNowSectionsShowWithoutTheInbox() // demo env with the Inbox capability off: host.pump { host.navigationController != nil }; the hosted view's accessibility tree contains the "Waiting for you" header label and no "Needs approval" label (walk host.window's accessibilityElements recursively)
+```
+If `pump` cannot bring a push in within its 20 turns on this toolchain, stop and report BLOCKED with what was tried — do not add waits and do not drop the test.
+`FetchCadenceWiringTests.testOnePullRefreshesBoth`: on the wired fake hub the file's other tests use, one `env.refresh(.pull)` records exactly one fetch, and after it both `env.workbenchReplica.snapshot` and `env.inbox.feed` show the fake's new records.
 
 - [ ] **Step 3: Run and see them fail**
 
-Run: `make mobile-test MOBILE_FILTER='FetchCadenceWiringTests|RootTabTests|InboxTabWiringTests|WorkbenchWiringTests|ContinueWaitsTests|HubSwitcherTests|MultiHubRecordingTests|InboxRootLayoutTests|InboxStackRouteTests'`
-Expected: build failure (missing `.apps`, `AppsRoute`, `InboxRootLayout`, `NowStackScreen`).
+Run: `make mobile-test MOBILE_FILTER='RootTabTests|InboxTabWiringTests|InboxRootLayoutTests|InboxStackRouteTests|InboxTabHostedTests|NowTermRowTests|FetchCadenceWiringTests'`
+Expected: build failure (missing `.apps`, `AppsRoute`, `InboxRootLayout`, `NowStackScreen`, `HostedStack`).
 
 - [ ] **Step 4: Implement**
 
-- `RootTabView`: on iOS 18+ build the `TabView` with `Tab(title, systemImage:, value:)` for the first three and `Tab(value: .apps, role: .search) { AppsView() } label: { Label("Apps", systemImage: "square.grid.2x2") }` with `.accessibilityLabel("Apps")`; on iOS 17 keep the `.tabItem` loop. Badge on Inbox only: `badge(waitingCount: env.workbenchReplica.waitingCount, inboxWaiting: inboxBadge)`.
-- `AppNavigation`, `AppEnvironment.showRecordings`, `AppRoot.openInbox`, `LinkHost`: per Interfaces.
-- `NowSections.swift`: move `NowView`'s content, rows, Relay subscription sheet and timer tick; drop its `NavigationStack`, `navigationTitle`, gear toolbar, `.hubSwitcher()` and `.refreshable` (the Inbox stack owns them). Keep the `banner:`/`termRows:`/`clockOffset:` overrides.
-- `InboxTabView`: the root `ScrollView` draws `InboxRootLayout.sections(...)` in order; `.waiting` holds Now's cards then `InboxApprovalsRow` (removed from `InboxRootList`); the header count is `waitingCount(now:approvals:)`; one `.refreshable { await env.refresh(.pull) }` on the stack root; `.nowDestinations(replica:)` on the stack; `InboxRoute.notDelivered` → `NotDeliveredView`. The Inbox states keep replacing only `InboxRootList`.
-- `AppsView` (skeleton): `NavigationStack(path: $navigation.appsPath)` with `.hubSwitcher()`, four `NavigationLink(value: AppsRoute.x)` rows, destinations: `.calendar` → `AgendaScreen()`, `.recordings` → `RecordingsListView()`, `.macs` → `MacsView()`, `.settings` → `SettingsView()`; plus `MacDetailRoute` and `CalendarRoute` destinations (moved from `AgendaView` and Now).
-- Screenshot tour: frames that built `NowView(...)` build `NowSections(...)` inside `InboxTabView`'s stack with the same overrides; `env.navigation.tab = .now` → `.inbox`; `INDEX.md` rows name `NowSections` and `Features/Now/NowSections.swift`.
+- `RootTabView`: on iOS 18+ build the `TabView` with `Tab(title, systemImage:, value:)` for the first three and `Tab(value: .apps, role: .search) { AppsView() } label: { Label("Apps", systemImage: "square.grid.2x2") }` with `.accessibilityLabel("Apps")`; on iOS 17 keep the `.tabItem` loop. Badge on Inbox only.
+- `AppNavigation`, `AppEnvironment.showRecordings`, `AppRoot.openInbox`, `LinkHost`, `NowTermRow.open`: per Interfaces; the term row's tap calls `row.open(env.navigation)`.
+- `NowSections.swift`: split `NowView`'s content into the five views; drop its `NavigationStack`, title, gear, `.hubSwitcher()` and `.refreshable`.
+- `InboxTabView`: one `.refreshable { await env.refresh(.pull) }` on the stack root; `.nowDestinations(replica:)` and `InboxRoute.notDelivered` → `NotDeliveredView` on the stack; the Inbox states keep replacing only `InboxRootList`.
+- `AppsView` (skeleton): `NavigationStack(path: $navigation.appsPath)` with `.hubSwitcher()`, four `NavigationLink(value: AppsRoute.x)` rows; destinations `.calendar` → `AgendaScreen()`, `.recordings` → `RecordingsListView()`, `.macs` → `MacsView()`, `.settings` → `SettingsView()`, plus `MacDetailRoute`, `CalendarRoute` and the event `String`.
+- Screenshot tour: former `NowView(...)` frames render `InboxTabView(nowShot: NowShot(...))`; `INDEX.md` rows name `InboxTabView` / `Features/Inbox/InboxTabView.swift`.
 - `make mobile-gen`.
 
 - [ ] **Step 5: Run the task's tests**
 
-Run: the Step 3 command, then `make mobile-test MOBILE_FILTER='AppRootWiringTests|FetchCadenceWiringTests|NowWiringTests|ScreenshotTourTests'`
+Run: the Step 3 command, then `make mobile-test MOBILE_FILTER='WorkbenchWiringTests|ContinueWaitsTests|HubSwitcherTests|MultiHubRecordingTests|NotificationRouterTests|RecordingsWiringTests|AppRootWiringTests|NowWiringTests|ScreenshotTourTests'`
 Expected: all PASS (the tour reports skipped without `WATCHTOWER_SHOTS_DIR`).
 
 - [ ] **Step 6: Lint**
@@ -138,7 +146,7 @@ git commit -m "feat(mobile): four tabs — Inbox with Now merged in, Apps tab, n
 - Test: new `WatchtowerMobile/Tests/AppsViewTests.swift`
 
 **Interfaces:**
-- Consumes: `AppsRoute`, `appsPath`, `AgendaScreen` (Task 1); `NextMeetingCardModel`, `RecordingsListModel.newCount(transcripts:seen:)`, `RecordButton`, `env.recorder.recordMeeting(_:)`, `env.canStartCapture`.
+- Consumes: `AppsRoute`, `appsPath`, `AgendaScreen`, `MeetingRecordButton(card:)` (Task 1); `NextMeetingCardModel`, `RecordingsListModel.newCount(transcripts:seen:)`.
 - Produces: `struct AppsTile: Equatable { let route: AppsRoute; let title: String; let subtitle: String; let systemImage: String; let badge: String? }`; `struct AppsModel { let meeting: NextMeetingCardModel?; let tiles: [AppsTile]; init(events: [CalendarEvent], transcripts: [MeetingTranscript], seen: Set<Int>, linkedCount: Int, now: Date, calendar: Calendar) }` (use the real element types of `env.calendarReplica.snapshot` and `env.recordingsSeen.value`).
 
 - [ ] **Step 1: Write the failing tests**
@@ -149,7 +157,7 @@ func testCalendarSubtitleNamesTheNextEvent() // an event at 14:30 titled "Weekly
 func testRecordingsBadge() // one unseen recap → badge "1 new", subtitle "Recaps and voice notes"; none → badge nil
 func testTowersSubtitle() // linkedCount 2 → "2 linked"; 1 → "1 linked"
 func testSettingsSubtitle() // "Relay, diagnostics"
-func testNextMeetingCardWithRecord() // an event in 12 min → meeting != nil and meeting.showsRecord; no event today → meeting == nil
+func testNextMeetingCardWithRecord() // an event in 12 min → meeting == NextMeetingCardModel(events:now:calendar:) (the Inbox row's model, so both show the same meeting) and meeting.showsRecord; no event today → meeting == nil
 ```
 Build events and transcripts with `DemoSeed` helpers or minimal literals; pass a fixed `now` and `Calendar(identifier: .gregorian)` with a fixed time zone.
 
@@ -159,7 +167,7 @@ Run: `make mobile-test MOBILE_FILTER=AppsViewTests` — Expected: build failure 
 
 - [ ] **Step 3: Implement `AppsModel` and the view**
 
-`AppsView` draws, under the header row: the meeting card when `meeting != nil` (title, time range, "in N min", `RecordButton` → `env.recorder.recordMeeting(card.meetingEvent)`, disabled unless `env.canStartCapture` — the same action as the Inbox row), then a `LazyVGrid` of two flexible columns of tiles (`NavigationLink(value: tile.route)`, icon, title, subtitle, accent `CountBadge`-style capsule for `badge`). Card and tile styles from `Sources/DesignSystem` (`.card(...)`), per the mockup `docs/design/mockups/phone-three-tabs/Apps.dc.html`.
+`AppsView` draws, under the header row: the meeting card when `meeting != nil` (title, time range, "in N min", `MeetingRecordButton(card:)` — the same view, and so the same `recordMeeting` call, as the Inbox row; no other code in `AppsView` starts a capture), then a `LazyVGrid` of two flexible columns of tiles (`NavigationLink(value: tile.route)`, icon, title, subtitle, accent `CountBadge`-style capsule for `badge`). Card and tile styles from `Sources/DesignSystem` (`.card(...)`), per the mockup `docs/design/mockups/phone-three-tabs/Apps.dc.html`.
 
 - [ ] **Step 4: Run tests**
 
@@ -189,12 +197,12 @@ git commit -m "feat(mobile): Apps — next meeting with Record, Calendar, Record
 
 ```swift
 // TabRootTests
-func testRootsHaveNoTitleAndNoBar() // host NavigationStack { Text("root").tabRoot() } in a UIHostingController, view.layoutIfNeeded(); the child UINavigationController has isNavigationBarHidden == true and topViewController?.navigationItem.title ?? "" == ""
-func testAPushedScreenKeepsAnInlineBar() // NavigationStack(path: [1]) { Text("root").tabRoot().navigationDestination(for: Int.self) { _ in Text("pushed").pushedTitle("Pushed") } }: after layout, isNavigationBarHidden == false, navigationItem.largeTitleDisplayMode == .never
+func testRootsHaveNoTitleAndNoBar() // for each real root — InboxTabView(), WorkbenchListView(), ChatsTabView(), AppsView() — in a HostedStack (Task 1) over the demo env: pump { navigationController != nil }; isNavigationBarHidden == true and (topViewController?.navigationItem.title ?? "") == ""
+func testAPushedScreenKeepsAnInlineBar() // AppsView() hosted, env.navigation.appsPath = NavigationPath([AppsRoute.settings]); pump { viewControllers.count == 2 }; isNavigationBarHidden == false, topViewController?.navigationItem.largeTitleDisplayMode == .never
 // DesignSystemPartsTests
 XCTAssertEqual(SectionHeader.displayText("Waiting for you", style: .title), "Waiting for you")
 ```
-`pushedTitle(_:)` = `.navigationTitle(_:)` + `.navigationBarTitleDisplayMode(.inline)`; add it to `TabRoot.swift` and use it on every pushed screen of the four stacks instead of a bare `.navigationTitle`. If the hosted navigation controller is not reachable synchronously after `layoutIfNeeded`, assert through the screenshot tour instead and say so in the done comment — do not add waits.
+`pushedTitle(_:)` = `.navigationTitle(_:)` + `.navigationBarTitleDisplayMode(.inline)`; add it to `TabRoot.swift` and use it on every pushed screen of the four stacks instead of a bare `.navigationTitle`. If `pump` cannot reach the state, stop and report BLOCKED — no waits, no dropping the test.
 
 - [ ] **Step 2: Run and see them fail**
 
@@ -203,7 +211,7 @@ Run: `make mobile-test MOBILE_FILTER='TabRootTests|DesignSystemPartsTests'` — 
 - [ ] **Step 3: Implement**
 
 - Each root: `.tabRoot()`, its first row `TabHeaderRow` (Inbox and Workbench: `showsFreshness: true`; Chats: trailing = the New chat button moved out of `.toolbar`, same `gate.showsNewChat`, `.disabled(!gate.canCreate)`, `act(.newChat)`, `ChatsGateModel.newChatLabel`; Apps: no trailing). Remove the roots' `.navigationTitle` and the now-duplicate inline `HubSwitcherChip` rows.
-- Tab-root section headers use `style: .title`; pushed screens keep `.caps`.
+- Tab-root section headers use `style: .title` (the spec's "used by every tab" = every tab root); pushed screens keep `.caps`, as the spec's pushed-screen rule leaves them.
 - Pushed screens: `.pushedTitle(...)` in place of `.navigationTitle(...)`.
 
 - [ ] **Step 4: Run tests**
@@ -228,7 +236,7 @@ git commit -m "feat(mobile): compact tab headers — no root titles, one header 
 
 **Files:**
 - Modify: `docs/features/mobile-companion.md` (Tabs bullet line 422, Inbox tab list line 407, "Workbench and Now tabs" heading line 474, Calendar read note line 566, screenshot-tour note line 585), `docs/features/README.md` (mobile companion summary), `docs/guide/features/iphone.md`, `iphone-workbench.md`, `iphone-not-delivered.md`, `iphone-relay.md`, `docs/guide/troubleshooting/iphone-not-syncing.md`, `docs/guide/README.md`
-- Modify: `WatchtowerMobile/Tests/ScreenshotTourTests.swift` (new frames: Apps root, Apps with meeting card, Inbox root with Now merged, Chats header row)
+- Modify: `WatchtowerMobile/Tests/ScreenshotTourTests.swift` (new frames: Apps root, Apps with meeting card, Inbox root with Now merged, Inbox root with the Mac asleep (freshness line in the header, the "as of" line above the folders), Inbox root with the Inbox off on an older hub, Chats header row)
 
 - [ ] **Step 1: Docs**
 
