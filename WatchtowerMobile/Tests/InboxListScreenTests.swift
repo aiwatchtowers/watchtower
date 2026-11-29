@@ -239,6 +239,28 @@ final class InboxListScreenTests: XCTestCase {
         XCTAssertTrue(InboxListView.showsUnconfirmed(roundup, center.rowState(Seed.roundup)))
     }
 
+    /// A decision's hide resolves through its target: `a77` hidden before any feed was read (a relaunch) still keeps
+    /// the recipe's `o812` out of the list and the folder once a feed draws it, and through the next publish.
+    func testHiddenTargetHidesTheDrawnCardFedLater() throws {
+        var hidden = InboxHiddenRows()
+        hidden.hideOnOK("a77")
+        var approval = Seed.approval("create_jira_issue", "Create a Jira issue", "Checklist link broken", "args-77")
+        approval.actionID = 77
+        let recipe = Seed.card(
+            "o812", Seed.approvalsID, .artifact, "Create a Jira issue", source: "Needs approval", at: now, waiting: 1,
+            refs: [Seed.ref(.action, 77, waits: true)], approval: approval
+        )
+        var feed = Seed.feed(now: now)
+        feed.cards.append(recipe)
+        XCTAssertTrue(hidden.isHidden(card: recipe))
+        hidden.observe(feed: feed)
+        XCTAssertTrue(hidden.isHidden(card: recipe), "a feed still drawing it counts toward the hide, not past it")
+        let drawn = InboxPhoneList(feed: feed, filter: .all, hidden: hidden, now: now, expanding: [], earlierFolded: false)
+        XCTAssertFalse(drawn.sections.flatMap(\.items).contains { $0.id == "o812" })
+        let folder = InboxFolderModel(feed: feed, folderID: Seed.approvalsID, platform: .phone, hidden: hidden, now: now)
+        XCTAssertFalse(folder.cards.contains { $0.id == "o812" })
+    }
+
     /// A recipe's artifact carrying a proposal is decided by its decision card: no artifact Done/Dismiss bar
     /// (`closeOutput`), which would close it without deciding.
     func testDecisionCardHasNoArtifactBar() throws {

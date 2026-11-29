@@ -19,7 +19,7 @@ struct InboxCardDetailView: View {
     @State private var markedRead = false
 
     var body: some View {
-        if let card = center.feed?.cards.first(where: { $0.id == cardID }), !center.hidden.isHidden(cardID) {
+        if let card = center.feed?.cards.first(where: { $0.id == cardID }), !center.hidden.isHidden(card: card) {
             let model = InboxCardModel(
                 card: card, platform: .phone, grants: inputs.grants, blocksReadable: InboxCardDocument.readable(card), now: inputs.now,
                 hidden: center.hidden

@@ -26,7 +26,7 @@ final class InboxApprovalModelTests: XCTestCase {
         XCTAssertEqual(model.approve(requestID: "r1"), ActRequest(
             requestID: "r1", target: "a5", verb: .approval, params: ActParams(approvalVerb: .approve, argsSHA256: "beef")
         ))
-        XCTAssertEqual(model.request(.reject, requestID: "r2").params.argsSHA256, "beef")
+        XCTAssertEqual(model.request(.reject, requestID: "r2")?.params.argsSHA256, "beef")
     }
 
     /// The tower decides only a proposal's own card (`a<id>`, `inboxfeed` `KindAction`): the needs-approval
@@ -38,8 +38,8 @@ final class InboxApprovalModelTests: XCTestCase {
         card.refFacts = [Fix.ref(.action, 7), Fix.ref(.action, 9)]
         let model = InboxApprovalModel(card: card, platform: .phone, grants: .all)
         XCTAssertEqual(model.target, "a9")
-        XCTAssertEqual(model.approve(requestID: "r1").target, "a9")
-        XCTAssertEqual(model.request(.reject, requestID: "r2").target, "a9")
+        XCTAssertEqual(model.approve(requestID: "r1")?.target, "a9")
+        XCTAssertEqual(model.request(.reject, requestID: "r2")?.target, "a9")
         card.refFacts.reverse()
         XCTAssertEqual(InboxApprovalModel(card: card, platform: .phone, grants: .all).target, "a9")
         XCTAssertEqual(InboxApprovalModel(card: try Fix.approval(), platform: .phone, grants: .all).target, "a5")
@@ -52,6 +52,7 @@ final class InboxApprovalModelTests: XCTestCase {
         card.refFacts = [Fix.ref(.action, 7)]
         let model = InboxApprovalModel(card: card, platform: .phone, grants: .all)
         XCTAssertNil(model.target)
+        XCTAssertNil(model.approve(requestID: "r1"), "nothing to send")
         XCTAssertFalse(model.canApprove)
         XCTAssertFalse(model.canReject)
         var failed = try Fix.approval("o13") { $0.status = "failed" }

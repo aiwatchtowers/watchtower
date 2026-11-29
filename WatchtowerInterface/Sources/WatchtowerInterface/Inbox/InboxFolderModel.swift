@@ -33,7 +33,7 @@ public struct InboxFolderModel: Equatable, Sendable {
         let tree = InboxFolderTree(feed.folders)
         folder = feed.folders.first { $0.id == folderID }
         cards = feed.cards
-            .filter { tree.drawnID(of: $0.folderID) == folderID && !hidden.isHidden($0.id) }
+            .filter { tree.drawnID(of: $0.folderID) == folderID && !hidden.isHidden(card: $0) }
             .map {
                 InboxCardModel(
                     card: $0, platform: platform, grants: grants, blocksReadable: blocksReadable($0),

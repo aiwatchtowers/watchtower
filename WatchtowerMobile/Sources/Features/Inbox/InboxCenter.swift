@@ -308,15 +308,9 @@ final class InboxCenter {
             dismissRow(failed.id)
         }
         actions.removeAll { $0.state == .failed && InboxPress.row(of: $0) == row }
-        guard InboxPress.hides(request) else { return }
-        hidden.hideOnOK(row)
-        // A recipe's artifact decided through its proposal (`a<id>` on the wire, `o<id>` drawn): the drawn card
-        // leaves too, so its row and its buttons do not come back before the hub's publish.
-        if request.verb == .approval {
-            for card in feed?.cards ?? [] where card.id != row && InboxApprovalModel.target(of: card) == row {
-                hidden.hideOnOK(card.id)
-            }
-        }
+        // A recipe's artifact decided through its proposal (`a<id>` on the wire, `o<id>` drawn) hides with it:
+        // `InboxHiddenRows.isHidden(card:)` resolves the card through its target, feed read or not.
+        if InboxPress.hides(request) { hidden.hideOnOK(row) }
     }
 
     // MARK: - The replica

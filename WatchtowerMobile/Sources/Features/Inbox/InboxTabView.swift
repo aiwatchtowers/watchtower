@@ -376,10 +376,12 @@ struct InboxListView: View {
         }
     }
 
-    /// Didn't confirm in the row's place: a card's own press (Run now) the hub could not confirm. A decision card
-    /// (an approval or a reminder) keeps its row: its own card shows Didn't confirm once opened.
+    /// Didn't confirm (with Refresh) for a press on the card itself (Run now) the hub could not confirm, `state`
+    /// being the card id's. A decision pressed on that same id (a native approval `a<id>`, a reminder) keeps its row:
+    /// its decision card shows Didn't confirm with Refresh. A recipe's artifact is decided through `a<id>`, so an
+    /// unknown on its own `o<id>` is its Run now's.
     static func showsUnconfirmed(_ card: InboxCard, _ state: InboxRowState?) -> Bool {
-        state == .unknown && !InboxCardRowModel.isDecision(card)
+        state == .unknown && !(InboxCardRowModel.isDecision(card) && InboxApprovalCard.pressRow(card) == card.id)
     }
 
     /// "42 older cards are on your Mac." under All (the root's), Needs approval or a folder (its own); none under

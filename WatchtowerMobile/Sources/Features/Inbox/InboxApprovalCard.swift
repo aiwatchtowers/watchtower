@@ -87,11 +87,14 @@ struct InboxApprovalCard: View {
         let model = InboxApprovalModel(card: card, platform: .phone, grants: grants, now: now)
         let press: (ApprovalVerb) -> Void = { verb in
             // A recipe's card from an older tower names no proposal: the tower would refuse it.
-            guard model.target != nil else { return }
-            Task { await center.press { model.request(verb, requestID: $0) } }
+            guard let probe = model.request(verb, requestID: "") else { return }
+            Task { await center.press { ActRequest(requestID: $0, target: probe.target, verb: probe.verb, params: probe.params) } }
         }
         let row = pressRow(card)
         let targetRow = model.targetRow
+        // Without a proposal to name nothing is offered as live: no Retry, Dismiss or Try again (the state's note
+        // says to update the tower instead).
+        let decidable = model.target != nil
         return ChatApprovalServices(
             decide: { _, answer in
                 switch answer {
@@ -105,8 +108,8 @@ struct InboxApprovalCard: View {
                 InboxApprovalState.make(card: card, rowState: center.rowState(row), grants: grants, hubAway: hubAway,
                                         hubName: hubName, now: now, host: host)
             },
-            retry: { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } },
-            dismiss: { _ in if grants.permissions { press(.dismiss) } },
+            retry: decidable ? { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } } : nil,
+            dismiss: decidable ? { _ in if grants.permissions { press(.dismiss) } } : nil,
             sessionHoldsCall: InboxApprovalState.sessionHolds,
             title: { _ in InboxApprovalState.title(card) },
             details: { _ in
@@ -115,7 +118,7 @@ struct InboxApprovalCard: View {
                 }
             },
             decisionOverride: { _ in
-                InboxTargetRow.view(targetRow, canRetry: grants.permissions, host: host) { press(.retry) }
+                decidable ? InboxTargetRow.view(targetRow, canRetry: grants.permissions, host: host) { press(.retry) } : nil
             },
             resend: { _ in
                 if case let .refused(_, retry)? = center.rowState(row) {

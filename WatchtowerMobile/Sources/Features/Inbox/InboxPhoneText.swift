@@ -163,6 +163,11 @@ enum InboxPhoneText {
         "\(isFolded ? "▸" : "▾") \(count)"
     }
 
+    /// A recipe's approval from an older tower, which names no proposal the phone could decide.
+    static func decideAfterUpdate(_ host: TowerHost) -> String {
+        "\(ChatText.updateTitle(host)) to decide here"
+    }
+
     /// A filter's waiting number as VoiceOver reads it: "4 waiting".
     static func waitingCount(_ n: Int) -> String {
         "\(n) waiting"

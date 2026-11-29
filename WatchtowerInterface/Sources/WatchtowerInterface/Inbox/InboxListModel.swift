@@ -40,7 +40,7 @@ public struct InboxListModel: Equatable, Sendable {
         let scope = InboxListScope(feed.folders, filter: filter)
         title = scope.title
         var byGroup: [CardGroup: [Card]] = [:]
-        for card in feed.cards where !hidden.isHidden(card.id) {
+        for card in feed.cards where !hidden.isHidden(card: card) {
             let card = InboxGrouping.normalized(card, now: now, timeZone: timeZone)
             if scope.lists(card) { byGroup[card.group, default: []].append(card) }
         }

@@ -67,21 +67,22 @@ public struct InboxApprovalModel: Equatable, Sendable {
         return card.approval?.actionID.flatMap { $0 > 0 ? "a\($0)" : nil }
     }
 
-    /// Approve, pinned to the arguments drawn.
-    public func approve(requestID: String) -> ActRequest {
+    /// Approve, pinned to the arguments drawn; nil without a `target`.
+    public func approve(requestID: String) -> ActRequest? {
         request(.approve, requestID: requestID)
     }
 
-    /// An approval verb, pinned to the arguments drawn. Only sent while
-    /// `target` is known (the `can…` flags); the card's id otherwise, which
-    /// the tower refuses.
-    public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest {
-        ActRequest(
-            requestID: requestID,
-            target: target ?? cardID,
-            verb: .approval,
-            params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
-        )
+    /// An approval verb, pinned to the arguments drawn; nil when no proposal
+    /// is named (`target`), since the tower would refuse it.
+    public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest? {
+        target.map { target in
+            ActRequest(
+                requestID: requestID,
+                target: target,
+                verb: .approval,
+                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
+            )
+        }
     }
 
     /// A creating target past `target_until` reads as stuck by the client's

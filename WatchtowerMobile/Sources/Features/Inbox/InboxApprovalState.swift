@@ -25,8 +25,12 @@ enum InboxApprovalState {
         default: nil
         }
         if model.target == nil {
-            // A recipe's card from an older tower names no proposal to decide: no buttons, decide on the tower.
-            return ChatApprovalState(showsButtons: false, canAnswer: false, line: ChatText.approveElsewhere(host))
+            // A recipe's card from an older tower names no proposal to decide: no buttons and no settled offer, only
+            // the line saying what makes it decidable here.
+            let line = InboxPhoneText.decideAfterUpdate(host)
+            return ChatApprovalState(
+                showsButtons: false, canAnswer: false, line: action.isPending ? line : nil, settledNote: line
+            )
         }
         switch rowState {
         case let .busy(request)?:
