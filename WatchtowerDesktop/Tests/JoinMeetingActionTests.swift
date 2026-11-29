@@ -3,17 +3,25 @@ import GRDB
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerTestSupport
 
 /// Minimal scriptable `AudioRecording` for driving `MeetingRecorderCenter`
 /// into a recording state; never touches real audio.
 private final class JoinFakeRecorder: AudioRecording, @unchecked Sendable {
-    private(set) var startCalls = 0
+    /// `start` is nonisolated, so it runs off the main actor: the count and the
+    /// held start live under `lock`, and a test releases only once
+    /// `isHoldingStart` says the start has parked.
+    private let lock = NSLock()
+    private var startCallCount = 0
+    var startCalls: Int { lock.withLock { startCallCount } }
     /// When set, `start` throws it — the recorder-failure path.
     var startError: Error?
     /// When true, `start` suspends until `releaseStart()` — holds the Center
     /// inside its pre-`.recording` suspension window.
     var holdStart = false
     private var startContinuation: CheckedContinuation<Void, Never>?
+    /// Whether a `start` is parked waiting for `releaseStart()`.
+    var isHoldingStart: Bool { lock.withLock { startContinuation != nil } }
     /// When set, `stop` returns it instead of throwing — lets a test walk the
     /// Center into the post-Stop `.transcribing` phase.
     var stopResult: RecordingResult?
@@ -30,16 +38,21 @@ private final class JoinFakeRecorder: AudioRecording, @unchecked Sendable {
     }
 
     func start(to url: URL) async throws {
-        startCalls += 1
+        lock.withLock { startCallCount += 1 }
         if let startError { throw startError }
         if holdStart {
-            await withCheckedContinuation { startContinuation = $0 }
+            await withCheckedContinuation { continuation in
+                lock.withLock { startContinuation = continuation }
+            }
         }
     }
 
     func releaseStart() {
-        startContinuation?.resume()
-        startContinuation = nil
+        let continuation = lock.withLock {
+            defer { startContinuation = nil }
+            return startContinuation
+        }
+        continuation?.resume()
     }
 
     func setMicMuted(_ muted: Bool) {}
@@ -326,7 +339,7 @@ final class JoinMeetingActionTests: XCTestCase {
                 recordingSupported: true
             ) { _ in true }
         }
-        for _ in 0..<1000 where recorder.startCalls == 0 { await Task.yield() }
+        await untilTurn { recorder.isHoldingStart }
         XCTAssertEqual(recorder.startCalls, 1, "first join must be suspended inside recorder.start")
 
         var opened: [URL] = []
@@ -369,7 +382,7 @@ final class JoinMeetingActionTests: XCTestCase {
 
         // Stop: the Center parks in `.transcribing` awaiting the gated engine.
         let stopTask = Task { await center.stopAndProcess(config: config) }
-        for _ in 0..<1000 where center.phase != .transcribing(done: 0, total: 0) { await Task.yield() }
+        await untilTurn { center.phase == .transcribing(done: 0, total: 0) }
         XCTAssertEqual(center.phase, .transcribing(done: 0, total: 0))
 
         let other = makeEvent(id: "evt-b", conferenceURL: "https://company.zoom.us/j/123")
