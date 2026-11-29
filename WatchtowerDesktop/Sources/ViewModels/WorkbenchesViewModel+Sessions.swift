@@ -1457,15 +1457,18 @@ extension WorkbenchesViewModel {
     }
 
     /// Places `row` in its own project's layout when its switch is still
-    /// the latest; a fresh row opens in its terminal either way. Safe to
-    /// repeat: a start places its row at once and again after the launch.
+    /// the latest. Safe to repeat: a start places its row at once and again
+    /// after the launch.
     private func placeInLayout(_ row: TerminalSession, fresh: Bool, placement: Placement, ticket: Int?) {
         guard let projectID = row.projectID else { return }
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         var updated = layout(projectID: projectID)
-        // A new session opens in its terminal (#711): a fresh agent may
-        // stop at a trust or login prompt the Workchat cannot show.
-        if fresh { updated.setMode(false, sessionID: row.id) }
+        // A fresh start opens in the mode last chosen (#2465; its Workchat
+        // shows the terminal-waiting notice until the agent reports). Only
+        // while its switch is the latest: a mode the owner picked while it
+        // started — the toggle is a later switch — wins over the second
+        // placement after the launch.
+        if fresh, isLatest { updated.setFreshMode(sessionID: row.id) }
         if isLatest { updated = placing(row.id, placement, in: updated) }
         // A session put on screen closes the page screen over it: no
         // session is on screen while one is open (spec 2026-10-26 §3.1).

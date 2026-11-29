@@ -79,6 +79,10 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// The sessions last shown in Workchat (#711); every other session opens
     /// in its terminal. Absent from a layout saved before Workchat.
     package var workchatSessions: Set<Int64> = []
+    /// The mode the owner last chose for a session of this workbench
+    /// (#2465): a fresh start opens in it (`setFreshMode`). Absent from a
+    /// layout saved before it: Terminal.
+    package var prefersWorkchat = false
 
     package static let `default` = Self(primary: .board, secondary: nil, expanded: nil, dividerFraction: 0.5)
 
@@ -298,10 +302,24 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     }
 
     /// Records the mode session `id` opens in next: Workchat (`workchat`)
-    /// or its terminal. A new session records the terminal: a fresh agent
-    /// may stop at a trust or login prompt only the terminal shows.
+    /// or its terminal. The workbench's preferred mode stays as it is.
     package mutating func setMode(_ workchat: Bool, sessionID id: Int64) {
         if workchat { workchatSessions.insert(id) } else { workchatSessions.remove(id) }
+    }
+
+    /// The owner picked a mode for session `id` (the strip's switch, ⌃`,
+    /// Open in Terminal / Open in Workchat): it is the session's mode and
+    /// the one a fresh start opens in from now on (#2465).
+    package mutating func chooseMode(_ workchat: Bool, sessionID id: Int64) {
+        setMode(workchat, sessionID: id)
+        prefersWorkchat = workchat
+    }
+
+    /// A fresh start of session `id` (a new session, Start fresh) opens in
+    /// the mode last chosen (#2465). Its Workchat shows the terminal-waiting
+    /// notice until the agent reports (`WorkchatStartPresentation`).
+    package mutating func setFreshMode(sessionID id: Int64) {
+        setMode(prefersWorkchat, sessionID: id)
     }
 
     /// The pane session `id` opens in: its Workchat when it was last shown
@@ -314,15 +332,18 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     /// shows its other mode instead — same session, same slot — and that
     /// mode is recorded. With both modes side by side in a split nothing
     /// moves; an expansion moves to the other mode. Neither on screen:
-    /// only the mode flips.
-    package mutating func toggleMode(sessionID id: Int64) {
+    /// only the mode flips. `remembered`: the owner chose the mode, so it
+    /// is also the one a fresh start opens in (`chooseMode`); false for a
+    /// detour to the terminal (Show in Terminal), which records the
+    /// session's mode only.
+    package mutating func toggleMode(sessionID id: Int64, remembered: Bool = true) {
         let terminal = WorkspacePane.session(id)
         let chat = WorkspacePane.sessionChat(id)
         let toChat = !workchatSessions.contains(id)
         let slots = [primary, secondary].compactMap(\.self)
         let from: WorkspacePane, to: WorkspacePane
         if slots.contains(terminal), slots.contains(chat) {
-            setMode(toChat, sessionID: id)
+            record(toChat, sessionID: id, remembered: remembered)
             if let shown = expanded, shown == terminal || shown == chat { expanded = shown == terminal ? chat : terminal }
             return
         } else if slots.contains(chat) {
@@ -330,11 +351,15 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         } else if slots.contains(terminal) {
             (from, to) = (terminal, chat)
         } else {
-            setMode(toChat, sessionID: id)
+            record(toChat, sessionID: id, remembered: remembered)
             return
         }
         replace(from, with: to)
-        setMode(to == chat, sessionID: id)
+        record(to == chat, sessionID: id, remembered: remembered)
+    }
+
+    private mutating func record(_ workchat: Bool, sessionID id: Int64, remembered: Bool) {
+        if remembered { chooseMode(workchat, sessionID: id) } else { setMode(workchat, sessionID: id) }
     }
 
     /// The Session view tracks the selected session: once `pane`, a
@@ -387,7 +412,8 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
 }
 
 extension WorkspaceLayout {
-    /// `workchatSessions` is optional: a layout saved before Workchat has none.
+    /// `workchatSessions` is optional: a layout saved before Workchat has
+    /// none; so is `prefersWorkchat` (#2465), Terminal when absent.
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         primary = try c.decode(WorkspacePane.self, forKey: .primary)
@@ -395,5 +421,6 @@ extension WorkspaceLayout {
         expanded = try c.decodeIfPresent(WorkspacePane.self, forKey: .expanded)
         dividerFraction = try c.decode(Double.self, forKey: .dividerFraction)
         workchatSessions = try c.decodeIfPresent(Set<Int64>.self, forKey: .workchatSessions) ?? []
+        prefersWorkchat = try c.decodeIfPresent(Bool.self, forKey: .prefersWorkchat) ?? false
     }
 }

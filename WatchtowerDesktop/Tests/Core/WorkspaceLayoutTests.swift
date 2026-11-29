@@ -549,15 +549,63 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(l.workchatSessions, [8])
     }
 
-    /// A new session opens in the Terminal: creation records Terminal, even
-    /// over an id remembered in Workchat.
+    /// A fresh start opens in the mode last chosen (#2465): Terminal until
+    /// the owner picks one, even over an id remembered in Workchat.
     func testNewSessionDefaultsToTerminal() {
         var l = WorkspaceLayout.default
         XCTAssertEqual(l.pane(forSession: 9), .session(9))
         l.setMode(true, sessionID: 9)
-        l.setMode(false, sessionID: 9)
+        l.setFreshMode(sessionID: 9)
         l.show(l.pane(forSession: 9))
         XCTAssertEqual(l.visiblePanes, [.session(9)])
+    }
+
+    /// An explicit choice is the session's mode and the workbench's: the
+    /// next fresh start opens in it; `setMode` records the session only.
+    func testChooseModeIsTheModeAFreshStartOpensIn() {
+        var l = WorkspaceLayout.default
+        l.setMode(true, sessionID: 1)
+        XCTAssertFalse(l.prefersWorkchat, "a plain record is not a choice")
+        l.chooseMode(true, sessionID: 2)
+        XCTAssertEqual(l.workchatSessions, [1, 2])
+        XCTAssertTrue(l.prefersWorkchat)
+        l.setFreshMode(sessionID: 3)
+        XCTAssertEqual(l.pane(forSession: 3), .sessionChat(3), "a new session opens in Workchat")
+        l.chooseMode(false, sessionID: 2)
+        l.setFreshMode(sessionID: 4)
+        XCTAssertEqual(l.pane(forSession: 4), .session(4), "and in Terminal once Terminal was chosen")
+        XCTAssertEqual(l.pane(forSession: 3), .sessionChat(3), "an existing session keeps its own mode")
+    }
+
+    /// The strip's switch and ⌃` are choices; a detour to the terminal
+    /// (`remembered: false`, Show in Terminal) moves the session only.
+    func testToggleModeRemembersTheChoiceUnlessADetour() {
+        var l = WorkspaceLayout(primary: .session(7), secondary: nil, expanded: nil, dividerFraction: 0.5)
+        l.toggleMode(sessionID: 7)
+        XCTAssertTrue(l.prefersWorkchat)
+        l.toggleMode(sessionID: 7, remembered: false)
+        XCTAssertEqual(l.visiblePanes, [.session(7)])
+        XCTAssertFalse(l.workchatSessions.contains(7))
+        XCTAssertTrue(l.prefersWorkchat, "the detour keeps the preferred mode")
+        // Neither mode on screen: only the mode flips, and it is a choice.
+        var off = WorkspaceLayout.default
+        off.toggleMode(sessionID: 5)
+        XCTAssertEqual(off.workchatSessions, [5])
+        XCTAssertTrue(off.prefersWorkchat)
+    }
+
+    /// A layout saved before #2465 has no `prefersWorkchat`: Terminal, with
+    /// its remembered sessions as saved; the field round-trips.
+    func testOldLayoutDecodesWithoutThePreferredMode() throws {
+        let old = #"{"primary":{"sessionChat":{"_0":3}},"dividerFraction":0.5,"workchatSessions":[3]}"#
+        let decoded = WorkspaceLayout.decode(Data(old.utf8))
+        XCTAssertEqual(decoded.primary, .sessionChat(3))
+        XCTAssertEqual(decoded.workchatSessions, [3])
+        XCTAssertFalse(decoded.prefersWorkchat)
+        var l = decoded
+        l.chooseMode(true, sessionID: 3)
+        XCTAssertEqual(WorkspaceLayout.decode(try JSONEncoder().encode(l)), l)
+        XCTAssertTrue(WorkspaceLayout.decode(try JSONEncoder().encode(l)).prefersWorkchat)
     }
 
     /// The Session view follows a session put on screen in Workchat too.

@@ -21,8 +21,11 @@ struct SessionPromptNotice: View {
     }
 }
 
-/// The notice bar itself (`SessionPromptNotice`), on the warning tone.
+/// The notice bar itself (`SessionPromptNotice`, and the Workchat's
+/// `WorkchatStartNotice` with its own line and button), on the warning tone.
 struct SessionPromptNoticeBar: View {
+    var message = SessionNestingPresentation.promptNotice
+    var showInTerminalTitle = SessionNestingPresentation.showInTerminal
     let offersDismiss: Bool
     let showInTerminal: () -> Void
     let dismiss: () -> Void
@@ -33,10 +36,10 @@ struct SessionPromptNoticeBar: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(Tone.warning)
                     .accessibilityHidden(true)
-                Text(SessionNestingPresentation.promptNotice)
+                Text(message)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.small)
-                Button(SessionNestingPresentation.showInTerminal, action: showInTerminal)
+                Button(showInTerminalTitle, action: showInTerminal)
                     .buttonStyle(.kitSecondary)
                     .fixedSize()
                 if offersDismiss {
@@ -51,6 +54,28 @@ struct SessionPromptNoticeBar: View {
             .background(Tone.warning.opacity(ChipTint.fillOpacity))
             .accessibilityElement(children: .contain)
             Divider()
+        }
+    }
+}
+
+/// The top of a session's Workchat while its run is live and the agent has
+/// not reported yet (#2465, `WorkchatStartPresentation`): the terminal may
+/// wait at a trust or login prompt the Workchat cannot show. Show Terminal
+/// swaps this pane to it — a detour, the workbench's preferred mode stays.
+struct WorkchatStartNotice: View {
+    let vm: WorkbenchesViewModel
+    let projectID: Int64
+    let sessionID: Int64
+
+    var body: some View {
+        if vm.workchatStartPhase(sessionID: sessionID, projectID: projectID) == .waitingInTerminal {
+            SessionPromptNoticeBar(
+                message: WorkchatStartPresentation.waitingNotice,
+                showInTerminalTitle: WorkchatStartPresentation.showTerminal,
+                offersDismiss: false,
+                showInTerminal: { Task { await vm.showTerminalFromWorkchat(sessionID: sessionID, projectID: projectID) } },
+                dismiss: {}
+            )
         }
     }
 }

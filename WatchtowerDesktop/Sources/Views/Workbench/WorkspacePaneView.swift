@@ -53,6 +53,9 @@ struct WorkspacePaneView: View {
                 )
                 Divider()
                 SessionPromptNotice(vm: vm, projectID: project.id, sessionID: sessionID)
+                if pane.isWorkchat {
+                    WorkchatStartNotice(vm: vm, projectID: project.id, sessionID: sessionID)
+                }
             } else if isSplit {
                 header
                 Divider()

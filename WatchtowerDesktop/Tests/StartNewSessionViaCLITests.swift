@@ -130,6 +130,46 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertNil(vm.sessionErrors[projectID])
     }
 
+    /// #2465: the Terminal | Workchat switch works while the session is
+    /// Starting…, and the launch's second placement keeps the mode chosen
+    /// meanwhile — it never records Terminal over it or swaps the pane back.
+    func testModeSwitchedWhileStartingSurvivesTheLaunch() async throws {
+        onSleep = { [weak self] id, n in
+            guard let self, n == 1 else { return }
+            vm.toggleMode(sessionID: id, projectID: projectID)
+            launchRun(row: id)
+        }
+        await vm.newSession(projectID: projectID, agent: .claude)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        let layout = vm.layout(projectID: projectID)
+        XCTAssertEqual(layout.visiblePanes, [.sessionChat(id)], "the Workchat chosen while starting stays on screen")
+        XCTAssertTrue(layout.workchatSessions.contains(id), "and stays the session's mode")
+        XCTAssertTrue(layout.prefersWorkchat, "an explicit choice is the mode the next new session opens in")
+    }
+
+    /// #2465: with Workchat chosen last, a new session opens in its Workchat
+    /// from its first placement (Starting…) on, and stays there after the launch.
+    func testNewSessionOpensInTheModeLastChosen() async throws {
+        var layout = vm.layout(projectID: projectID)
+        layout.chooseMode(true, sessionID: 9_999)
+        vm.setLayout(layout, projectID: projectID)
+        var shownWhileStarting: [WorkspacePane] = []
+        onSleep = { [weak self] id, n in
+            guard let self, n == 1 else { return }
+            shownWhileStarting = vm.layout(projectID: projectID).visiblePanes
+            XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .starting)
+            launchRun(row: id)
+        }
+        await vm.newSession(projectID: projectID, agent: .claude)
+
+        let id = try XCTUnwrap(runner.startedIDs.first)
+        XCTAssertEqual(shownWhileStarting, [.sessionChat(id)], "Workchat while Starting…")
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionChat(id)])
+        XCTAssertEqual(vm.workchatStartPhase(sessionID: id, projectID: projectID), .waitingInTerminal,
+                       "live, no hook yet: the terminal may wait for an answer")
+    }
+
     func testPlaceOverrideIsPassed() async throws {
         for choice in [WorktreeChoice.folder, .worktree, .auto] {
             await vm.newSession(projectID: projectID, agent: .codex, worktree: choice)

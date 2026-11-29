@@ -97,11 +97,18 @@ struct SessionChatView: View {
         vm.session(sessionID, projectID: projectID) != nil && !composerShown
     }
 
+    /// The session is still placed and launched (#2465): no run takes a line yet.
+    private var starting: Bool {
+        vm.workchatStartPhase(sessionID: sessionID, projectID: projectID) == .starting
+    }
+
     /// The line where the composer would be once it is gone: a kind this
-    /// build does not know says so (never the finished line, A7b); a known
-    /// session that ended keeps its history readable; nil otherwise.
-    static func endedLine(kind: TerminalSession.Kind?, finishedShown: Bool) -> String? {
+    /// build does not know says so (never the finished line, A7b); a session
+    /// still starting says so (#2465); a known session that ended keeps its
+    /// history readable; nil otherwise.
+    static func endedLine(kind: TerminalSession.Kind?, finishedShown: Bool, starting: Bool = false) -> String? {
         if let unsupported = kind?.unsupportedMessage { return unsupported }
+        if starting { return WorkchatStartPresentation.startingLine }
         return finishedShown ? finishedLine : nil
     }
 
@@ -162,7 +169,7 @@ struct SessionChatView: View {
                 feed
             }
             let ended = path.isRoot ? Self.endedLine(kind: vm.session(sessionID, projectID: projectID)?.kind,
-                                                     finishedShown: finishedShown) : nil
+                                                     finishedShown: finishedShown, starting: starting) : nil
             if let ended {
                 // No composer and no Stop once the session ended, or for a
                 // kind this build does not know (A7b).

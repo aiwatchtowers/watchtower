@@ -1552,8 +1552,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
     /// Workchat (#711): the twin switch and ⌃` swap the session on screen in
     /// place; each session opens in the mode it was last shown in; the row's
-    /// Open in Terminal / Open in Workchat record it; a new session opens in
-    /// its terminal.
+    /// Open in Terminal / Open in Workchat record it; a new one opens in the mode last chosen.
     func testWorkchatIsTheSessionsSecondModeAndIsRemembered() async throws {
         let p = try await workbenchWithFolder()
         let fetched = try await pool.read { try WorkbenchQueries.fetch($0, id: p) }
@@ -1591,8 +1590,13 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
         await vm.newSession(inPane: vm.layout.primary, projectID: p)
         let fresh = try XCTUnwrap(vm.sessions.first { $0.id != one.id && $0.id != two.id })
-        XCTAssertEqual(vm.layout.visiblePanes, [.session(fresh.id)], "a new session opens in its terminal")
-        XCTAssertEqual(vm.layout.workchatSessions, [one.id])
+        XCTAssertEqual(vm.layout.visiblePanes, [.sessionChat(fresh.id)], "a new session opens in the mode last chosen (#2465)")
+        XCTAssertEqual(vm.layout.workchatSessions, [one.id, fresh.id])
+        vm.toggleMode(sessionID: fresh.id, projectID: p) // Terminal chosen: the next new one opens in its terminal
+        await vm.newSession(inPane: vm.layout.primary, projectID: p)
+        let third = try XCTUnwrap(vm.sessions.first { ![one.id, two.id, fresh.id].contains($0.id) })
+        XCTAssertEqual(vm.layout.visiblePanes, [.session(third.id)])
+        XCTAssertEqual(vm.layout.workchatSessions, [one.id], "existing sessions keep their own modes")
     }
 
     /// In a split Workchat goes beside its session's terminal: both halves lit.
@@ -1633,6 +1637,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         XCTAssertEqual(vm.layout.primary, .session(one.id))
         XCTAssertEqual(vm.layout.visiblePanes, [.session(one.id)])
         XCTAssertFalse(vm.layout.workchatSessions.contains(one.id), "the terminal is the mode from now on")
+        XCTAssertTrue(vm.layout.prefersWorkchat, "a detour: new sessions still open in Workchat (#2465)")
     }
 
     /// The Branch review title (#712, final review F4): it opens the
