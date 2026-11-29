@@ -762,9 +762,8 @@ func (s *newStart) insert(ctx context.Context) error {
 		n.TitleTargetID = s.target.id
 	}
 	// An explicit title overrides the target's name and is not derived from
-	// it, unless it is that name: the Desktop's Work on It sends the
-	// target's text as the title.
-	if s.title != "" && s.title != n.Title {
+	// it (the Desktop's Work on It sends none for the target's own name).
+	if s.title != "" {
 		n.Title = s.title
 		n.TitleTargetID = 0
 	}

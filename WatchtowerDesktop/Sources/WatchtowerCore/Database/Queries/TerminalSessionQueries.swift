@@ -55,6 +55,10 @@ package enum TerminalSessionQueries {
         /// folder: this insert is the no-CLI fallback, which only ever starts
         /// in the home folder (`workbench session start` places every other).
         package var workbenchFolderID: Int64?
+        /// The title is the target's own name (Go's `db.TargetSessionTitle`),
+        /// not one the caller chose: the row records `title_target_id`
+        /// (00213), and a Go start derives the name itself (no `--title`).
+        package var titleFromTarget: Bool
 
         package init(
             projectID: Int64?,
@@ -66,7 +70,8 @@ package enum TerminalSessionQueries {
             worktreeBranch: String? = nil,
             worktreeBase: String? = nil,
             automationRunID: Int64? = nil,
-            workbenchFolderID: Int64? = nil
+            workbenchFolderID: Int64? = nil,
+            titleFromTarget: Bool = false
         ) {
             self.projectID = projectID
             self.kind = kind
@@ -78,6 +83,7 @@ package enum TerminalSessionQueries {
             self.worktreeBase = worktreeBase
             self.automationRunID = automationRunID
             self.workbenchFolderID = workbenchFolderID
+            self.titleFromTarget = titleFromTarget
         }
     }
 
@@ -107,6 +113,11 @@ package enum TerminalSessionQueries {
             ]
         )
         let id = db.lastInsertedRowID
+        // A title derived from the target records it, as Go's start does, so
+        // a later binding renames it; a database before 00213 has no column.
+        if new.titleFromTarget, let targetID = new.targetID, try hasColumn(db, "title_target_id") {
+            try db.execute(sql: "UPDATE terminal_sessions SET title_target_id = ? WHERE id = ?", arguments: [targetID, id])
+        }
         guard let row = try fetch(db, id: id) else { throw TerminalSessionQueryError.notFound(id) }
         return row
     }
@@ -376,16 +387,22 @@ package enum TerminalSessionQueries {
         try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = \(now) WHERE id = ?", arguments: [id])
     }
 
-    /// The stored titles of rows `ids` (a gone row is left out).
+    /// The most ids one `titles` statement binds.
+    package static let titlesChunk = 500
+
+    /// The stored titles of rows `ids` (a gone row is left out), read
+    /// `titlesChunk` ids per statement.
     package static func titles(_ db: Database, ids: [Int64]) throws -> [Int64: String] {
-        guard !ids.isEmpty else { return [:] }
-        let rows = try Row.fetchAll(
-            db,
-            sql: "SELECT id, title FROM terminal_sessions WHERE id IN (\(databaseQuestionMarks(count: ids.count)))",
-            arguments: StatementArguments(ids)
-        )
         var titles: [Int64: String] = [:]
-        for row in rows { titles[row["id"]] = row["title"] }
+        for start in stride(from: 0, to: ids.count, by: titlesChunk) {
+            let chunk = Array(ids[start..<min(start + titlesChunk, ids.count)])
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT id, title FROM terminal_sessions WHERE id IN (\(databaseQuestionMarks(count: chunk.count)))",
+                arguments: StatementArguments(chunk)
+            )
+            for row in rows { titles[row["id"]] = row["title"] }
+        }
         return titles
     }
 
@@ -394,8 +411,10 @@ package enum TerminalSessionQueries {
     package static func rename(_ db: Database, id: Int64, title: String) throws {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw TerminalSessionQueryError.emptyTitle }
+        // A database before 00213 has no title_target_id.
+        let clearTarget = try hasColumn(db, "title_target_id") ? ", title_target_id = NULL" : ""
         try db.execute(
-            sql: "UPDATE terminal_sessions SET title = ?, title_source = 'user', title_target_id = NULL WHERE id = ?",
+            sql: "UPDATE terminal_sessions SET title = ?, title_source = 'user'\(clearTarget) WHERE id = ?",
             arguments: [trimmed, id]
         )
         try db.requireUpdated(orThrow: TerminalSessionQueryError.notFound(id))

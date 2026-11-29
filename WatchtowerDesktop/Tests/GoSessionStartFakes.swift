@@ -55,14 +55,25 @@ final class ScriptedSessionStartRunner: CLIRunnerProtocol, @unchecked Sendable {
         }
         let workbench = Int64(value("--workbench") ?? "") ?? 0
         let agent = value("--agent") == "codex" ? TerminalSession.Kind.codex : .claude
+        let targetID = value("--target").flatMap { Int64($0) }
         let row = try await pool.write { db -> TerminalSession in
             let folder = try String.fetchOne(db, sql: "SELECT folder_path FROM projects WHERE id = ?", arguments: [workbench]) ?? ""
+            // Go names a start with a target and no --title after the target.
+            let targetName = try targetID.flatMap { id in
+                try String.fetchOne(db, sql: "SELECT text FROM targets WHERE id = ?", arguments: [id])
+                    .map { text in
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return trimmed.isEmpty ? "Target #\(id)" : trimmed
+                    }
+            }
+            let title = value("--title")
             return try TerminalSessionQueries.create(db, .init(
-                projectID: workbench, kind: agent, title: value("--title") ?? "s",
-                targetID: value("--target").flatMap { Int64($0) }, folderPath: folder,
+                projectID: workbench, kind: agent, title: title ?? targetName ?? "s",
+                targetID: targetID, folderPath: folder,
                 claudeSessionID: agent == .claude ? UUID().uuidString.lowercased() : nil,
                 automationRunID: value("--automation-run").flatMap { Int64($0) },
-                workbenchFolderID: value("--folder").flatMap { Int64($0) }
+                workbenchFolderID: value("--folder").flatMap { Int64($0) },
+                titleFromTarget: title == nil && targetName != nil
             ))
         }
         lock.withLock { ids.append(row.id) }

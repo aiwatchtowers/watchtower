@@ -607,22 +607,20 @@ func titleTargetOf(t *testing.T, w *world, id int64) sql.NullInt64 {
 	return v
 }
 
-// Board #2464: a start with a target and no title of its own (or the
-// target's own name, as the Desktop's Work on It sends it) records the
-// title as derived from the target; an explicit title does not, and a later
-// binding keeps it.
+// Board #2464: a start with a target and no title of its own (the Desktop's
+// Work on It sends none for the target's own name) records the title as
+// derived from the target; an explicit title does not, and a later binding
+// keeps it.
 func TestSessionStartRecordsATargetDerivedTitle(t *testing.T) {
 	w := newWorld(t)
 	tid := w.target("Ship the thing")
 	other := w.target("Fix the bug")
-	for _, title := range []string{"", "Ship the thing"} {
-		res, err := Begin(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Title: title})
-		require.NoError(t, err)
-		assert.Equal(t, "Ship the thing", w.row(res.SessionID).title)
-		assert.Equal(t, sql.NullInt64{Int64: tid, Valid: true}, titleTargetOf(t, w, res.SessionID), "title %q", title)
-	}
+	res, err := Begin(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid)})
+	require.NoError(t, err)
+	assert.Equal(t, "Ship the thing", w.row(res.SessionID).title)
+	assert.Equal(t, sql.NullInt64{Int64: tid, Valid: true}, titleTargetOf(t, w, res.SessionID))
 
-	res, err := Begin(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Title: "Nightly sweep"})
+	res, err = Begin(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Title: "Nightly sweep"})
 	require.NoError(t, err)
 	assert.False(t, titleTargetOf(t, w, res.SessionID).Valid)
 	require.NoError(t, w.db.SetSessionTarget(res.SessionID, sql.NullInt64{Int64: other, Valid: true}))

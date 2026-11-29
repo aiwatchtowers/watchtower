@@ -350,6 +350,8 @@ final class StartNewSessionViaCLITests: XCTestCase {
 
     /// Work on It, a session() step and a start with a first prompt: the
     /// target, the title and the run go on argv, the prompt on stdin only.
+    /// Work on It sends no title: the target's own name is Go's to derive
+    /// and record (board #2464).
     func testTargetBriefAndAutomationRunAreHandedToGo() async throws {
         let workbench = projectID
         let targetID = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: workbench, text: "Ship it") }
@@ -363,7 +365,7 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(startCalls.count, 2)
         let work = startCalls[0]
         XCTAssertEqual(Self.value(of: "--target", in: work), String(targetID))
-        XCTAssertEqual(Self.value(of: "--title", in: work), "Ship it")
+        XCTAssertNil(Self.value(of: "--title", in: work))
         XCTAssertTrue(work.contains("--brief-stdin"), "the work-on prompt goes on stdin")
         let step = startCalls[1]
         XCTAssertEqual(Self.value(of: "--automation-run", in: step), String(run))

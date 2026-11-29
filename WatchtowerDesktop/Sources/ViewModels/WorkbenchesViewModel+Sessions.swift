@@ -495,6 +495,9 @@ extension WorkbenchesViewModel {
         }
         let agent = agent ?? currentDefaultAgent()
         let text = (title ?? found.target.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Work on It hands in the card's text: the same name as the target's
+        // own is no title of the caller's (Go derives it and records it).
+        let fromTarget = text == found.target.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A blank brief is no brief: the work-on prompt goes instead.
         let given = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let brief = given.isEmpty
@@ -504,7 +507,7 @@ extension WorkbenchesViewModel {
             .init(projectID: found.project.id, kind: TerminalSession.Kind(agent),
                   title: text.isEmpty ? "Target #\(targetID)" : text,
                   targetID: targetID, folderPath: found.project.folderPath,
-                  claudeSessionID: Self.newSessionID(for: agent)),
+                  claudeSessionID: Self.newSessionID(for: agent), titleFromTarget: fromTarget),
             prompt: planFirst ? "\(brief) \(TerminalLaunch.planFirstSuffix)" : brief,
             placement: placement,
             ticket: ticket,
@@ -1159,7 +1162,8 @@ extension WorkbenchesViewModel {
         goStartSerials[projectID, default: 0] += 1
         let serial = goStartSerials[projectID] ?? 0
         let request = SessionStartRequest(
-            workbenchID: projectID, targetID: new.targetID, agent: agent, place: choice, title: new.title,
+            workbenchID: projectID, targetID: new.targetID, agent: agent, place: choice,
+            title: new.titleFromTarget ? nil : new.title,
             brief: prompt, automationRunID: new.automationRunID, folderID: folder.id
         )
         let id = try await callSessionStart(request, cli: cli, wait: wait, ticket: ticket).sessionID
