@@ -106,7 +106,7 @@ final class InboxMessagePaneTests: XCTestCase {
         XCTAssertThrowsError(try sut.inspect().find(ViewType.Link.self))
     }
 
-    // MARK: - The split view's routes
+    // MARK: - The legacy list pane's routes
 
     /// Done, Hide and a Snooze choice on the shown message run
     /// `watchtower inbox resolve|dismiss|snooze` for that row (R5).
@@ -124,7 +124,7 @@ final class InboxMessagePaneTests: XCTestCase {
         await vm.followWriting(tower)
         vm.openLegacy(.messages)
         vm.selection = .message(Int(id))
-        let sut = InboxSplitView(
+        let sut = InboxLegacyListPane(
             vm: vm, proposalCard: card,
             onCardAction: { _ in }, emptyList: { EmptyView() })
 

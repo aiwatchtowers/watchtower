@@ -407,18 +407,24 @@ final class InboxReadingPaneTests: XCTestCase {
         XCTAssertNoThrow(try profile.inspect().find(text: "Database unavailable"))
     }
 
-    func testSplitViewShowsTheOpenedPaneInsteadOfTheCard() async throws {
+    /// What the header opened takes the card pane in place of the card, a
+    /// legacy card's list included (P6: no list column of its own any more);
+    /// the list panel stays on the left.
+    func testOpenedPaneTakesTheCardPaneOverALegacyList() async throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
         let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
-        let sut = InboxSplitView(
-            vm: vm, proposalCard: Self.proposalCard,
-            onCardAction: { _ in }, aux: .constant(.reactionCommands), cheatSheet: ReactionCheatSheetView(rows: []),
-            emptyList: { Text("Nothing here") }) // swiftlint:disable:this trailing_closure
+        await vm.refresh()
+        vm.openLegacy(.tracks)
+        let sut = ActionStripActionsView(
+            vm: vm, cheatSheetRows: [], feature: .off, isEnabling: false, featureError: nil,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, aux: .reactionCommands)
 
         XCTAssertNoThrow(try sut.inspect().find(ReactionCheatSheetView.self))
         XCTAssertThrowsError(try sut.inspect().find(text: "Select a card"))
-        XCTAssertNoThrow(try sut.inspect().find(text: "Nothing here"), "the empty list stays on the left")
+        XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: InboxLegacyListPane<EmptyView>.identifier),
+                             "the legacy list gives way to the opened pane")
+        XCTAssertNoThrow(try sut.inspect().find(InboxListPanel.self), "the list stays on the left")
     }
 
     /// Learned Rules adds a rule inline under its `+`, never in a sheet.
@@ -429,10 +435,6 @@ final class InboxReadingPaneTests: XCTestCase {
         XCTAssertNoThrow(try sut.inspect().find(button: "Add Rule"))
         XCTAssertThrowsError(try sut.inspect().find(AddRuleSheet.self), "the form opens on +")
         XCTAssertThrowsError(try sut.inspect().vStack().sheet())
-    }
-
-    private static func proposalCard(_ action: AgentAction) -> MacAgentActionCard {
-        MacAgentActionCard(action: action, inFlight: false, onApprove: {}, onReject: {}, onRetry: {})
     }
 
     // MARK: - Chat attachments
