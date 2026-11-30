@@ -843,6 +843,28 @@ final class ScreenshotTourTests: XCTestCase {
         return (linking, relay, host)
     }
 
+    /// A free phone's link model after it scanned a Mac on Relay's code (relay-only, or switched from iCloud): refused
+    /// with the code kept (#2488). The host is returned to be kept alive (`LinkingViewModel.host` is weak).
+    private func refusedRelayCode(macName: String, cloudKit: Bool, now: Date) async throws -> (LinkingViewModel, FakeLinkHost) {
+        let clock = FakeLinkClock(now: now)
+        let relay = FakeRelayOps(clock: clock)
+        relay.paying = false
+        let device = DemoSeed.device
+        let refused = LinkingViewModel(
+            access: FakeLinkAccess(log: LinkEventLog()), store: LinkStore(defaults: try makeDefaults()),
+            identity: DeviceIdentity(deviceID: device.deviceID, name: device.name, model: device.model, appVersion: device.appVersion),
+            keys: InMemoryPhoneKeyStore(), clock: clock, relay: relay
+        )
+        let linkHost = FakeLinkHost(log: LinkEventLog())
+        refused.host = linkHost
+        let code = RelayTestMac(seed: 7).code(
+            hubID: "5D0D1000-0000-4000-8000-000000000002", macName: macName, owner: "_owner-acme", now: now, transport: .relay,
+            cloudKit: cloudKit
+        )
+        await refused.open(code.url())
+        return (refused, linkHost)
+    }
+
     /// R01–R21, each light, dark and narrow (iPhone SE, the largest Dynamic Type size).
     private func captureRelayLinking(host: ScreenshotHost) async throws -> [ScreenshotHost.IndexRow] {
         let now = Date()
@@ -861,13 +883,25 @@ final class ScreenshotTourTests: XCTestCase {
             let name = URL(fileURLWithPath: source).deletingPathExtension().lastPathComponent
             rows.append(ScreenshotHost.IndexRow(number: number, view: name, source: source, reached: "\(reached), light/dark/narrow"))
         }
-        for (number, slug, failure) in [
-            ("R01", "link-needs-relay", LinkFailure.needsRelay(macName: "build-box")),
-            ("R02", "link-relay-unreachable", .relayUnreachable),
-            ("R03", "link-mac-on-relay", .macOnRelay(macName: "Work Mac"))
-        ] {
-            try await shot(number, slug, onboarding + "LinkedView.swift", "leaf view", LinkFailureView(failure: failure))
+        // R01/R03 (#2488): a build with Relay's account center, a free phone's refusal with its code kept: Subscribe leads.
+        host.env.relayAccount = RelayAccountCenter(
+            link: RelayAccountLink(hasIdentity: { false }, account: { nil }, events: { nil }),
+            store: FakeSubscriptionStore(), defaults: try makeDefaults()
+        ) { [] }
+        for (number, slug, macName, cloudKit) in [("R01", "link-needs-relay", "build-box", false), ("R03", "link-mac-on-relay", "Work Mac", true)] {
+            let (refused, linkHost) = try await refusedRelayCode(macName: macName, cloudKit: cloudKit, now: now)
+            defer { withExtendedLifetime(linkHost) {} }
+            guard case let .failed(failure) = refused.phase else {
+                XCTFail("\(macName): \(refused.phase)")
+                return rows
+            }
+            try await shot(
+                number, slug, onboarding + "LinkedView.swift", "leaf view, Subscribe leads",
+                LinkFailureView(failure: failure).environment(refused)
+            )
         }
+        host.env.relayAccount = nil
+        try await shot("R02", "link-relay-unreachable", onboarding + "LinkedView.swift", "leaf view", LinkFailureView(failure: .relayUnreachable))
         for (number, slug, notice) in [
             ("R04", "link-finish-in-background", LinkNotice.finishingInBackground(macName: "build-box")),
             ("R05", "notice-mac-on-relay", .macOnRelay(macName: "Work Mac"))
