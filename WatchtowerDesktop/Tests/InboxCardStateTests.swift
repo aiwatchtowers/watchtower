@@ -109,8 +109,15 @@ final class InboxCardStateTests: XCTestCase {
         XCTAssertThrowsError(try sut.find(text: "Nothing for this day."))
 
         XCTAssertNoThrow(try sut.find(button: "Retry"))
+        // A later read of the open day that lands (the watch's) clears the failure.
         fx.tower.feedRefusal = nil
-        await fx.vm.openHistoryDay("2025-11-14") // what Retry calls
+        let loader = try XCTUnwrap(fx.vm.feedLoader)
+        loader.reload()
+        while let read = loader.pendingRead { await read.value }
+        fx.vm.receiveTowerFeed(try XCTUnwrap(loader.feed))
+        XCTAssertNil(fx.vm.dayReadFailure, "a read for that day answered")
+        XCTAssertEqual(fx.tower.feedRequests.last?.day, "2025-11-14")
+        await fx.vm.retryDayRead() // the failure view's Retry still reads it
         XCTAssertNil(fx.vm.dayReadFailure)
         XCTAssertTrue(fx.vm.historyDayMissing, "answered, and the day is not listed")
     }

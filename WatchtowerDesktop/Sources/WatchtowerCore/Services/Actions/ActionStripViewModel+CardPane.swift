@@ -18,7 +18,17 @@ extension ActionStripViewModel {
     /// The selected row's card as the feed lists it now; nil while nothing
     /// is selected or the card is gone.
     package var selectedCard: Card? {
-        selectedListEntry.flatMap { feedCard($0.cardID) }
+        paneEntry.flatMap { feedCard($0.cardID) }
+    }
+
+    /// The row whose card the pane shows: the selected row as listed, or,
+    /// when a feed took it out of this filter while another still lists it,
+    /// that row as the other filter lists it (no row is highlighted then,
+    /// and the filter stays: only the owner changes it).
+    package var paneEntry: InboxListEntry? {
+        if let entry = selectedListEntry { return entry }
+        guard let id = selectedEntryID else { return nil }
+        return filterListing(id)?.entry
     }
 
     /// A row is selected that no filter lists any more: its card (or its
@@ -30,17 +40,18 @@ extension ActionStripViewModel {
         return filterListing(id) == nil
     }
 
-    /// The owner's selected row is not listed: under the filter that lists
-    /// it (the filter switches, the selection stays), or gone. Never when a
-    /// press or move made here took it away (the next waiting row opens).
+    /// The owner's selected row is not listed in this filter. A feed never
+    /// changes the owner's filter: while another filter lists the row its
+    /// card stays in the pane (`paneEntry`, no row highlighted); once none
+    /// does, "This card is gone". Never when a press or move made here took
+    /// it away (the next waiting row opens).
     func keepsOwnersSelection() -> Bool {
         guard let id = selectedEntryID, selectionIsOwners, towerFeed != nil, !pressedEntryIDs.contains(id) else {
             return false
         }
-        if let filter = filterListing(id) {
-            showFilter(filter)
-            lastSelectedEntry = selectedListEntry
-            _ = showListEntry(id)
+        if filterListing(id) != nil {
+            // Its card (a legacy card's list included) stays shown.
+            if selection == nil, legacyList == nil { _ = showListEntry(id) }
             return true
         }
         if legacyList != nil { legacyList = nil }
@@ -48,18 +59,26 @@ extension ActionStripViewModel {
         return true
     }
 
-    /// The first filter whose list has row `id`: All, Needs approval,
-    /// Waiting for me, then each owner folder; nil when none does.
-    func filterListing(_ id: String) -> InboxListFilter? {
+    /// The first other filter whose list has row `id` (All, Needs approval,
+    /// Waiting for me, then each owner folder) and the row as it lists it;
+    /// nil when none does. Cached per feed, filter, folds and row.
+    func filterListing(_ id: String) -> ListingAnswer? {
         guard let towerFeed else { return nil }
+        let key = "\(feedRevision)|\(listFilter)|\(expandedThreadFolds.sorted())|\(id)"
+        if let listingCache, listingCache.key == key { return listingCache.value }
         let folders = towerFeed.folders.filter { $0.kind == .owner }.map { InboxListFilter.folder($0.id) }
         let now = clock()
-        return ([.all, .needsApproval, .waitingForMe] + folders).first { filter in
-            filter != listFilter && InboxListModel(
-                feed: towerFeed, filter: filter, platform: .mac, hidden: InboxHiddenRows(), now: now,
-                expanding: expandedThreadFolds
-            ).groups.contains { $0.entries.contains { $0.id == id } }
+        var answer: ListingAnswer?
+        for filter in [InboxListFilter.all, .needsApproval, .waitingForMe] + folders where filter != listFilter {
+            let model = InboxListModel(feed: towerFeed, filter: filter, platform: .mac, hidden: InboxHiddenRows(),
+                                       now: now, expanding: expandedThreadFolds)
+            if let entry = model.groups.lazy.flatMap(\.entries).first(where: { $0.id == id }) {
+                answer = ListingAnswer(filter: filter, entry: entry)
+                break
+            }
         }
+        listingCache = (key, answer)
+        return answer
     }
 
     /// The list shows `filter` for the card on screen (not the owner's saved pick).
@@ -100,6 +119,7 @@ extension ActionStripViewModel {
         pressedEntryIDs = []
         historyDayOpen = false
         dayReadFailure = nil
+        retryPreviousPage = false
         if historyBefore != nil {
             historyBefore = nil
             feedLoader?.reload()
@@ -152,7 +172,7 @@ extension ActionStripViewModel {
     package var cardCrumbs: [String] {
         if selectedCardGone { return [InboxCardCrumbs.gone] }
         guard let card = selectedCard else { return [] }
-        return InboxCardCrumbs.crumbs(card: card, entry: selectedListEntry, segment: shownSegment,
+        return InboxCardCrumbs.crumbs(card: card, entry: paneEntry, segment: shownSegment,
                                       shownDay: shownBriefDay, now: clock(), historyPaged: historyBefore != nil)
     }
 
@@ -182,7 +202,15 @@ extension ActionStripViewModel {
             return
         }
         historyBefore = shown
+        retryPreviousPage = true
+        dayReadFailure = nil
         await rereadFeed()
+        // A failed page read says so, with Retry (`retryDayRead`), never nothing at all.
+        if let failure = feedLoader?.failure {
+            dayReadFailure = failure.sentence
+            return
+        }
+        retryPreviousPage = false
         if let day = InboxCardCrumbs.previousDay(before: shown, history: selectedCard?.legacy?.history ?? []) {
             await openHistoryDay(day.date)
         }
@@ -201,6 +229,7 @@ extension ActionStripViewModel {
         openDay = date
         historyDayOpen = true
         dayReadFailure = nil
+        retryPreviousPage = false
         openingDay = true
         await rereadFeed()
         openingDay = false
@@ -213,12 +242,22 @@ extension ActionStripViewModel {
         if feedCard(BriefID.of(date)) != nil { await select(.day(date)) }
     }
 
+    /// The failure view's Retry: the read that failed, again.
+    package func retryDayRead() async {
+        if retryPreviousPage {
+            await openPreviousDay()
+        } else if let openDay {
+            await openHistoryDay(openDay)
+        }
+    }
+
     /// Back from a past day to the feed's own brief.
     package func closeHistoryDay() async {
         guard openDay != nil else { return }
         openDay = nil
         historyDayOpen = false
         dayReadFailure = nil
+        retryPreviousPage = false
         if case .day? = selection { selection = nil }
         await rereadFeed()
     }
@@ -274,4 +313,10 @@ package enum InboxPreviousDay: Equatable {
         case .older: "‹ Previous Day"
         }
     }
+}
+
+/// `ActionStripViewModel.filterListing`'s answer: a filter that lists a row, and the row there.
+package struct ListingAnswer {
+    package let filter: InboxListFilter
+    package let entry: InboxListEntry
 }

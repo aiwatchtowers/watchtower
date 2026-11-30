@@ -332,6 +332,11 @@ package final class ActionStripViewModel {
         let entriesBefore = folderEntries.map(\.id)
         towerFeed = feed
         feedRevision += 1
+        // A read that answered with the History day open: that day's answer.
+        if historyDayOpen, let openDay, feedLoader?.failure == nil {
+            dayAnswered = openDay
+            if !retryPreviousPage { dayReadFailure = nil }
+        }
         feedDay = HomeFeedBuilder.dayString(clock(), calendar: .current)
         folderMenu.towerFeed = feed
         rebuildSections()
@@ -695,8 +700,12 @@ package final class ActionStripViewModel {
     @ObservationIgnored package internal(set) var pressedEntryIDs: Set<String> = []
     /// The History day whose read answered (`openHistoryDay`): only then can it be missing.
     package internal(set) var dayAnswered: String?
-    /// Why the read of a History day failed (Retry reads it again).
+    /// Why the read of a History day, or of the page before it, failed (Retry reads it again).
     package internal(set) var dayReadFailure: String?
+    /// The failed read was "‹ Previous Day"'s page before the day (`openPreviousDay`).
+    @ObservationIgnored var retryPreviousPage = false
+    /// `filterListing`'s answer for one row, per feed, filter and folds.
+    @ObservationIgnored var listingCache: (key: String, value: ListingAnswer?)?
     /// History has a past day open beside the brief's row (`openHistoryDay`):
     /// that day's own card is kept out of the list.
     @ObservationIgnored var historyDayOpen = false
@@ -743,7 +752,7 @@ package final class ActionStripViewModel {
     /// The selected row's card as the pane draws it (its record from the last
     /// GRDB read); nil while nothing is selected or the record is not read yet.
     package var selectedCardEntry: InboxFolderEntry? {
-        guard let entry = selectedListEntry, let towerFeed, hasRead else { return nil }
+        guard let entry = paneEntry, let towerFeed, hasRead else { return nil }
         return InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: clock())
     }
 
@@ -776,7 +785,7 @@ package final class ActionStripViewModel {
         }
         if byOwner { ownerPicks += 1 }
         // A row another filter lists (a route, Home): that filter, so its card shows.
-        if byOwner, let id, !isListed(entryID: id), let filter = filterListing(id) { showFilter(filter) }
+        if byOwner, let id, !isListed(entryID: id), let listing = filterListing(id) { showFilter(listing.filter) }
         let opening = showListEntry(id)
         if byOwner { selectionIsOwners = id != nil }
         guard let opening, byOwner else { return }
@@ -799,11 +808,7 @@ package final class ActionStripViewModel {
         // The owner's row: shown under a filter that lists it, or, once it
         // left the feed by another hand, "This card is gone" — the
         // selection does not jump by itself.
-        if keepsOwnersSelection() {
-            if legacyList != nil { legacyList = nil }
-            if selection != nil { selection = nil }
-            return
-        }
+        if keepsOwnersSelection() { return }
         if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }
         let waiting = listModel?.groups.first { $0.group == .waiting }?.entries.first
         _ = showListEntry(waiting?.id)

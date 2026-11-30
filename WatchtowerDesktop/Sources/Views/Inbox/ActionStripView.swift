@@ -358,7 +358,7 @@ struct ActionStripActionsView: View {
     /// listed), else the list's.
     private var paneTitle: String {
         if aux == nil, vm.selectedCardGone { return vm.lastSelectedEntry?.title ?? "" }
-        if aux == nil, let entry = vm.selectedListEntry { return entry.title }
+        if aux == nil, let entry = vm.paneEntry { return entry.title }
         return vm.listModel?.title ?? vm.folderMenu.tree.root.title
     }
 
@@ -428,8 +428,8 @@ struct ActionStripActionsView: View {
                 onOpen: { date in Task { await vm.openHistoryDay(date) } },
                 onOlder: { Task { await vm.loadOlderHistory() } },
                 onNewest: { Task { await vm.loadNewestHistory() } })
-        } else if let reason = vm.dayReadFailure, let day = vm.openDay {
-            InboxDayReadFailure(reason: reason) { Task { await vm.openHistoryDay(day) } }
+        } else if let reason = vm.dayReadFailure {
+            InboxDayReadFailure(reason: reason) { Task { await vm.retryDayRead() } }
         } else if vm.historyDayMissing {
             InboxNothingForThisDay { Task { await vm.closeHistoryDay() } }
         } else if let day = vm.shownPastDayEntry {

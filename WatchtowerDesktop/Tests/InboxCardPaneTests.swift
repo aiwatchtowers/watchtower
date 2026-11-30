@@ -259,7 +259,14 @@ final class InboxCardPaneTests: XCTestCase {
         await fx.vm.openHistoryDay("2025-11-14")
         XCTAssertEqual(fx.vm.previousBriefDay, .older, "the page has no earlier day, Go has")
         XCTAssertEqual(fx.vm.previousBriefDay?.label, "‹ Previous Day")
+        // The page read fails: it says so, with Retry, never nothing at all.
+        fx.tower.feedRefusal = "The database is busy."
         await fx.vm.openPreviousDay()
+        XCTAssertEqual(fx.vm.dayReadFailure, "The database is busy.")
+        XCTAssertNoThrow(try actionsView(fx.vm).inspect().find(text: "Couldn't read this day."))
+        fx.tower.feedRefusal = nil
+        await fx.vm.retryDayRead() // the failure view's Retry
+        XCTAssertNil(fx.vm.dayReadFailure)
         XCTAssertTrue(fx.tower.feedRequests.contains { $0.historyBefore == "2025-11-14" }, "the page before the day shown")
         XCTAssertEqual(fx.vm.openDay, "2025-11-13", "its newest earlier day")
         XCTAssertEqual(fx.tower.feedRequests.last?.day, "2025-11-13")
@@ -382,10 +389,31 @@ final class InboxCardPaneTests: XCTestCase {
         moved.group = .today
         other.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [moved]))
         await other.vm.refresh()
+        // A feed never changes the owner's filter: the card stays in the
+        // pane, no row is highlighted, and nothing reads "gone".
+        XCTAssertEqual(other.vm.listFilter, .folder(10), "the owner's filter stays")
         XCTAssertEqual(other.vm.selectedEntryID, "o5", "the selection stays")
+        XCTAssertNil(other.vm.selectedListEntry, "no row of this filter is highlighted")
+        XCTAssertEqual(other.vm.paneEntry?.cardID, "o5")
+        XCTAssertEqual(other.vm.selectedCard?.id, "o5", "the pane keeps the card")
         XCTAssertFalse(other.vm.selectedCardGone)
-        XCTAssertNotEqual(other.vm.listFilter, .folder(10), "a filter that lists it")
-        XCTAssertThrowsError(try actionsView(other.vm).inspect().find(text: "This card is gone"))
+        let pane = try actionsView(other.vm).inspect()
+        XCTAssertThrowsError(try pane.find(text: "This card is gone"))
+        XCTAssertNoThrow(try pane.find(InboxCardHeader.self).find(text: "Release status"))
+    }
+
+    /// The owner's pick of a legacy card another filter lists: the filter
+    /// switches and the legacy pane shows, and the next read keeps it.
+    func testPickedLegacyCardFromAnotherFilterShowsItsList() async throws {
+        let fx = try await serving(try InboxListFeeds.mockup())
+        fx.vm.setListFilter(.needsApproval)
+        await fx.vm.selectListEntry("ideas", byOwner: true)
+        await fx.vm.refresh()
+        fx.vm.autoSelect()
+        XCTAssertEqual(fx.vm.listFilter, .all)
+        XCTAssertEqual(fx.vm.legacyList, .ideas, "the automatic selection leaves the shown card alone")
+        XCTAssertNoThrow(try actionsView(fx.vm).inspect()
+            .find(viewWithAccessibilityIdentifier: InboxLegacyListPane<EmptyView>.identifier))
     }
 
     /// This Mac's own Move Automation to Folder on the selected card, in a
@@ -407,8 +435,8 @@ final class InboxCardPaneTests: XCTestCase {
         moved.folderID = 1
         fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [moved, second]))
         await fx.vm.refresh()
-        // No gone copy: the pane draws it only for `selectedCardGone` (`testCardGone`).
         XCTAssertFalse(fx.vm.selectedCardGone)
+        XCTAssertThrowsError(try actionsView(fx.vm).inspect().find(text: "This card is gone"))
         XCTAssertEqual(fx.vm.listFilter, .folder(10), "the owner's filter stays")
         XCTAssertNotEqual(fx.vm.selectedEntryID, "o5", "the move was this Mac's: the automatic selection takes over")
     }

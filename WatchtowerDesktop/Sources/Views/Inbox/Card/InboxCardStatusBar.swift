@@ -33,14 +33,14 @@ struct InboxCardStatusBar: View {
             }
         } trailing: {
             if let trailingExtra { trailingExtra }
-            if !vm.selectedCardGone, let entry = vm.selectedListEntry, let card = vm.selectedCard {
+            if !vm.selectedCardGone, let entry = vm.paneEntry, let card = vm.selectedCard {
                 InboxCardStatusActions(vm: vm, entry: entry, card: card, onCardAction: onCardAction)
             }
         }
     }
 
     private var dot: PanelDot {
-        guard !vm.selectedCardGone, let entry = vm.selectedListEntry else { return .hollow }
+        guard !vm.selectedCardGone, let entry = vm.paneEntry else { return .hollow }
         switch entry.dot {
         case .waiting: return .filled(InboxTone.amber.color)
         case .unread: return .filled(InboxTone.blue.color)
@@ -49,7 +49,7 @@ struct InboxCardStatusBar: View {
     }
 
     private var dotLabel: String? {
-        guard !vm.selectedCardGone, let entry = vm.selectedListEntry else { return nil }
+        guard !vm.selectedCardGone, let entry = vm.paneEntry else { return nil }
         switch entry.dot {
         case .waiting: return "Waiting for you"
         case .unread: return "Unread"
