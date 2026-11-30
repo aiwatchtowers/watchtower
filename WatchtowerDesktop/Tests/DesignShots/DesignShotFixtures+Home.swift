@@ -22,11 +22,14 @@ enum HomeShotFixtures {
     /// `gettingReady`: a first run still preparing, as on a new install.
     /// `backgroundAI`: the paused card (#1886), with the AI features' cards
     /// left out of Getting ready as `GettingReadyPolicy` does.
+    /// `inbox`: Waiting for you (H2, Inbox redesign Task 15); the mockup's
+    /// six waiting rows by default.
     static func home(
         gettingReady: Bool = false,
         purges: [AccountPurge] = [],
         learn: LearnSelection? = nil,
-        backgroundAI: HomeBackgroundAICard? = nil
+        backgroundAI: HomeBackgroundAICard? = nil,
+        inbox: HomeInbox = .mockup
     ) -> AnyView {
         var zone = gettingReady ? Self.gettingReady : .hidden
         if backgroundAI != nil, case let .shown(cards, rows) = zone {
@@ -36,8 +39,7 @@ enum HomeShotFixtures {
             return AnyView(HomeContent(
                 snapshot: try snapshot(gettingReady: zone),
                 today: now, calendar: calendar,
-                feedErrors: [.target(4): "The database is locked."],
-                onLink: { _ in }, onHideGettingReady: {}, purges: purges, learn: learn,
+                onLink: { _ in }, onHideGettingReady: {}, inbox: try inbox.state(), purges: purges, learn: learn,
                 aiSpend: HomeAISpend(value: "≥ $6.40", tooltip: LLMUsagePresentation.homeAISpendTooltip),
                 backgroundAI: backgroundAI))
         } catch {
@@ -267,5 +269,34 @@ extension HomeShotFixtures {
             }
         }
         return AnyView(ConnectionsOverviewContent(summaries: summaries) { _ in })
+    }
+}
+
+/// Home's Waiting for you states (mockup `final.html` §6).
+extension HomeShotFixtures {
+    enum HomeInbox {
+        /// Six waiting rows: five shown, "1 more ›"; the first approval
+        /// with its record, so it offers Approve.
+        case mockup
+        case allClear
+        case readFailed
+
+        func state() throws -> HomeWaitingState {
+            switch self {
+            case .mockup:
+                let record = try TestDatabase.create().write { db in
+                    let id = try TestDatabase.insertAgentAction(db, argsJSON: #"{"title":"Upgrade SDK to 4.2"}"#)
+                    return try AgentActionQueries.fetch(db, id: id)
+                }
+                let records = record.map { [$0.id: $0] } ?? [:]
+                return HomeWaitingState(
+                    waiting: HomeWaitingModel(feed: try InboxListFeeds.mockup(), records: records, now: InboxListFeeds.now))
+            case .allClear:
+                return HomeWaitingState(
+                    waiting: HomeWaitingModel(feed: InboxListFeeds.feed(cards: []), records: [:], now: InboxListFeeds.now))
+            case .readFailed:
+                return HomeWaitingState(readFailed: true)
+            }
+        }
     }
 }

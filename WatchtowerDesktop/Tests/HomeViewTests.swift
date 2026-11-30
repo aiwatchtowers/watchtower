@@ -505,13 +505,6 @@ final class HomeViewTests: XCTestCase {
         XCTAssertTrue(try texts(NumbersZoneView(numbers: HomeNumbers())).contains("Today in numbers"))
     }
 
-    /// The feed owns the all-clear: the right column never says it.
-    func testOneAllClearInTheFeed() throws {
-        let view = makeContent(viewSnapshot(.hidden, numbers: HomeNumbers()))
-        XCTAssertThrowsError(try view.inspect().find(text: "Nothing needs you right now."))
-        XCTAssertNoThrow(try view.inspect().find(text: "Nothing is waiting for you."))
-    }
-
     /// No counters on the rows; the header's "N of M ready" is the one
     /// (owner, ask #432).
     func testNoCounterText() throws {
@@ -531,24 +524,9 @@ final class HomeViewTests: XCTestCase {
         }
     }
 
-    // MARK: - Feed
+    // MARK: - H2 (Inbox redesign Task 15, spec §5)
 
     private static let feedNow = Date(timeIntervalSince1970: 1_800_000_000)
-
-    private static func row(
-        _ ref: FeedRef,
-        kind: FeedKind = .slack,
-        chip: String = "Mention",
-        who: String,
-        text: String,
-        read: Bool = false,
-        actions: Set<FeedAction> = [.done, .hide]
-    ) -> FeedRow {
-        FeedRow(
-            id: ref, kind: kind, chip: chip, who: who, whereText: "#eng", text: text,
-            stamp: feedNow.addingTimeInterval(-600), read: read, actions: actions,
-            link: .permalink(URL(string: "https://example.com/1")!))
-    }
 
     private static func event(_ id: String, _ title: String, minutes: Double, chip: String = "Meeting") -> FeedEvent {
         let start = feedNow.addingTimeInterval(minutes * 60)
@@ -558,148 +536,171 @@ final class HomeViewTests: XCTestCase {
     }
 
     private static func feed(
-        waiting: [FeedRow] = [],
-        hidden: Int = 0,
         later: [FeedEvent] = [],
         nextDay: FeedDay? = nil,
         failed: Set<FeedSource> = []
     ) -> HomeFeed {
         HomeFeed(
-            waiting: waiting, hiddenWaiting: hidden, nowLabel: "10:40", ongoing: nil,
+            waiting: [], hiddenWaiting: 0, nowLabel: "10:40", ongoing: nil,
             laterToday: later,
             nextDay: nextDay, failed: failed)
     }
 
-    private func feedZone(
-        _ feed: HomeFeed,
-        errors: [FeedRef: String] = [:],
-        onLink: @escaping (HomeLink) -> Void = { _ in },
-        onAct: @escaping (FeedAction, FeedRef) async -> Void = { _, _ in },
-        onPage: @escaping (Bool) -> Void = { _ in },
-        calendar: Calendar = .current
-    ) -> FeedZoneView {
-        FeedZoneView(
-            feed: feed, errors: errors, onLink: onLink, onAct: onAct, onPage: onPage, now: Self.feedNow,
-            calendar: calendar)
+    private func briefZone(_ feed: HomeFeed, calendar: Calendar = .current) -> HomeBriefZoneView {
+        HomeBriefZoneView(feed: feed, onLink: { _ in }, calendar: calendar)
     }
 
-    /// Row stamps and event times use the builder's calendar zone, not the
-    /// process's: 08:00 UTC is 17:00 in UTC+9.
-    func testFeedTimesUseTheCalendarZone() throws {
+    /// The mockup's Inbox (six rows waiting) as Home's Waiting for you reads it.
+    private static func mockupWaiting() throws -> HomeWaitingModel {
+        HomeWaitingModel(feed: try InboxListFeeds.mockup(), records: [:], now: InboxListFeeds.now)
+    }
+
+    private static let emptyWaiting = HomeWaitingModel(
+        feed: InboxListFeeds.feed(cards: []), records: [:], now: InboxListFeeds.now)
+
+    private func waitingZone(
+        _ waiting: HomeWaitingModel?,
+        readFailed: Bool = false,
+        onOpen: @escaping (String?, Int?) -> Void = { _, _ in },
+        onRetry: @escaping () -> Void = {}
+    ) -> HomeWaitingZoneView {
+        HomeWaitingZoneView(
+            state: HomeWaitingState(waiting: waiting, readFailed: readFailed), onAct: { _ in }, onOpen: onOpen,
+            onRetry: onRetry)
+    }
+
+    /// Row 1 is Waiting for you (3 fr) then Brief of the day (2 fr), as tall as the taller one.
+    func testRowOneIsWaitingThenBrief() throws {
+        let snapshot = HomeSnapshot(
+            gettingReady: .hidden, firstSync: nil, feed: Self.feed(later: [Self.event("e1", "Release sync", minutes: 20)]))
+        let page = HomeContent(
+            snapshot: snapshot, today: Self.feedNow, onLink: { _ in }, onHideGettingReady: {},
+            inbox: HomeWaitingState(waiting: try Self.mockupWaiting()))
+        let all = try texts(page)
+        let order = ["Waiting for you", "Create target “Upgrade SDK to 4.2”", "Daily brief", "Release sync"]
+        XCTAssertEqual(all.filter(order.contains), order)
+
+        let layout = HomeRowsLayout(shares: [3, 2], spacing: 20)
+        XCTAssertEqual(layout.childWidths(1_020, count: 2), [600, 400])
+        let frames = layout.frames(width: 1_020, count: 2) { index, _ in index == 0 ? 300 : 180 }
+        XCTAssertEqual(frames, [
+            CGRect(x: 0, y: 0, width: 600, height: 300), CGRect(x: 620, y: 0, width: 400, height: 300)
+        ], "side by side, the shorter one as tall as the taller one")
+    }
+
+    /// Up to five rows, each with its primary button, then "N more ›" for
+    /// every row past them; the header counts every row that waits.
+    func testWaitingShowsFiveThenMore() throws {
+        var opened: [String?] = []
+        let waiting = try Self.mockupWaiting()
+        XCTAssertEqual(waiting.rows.count, 5)
+        XCTAssertEqual(waiting.count, 6)
+        XCTAssertEqual(waiting.more, 1)
+        let zone = waitingZone(waiting) { cardID, _ in opened.append(cardID) }
+        let all = try texts(zone)
+        XCTAssertTrue(all.contains("· 6"), "\(all)")
+        // Ranked as the Inbox's All ranks them (P4): approvals, the reminder, then threads.
+        let order = ["Create target “Upgrade SDK to 4.2”", "Save “Weekly mail roundup”", "Page edit “Runbook acme”",
+                     "Call the contractor", "Colleague 1 · #release-acme"]
+        XCTAssertEqual(all.filter(order.contains), order)
+        XCTAssertFalse(all.contains("Colleague 2 · #release-acme"), "the sixth row is behind N more")
+        try zone.inspect().find(button: "1 more ›").tap()
+        try zone.inspect().find(button: "Inbox ›").tap()
+        XCTAssertEqual(opened, [nil, nil], "both open the Inbox")
+        XCTAssertEqual(try zone.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Reply" }.count, 1)
+        XCTAssertNoThrow(try zone.inspect().find(button: "Done"), "the reminder's own Done")
+    }
+
+    /// Nothing waiting: one line, and the row is only as tall as that line
+    /// or Brief of the day, whichever is taller.
+    func testAllClearShrinksRowOne() throws {
+        let all = try texts(waitingZone(Self.emptyWaiting))
+        XCTAssertTrue(all.contains("All clear — nothing waits for you."))
+        XCTAssertFalse(all.contains { $0.hasSuffix("more ›") })
+        XCTAssertFalse(all.contains { $0.hasPrefix("· ") }, "no count at zero")
+        let layout = HomeRowsLayout(shares: [3, 2], spacing: 20)
+        let frames = layout.frames(width: 1_020, count: 2) { index, _ in index == 0 ? 60 : 140 }
+        XCTAssertEqual(frames.map(\.height), [140, 140])
+
+        // The all-clear is said once on the page, by Waiting for you.
+        let page = HomeContent(
+            snapshot: viewSnapshot(numbers: HomeNumbers()), today: Date(), onLink: { _ in }, onHideGettingReady: {},
+            inbox: HomeWaitingState(waiting: Self.emptyWaiting))
+        XCTAssertEqual(try texts(page).filter { $0 == "All clear — nothing waits for you." }.count, 1)
+        XCTAssertThrowsError(try page.inspect().find(text: "Nothing is waiting for you."))
+    }
+
+    /// A failed feed read is said with Retry, never as the all-clear (PROJ-01).
+    func testWaitingReadFailed() throws {
+        var retried = 0
+        let zone = waitingZone(nil, readFailed: true) { retried += 1 }
+        let all = try texts(zone)
+        XCTAssertTrue(all.contains("Couldn't read the Inbox."))
+        XCTAssertFalse(all.contains("All clear — nothing waits for you."))
+        try zone.inspect().find(button: "Retry").tap()
+        XCTAssertEqual(retried, 1)
+        // A feed held from before the failure is not shown as current.
+        let stale = try texts(waitingZone(Self.emptyWaiting, readFailed: true))
+        XCTAssertTrue(stale.contains("Couldn't read the Inbox."))
+        XCTAssertFalse(stale.contains("All clear — nothing waits for you."))
+    }
+
+    /// Below 900 pt the rows stack: Waiting for you, Brief of the day,
+    /// Workbench, Watchman, Numbers, Links.
+    func testNarrowWindowStacksInOrder() throws {
+        let layout = HomeRowsLayout(shares: [3, 2], spacing: 20)
+        var offered: [CGFloat] = []
+        let frames = layout.frames(width: 899, count: 2) { index, width in
+            offered.append(width)
+            return index == 0 ? 300 : 180
+        }
+        XCTAssertEqual(offered, [899, 899])
+        XCTAssertEqual(frames, [CGRect(x: 0, y: 0, width: 899, height: 300), CGRect(x: 0, y: 320, width: 899, height: 180)])
+        XCTAssertEqual(HomeRowsLayout(spacing: 20).frames(width: 899, count: 3) { _, _ in 100 }.map(\.minY), [0, 120, 240])
+
+        let night = WatchmanNightCounts(start: Self.feedNow, decided: 4, unsure: 1, waiting: 0)
+        let asks = try askRows { d in try TestDatabase.insertWorkbench(d, name: "acme", folder: "/tmp/acme") }
+        let snapshot = HomeSnapshot(
+            gettingReady: .hidden, firstSync: nil, feed: Self.feed(),
+            workbench: HomeWorkbenchBuilder.blocks(sessions: [Self.session(1, title: "Fix login redirect", .working)], asks: asks),
+            links: Self.links, numbers: HomeNumbers(), watchman: night)
+        let all = try texts(HomeContent(
+            snapshot: snapshot, today: Self.feedNow, onLink: { _ in }, onHideGettingReady: {},
+            inbox: HomeWaitingState(waiting: Self.emptyWaiting)))
+        let order = ["Waiting for you", "Daily brief", "Workbench", WatchmanJournalCopy.homeRow(night), "Today in numbers", "Links"]
+        XCTAssertEqual(all.filter(order.contains), order)
+    }
+
+    /// A row that cannot be decided in the row shows Review, which opens its card.
+    func testReviewOpensTheCardInTheInbox() throws {
+        var opened: [String?] = []
+        let edit = try InboxListFeeds.approval("a10", tool: "edit_confluence_page", title: "Page edit “Runbook acme”")
+        let waiting = HomeWaitingModel(feed: InboxListFeeds.feed(cards: [edit]), records: [:], now: InboxListFeeds.now)
+        XCTAssertEqual(waiting.rows.map(\.press), [.review])
+        let zone = waitingZone(waiting) { cardID, replyTo in
+            opened.append(cardID)
+            XCTAssertNil(replyTo)
+        }
+        XCTAssertThrowsError(try zone.inspect().find(button: "Approve"))
+        try zone.inspect().find(button: "Review").tap()
+        XCTAssertEqual(opened, ["a10"])
+    }
+
+    // MARK: - Brief of the day (its meetings and targets; Task 16 adds the brief)
+
+    /// Event times use the builder's calendar zone, not the process's:
+    /// 08:20 UTC is 17:20 in UTC+9.
+    func testBriefTimesUseTheCalendarZone() throws {
         var tokyo = Calendar(identifier: .gregorian)
         tokyo.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 9 * 3600))
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
-        let feed = Self.feed(
-            waiting: [Self.row(.inbox(1), who: "Ann", text: "hi")],
-            later: [Self.event("e1", "Payments review", minutes: 20)])
-        let east = try texts(feedZone(feed, calendar: tokyo))
-        XCTAssertTrue(east.contains("16:50"), "\(east)")
-        XCTAssertTrue(east.contains("17:20"), "\(east)")
-        let west = try texts(feedZone(feed, calendar: utc))
-        XCTAssertTrue(west.contains("07:50"), "\(west)")
-        XCTAssertTrue(west.contains("08:20"), "\(west)")
+        let feed = Self.feed(later: [Self.event("e1", "Payments review", minutes: 20)])
+        XCTAssertTrue(try texts(briefZone(feed, calendar: tokyo)).contains("17:20"))
+        XCTAssertTrue(try texts(briefZone(feed, calendar: utc)).contains("08:20"))
     }
 
-    func testFeedShowsWaitingThenNowThenLater() throws {
-        let feed = Self.feed(
-            waiting: [Self.row(.inbox(1), who: "Ann", text: "is the review done?")],
-            later: [Self.event("e1", "Payments review", minutes: 20)],
-            nextDay: FeedDay(title: "Tomorrow", events: [Self.event("e2", "Daily standup", minutes: 1400)]))
-        let all = try texts(feedZone(feed))
-        // The zone's title, then its count.
-        let order = ["Waiting on you", "· 1", "is the review done?", "10:40", "Payments review", "Tomorrow", "Daily standup"]
-        XCTAssertEqual(all.filter(order.contains), order)
-        XCTAssertTrue(all.contains("Catch-Up →"))
-        XCTAssertFalse(all.contains("Nothing is waiting for you."))
-        XCTAssertFalse(all.contains("Nothing else today."))
-
-        // The same feed sits in Home's page; the Today header is gone.
-        let snapshot = HomeSnapshot(gettingReady: .hidden, firstSync: nil, feed: feed)
-        let page = try texts(makeContent(snapshot))
-        XCTAssertTrue(page.contains("is the review done?"))
-        XCTAssertFalse(page.contains("Today"))
-    }
-
-    /// Two columns (feed, then the 340 pt side column) when they fit, else one
-    /// column with the feed first; the side column stacks Workbench, links,
-    /// numbers.
-    func testLayoutTwoColumnsThenOneColumn() throws {
-        let snapshot = viewSnapshot(coach: Self.coach, links: Self.links, numbers: HomeNumbers())
-        let page = try makeContent(snapshot).inspect()
-        // One layout switches by width (`testColumnsFrames…`), so the feed
-        // and the side column are each built once.
-        XCTAssertThrowsError(try page.find(ViewType.ViewThatFits.self))
-        XCTAssertEqual(page.findAll(FeedZoneView.self).count, 1)
-        XCTAssertEqual(page.findAll(HomeSideColumn.self).count, 1)
-        let side = try page.find(HomeSideColumn.self)
-        XCTAssertNoThrow(try side.find(WorkbenchZoneView.self))
-        XCTAssertNoThrow(try side.find(LinksZoneView.self))
-        XCTAssertNoThrow(try side.find(NumbersZoneView.self))
-        let all = try texts(makeContent(snapshot))
-        let order = ["Workbench", "Links", "Today in numbers"]
-        XCTAssertEqual(Array(all.filter(order.contains).prefix(3)), order)
-    }
-
-    func testCatchUpLinkAndRowOpen() throws {
-        var tapped: [HomeLink] = []
-        let feed = Self.feed(waiting: [Self.row(.inbox(1), who: "Ann", text: "hi")])
-        let view = feedZone(feed) { tapped.append($0) }
-        try view.inspect().find(button: "Catch-Up →").tap()
-        try view.inspect().find(button: "Open").tap()
-        XCTAssertEqual(tapped, [.catchUp, .permalink(URL(string: "https://example.com/1")!)])
-    }
-
-    func testNMoreExpands() throws {
-        var paged: [Bool] = []
-        let rows = (1...7).map { Self.row(.inbox($0), who: "Ann", text: "row \($0)") }
-        try feedZone(Self.feed(waiting: rows, hidden: 2)) { _ in } onPage: { paged.append($0) }
-            .inspect().find(button: "2 more").tap()
-        XCTAssertEqual(paged, [true])
-        let folded = try texts(feedZone(Self.feed(waiting: rows, hidden: 2)))
-        let title = try XCTUnwrap(folded.firstIndex(of: "Waiting on you"))
-        XCTAssertEqual(folded[title + 1], "· 9", "the header counts the folded rows too")
-
-        // Expanded with nothing left: Show less only, and it collapses.
-        let all = (1...9).map { Self.row(.inbox($0), who: "Ann", text: "row \($0)") }
-        let open = feedZone(Self.feed(waiting: all)) { _ in } onPage: { paged.append($0) }
-        XCTAssertThrowsError(try open.inspect().find(button: "Show 0 more"))
-        try open.inspect().find(button: "Show less").tap()
-        XCTAssertEqual(paged, [true, false])
-        // Seven or fewer rows: neither line.
-        XCTAssertThrowsError(try feedZone(Self.feed(waiting: rows)).inspect().find(button: "Show less"))
-    }
-
-    /// Collapsed over a long backlog, "N more" says what the first page
-    /// adds (up to 50 rows in all), never every row left.
-    func testNMoreNeverOverpromises() throws {
-        let rows = (1...7).map { Self.row(.inbox($0), who: "Ann", text: "row \($0)") }
-        let view = feedZone(Self.feed(waiting: rows, hidden: 193))
-        XCTAssertNoThrow(try view.inspect().find(button: "43 more"))
-        XCTAssertThrowsError(try view.inspect().find(button: "193 more"))
-        XCTAssertThrowsError(try view.inspect().find(button: "Show less"))
-        let all = try texts(view)
-        let title = try XCTUnwrap(all.firstIndex(of: "Waiting on you"))
-        XCTAssertEqual(all[title + 1], "· 200", "the header counts every row read")
-    }
-
-    /// Expanded with rows left: "Show 50 more" (fewer on the last page)
-    /// beside Show less.
-    func testShowMorePagesBesideShowLess() throws {
-        var paged: [Bool] = []
-        let rows = (1...HomeFeedBuilder.expandedLimit).map { Self.row(.inbox($0), who: "Ann", text: "row \($0)") }
-        let view = feedZone(Self.feed(waiting: rows, hidden: 150)) { _ in } onPage: { paged.append($0) }
-        try view.inspect().find(button: "Show 50 more").tap()
-        try view.inspect().find(button: "Show less").tap()
-        XCTAssertEqual(paged, [true, false])
-        let lastPage = feedZone(Self.feed(waiting: rows, hidden: 12))
-        XCTAssertNoThrow(try lastPage.inspect().find(button: "Show 12 more"))
-        XCTAssertNoThrow(try lastPage.inspect().find(button: "Show less"))
-        XCTAssertThrowsError(try lastPage.inspect().find(button: "12 more"))
-    }
-
-    /// Row stamps reuse one formatter per pattern and calendar; another zone
-    /// gets its own.
+    /// Times reuse one formatter per pattern and calendar; another zone gets its own.
     func testFeedTimeReusesFormatters() throws {
         var tokyo = Calendar(identifier: .gregorian)
         tokyo.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 9 * 3600))
@@ -713,99 +714,20 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(FeedTime.string(Self.feedNow, "HH:mm", utc), "08:00")
     }
 
-    func testProposalRowHasNoDoneButton() async throws {
-        let proposal = Self.row(.proposal(4), kind: .proposal, chip: "Proposal", who: "Send the note", text: "review in Inbox",
-                                actions: [])
-        let view = feedZone(Self.feed(waiting: [proposal]))
-        XCTAssertNoThrow(try view.inspect().find(button: "Open"))
-        XCTAssertThrowsError(try view.inspect().find(button: "Done"))
-        XCTAssertThrowsError(try view.inspect().find(button: "Hide"))
-
-        // A slack row offers both, and they call onAct with the row's ref.
-        let acted = expectation(description: "acted")
-        acted.expectedFulfillmentCount = 2
-        var calls: [String] = []
-        let slack = feedZone(Self.feed(waiting: [Self.row(.inbox(9), who: "Ann", text: "hi")])) { _ in } onAct: { action, ref in
-            calls.append("\(action) \(ref)")
-            acted.fulfill()
-        }
-        try slack.inspect().find(button: "Done").tap()
-        try slack.inspect().find(button: "Hide").tap()
-        await fulfillment(of: [acted], timeout: 2)
-        XCTAssertEqual(Set(calls), ["done inbox(9)", "hide inbox(9)"])
-    }
-
-    /// The hover buttons are hidden from accessibility while invisible; the
-    /// row offers Open, and Done / Hide only when it has them, as named
-    /// accessibility actions.
-    func testRowActionsReachAccessibility() async throws {
-        let acted = expectation(description: "acted")
-        acted.expectedFulfillmentCount = 2
-        var calls: [String] = []
-        var opened: [HomeLink] = []
-        let slack = feedZone(Self.feed(waiting: [Self.row(.inbox(9), who: "Ann", text: "hi")])) {
-            opened.append($0)
-        } onAct: { action, ref in
-            calls.append("\(action) \(ref)")
-            acted.fulfill()
-        }
-        for title in ["Open", "Done", "Hide"] {
-            XCTAssertTrue(try slack.inspect().find(button: title).accessibilityHidden(), title)
-        }
-        let actions = try slack.inspect().find(FeedRowView.self).hStack().accessibilityActions()
-        try actions.find(button: "Done").tap()
-        try actions.find(button: "Hide").tap()
-        try actions.find(button: "Open").tap()
-        await fulfillment(of: [acted], timeout: 2)
-        XCTAssertEqual(Set(calls), ["done inbox(9)", "hide inbox(9)"])
-        XCTAssertEqual(opened, [.permalink(URL(string: "https://example.com/1")!)])
-
-        let proposal = Self.row(.proposal(4), kind: .proposal, chip: "Proposal", who: "Send the note", text: "review in Inbox",
-                                actions: [])
-        let none = try feedZone(Self.feed(waiting: [proposal])).inspect().find(FeedRowView.self).hStack().accessibilityActions()
-        XCTAssertNoThrow(try none.find(button: "Open"))
-        XCTAssertThrowsError(try none.find(button: "Done"))
-        XCTAssertThrowsError(try none.find(button: "Hide"))
-    }
-
-    func testEmptyFeedLine() throws {
-        let all = try texts(feedZone(Self.feed()))
-        XCTAssertTrue(all.contains("Nothing is waiting for you."))
-        XCTAssertTrue(all.contains("Nothing else today."))
-        // No count at zero: the header's title is followed by its trailing link.
-        let title = try XCTUnwrap(all.firstIndex(of: "Waiting on you"))
-        XCTAssertEqual(all[title + 1], "Catch-Up →")
-        // The NOW line still shows.
-        XCTAssertTrue(all.contains("10:40"))
-    }
-
-    func testFailedInboxShowsErrorNotAllClear() throws {
-        let all = try texts(feedZone(Self.feed(failed: [.inbox, .calendar])))
-        XCTAssertTrue(all.contains("Couldn't read Slack and mail — see the log."))
-        XCTAssertTrue(all.contains("Couldn't read the calendar — see the log."))
-        XCTAssertFalse(all.contains("Nothing is waiting for you."))
-        XCTAssertFalse(all.contains("Nothing else today."))
-        let others = try texts(feedZone(Self.feed(failed: [.reminders, .proposals, .targets])))
-        for name in ["reminders", "proposals", "targets"] {
-            XCTAssertTrue(others.contains("Couldn't read \(name) — see the log."), name)
-        }
-        XCTAssertFalse(others.contains("Nothing is waiting for you."))
-        let automations = try texts(feedZone(Self.feed(failed: [.automations])))
-        XCTAssertTrue(automations.contains("Couldn't read automation notes — see the log."))
-        XCTAssertFalse(automations.contains("Nothing is waiting for you."))
-        // A row whose Done failed shows its error.
-        let row = Self.row(.inbox(3), who: "Ann", text: "hi")
-        XCTAssertNoThrow(try feedZone(Self.feed(waiting: [row]), errors: [.inbox(3): "exit 1"]).inspect().find(text: "exit 1"))
+    func testBriefEmptyAndFailedLines() throws {
+        XCTAssertTrue(try texts(briefZone(Self.feed())).contains("Nothing else today."))
+        let failed = try texts(briefZone(Self.feed(failed: [.calendar, .targets])))
+        XCTAssertTrue(failed.contains("Couldn't read the calendar — see the log."))
+        XCTAssertTrue(failed.contains("Couldn't read targets — see the log."))
+        XCTAssertFalse(failed.contains("Nothing else today."), "a failed read is never an empty day")
     }
 
     func testTomorrowTitleNeverToday() throws {
         let monday = FeedDay(title: "Monday", events: [Self.event("e3", "Planning", minutes: 4000)])
-        let all = try texts(feedZone(Self.feed(nextDay: monday)))
+        let all = try texts(briefZone(Self.feed(nextDay: monday)))
         XCTAssertTrue(all.contains("Monday"))
+        XCTAssertTrue(all.contains("Planning"))
         XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("today") && $0 != "Nothing else today." })
-        let monIndex = try XCTUnwrap(all.firstIndex(of: "Monday"))
-        let nowIndex = try XCTUnwrap(all.firstIndex(of: "10:40"))
-        XCTAssertLessThan(nowIndex, monIndex)
     }
 
     // MARK: - Navigation

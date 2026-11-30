@@ -60,20 +60,20 @@ final class LearnZoneViewTests: XCTestCase {
         try view.inspect().findAll(ViewType.Text.self).map { try $0.string() }
     }
 
-    private func sideColumn(learn: LearnSelection?, actions: LearnZoneActions = .none) -> HomeSideColumn {
+    /// Home's page with `learn`: the zone sits under the tiles (H2).
+    private func homePage(learn: LearnSelection?, actions: LearnZoneActions = .none) -> HomeContent {
         let snapshot = HomeSnapshot(
             gettingReady: .hidden, firstSync: nil,
             feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current, hidden: []),
             workbench: [], links: [], numbers: nil)
-        return HomeSideColumn(
-            snapshot: snapshot, onLink: { _ in }, onDecideCoach: { _, _ in nil }, onOpenCoach: { _ in }, learn: learn,
-            learnActions: actions)
+        return HomeContent(
+            snapshot: snapshot, today: Date(), onLink: { _ in }, onHideGettingReady: {}, learn: learn, learnActions: actions)
     }
 
     // MARK: - Zone
 
     func testHiddenWithoutASelection() throws {
-        XCTAssertFalse(try texts(sideColumn(learn: nil)).contains("Learn Watchtower"))
+        XCTAssertFalse(try texts(homePage(learn: nil)).contains("Learn Watchtower"))
     }
 
     func testCardsHeaderAndButtons() throws {
@@ -103,7 +103,7 @@ final class LearnZoneViewTests: XCTestCase {
 
     func testAllSeenLine() throws {
         let all = Dictionary(uniqueKeysWithValues: Self.cards.map { ($0.id, LearnSeenHow.gotIt) })
-        let view = sideColumn(learn: selection(seen: all))
+        let view = homePage(learn: selection(seen: all))
         let strings = try texts(view)
         XCTAssertTrue(strings.contains("You've seen everything. New cards come with each update."))
         XCTAssertTrue(strings.contains("· 5 of 5 seen"))

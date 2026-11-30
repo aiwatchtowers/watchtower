@@ -74,6 +74,7 @@ final class AppState {
         store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard),
         performer: AppHomeFeedPerformer(appState: self)
     )
+    @ObservationIgnored private(set) lazy var homeInbox = makeHomeInbox() // Waiting for you (`AppState+HomeInbox`)
 
     /// Home's Learn Watchtower zone (#718): the guide's cards and the seen
     /// state. Started with the main app's DB wiring, after `homeCenter`.

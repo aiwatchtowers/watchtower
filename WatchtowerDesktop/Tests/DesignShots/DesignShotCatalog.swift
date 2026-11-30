@@ -216,12 +216,20 @@ enum DesignShotCatalog {
             DesignShot(name: "chat-project-page-empty", size: NSSize(width: 1100, height: 520)) {
                 ProjectPageShotFixtures.page(empty: true)
             },
-            // Home (#717): two columns from 900 pt of content, one below.
+            // Home H2 (Inbox redesign Task 15): rows from 900 pt of content, one column below.
             DesignShot(name: "home-wide", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home()
             },
             DesignShot(name: "home-narrow", size: NSSize(width: 780, height: 1440)) {
                 HomeShotFixtures.home()
+            },
+            // Nothing waits: row 1 shrinks to Brief of the day.
+            DesignShot(name: "home-waiting-all-clear", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear)
+            },
+            // The Inbox read failed: said with Retry, never the all-clear.
+            DesignShot(name: "home-waiting-read-failed", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .readFailed)
             },
             // A wide window: the columns fill it; Getting ready on top.
             DesignShot(name: "home-getting-ready", size: NSSize(width: 1800, height: 1100)) {

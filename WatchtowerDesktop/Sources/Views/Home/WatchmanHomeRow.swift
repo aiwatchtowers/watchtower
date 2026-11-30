@@ -24,6 +24,8 @@ struct WatchmanHomeRow: View {
             }
             .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.regular)
+            // As tall as its tile row (`HomeRowsLayout`).
+            .frame(maxHeight: .infinity, alignment: .top)
             .contentShape(Rectangle())
             .card()
         }

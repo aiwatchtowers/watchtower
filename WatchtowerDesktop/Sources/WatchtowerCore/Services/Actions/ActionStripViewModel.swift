@@ -268,6 +268,7 @@ package final class ActionStripViewModel {
             keepSelectionListed(was: before)
             keepEntryListed(was: entriesBefore)
             autoSelect()
+            settleHomeOpen()
         } catch {
             // The previous feed, tree and entries stay under the error line.
             lastError = error.localizedDescription
@@ -735,6 +736,74 @@ package final class ActionStripViewModel {
         if byOwner { ownerPicks += 1 }
         guard let opening = showListEntry(id), byOwner else { return }
         await select(opening)
+    }
+
+    // MARK: - Opened from Home (Inbox redesign Task 15)
+
+    /// Home's Reply waiting for a read that holds its item: the item's
+    /// composer opens then, not at navigation, so the read's cleanup
+    /// (`dropLeftRowErrors`) cannot drop it.
+    package private(set) var pendingReply: Int?
+    /// The card Home opened, waiting for a read that lists it.
+    @ObservationIgnored private var pendingHomeCard: String?
+    /// `feedRevision` when Home opened it: only a feed read after that says
+    /// the card or item is gone (a feed kept from before may predate it).
+    @ObservationIgnored private var homeOpenRevision = 0
+
+    /// Home's Review (`replyTo` nil) or a thread row's Reply: the list on
+    /// All, so no folder filter hides the card, then, after the next read
+    /// that holds it, its row selected by the owner and, for a Reply, that
+    /// row's own inline composer open and empty. A card or item a newer
+    /// feed no longer holds leaves nothing pending. The feed is read again
+    /// now; an Inbox with no loader yet decides on its first feed.
+    package func openFromHome(cardID: String, replyTo: Int?) async {
+        if listFilter != .all { setListFilter(.all) }
+        pendingHomeCard = cardID
+        pendingReply = replyTo
+        homeOpenRevision = feedRevision
+        await rereadFeed()
+    }
+
+    /// Runs after every records read: lands what Home opened once the feed
+    /// and the records hold it. Before the first feed nothing is decided.
+    private func settleHomeOpen() {
+        guard let cardID = pendingHomeCard, let towerFeed else { return }
+        // The first read restores the owner's saved filter: All again.
+        if listFilter != .all { setListFilter(.all) }
+        let rowID: String?
+        if let itemID = pendingReply {
+            guard let facts = refFacts(InboxRef(kind: .inboxItem, id: Int64(itemID))), facts.open,
+                  towerFeed.cards.contains(where: { $0.id == cardID }) else {
+                dropHomeOpenIfGone()
+                return
+            }
+            // The feed lists it; its record arrives with the read this feed started.
+            guard isOpenRecord(.message(itemID)) else { return }
+            rowID = "\(cardID)#\(InboxRefRowModel.key(facts))"
+        } else {
+            rowID = listEntries.first { $0.cardID == cardID }?.id
+        }
+        guard let rowID, isListed(entryID: rowID) else {
+            dropHomeOpenIfGone()
+            return
+        }
+        let reply = pendingReply
+        clearHomeOpen()
+        ownerPicks += 1
+        let opening = showListEntry(rowID)
+        if let reply { startReply(reply) }
+        // The owner's press opened it: its read mark, outside this read.
+        if let opening { Task { await select(opening) } }
+    }
+
+    /// Not in the feed: gone once a feed read after Home's press says so.
+    private func dropHomeOpenIfGone() {
+        if feedRevision > homeOpenRevision { clearHomeOpen() }
+    }
+
+    private func clearHomeOpen() {
+        pendingHomeCard = nil
+        pendingReply = nil
     }
 
     /// The automatic selection (entering the Inbox, a filter picked, the
