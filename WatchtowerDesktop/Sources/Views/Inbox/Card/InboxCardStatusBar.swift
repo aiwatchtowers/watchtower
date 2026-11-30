@@ -117,7 +117,7 @@ struct InboxCardStatusActions: View {
     private func threadButtons(_ facts: RefFacts) -> some View {
         let model = InboxRefRowModel(facts: facts, platform: .mac, grants: Grants(permissions: true, typing: true))
         let busy = vm.isWritingEntry(entry.id)
-        let replies = facts.kind == .inboxItem && model.canReply && !facts.replyWaiting
+        let replies = InboxRowActions.replies(facts, model: model)
         let presses = InboxRowActions.threadPresses(model)
         // The row's prominent press goes last when there is no Reply.
         let ordered = replies || presses.isEmpty ? presses : Array(presses.dropFirst()) + [presses[0]]

@@ -24,13 +24,35 @@ final class SidebarSectionTests: XCTestCase {
     }
 
     func testSectionMembership() {
-        XCTAssertEqual(SidebarSection.today.items, [.catchUp, .inbox])
+        XCTAssertEqual(SidebarSection.today.items, [.catchUp])
         XCTAssertEqual(SidebarSection.delivery.items, [.projectMap, .releases, .blockers, .workload])
         XCTAssertEqual(SidebarSection.analytics.items, [.digests, .people, .memory, .statistics])
     }
 
-    func testRootItems() {
-        XCTAssertEqual(SidebarDestination.rootItems, [.home, .targets, .workbench, .automations, .calendar])
+    /// Inbox redesign D1 (ask #1882): the Inbox sits at the root right under
+    /// Home; Catch Up alone stays in FOCUS.
+    func testRootItemsInboxUnderHome() {
+        XCTAssertEqual(SidebarDestination.rootItems, [.home, .inbox, .targets, .workbench, .automations, .calendar])
+        XCTAssertEqual(SidebarSection.today.items, [.catchUp])
+    }
+
+    /// A `sidebar.hiddenItems` entry left from hiding the Inbox in FOCUS is
+    /// ignored, as Calendar's is: a root item has no hide menu, no section
+    /// lists it as hidden, and it shows whatever is connected.
+    func testStaleHiddenInboxIgnored() {
+        let hidden: Set<String> = ["inbox"]
+        XCTAssertEqual(SidebarDestination.inbox.id, "inbox")
+        XCTAssertNil(SidebarSection.containing(.inbox))
+        for section in SidebarSection.ordered {
+            XCTAssertFalse(section.partition(hidden: hidden).hidden.contains(.inbox), section.title)
+            XCTAssertEqual(
+                SidebarView.visibleItems(in: section, hidden: hidden, disabledFeatures: [], connected: .all),
+                SidebarView.visibleItems(in: section, hidden: [], disabledFeatures: [], connected: .all),
+                "the stale entry hides nothing in \(section.title)"
+            )
+        }
+        XCTAssertTrue(SidebarDestination.rootItems.contains(.inbox))
+        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: [], connected: .none))
     }
 
     /// Briefings, Day Plan, Tracks and Ideas are Inbox filters since C1: no
@@ -78,11 +100,12 @@ final class SidebarSectionTests: XCTestCase {
     func testContainingReturnsTheOwningSection() {
         XCTAssertEqual(SidebarSection.containing(.digests), .analytics)
         XCTAssertEqual(SidebarSection.containing(.releases), .delivery)
-        XCTAssertEqual(SidebarSection.containing(.inbox), .today)
+        XCTAssertEqual(SidebarSection.containing(.catchUp), .today)
     }
 
     func testContainingIsNilForRootAndToolItems() {
         XCTAssertNil(SidebarSection.containing(.targets))
+        XCTAssertNil(SidebarSection.containing(.inbox))
         XCTAssertNil(SidebarSection.containing(.calendar))
         XCTAssertNil(SidebarSection.containing(.chat))
         XCTAssertNil(SidebarSection.containing(.usage))
@@ -339,52 +362,51 @@ final class SidebarSectionTests: XCTestCase {
 
     // MARK: - Collapsed-section badge aggregation
 
-    /// Fixed per-item counts for the Today section, so the sums below are
-    /// arithmetic rather than a live SidebarCountsViewModel read.
-    private static let todayCounts: [SidebarDestination: Int] = [
-        .catchUp: 2, .inbox: 5
+    /// Fixed per-item counts for the INSIGHTS section (FOCUS holds Catch Up
+    /// alone since the Inbox moved to the root, D1), so the sums below are
+    /// arithmetic rather than a live SidebarCountsViewModel read. Each item
+    /// has its own bit, so a sum names the items in it.
+    private static let insightsCounts: [SidebarDestination: Int] = [
+        .digests: 1, .people: 2, .memory: 4, .statistics: 8
     ]
 
-    private func todayBadge(
+    private func insightsBadge(
         hidden: Set<String> = [], disabled: Set<String> = [], connected: ConnectedSources = .all
     ) -> Int {
         SidebarView.sectionBadgeCount(
-            in: .today,
+            in: .analytics,
             hidden: hidden,
             disabledFeatures: disabled,
             connected: connected
-        ) { Self.todayCounts[$0] ?? 0 }
+        ) { Self.insightsCounts[$0] ?? 0 }
     }
 
     func testSectionBadgeSumsEveryVisibleItem() {
-        XCTAssertEqual(todayBadge(), 7)
+        XCTAssertEqual(insightsBadge(), 15)
     }
 
     /// A feature-disabled item's count must not reach the collapsed badge:
     /// expanding the section won't show that item, so the badge would
     /// promise a count the user cannot find anywhere.
     func testSectionBadgeExcludesFeatureDisabledItems() {
-        XCTAssertEqual(
-            todayBadge(disabled: ["secretary-inbox", "slack-digests", "stream-digests"]),
-            5,
-            "Catch Up's 2 drops out; only the feature-ungated .inbox count survives"
-        )
+        XCTAssertEqual(insightsBadge(disabled: ["memory"]), 11, "Memory's 4 drops out; the rest survives")
     }
 
-    /// Same rule on the source axis: with no source at all, Catch-Up's 2
-    /// drops out; the ungated Inbox's 5 stays.
+    /// Same rule on the source axis: with no source at all, Statistics' 8
+    /// drops out; the source-free items stay.
     func testSectionBadgeExcludesSourceGatedItems() {
-        XCTAssertEqual(todayBadge(connected: .none), 5)
+        XCTAssertEqual(insightsBadge(connected: .none), 7)
     }
 
     func testSectionBadgeExcludesUserHiddenItems() {
-        XCTAssertEqual(todayBadge(hidden: [SidebarDestination.catchUp.id]), 5)
+        XCTAssertEqual(insightsBadge(hidden: [SidebarDestination.people.id]), 13)
     }
 
-    /// A `sidebar.hiddenItems` entry left from hiding a removed tab is ignored.
+    /// A `sidebar.hiddenItems` entry left from hiding a removed tab, or the
+    /// Inbox once it was in FOCUS, is ignored.
     func testHiddenEntryOfARemovedTabIsIgnored() {
-        XCTAssertEqual(todayBadge(hidden: ["ideas", "briefings", "dayPlan", "tracks"]), 7)
-        XCTAssertEqual(SidebarSection.today.partition(hidden: ["ideas", "dayPlan"]).hidden, [])
+        XCTAssertEqual(insightsBadge(hidden: ["ideas", "briefings", "dayPlan", "tracks", "inbox"]), 15)
+        XCTAssertEqual(SidebarSection.today.partition(hidden: ["ideas", "dayPlan", "inbox"]).hidden, [])
     }
 
     // MARK: - Navigation fallback

@@ -19,8 +19,8 @@ final class SidebarCountsViewModel {
     var recommendationCount: Int = 0
     var activeTaskCount: Int = 0
     var overdueTaskCount: Int = 0
-    /// The Inbox badge (`ActionStripViewModel.badgeCount`): the sum of the
-    /// counts of every folder the Inbox menu shows.
+    /// The Inbox badge (`ActionStripViewModel.sidebarBadge`): what waits on
+    /// the owner, the `waiting` of every folder the Inbox menu shows.
     var inboxStripCount: Int = 0
     /// The feature ids the owner turned off (AppState's feature
     /// visibility): the Inbox badge counts no Waiting for me while
@@ -125,9 +125,9 @@ final class SidebarCountsViewModel {
     private(set) var towerBadgeRead: Task<Void, Never>?
     private var towerBadgeGeneration = 0
 
-    /// The Inbox badge from the tower (mobile Inbox spec §5.1: the sum of
-    /// the visible folders' counts, `InboxRootModel.countBadge`); nil keeps
-    /// the last count (no tower wired, or it did not answer).
+    /// The Inbox badge from the tower (Inbox redesign spec §2 "Sidebar": the
+    /// visible folders' waiting summed, `ActionStripViewModel.sidebarBadge`);
+    /// nil keeps the last count (no tower wired, or it did not answer).
     var towerInboxBadge: (@MainActor () async -> Int?)?
     /// Once the tower has answered, the local count never replaces its badge.
     private var towerBadgeKnown = false

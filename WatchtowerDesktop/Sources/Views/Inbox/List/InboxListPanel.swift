@@ -20,6 +20,8 @@ struct InboxListPanel: View {
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
     /// Needs approval's note's button (Turn On, Run History).
     var onApprovalsNote: () -> Void = {}
+    /// A row was clicked: the panel takes the keyboard for its keys.
+    var onRowClick: () -> Void = {}
     /// Needs approval's ⋯ (Edit the Look…, Turn Off/On, Run History); nil
     /// (tests, shots) draws none.
     var artifactMenu: InboxArtifactMenuModel?
@@ -149,6 +151,7 @@ struct InboxListPanel: View {
     }
 
     private func select(_ entry: InboxListEntry) {
+        onRowClick()
         Task { await vm.selectListEntry(entry.id, byOwner: true) }
     }
 }

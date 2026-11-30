@@ -128,11 +128,13 @@ final class SidebarCountsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.catchUpTotalCount, 0, "only a finished recap asks to be read")
     }
 
-    /// The Inbox badge follows R1 (C1): proposals awaiting the owner (pending
-    /// + failed), due reminders and unread open messages (`inbox_items`, the
-    /// Messages cards since C1). The frozen situations backlog has no screen,
-    /// so it is inserted here to prove it contributes zero; an applied
-    /// proposal and a reminder not yet due count zero too.
+    /// The Inbox badge counts what waits on the owner (Inbox redesign spec
+    /// §2 "Sidebar", Go's `waiting`): proposals awaiting the owner (pending
+    /// + failed) and due reminders. An unread open message (`inbox_items`,
+    /// the Messages stand-in) is unread but waits on nothing, so it counts
+    /// nothing now. The frozen situations backlog has no screen, so it is
+    /// inserted here to prove it contributes zero; an applied proposal and a
+    /// reminder not yet due count zero too.
     func testInboxBadgeCountsTheInboxCards() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -146,12 +148,37 @@ final class SidebarCountsViewModelTests: XCTestCase {
         await vm.loadInitial()
         await Self.settleBadge(vm)
 
-        XCTAssertEqual(vm.inboxStripCount, 4, "2 proposals awaiting the owner + 1 due reminder + 1 unread message")
+        XCTAssertEqual(vm.inboxStripCount, 3, "2 proposals awaiting the owner + 1 due reminder; the unread message waits on nothing")
+    }
+
+    /// Inbox redesign spec §2 "Sidebar": the Mac badge counts only what
+    /// waits on the owner (`InboxRootModel.badge`, the folders' `waiting`),
+    /// never the unread plain cards a folder's `count` also holds.
+    func testInboxBadgeCountsOnlyWaiting() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let plain = try (1...3).map { try InboxListFeeds.artifact("o\($0)", unread: true, group: .today) }
+        let waiting = try [InboxListFeeds.approval("a1", title: "Create a target"),
+                           InboxListFeeds.approval("a2", title: "Create another target")]
+        let feed = InboxListFeeds.feed(folders: [
+            InboxListFeeds.folder(1, kind: .root, parent: nil, title: "Inbox", count: 3, waiting: 0),
+            InboxListFeeds.folder(2, kind: .approvals, title: "Needs approval", count: 2, waiting: 2)
+        ], cards: plain + waiting)
+        let tower = try FeedCaseTransport.serving(feed, pool: manager.dbPool)
+
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = { await tower.badge() }
+        await vm.loadInitial()
+        await Self.settleBadge(vm)
+
+        XCTAssertEqual(vm.inboxStripCount, 2, "the two approvals; the three unread plain cards count nothing")
     }
 
     /// A message written out of this pool's sight (another connection, as
     /// the daemon's writes are) reaches the badge through the Inbox read's
-    /// `onFeedRefreshed`, the hook AppState wires to the counts' refresh.
+    /// `onFeedRefreshed`, the hook AppState wires to the counts' refresh:
+    /// the badge reads Go's feed with the write in it. The message waits on
+    /// nothing, so the waiting badge stays 0 (Inbox redesign spec §2).
     func testInboxBadgeFollowsAWriteTheObservationNeverSees() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -171,16 +198,21 @@ final class SidebarCountsViewModelTests: XCTestCase {
         }
         try other.close()
         XCTAssertEqual(counts.inboxStripCount, 0, "no observation runs")
+        XCTAssertTrue(tower.hasNewStep, "the badge has not read the write yet")
 
         await strip.refresh()
         await Self.settleBadge(counts)
-        XCTAssertEqual(counts.inboxStripCount, 1)
+        XCTAssertFalse(tower.hasNewStep, "the Inbox read's hook re-read the badge, the write in it")
+        XCTAssertEqual(counts.inboxStripCount, 0, "an unread message is not waiting")
     }
 
     /// Attention detection turned off (the CLI's config write, which no
     /// observation sees) reaches the badge through `disabledFeatures`:
     /// neither Waiting for me nor the Messages stand-in counts, even on a
-    /// row the daemon stopped earlier (the owner's off wins).
+    /// row the daemon stopped earlier (the owner's off wins). Since the
+    /// badge counts only what waits (Inbox redesign spec §2), the stand-in's
+    /// unread message counts nothing while the feature is on either, so the
+    /// two states are told apart by which of Go's feeds the badge read.
     func testInboxBadgeCountsNoWaitingForMeWhileAttentionDetectionIsOff() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -195,11 +227,15 @@ final class SidebarCountsViewModelTests: XCTestCase {
         }
         await vm.loadInitial()
         await Self.settleBadge(vm)
-        XCTAssertEqual(vm.inboxStripCount, 1, "stopped by the daemon: the Messages entry stands in")
+        XCTAssertEqual(vm.inboxStripCount, 0, "stopped by the daemon: the Messages entry stands in, unread, not waiting")
+        XCTAssertEqual(stopped.feedReads, 1, "on: the badge reads the feed built with the feature on")
+        XCTAssertEqual(turnedOff.feedReads, 0)
 
         vm.disabledFeatures = [InboxFolderQueries.waitingForMeFeatureID]
         await vm.refresh()
         await Self.settleBadge(vm)
+        XCTAssertGreaterThan(turnedOff.feedReads, 0, "off: the badge reads the feed built with the feature off")
+        XCTAssertEqual(stopped.feedReads, 1, "and no longer the one built with it on")
         XCTAssertEqual(vm.inboxStripCount, 0, "turned off by the owner: nothing counts")
     }
 
@@ -427,7 +463,9 @@ final class SidebarCountsViewModelTests: XCTestCase {
     }
 
     /// A write to `automations` (Waiting for me turned off in this process)
-    /// re-counts the badge: the observation tracks the table.
+    /// re-reads the badge: the observation tracks the table. The stand-in's
+    /// unread message waits on nothing, so the waiting badge is 0 before and
+    /// after (Inbox redesign spec §2); the re-read is what is checked.
     func testTheTableObservationRefreshesOnAnAutomationsWrite() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -439,18 +477,23 @@ final class SidebarCountsViewModelTests: XCTestCase {
         vm.towerInboxBadge = { await tower.badge() }
         await vm.loadInitial()
         await Self.settleBadge(vm)
-        XCTAssertEqual(vm.inboxStripCount, 1, "no run yet: the Messages entry stands in")
+        XCTAssertEqual(vm.inboxStripCount, 0, "no run yet: the Messages entry stands in, unread, not waiting")
         vm.startObserving()
         defer { vm.stopObserving() }
         // The start's own value lands first (the view model asks for the
         // next one once it applied it), so only the write can re-count.
         await changes.pulls.until(2)
-        XCTAssertEqual(vm.inboxStripCount, 1)
+        await Self.settleBadge(vm)
+        XCTAssertFalse(tower.hasNewStep)
         try await manager.dbPool.write { db in
             try db.execute(sql: "UPDATE automations SET enabled = 0 WHERE builtin_id = 'waiting-for-me'")
         }
-        // Turned off: the badge re-counts without another table's write.
-        await untilObserved { vm.inboxStripCount == 0 }
+        // Turned off: the badge is read again without another table's write
+        // (the ask for the next value means this one was applied).
+        await changes.pulls.until(3)
+        await Self.settleBadge(vm)
+        XCTAssertFalse(tower.hasNewStep, "the badge read the feed the write made")
+        XCTAssertEqual(vm.inboxStripCount, 0)
     }
 
     /// Every start delivers a value, so an error right after each start must

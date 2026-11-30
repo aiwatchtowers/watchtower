@@ -400,10 +400,17 @@ package final class ActionStripViewModel {
         await refresh()
     }
 
-    /// The sidebar's Inbox badge from the tower: the sum of the visible
-    /// folders' counts (`InboxRootModel.countBadge`); nil without a feed.
+    /// The sidebar's Inbox badge from the tower (`sidebarBadge`); nil without a feed.
     package var towerBadge: Int? {
-        towerFeed.map { InboxRootModel(feed: $0, platform: .mac).countBadge }
+        towerFeed.map(Self.sidebarBadge)
+    }
+
+    /// The sidebar's Inbox badge in `feed`: only what waits on the owner,
+    /// the visible folders' `waiting` summed (`InboxRootModel.badge`, Inbox
+    /// redesign spec §2 "Sidebar"), never the unread plain cards a folder's
+    /// `count` also holds.
+    nonisolated package static func sidebarBadge(_ feed: Feed) -> Int {
+        InboxRootModel(feed: feed, platform: .mac).badge
     }
 
     /// The tower's writer: every Inbox write is one `inbox.act` call; the
@@ -727,6 +734,11 @@ package final class ActionStripViewModel {
     /// History has a past day open beside the brief's row (`openHistoryDay`):
     /// that day's own card is kept out of the list.
     @ObservationIgnored var historyDayOpen = false
+    /// The primary buttons on screen, as drawn (`ShownPrimary`): ⌘↩ runs one of these, never a press rebuilt from a newer feed.
+    @ObservationIgnored package var shownPrimaries: [String: ShownPrimary] = [:]
+    /// The list panel took the keyboard on its first appearance: later
+    /// appearances leave it where it is (a composer a route opened keeps it).
+    @ObservationIgnored package var listTookKeyboard = false
     private struct ListKey: Equatable {
         let feed: Int
         let filter: InboxListFilter
@@ -795,6 +807,13 @@ package final class ActionStripViewModel {
     /// Selects row `id` and shows its card. Only the owner's own click or
     /// key (`byOwner`) writes the card's read mark (STRIP-02).
     package func selectListEntry(_ id: String?, byOwner: Bool) async {
+        await selectListEntryNow(id, byOwner: byOwner)?.value
+    }
+
+    /// `selectListEntry`, the selection moved before it returns; the owner's
+    /// read mark is written by the task returned (nil: nothing to write).
+    @discardableResult
+    package func selectListEntryNow(_ id: String?, byOwner: Bool) -> Task<Void, Never>? {
         // A route's older day stays requested only while its brief is shown.
         if let openDay, listEntries.first(where: { $0.id == id })?.cardID != "brief-\(openDay)" {
             // The route's older day leaves the feed with the next read.
@@ -806,8 +825,8 @@ package final class ActionStripViewModel {
         if byOwner, let id, !isListed(entryID: id), let listing = filterListing(id) { showFilter(listing.filter) }
         let opening = showListEntry(id)
         if byOwner { selectionIsOwners = id != nil }
-        guard let opening, byOwner else { return }
-        await select(opening)
+        guard let opening, byOwner else { return nil }
+        return Task { await self.select(opening) }
     }
 
     /// The automatic selection (entering the Inbox, a filter picked, the
