@@ -20,6 +20,13 @@ extension AppState {
         )
     }
 
+    /// Brief of the day's Retry: the Inbox read for today's brief, Home's
+    /// own read for the calendar and the targets.
+    func retryHomeBrief(_ parts: Set<HomeBriefPart>) {
+        if parts.contains(.brief) { Task { await homeInbox.refresh() } }
+        if !parts.isDisjoint(with: [.calendar, .targets]) { Task { await homeCenter.rereadNow() } }
+    }
+
     /// The feed Home reads: the open Inbox's own (the strip reads the whole
     /// tree while it is open), else one whole read beside the screen — never
     /// the badge's one-card read. Nil in a test run (no daemon) or when the

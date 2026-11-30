@@ -206,7 +206,7 @@ output Read/Done/Dismiss) writes to the backing `agent_actions`, `reminders` or
 `automation_outputs` row directly (via `AgentActionFeed`/`ReminderQueries`/
 `AutomationQueries` — opening an output card writes only `read_at`, its Done
 only `done_at`, its Dismiss only `dismissed_at`, the three owner columns the
-Desktop writes; Home's Done is the same `done_at` write). A Reply press is not
+Desktop writes). A Reply press is not
 a Desktop write: it runs `watchtower automations reply --output <id> --action
 <index>`, which records the press on the output (`pressed_action`,
 `pressed_run_id`, `pressed_at`) and queues the run in one Go transaction.
@@ -301,6 +301,7 @@ surface must never grow an implicit Slack-write side effect.
 
 ## Changelog
 
+- 2026-11-30 (Inbox redesign Task 16, #2427, spec `2026-11-28-inbox-redesign-design.md` §5 and C3): **STRIP-02 wording only** — "Home's Done is the same `done_at` write" is dropped: Home's feed Done/Hide (`HomeCenter.act`, `LiveHomeFeedPerformer`) is deleted, and Home's Waiting for you presses go through `inbox.act` like the Inbox's. No contract changed, no guard changed or relaxed.
 - 2026-11-17 (#1170 Task 12, the other screens write through the tower; spec `docs/superpowers/specs/2026-11-15-mobile-inbox-design.md` §5.2, owner approved in ask #1368): STRIP-02 and STRIP-03 re-pointed, no contract changed and no guard relaxed. The Swift writers of the strip's rows are deleted (`AutomationQueries.markOutputOpened/markOutputDone/dismissOutput`, `ReminderQueries.markDone/snooze`, `InboxQueries.markRead`, `BriefingQueries.markRead`, the track writers, `ReminderApprovalHook`): every press of the Inbox, Home and the other screens is a tower command (`inbox.act`, `outputs.*`, `reminders.*`, `inbox_items.read`, `tracks.*`), and Go writes the same columns; `ActionStripViewModel` has no local write path left (without a tower a press fails with the daemon's sentence). The Swift STRIP-02 guards that read the local writes are their Go twins of the same names (`strip_test.go`, Task 11c); the writer guards moved to `internal/inboxfeed/strip02_test.go` with their names and full-row assertions; the STRIP-03 reminder fire guards moved to `strip03_rows_test.go` with their names (Go fires the approval hook after the write in the same `inbox.act`). The other `InboxRowActionsTests` guards keep their names and assertions over the tower (`FeedCaseTransport` records each `inbox.act` and lands its fixture step), a failure being Go's refused sentence instead of a database error. New: `MovedTablesWriteGuardTests` fails on any Swift write to a table Go owns or an `UPDATE targets` that sets `status`.
 
 - 2026-11-17 (#1170 Task 11, review fix round 1): pointers only, no guard relaxed. STRIP-03's Go guards take the Swift guards' exact names (`TestStrip03_ApproveDelegatesToTheComposedAgentActionFeed`, `TestStrip03_DismissDelegatesToTheComposedAgentActionFeed`), and the Dismiss guard gains the case that lands (a chat-session call of unknown outcome, dismissed by the registry) beside the refused one. STRIP-01's guard line names the Go twins of the deleted Swift guards. The Swift STRIP-02 guard `testOpeningWritesOnlyReadAt` gets back its badge assertion, read from the tower (`FeedCaseTransport.badge()`).

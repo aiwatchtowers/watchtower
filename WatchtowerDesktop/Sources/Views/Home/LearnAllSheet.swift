@@ -168,6 +168,8 @@ struct LearnAllRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
+                Button("Got it") { actions.gotIt(pick.id) }
+                    .buttonStyle(.kitQuiet)
                 Button(LearnText.primaryTitle(LearnPrimary(pick))) { actions.primary(pick) }
                     .buttonStyle(.kitSecondary)
             }

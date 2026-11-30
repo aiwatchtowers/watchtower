@@ -227,9 +227,19 @@ enum DesignShotCatalog {
             DesignShot(name: "home-waiting-all-clear", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(inbox: .allClear)
             },
-            // The Inbox read failed: said with Retry, never the all-clear.
+            // The Inbox read failed: said with Retry, never the all-clear;
+            // Brief of the day says the same for its part.
             DesignShot(name: "home-waiting-read-failed", size: NSSize(width: 1280, height: 960)) {
-                HomeShotFixtures.home(inbox: .readFailed)
+                HomeShotFixtures.home(inbox: .readFailed, brief: .readFailed)
+            },
+            // Before today's brief (Task 16): "Brief at 8:00 AM", then today's
+            // meetings and the targets due; nothing waits.
+            DesignShot(name: "home-brief-before", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear, brief: .before)
+            },
+            // Watchman off: its tile is the Turn On empty state.
+            DesignShot(name: "home-watchman-off", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(watchmanOff: true)
             },
             // A wide window: the columns fill it; Getting ready on top.
             DesignShot(name: "home-getting-ready", size: NSSize(width: 1800, height: 1100)) {
@@ -239,16 +249,10 @@ enum DesignShotCatalog {
             DesignShot(name: "home-account-purge", size: NSSize(width: 1280, height: 720)) {
                 HomeShotFixtures.home(purges: HomeShotFixtures.purges)
             },
-            // Learn Watchtower (#718): the last zone of the right column, the
-            // all-seen line, and See all.
-            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 1560)) {
+            // Learn Watchtower (#718): the last link of the links line (C4),
+            // which opens the list.
+            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(learn: LearnShotFixtures.selection())
-            },
-            DesignShot(name: "learn-zone", size: NSSize(width: 440, height: 0)) {
-                AnyView(LearnShotFixtures.zone().shotFrame().detailBackground())
-            },
-            DesignShot(name: "learn-zone-all-seen", size: NSSize(width: 440, height: 0)) {
-                AnyView(LearnShotFixtures.zone(allSeen: true).shotFrame().detailBackground())
             },
             DesignShot(name: "learn-all-sheet", size: NSSize(width: 680, height: 760)) {
                 AnyView(LearnShotFixtures.sheet().shotFrame())

@@ -6,7 +6,8 @@ import WatchtowerInterface
 /// Home's "Waiting for you" (Inbox redesign spec §5, C13): its own read of
 /// the Inbox feed — the open Inbox's feed when the Inbox is reading, else
 /// one whole read beside the screen (no folder, no limit, the owner's
-/// zone), never the badge's one-card read — the approval records the
+/// zone), never the badge's one-card read; Brief of the day takes today's
+/// brief card from the same read — the approval records the
 /// approve gate needs, and the rows' presses as `inbox.act` through the
 /// app's writer. App-wide, so coming back to Home shows the last read.
 @MainActor
@@ -75,6 +76,12 @@ final class HomeInboxCenter {
         if let failure { failures[row.id] = failure }
         await afterAct()
         await refresh()
+    }
+
+    /// Brief of the day's card: today's brief in the last read, nil before
+    /// it exists (or before a read).
+    func brief(now: Date, calendar: Calendar) -> HomeBriefOfTheDay? {
+        feed.flatMap { HomeBriefOfTheDay(feed: $0, now: now, calendar: calendar) }
     }
 
     func state(now: Date) -> HomeWaitingState {

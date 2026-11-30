@@ -5,7 +5,7 @@ import ViewInspector
 import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
-/// Home's Learn zone and the See all sheet.
+/// Home's Learn Watchtower: the link on the links line and the list it opens.
 @MainActor
 final class LearnZoneViewTests: XCTestCase {
     private static func card(
@@ -39,8 +39,6 @@ final class LearnZoneViewTests: XCTestCase {
     private struct Recorder {
         var primary: [String] = []
         var gotIt: [String] = []
-        var readMore: [String] = []
-        var ask: [String] = []
         var showAgain: [String] = []
     }
 
@@ -50,8 +48,6 @@ final class LearnZoneViewTests: XCTestCase {
             LearnZoneActions(
                 primary: { self.value.primary.append($0.id) },
                 gotIt: { self.value.gotIt.append($0) },
-                readMore: { self.value.readMore.append($0.id) },
-                ask: { self.value.ask.append($0.askPrompt) },
                 showAgain: { self.value.showAgain.append($0) })
         }
     }
@@ -60,11 +56,11 @@ final class LearnZoneViewTests: XCTestCase {
         try view.inspect().findAll(ViewType.Text.self).map { try $0.string() }
     }
 
-    /// Home's page with `learn`: the zone sits under the tiles (H2).
+    /// Home's page with `learn`: its link ends the links line under the tiles (H2, C4).
     private func homePage(learn: LearnSelection?, actions: LearnZoneActions = .none) -> HomeContent {
         let snapshot = HomeSnapshot(
             gettingReady: .hidden, firstSync: nil,
-            feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current, hidden: []),
+            feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current),
             workbench: [], links: [], numbers: nil)
         return HomeContent(
             snapshot: snapshot, today: Date(), onLink: { _ in }, onHideGettingReady: {}, learn: learn, learnActions: actions)
@@ -76,54 +72,30 @@ final class LearnZoneViewTests: XCTestCase {
         XCTAssertFalse(try texts(homePage(learn: nil)).contains("Learn Watchtower"))
     }
 
-    func testCardsHeaderAndButtons() throws {
-        // Home shows inbox, help and ideas (one per area).
-        let view = LearnZoneView(selection: selection(seen: ["guide": .gotIt, "brand-new": .action]), actions: .none)
-        let strings = try texts(view)
-        XCTAssertTrue(strings.contains("Learn Watchtower"))
-        XCTAssertTrue(strings.contains("· 2 of 5 seen"))
-        XCTAssertNoThrow(try view.inspect().find(button: "See all →"))
-        XCTAssertNoThrow(try view.inspect().find(text: "Title inbox"))
-        XCTAssertNoThrow(try view.inspect().find(button: "Open Inbox"))
-        XCTAssertNoThrow(try view.inspect().find(button: "Try ⌘/"))
-        // Requirement missing: Turn on instead of the card's action.
-        XCTAssertNoThrow(try view.inspect().find(button: "Turn on"))
-        XCTAssertEqual(try view.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Got it" }.count, 3)
-        // Read more as a link only where the main button is an action and a page exists.
-        XCTAssertEqual(try view.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Read more" }.count, 1)
-        XCTAssertEqual(try view.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Ask about this" }.count, 3)
-        XCTAssertFalse(strings.contains("You've seen everything. New cards come with each update."))
+    func testLinkOpensTheList() throws {
+        let view = homePage(learn: selection())
+        XCTAssertNoThrow(try view.inspect().find(button: "Learn Watchtower"))
+        XCTAssertThrowsError(try view.inspect().find(text: "Title inbox"), "no cards on Home")
     }
 
-    func testNewBadgeComesFirst() throws {
-        let view = LearnZoneView(selection: selection(newAfter: LearnVersion(major: 0, minor: 24, patch: 0)), actions: .none)
-        XCTAssertNoThrow(try view.inspect().find(text: "NEW IN 0.25"))
-        XCTAssertNoThrow(try view.inspect().find(button: "Try in chat"))
+    func testListNewBadgeComesFirst() throws {
+        let sheet = LearnAllSheet(selection: selection(newAfter: LearnVersion(major: 0, minor: 24, patch: 0)),
+                                  actions: .none) {}
+        XCTAssertNoThrow(try sheet.inspect().find(text: "NEW IN 0.25"))
+        XCTAssertNoThrow(try sheet.inspect().find(button: "Try in chat"))
     }
 
-    func testAllSeenLine() throws {
-        let all = Dictionary(uniqueKeysWithValues: Self.cards.map { ($0.id, LearnSeenHow.gotIt) })
-        let view = homePage(learn: selection(seen: all))
-        let strings = try texts(view)
-        XCTAssertTrue(strings.contains("You've seen everything. New cards come with each update."))
-        XCTAssertTrue(strings.contains("· 5 of 5 seen"))
-        XCTAssertNoThrow(try view.inspect().find(button: "See all →"))
-    }
-
-    func testButtonsCallTheirActions() throws {
+    /// An unseen card's Got it and main button call their actions.
+    func testListButtonsCallTheirActions() throws {
         let box = Box()
-        let view = LearnZoneView(selection: selection(seen: ["guide": .gotIt, "help": .gotIt]), actions: box.actions)
-        func card(_ id: String) throws -> InspectableView<ViewType.View<LearnCardView>> {
-            try view.inspect().find(LearnCardView.self) { try $0.actualView().pick.id == id }
-        }
-        try view.inspect().find(button: "Open Inbox").tap()
-        try card("inbox").find(button: "Got it").tap()
-        try card("inbox").find(button: "Read more").tap()
-        try card("ideas").find(button: "Ask about this").tap()
+        let sheet = LearnAllSheet(selection: selection(seen: ["guide": .gotIt]), actions: box.actions) {}
+        let inbox = try sheet.inspect().find(LearnAllRow.self) { try $0.actualView().pick.id == "inbox" }
+        try inbox.find(button: "Open Inbox").tap()
+        try inbox.find(button: "Got it").tap()
         XCTAssertEqual(box.value.primary, ["inbox"])
         XCTAssertEqual(box.value.gotIt, ["inbox"])
-        XCTAssertEqual(box.value.readMore, ["inbox"])
-        XCTAssertEqual(box.value.ask, ["How do I use Title ideas?"])
+        let guide = try sheet.inspect().find(LearnAllRow.self) { try $0.actualView().pick.id == "guide" }
+        XCTAssertThrowsError(try guide.find(button: "Got it"), "a seen card offers Show again instead")
     }
 
     /// Card strings carry inline markdown from the guide: rendered, never as
@@ -132,8 +104,7 @@ final class LearnZoneViewTests: XCTestCase {
         let bold = LearnCard(id: "bold", title: "Try `remember this:`", text: "Press **Got it** to hide it.",
                              area: .setup, level: .basics, kind: .tip, since: "0.24.0")
         let selection = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: [bold])))
-        for strings in [try texts(LearnZoneView(selection: selection, actions: .none)),
-                        try texts(LearnAllSheet(selection: selection, actions: .none) {})] {
+        for strings in [try texts(LearnAllSheet(selection: selection, actions: .none) {})] {
             XCTAssertTrue(strings.contains("Press Got it to hide it."), "\(strings)")
             XCTAssertTrue(strings.contains("Try remember this:"), "\(strings)")
             XCTAssertFalse(strings.contains { $0.contains("**") || $0.contains("`") }, "\(strings)")

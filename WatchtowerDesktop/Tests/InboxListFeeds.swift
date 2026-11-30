@@ -128,6 +128,29 @@ enum InboxListFeeds {
         return card
     }
 
+    /// Today's brief card on `date` with its plan's meetings (title, start
+    /// and end as RFC 3339 UTC; an empty start is a backlog item) and its
+    /// attention items (text, priority), as Go builds it.
+    static func todaysBrief(
+        date: String,
+        dayTitle: String,
+        meetings: [(String, String, String)],
+        attention: [(String, String)] = []
+    ) throws -> Card {
+        var card = try brief(history: 0)
+        card.id = "brief-\(date)"
+        card.legacy?.dayTitle = dayTitle
+        card.legacy?.items = meetings.enumerated().map { index, meeting in
+            LegacyItem(refKind: .planItem, id: Int64(index + 1), title: meeting.0, subtitle: "", preview: "",
+                       stamp: meeting.1, end: meeting.2, unread: false, high: false, stopped: false, done: false,
+                       date: date)
+        }
+        card.legacy?.attention = attention.map {
+            LegacyAttention(text: $0.0, reason: "", priority: $0.1, sourceType: "", sourceID: "")
+        }
+        return card
+    }
+
     static func legacy(_ id: String, kind: LegacyKind, title: String, group: CardGroup = .today) throws -> Card {
         var card = try goldenCard("tracks")
         card.id = id

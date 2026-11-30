@@ -24,6 +24,12 @@ struct HomeView: View {
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
                 onOpenInbox: { appState.openInboxFromHome(cardID: $0, replyTo: $1) },
                 onRetryInbox: { Task { await appState.homeInbox.refresh() } },
+                brief: HomeBriefState(
+                    brief: appState.homeInbox.brief(now: context.date, calendar: .current),
+                    briefFailed: appState.homeInbox.readFailed,
+                    readiness: HomeBriefZoneView.readinessLine(
+                        appState.readinessCenter.readiness[.briefing], briefingHour: appState.readinessCenter.briefingHour)),
+                onRetryBrief: { parts in appState.retryHomeBrief(parts) },
                 onReconnect: { appState.openAccountConnection(source: $0) },
                 purges: appState.accountPurgeCenter?.openRows ?? [],
                 learn: appState.learnCenter.zone,
@@ -42,8 +48,8 @@ struct HomeView: View {
 
 /// Home's page (H2, Inbox redesign spec §5): header, banners, Getting
 /// ready, then row 1 — Waiting for you and Brief of the day at 3 : 2 — the
-/// tiles (Workbench, Watchman, Numbers), then Links and Learn; every row
-/// stacks in that order below `twoColumnWidth`. No
+/// tiles (Workbench, Watchman, Numbers) of one height, then one quiet line
+/// of links (C4); every row stacks in that order below `twoColumnWidth`. No
 /// `@Environment(AppState.self)`: values and closures only, so
 /// ViewInspector can drive it.
 struct HomeContent: View {
@@ -65,10 +71,15 @@ struct HomeContent: View {
     /// The Inbox, on a card (nil: as it is), with an item's Reply composer.
     let onOpenInbox: (_ cardID: String?, _ replyTo: Int?) -> Void
     let onRetryInbox: () -> Void
+    /// Brief of the day: today's brief from the Inbox feed, its read state
+    /// and the readiness line before it.
+    let brief: HomeBriefState
+    /// Retry for the Brief of the day reads that failed.
+    let onRetryBrief: (Set<HomeBriefPart>) -> Void
     /// Open account purges (board #601): the red banner above Getting ready.
     let purges: [AccountPurge]
     let onReconnect: (String) -> Void
-    /// The Learn zone; nil hides it (catalog failed or empty).
+    /// The links line's Learn Watchtower; nil leaves it out (catalog failed or empty).
     let learn: LearnSelection?
     let learnActions: LearnZoneActions
     let coachNote: String?
@@ -93,6 +104,8 @@ struct HomeContent: View {
         onInboxAct: @escaping (HomeWaitingRow) -> Void = { _ in },
         onOpenInbox: @escaping (_ cardID: String?, _ replyTo: Int?) -> Void = { _, _ in },
         onRetryInbox: @escaping () -> Void = {},
+        brief: HomeBriefState = HomeBriefState(),
+        onRetryBrief: @escaping (Set<HomeBriefPart>) -> Void = { _ in },
         onReconnect: @escaping (String) -> Void = { _ in },
         purges: [AccountPurge] = [],
         learn: LearnSelection? = nil,
@@ -115,6 +128,8 @@ struct HomeContent: View {
         self.onInboxAct = onInboxAct
         self.onOpenInbox = onOpenInbox
         self.onRetryInbox = onRetryInbox
+        self.brief = brief
+        self.onRetryBrief = onRetryBrief
         self.onDecideCoach = onDecideCoach
         self.onOpenCoach = onOpenCoach
         self.snapshot = snapshot
@@ -156,35 +171,36 @@ struct HomeContent: View {
     }
 
     /// Row 1 (Waiting for you, Brief of the day at 3 : 2, one height), the
-    /// tiles in equal shares, then Links and Learn across the width. Each
-    /// row picks by width (`HomeRowsLayout`), so every zone is built once.
+    /// three tiles in equal shares and one height (Watchman's always: its
+    /// night, a quiet night or Turn On), then the links line across the
+    /// width. Each row picks by width (`HomeRowsLayout`), so every zone is
+    /// built once.
     private func rows(_ snapshot: HomeSnapshot) -> some View {
         VStack(alignment: .leading, spacing: Spacing.page) {
             HomeRowsLayout(shares: [3, 2], spacing: Spacing.page) {
                 HomeWaitingZoneView(state: inbox, onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
-                HomeBriefZoneView(feed: snapshot.feed, onLink: onLink, calendar: calendar)
+                HomeBriefZoneView(
+                    feed: snapshot.feed, state: brief, onLink: onLink, onOpenBrief: { onOpenInbox($0, nil) },
+                    onRetry: onRetryBrief, calendar: calendar)
             }
-            if Self.showsWorkbench(snapshot, coachNote: coachNote) || snapshot.watchman != nil || snapshot.numbers != nil {
-                HomeRowsLayout(spacing: Spacing.page) {
-                    if Self.showsWorkbench(snapshot, coachNote: coachNote) {
-                        WorkbenchZoneView(
-                            blocks: snapshot.workbench, coach: snapshot.coach, failed: snapshot.workbenchFailed,
-                            onLink: onLink, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach,
-                            coachNote: coachNote)
-                    }
-                    if let watchman = snapshot.watchman {
-                        WatchmanHomeRow(counts: watchman) { onLink(.watchmanJournal) }
-                    }
-                    if let numbers = snapshot.numbers {
-                        NumbersZoneView(numbers: numbers, aiSpend: aiSpend, onLink: onLink)
-                    }
+            HomeRowsLayout(spacing: Spacing.page) {
+                if Self.showsWorkbench(snapshot, coachNote: coachNote) {
+                    WorkbenchZoneView(
+                        blocks: snapshot.workbench, coach: snapshot.coach, failed: snapshot.workbenchFailed,
+                        onLink: onLink, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach,
+                        coachNote: coachNote)
+                }
+                WatchmanHomeRow(
+                    counts: snapshot.watchman, off: snapshot.watchmanOff,
+                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) })
+                if let numbers = snapshot.numbers {
+                    NumbersZoneView(numbers: numbers, aiSpend: aiSpend, onLink: onLink)
                 }
             }
-            if !snapshot.links.isEmpty {
-                LinksZoneView(links: snapshot.links, failed: snapshot.linksFailed, onLink: onLink)
-            }
-            if let learn {
-                LearnZoneView(selection: learn, actions: learnActions)
+            if !snapshot.links.isEmpty || learn != nil {
+                LinksZoneView(
+                    links: snapshot.links, failed: snapshot.linksFailed, learn: learn, learnActions: learnActions,
+                    onLink: onLink)
             }
         }
     }
@@ -342,6 +358,8 @@ struct HomeZone<Trailing: View, Content: View>: View {
     let title: String
     /// After the title: "49", "6 of 11 ready"; nil shows the title alone.
     var detail: String?
+    /// A tile's floor (`HomeTile.minHeight`); nil: as tall as its content.
+    var minHeight: CGFloat?
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
 
@@ -362,15 +380,21 @@ struct HomeZone<Trailing: View, Content: View>: View {
         .padding(.vertical, Spacing.medium)
         .padding(.horizontal, Spacing.small)
         // As tall as its row when the row is taller (`HomeRowsLayout`).
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .topLeading)
         .card()
     }
 }
 
 extension HomeZone where Trailing == EmptyView {
-    init(title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title: title, detail: detail, trailing: { EmptyView() }, content: content)
+    init(title: String, detail: String? = nil, minHeight: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.init(title: title, detail: detail, minHeight: minHeight, trailing: { EmptyView() }, content: content)
     }
+}
+
+/// Home's tiles (Workbench, Watchman, Numbers; spec §5): one row height,
+/// never shorter than this.
+enum HomeTile {
+    static let minHeight: CGFloat = 150
 }
 
 /// "WAITING ON YOU · 49": the zone's title in small caps, then its detail.

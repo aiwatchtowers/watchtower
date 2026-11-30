@@ -4,11 +4,13 @@ import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// Home on fixed sample data (#717): every zone filled — a feed with each
-/// row kind, a read row and a failed Done, the meeting in progress, later
-/// today and tomorrow; two workbenches with sessions, an ask and the
-/// coach proposal; the links; today in numbers. The clock and the
-/// zone are fixed (Monday 2026-10-19 10:40 UTC), so the times never move.
+/// Home on fixed sample data (#717, H2): Waiting for you from the mockup's
+/// Inbox; Brief of the day from today's brief card (meetings, a conflict,
+/// what is urgent), or before it, the meeting in progress, later today, the
+/// targets due and tomorrow; two workbenches with sessions, an ask and the
+/// coach proposal; Watchman's night; today in numbers; the links line. The
+/// clock and the zone are fixed (Monday 2026-10-19 10:40 UTC), so the times
+/// never move.
 @MainActor
 enum HomeShotFixtures {
     private static let calendar: Calendar = {
@@ -23,13 +25,15 @@ enum HomeShotFixtures {
     /// `backgroundAI`: the paused card (#1886), with the AI features' cards
     /// left out of Getting ready as `GettingReadyPolicy` does.
     /// `inbox`: Waiting for you (H2, Inbox redesign Task 15); the mockup's
-    /// six waiting rows by default.
+    /// six waiting rows by default. `brief`: Brief of the day (Task 16).
     static func home(
         gettingReady: Bool = false,
         purges: [AccountPurge] = [],
         learn: LearnSelection? = nil,
         backgroundAI: HomeBackgroundAICard? = nil,
-        inbox: HomeInbox = .mockup
+        inbox: HomeInbox = .mockup,
+        brief: HomeBrief = .today,
+        watchmanOff: Bool = false
     ) -> AnyView {
         var zone = gettingReady ? Self.gettingReady : .hidden
         if backgroundAI != nil, case let .shown(cards, rows) = zone {
@@ -37,9 +41,10 @@ enum HomeShotFixtures {
         }
         do {
             return AnyView(HomeContent(
-                snapshot: try snapshot(gettingReady: zone),
+                snapshot: try snapshot(gettingReady: zone, brief: brief, watchmanOff: watchmanOff),
                 today: now, calendar: calendar,
-                onLink: { _ in }, onHideGettingReady: {}, inbox: try inbox.state(), purges: purges, learn: learn,
+                onLink: { _ in }, onHideGettingReady: {}, inbox: try inbox.state(), brief: try brief.state(),
+                purges: purges, learn: learn,
                 aiSpend: HomeAISpend(value: "≥ $6.40", tooltip: LLMUsagePresentation.homeAISpendTooltip),
                 backgroundAI: backgroundAI))
         } catch {
@@ -71,7 +76,9 @@ enum HomeShotFixtures {
         return .shown(cards: cards, sourceRows: [GettingReadySourceRow(source: .jira, features: [.jira])])
     }()
 
-    private static func snapshot(gettingReady: GettingReadyZone) throws -> HomeSnapshot {
+    private static func snapshot(
+        gettingReady: GettingReadyZone, brief: HomeBrief, watchmanOff: Bool
+    ) throws -> HomeSnapshot {
         let asks = try TestDatabase.create().write { db in
             let acme = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
             XCTAssertEqual(acme, 1, "the sessions' workbench")
@@ -95,7 +102,7 @@ enum HomeShotFixtures {
         numbers.workbenchDone = 3
         numbers.meetingsRecorded = 1
         return HomeSnapshot(
-            gettingReady: gettingReady, firstSync: nil, feed: feed(),
+            gettingReady: gettingReady, firstSync: nil, feed: feed(failed: brief == .readFailed ? [.calendar] : []),
             workbench: HomeWorkbenchBuilder.blocks(sessions: sessions, asks: asks),
             coach: HomeCoachProposal(
                 proposal: CoachProposalFixture.make(
@@ -110,7 +117,10 @@ enum HomeShotFixtures {
                             link: .feature(.dayPlan)),
                 HomeLinkRow(kind: .digests, title: "Digests", status: nil, highlighted: false, link: .feature(.digests))
             ],
-            numbers: numbers)
+            numbers: numbers,
+            watchman: watchmanOff ? nil : WatchmanNightCounts(start: now.addingTimeInterval(-12 * 3600), decided: 4,
+                                                              unsure: 1, waiting: 0),
+            watchmanOff: watchmanOff)
     }
 
     private static func session(
@@ -121,22 +131,7 @@ enum HomeShotFixtures {
             state: SessionSwitcherPresentation.State(kind: kind, live: true), at: nil)
     }
 
-    private static func feed() -> HomeFeed {
-        let link = HomeLink.permalink(URL(string: "https://acme.example.com/p/1") ?? URL(fileURLWithPath: "/"))
-        func row(
-            _ ref: FeedRef,
-            _ kind: FeedKind,
-            _ chip: String,
-            _ who: String,
-            _ whereText: String?,
-            _ text: String,
-            minutesAgo: Double,
-            read: Bool = false,
-            actions: Set<FeedAction> = [.done, .hide]
-        ) -> FeedRow {
-            FeedRow(id: ref, kind: kind, chip: chip, who: who, whereText: whereText, text: text,
-                    stamp: now.addingTimeInterval(-minutesAgo * 60), read: read, actions: actions, link: link)
-        }
+    private static func feed(failed: Set<FeedSource>) -> HomeFeed {
         func event(
             _ id: String,
             _ title: String,
@@ -152,31 +147,19 @@ enum HomeShotFixtures {
                              chip: chip, prepReady: prep, isNext: isNext, isOngoing: ongoing,
                              link: .calendarEvent(id: id))
         }
-        let waiting = [
-            row(.inbox(1), .slack, "Mention", "Ann", "#billing", "Can you look at the acme invoice totals?", minutesAgo: 12),
-            row(.inbox(2), .slack, "DM", "Bob", nil, "Is the export ready for the review?", minutesAgo: 95, read: true),
-            row(.inbox(3), .jira, "Jira", "ACME-142", "assigned to you", "Invoice PDF layout breaks on long names",
-                minutesAgo: 180),
-            row(.proposal(9), .proposal, "Proposal", "Reply to Ann in #billing", nil,
-                "Drafted by the assistant \u{00B7} review in Inbox", minutesAgo: 30, actions: []),
-            row(.output(7), .automation, "Automation", "Two threads need you", "Mail summary",
-                "Ann and Bob wait on a reply about the acme export.", minutesAgo: 45),
-            row(.target(4), .target, "Overdue", "Send the Q4 plan to Bob", nil, "My target", minutesAgo: 1500),
-            row(.inbox(5), .email, "Email", "billing@example.com", "Invoice #2041", "Your invoice is ready",
-                minutesAgo: 240)
-        ]
         return HomeFeed(
-            waiting: waiting, hiddenWaiting: 2, nowLabel: "10:40",
             ongoing: event("standup", "acme daily standup", minutes: -10, length: 25, chip: "until 10:55", ongoing: true),
             laterToday: [
                 event("review", "Billing export review", minutes: 35, chip: "in 35 min", prep: true, isNext: true),
                 event("design", "Design critique", minutes: 200, length: 60)
             ],
+            due: [FeedDue(id: 4, title: "Q1 budget", overdue: false),
+                  FeedDue(id: 5, title: "Send the Q4 plan to Bob", overdue: true)],
             nextDay: FeedDay(title: "Tomorrow", events: [
                 event("sync", "acme weekly sync", minutes: 1340, length: 60),
                 event("one", "1:1 with Bob", minutes: 1460)
             ]),
-            failed: [])
+            failed: failed)
     }
 }
 
@@ -296,6 +279,39 @@ extension HomeShotFixtures {
                     waiting: HomeWaitingModel(feed: InboxListFeeds.feed(cards: []), records: [:], now: InboxListFeeds.now))
             case .readFailed:
                 return HomeWaitingState(readFailed: true)
+            }
+        }
+    }
+}
+
+/// Home's Brief of the day states (mockup `final.html` §6).
+extension HomeShotFixtures {
+    enum HomeBrief: Equatable {
+        /// Today's brief: three meetings (one a conflict), two urgent items.
+        case today
+        /// Before today's brief: the readiness line, then the calendar and the targets.
+        case before
+        /// The Inbox and the calendar reads failed.
+        case readFailed
+
+        @MainActor
+        func state() throws -> HomeBriefState {
+            switch self {
+            case .today:
+                let card = try InboxListFeeds.todaysBrief(
+                    date: "2026-10-19", dayTitle: "3 meetings · 2 urgent",
+                    meetings: [
+                        ("acme 2.0 release sync", "2026-10-19T10:00:00Z", "2026-10-19T11:00:00Z"),
+                        ("1:1 with colleague A", "2026-10-19T13:30:00Z", "2026-10-19T14:00:00Z"),
+                        ("Contractor call", "2026-10-19T13:45:00Z", "2026-10-19T14:30:00Z")
+                    ],
+                    attention: [("acme 2.0 release review", "high"), ("Q1 budget", "high")])
+                return HomeBriefState(brief: HomeBriefOfTheDay(
+                    feed: InboxListFeeds.feed(cards: [card]), now: now, calendar: calendar))
+            case .before:
+                return HomeBriefState(readiness: HomeBriefZoneView.readinessLine(.ready, briefingHour: 8))
+            case .readFailed:
+                return HomeBriefState(briefFailed: true, readiness: HomeBriefZoneView.readinessLine(.ready, briefingHour: 8))
             }
         }
     }

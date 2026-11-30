@@ -1,61 +1,264 @@
 import SwiftUI
 import WatchtowerCore
+import WatchtowerInterface
+
+/// Today's brief as Brief of the day shows it (Inbox redesign spec §5): the
+/// feed's own brief card for today (`brief-<today>`), never one recounted
+/// here. Its one-line title is Go's (`LegacySection.dayTitle`); its meetings
+/// are the plan's timed items with their times in the owner's zone, a
+/// meeting that starts before an earlier one ends marked as a conflict; its
+/// urgent items are the brief's high-priority attention items. nil while
+/// today has no brief: no card, or only today's placeholder (no item and no
+/// attention item yet).
+struct HomeBriefOfTheDay: Equatable {
+    struct Meeting: Equatable, Identifiable {
+        let id: Int64
+        /// "10:00", in the calendar's zone.
+        let time: String
+        let title: String
+        let conflict: Bool
+    }
+
+    static let meetingsShown = 5
+
+    let cardID: String
+    /// "3 meetings · 1 urgent", "Your day".
+    let dayTitle: String
+    /// The first `meetingsShown`, by start.
+    let meetings: [Meeting]
+    /// The meetings past `meetingsShown`.
+    let moreMeetings: Int
+    let urgent: [String]
+
+    @MainActor
+    init?(feed: Feed, now: Date, calendar: Calendar) {
+        let id = "brief-" + HomeFeedBuilder.dayString(now, calendar: calendar)
+        guard let card = feed.cards.first(where: { $0.id == id }), let legacy = card.legacy,
+              legacy.kind == .morningBrief, !legacy.items.isEmpty || !legacy.attention.isEmpty else { return nil }
+        cardID = id
+        dayTitle = legacy.dayTitle
+        let timed = legacy.items
+            .compactMap { item in HomeFeedQueries.parse(item.stamp).map { (item, $0, HomeFeedQueries.parse(item.end)) } }
+            .sorted { $0.1 < $1.1 }
+        var latestEnd = Date.distantPast
+        let all = timed.map { item, start, end in
+            defer { latestEnd = max(latestEnd, end ?? start) }
+            return Meeting(id: item.id, time: FeedTime.string(start, "HH:mm", calendar), title: item.title,
+                           conflict: start < latestEnd)
+        }
+        meetings = Array(all.prefix(Self.meetingsShown))
+        moreMeetings = all.count - meetings.count
+        urgent = legacy.attention.filter { $0.priority == "high" }.map(\.text)
+    }
+}
+
+/// A Brief of the day read that can fail on its own, each with its Retry.
+enum HomeBriefPart: Hashable {
+    /// The Inbox feed, where today's brief comes from.
+    case brief
+    case calendar
+    case targets
+}
+
+/// What Brief of the day draws besides the local feed: today's brief (nil
+/// before it exists or before the first read), whether the Inbox read
+/// failed, and the readiness line shown before the brief.
+struct HomeBriefState: Equatable {
+    var brief: HomeBriefOfTheDay?
+    var briefFailed = false
+    /// "Brief at 8:00 AM", the Getting ready or the turned-off line; nil
+    /// before the readiness is known.
+    var readiness: String?
+}
 
 /// Home's Brief of the day (Inbox redesign spec §5, mockup `final.html`
-/// §6): today's meetings and the targets due, the one in progress first,
-/// then the next day with meetings once today has none left. A calendar or
-/// targets read that failed says so and never reads as an empty day.
-/// (Task 16 adds today's brief card and the readiness line.)
+/// §6). With today's brief: its meetings with their times and conflicts,
+/// what is urgent, and **Whole brief ›**, which opens the brief in the
+/// Inbox (an owner open: it marks it read). Before the brief: the
+/// readiness line, then the meeting in progress, today's later meetings,
+/// the targets due and the next day with meetings, read from the calendar
+/// and the targets directly. A read that failed — the Inbox, the calendar,
+/// the targets — shows "Couldn't read today's plan." with Retry for the
+/// parts that failed, and the day is never drawn as empty.
 struct HomeBriefZoneView: View {
     let feed: HomeFeed
+    var state = HomeBriefState()
     let onLink: (HomeLink) -> Void
+    /// Whole brief ›: the Inbox on this card.
+    var onOpenBrief: (String) -> Void = { _ in }
+    var onRetry: (Set<HomeBriefPart>) -> Void = { _ in }
     /// The builder's calendar: its zone formats every time.
     var calendar: Calendar = .current
 
+    static let failedLine = "Couldn't read today's plan."
+
     var body: some View {
-        HomeZone(title: "Daily brief") {
-            if let ongoing = feed.ongoing {
-                FeedEventRow(event: ongoing, muted: false, calendar: calendar, onLink: onLink)
+        HomeZone(title: "Daily brief", detail: state.brief?.dayTitle) {
+            if let brief = state.brief {
+                Button("Whole brief ›") { onOpenBrief(brief.cardID) }
             }
-            ForEach([FeedSource.calendar, .reminders, .targets].filter(feed.failed.contains), id: \.self) { source in
-                FeedStatusLine(text: Self.failureLine(source), icon: .failed)
-            }
-            if feed.laterToday.isEmpty {
-                // A failed source of today's items is never "nothing else".
-                if feed.failed.isDisjoint(with: [.calendar, .reminders, .targets]) {
-                    FeedStatusLine(text: "Nothing else today.", icon: nil)
+        } content: {
+            let failed = Self.failedParts(feed, state)
+            if !failed.isEmpty {
+                HStack(spacing: Spacing.regular) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(Tone.warning)
+                        .accessibilityHidden(true)
+                    Text(Self.failedLine)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: Spacing.regular)
+                    Button("Retry") { onRetry(failed) }
+                        .buttonStyle(.kitSecondary)
+                        .controlSize(.small)
                 }
+                .padding(.vertical, Spacing.small)
+                .homeZoneInset()
+            }
+            if let brief = state.brief {
+                briefRows(brief)
             } else {
-                ForEach(feed.laterToday) { event in
-                    FeedEventRow(event: event, muted: false, calendar: calendar, onLink: onLink)
-                }
-            }
-            if let day = feed.nextDay {
-                // Space, not a divider, sets the next day apart.
-                Text(day.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .homeZoneInset()
-                    .padding(.top, Spacing.medium)
-                    .padding(.bottom, Spacing.tight)
-                ForEach(day.events) { event in
-                    FeedEventRow(event: event, muted: true, calendar: calendar, onLink: onLink)
-                }
+                beforeTheBrief(failed: failed)
             }
         }
     }
 
-    /// "Couldn't read <source> — see the log."
-    static func failureLine(_ source: FeedSource) -> String {
-        let name = switch source {
-        case .inbox: "Slack and mail"
-        case .reminders: "reminders"
-        case .proposals: "proposals"
-        case .automations: "automation notes"
-        case .targets: "targets"
-        case .calendar: "the calendar"
+    /// The parts whose read failed: the Inbox always (today's brief may be
+    /// there unseen); the calendar and the targets only while they stand in
+    /// for the brief.
+    static func failedParts(_ feed: HomeFeed, _ state: HomeBriefState) -> Set<HomeBriefPart> {
+        var parts: Set<HomeBriefPart> = state.briefFailed ? [.brief] : []
+        if state.brief == nil {
+            if feed.failed.contains(.calendar) { parts.insert(.calendar) }
+            if feed.failed.contains(.targets) { parts.insert(.targets) }
         }
-        return "Couldn't read \(name) — see the log."
+        return parts
+    }
+
+    /// The readiness line before today's brief: when it comes ("Brief at
+    /// 8:00 AM", the next cycle), or why it does not (off, a source to
+    /// connect, Getting ready's line); nil before the readiness is known.
+    static func readinessLine(_ readiness: Readiness?, briefingHour: Int) -> String? {
+        switch readiness {
+        case nil: return nil
+        case .ready?, .scheduled(.at)?: return "Brief at \(hourLabel(briefingHour))"
+        case .scheduled(let eta)?: return "Brief \(FeatureReadiness.phrase(eta))"
+        case .off?: return "The brief is off — turn it on in Settings → Features."
+        case let readiness?: return "Brief: \(FeatureReadiness.line(readiness))"
+        }
+    }
+
+    /// "8:00 AM", "1:00 PM".
+    static func hourLabel(_ hour: Int) -> String {
+        let suffix = hour < 12 ? "AM" : "PM"
+        let twelve = hour.isMultiple(of: 12) ? 12 : hour % 12
+        return "\(twelve):00 \(suffix)"
+    }
+
+    @ViewBuilder
+    private func briefRows(_ brief: HomeBriefOfTheDay) -> some View {
+        ForEach(brief.meetings) { meeting in
+            HStack(spacing: FeedRowMetrics.spacing) {
+                Text(meeting.time)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: FeedRowMetrics.time, alignment: .leading)
+                Text(meeting.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if meeting.conflict {
+                    Chip(text: "conflict", color: Tone.warning)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, Spacing.tight)
+            .homeZoneInset()
+        }
+        if brief.moreMeetings > 0 {
+            FeedStatusLine(text: "\(brief.moreMeetings) more in the brief")
+        }
+        if !brief.urgent.isEmpty {
+            Text("Urgent: " + brief.urgent.joined(separator: ", "))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Spacing.small)
+                .homeZoneInset()
+        } else if brief.meetings.isEmpty {
+            FeedStatusLine(text: "No meetings today.")
+        }
+    }
+
+    @ViewBuilder
+    private func beforeTheBrief(failed: Set<HomeBriefPart>) -> some View {
+        if let readiness = state.readiness {
+            Text(readiness)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, Spacing.tight)
+                .homeZoneInset()
+        }
+        if let ongoing = feed.ongoing {
+            FeedEventRow(event: ongoing, muted: false, calendar: calendar, onLink: onLink)
+        }
+        ForEach(feed.laterToday) { event in
+            FeedEventRow(event: event, muted: false, calendar: calendar, onLink: onLink)
+        }
+        if let line = Self.dueLine(feed.due, overdue: false) {
+            FeedDueLine(text: line) { onLink(Self.dueLink(feed.due.filter { !$0.overdue })) }
+        }
+        if let line = Self.dueLine(feed.due, overdue: true) {
+            FeedDueLine(text: line) { onLink(Self.dueLink(feed.due.filter(\.overdue))) }
+        }
+        // A failed read is never "nothing else".
+        if failed.isEmpty, feed.ongoing == nil, feed.laterToday.isEmpty, feed.due.isEmpty {
+            FeedStatusLine(text: "Nothing else today.")
+        }
+        if let day = feed.nextDay {
+            // Space, not a divider, sets the next day apart.
+            Text(day.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .homeZoneInset()
+                .padding(.top, Spacing.medium)
+                .padding(.bottom, Spacing.tight)
+            ForEach(day.events) { event in
+                FeedEventRow(event: event, muted: true, calendar: calendar, onLink: onLink)
+            }
+        }
+    }
+
+    /// "Due today: Q1 budget, Release notes" or "Overdue: …"; nil for none.
+    static func dueLine(_ due: [FeedDue], overdue: Bool) -> String? {
+        let titles = due.filter { $0.overdue == overdue }.map(\.title)
+        guard !titles.isEmpty else { return nil }
+        return (overdue ? "Overdue: " : "Due today: ") + titles.joined(separator: ", ")
+    }
+
+    /// One target opens itself; several open Targets.
+    private static func dueLink(_ due: [FeedDue]) -> HomeLink {
+        due.count == 1 ? due[0].link : .targets
+    }
+}
+
+/// "— Due today: …": the targets due, under the meetings, in their column.
+private struct FeedDueLine: View {
+    let text: String
+    let onOpen: () -> Void
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: FeedRowMetrics.spacing) {
+                Text("—")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: FeedRowMetrics.time, alignment: .leading)
+                Text(text)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .kitRow(isSelected: false)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -159,22 +362,14 @@ enum FeedTime {
     }
 }
 
-/// The zone's one-line states: "Nothing else today." or a failed source.
+/// The zone's one-line states: "Nothing else today.", "No meetings today.".
 private struct FeedStatusLine: View {
-    enum Icon { case failed }
-
     let text: String
-    let icon: Icon?
 
     var body: some View {
-        HStack(spacing: Spacing.regular) {
-            if icon == .failed {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(Tone.warning).accessibilityHidden(true)
-            }
-            Text(text)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.leading, FeedRowMetrics.textInset)
+        Text(text)
+            .foregroundStyle(.secondary)
+            .padding(.leading, FeedRowMetrics.textInset)
         .padding(.vertical, Spacing.compact)
     }
 }

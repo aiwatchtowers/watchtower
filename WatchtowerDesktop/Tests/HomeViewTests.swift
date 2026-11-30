@@ -3,6 +3,7 @@ import SwiftUI
 import Observation
 import ViewInspector
 import GRDB
+import WatchtowerInterface
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 @testable import WatchtowerDesktop
@@ -39,7 +40,7 @@ final class HomeViewTests: XCTestCase {
     ) -> HomeSnapshot {
         HomeSnapshot(
             gettingReady: zone, firstSync: firstSync,
-            feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current, hidden: []),
+            feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current),
             workbench: workbench, coach: coach, workbenchFailed: workbenchFailed,
             links: links, linksFailed: linksFailed, numbers: numbers)
     }
@@ -383,7 +384,8 @@ final class HomeViewTests: XCTestCase {
         let header = try XCTUnwrap(all.firstIndex(of: "Coach suggests · Session instructions · all workbenches"))
         XCTAssertLessThan(rate, header)
         XCTAssertEqual(Array(all[(header + 1)...].prefix(6)),
-                       ["Specs have no Non-goals", "+ Line 1.", "Open in Analytics", "Decline", "Accept", "Stuck? Press "])
+                       ["Specs have no Non-goals", "+ Line 1.", "Open in Analytics", "Decline", "Accept", "Watchman"],
+                       "the coach row ends the Workbench tile; the Watchman tile follows")
         try view.inspect().find(button: "Open in Analytics").tap()
         XCTAssertEqual(opened, [2])
         try view.inspect().find(button: "Accept").tap()
@@ -448,16 +450,15 @@ final class HomeViewTests: XCTestCase {
         HomeLinkRow(kind: .digests, title: "Digests", status: nil, highlighted: false, link: .feature(.digests))
     ]
 
-    func testNoLinksHidesZone() throws {
-        XCTAssertFalse(try texts(makeContent(viewSnapshot())).contains("Links"))
+    func testNoLinksHidesTheLine() throws {
+        XCTAssertFalse(try texts(makeContent(viewSnapshot())).contains("Briefing"))
     }
 
     func testLinksRowsInOrderAndOpen() throws {
         var tapped: [HomeLink] = []
         let view = makeContent(viewSnapshot(links: Self.links)) { tapped.append($0) }
-        let all = try texts(view)
-        let order = ["Links", "Briefing", "ready 08:12", "Catch-Up", "new recap", "Day plan", "2 of 6 done", "Digests"]
-        XCTAssertEqual(Array(all.filter(order.contains).prefix(order.count)), order)
+        let order = ["Briefing", "Catch-Up", "Day plan", "Digests"]
+        XCTAssertEqual(try texts(view).filter(order.contains), order)
         try view.inspect().find(button: "Catch-Up").tap()
         try view.inspect().find(button: "Day plan").tap()
         XCTAssertEqual(tapped, [.catchUp, .feature(.dayPlan)])
@@ -537,17 +538,22 @@ final class HomeViewTests: XCTestCase {
 
     private static func feed(
         later: [FeedEvent] = [],
+        due: [FeedDue] = [],
         nextDay: FeedDay? = nil,
         failed: Set<FeedSource> = []
     ) -> HomeFeed {
-        HomeFeed(
-            waiting: [], hiddenWaiting: 0, nowLabel: "10:40", ongoing: nil,
-            laterToday: later,
-            nextDay: nextDay, failed: failed)
+        HomeFeed(ongoing: nil, laterToday: later, due: due, nextDay: nextDay, failed: failed)
     }
 
-    private func briefZone(_ feed: HomeFeed, calendar: Calendar = .current) -> HomeBriefZoneView {
-        HomeBriefZoneView(feed: feed, onLink: { _ in }, calendar: calendar)
+    private func briefZone(
+        _ feed: HomeFeed,
+        state: HomeBriefState = HomeBriefState(),
+        calendar: Calendar = .current,
+        onOpenBrief: @escaping (String) -> Void = { _ in },
+        onRetry: @escaping (Set<HomeBriefPart>) -> Void = { _ in }
+    ) -> HomeBriefZoneView {
+        HomeBriefZoneView(
+            feed: feed, state: state, onLink: { _ in }, onOpenBrief: onOpenBrief, onRetry: onRetry, calendar: calendar)
     }
 
     /// The mockup's Inbox (six rows waiting) as Home's Waiting for you reads it.
@@ -667,7 +673,8 @@ final class HomeViewTests: XCTestCase {
         let all = try texts(HomeContent(
             snapshot: snapshot, today: Self.feedNow, onLink: { _ in }, onHideGettingReady: {},
             inbox: HomeWaitingState(waiting: Self.emptyWaiting)))
-        let order = ["Waiting for you", "Daily brief", "Workbench", WatchmanJournalCopy.homeRow(night), "Today in numbers", "Links"]
+        let order = ["Waiting for you", "Daily brief", "Workbench", WatchmanJournalCopy.homeRow(night), "Today in numbers",
+                     "Briefing"]
         XCTAssertEqual(all.filter(order.contains), order)
     }
 
@@ -717,8 +724,7 @@ final class HomeViewTests: XCTestCase {
     func testBriefEmptyAndFailedLines() throws {
         XCTAssertTrue(try texts(briefZone(Self.feed())).contains("Nothing else today."))
         let failed = try texts(briefZone(Self.feed(failed: [.calendar, .targets])))
-        XCTAssertTrue(failed.contains("Couldn't read the calendar — see the log."))
-        XCTAssertTrue(failed.contains("Couldn't read targets — see the log."))
+        XCTAssertEqual(failed.filter { $0 == HomeBriefZoneView.failedLine }.count, 1, "one line for every part")
         XCTAssertFalse(failed.contains("Nothing else today."), "a failed read is never an empty day")
     }
 
@@ -728,6 +734,193 @@ final class HomeViewTests: XCTestCase {
         XCTAssertTrue(all.contains("Monday"))
         XCTAssertTrue(all.contains("Planning"))
         XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("today") && $0 != "Nothing else today." })
+    }
+
+    // MARK: - Brief of the day, tiles, links (Inbox redesign Task 16)
+
+    private static var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
+        return calendar
+    }
+
+    /// `feedNow` is 2027-01-15 08:00 UTC: today's brief card is brief-2027-01-15.
+    private static func briefFeed(attention: [(String, String)] = [
+        ("acme 2.0 release review", "high"), ("Q1 budget", "high"), ("Read the newsletter", "low")
+    ]) throws -> Feed {
+        InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(
+            date: "2027-01-15", dayTitle: "3 meetings · 2 urgent",
+            meetings: [
+                ("Release sync", "2027-01-15T10:00:00Z", "2027-01-15T11:00:00Z"),
+                ("Contractor call", "2027-01-15T13:45:00Z", "2027-01-15T14:30:00Z"),
+                ("1:1 with colleague A", "2027-01-15T13:30:00Z", "2027-01-15T14:00:00Z"),
+                ("Write the release notes", "", "")
+            ],
+            attention: attention)])
+    }
+
+    /// No brief yet: the readiness line, then today's meetings and the
+    /// targets due from the calendar and the targets. A failed read — the
+    /// calendar, the targets or the Inbox — says "Couldn't read today's
+    /// plan." with Retry for exactly the parts that failed, and the day is
+    /// never drawn as empty.
+    func testBriefOfTheDayBeforeBriefAndOnReadFailure() throws {
+        XCTAssertEqual(HomeBriefZoneView.readinessLine(.ready, briefingHour: 8), "Brief at 8:00 AM")
+        XCTAssertEqual(HomeBriefZoneView.readinessLine(.scheduled(.at(hour: 13, tomorrow: false)), briefingHour: 13),
+                       "Brief at 1:00 PM")
+        XCTAssertEqual(HomeBriefZoneView.readinessLine(.scheduled(.nextCycle(minutes: 15)), briefingHour: 8),
+                       "Brief within ~15 min")
+        XCTAssertEqual(HomeBriefZoneView.readinessLine(.off, briefingHour: 8),
+                       "The brief is off — turn it on in Settings → Features.")
+        XCTAssertEqual(HomeBriefZoneView.readinessLine(.preparing(detail: nil), briefingHour: 8), "Brief: Preparing now")
+        XCTAssertNil(HomeBriefZoneView.readinessLine(nil, briefingHour: 8))
+
+        let feed = Self.feed(
+            later: [Self.event("e1", "Release sync", minutes: 120)],
+            due: [FeedDue(id: 1, title: "Q1 budget", overdue: false), FeedDue(id: 2, title: "Old plan", overdue: true)])
+        let before = briefZone(feed, state: HomeBriefState(readiness: "Brief at 8:00 AM"))
+        let all = try texts(before)
+        let order = ["Daily brief", "Brief at 8:00 AM", "Release sync", "Due today: Q1 budget", "Overdue: Old plan"]
+        XCTAssertEqual(all.filter(order.contains), order)
+        XCTAssertFalse(all.contains("Nothing else today."))
+        XCTAssertThrowsError(try before.inspect().find(button: "Whole brief ›"), "no brief yet")
+        XCTAssertThrowsError(try before.inspect().find(text: HomeBriefZoneView.failedLine))
+
+        // The calendar read failed: said once, Retry re-reads the calendar; never an empty day.
+        var retried: [Set<HomeBriefPart>] = []
+        let calendarFailed = briefZone(
+            Self.feed(failed: [.calendar]), state: HomeBriefState(readiness: "Brief at 8:00 AM")) { _ in } onRetry: {
+                retried.append($0)
+            }
+        let failedTexts = try texts(calendarFailed)
+        XCTAssertTrue(failedTexts.contains(HomeBriefZoneView.failedLine))
+        XCTAssertFalse(failedTexts.contains("Nothing else today."))
+        try calendarFailed.inspect().find(button: "Retry").tap()
+        XCTAssertEqual(retried, [[.calendar]])
+
+        // The Inbox read failed before any brief: Retry re-reads the Inbox (with the targets that failed too).
+        let inboxFailed = briefZone(
+            Self.feed(failed: [.targets]), state: HomeBriefState(briefFailed: true)) { _ in } onRetry: {
+                retried.append($0)
+            }
+        XCTAssertFalse(try texts(inboxFailed).contains("Nothing else today."))
+        try inboxFailed.inspect().find(button: "Retry").tap()
+        XCTAssertEqual(retried.last, [.brief, .targets])
+
+        // With today's brief, a failed calendar read is not the brief's: no error line.
+        let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: try Self.briefFeed(), now: Self.feedNow, calendar: Self.utc))
+        let withBrief = briefZone(Self.feed(failed: [.calendar]), state: HomeBriefState(brief: brief))
+        XCTAssertThrowsError(try withBrief.inspect().find(text: HomeBriefZoneView.failedLine))
+        XCTAssertEqual(HomeBriefZoneView.failedParts(Self.feed(failed: [.calendar]), HomeBriefState(brief: brief)), [])
+    }
+
+    /// Today's brief: Go's day title, the meetings with their times in the
+    /// calendar's zone (a meeting that starts before an earlier one ends is a
+    /// conflict), what is urgent, and Whole brief ›, which opens the Inbox on
+    /// the brief card (Home's `openFromHome`, an owner open that marks it read).
+    func testWholeBriefOpensTheInboxOnTheBrief() throws {
+        let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: try Self.briefFeed(), now: Self.feedNow, calendar: Self.utc))
+        XCTAssertEqual(brief.cardID, "brief-2027-01-15")
+        XCTAssertEqual(brief.dayTitle, "3 meetings · 2 urgent")
+        XCTAssertEqual(brief.meetings.map(\.time), ["10:00", "13:30", "13:45"])
+        XCTAssertEqual(brief.meetings.map(\.title), ["Release sync", "1:1 with colleague A", "Contractor call"])
+        XCTAssertEqual(brief.meetings.map(\.conflict), [false, false, true])
+        XCTAssertEqual(brief.urgent, ["acme 2.0 release review", "Q1 budget"])
+
+        var opened: [(String?, Int?)] = []
+        let page = HomeContent(
+            snapshot: HomeSnapshot(gettingReady: .hidden, firstSync: nil, feed: Self.feed()),
+            today: Self.feedNow, calendar: Self.utc, onLink: { _ in }, onHideGettingReady: {},
+            onOpenInbox: { opened.append(($0, $1)) }, brief: HomeBriefState(brief: brief))
+        let all = try texts(page)
+        for text in ["· 3 meetings · 2 urgent", "10:00", "Release sync", "conflict", "Urgent: acme 2.0 release review, Q1 budget"] {
+            XCTAssertTrue(all.contains(text), text)
+        }
+        XCTAssertFalse(all.contains("Nothing else today."))
+        try page.inspect().find(button: "Whole brief ›").tap()
+        XCTAssertEqual(opened.map(\.0), ["brief-2027-01-15"])
+        XCTAssertEqual(opened.map(\.1), [nil])
+
+        // The placeholder (no item, no attention) and another day's card are no brief.
+        let placeholder = InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(
+            date: "2027-01-15", dayTitle: "Your day", meetings: [])])
+        XCTAssertNil(HomeBriefOfTheDay(feed: placeholder, now: Self.feedNow, calendar: Self.utc))
+        let yesterday = InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(
+            date: "2027-01-14", dayTitle: "1 meeting", meetings: [("Sync", "2027-01-14T10:00:00Z", "")])])
+        XCTAssertNil(HomeBriefOfTheDay(feed: yesterday, now: Self.feedNow, calendar: Self.utc))
+    }
+
+    /// The three tiles take equal shares and one row height, the tallest's,
+    /// and each is at least `HomeTile.minHeight` tall however little it holds.
+    func testTilesShareOneHeight() throws {
+        let layout = HomeRowsLayout(spacing: 20)
+        let frames = layout.frames(width: 1_020, count: 3) { index, _ in [60, 200, 120][index] }
+        XCTAssertEqual(frames.map(\.height), [200, 200, 200])
+        XCTAssertEqual(frames.map(\.width), [327, 327, 326])
+
+        func height(_ view: some View) -> CGFloat {
+            let host = NSHostingView(rootView: view.frame(width: 320))
+            return host.fittingSize.height
+        }
+        XCTAssertEqual(HomeTile.minHeight, 150)
+        XCTAssertGreaterThanOrEqual(height(WatchmanHomeRow(counts: nil) {}), HomeTile.minHeight)
+        XCTAssertGreaterThanOrEqual(height(NumbersZoneView(numbers: HomeNumbers())), HomeTile.minHeight)
+        XCTAssertGreaterThanOrEqual(
+            height(WorkbenchZoneView(blocks: [], coach: nil, failed: true, onLink: { _ in },
+                                     onDecideCoach: { _, _ in nil }, onOpenCoach: { _ in })),
+            HomeTile.minHeight)
+
+        // Watchman's tile shows on a quiet night too: three tiles, never a gap.
+        let page = makeContent(HomeSnapshot(
+            gettingReady: .hidden, firstSync: nil, feed: Self.feed(), numbers: HomeNumbers()))
+        XCTAssertTrue(try texts(page).contains(WatchmanHomeRow.quietLine))
+    }
+
+    /// Watchman off (on for no workbench): the tile says what it does and
+    /// offers Turn On, which opens Settings → Profile → Watchman; on, it opens
+    /// the journal.
+    func testWatchmanOffShowsTurnOn() throws {
+        var links: [HomeLink] = []
+        let off = makeContent(HomeSnapshot(gettingReady: .hidden, firstSync: nil, feed: Self.feed(), watchmanOff: true)) {
+            links.append($0)
+        }
+        XCTAssertTrue(try texts(off).contains(WatchmanHomeRow.offLine))
+        XCTAssertThrowsError(try off.inspect().find(button: "Journal ›"))
+        try off.inspect().find(button: "Turn On").tap()
+        XCTAssertEqual(links, [.watchmanSettings])
+
+        let night = WatchmanNightCounts(start: Self.feedNow, decided: 4, unsure: 1, waiting: 0)
+        let on = makeContent(HomeSnapshot(gettingReady: .hidden, firstSync: nil, feed: Self.feed(), watchman: night)) {
+            links.append($0)
+        }
+        XCTAssertThrowsError(try on.inspect().find(button: "Turn On"))
+        try on.inspect().find(button: "Journal ›").tap()
+        XCTAssertEqual(links, [.watchmanSettings, .watchmanJournal])
+    }
+
+    /// Links and Learn are one quiet line under the tiles: Briefing · Catch-Up
+    /// · Day plan · Digests · Learn Watchtower, with no zone of their own;
+    /// a link's status is its tooltip.
+    func testLinksAreOneLine() throws {
+        let card = LearnCard(id: "inbox", title: "Title inbox", text: "Text.", area: .communication, level: .basics,
+                             kind: .feature, since: "0.24.0")
+        let learn = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: [card])))
+        let line = LinksZoneView(links: Self.links, failed: false, learn: learn) { _ in }
+        let row = try line.inspect().find(ViewType.HStack.self)
+        let titles = try row.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
+        XCTAssertEqual(titles, ["Briefing", "Catch-Up", "Day plan", "Digests", "Learn Watchtower"])
+        let all = try texts(line)
+        XCTAssertFalse(all.contains("Links"), "no zone title")
+        XCTAssertEqual(try line.inspect().find(button: "Briefing").help().string(), "ready 08:12", "statuses are tooltips")
+        XCTAssertFalse(all.contains("Title inbox"), "no Learn cards on Home")
+
+        let page = HomeContent(
+            snapshot: viewSnapshot(links: Self.links), today: Date(), onLink: { _ in }, onHideGettingReady: {},
+            learn: learn)
+        XCTAssertNoThrow(try page.inspect().find(button: "Learn Watchtower"))
+        XCTAssertThrowsError(try page.inspect().find(button: "See all →"))
+        let withoutLearn = LinksZoneView(links: Self.links, failed: false) { _ in }
+        XCTAssertThrowsError(try withoutLearn.inspect().find(button: "Learn Watchtower"))
     }
 
     // MARK: - Navigation

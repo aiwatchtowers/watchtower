@@ -4,7 +4,7 @@ import WatchtowerCore
 import WatchtowerChatText
 
 extension AppState {
-    /// Starts Home's Learn zone on the open database. The version memory is
+    /// Starts Home's Learn Watchtower on the open database. The version memory is
     /// per workspace (the database's folder), like the seen rows.
     func startLearn(pool: DatabasePool) {
         let workspace = URL(fileURLWithPath: pool.path).deletingLastPathComponent().lastPathComponent
@@ -14,13 +14,11 @@ extension AppState {
         learnCenter.start(pool: pool, newAfter: newAfter)
     }
 
-    /// The Learn zone's actions for `HomeContent`.
+    /// The Learn Watchtower list's actions for `HomeContent`.
     var learnZoneActions: LearnZoneActions {
         LearnZoneActions(
             primary: { [weak self] in self?.pressLearnPrimary($0) },
             gotIt: { [weak self] id in Task { await self?.learnCenter.gotIt(id) } },
-            readMore: { [weak self] in self?.openLearnGuide($0) },
-            ask: { [weak self] in self?.openHelpChat(prefill: $0.askPrompt) },
             showAgain: { [weak self] id in Task { await self?.learnCenter.showAgain(id) } })
     }
 

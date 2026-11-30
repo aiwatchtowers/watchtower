@@ -71,8 +71,7 @@ final class AppState {
     @ObservationIgnored private(set) lazy var homeCenter = HomeCenter(
         readiness: readinessCenter,
         environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
-        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard),
-        performer: AppHomeFeedPerformer(appState: self)
+        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard)
     )
     @ObservationIgnored private(set) lazy var homeInbox = makeHomeInbox() // Waiting for you (`AppState+HomeInbox`)
 
