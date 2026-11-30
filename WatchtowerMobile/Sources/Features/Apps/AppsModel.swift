@@ -9,6 +9,7 @@ struct AppsTile: Equatable {
     let subtitle: String
     let systemImage: String
     let badge: String?
+    let tone: PhoneTone
 }
 
 /// What the Apps tab shows (three tabs spec §3): the next meeting, the same model the Inbox's meeting row shows, and
@@ -28,7 +29,12 @@ struct AppsModel: Equatable {
         calendar: Calendar,
         locale: Locale = .current
     ) {
-        meeting = NextMeetingCardModel(events: events, now: now, calendar: calendar)
+        // Only a meeting that overlaps today (spec §3); the Inbox row keeps its own, unfiltered pick.
+        let today = calendar.dateInterval(of: .day, for: now)
+        let todays = events.filter { event in
+            today.map { event.startDate < $0.end && event.endDate > $0.start } ?? true
+        }
+        meeting = NextMeetingCardModel(events: todays, now: now, calendar: calendar)
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
@@ -38,19 +44,20 @@ struct AppsModel: Equatable {
             "\(formatter.string(from: $0.meetingEvent.start)) – \(formatter.string(from: $0.meetingEvent.end))"
         }
 
-        let next = NextMeetingCardModel.pick(events, now: now).flatMap { event in
-            calendar.isDate(event.startDate, inSameDayAs: now) ? event : nil
-        }
+        // The earliest event that starts later today: not the running one, not one that began yesterday.
+        let next = events
+            .filter { !$0.isAllDay && $0.startDate > now && calendar.isDate($0.startDate, inSameDayAs: now) }
+            .min { $0.startDate != $1.startDate ? $0.startDate < $1.startDate : $0.id < $1.id }
         let calendarSubtitle = next.map { "Next: \($0.title), \(formatter.string(from: $0.startDate))" } ?? "No more events today"
         let newCount = RecordingsListModel.newCount(transcripts: transcripts, seen: seen)
         tiles = [
-            AppsTile(route: .calendar, title: "Calendar", subtitle: calendarSubtitle, systemImage: "calendar", badge: nil),
+            AppsTile(route: .calendar, title: "Calendar", subtitle: calendarSubtitle, systemImage: "calendar", badge: nil, tone: .red),
             AppsTile(
                 route: .recordings, title: "Recordings", subtitle: "Recaps and voice notes", systemImage: "waveform",
-                badge: newCount > 0 ? "\(newCount) new" : nil
+                badge: newCount > 0 ? "\(newCount) new" : nil, tone: .purple
             ),
-            AppsTile(route: .macs, title: "Towers", subtitle: "\(linkedCount) linked", systemImage: "laptopcomputer", badge: nil),
-            AppsTile(route: .settings, title: "Settings", subtitle: "Relay, diagnostics", systemImage: "gearshape", badge: nil)
+            AppsTile(route: .macs, title: "Towers", subtitle: "\(linkedCount) linked", systemImage: "laptopcomputer", badge: nil, tone: .green),
+            AppsTile(route: .settings, title: "Settings", subtitle: "Relay, diagnostics", systemImage: "gearshape", badge: nil, tone: .secondary)
         ]
     }
 }

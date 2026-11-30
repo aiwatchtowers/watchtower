@@ -70,7 +70,7 @@ struct AppsView: View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             Image(systemName: tile.systemImage)
                 .font(.title)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(tile.tone.color)
             Spacer(minLength: 0)
             Text(tile.title).font(TypeScale.rowEmphasis)
             Text(tile.subtitle).font(TypeScale.meta).foregroundStyle(.secondary).lineLimit(2)

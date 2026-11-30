@@ -49,6 +49,7 @@ final class AppsViewTests: XCTestCase {
         XCTAssertEqual(tiles.map(\.route), [.calendar, .recordings, .macs, .settings])
         XCTAssertEqual(tiles.map(\.title), ["Calendar", "Recordings", "Towers", "Settings"])
         XCTAssertEqual(tiles.map(\.systemImage), ["calendar", "waveform", "laptopcomputer", "gearshape"])
+        XCTAssertEqual(tiles.map(\.tone), [.red, .purple, .green, .secondary])
     }
 
     func testCalendarSubtitleNamesTheNextEvent() {
@@ -84,5 +85,28 @@ final class AppsViewTests: XCTestCase {
         XCTAssertTrue(card.showsRecord)
         XCTAssertEqual(apps.meetingRange, "08:08 – 08:38")
         XCTAssertNil(model().meeting)
+    }
+
+    func testCalendarSubtitleSkipsTheRunningMeeting() {
+        let running = event("Running", at: now.addingTimeInterval(-15 * 60), minutes: 60)
+        let later = event("Later", at: now.addingTimeInterval(90 * 60))
+        XCTAssertEqual(model(events: [running, later]).tiles[0].subtitle, "Next: Later, 09:30")
+        XCTAssertEqual(model(events: [running]).tiles[0].subtitle, "No more events today")
+        let overnight = event("Overnight", at: now.addingTimeInterval(-20 * 3_600), minutes: 24 * 60)
+        let eleven = event("Eleven", at: now.addingTimeInterval(3 * 3_600))
+        XCTAssertEqual(model(events: [overnight, eleven]).tiles[0].subtitle, "Next: Eleven, 11:00")
+    }
+
+    func testTheCardIsOnlyForAMeetingOverlappingToday() throws {
+        let tomorrow = event("Tomorrow", at: now.addingTimeInterval(30 * 3_600))
+        XCTAssertNil(model(events: [tomorrow]).meeting)
+        let today = event("Today", at: now.addingTimeInterval(3 * 3_600))
+        let card = try XCTUnwrap(model(events: [tomorrow, today]).meeting)
+        XCTAssertEqual(card, NextMeetingCardModel(events: [today], now: now, calendar: calendar))
+    }
+
+    func testRecordIsHiddenFarFromTheStart() throws {
+        let card = try XCTUnwrap(model(events: [event("Far", at: now.addingTimeInterval(20 * 60))]).meeting)
+        XCTAssertFalse(card.showsRecord)
     }
 }
