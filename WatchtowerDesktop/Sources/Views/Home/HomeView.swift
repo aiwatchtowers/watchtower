@@ -25,7 +25,7 @@ struct HomeView: View {
                 inbox: appState.homeInbox.state(now: context.date),
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
                 onOpenInbox: { appState.openInboxFromHome(cardID: $0, replyTo: $1) },
-                onRetryInbox: { Task { await appState.homeInbox.refresh() } },
+                onRetryInbox: { Task { await appState.homeInbox.retry() } },
                 brief: HomeBriefState(
                     brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
                     briefFailed: appState.homeInbox.readFailed,

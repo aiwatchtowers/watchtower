@@ -16,12 +16,11 @@ struct HomeWaitingModel: Equatable {
     /// The waiting rows past the five shown ("N more ›").
     let more: Int
 
-    /// `records` are the proposals of the approval cards (`approvalIDs`),
-    /// read from the database: the Inbox's approve gate reads them.
+    /// `records` are the proposals of the shown approval rows
+    /// (`shownApprovalIDs`), read from the database: the Inbox's approve
+    /// gate reads them.
     init(feed: Feed, records: [Int64: AgentAction], now: Date, timeZone: TimeZone = .current) {
-        let list = InboxListModel(feed: feed, filter: .all, platform: .mac, hidden: InboxHiddenRows(), now: now,
-                                  timeZone: timeZone)
-        let group = list.groups.first { $0.group == .waiting }
+        let group = Self.waitingGroup(feed, now: now, timeZone: timeZone)
         let entries = group?.entries ?? []
         rows = entries.prefix(Self.rowsShown).map { entry in
             let card = feed.cards.first { $0.id == entry.cardID }
@@ -33,9 +32,19 @@ struct HomeWaitingModel: Equatable {
         more = entries.count + folded - rows.count
     }
 
-    /// The proposals the approve gate needs: each waiting approval card's.
-    static func approvalIDs(_ feed: Feed) -> [Int64] {
-        feed.cards.filter { InboxCardClass($0) == .approval }.compactMap(InboxRowActions.actionID)
+    /// The proposals the approve gate needs: those of the approval rows
+    /// among the five shown.
+    static func shownApprovalIDs(_ feed: Feed, now: Date, timeZone: TimeZone = .current) -> [Int64] {
+        let entries = waitingGroup(feed, now: now, timeZone: timeZone)?.entries.prefix(rowsShown) ?? []
+        return entries.compactMap { entry in
+            feed.cards.first { $0.id == entry.cardID && InboxCardClass($0) == .approval }.flatMap(InboxRowActions.actionID)
+        }
+    }
+
+    /// Task 6's waiting group under All.
+    private static func waitingGroup(_ feed: Feed, now: Date, timeZone: TimeZone) -> InboxListGroup? {
+        InboxListModel(feed: feed, filter: .all, platform: .mac, hidden: InboxHiddenRows(), now: now, timeZone: timeZone)
+            .groups.first { $0.group == .waiting }
     }
 
     /// A row's one button, as the Inbox's own row offers it:
@@ -53,13 +62,10 @@ struct HomeWaitingModel: Equatable {
         case .approval:
             guard let id = InboxRowActions.actionID(card),
                   let digest = InboxRowActions.approveDigest(entry, card: card, record: record) else { return .review }
-            return .act(label: "Approve", ActRequest(
-                requestID: "", target: "a\(id)", verb: .approval,
-                params: ActParams(approvalVerb: .approve, argsSHA256: digest)))
+            return .approve(id: id, digest: digest)
         case .reminder where entry.refKey == nil:
             guard let id = ActionStripViewModel.reminderID(card) else { return .review }
-            return .act(label: "Done", ActRequest(
-                requestID: "", target: "r\(id)", verb: .ref, params: ActParams(refKind: .reminder, refID: id, refVerb: .done)))
+            return .reminderDone(id: id)
         case .reminder, .other:
             break
         }
@@ -70,7 +76,7 @@ struct HomeWaitingModel: Equatable {
         if facts.kind == .inboxItem, model.canReply, !facts.replyWaiting { return .reply(itemID: Int(facts.id)) }
         guard let first = InboxRowActions.threadPresses(model).first,
               let request = entry.refRequest(first.verb, requestID: "") else { return .review }
-        return .act(label: first.label, request)
+        return .ref(label: first.label, request)
     }
 }
 
@@ -84,8 +90,12 @@ struct HomeWaitingRow: Equatable, Identifiable {
 
 /// What a Home row's button does.
 enum HomeWaitingPress: Equatable {
-    /// An `inbox.act` Home sends itself (its request id is the writer's).
-    case act(label: String, ActRequest)
+    /// Approve at the digest the feed showed.
+    case approve(id: Int64, digest: String)
+    /// Done on a reminder.
+    case reminderDone(id: Int64)
+    /// A thread row's own press on its ref (P3b); its request id is the writer's.
+    case ref(label: String, ActRequest)
     /// Opens the card in the Inbox.
     case review
     /// Opens the Inbox on the row with its inline Reply composer.
@@ -93,9 +103,26 @@ enum HomeWaitingPress: Equatable {
 
     var label: String {
         switch self {
-        case let .act(label, _): label
+        case .approve: "Approve"
+        case .reminderDone: "Done"
+        case let .ref(label, _): label
         case .review: "Review"
         case .reply: "Reply"
+        }
+    }
+
+    /// The `inbox.act` the press is, sent as is when no Inbox view model
+    /// sends it (`HomeInboxSender`); nil for a press that only opens the Inbox.
+    var request: ActRequest? {
+        switch self {
+        case let .approve(id, digest):
+            ActRequest(requestID: "", target: "a\(id)", verb: .approval,
+                       params: ActParams(approvalVerb: .approve, argsSHA256: digest))
+        case let .reminderDone(id):
+            ActRequest(requestID: "", target: "r\(id)", verb: .ref,
+                       params: ActParams(refKind: .reminder, refID: id, refVerb: .done))
+        case let .ref(_, request): request
+        case .review, .reply: nil
         }
     }
 }
@@ -112,7 +139,7 @@ struct HomeWaitingState: Equatable {
 
 struct HomeWaitingZoneView: View {
     let state: HomeWaitingState
-    /// A row's `.act` press (Home's center sends it).
+    /// A row's own press (Home's center sends it).
     let onAct: (HomeWaitingRow) -> Void
     /// The Inbox, on card `cardID` (nil: the Inbox as it is), with item
     /// `replyTo`'s composer open.
@@ -215,7 +242,7 @@ struct HomeWaitingZoneView: View {
     private func button(_ row: HomeWaitingRow, prominent: Bool) -> some View {
         let action = {
             switch row.press {
-            case .act: onAct(row)
+            case .approve, .reminderDone, .ref: onAct(row)
             case .review: onOpen(row.entry.cardID, nil)
             case let .reply(itemID): onOpen(row.entry.cardID, itemID)
             }

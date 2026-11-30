@@ -710,6 +710,12 @@ package final class ActionStripViewModel {
     /// The menu picked a filter: the list shows it, the first waiting row
     /// selected (never marked read). The pick is remembered (`folderKey`).
     package func setListFilter(_ filter: InboxListFilter) {
+        cancelHomeOpen()
+        applyFilter(filter)
+    }
+
+    /// `setListFilter` without cancelling what Home opened (its own settle).
+    private func applyFilter(_ filter: InboxListFilter) {
         // A route's day leaves with `navigate`'s read below.
         openDay = nil
         listFilter = filter
@@ -733,7 +739,10 @@ package final class ActionStripViewModel {
             self.openDay = nil
             feedLoader?.reload()
         }
-        if byOwner { ownerPicks += 1 }
+        if byOwner {
+            ownerPicks += 1
+            cancelHomeOpen()
+        }
         guard let opening = showListEntry(id), byOwner else { return }
         await select(opening)
     }
@@ -746,45 +755,62 @@ package final class ActionStripViewModel {
     package private(set) var pendingReply: Int?
     /// The card Home opened, waiting for a read that lists it.
     @ObservationIgnored private var pendingHomeCard: String?
-    /// `feedRevision` when Home opened it: only a feed read after that says
-    /// the card or item is gone (a feed kept from before may predate it).
-    @ObservationIgnored private var homeOpenRevision = 0
+    /// The loader's answer count at Home's press: only a tower answer after
+    /// it settles the open or says the card is gone (a feed kept from
+    /// before, or replayed after a failed read, may predate the press).
+    @ObservationIgnored private var homeOpenAnswers = 0
+    /// The first settle forces All once (a cold Inbox's first read restores
+    /// the owner's saved filter); a later pick of the owner's stands.
+    @ObservationIgnored private var homeOpenForcedAll = false
+    /// Home's card left the feed: its id stays selected as the owner's pick
+    /// (the pane says it is gone) instead of the first waiting row.
+    @ObservationIgnored private var goneHomeSelection: String?
 
-    /// Home's Review (`replyTo` nil) or a thread row's Reply: the list on
-    /// All, so no folder filter hides the card, then, after the next read
-    /// that holds it, its row selected by the owner and, for a Reply, that
-    /// row's own inline composer open and empty. A card or item a newer
-    /// feed no longer holds leaves nothing pending. The feed is read again
-    /// now; an Inbox with no loader yet decides on its first feed.
-    package func openFromHome(cardID: String, replyTo: Int?) async {
+    /// Home's Review (`replyTo` nil), a thread row's Reply or "N more ›"
+    /// (`cardID` nil): the list on All, so no folder filter hides the card,
+    /// then, after the next tower answer, the card's row selected by the
+    /// owner and, for a Reply, that row's own inline composer open and
+    /// empty. The owner's next filter or row pick, or leaving the Inbox,
+    /// cancels what is still pending.
+    package func openFromHome(cardID: String?, replyTo: Int?) async {
+        clearHomeOpen()
         if listFilter != .all { setListFilter(.all) }
+        guard let cardID else { return }
         pendingHomeCard = cardID
         pendingReply = replyTo
-        homeOpenRevision = feedRevision
+        homeOpenAnswers = feedLoader?.answers ?? 0
+        homeOpenForcedAll = false
         await rereadFeed()
     }
 
-    /// Runs after every records read: lands what Home opened once the feed
-    /// and the records hold it. Before the first feed nothing is decided.
+    /// Runs after every records read: lands what Home opened once a tower
+    /// answer after the press holds it, or says it is gone.
     private func settleHomeOpen() {
-        guard let cardID = pendingHomeCard, let towerFeed else { return }
-        // The first read restores the owner's saved filter: All again.
-        if listFilter != .all { setListFilter(.all) }
-        let rowID: String?
+        guard let cardID = pendingHomeCard, let towerFeed, let feedLoader,
+              feedLoader.answers > homeOpenAnswers else { return }
+        if !homeOpenForcedAll {
+            homeOpenForcedAll = true
+            if listFilter != .all { applyFilter(.all) }
+        }
+        let rowID: String
         if let itemID = pendingReply {
-            guard let facts = refFacts(InboxRef(kind: .inboxItem, id: Int64(itemID))), facts.open,
-                  towerFeed.cards.contains(where: { $0.id == cardID }) else {
-                dropHomeOpenIfGone()
+            let facts = refFacts(InboxRef(kind: .inboxItem, id: Int64(itemID)))
+            guard let facts, facts.open, towerFeed.cards.contains(where: { $0.id == cardID }) else {
+                showGoneHomeCard(cardID)
                 return
             }
             // The feed lists it; its record arrives with the read this feed started.
             guard isOpenRecord(.message(itemID)) else { return }
             rowID = "\(cardID)#\(InboxRefRowModel.key(facts))"
         } else {
-            rowID = listEntries.first { $0.cardID == cardID }?.id
+            guard let row = listEntries.first(where: { $0.cardID == cardID })?.id else {
+                showGoneHomeCard(cardID)
+                return
+            }
+            rowID = row
         }
-        guard let rowID, isListed(entryID: rowID) else {
-            dropHomeOpenIfGone()
+        guard isListed(entryID: rowID) else {
+            showGoneHomeCard(cardID)
             return
         }
         let reply = pendingReply
@@ -796,9 +822,19 @@ package final class ActionStripViewModel {
         if let opening { Task { await select(opening) } }
     }
 
-    /// Not in the feed: gone once a feed read after Home's press says so.
-    private func dropHomeOpenIfGone() {
-        if feedRevision > homeOpenRevision { clearHomeOpen() }
+    /// Home's card is no longer in the feed: its id is selected as the
+    /// owner's pick, so no other card takes the pane.
+    private func showGoneHomeCard(_ cardID: String) {
+        clearHomeOpen()
+        ownerPicks += 1
+        _ = showListEntry(cardID)
+        goneHomeSelection = cardID
+    }
+
+    /// The owner picked a filter or a row, or the Inbox left the screen.
+    private func cancelHomeOpen() {
+        clearHomeOpen()
+        goneHomeSelection = nil
     }
 
     private func clearHomeOpen() {
@@ -812,6 +848,8 @@ package final class ActionStripViewModel {
     /// put in the pane stays there while no row is selected.
     package func autoSelect() {
         guard !routing else { return }
+        // Home's card that left the feed stays the pick (its pane says so).
+        if let gone = goneHomeSelection, selectedEntryID == gone { return }
         if isListed(entryID: selectedEntryID) {
             // Its card's record arrived after the row was selected: show it
             // now (a route's own selection is left as it is).
@@ -1359,6 +1397,7 @@ package final class ActionStripViewModel {
     /// 30 s poll the first time.
     package func setOnScreen(_ onScreen: Bool) {
         if !onScreen { refoldEarlier() }
+        if !onScreen, inboxShown { cancelHomeOpen() }
         if refreshGate.setOnScreen(onScreen) { onScreenRefresh = Task { await refresh() } }
         if onScreen { startPolling() }
         inboxShown = onScreen
