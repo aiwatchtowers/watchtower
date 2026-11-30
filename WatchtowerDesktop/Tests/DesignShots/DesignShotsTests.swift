@@ -289,6 +289,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(MultiFolderShotFixtures.shots)
     }
 
+    /// The workbench terminal session's states (spec 2026-11-27).
+    func testWorkbenchShellShotsRender() throws {
+        try renderShots(WorkbenchShellShotFixtures.shots)
+    }
+
     /// The workbench FILES tree's states (#2017).
     func testFilesSectionShotsRender() throws {
         try renderShots(FilesSectionShotFixtures.shots)
