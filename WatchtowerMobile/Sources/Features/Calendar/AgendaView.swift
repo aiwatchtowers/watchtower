@@ -1,40 +1,31 @@
 import SwiftUI
 import WatchtowerKit
 
-/// The Calendar tab (mockup 7): the week strip (seven days from today, the
+/// The Calendar (mockup 7), an Apps tile pushed on the Apps stack (three tabs spec §3): the week strip (seven days from today, the
 /// selected day filled in the accent colour), the selected day's agenda as
 /// the Desktop's calendar rows (`CalendarRow`: now green, next blue) with the
 /// red now line on today, the current or next meeting with Record and Prep,
 /// and the labelled Recordings button (with a new-recap badge) to the
 /// Recordings list, where a voice note is recorded (#1789: one recording
 /// button on the agenda, none floating over its last events).
-struct AgendaView: View {
+struct AgendaScreen: View {
     @Environment(AppEnvironment.self) private var env
     @State private var selectedDay = Calendar.current.startOfDay(for: Date())
     /// The day the agenda last scrolled for (`AgendaScroll`).
     @State private var scrolledDay: Date?
 
     var body: some View {
-        @Bindable var navigation = env.navigation
-        NavigationStack(path: $navigation.calendarPath) {
-            // The now line moves and past cards grey by the clock alone.
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                content(now: context.date)
-            }
-            .navigationTitle("Calendar")
-            .hubSwitcher()
-            .navigationDestination(for: CalendarRoute.self) { route in
-                switch route {
-                case let .event(id): EventDetailView(eventID: id)
-                case .recordings: RecordingsListView()
-                case let .recap(id): RecapView(transcriptID: id)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { recordingsButton }
-            }
-            .refreshable { await env.refresh(.pull) }
+        // The now line moves and past cards grey by the clock alone. Its pushes land on the Apps stack, which
+        // carries their destinations.
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            content(now: context.date)
         }
+        .navigationTitle("Calendar")
+        .hubSwitcher()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { recordingsButton }
+        }
+        .refreshable { await env.refresh(.pull) }
     }
 
     /// C1: "Recordings" with the waveform, and an accent badge counting new
@@ -45,7 +36,7 @@ struct AgendaView: View {
             seen: env.recordingsSeen.value
         )
         return Button {
-            env.navigation.calendarPath.append(.recordings)
+            env.navigation.appsPath.append(CalendarRoute.recordings)
         } label: {
             // An HStack, not a Label: the toolbar draws a Label icon-only.
             HStack(spacing: Spacing.compact) {
@@ -88,7 +79,7 @@ struct AgendaView: View {
                     ForEach(agenda.rows) { row in
                         switch row {
                         case let .event(card):
-                            AgendaEventRow(card: card, now: now) { env.navigation.calendarPath.append(.event(card.id)) }
+                            AgendaEventRow(card: card, now: now) { env.navigation.appsPath.append(CalendarRoute.event(card.id)) }
                         case let .nowLine(time):
                             NowLineView(time: time)
                         }

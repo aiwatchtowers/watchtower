@@ -21,6 +21,9 @@ final class FetchCadenceWiringTests: XCTestCase {
         let clock: MutableClock
         let remote: RemoteFetchRecorder
         let counter: EnergyCounter
+        /// The demo hub's records, and the defaults holding its seq ceiling, for a later save in the hub's name.
+        let transport: InMemoryCloudTransport
+        let defaults: UserDefaults
     }
 
     /// A booted demo environment whose safety poll waits on its first sleep.
@@ -29,11 +32,13 @@ final class FetchCadenceWiringTests: XCTestCase {
         let clock = MutableClock()
         let remote = RemoteFetchRecorder()
         let counter = EnergyCounter(defaults: try makeDefaults())
+        let transport = InMemoryCloudTransport()
+        let defaults = try makeDefaults()
         let env = try HubSession(
-            transport: InMemoryCloudTransport(),
+            transport: transport,
             replicaPath: try makeReplicaPath(),
             backend: .inMemoryDemo,
-            defaults: try makeDefaults(),
+            defaults: defaults,
             recordingsDirectory: try makeRecordingsDirectory(),
             now: { clock.now },
             remoteFetch: { try await remote.fetch($0) },
@@ -43,7 +48,9 @@ final class FetchCadenceWiringTests: XCTestCase {
         )
         addTeardownBlock { @MainActor in env.stop() }
         try await poll({ env.isLooping && sleeper.waitingCount == 1 }, "the boot did not start the safety poll")
-        return Wired(env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter)
+        return Wired(
+            env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter, transport: transport, defaults: defaults
+        )
     }
 
     // MARK: - Safety poll
@@ -81,6 +88,31 @@ final class FetchCadenceWiringTests: XCTestCase {
             wired.env.setActive(true)
             try await poll { wired.sleeper.waitingCount == 1 }
         }
+    }
+
+    /// The Inbox root's one pull-to-refresh (three tabs spec §2): a single `.pull` fetch brings both Now's records
+    /// (the workbench replica) and the Inbox feed.
+    func testOnePullRefreshesBoth() async throws {
+        let wired = try await makeWired()
+        try await poll({ wired.env.inbox.feed != nil && !wired.env.workbenchReplica.snapshot.workbenches.isEmpty }, "the demo seed landed")
+        let workbenches = wired.env.workbenchReplica.snapshot.workbenches.count
+        let fetches = wired.remote.depths.count
+        let now = Date()
+        let card = DemoSeed.Inbox.card("pulled-card", DemoSeed.Inbox.rootID, .artifact, "Pulled card", source: "Slack", at: now)
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: now))
+        try await hub.save([
+            try DemoSeed.record(kind: .workbench, id: 98, json: DemoSeed.JSON.workbench(98), modifiedAt: now),
+            CloudRecordFactory.record(for: SliceRecord(kind: .inboxCard, id: card.id, modifiedAt: now, payload: try JSONEncoder().encode(card)))
+        ])
+
+        _ = await wired.env.refresh(.pull)
+
+        XCTAssertEqual(wired.remote.depths.count, fetches + 1, "one pull is one fetch")
+        try await poll({
+            wired.env.workbenchReplica.snapshot.workbenches.count == workbenches + 1
+                && wired.env.inbox.feed?.cards.contains { $0.id == card.id } == true
+        }, "the pull brought both the workbench and the Inbox card")
+        XCTAssertEqual(wired.remote.depths.count, fetches + 1, "nothing fetched again for the Inbox")
     }
 
     // MARK: - Return to the foreground
@@ -454,11 +486,13 @@ final class FetchCadenceWiringTests: XCTestCase {
         let remote = RemoteFetchRecorder()
         remote.holding = true
         let counter = EnergyCounter(defaults: try makeDefaults())
+        let transport = InMemoryCloudTransport()
+        let defaults = try makeDefaults()
         let env = try HubSession(
-            transport: InMemoryCloudTransport(),
+            transport: transport,
             replicaPath: try makeReplicaPath(),
             backend: .inMemoryDemo,
-            defaults: try makeDefaults(),
+            defaults: defaults,
             recordingsDirectory: try makeRecordingsDirectory(),
             startsActive: false,
             uploadRetriesAllowed: false,
@@ -471,7 +505,9 @@ final class FetchCadenceWiringTests: XCTestCase {
             env.stop()
             remote.release()
         }
-        return Wired(env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter)
+        return Wired(
+            env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter, transport: transport, defaults: defaults
+        )
     }
 
     /// Built in the background: no safety poll after the boot or after a

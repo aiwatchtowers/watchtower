@@ -504,7 +504,7 @@ final class AppEnvironment {
     }
 
     /// The recorder's "See recordings": closes the finished recorder and
-    /// opens the Recordings list on the Calendar tab, of the hub the
+    /// opens the Recordings list on the Apps tab, of the hub the
     /// recording is for: a capture made for another Mac puts that Mac on
     /// screen first, as its list is the one that holds it.
     func showRecordings() {

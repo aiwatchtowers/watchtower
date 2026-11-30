@@ -200,8 +200,8 @@ protocol LinkHost: AnyObject {
     /// The removal check's first look at `hubID` (#64), kept on its row.
     func setGrantMissingSince(_ date: Date?, hubID: String)
     func requestNotificationPermission() async
-    /// Selects the Now tab.
-    func openNow()
+    /// Selects the Inbox tab.
+    func openInbox()
 }
 
 /// One read of this phone's keybox (`LinkHost.serverKeybox`, `LinkHost.fetchKeybox`): what the source holds, or
