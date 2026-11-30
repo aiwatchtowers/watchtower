@@ -14,12 +14,12 @@ The owner set up a company and then tried to bring a second Mac in. What went wr
 
 ## 1. Invite colleagues (#2184)
 
-A stored, non-forced company card gets **Invite colleagues**. It opens a sheet with:
+Every stored company card (an MDM-forced one included: the invitation is only the same values the card already holds) gets **Invite colleagues**. It opens the company's **Invite** page in the Connections detail panel — a page, not a sheet, per the style guide's "Panels, not pop-ups" (the wizard already lives there the same way, `AppState.selectedConnection`). The page:
 
 - **Invitation** — a ready-to-send message, with **Copy**:
   ```
   Connect Watchtower to <Company>:
-  1. No Watchtower yet? Download it: <release page>
+  1. No Watchtower yet? Download it: https://github.com/aiwatchtowers/watchtower/releases/latest
   2. Open Watchtower, then open this link: <connect link>
   3. If the link does not open: in Watchtower, Connections → Connect with a company code, paste:
   <code>
@@ -28,13 +28,39 @@ A stored, non-forced company card gets **Invite colleagues**. It opens a sheet w
 - **Connect link**, **Connect code** — each with **Copy** (the same rows as Publish's, `WizardValueRow`).
 - **Configuration profile for IT** — **Save…** (`company profile --slug`, as Publish does).
 
+The download line is `slackapp.ReleasePage`, the constant the About text already uses (build-independent, always set), so it cannot be missing.
+
+Mockup (the page in the Connections detail panel, design-kit components only):
+
+```
+┌ Invite colleagues to Acme ───────────────────────────────┐
+│ Send this to colleagues in Slack or by mail. Anyone with │
+│ it connects Acme's apps; it holds no one's sign-in.      │
+│                                                          │
+│ Invitation                                               │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ Connect Watchtower to Acme:                          │ │
+│ │ 1. No Watchtower yet? Download it: https://github…   │ │
+│ │ 2. Open Watchtower, then open this link: http://12…  │ │
+│ │ 3. If the link does not open: … paste: eyJ2Ijox…     │ │
+│ │ Watchtower's app in Slack: slack://app?team=T…       │ │
+│ └──────────────────────────────────────────────────────┘ │
+│                                       [Copy invitation]  │  ← kitPrimary
+│ Connect link   http://127.0.0.1:18551/comp…     [Copy]   │
+│ Connect code   eyJ2IjoxLCJjb21wYW55Ijoi…        [Copy]   │
+│ Configuration profile for IT  Acme-Watchtower…  [Save…]  │
+└──────────────────────────────────────────────────────────┘
+```
+
+The page is registered in `DesignShotCatalog` on fixture data (`acme`, `example.com`) — wide and narrow frames, light and dark — and the shots are committed to `docs/design/mockups/company-connections-fixes/` and looked at (`make desktop-shots`) before the task's review.
+
 Go: `company share --slug S --json` → `{slug, company, link, code, invitation, slack_app_link}` (`slack_app_link` empty when unknown). It reads the stored bundle (`Store.Get`), `companybundle.Encode`s it, builds the link (`company.ConnectLink`) and the text (`company.Invitation`). Read-only: no file, row or lock written. The Publish page's values come from the same `company.Invitation` (the page gains the invitation row), so the two never drift.
 
-Not shown for a forced (MDM) company — colleagues there get it from IT — and not for a personal bundle (no card).
+A personal bundle has no card, so no **Invite**. `company share --slug` of the forced company encodes the forced wire as delivered.
 
-**Failure modes.** No such slug / damaged file → the sheet shows the CLI's error line and **Try again**; nothing else changes. A company file replaced between open and copy → the sheet shows what it read at open (re-opened, it reads again). No writers: the command and the sheet only read.
+**Failure modes.** No such slug / damaged file → the page shows the CLI's error line and **Try again**; nothing else changes. A company file replaced between open and copy → the page shows what it read at open (re-opened, it reads again). No writers: the command and the sheet only read.
 
-**Tests.** Go: `TestCompanyShare_StoredCompany` (link/code round-trip through `companybundle.Parse`), `_UnknownSlug`, `_ForcedRefused`, `_SlackAppLinkOnlyWhenKnown`, `TestInvitation_Golden` (fixture `internal/company/testdata/invitation.txt`). Swift: `CompanyInviteModelTests` (load, error, copy values), `CompaniesZone` presentation test that the action shows on stored cards only; `cmd/audit_cli_test.go` lists the verb.
+**Tests.** Go: `TestCompanyShare_StoredCompany` (link/code round-trip through `companybundle.Parse`), `_UnknownSlug`, `_ForcedCompany`, `_SlackAppLinkOnlyWhenKnown`, `TestInvitation_Golden` (fixture `internal/company/testdata/invitation.txt`). Swift: `CompanyInviteModelTests` (load, error, copy values), `CompaniesZone` presentation test that the action shows on stored cards only; `cmd/audit_cli_test.go` lists the verb.
 
 ## 2. One chain for a pasted code (#2508)
 
@@ -44,14 +70,20 @@ The chain code has no path that ends after the first vendor (traced: `CompanyCon
 - `companySlackLogin` refused with `ErrFlowRunning` (a Slack connect flow from the Slack pane still open);
 - the step failed and the failure line was easy to miss, and the only way back the UI offers is **Paste a company code** (`CompanyConnectionsPresentation.swift` row action `.pasteCode` for a tied Slack row in error).
 
-**Work.** First a failing test that reproduces it end to end through `slack connect serve` with the real Slack step against a fake Slack (the serve tests today fake every non-Slack vendor and never start with an existing row): paste a Slack+Google bundle on a workspace holding a `purged` and a `removed` row of the same team → expect Slack and Google both `connected`, one `company_done`. Then fix what it shows. Independently of the cause:
+**Work — every candidate gets an explicit fix and its own test, whether or not the first end-to-end test fails** (the owner's run cannot be replayed, so no single test is allowed to decide the fix):
+
+- **Old rows of the same team.** The chain's Slack step re-binds an existing row of the team whatever its status — `removed`, `purged`, `revoked`, `error` — and the write brings it back to `ok` (`writeConnectedAccount`; SLACK-01's data stays). `refuseLoginDuringPurge` still refuses only while a purge is *running* (its data is half-deleted); that refusal's message names the wait ("Slack data of <workspace> is being deleted; try again in a minute") and the step offers **Try again**. Several rows of one team: the newest non-removed one, else the newest removed one (`liveSlackAccountForTeam` + a removed fallback).
+- **A Slack pane flow still waiting.** The owner pressed **Connect** on the chain, the later press: the chain's step cancels a Slack flow that waits on its browser callback (`reg.Cancel`) and takes the sign-in; the pane shows its cancelled line. A flow already past its callback (writing) is left to finish and the step waits for it, then signs in.
+- **A team mismatch** (the person signs in to another workspace in the browser): the step fails with "You signed in to <other>; Acme's Slack is <team>" and **Try again**.
+
+The end-to-end test through `slack connect serve` with the real Slack step against a fake Slack (the serve tests today fake every non-Slack vendor and never start with an existing row) runs each case: paste a Slack+Google bundle → Slack and Google both `connected`, one `company_done`, one paste. Acceptance for #2508: those tests pass. Also:
 
 - a failed vendor's line in the chain sheet keeps Slack's message and a **Try again** that re-runs only that vendor (`company_connect` with that vendor — no second paste);
 - a tied row of a company whose bundle still has the vendor shows **Re-login** (a one-vendor chain), not **Paste a company code**; **Paste a company code** stays only for a vendor the bundle no longer has.
 
 **Failure modes.** Try again while the chain still runs → refused `busy` as today (the button is disabled while `running`). The listener dies mid-retry → `childEnded` fails the row as today. Writers of the Slack row: the chain's `writeConnectedAccount` and a parallel Slack pane connect; the slackconnect registry admits one flow (`ErrFlowRunning`), so the second is refused, never two writes.
 
-**Tests.** Go: `TestCompanyChainServe_ExistingPurgedRowSameTeam`, `TestCompanyChainServe_RetryOneVendor`. Swift: `CompanyConnectFlowModelTests.testPasteRunsSlackThenGoogleToDone`, `.testRetryFailedVendorOnly`; `CompanyConnectionsPresentationTests` — tied Slack row in error with the vendor still in the bundle → `.relogin`.
+**Tests.** Go: `TestCompanyChainServe_ExistingRowSameTeam` (table: removed, purged, revoked, error → one paste connects Slack and Google, the row id is kept), `_PurgeRunningRefusesThenRetry`, `_PaneFlowWaitingIsTakenOver`, `_TeamMismatchMessage`, `TestCompanyChainServe_RetryOneVendor`. Swift: `CompanyConnectFlowModelTests.testPasteRunsSlackThenGoogleToDone`, `.testRetryFailedVendorOnly`; `CompanyConnectionsPresentationTests` — tied Slack row in error with the vendor still in the bundle → `.relogin`.
 
 ## 3. Telling a colleague where things are (#2510)
 
@@ -65,24 +97,24 @@ Copy only; strings in `CompanyConnectionsPresentation`. User guide `docs/guide/s
 
 `company publish` writes (`company.AboutText`, `internal/company/about.go`): "Watchtower for <Company> — connect: <link>", then "Connect code: <code> — paste it in Watchtower → Connections → Connect with a company code if the link does not open.", then the download line, then the fixed scope and AI paragraphs. Over Slack's 4,000-character `long_description` cap the download line goes first, then the code; the link line is never cut. With a typical bundle (wire ≈ 1,000 characters: link + code + ~900 characters of paragraphs ≈ 3,000) everything fits; only a bundle near the 3,000-character wire cap loses the code line. The ids in the text come from the same packed bundle as the link (`packCompanyBundle` → `Encode`), so they cannot disagree with what the colleague connects.
 
-Open: whether Slack makes `http://127.0.0.1:…` clickable on About (spike S1.2) cannot be read from code. With the code line beside it and the invitation (§1) carrying both, an unclickable link no longer blocks anyone, so S1.2 stops being a blocker; `aboutLeadsWithCode` stays false. No code change; #2511 closes with this section.
+Open: whether Slack makes `http://127.0.0.1:…` clickable on About (spike S1.2) cannot be read from code, and the owner asked for a code-only judgement (ask #1978). The order stays link first (`aboutLeadsWithCode` false): a clickable link is one click; an unclickable one still shows the code line right under it with where to paste it, and the invitation (§1) carries both. Flipping the order would bury the one-click path to fix a case the code line already covers. S1.2 stays open in the parent note as a live check for whoever next has the Slack app at hand; it no longer blocks anything. No code change; #2511 closes with this section.
 
 ## 5. Removed Slack accounts leave the list (#2509)
 
 Decision (ask #1977): hide them, as Linear does (`LinearAccount` filters `status == "removed"`).
 
-- `SlackAccountQueries.fetchAll` stays raw (other readers — sync status, namespaced mentions — need every row); the Slack list the Connections detail and the company groups use filters `status != "removed"` (`SlackAccountsViewModel` load). A `purged` row stays listed for its Re-login, as `SlackAccount.isGone`'s doc says (ask #491); its **Remove** soft-removes it and it then disappears.
-- Data: unchanged — SLACK-01 (remove keeps the data) holds; only the list hides the row. Re-adding the same workspace re-binds the removed row as today (`writeConnectedAccount`), and it shows again.
+- `SlackAccountQueries.fetchAll` stays raw (other readers — sync status, namespaced mentions — need every row); the Slack list the Connections detail and the company groups use drops every gone row, `removed` **and** `purged` (`SlackAccount.isGone`, `SlackAccountsViewModel` load). A purged row is a removed or dead account whose data is already deleted — the owner's leftover row is exactly that, and keeping it listed is the complaint. Its Re-login is not lost: connecting the same workspace again (Add account, or a company chain, §2) re-binds that row and it shows again. `SlackAccount.isGone`'s doc comment ("stays listed for its Re-login", ask #491) is updated to say the row leaves the list.
+- Data: unchanged — SLACK-01 (remove keeps the data) holds; only the list hides the row.
 
 **Failure modes.** `slack remove` fails → the row stays and the footer shows the error (unchanged). The daemon or another process writes the row between the remove and the re-read → the list shows whatever status the next read finds (the read is the only writer the list follows). Writers of `status`: `slack remove`, a connect/re-bind, the purge; the last commit wins, and the list follows the database.
 
-**Tests.** Swift: `SlackAccountsViewModelTests.testRemovedRowsHidden`, `.testPurgedRowStaysListed`; company groups do not receive a removed Slack row. Go: none (no Go change).
+**Tests.** Swift: `SlackAccountsViewModelTests.testGoneRowsHidden` (removed and purged), `.testRevokedRowStaysListed`; company groups do not receive a removed Slack row. Go: none (no Go change).
 
 ## Guard tests
 
 - SLACK-01 (`docs/inventory/slack-accounts.md`, `TestSlackRemove_*`): untouched — the remove stays soft; §5 is display-only. Will not fail.
 - SLACKFULL-01 (nothing connects without the owner's press): §2's **Try again** and **Re-login** are presses; the chain still starts only from `company_connect`. Will not fail.
-- POLICY-01 (`CompanyBundle` forced): §1 hides **Invite** for a forced company and `company share` refuses it. Will not fail.
+- POLICY-01 (`CompanyBundle` forced): §1 only reads the forced bundle and writes nothing, so the forced company still never gets a stored file. Will not fail.
 - `internal/company/about_test.go` (`TestAboutText_*`): §4 changes nothing. Will not fail.
 - `CompanyConnectionsPresentationTests.testUnconnectedVendorsShowConnect` passes a removed **Linear** row into the card; the card counts it not connected. §5 hides removed Slack rows before the presentation, so this test is unchanged. The test asserting `.pasteCode` for a tied row whose bundle dropped the vendor (`rowStatus` with `noGoogle`) keeps passing; a new case covers the vendor-still-present branch.
 - `cmd/audit_cli_test.go`: gains `company share`.
@@ -92,5 +124,8 @@ Decision (ask #1977): hide them, as Linear does (`LinearAccount` filters `status
 - All five parts at once, in parallel — ask #1977.
 - Removed Slack accounts are hidden, as Linear's — ask #1977.
 - The About text is judged by code, no live Slack check — ask #1978.
-- **Invite colleagues** copies an invitation the admin sends themselves; Watchtower does not post it to a Slack channel (posting needs a channel picker and an approval card for the same result) — conversation (proposal), to confirm in this review.
-- `purged` Slack rows stay listed (their Re-login), only `removed` ones hide — conversation, following ask #491.
+- **Invite colleagues** copies an invitation the admin sends themselves; Watchtower does not post it to a Slack channel. The proposal named a send button; the spec drops it under the owner's standing rule "no extra complexity in designs or user flows" (2026-10-15): a post needs a channel picker and an approval card (`send_slack_message` is an External tool) for the result one paste gives — owner's standing rule; the owner can overrule it in this review.
+- Hidden Slack rows are `removed` and `purged` alike — ask #1977 (the owner's own leftover row is `purged`; hiding only `removed` would leave the complaint standing).
+- The About order stays link first, S1.2 no longer blocks — ask #1978 (judge by code).
+- **Invite** shows for every stored company, MDM-forced included — no new rule: the page shows values the card already holds.
+- Every §2 candidate is fixed explicitly, not only the one a test reproduces — review round 1 of ask #1979.
