@@ -36,7 +36,8 @@ package final class ReportProblemModel: Identifiable {
     package private(set) var notice: Notice = .none
     /// True once Open GitHub Issue was pressed: Cancel shows as Done.
     package private(set) var afterOpen = false
-    /// The last Open built a shortened link: the sheet offers Copy Report.
+    /// The last Open, or a later Copy Link, built a shortened link: the sheet
+    /// offers Copy Report.
     package private(set) var offersCopyReport = false
     /// The last Open could not reach the browser: the sheet offers Copy Link.
     package private(set) var offersCopyLink = false
@@ -206,7 +207,12 @@ package final class ReportProblemModel: Identifiable {
 
     package func copyLink() {
         guard canCopyLink else { return }
-        copied(.link, wrote: writePasteboard(makeLink().url.absoluteString))
+        // Built from the text as edited since Open: when this link carries the
+        // paste placeholder, Copy Report must be offered with it (#2501).
+        let link = makeLink()
+        let wrote = writePasteboard(link.url.absoluteString)
+        if wrote { offersCopyReport = link.shortened }
+        copied(.link, wrote: wrote)
     }
 
     /// A successful save only takes back its own failure notice, returning to
