@@ -27,7 +27,7 @@ struct RecordingsListView: View {
             ))
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { voiceNoteBar }
-        .navigationTitle(RecordingsListModel.screenTitle)
+        .pushedTitle(RecordingsListModel.screenTitle)
         .refreshable { await env.refresh(.pull) }
         .confirmationDialog(
             "Delete this recording?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),

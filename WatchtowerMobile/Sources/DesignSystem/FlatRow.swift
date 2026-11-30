@@ -165,11 +165,15 @@ struct CardRowDivider: View {
     }
 }
 
-/// A section header of a scroll view. Two styles:
+/// A section header of a scroll view. Three styles:
 /// - `caps` (mockups' `.sec`, the Desktop Home's zone titles): the title
-///   uppercased with `Tracking.caps` in the tone, the count trailing.
+///   uppercased with `Tracking.caps` in the tone, the count trailing. Pushed
+///   screens' headers.
 /// - `lane` (mockup 5's board lanes): bold sentence case in primary, the
 ///   count right after it in secondary ("In progress  2").
+/// - `title` (three tabs mockup Headers): a tab root's header, 20 pt bold
+///   sentence case in primary, the count right after it — a badge in the
+///   tone, or secondary digits when the tone is `.secondary`.
 ///
 /// The page pads its content 16; the header adds the mockups' 4 on the
 /// sides (`insets`), 16 above and 8 below. In a system `List`, keep the
@@ -177,9 +181,10 @@ struct CardRowDivider: View {
 ///
 ///     SectionHeader("Waiting for you", count: 3, tone: .waitingForYou)
 ///     SectionHeader("In progress", count: 2, style: .lane)
+///     SectionHeader("Waiting for you", count: 4, tone: .waitingForYou, style: .title)
 struct SectionHeader: View {
     enum Style {
-        case caps, lane
+        case caps, lane, title
     }
 
     static let insets = EdgeInsets(top: Spacing.large, leading: Spacing.small, bottom: Spacing.regular, trailing: Spacing.small)
@@ -207,7 +212,7 @@ struct SectionHeader: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+        HStack(alignment: style == .title ? .center : .firstTextBaseline, spacing: Spacing.regular) {
             Text(Self.displayText(text, style: style))
                 .tracking(style == .caps ? Tracking.caps : 0)
                 .foregroundStyle(style == .caps ? tone.color : Color.primary)
@@ -215,17 +220,29 @@ struct SectionHeader: View {
                 Spacer(minLength: Spacing.regular)
             }
             if let count {
-                Text("\(count)").monospacedDigit().fontWeight(.medium).foregroundStyle(.secondary)
+                if style == .title, tone != .secondary {
+                    CountBadge(count: count, tone: tone)
+                } else {
+                    Text("\(count)").monospacedDigit().fontWeight(.medium).foregroundStyle(.secondary)
+                }
             }
-            if style == .lane {
+            if style != .caps {
                 Spacer(minLength: 0)
             }
         }
-        .font(style == .caps ? TypeScale.capsHeader : TypeScale.laneHeader)
+        .font(font)
         .padding(Self.insets)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.spokenLabel(text, count: count))
         .accessibilityAddTraits(.isHeader)
+    }
+
+    private var font: Font {
+        switch style {
+        case .caps: TypeScale.capsHeader
+        case .lane: TypeScale.laneHeader
+        case .title: TypeScale.titleHeader
+        }
     }
 }

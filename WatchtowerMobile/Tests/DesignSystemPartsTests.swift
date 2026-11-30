@@ -225,6 +225,7 @@ extension DesignSystemTests {
     func testTheSectionHeaderStyles() {
         XCTAssertEqual(SectionHeader.displayText("Waiting for you", style: .caps), "WAITING FOR YOU")
         XCTAssertEqual(SectionHeader.displayText("In progress", style: .lane), "In progress")
+        XCTAssertEqual(SectionHeader.displayText("Waiting for you", style: .title), "Waiting for you", "a tab root's header, not uppercased")
         XCTAssertEqual(SectionHeader.insets.leading, Spacing.small, "the page pads 16; the header adds the mockup's 4")
         XCTAssertEqual(SectionHeader.spokenLabel("In progress", count: 2), "In progress, 2")
     }

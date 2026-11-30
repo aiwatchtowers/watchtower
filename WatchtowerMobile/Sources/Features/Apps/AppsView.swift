@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Apps tab (three tabs spec §3): its own stack, a link per tile — Calendar, Recordings, Towers, Settings — and
+/// The Apps tab (three tabs spec §3): its own stack, the header row (§4), a link per tile — Calendar, Recordings, Towers, Settings — and
 /// every screen they push: the agenda's event and recap, Settings → Towers → a hub.
 struct AppsView: View {
     @Environment(AppEnvironment.self) private var env
@@ -13,7 +13,15 @@ struct AppsView: View {
                     Label(Self.title(of: route), systemImage: Self.systemImage(of: route))
                 }
             }
-            .navigationTitle(RootTabView.Tab.apps.title)
+            // The header row over the content, on the content's background: the content scrolls under it.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    TabHeaderRow(now: context.date, showsFreshness: false)
+                }
+                .padding(.horizontal, Spacing.large)
+                .background(Color(.systemGroupedBackground))
+            }
+            .tabRoot()
             .hubSwitcher()
             .navigationDestination(for: AppsRoute.self) { route in
                 switch route {

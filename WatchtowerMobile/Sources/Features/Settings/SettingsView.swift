@@ -27,7 +27,7 @@ struct SettingsView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
         }
-        .navigationTitle("Settings")
+        .pushedTitle("Settings")
         // A new device id or a new environment (the link flow swaps it)
         // restarts the observation.
         .task(id: ObservationKey(store: ObjectIdentifier(env.store), deviceID: env.linkedDevice?.deviceID)) {

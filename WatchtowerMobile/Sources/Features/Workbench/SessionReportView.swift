@@ -34,8 +34,7 @@ struct SessionReportView: View {
                 )
             }
         }
-        .navigationTitle("Report")
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle("Report")
         .task { await viewModel.opened() }
     }
 

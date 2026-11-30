@@ -20,7 +20,7 @@ struct AgendaScreen: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             content(now: context.date)
         }
-        .navigationTitle("Calendar")
+        .pushedTitle("Calendar")
         .hubSwitcher()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { recordingsButton }
