@@ -21,6 +21,15 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
 
         private enum CodingKeys: String, CodingKey { case name, seed, expect, desktop, steps }
 
+        /// A case with no Go fixture behind it: `expect` served as is.
+        package init(name: String, expect: Feed) {
+            self.name = name
+            seed = []
+            self.expect = expect
+            desktop = true
+            steps = []
+        }
+
         package init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             name = try container.decode(String.self, forKey: .name)
@@ -58,6 +67,8 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         var actRefusal: String?
         var actAnswer = ActResult()
         var feedRequests: [FeedRequest] = []
+        var feedRefusal: String?
+        var dayFeed: Feed?
     }
 
     package let fixture: Case
@@ -71,6 +82,13 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         }
         guard found.desktop else { throw FixtureError.notDesktop(name) }
         fixture = found
+        self.pool = pool
+    }
+
+    /// A tower serving `feed` as is (a hand-built feed, no Go case): its
+    /// reads and acts are recorded like a case's; no step ever lands.
+    package init(serving feed: Feed, pool: DatabasePool) {
+        fixture = Case(name: "serving", expect: feed)
         self.pool = pool
     }
 
@@ -187,6 +205,19 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         set { state.withLock { $0.actAnswer = newValue } }
     }
 
+    /// The sentence every `inbox.feed` read is refused with from now on; nil answers the feed.
+    package var feedRefusal: String? {
+        get { state.withLock { $0.feedRefusal } }
+        set { state.withLock { $0.feedRefusal = newValue } }
+    }
+
+    /// Served instead of the case's feed to a read that names a day (Go
+    /// lists an older day only when asked for it).
+    package var dayFeed: Feed? {
+        get { state.withLock { $0.dayFeed } }
+        set { state.withLock { $0.dayFeed = newValue } }
+    }
+
     /// Awaited before an `inbox.act` is answered (a test holding a press).
     package var actGate: (@Sendable () async -> Void)?
 
@@ -203,6 +234,10 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
                 $0.feedReads += 1
                 $0.feedRequests.append(params ?? FeedRequest())
             }
+            if let sentence = feedRefusal {
+                return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: sentence))
+            }
+            if params?.day != nil, let dayFeed { return try Self.ok(request, dayFeed) }
             return try Self.ok(request, feed)
         case TowerCommand.inboxAct.rawValue:
             let act = request.params.flatMap { try? JSONDecoder().decode(ActRequest.self, from: $0.data) }

@@ -340,16 +340,16 @@ final class InboxReadingPaneTests: XCTestCase {
 
     // MARK: - The header
 
-    /// Learned Rules (INBOX-05) and Assistant Profile open from the root's
-    /// ⋯ in the folder menu, into the reading pane (the strip's ⋯ is gone
-    /// with the filter bar).
+    /// Learned Rules (INBOX-05) and Assistant Profile open from the
+    /// "Inbox ⌄" menu, into the card pane (the strip's ⋯ is gone with the
+    /// filter bar; the folder menu's root ⋯ with the folder column).
     func testRootMenuOffersLearnedRulesAndProfile() async throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
         var opened: [InboxAuxPane] = []
-        let model = InboxFolderMenuModel(dbPool: pool) { FakeCLIRunner() }
-        await model.reload()
-        let sut = InboxFolderMenuColumn(model: model) { opened.append($0) }
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
+        await vm.refresh()
+        let sut = InboxListSwitcherMenu(vm: vm) { opened.append($0) }
 
         try sut.inspect().find(button: "Learned Rules").tap()
         try sut.inspect().find(button: "Assistant Profile").tap()
@@ -376,7 +376,9 @@ final class InboxReadingPaneTests: XCTestCase {
 
         XCTAssertNoThrow(try sut.inspect().find(text: "Inbox"))
         XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
-        for gone in ["All", "Day", "Automations"] {
+        // "Inbox ⌄ All" names the list's filter (Inbox redesign); no filter segments.
+        XCTAssertNoThrow(try sut.inspect().find(InboxListSwitcher.self).find(text: "All"))
+        for gone in ["Day", "Automations"] {
             XCTAssertThrowsError(try sut.inspect().find(button: gone), gone)
         }
         XCTAssertThrowsError(try sut.inspect().find(ViewType.Popover.self))
