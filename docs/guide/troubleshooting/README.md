@@ -39,4 +39,3 @@ The report carries versions, macOS and the chip, the AI provider, the features y
 - **A question, not a problem?** Ask in [Discussions](https://github.com/aiwatchtowers/watchtower/discussions) instead.
 - **The report did not fit in the link:** press **Copy Report** and paste it into **Logs** on GitHub.
 - **From a terminal:** run `watchtower diagnostics` and paste its output into **Logs**.
-- **Your organization's build:** the window offers only **Save Diagnostics…**, which saves the report as a text file to send to your organization's support.
