@@ -575,6 +575,26 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertEqual(appState.companyRowStatus(ref)?.needsAttention, true)
     }
 
+    /// Spec §5: the company groups receive no removed or purged Slack row.
+    func testCompanyGroupsGetNoGoneSlackRow() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO slack_accounts (id, team_name, status, error, enabled, company_slug) VALUES
+                (1, 'acme', 'ok', '', 1, 'acme'),
+                (2, 'acme-old', 'removed', '', 0, 'acme'),
+                (3, 'acme-dead', 'purged', '', 0, 'acme')
+                """)
+        }
+        let (appState, _) = LinearConnectionDetailTests.wired()
+        appState.initSlackAccounts(dbPool: pool)
+        await appState.slackAccountsViewModel?.refreshAsync()
+
+        let slackRefs = appState.companyAccountRefs.filter { $0.vendor == .slack }
+        XCTAssertEqual(slackRefs.map(\.accountID), [1])
+    }
+
     /// Connect… offers only what the policy allows.
     func testConnectMenuHidesBlockedServices() throws {
         let summaries = [
