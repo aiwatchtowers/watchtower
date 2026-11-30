@@ -37,14 +37,21 @@ extension WorkbenchesViewModel {
     /// session off screen is not the context: with only Files showing, the
     /// owner's root wins.
     func shortcutFolder(projectID: Int64) -> NewSessionFolder.Context {
-        let visible = layout(projectID: projectID).visiblePanes.compactMap(WorkspaceLayout.sessionID(ofAny:))
-        let focused = activeSessionID(projectID: projectID).flatMap { visible.contains($0) ? $0 : nil }
-        let session = (focused ?? visible.first).flatMap { id in terminalSessions[projectID]?.first { $0.id == id } }
+        let session = contextSession(projectID: projectID)
         let opened = selectedFolderRoot[projectID].flatMap { benchFolders[projectID]?.folder($0) }
             .flatMap { $0.isRemoved ? nil : folderRoot($0) }
         // A file's root holds while the page's session it was chosen under does.
         let fileRoot = selectedFilesRoot[projectID].flatMap { $0.sessionID == pageSessionID(projectID: projectID) ? $0.root : nil }
         return .shortcut(currentSession: session, selectedRoot: fileRoot ?? opened)
+    }
+
+    /// The page's context session (⌘T's and ⇧⌘T's): the focused session
+    /// whose pane is on screen, else the first one on screen; nil with none.
+    /// Read from the page's current session list.
+    func contextSession(projectID: Int64) -> TerminalSession? {
+        let visible = layout(projectID: projectID).visiblePanes.compactMap(WorkspaceLayout.sessionID(ofAny:))
+        let focused = activeSessionID(projectID: projectID).flatMap { visible.contains($0) ? $0 : nil }
+        return (focused ?? visible.first).flatMap { id in terminalSessions[projectID]?.first { $0.id == id } }
     }
 
     /// The New Session (+) menu's folders for the page's context.
