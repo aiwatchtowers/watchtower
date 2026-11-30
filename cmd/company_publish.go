@@ -105,12 +105,9 @@ type companyPublishDeps struct {
 	api      slackapp.API
 	lockPath string // the Slack app setup lock (slack app create|adopt|link share it)
 	forced   string
-	// buildCompany is the corp build's baked company (BuildCompanyName),
-	// whose name the bridge looks the company up by at every launch.
-	buildCompany string
-	now          time.Time
-	emit         func(slackapp.Step)
-	warn         io.Writer
+	now      time.Time
+	emit     func(slackapp.Step)
+	warn     io.Writer
 }
 
 func runCompanyPublish(cmd *cobra.Command, _ []string) error {
@@ -127,14 +124,13 @@ func runCompanyPublish(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	enc := json.NewEncoder(out)
 	deps := companyPublishDeps{
-		store:        company.NewStore(cfg.WorkspaceDir()),
-		database:     database,
-		api:          slackAppAPI(),
-		lockPath:     filepath.Join(cfg.WorkspaceDir(), slackAppSetupLock),
-		forced:       companyForcedBundle(),
-		buildCompany: BuildCompanyName,
-		now:          companyNow(),
-		warn:         cmd.ErrOrStderr(),
+		store:    company.NewStore(cfg.WorkspaceDir()),
+		database: database,
+		api:      slackAppAPI(),
+		lockPath: filepath.Join(cfg.WorkspaceDir(), slackAppSetupLock),
+		forced:   companyForcedBundle(),
+		now:      companyNow(),
+		warn:     cmd.ErrOrStderr(),
 		emit: func(s slackapp.Step) {
 			if asJSON {
 				_ = enc.Encode(s)
@@ -397,12 +393,8 @@ func storedAs(store company.Store, slug, name string) bool {
 
 // publishRenameRefusal is the early refusal of renaming the company stored
 // under slug from old to name, nil when it may go ahead; SaveRenamed checks
-// the store's part again under the file's lock. The corp build's baked
-// company keeps its name: the bridge finds it by that name at every launch.
+// the store's part again under the file's lock.
 func publishRenameRefusal(deps companyPublishDeps, slug, old, name string) *companyPublishResult {
-	if deps.buildCompany != "" && deps.buildCompany == old {
-		return publishStoreRefusal(deps, company.ErrCompanyForced)
-	}
 	if err := deps.store.CheckRename(slug, old, name, deps.forced); err != nil {
 		return publishStoreRefusal(deps, err)
 	}

@@ -76,7 +76,13 @@ final class UpdateService {
     /// release feed — every public release would silently replace it with
     /// the public build (same signer, so the Team-ID pin would pass).
     /// Instance property so tests can inject a flavor.
-    var buildFlavor: String = CompanyBridgeLaunch.bundleFlavor
+    var buildFlavor: String = UpdateService.bundleFlavor
+
+    /// The build flavor stamped into Info.plist by build-app.sh (absent on
+    /// default builds; "dev" on a dev build).
+    nonisolated static var bundleFlavor: String {
+        (Bundle.main.object(forInfoDictionaryKey: "WTBuildFlavor") as? String) ?? ""
+    }
 
     var channel: UpdateChannel { Self.resolveChannel(flavor: buildFlavor) }
 
