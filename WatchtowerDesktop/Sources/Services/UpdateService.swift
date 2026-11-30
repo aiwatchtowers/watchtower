@@ -1,6 +1,5 @@
 import Foundation
 import AppKit
-import CryptoKit
 import Security
 import WatchtowerCore
 
@@ -23,13 +22,12 @@ final class UpdateService {
         case error(String)
     }
 
-    /// Which feed this build updates from. Resolved from the build flavor and
-    /// the channel keys stamped into Info.plist by build-app.sh. `disabled`
-    /// covers dev builds and flavored builds whose profile carried no channel
-    /// keys — those must fail closed, never fall back to the public feed.
+    /// Which feed this build updates from, resolved from the build flavor.
+    /// Releases are the public build only (the corp build and its gated feed
+    /// are retired, #1988); `disabled` covers the dev build, the only flavored
+    /// one this tree makes, which must never fall back to the public feed.
     enum UpdateChannel: Equatable {
         case publicGitHub
-        case gated(feedURL: URL, clientID: String, clientSecret: String)
         case disabled
     }
 
@@ -59,20 +57,8 @@ final class UpdateService {
 
     // MARK: - Channel Routing & Helpers
 
-    /// `companyMigrated`: the corp build's company bridge has stored its
-    /// company and tied its accounts (`CompanyBridgeLaunch`, #1887 §5) — from
-    /// then on the public build serves the install, so the flavored build
-    /// takes the public feed. Until then it never does.
-    nonisolated static func resolveChannel(
-        flavor: String, feedURL: String?, clientID: String?, clientSecret: String?, companyMigrated: Bool
-    ) -> UpdateChannel {
-        if flavor.isEmpty { return .publicGitHub }
-        if flavor == "dev" { return .disabled }
-        if companyMigrated { return .publicGitHub }
-        guard let feedURL, let url = URL(string: feedURL), url.scheme == "https",
-              let clientID, !clientID.isEmpty,
-              let clientSecret, !clientSecret.isEmpty else { return .disabled }
-        return .gated(feedURL: url, clientID: clientID, clientSecret: clientSecret)
+    nonisolated static func resolveChannel(flavor: String) -> UpdateChannel {
+        flavor.isEmpty ? .publicGitHub : .disabled
     }
 
     /// Release assets are produced by build-app.sh as
@@ -82,85 +68,27 @@ final class UpdateService {
         return "Watchtower-\(version)-arm64.zip"
     }
 
-    /// A manifest for the wrong flavor must never cross over — the zip key
-    /// carries the flavor as a "-<flavor>-" token (build-app.sh naming).
-    nonisolated static func zipKeyMatchesFlavor(_ zipKey: String, flavor: String) -> Bool {
-        zipKey.contains("-\(flavor)-")
-    }
-
-    /// Cloudflare Access answers a rejected service token with a redirect to
-    /// the login page (or 401/403) — surface that as an auth error so a
-    /// revoked token never masquerades as "no updates available".
-    nonisolated static func classifyGatedStatus(_ status: Int) -> GatedChannelError? {
-        if status == 200 { return nil }
-        if (300...399).contains(status) || status == 401 || status == 403 { return .authRejected }
-        return .httpError(status)
-    }
-
-    nonisolated static func sha256Hex(ofFileAt url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
     private static let repo = "aiwatchtowers/watchtower"
 
     /// Build flavor stamped into Info.plist by build-app.sh (WTBuildFlavor;
-    /// absent on default builds). A flavored build carries a different baked-in
-    /// credential set and is distributed out-of-band, so it must never update
-    /// from the public release feed — every public release would silently
-    /// replace it with the default-credential build (same signer, so the
-    /// Team-ID pin would pass). Gated-channel keys route flavored builds to
-    /// their own update feed instead of disabling updates outright. The one
-    /// exception is a corp install the company bridge has migrated
-    /// (`companyMigrated`): its accounts no longer need the baked clients.
+    /// absent on the public build). A flavored build carries a different
+    /// baked-in credential set, so it must never update from the public
+    /// release feed — every public release would silently replace it with
+    /// the public build (same signer, so the Team-ID pin would pass).
     /// Instance property so tests can inject a flavor.
-    var buildFlavor: String = CompanyBridgeLaunch.bundleFlavor
+    var buildFlavor: String = UpdateService.bundleFlavor
 
-    /// Gated-channel keys stamped into Info.plist by build-app.sh (absent on
-    /// default and dev builds). Instance properties so tests can inject them.
-    var updateFeedURL: String? =
-        Bundle.main.object(forInfoDictionaryKey: "WTUpdateFeedURL") as? String
-    var updateClientID: String? =
-        Bundle.main.object(forInfoDictionaryKey: "WTUpdateClientID") as? String
-    var updateClientSecret: String? =
-        Bundle.main.object(forInfoDictionaryKey: "WTUpdateClientSecret") as? String
-
-    /// Whether every workspace carries the company bridge's marker; read only
-    /// for a flavored build, afresh each time (a stat per workspace), so a
-    /// workspace created later gates the feed again. Instance property so
-    /// tests can inject it.
-    var companyMigrated: () -> Bool = { CompanyBridgeLaunch.workspacesMigrated() }
-    /// The company bridge run, over every workspace with a database, right
-    /// before a migrated corp build installs a public update (accounts signed
-    /// in since the launch's run); false = it failed and the install stops.
-    /// Tests replace it.
-    var bridgeBeforeInstall: @Sendable () -> Bool = { CompanyBridgeLaunch.runAll() }
-
-    var channel: UpdateChannel {
-        let migrated = CompanyBridgeLaunch.applies(flavor: buildFlavor) && companyMigrated()
-        return Self.resolveChannel(flavor: buildFlavor, feedURL: updateFeedURL,
-                                   clientID: updateClientID, clientSecret: updateClientSecret,
-                                   companyMigrated: migrated)
+    /// The build flavor stamped into Info.plist by build-app.sh (absent on
+    /// default builds; "dev" on a dev build).
+    nonisolated static var bundleFlavor: String {
+        (Bundle.main.object(forInfoDictionaryKey: "WTBuildFlavor") as? String) ?? ""
     }
 
-    /// False when this build has no update channel at all (dev, or a flavored
-    /// build whose profile carried no channel keys). Settings uses this to
-    /// swap the check button for an "out of band" note.
+    var channel: UpdateChannel { Self.resolveChannel(flavor: buildFlavor) }
+
+    /// False when this build has no update channel at all (a flavored build).
+    /// Settings uses this to swap the check button for an "out of band" note.
     var updatesSupported: Bool { channel != .disabled }
-
-    /// Set when the current `.available` state came from the gated channel;
-    /// carries what the download step needs (headers + expected checksum).
-    struct GatedDownloadContext: Equatable {
-        let sha256: String
-        let clientID: String
-        let clientSecret: String
-    }
-    private var gatedDownload: GatedDownloadContext?
 
     private static let cacheDir: URL = {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
@@ -183,7 +111,6 @@ final class UpdateService {
         var version: String
         var notes: String
         var downloadURL: URL
-        var gated: GatedDownloadContext?
         /// The channel's raw `min_version`, unvalidated.
         var minVersion: String?
     }
@@ -245,7 +172,6 @@ final class UpdateService {
                 if background, isUpdateRequired { presentRequired() }
                 return
             }
-            gatedDownload = offer.gated
             state = .available(version: offer.version, notes: offer.notes, downloadURL: offer.downloadURL)
             updateRequirement(offer.minVersion, offered: offer.version)
             await noteAvailable(version: offer.version, notes: offer.notes, background: background)
@@ -266,8 +192,6 @@ final class UpdateService {
             return .upToDate
         case .publicGitHub:
             return await fetchPublic()
-        case let .gated(feedURL, clientID, clientSecret):
-            return await fetchGated(feedURL: feedURL, clientID: clientID, clientSecret: clientSecret)
         }
     }
 
@@ -284,55 +208,11 @@ final class UpdateService {
                 return .failed("Invalid download URL")
             }
             let body = Self.splitMinVersionMarker(release.body ?? "")
-            return .found(Offer(version: release.tagName, notes: body.notes, downloadURL: url, gated: nil,
+            return .found(Offer(version: release.tagName, notes: body.notes, downloadURL: url,
                                 minVersion: body.minVersion))
         } catch {
             return .failed(error.localizedDescription)
         }
-    }
-
-    private func fetchGated(feedURL: URL, clientID: String, clientSecret: String) async -> CheckResult {
-        do {
-            let manifestURL = feedURL.appendingPathComponent("dl/manifest/\(buildFlavor).json")
-            let data = try await gatedGET(manifestURL, clientID: clientID, clientSecret: clientSecret)
-            guard let manifest = try? JSONDecoder().decode(GatedManifest.self, from: data) else {
-                return .failed("Update manifest is malformed")
-            }
-            guard Self.zipKeyMatchesFlavor(manifest.zipKey, flavor: buildFlavor) else {
-                return .failed("Update manifest points at a different build flavor (\(manifest.zipKey))")
-            }
-            guard Self.isNewer(manifest.version, than: runningVersion) else { return .upToDate }
-
-            let context = GatedDownloadContext(
-                sha256: manifest.sha256, clientID: clientID, clientSecret: clientSecret
-            )
-            let notes = Self.gatedNotesAndMinVersion(manifest)
-            return .found(Offer(
-                version: manifest.version,
-                notes: notes.notes,
-                downloadURL: feedURL.appendingPathComponent("dl/\(manifest.zipKey)"),
-                gated: context,
-                minVersion: notes.minVersion
-            ))
-        } catch {
-            return .failed(error.localizedDescription)
-        }
-    }
-
-    /// GET on the gated channel. Redirects are never followed — Cloudflare
-    /// Access answers a bad/revoked service token with a 302 to its login
-    /// page, and following it would hand back HTML that only fails later as
-    /// a confusing decode error.
-    private func gatedGET(_ url: URL, clientID: String, clientSecret: String) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.setValue(clientID, forHTTPHeaderField: "CF-Access-Client-Id")
-        request.setValue(clientSecret, forHTTPHeaderField: "CF-Access-Client-Secret")
-        request.setValue("Watchtower/\(Constants.appVersion)", forHTTPHeaderField: "User-Agent")
-        request.timeoutInterval = 15
-        let (data, response) = try await URLSession.shared.data(for: request, delegate: RedirectBlocker())
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if let err = Self.classifyGatedStatus(status) { throw err }
-        return data
     }
 
     // MARK: - Periodic Checks
@@ -519,14 +399,6 @@ final class UpdateService {
         return (notes.replacingOccurrences(of: marker, with: "", options: .regularExpression), value)
     }
 
-    /// The gated manifest's notes without the marker, and its minimum. The
-    /// corp manifest's notes are the GitHub release body, marker included:
-    /// the manifest key wins, the marker is the fallback.
-    nonisolated static func gatedNotesAndMinVersion(_ manifest: GatedManifest) -> (notes: String, minVersion: String?) {
-        let split = splitMinVersionMarker(manifest.notes ?? "")
-        return (split.notes, manifest.minVersion ?? split.minVersion)
-    }
-
     enum MinVersionVerdict: Equatable {
         case notRequired
         case required(String)
@@ -601,13 +473,6 @@ final class UpdateService {
         return isNewer(b, than: a) ? b : a
     }
 
-    /// Notes of the gated manifest for the running version: the manifest
-    /// holds only the latest release, so once it moved on they are gone ("").
-    nonisolated static func gatedNotes(manifestVersion: String, notes: String?, running: String) -> String {
-        let same = !isNewer(manifestVersion, than: running) && !isNewer(running, than: manifestVersion)
-        return same ? notes ?? "" : ""
-    }
-
     /// Whether this launch is the first of a newer version. Before this memo
     /// existed (`lastLaunched` nil) only an update this app offered counts —
     /// a fresh install shows nothing.
@@ -667,12 +532,6 @@ final class UpdateService {
                 return ""
             case .publicGitHub:
                 return try await Self.splitMinVersionMarker(fetchReleaseNotes(tag: "v" + version)).notes
-            case let .gated(feedURL, clientID, clientSecret):
-                let manifestURL = feedURL.appendingPathComponent("dl/manifest/\(buildFlavor).json")
-                let data = try await gatedGET(manifestURL, clientID: clientID, clientSecret: clientSecret)
-                let manifest = try JSONDecoder().decode(GatedManifest.self, from: data)
-                let notes = manifest.notes.map { Self.splitMinVersionMarker($0).notes }
-                return Self.gatedNotes(manifestVersion: manifest.version, notes: notes, running: version)
             }
         } catch {
             NSLog("UpdateService: release notes fetch failed: %@", error.localizedDescription)
@@ -701,15 +560,6 @@ final class UpdateService {
             let (localURL, _) = try await downloadWithProgress(from: downloadURL)
 
             try fm.moveItem(at: localURL, to: zipPath)
-
-            if let ctx = gatedDownload {
-                let actual = try Self.sha256Hex(ofFileAt: zipPath)
-                guard actual.caseInsensitiveCompare(ctx.sha256) == .orderedSame else {
-                    try? fm.removeItem(at: zipPath)
-                    state = .error(GatedChannelError.checksumMismatch.localizedDescription)
-                    return
-                }
-            }
 
             state = .downloading(progress: 0.9)
 
@@ -789,9 +639,6 @@ final class UpdateService {
     /// itself — signed by the same Team ID as the bundle it replaces — which
     /// App Management allows. Every failure lands in `.error` and leaves the
     /// current app untouched.
-    nonisolated static let bridgeFailedMessage =
-        "Could not move this build's accounts onto your company before the update — try again in a moment"
-
     func install() async {
         guard case .readyToInstall(let newAppPath) = state else { return }
         // Same gate as the quit path's "recording in progress" confirmation,
@@ -811,19 +658,6 @@ final class UpdateService {
         }
 
         state = .installing
-        // A corp build leaving for the public one: the public build has no
-        // bridge and no corp clients, so an account signed in since the
-        // launch's bridge gets its client record and tie now, or nothing is
-        // installed (#1887 T11a). Keyed on where the download came from (a
-        // public one carries no gated context), not on the channel now, and
-        // every workspace must still carry the marker after the run.
-        if CompanyBridgeLaunch.applies(flavor: buildFlavor), gatedDownload == nil {
-            let bridged = await ProcessPipes.offPool(bridgeBeforeInstall)
-            guard bridged, companyMigrated() else {
-                state = .error(Self.bridgeFailedMessage)
-                return
-            }
-        }
         // Staging, the deep signature check (it hashes the whole bundle) and
         // the swap are file-system work: run them off the main actor so the
         // "Installing…" spinner keeps spinning.
@@ -1258,20 +1092,7 @@ final class UpdateService {
     private func downloadWithProgress(from url: URL) async throws -> (URL, URLResponse) {
         var request = URLRequest(url: url)
         request.setValue("Watchtower/\(Constants.appVersion)", forHTTPHeaderField: "User-Agent")
-        var delegate: URLSessionTaskDelegate?
-        if let ctx = gatedDownload {
-            request.setValue(ctx.clientID, forHTTPHeaderField: "CF-Access-Client-Id")
-            request.setValue(ctx.clientSecret, forHTTPHeaderField: "CF-Access-Client-Secret")
-            delegate = RedirectBlocker()
-        }
-        let (localURL, response) = try await URLSession.shared.download(for: request, delegate: delegate)
-        if gatedDownload != nil {
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if let err = Self.classifyGatedStatus(status) {
-                try? FileManager.default.removeItem(at: localURL)
-                throw err
-            }
-        }
+        let (localURL, response) = try await URLSession.shared.download(for: request)
         await MainActor.run { state = .downloading(progress: 0.8) }
         return (localURL, response)
     }
@@ -1343,69 +1164,4 @@ enum UpdateError: LocalizedError {
             "GitHub API returned status \(code)"
         }
     }
-}
-
-struct GatedManifest: Decodable {
-    let version: String
-    let zipKey: String
-    let sha256: String
-    let size: Int?
-    let publishedAt: String?
-    let notes: String?
-    /// The oldest version still allowed to run (`UpdateService.parseMinVersion`).
-    /// A value that is not a string reads as malformed instead of breaking
-    /// the whole manifest.
-    let minVersion: String?
-
-    enum CodingKeys: String, CodingKey {
-        case version, sha256, size, notes
-        case zipKey = "zip_key"
-        case publishedAt = "published_at"
-        case minVersion = "min_version"
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = try container.decode(String.self, forKey: .version)
-        zipKey = try container.decode(String.self, forKey: .zipKey)
-        sha256 = try container.decode(String.self, forKey: .sha256)
-        size = try container.decodeIfPresent(Int.self, forKey: .size)
-        publishedAt = try container.decodeIfPresent(String.self, forKey: .publishedAt)
-        notes = try container.decodeIfPresent(String.self, forKey: .notes)
-        if !container.contains(.minVersion) || (try? container.decodeNil(forKey: .minVersion)) == true {
-            minVersion = nil
-        } else {
-            minVersion = (try? container.decode(String.self, forKey: .minVersion)) ?? "<not a string>"
-        }
-    }
-}
-
-enum GatedChannelError: LocalizedError, Equatable {
-    case authRejected
-    case httpError(Int)
-    case checksumMismatch
-
-    var errorDescription: String? {
-        switch self {
-        case .authRejected:
-            "Update channel rejected this build's access credentials — the update token may have been revoked."
-        case .httpError(let code):
-            "Update channel returned status \(code)"
-        case .checksumMismatch:
-            "Downloaded update failed checksum verification"
-        }
-    }
-}
-
-// MARK: - Redirect Blocker
-
-/// Refuses HTTP redirects so a Cloudflare Access login bounce surfaces as its
-/// 3xx status instead of the login page's HTML.
-private final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? { nil }
 }

@@ -38,13 +38,12 @@ final class MobileSettingsModelTests: XCTestCase {
     private func makeModel(
         adoption: (any MobileAdoptionSource)? = nil,
         streamer: (any HubPairStreaming)? = nil,
-        corp: Bool = false,
         opened: ((URL) -> Void)? = nil,
         now: Date = Date(),
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
     ) -> Model {
         Model(
-            cli: cli, adoption: adoption, pairStreamer: streamer, showsCorpNotice: corp, defaults: defaults,
+            cli: cli, adoption: adoption, pairStreamer: streamer, defaults: defaults,
             openInFinder: { opened?($0) }, now: { now }, sleep: sleep
         )
     }
@@ -929,14 +928,7 @@ final class MobileSettingsModelTests: XCTestCase {
                        "It leaves this Mac at once and loses its data. Linking it again needs a new code.")
     }
 
-    func testCorpNoticeAndKeepAwake() {
-        XCTAssertTrue(makeModel(corp: true).showsCorpNotice)
-        XCTAssertFalse(makeModel().showsCorpNotice)
-        XCTAssertTrue(AppState.isCorpBuild("corp"))
-        XCTAssertFalse(AppState.isCorpBuild("dev"))
-        XCTAssertFalse(AppState.isCorpBuild(nil))
-        XCTAssertEqual(Model.corpNotice, "Work data from this Mac will be stored in your personal iCloud account.")
-
+    func testKeepAwake() {
         let model = makeModel()
         XCTAssertTrue(model.keepAwake, "on unless the owner turned it off")
         model.setKeepAwake(false)

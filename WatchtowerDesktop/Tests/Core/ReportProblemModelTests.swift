@@ -114,6 +114,7 @@ final class ReportProblemModelTests: XCTestCase {
     private var opened: [URL] = []
     private var openResult = true
     private var pasteboard: [String] = []
+    private var pasteboardTakes = true
     private var written: [(String, URL)] = []
     private var writeError: Error?
 
@@ -122,26 +123,31 @@ final class ReportProblemModelTests: XCTestCase {
         opened = []
         openResult = true
         pasteboard = []
+        pasteboardTakes = true
         written = []
         writeError = nil
     }
 
     private func makeModel(
-        _ runner: FakeRunner,
-        iPhoneOn: Bool = false,
+        _ runner: @autoclosure @escaping @Sendable () -> FakeRunner,
+        iPhoneOn: @autoclosure @escaping () -> Bool = false,
         isCorp: Bool = false
     ) -> ReportProblemModel {
         ReportProblemModel(
-            runner: runner,
+            runner: runner(),
             appVersion: "0.27.0",
             macOS: "15.5",
-            iPhoneOn: iPhoneOn,
+            iPhoneOn: iPhoneOn(),
             isCorp: isCorp,
             openURL: { [weak self] url in
                 self?.opened.append(url)
                 return self?.openResult ?? false
             },
-            writePasteboard: { [weak self] in self?.pasteboard.append($0) },
+            writePasteboard: { [weak self] in
+                guard let self, pasteboardTakes else { return false }
+                pasteboard.append($0)
+                return true
+            },
             writeFile: { [weak self] text, url in
                 if let writeError = self?.writeError { throw writeError }
                 self?.written.append((text, url))
@@ -405,6 +411,94 @@ final class ReportProblemModelTests: XCTestCase {
         XCTAssertEqual(model.noticeText, ReportProblemCopy.linkCopied)
     }
 
+    /// Copy Link's enabled state follows its guard: offered after a failed
+    /// Open, disabled (and doing nothing) once the text is cleared.
+    func testCopyLinkDisabledOnceTextCleared() async {
+        let (model, _) = await collected(.answer(Fixture.json()))
+        model.text = "The sync stopped."
+        openResult = false
+        model.openIssue()
+        XCTAssertTrue(model.offersCopyLink)
+        XCTAssertTrue(model.canCopyLink)
+        model.text = ""
+        XCTAssertTrue(model.offersCopyLink, "still offered: it reflects the last Open")
+        XCTAssertFalse(model.canCopyLink)
+        model.copyLink()
+        XCTAssertTrue(pasteboard.isEmpty)
+        XCTAssertTrue(model.canCopyReport, "Copy Report needs only the diagnostics")
+    }
+
+    /// The pasteboard refused the text: no "copied" notice.
+    func testFailedPasteboardWriteShowsNoCopiedNotice() async {
+        let (model, _) = await collected(.answer(Fixture.json()))
+        model.text = "The sync stopped."
+        openResult = false
+        model.openIssue()
+        pasteboardTakes = false
+        model.copyLink()
+        XCTAssertEqual(model.notice, .browserFailed)
+        model.copyReport()
+        XCTAssertEqual(model.notice, .browserFailed)
+        pasteboardTakes = true
+        model.copyReport()
+        XCTAssertEqual(model.notice, .copied(.report))
+        // A failed copy after a good one drops the stale "copied".
+        pasteboardTakes = false
+        model.copyLink()
+        XCTAssertEqual(model.notice, .browserFailed)
+        // …and leaves a save failure as it is.
+        writeError = WriteFailure()
+        model.save(to: URL(fileURLWithPath: "/tmp/report.txt"))
+        XCTAssertEqual(model.notice, .saveFailed("The disk is full."))
+        model.copyReport()
+        XCTAssertEqual(model.notice, .saveFailed("The disk is full."))
+    }
+
+    /// Closed while the CLI was being looked up: the CLI never starts.
+    func testCloseDuringTheLookupNeverRunsTheCLI() async {
+        let runner = FakeRunner(.answer(Fixture.json()))
+        let lookup = GatedLookup()
+        let model = makeModel(lookup.resolve(runner))
+        model.start()
+        let collection = model.collection
+        await lookup.untilEntered()
+        model.cancel()
+        lookup.release()
+        await collection?.value
+        XCTAssertEqual(runner.runCount, 0)
+        XCTAssertEqual(model.phase, .collecting, "a cancelled run changes nothing")
+    }
+
+    /// `--iphone` is read on every collection: Retry after the hub came up
+    /// sends `on`.
+    func testRetryReadsTheIPhoneStateAgain() async {
+        let runner = FakeRunner(.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "")))
+        var hubUp = false
+        let model = makeModel(runner, iPhoneOn: hubUp)
+        model.start()
+        await model.collection?.value
+        hubUp = true
+        model.retry()
+        await model.collection?.value
+        XCTAssertEqual(runner.calls.map { $0.last }, ["off", "on"])
+    }
+
+    /// Each collection resolves its runner again: a CLI missing on the first
+    /// attempt is found by Retry, and the typed text stays.
+    func testRetryResolvesTheRunnerAgain() async {
+        let runners = RunnerQueue([FakeRunner(.failure(CLIRunnerError.binaryNotFound)), FakeRunner(.answer(Fixture.json()))])
+        let model = makeModel(runners.next())
+        model.start()
+        await model.collection?.value
+        XCTAssertEqual(model.phase, .failed(.missing))
+        model.text = "The sync stopped."
+        model.retry()
+        await model.collection?.value
+        XCTAssertEqual(model.phase, .ready(Fixture.answer))
+        XCTAssertEqual(model.text, "The sync stopped.")
+        XCTAssertTrue(runners.isEmpty)
+    }
+
     func testClipboardWrittenOnlyByCopyButtons() async {
         let (model, _) = await collected(.answer(Fixture.json()))
         model.text = "The sync stopped."
@@ -562,4 +656,80 @@ final class ReportProblemModelTests: XCTestCase {
         model.save(to: URL(fileURLWithPath: "/tmp/watchtower-diagnostics.txt"))
         XCTAssertEqual(written.count, 1)
     }
+
+    // MARK: - Sheet details (Task 15)
+
+    func testFieldRequiredShownOnlyWhenOpenWaitsForText() async {
+        let runner = FakeRunner(.answer(Fixture.json()), gated: true)
+        let model = makeModel(runner)
+        model.start()
+        XCTAssertFalse(model.showsFieldRequired, "collecting: the hint waits for the diagnostics")
+        await runner.waitUntilWaiting()
+        runner.release(.answer(Fixture.json()))
+        await model.collection?.value
+        XCTAssertTrue(model.showsFieldRequired)
+        model.text = " \n "
+        XCTAssertTrue(model.showsFieldRequired, "blank text still waits")
+        model.text = "The sync stopped."
+        XCTAssertFalse(model.showsFieldRequired)
+
+        let (corp, _) = await collected(.answer(Fixture.json()), isCorp: true)
+        XCTAssertTrue(corp.isCorp)
+        XCTAssertFalse(corp.showsFieldRequired, "a corporate build has no Open to wait for")
+
+        let (failed, _) = await collected(.failure(CLIRunnerError.binaryNotFound))
+        XCTAssertTrue(failed.showsFieldRequired, "failed still needs text for Open")
+    }
+
+    func testSaveFileNameIsTheLocalDay() throws {
+        // 2026-11-04 23:30 UTC is already 2026-11-05 in UTC+2.
+        let date = Date(timeIntervalSince1970: 1_793_835_000)
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let plusTwo = try XCTUnwrap(TimeZone(secondsFromGMT: 2 * 3_600))
+        XCTAssertEqual(ReportProblemModel.saveFileName(on: date, timeZone: utc), "watchtower-diagnostics-2026-11-04.txt")
+        XCTAssertEqual(ReportProblemModel.saveFileName(on: date, timeZone: plusTwo), "watchtower-diagnostics-2026-11-05.txt")
+    }
+}
+
+/// Hands out one runner per lookup, in order, from any thread.
+private final class RunnerQueue<Runner>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var runners: [Runner]
+
+    init(_ runners: [Runner]) { self.runners = runners }
+
+    func next() -> Runner { lock.withLock { runners.removeFirst() } }
+    var isEmpty: Bool { lock.withLock { runners.isEmpty } }
+}
+
+/// A runner lookup that blocks (off the main actor) until `release()`.
+private final class GatedLookup: @unchecked Sendable {
+    private let gate = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var entered = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func resolve<Runner>(_ runner: Runner) -> Runner {
+        let waiting: CheckedContinuation<Void, Never>? = lock.withLock {
+            entered = true
+            defer { waiter = nil }
+            return waiter
+        }
+        waiting?.resume()
+        gate.wait()
+        return runner
+    }
+
+    func untilEntered() async {
+        await withCheckedContinuation { continuation in
+            let now: Bool = lock.withLock {
+                if entered { return true }
+                waiter = continuation
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    func release() { gate.signal() }
 }

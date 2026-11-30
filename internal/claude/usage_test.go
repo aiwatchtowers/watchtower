@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"watchtower/internal/proctest"
 )
 
 const usageRequestLine = `{"type":"control_request","request_id":"wt-usage","request":{"subtype":"get_usage","skip_behaviors":true}}` + "\n"
@@ -540,7 +542,7 @@ func readPid(t *testing.T, path string) int {
 
 // reapHolder kills the escaped holder (its own session and group, so the
 // script's group kill misses it) and waits until it is gone. It is not our
-// child, so the wait is a bounded existence check, not wait(2); init reaps it.
+// child, so the wait is a process event, not wait(2); init reaps it.
 func reapHolder(t *testing.T, pidFile string) {
 	pid := readPid(t, pidFile)
 	if pid <= 0 {
@@ -549,13 +551,7 @@ func reapHolder(t *testing.T, pidFile string) {
 	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
-	for range 1000 {
-		if syscall.Kill(pid, 0) != nil {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Errorf("holder %d still alive after SIGKILL", pid)
+	proctest.WaitProcessExit(t, pid)
 }
 
 // Review fix: a relative bin resolves against the caller's cwd, not the

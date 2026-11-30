@@ -1061,6 +1061,10 @@ final class MeetingRecorderQueueTests: MeetingRecorderTestCase {
         let stopA = Task { await center.stopAndProcess(config: config) }
         var entered = liveGate.enteredStream.makeAsyncIterator()
         _ = await entered.next()
+        // The live pass runs off the main actor and reaches the gate from
+        // `emitLive`, possibly before Stop is back from `recorder.stop()`: until
+        // Stop ended A's capture, B's start is a no-op. Wait for A's job.
+        guard await waitUntil("A's stop to enqueue its job", { center.jobs.count == 1 }) else { return }
 
         // Recording B starts while A's tail drains, then takes the slot over.
         await center.startRecording(eventID: nil, title: "B", config: config)

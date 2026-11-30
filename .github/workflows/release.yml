@@ -145,8 +145,8 @@ jobs:
         run: make test-swift-strict-pool
 
   # Rewrites version and sha256 in the tap's Casks/watchtower.rb once the
-  # release assets are up. Public releases only: flavored (corp) builds never
-  # become GitHub releases, and prereleases are skipped. No HOMEBREW_TAP_TOKEN
+  # release assets are up. Every release is the public build (the corp build
+  # is retired, #1988); prereleases are skipped. No HOMEBREW_TAP_TOKEN
   # (a fine-grained PAT with Contents read/write on the tap) = a warning, not
   # a failure. The cask's template lives in packaging/homebrew-tap/.
   bump-homebrew-cask:

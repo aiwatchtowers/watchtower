@@ -20,3 +20,23 @@ Find what you see on the screen in the first column; the second column opens the
 | The app does something other than what its own screen says | [Known issues](known-issues.md) |
 
 Nothing here? Run `watchtower status` and `watchtower logs` in a terminal ([Command line](../reference/cli.md)) and read the last lines for the failing step.
+
+## Report a problem
+<!-- learn
+id: troubleshooting-report-a-problem
+title: Report a problem from the app
+text: Choose **Help → Report a Problem…**, describe it, and review the privacy-safe report before it fills a GitHub bug form.
+area: setup
+level: basics
+kind: tip
+since: next
+-->
+
+Choose **Help → Report a Problem…** (or **Report a Problem…** next to **Open Logs** in **Settings → System**), describe what happened, and press **Open GitHub Issue**. Review the text in Watchtower first: pressing the button puts your description and the report into the link, so GitHub receives them when the form loads in your browser, before you submit. They become public only when you submit the form there, and Watchtower itself sends nothing.
+
+The report carries versions, macOS and the chip, the AI provider, the features you turned on, which kinds of sources are connected and how many, the sync daemon's state, the last 20 failures as time, step and error type, crash counts and file sizes. It never carries names, email addresses, ids, workspace or channel names, file paths, message text, error messages or log lines, except where a crash happened (a function name in Watchtower's code). GitHub issues are public, so read both your words and the report before you submit: the report repeats the app version, step names and that crash location as they are.
+
+- **A question, not a problem?** Ask in [Discussions](https://github.com/aiwatchtowers/watchtower/discussions) instead.
+- **The report did not fit in the link:** press **Copy Report** and paste it into **Logs** on GitHub.
+- **From a terminal:** run `watchtower diagnostics` and paste its output into **Logs**.
+- **Your organization's build:** the window offers only **Save Diagnostics…**, which saves the report as a text file to send to your organization's support.

@@ -80,6 +80,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Database encryption — `db-encryption.md`
 - Watchtower data out of Time Machine — `time-machine-exclusion.md`
 - Files outside the database — `files-outside-db.md`
+- Report a Problem — `report-a-problem.md`
 - Ideas & Decisions Registry — `ideas-decisions-registry.md`
 - Developer Surface — `developer-surface.md`
 - Feature Manager — `feature-manager.md`

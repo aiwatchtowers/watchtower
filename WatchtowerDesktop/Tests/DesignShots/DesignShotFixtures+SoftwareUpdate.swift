@@ -41,7 +41,7 @@ enum SoftwareUpdateShotFixtures {
             service.presentUpdateWindow = nil
             let url = URL(string: "https://example.com/Watchtower-0.31.0-arm64.zip")!
             await service.applyCheckResult(
-                .found(.init(version: "0.31.0", notes: notes, downloadURL: url, gated: nil, minVersion: minimum)),
+                .found(.init(version: "0.31.0", notes: notes, downloadURL: url, minVersion: minimum)),
                 previous: .idle, background: false
             )
             if let state { service.state = state }
