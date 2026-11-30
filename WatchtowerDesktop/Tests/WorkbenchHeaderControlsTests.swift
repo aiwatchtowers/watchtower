@@ -295,6 +295,74 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(panes(), [terminal])
     }
 
+    // MARK: - A shell session (spec 2026-11-27-workbench-shell-session rule 6)
+
+    /// A shell row of `project`.
+    private func insertShell(_ project: Workbench, title: String = "zsh") async throws -> TerminalSession {
+        let dir = folder.path
+        let shell = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(projectID: project.id, kind: .shell, title: title, folderPath: dir))
+        }
+        return shell
+    }
+
+    /// A shell and an agent side by side: Session and Changes act on the agent.
+    func testSessionViewTargetSkipsAShownShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        await vm.loadSessions(projectID: s.project.id)
+        vm.setLayout(Self.split(.session(shell.id), .session(s.second.id)), projectID: s.project.id)
+        XCTAssertEqual(vm.sessionViewTarget(projectID: s.project.id), s.second.id)
+    }
+
+    /// Only a shell on screen: the first agent of the panel's list.
+    func testSessionViewTargetFallsBackToAnAgentPastAShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(shell.id), .board), projectID: p)
+        let firstAgent = vm.orderedSessions(projectID: p).first { $0.kind.isAgent }?.id
+        XCTAssertNotNil(firstAgent)
+        XCTAssertEqual(vm.sessionViewTarget(projectID: p), firstAgent)
+    }
+
+    /// A workbench of shells only: no session to report on or review.
+    func testSessionViewTargetIsNilWithOnlyShells() async throws {
+        let dir = folder.appendingPathComponent("shells", isDirectory: true).path
+        let project = try await pool.write { d in
+            let p = try TestDatabase.insertWorkbench(d, name: "shells", folder: dir)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [p]))
+        }
+        let one = try await insertShell(project, title: "one")
+        _ = try await insertShell(project, title: "two")
+        let vm = makeVM()
+        await vm.loadSessions(projectID: project.id)
+        var layout = WorkspaceLayout.default
+        layout.show(.session(one.id))
+        vm.setLayout(layout, projectID: project.id)
+        XCTAssertNil(vm.sessionViewTarget(projectID: project.id))
+    }
+
+    /// ⌃` over a shell: no Workchat to switch to, the layout stays.
+    func testToggleWorkchatOverAShellChangesNothing() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        var layout = WorkspaceLayout.default
+        layout.show(.session(shell.id))
+        vm.setLayout(layout, projectID: s.project.id)
+        let before = vm.layout(projectID: s.project.id)
+
+        XCTAssertNil(vm.workchatToggleSession(projectID: s.project.id))
+        vm.toggleWorkchat(projectID: s.project.id)
+        XCTAssertEqual(vm.layout(projectID: s.project.id), before)
+    }
+
     // MARK: - Split
 
     /// The split button splits the pane, and then reads as its way back to

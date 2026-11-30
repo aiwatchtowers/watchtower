@@ -53,6 +53,15 @@ final class TerminalSessionPolicyTests: XCTestCase {
         XCTAssertNil(AgentKind(rawValue: "Codex"), "case-sensitive, like the schema CHECK")
     }
 
+    /// The session strip's Terminal/Workchat, Report and Review (spec
+    /// 2026-11-27-workbench-shell-session rule 6): never for a shell.
+    func testShellStripShowsNoSessionModes() {
+        XCTAssertFalse(TerminalSession.Kind.shell.showsSessionModes)
+        XCTAssertTrue(TerminalSession.Kind.claude.showsSessionModes)
+        XCTAssertTrue(TerminalSession.Kind.codex.showsSessionModes)
+        XCTAssertTrue(TerminalSession.Kind.unsupported("future").showsSessionModes, "unchanged for an unknown kind")
+    }
+
     func testAgentKindNamesAndSQLList() {
         XCTAssertEqual(AgentKind.allCases.map(\.displayName), ["Claude Code", "Codex"])
         XCTAssertEqual(AgentKind.sqlKinds, "('claude','codex')")
