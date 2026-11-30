@@ -33,8 +33,7 @@ struct RelaySubscriptionView: View {
                     .padding(.bottom, Spacing.wide)
             }
         }
-        .navigationTitle(RelaySubscriptionModel.screenTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle(RelaySubscriptionModel.screenTitle)
         .task { await center?.loadProduct() }
         // Not `.task(id:)`: the load's own write would change the id, SwiftUI would cancel the task, and a cancelled
         // `Product.products` can land on a false S22.

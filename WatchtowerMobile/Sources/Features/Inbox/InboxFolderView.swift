@@ -18,8 +18,7 @@ struct InboxFolderView: View {
                 Color.clear
             }
         }
-        .navigationTitle(center.feed?.folders.first { $0.id == folderID }?.title ?? "")
-        .navigationBarTitleDisplayMode(.large)
+        .pushedTitle(center.feed?.folders.first { $0.id == folderID }?.title ?? "")
     }
 
     @ViewBuilder
