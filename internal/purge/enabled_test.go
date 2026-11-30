@@ -14,7 +14,7 @@ import (
 
 func boolPtr(b bool) *bool { return &b }
 
-// TestPurge01_EnabledOrder pins the order policy > setting > build > default,
+// TestPurge01_EnabledOrder pins the order policy > setting > default,
 // and that the default is off (owner decision 2026-11-23).
 func TestPurge01_EnabledOrder(t *testing.T) {
 	cases := []struct {
@@ -22,24 +22,21 @@ func TestPurge01_EnabledOrder(t *testing.T) {
 		policyOn   bool
 		policySet  bool
 		setting    *bool
-		build      string
 		wantOn     bool
 		wantOrigin Origin
 	}{
-		{"nothing set: off by default", false, false, nil, "", false, OriginDefault},
-		{"build on", false, false, nil, "on", true, OriginBuild},
-		{"build other value falls back to the default", false, false, nil, "yes", false, OriginDefault},
-		{"setting true", false, false, boolPtr(true), "", true, OriginSetting},
-		{"setting false beats build on", false, false, boolPtr(false), "on", false, OriginSetting},
-		{"policy off beats setting true", false, true, boolPtr(true), "on", false, OriginPolicy},
-		{"policy on beats setting false", true, true, boolPtr(false), "", true, OriginPolicy},
+		{"nothing set: off by default", false, false, nil, false, OriginDefault},
+		{"setting true", false, false, boolPtr(true), true, OriginSetting},
+		{"setting false", false, false, boolPtr(false), false, OriginSetting},
+		{"policy off beats setting true", false, true, boolPtr(true), false, OriginPolicy},
+		{"policy on beats setting false", true, true, boolPtr(false), true, OriginPolicy},
+		{"policy on with nothing else set", true, true, nil, true, OriginPolicy},
 	}
-	oldPolicy, oldBuild := policySwitch, BuildDefault
-	t.Cleanup(func() { policySwitch, BuildDefault = oldPolicy, oldBuild })
+	oldPolicy := policySwitch
+	t.Cleanup(func() { policySwitch = oldPolicy })
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			policySwitch = func() (bool, bool) { return c.policyOn, c.policySet }
-			BuildDefault = c.build
 			cfg := &config.Config{}
 			cfg.Privacy.PurgeRevokedData = c.setting
 			on, origin := Enabled(cfg)
@@ -77,13 +74,12 @@ func TestPurge01_PolicyOriginFromManagedPreference(t *testing.T) {
 }
 
 // defaultCase is one case of testdata/default_cases.json, the fixture the
-// Swift AccountPurgeDefaultFixtureTests run too (#1769): policy, setting,
-// build default and the CLI's status → the shown value and its origin.
+// Swift AccountPurgeDefaultFixtureTests run too (#1769): policy, setting and
+// the CLI's status → the shown value and its origin.
 type defaultCase struct {
 	Name            string `json:"name"`
 	Policy          *bool  `json:"policy"`
 	Setting         *bool  `json:"setting"`
-	Build           string `json:"build"`
 	StatusEnabled   *bool  `json:"status_enabled"`
 	StatusEnabledBy string `json:"status_enabled_by"`
 	Shown           bool   `json:"shown"`
@@ -105,8 +101,8 @@ func TestPurge01_DefaultSharedFixture(t *testing.T) {
 	if len(cases) == 0 {
 		t.Fatal("no cases")
 	}
-	oldPolicy, oldBuild := policySwitch, BuildDefault
-	t.Cleanup(func() { policySwitch, BuildDefault = oldPolicy, oldBuild })
+	oldPolicy := policySwitch
+	t.Cleanup(func() { policySwitch = oldPolicy })
 	ran := 0
 	for _, c := range cases {
 		if c.StatusEnabled != nil {
@@ -115,7 +111,6 @@ func TestPurge01_DefaultSharedFixture(t *testing.T) {
 		ran++
 		t.Run(c.Name, func(t *testing.T) {
 			policySwitch = func() (bool, bool) { return c.Policy != nil && *c.Policy, c.Policy != nil }
-			BuildDefault = c.Build
 			cfg := &config.Config{}
 			cfg.Privacy.PurgeRevokedData = c.Setting
 			on, origin := Enabled(cfg)

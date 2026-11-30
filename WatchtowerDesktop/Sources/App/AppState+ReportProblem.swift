@@ -15,7 +15,7 @@ extension AppState {
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate,
         runner: @autoclosure @escaping @Sendable () -> any CLIRunnerProtocol = AppState.reportProblemRunner(),
-        buildFlavor: String? = CompanyBridgeLaunch.bundleFlavor
+        buildFlavor: String? = UpdateService.bundleFlavor
     ) {
         if let model = reportProblemModel {
             let all = windows ?? NSApp?.windows ?? []

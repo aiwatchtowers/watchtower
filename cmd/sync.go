@@ -2437,7 +2437,7 @@ func linearClientProblem(workspaceDir string, database *db.DB, acct db.LinearAcc
 }
 
 // linkDenySource is the link deny list every media path reads afresh: the
-// build seed, the config, the stored company bundles and the forced MDM one
+// config, the stored company bundles and the forced MDM one
 // (companyForcedBundle, read at each call).
 func linkDenySource(cfg *config.Config, logger *log.Logger) func() []string {
 	return media.DenySource(cfg, cfg.WorkspaceDir(), func() string { return companyForcedBundle() }, logger)
