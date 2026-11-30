@@ -527,8 +527,13 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   phone…** on a hub `paused`/`no_icloud` that has a relay (`MobileSettingsModel.canLink`, `accountAllowsLinking(…,
   hasRelay:)`), and one warning line replaces the hub line and the account line, naming the iCloud reason (ask #1829,
   `MobileSettingsModel.noICloudRelayLine`): "iCloud is off on this Mac." / "iCloud is restricted by your organization
-  on this Mac." / "iCloud is temporarily unavailable on this Mac.", then "A phone with Relay can still link; linking
-  moves this Mac to Relay." No account, or one not read yet, reads as off.
+  on this Mac." / "iCloud can't be used by this build of Watchtower.", then "Only an iPhone with a Relay subscription can
+  link now; linking moves this Mac to Relay." Only a connected relay and an account the hub refuses (`no_account`,
+  `restricted`, `no_entitlement`) count (the hub answers `icloud_unreachable`, never a Relay code, for an unread or
+  temporarily unavailable account); otherwise it is the plain pause with Link off.
+  The link sheet's QR and waiting steps carry a Relay-only warning
+  (#2488 C, `MobilePairingModel.relayOnlyWarning`, read from the hub status at each `start()`, shown with a code on
+  screen) when the code is Relay-only: that no_icloud fallback, or a hub on the Relay transport.
 - **Pairing events are routed per stream** (#2191). Each pairing stream on the control socket gets a token
   (`pairListener.token`, `stream-<n>`); every issue path runs for the asking stream's token (`IssueFor`,
   `IssueCloudKitFor`). The `qr` and `waiting` events carry the token and the code's nonce and go to that stream only,
