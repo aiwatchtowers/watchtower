@@ -579,7 +579,7 @@ final class ScreenshotTourTests: XCTestCase {
         try await host.capture("T5-inbox-off-older-hub", Self.app(.inbox)(env), endName: "T5e-inbox-off-older-hub")
         env.activate(DemoSeed.primary.hubID)
         try await putDemoMacToSleep(demo, env: env)
-        try await host.capture("T4-inbox-mac-asleep", Self.app(.inbox)(env))
+        try await host.capture("T4-inbox-mac-asleep", Self.app(.inbox)(env), endName: "T4e-inbox-mac-asleep")
         try await wakeDemoMac(demo, env: env)
         // The demo's calendar seeded 20 min back: the roadmap review starts in about 5 min, inside Record's window.
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
@@ -596,6 +596,7 @@ final class ScreenshotTourTests: XCTestCase {
             row("T2", "AppsView", apps, "full app, Apps tab, calendar 20 min closer: card with Record"),
             row("T3", "InboxTabView", inbox, "full app, Inbox tab: Now's sections merged above the folders"),
             row("T4", "InboxTabView", inbox, "full app, Mac asleep: freshness line in the header, as-of line"),
+            row("T4e", "InboxTabView", inbox, "full app, Mac asleep, scrolled to the end: the as-of line above the folders"),
             row("T5", "InboxTabView", inbox, "full app, older hub without the Inbox"),
             row("T5e", "InboxTabView", inbox, "full app, older hub without the Inbox, scrolled to the end"),
             row("T6", "ChatsTabView", "Features/Chats/ChatListView.swift", "full app, Chats tab header row")
