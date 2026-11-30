@@ -101,7 +101,7 @@ struct InboxArtifactCard: View {
     }
 
     /// ⌘↩'s press on a card drawn from blocks: the card-level action
-    /// `ArtifactActionsView` draws prominent (`ArtifactCardActions`), by the
+    /// `ArtifactActionsView` draws prominent (`ArtifactCardBody.prominentIndex`), by the
     /// same `environment` its button presses and enables through. Nil when
     /// there is none, or it is a target proposal, not pressable or disabled.
     static func shownPrimary(
@@ -111,7 +111,7 @@ struct InboxArtifactCard: View {
         contentHash: String,
         environment: ArtifactEnvironment
     ) -> ShownPrimary? {
-        guard let index = ArtifactCardActions.prominentIndex(cardActions) else { return nil }
+        guard let index = ArtifactCardBody.prominentIndex(cardActions) else { return nil }
         if case .target = cardActions[index].payload { return nil }
         guard pressable.contains(where: { $0.index == index }), environment.isActionEnabled(index) else { return nil }
         return ShownPrimary(id: "card:o\(cardID):\(index):\(contentHash)") { environment.onAction(index) }

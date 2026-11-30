@@ -234,7 +234,7 @@ final class ActionStripViewTests: XCTestCase {
         // The normal case: the first primary card action.
         let normal = shown([action("Later", primary: false), action("Ship", primary: true)], pressable: 2)
         XCTAssertEqual(normal?.id, "card:o9:1:v1")
-        XCTAssertEqual(ArtifactCardActions.prominentIndex([action("Later", primary: false), action("Ship", primary: true)]), 1)
+        XCTAssertEqual(ArtifactCardBody.prominentIndex([action("Later", primary: false), action("Ship", primary: true)]), 1)
 
         // The first primary is a target proposal: drawn as a target button, never pressed by the key.
         XCTAssertNil(shown([action("Make a task", primary: true, target: true), action("Ship", primary: true)],
