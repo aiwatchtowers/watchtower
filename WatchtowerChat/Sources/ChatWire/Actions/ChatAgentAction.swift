@@ -139,9 +139,18 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         return status == "approved" || (status == "failed" && !Self.noRetryTools.contains(tool))
     }
 
-    /// Go `Tool.NoRetry`: a failed row is never run again, a fresh proposal is (propose_inbox_route, FOLDER-02:
-    /// its pinned folder-menu revision is stale once it failed). Its error ends with "Ask Tune to propose it again."
+    /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
+    /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
     public static let noRetryTools: Set<String> = ["propose_inbox_route"]
+
+    /// A failed row of a no-retry tool the owner has not dismissed: nothing runs it again, so its card offers Dismiss
+    /// (`Registry.DismissFailed`), which takes it off the Inbox badge, beside `askAgainNote`.
+    public var awaitsNoRetryDismissal: Bool {
+        status == "failed" && dismissedAt.isEmpty && Self.noRetryTools.contains(tool)
+    }
+
+    /// Beside Dismiss on a failed no-retry row.
+    public static let askAgainNote = "Ask Tune to propose it again."
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an
     /// unknown outcome, which waits for the owner's Dismiss

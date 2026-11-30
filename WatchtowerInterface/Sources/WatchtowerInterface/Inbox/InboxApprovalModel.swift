@@ -62,8 +62,9 @@ public struct InboxApprovalModel: Equatable, Sendable {
         targetRow = Self.targetRow(card.approval, status: status, now: now)
     }
 
-    /// Go `Tool.NoRetry` (ChatWire's `ChatAgentAction.noRetryTools`): a failed row of these tools offers no Retry
-    /// and the tower refuses one; the row's error says to ask Tune again (propose_inbox_route, FOLDER-02).
+    /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`; ChatWire's `ChatAgentAction.noRetryTools`):
+    /// a failed row of these tools offers no Retry and the tower refuses one; it offers Dismiss with "Ask Tune to
+    /// propose it again." (propose_inbox_route, FOLDER-02).
     public static let noRetryTools: Set<String> = ["propose_inbox_route"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.

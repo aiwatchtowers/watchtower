@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,4 +130,28 @@ func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
 	save, ok := reg.Get("save_automation")
 	require.True(t, ok)
 	assert.NotContains(t, tools.TrustSurfaces(save), tools.SurfaceInboxTuning)
+}
+
+// TestBuildToolRegistry_NoRetryToolsMatchFixture pins the real registry's
+// NoRetry tools to internal/tools/testdata/no_retry_tools.json, which the
+// Swift sets (ChatWire ChatAgentAction.noRetryTools, WatchtowerInterface
+// InboxApprovalModel.noRetryTools) read in their own tests, so none drifts.
+func TestBuildToolRegistry_NoRetryToolsMatchFixture(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	var got []string
+	for _, tl := range reg.All() {
+		if tl.NoRetry {
+			got = append(got, tl.Name)
+		}
+	}
+	slices.Sort(got)
+	raw, err := os.ReadFile("../internal/tools/testdata/no_retry_tools.json")
+	require.NoError(t, err)
+	var want []string
+	require.NoError(t, json.Unmarshal(raw, &want))
+	assert.Equal(t, want, got)
 }

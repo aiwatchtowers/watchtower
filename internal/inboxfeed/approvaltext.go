@@ -201,7 +201,7 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 		}
 		return lines, true
 	case toolInboxRoute:
-		return inboxRouteLines(argOr, nonEmpty), true
+		return inboxRouteLines(args, argOr, nonEmpty), true
 	case toolBriefContext:
 		if v, ok := stringValue(result["summary"]); ok {
 			return []string{v}, true
@@ -217,14 +217,23 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 // inboxRouteLines are a propose_inbox_route proposal's lines
 // (ActionSummaryLines.inboxRouteSummaryLines) from the args Go pinned when
 // it was proposed (internal/inboxtune): the folder, new or existing, by its
-// path ("Work / Release", so two folders of one title read apart; its
-// title on a row without one), the automation and how many of its open
-// cards move, and the reason.
-func inboxRouteLines(argOr func(string, string) string, nonEmpty func(string) (string, bool)) []string {
-	where, ok := nonEmpty("folder_path")
-	if !ok {
-		where = argOr("folder_title", "?")
+// path, each title quoted (“Work” / “Release”: two folders of one title read
+// apart, and a title holding " / " stays one; its title on a row without a
+// path), the automation and how many of its open cards move, and the
+// reason.
+func inboxRouteLines(args map[string]any, argOr func(string, string) string, nonEmpty func(string) (string, bool)) []string {
+	var quoted []string
+	if path, ok := args["folder_path"].([]any); ok {
+		for _, p := range path {
+			if t, ok := p.(string); ok {
+				quoted = append(quoted, "“"+t+"”")
+			}
+		}
 	}
+	if len(quoted) == 0 {
+		quoted = []string{"“" + argOr("folder_title", "?") + "”"}
+	}
+	where := strings.Join(quoted, " / ")
 	folder := "Folder · " + where
 	if _, ok := nonEmpty("new_folder_title"); ok {
 		folder = "New folder · " + where

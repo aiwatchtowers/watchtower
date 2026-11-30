@@ -347,8 +347,9 @@ func (a actor) reject(reg *tools.Registry, id int64) (api.ActResult, error) {
 	return api.ActResult{}, a.refuse(api.CodeChanged, "")
 }
 
-// dismissCall is Dismiss on a session call whose outcome is unknown
-// (DismissSessionCall); a row already dismissed is already.
+// dismissCall is Dismiss on a session call whose outcome is unknown or a
+// failed row of a NoRetry tool (Registry.Dismiss); a row already dismissed
+// is already.
 func (a actor) dismissCall(reg *tools.Registry, id int64) (api.ActResult, error) {
 	res, err := DismissAction(a.c.DB, reg, id)
 	if err != nil {
@@ -360,7 +361,8 @@ func (a actor) dismissCall(reg *tools.Registry, id int64) (api.ActResult, error)
 // DismissAction is the one dismiss rule of an approval row for the owner,
 // shared by inbox.act's approval dismiss and the hub's chat_action_answer
 // dismiss (mobile Inbox spec §12.9): only a session call whose outcome is
-// unknown (Registry.DismissSessionCall); a row already dismissed answers
+// unknown or a failed row of a NoRetry tool (Registry.Dismiss); a row
+// already dismissed answers
 // already and writes nothing; any other row is refused changed, a missing
 // one not_found (*ActionRefusal).
 func DismissAction(d *db.DB, reg *tools.Registry, id int64) (api.ActResult, error) {
@@ -374,7 +376,7 @@ func DismissAction(d *db.DB, reg *tools.Registry, id int64) (api.ActResult, erro
 	if row.DismissedAt != "" {
 		return already, nil
 	}
-	err = reg.DismissSessionCall(id)
+	err = reg.Dismiss(id)
 	switch {
 	case errors.Is(err, tools.ErrNotFound):
 		return api.ActResult{}, &ActionRefusal{Code: api.CodeNotFound}

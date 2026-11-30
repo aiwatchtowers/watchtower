@@ -91,15 +91,25 @@ final class InboxApprovalModelTests: XCTestCase {
     }
 
     /// A failed propose_inbox_route offers no Retry on either platform (FOLDER-02: its pinned revision is stale, Tune
-    /// proposes it again); the tower refuses one too (Go `Tool.NoRetry`).
+    /// proposes it again); the tower refuses one too (Go `Tool.NoRetry`). Its Dismiss is the shared card's rule.
     func testFailedRouteOffersNoRetry() throws {
         let route = try Fix.approval {
             $0.tool = "propose_inbox_route"
             $0.status = "failed"
-            $0.error = "the Inbox menu changed. Ask Tune to propose it again."
+            $0.error = "the Inbox menu changed — reload it and try again"
         }
         XCTAssertFalse(InboxApprovalModel(card: route, platform: .mac, grants: .all).canRetry)
         XCTAssertFalse(InboxApprovalModel(card: route, platform: .phone, grants: .all).canRetry)
+    }
+
+    /// `noRetryTools` equals Go's `internal/tools/testdata/no_retry_tools.json` (the registry's NoRetry tools,
+    /// pinned in cmd), so the sets never drift.
+    func testNoRetryToolsMatchGoFixture() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        let names = try JSONDecoder().decode(
+            [String].self, from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/no_retry_tools.json")))
+        XCTAssertEqual(InboxApprovalModel.noRetryTools, Set(names))
     }
 
     func testTargetRowFollowsTheMacMapping() throws {

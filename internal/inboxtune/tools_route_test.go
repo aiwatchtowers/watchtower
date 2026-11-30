@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/inboxfeed"
 	"watchtower/internal/inboxfolders"
 	"watchtower/internal/tools"
 )
@@ -190,17 +190,16 @@ func TestFolder02_RouteRunsOnlyOnApprove(t *testing.T) {
 		assert.Contains(t, first, wantConflict)
 		// The menu is back at the proposal's revision: only the refusal
 		// of a retry keeps the failed row from routing now. Pressed twice,
-		// the row keeps its own failure, the ask-again line once.
+		// Apply refuses before its claim and the row keeps its own failure.
 		f.setRevision(t, rev)
 		for range 2 {
-			var err error
-			row, err = f.reg.Apply(ctx, id)
-			require.NoError(t, err)
-			assert.Equal(t, "failed", row.Status)
+			_, err := f.reg.Apply(ctx, id)
+			require.ErrorIs(t, err, tools.ErrBadTransition)
 		}
+		row = f.action(t, id)
+		assert.Equal(t, "failed", row.Status)
 		assert.Equal(t, first, row.Error)
-		assert.True(t, strings.HasPrefix(row.Error, wantConflict), row.Error)
-		assert.Equal(t, 1, strings.Count(row.Error, askAgain), row.Error)
+		assert.Equal(t, wantConflict, row.Error)
 		assert.Empty(t, f.routes(t))
 		assert.Equal(t, rev, f.revision(t))
 	})
@@ -259,7 +258,7 @@ func TestInboxRouteAction_StaleRevision(t *testing.T) {
 	f.setRevision(t, 4)
 	row := f.approveApply(t, id)
 	assert.Equal(t, "failed", row.Status)
-	assert.Equal(t, conflictCopy+" (revision 4, you had 3). "+askAgain, row.Error)
+	assert.Equal(t, conflictCopy+" (revision 4, you had 3)", row.Error)
 	assert.Empty(t, f.routes(t))
 	assert.EqualValues(t, 4, f.revision(t))
 }
@@ -331,7 +330,7 @@ func TestInboxRouteAction_FolderDeleted(t *testing.T) {
 
 	row := f.approveApply(t, id)
 	assert.Equal(t, "failed", row.Status)
-	assert.Equal(t, `the folder “Release” was deleted after this route was proposed; nothing was routed. `+askAgain, row.Error)
+	assert.Equal(t, `the folder “Release” was deleted after this route was proposed; nothing was routed`, row.Error)
 	assert.Empty(t, f.routes(t))
 	assert.Equal(t, rev, f.revision(t))
 }
@@ -348,7 +347,7 @@ func TestInboxRouteAction_AutomationDeleted(t *testing.T) {
 
 	row := f.approveApply(t, id)
 	assert.Equal(t, "failed", row.Status)
-	assert.Equal(t, `the automation “Standup digest” was deleted after this route was proposed; nothing was routed. `+askAgain, row.Error)
+	assert.Equal(t, `the automation “Standup digest” was deleted after this route was proposed; nothing was routed`, row.Error)
 	assert.Empty(t, f.routes(t))
 	assert.Equal(t, rev, f.revision(t))
 }
@@ -462,7 +461,7 @@ func TestInboxRoute_EffectiveFolderRefused(t *testing.T) {
 	require.ErrorAs(t, err, &ve)
 	assert.Contains(t, err.Error(), "already goes to “Release”")
 	id := f.mustPropose(t, routeTo(1, root))
-	assert.Equal(t, "Inbox", f.storedArgs(t, id)["folder_path"])
+	assert.Equal(t, []any{"Inbox"}, f.storedArgs(t, id)["folder_path"])
 }
 
 // TestInboxRoute_PinsFolderPath: two folders of one title read apart on the
@@ -478,12 +477,12 @@ func TestInboxRoute_PinsFolderPath(t *testing.T) {
 	top := f.folder(t, "Release")
 
 	args := f.storedArgs(t, f.mustPropose(t, routeTo(1, nested.ID)))
-	assert.Equal(t, "Work / Release", args["folder_path"])
+	assert.Equal(t, []any{"Work", "Release"}, args["folder_path"])
 	assert.Equal(t, "Release", args["folder_title"])
 	args = f.storedArgs(t, f.mustPropose(t, routeTo(1, top)))
-	assert.Equal(t, "Release", args["folder_path"])
+	assert.Equal(t, []any{"Release"}, args["folder_path"])
 	args = f.storedArgs(t, f.mustPropose(t, routeNew(1, "Digests")))
-	assert.Equal(t, "Digests", args["folder_path"])
+	assert.Equal(t, []any{"Digests"}, args["folder_path"])
 }
 
 // TestInboxRoute_NewFolderAtTheCapRefused: at MaxOwnerFolders owner folders
@@ -504,4 +503,47 @@ func TestInboxRoute_NewFolderAtTheCapRefused(t *testing.T) {
 	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&n))
 	assert.Zero(t, n)
 	f.mustPropose(t, routeTo(1, last))
+}
+
+func (f *fixture) awaiting(t *testing.T, id int64) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+db.AwaitingOwnerClause, id).Scan(&n))
+	return n == 1
+}
+
+// TestInboxRouteAction_FailedRouteIsDismissed: a failed route has no Retry,
+// so the owner's Dismiss (inboxfeed.DismissAction, the one rule of inbox.act
+// and the hub) stamps dismissed_at; the status and error stay, and a second
+// Dismiss is already. A pending or approved route is refused dismiss.
+func TestInboxRouteAction_FailedRouteIsDismissed(t *testing.T) {
+	f := newRouteFixture(t)
+	f.automation(t, 1, "standup", "Standup digest")
+	release := f.folder(t, "Release")
+	id := f.mustPropose(t, routeTo(1, release))
+	_, err := inboxfeed.DismissAction(f.d, f.reg, id)
+	require.Error(t, err, "a pending route is not dismissed")
+	ok, err := f.reg.Approve(context.Background(), id, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = inboxfeed.DismissAction(f.d, f.reg, id)
+	require.Error(t, err, "an approved route is not dismissed")
+	assert.Empty(t, f.action(t, id).DismissedAt)
+
+	f.setRevision(t, f.revision(t)+1)
+	row, err := f.reg.Apply(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, "failed", row.Status)
+	failure := row.Error
+	require.True(t, f.awaiting(t, id), "a failed route waits on the owner")
+
+	_, err = inboxfeed.DismissAction(f.d, f.reg, id)
+	require.NoError(t, err)
+	row = f.action(t, id)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, failure, row.Error)
+	res, err := inboxfeed.DismissAction(f.d, f.reg, id)
+	require.NoError(t, err)
+	assert.True(t, res.Already)
 }

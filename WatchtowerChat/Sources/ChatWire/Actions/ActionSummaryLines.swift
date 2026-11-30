@@ -169,14 +169,16 @@ public enum ActionSummaryLines {
         }
     }
 
-    /// propose_inbox_route: the folder (new or existing) by its path ("Work / Release", so two folders of one title
-    /// read apart; its title on a row without one), the automation and how many of its open cards move, pinned by Go
-    /// when it was proposed (`internal/inboxtune/tools_route.go`), and the reason. One args decode.
+    /// propose_inbox_route: the folder (new or existing) by its path, each title quoted (“Work” / “Release”: two
+    /// folders of one title read apart, and a title holding " / " stays one; its title on a row without a path), the
+    /// automation and how many of its open cards move, pinned by Go when it was proposed
+    /// (`internal/inboxtune/tools_route.go`), and the reason. One args decode.
     private static func inboxRouteSummaryLines(for action: ChatAgentAction) -> [String] {
         let args = action.args
         func value(_ key: String) -> String? { ChatAgentAction.stringValue(args[key]) }
-        let path = value("folder_path") ?? ""
-        let title = path.isEmpty ? value("folder_title") ?? "?" : path
+        var path = (args["folder_path"] as? [Any])?.compactMap { $0 as? String } ?? []
+        if path.isEmpty { path = [value("folder_title") ?? "?"] }
+        let title = path.map { "“\($0)”" }.joined(separator: " / ")
         let isNew = !(value("new_folder_title") ?? "").isEmpty
         var move = "Move “\(value("automation_name") ?? "?")” here"
         switch value("past_cards") ?? "0" {
