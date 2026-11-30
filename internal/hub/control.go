@@ -898,10 +898,10 @@ func (s *supervisor) withHubOr(fn func(*hubRuntime) ControlAnswer, off func() Co
 // links on the transport the hub publishes on; its share calls run outside
 // hubMu, the hub held by its wait group, which stop cancels and waits for.
 // Such a hub without the shares answers failed, never a relay code. When
-// iCloud is unusable for the CloudKit code (no_icloud, icloud_unreachable
-// past the bridge's start) and the hub's relay is connected, it issues a
-// relay code instead (iCloud is not needed for linking,
-// hubRuntime.relayCodeFallback); otherwise the refusal stands. Any other hub
+// the CloudKit code is refused no_icloud (an account that refuses linking)
+// and the hub's relay is connected, it issues a relay code instead (iCloud
+// is not needed for linking, hubRuntime.relayCodeFallback); otherwise the
+// refusal stands, icloud_unreachable included (try again). Any other hub
 // issues a relay code under hubMu (hubRuntime.handle). Every path issues
 // for the asking stream's token, so only that stream is shown the code and
 // its phones' events (broadcast).
@@ -934,7 +934,7 @@ func (s *supervisor) pair(r ControlRequest, pl *pairListener) ControlAnswer {
 	if nonce != "" && pl != nil {
 		pl.ckNonce = nonce // the connection's own goroutine: no lock
 	}
-	if (a.Error == ErrClassNoICloud || a.Error == ErrClassICloudUnreachable) && h.relayCodeFallback(err) {
+	if a.Error == ErrClassNoICloud && h.relayCodeFallback(err) {
 		// iCloud is not needed for linking (F7): a Mac with a relay answers
 		// like a relay hub, under hubMu, on the hub that refused.
 		log.Printf("hub: no iCloud code (%s): a Relay code instead", a.Error)
