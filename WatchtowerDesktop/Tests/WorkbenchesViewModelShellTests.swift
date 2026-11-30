@@ -1,4 +1,6 @@
 import GRDB
+import SwiftUI
+import ViewInspector
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -268,5 +270,94 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         await vm.newShellOnPage()
         started = try await shells()
         XCTAssertEqual(started.count, 1, "no workbench on the page: nothing starts")
+    }
+
+    // MARK: - Menus and ⇧⌘T (Task 3)
+
+    /// The New session menu's entries in menu order, submenus flattened in
+    /// place; `shells` collects what each New Terminal passes.
+    private func menuTitles(shells: @escaping (NewSessionFolder.Context?) -> Void = { _ in }) throws -> [String] {
+        try menuItems(shells: shells).inspect().findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
+    }
+
+    private func menuItems(shells: @escaping (NewSessionFolder.Context?) -> Void) -> NewSessionMenuItems {
+        NewSessionMenuItems(vm: vm, projectID: projectID, start: { _, _, _ in }, startShell: shells)
+    }
+
+    private var agentTitles: [String] {
+        let choices = AgentChoicePresentation.newSessionAgentChoices(policy: vm.managedPolicy()) {
+            vm.agentAvailable($0, projectID: projectID)
+        }
+        return choices.map(\.title)
+    }
+
+    func testOneFolderMenuListsNewTerminalAfterTheAgentsAndNotInThePlacementSubmenus() async throws {
+        let site = site
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE workbench_folders SET removed_at = '2026-11-27T10:00:00Z' WHERE id = ?",
+                           arguments: [site])
+        }
+        await vm.loadBenchFolders(projectID: projectID)
+        XCTAssertEqual(vm.newSessionMenu(projectID: projectID)?.otherFolders, [], "a one-folder bench")
+        let agents = agentTitles
+        XCTAssertFalse(agents.isEmpty)
+
+        XCTAssertEqual(try menuTitles(), agents + ["New Terminal"] + agents + agents,
+                       "agents, New Terminal, then In This Folder / In Its Own Worktree with agents only")
+        let placements = try menuItems { _ in }
+            .inspect()
+            .findAll(ViewType.Menu.self)
+            .map { try $0.labelView().text().string() }
+        XCTAssertEqual(placements, ["In This Folder", "In Its Own Worktree"])
+
+        var started: [NewSessionFolder.Context?] = []
+        try menuItems { started.append($0) }.inspect().find(button: "New Terminal").tap()
+        XCTAssertEqual(started.count, 1)
+        XCTAssertNil(try XCTUnwrap(started.first), "the top entry: the page's context")
+    }
+
+    func testTwoFolderMenuEndsEachInFolderSubmenuWithNewTerminal() throws {
+        let agents = agentTitles
+        XCTAssertEqual(
+            try menuTitles(),
+            agents + ["New Terminal"] + agents + ["New Terminal"] + agents + agents + agents + agents,
+            "top; in site; In This Folder › acme, site; In Its Own Worktree › acme, site"
+        )
+
+        var started: [NewSessionFolder.Context?] = []
+        let inSite = try menuItems { started.append($0) }.inspect()
+            .find(ViewType.Menu.self) { try $0.labelView().text().string() == "in site" }
+        XCTAssertEqual(try inSite.findAll(ViewType.Button.self).map { try $0.labelView().text().string() },
+                       agents + ["New Terminal"])
+        try inSite.find(button: "New Terminal").tap()
+        guard started.count == 1, case .menu(let folderID)? = started[0] else {
+            return XCTFail("one start in site, got \(started)")
+        }
+        XCTAssertEqual(folderID, site)
+    }
+
+    func testNewTerminalCommandIsEnabledExactlyWhenNewSessionIs() async throws {
+        XCTAssertFalse(WorkbenchCommands.sessionKeysEnabled(nil), "no workbench tab: both off")
+        let menu = WorkbenchMenuContext(vm: vm) {}
+        vm.selectedWorkbenchID = nil
+        XCTAssertFalse(WorkbenchCommands.sessionKeysEnabled(menu))
+        XCTAssertEqual(WorkbenchCommands.sessionKeysEnabled(menu), menu.canUseSessionKeys)
+
+        _ = await vm.reload()
+        vm.selectedWorkbenchID = projectID
+        XCTAssertTrue(WorkbenchCommands.sessionKeysEnabled(menu), "a workbench page: both on")
+        XCTAssertFalse(WorkbenchCommands.sessionKeysEnabled(WorkbenchMenuContext(vm: vm, paletteOpen: true) {}))
+    }
+
+    func testNewTerminalCommandStartsOneShellOnTheWorkbenchPage() async throws {
+        let menu = WorkbenchMenuContext(vm: vm) {}
+        await WorkbenchCommands.newTerminal(menu)
+        let started = try await shells()
+        XCTAssertEqual(started.map(\.projectID), [projectID])
+
+        vm.selectedWorkbenchID = nil
+        await WorkbenchCommands.newTerminal(menu)
+        let after = try await shells()
+        XCTAssertEqual(after.count, 1, "no page: nothing starts")
     }
 }

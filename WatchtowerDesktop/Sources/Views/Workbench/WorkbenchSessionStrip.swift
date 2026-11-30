@@ -159,6 +159,8 @@ struct WorkbenchSessionsMenu: View {
                 Task {
                     await vm.newSession(inPane: slot, projectID: project.id, agent: agent, worktree: worktree, folder: folder)
                 }
+            } startShell: { folder in
+                Task { await vm.newShell(inPane: slot, projectID: project.id, folder: folder) }
             }
         } label: {
             HStack(spacing: Spacing.small) {

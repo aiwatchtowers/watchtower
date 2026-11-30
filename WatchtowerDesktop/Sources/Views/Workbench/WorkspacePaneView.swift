@@ -105,6 +105,8 @@ struct WorkspacePaneView: View {
                     Task {
                         await vm.newSession(inPane: pane, projectID: project.id, agent: agent, worktree: worktree, folder: folder)
                     }
+                } startShell: { folder in
+                    Task { await vm.newShell(inPane: pane, projectID: project.id, folder: folder) }
                 }
             }
         } label: {
