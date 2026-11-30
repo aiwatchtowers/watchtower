@@ -100,6 +100,8 @@ struct WorkbenchesView: View {
         // under dark), Board and Files — on the detail backdrop, as AI
         // Chat's conversation is; the panel paints its own lighter surface.
         .detailBackground()
+        // Go to…'s field centres inside some pane; its keyboard is not that pane's.
+        .environment(\.workchatFocusProbeSuppressed, goToOpen)
         .overlay {
             if goToOpen {
                 GoToPaletteOverlay(vm: vm) { goToOpen = false }
