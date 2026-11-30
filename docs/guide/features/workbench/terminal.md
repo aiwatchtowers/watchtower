@@ -43,7 +43,7 @@ action: nav:projects
 - **The terminal opened in the bench folder's root, not the worktree.** The session's worktree was removed; `cd` to where you want to be.
 - **It opened in the home folder and the panel says the folder left the bench.** The **in <folder>** entry named a folder removed from the bench since.
 - **It does not start and its pane reads "The folder <path> no longer exists."** The bench folder itself was removed or moved, so there is nowhere to open it. Put the folder back or delete the terminal.
-- **The header's Session tab and a strip's Report and Review skip it.** They follow agent sessions: a terminal has no Workchat, report or branch of its own.
+- **A terminal's strip has no Report or Review.** A terminal has no Workchat, report or branch of its own; reports and Branch review are for agent sessions. With no agent on the bench, the title row's **Session** tab shows the terminal.
 - **Known limit: in a terminal opened in an agent's worktree, ⌘-clicked file paths open in the bench folder's main checkout.** The file there may differ from the worktree's. Open it from the agent's own pane instead.
 
 ## Related
