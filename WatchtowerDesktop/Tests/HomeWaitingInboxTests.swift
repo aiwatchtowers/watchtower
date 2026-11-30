@@ -58,7 +58,7 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// `strip` where it sends the press, else `inbox.act` on the tower.
     private func sender(
         _ tower: FeedCaseTransport, strip: ActionStripViewModel? = nil, onSidebar: @escaping () -> Void = {}
-    ) -> (HomeWaitingPress) async -> String? {
+    ) -> (HomeWaitingRow) async -> String? {
         let writes = InboxTowerWrites(client: TowerClient(
             transport: tower, clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil))
         let sender = HomeInboxSender(strip: strip, writes: writes) { onSidebar() }
@@ -73,7 +73,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         _ waiting: HomeWaitingModel,
         failures: [String: String] = [:],
         onAct: @escaping (HomeWaitingRow) -> Void = { _ in },
-        onOpen: @escaping (String?, Int?) -> Void = { _, _ in }
+        onOpen: @escaping (HomeInboxDestination) -> Void = { _ in }
     ) -> HomeWaitingZoneView {
         HomeWaitingZoneView(
             state: HomeWaitingState(waiting: waiting, failures: failures), onAct: onAct, onOpen: onOpen) {}
@@ -97,7 +97,7 @@ final class HomeWaitingInboxTests: XCTestCase {
     private func pressed(_ label: String, in waiting: HomeWaitingModel) throws -> HomeWaitingRow {
         var rows: [HomeWaitingRow] = []
         let tapped = HomeWaitingZoneView(
-            state: HomeWaitingState(waiting: waiting), onAct: { rows.append($0) }, onOpen: { _, _ in }, onRetry: {})
+            state: HomeWaitingState(waiting: waiting), onAct: { rows.append($0) }, onOpen: { _ in }, onRetry: {})
         try tapped.inspect().find(button: label).tap()
         return try XCTUnwrap(rows.first)
     }
@@ -184,16 +184,13 @@ final class HomeWaitingInboxTests: XCTestCase {
         let row = try XCTUnwrap(waiting.rows.first)
         XCTAssertFalse(row.entry.canDecideInline)
         XCTAssertEqual(row.press, .review)
-        var opened: [String?] = []
+        var opened: [HomeInboxDestination] = []
         var acted: [HomeWaitingRow] = []
-        let view = zone(waiting, onAct: { acted.append($0) }, onOpen: { cardID, replyTo in
-            opened.append(cardID)
-            XCTAssertNil(replyTo)
-        })
+        let view = zone(waiting, onAct: { acted.append($0) }, onOpen: { opened.append($0) })
         XCTAssertThrowsError(try view.inspect().find(button: "Approve"))
         let before = tower.acts.count
         try view.inspect().find(button: "Review").tap()
-        XCTAssertEqual(opened, ["a10"])
+        XCTAssertEqual(opened, [.card("a10")])
         XCTAssertTrue(acted.isEmpty)
         await center(tower, feed: feed).press(row)
         XCTAssertEqual(tower.acts.count, before, "Review writes nothing")
@@ -251,13 +248,11 @@ final class HomeWaitingInboxTests: XCTestCase {
     func testHomeThreadReplyOpensTheInboxComposer() async throws {
         let (vm, tower) = try await following("desktop_folder_pane_reply_row")
         let waiting = HomeWaitingModel(feed: try XCTUnwrap(vm.towerFeed), records: [:], now: Date())
-        var opened: [(String?, Int?)] = []
+        var opened: [HomeInboxDestination] = []
         let before = tower.acts.count
-        try zone(waiting, onAct: { _ in XCTFail("Reply writes nothing from Home") }, onOpen: { opened.append(($0, $1)) })
+        try zone(waiting, onAct: { _ in XCTFail("Reply writes nothing from Home") }, onOpen: { opened.append($0) })
             .inspect().find(button: "Reply").tap()
-        XCTAssertEqual(opened.count, 1)
-        XCTAssertEqual(opened.first?.0, "o1")
-        XCTAssertEqual(opened.first?.1, 1)
+        XCTAssertEqual(opened, [.reply(cardID: "o1", itemID: 1)])
 
         await vm.openFromHome(cardID: "o1", replyTo: 1)
         XCTAssertEqual(vm.replyState(1), .composing(text: "", error: nil))
@@ -324,45 +319,60 @@ final class HomeWaitingInboxTests: XCTestCase {
 
     // MARK: - Fix round 1
 
-    /// A reminder's Done from Home: `inbox.act ref` done on the reminder,
-    /// the same request with or without an Inbox that holds its record; the
-    /// sidebar reads again only when no Inbox view model does it.
+    /// A reminder's Done from Home: `inbox.act ref` done on the reminder.
+    /// Without an Inbox view model it is sent as is and the sidebar reads
+    /// itself; with one that holds the reminder it is the Inbox's own press
+    /// (its row keeps the refusal), and the Inbox's refresh reads the badge.
     func testReminderDoneFromHomeSendsItsRef() async throws {
-        let feed = InboxListFeeds.feed(cards: [try InboxListFeeds.reminder("r1")])
+        let held = try pool()
+        let id = try await held.write { db -> Int64 in
+            try db.execute(sql: """
+                INSERT INTO reminders (message_ref, note, remind_at, status)
+                VALUES ('C1@1', 'call the contractor', '2000-01-01T00:00:00Z', 'pending')
+                """)
+            return db.lastInsertedRowID
+        }
+        var card = try InboxListFeeds.reminder("r\(id)")
+        card.refFacts = [InboxListFeeds.ref(.reminder, id)]
+        let feed = InboxListFeeds.feed(cards: [card])
         let waiting = HomeWaitingModel(feed: feed, records: [:], now: InboxListFeeds.now)
         let row = try XCTUnwrap(waiting.rows.first)
-        XCTAssertEqual(row.press, .reminderDone(id: 1))
+        XCTAssertEqual(row.press, .reminderDone(id: id))
         XCTAssertEqual(try pressed("Done", in: waiting), row)
-        let expected = ActParams(refKind: .reminder, refID: 1, refVerb: .done)
+        let expected = ActParams(refKind: .reminder, refID: id, refVerb: .done)
 
         let lone = try FeedCaseTransport.serving(feed, pool: try pool())
         var sidebar = 0
-        _ = await sender(lone) { sidebar += 1 }(row.press)
-        XCTAssertEqual(lone.acts.map(\.target), ["r1"])
+        _ = await sender(lone) { sidebar += 1 }(row)
+        XCTAssertEqual(lone.acts.map(\.target), ["r\(id)"])
         XCTAssertEqual(lone.acts.first?.verb, .ref)
         XCTAssertEqual(lone.acts.first?.params, expected)
         XCTAssertEqual(sidebar, 1, "no Inbox view model: the badge reads itself")
 
-        let held = try pool()
         let tower = try FeedCaseTransport.serving(feed, pool: held)
         let vm = try strip(held)
         await vm.followWriting(tower)
+        XCTAssertTrue(vm.feed.reminders.map(\.id).contains(id), "the Inbox holds the reminder")
+        tower.actRefusal = "Couldn't mark it done: the database is busy."
         let before = tower.acts.count
-        _ = await sender(tower, strip: vm) { sidebar += 1 }(row.press)
+        let failure = await sender(tower, strip: vm) { sidebar += 1 }(row)
         XCTAssertEqual(tower.acts.dropFirst(before).map(\.params), [expected])
-        XCTAssertEqual(sidebar, 1, "the Inbox's refresh refreshes the badge; no second read")
+        XCTAssertEqual(failure, "Couldn't mark it done: the database is busy.")
+        XCTAssertEqual(vm.rowErrors[.reminder(id)]?.message, failure, "the Inbox's own press: its row shows the refusal")
+        XCTAssertEqual(sidebar, 1, "the Inbox's refresh reads the badge; no second read")
     }
 
-    /// The row stays busy until the read after its press has landed: a
-    /// second press meanwhile sends nothing.
-    func testSecondPressDuringTheRefreshSendsNothing() async throws {
+    /// The row stays busy until a read started after its press publishes:
+    /// a minute read that supersedes the press's own read keeps it busy
+    /// (a second press then sends nothing) until that minute read lands.
+    func testSecondPressWhileASupersedingReadRunsSendsNothing() async throws {
         let feed = InboxListFeeds.feed(cards: [try InboxListFeeds.reminder("r1")])
         let tower = try FeedCaseTransport.serving(feed, pool: try pool())
-        let (gate, open) = AsyncStream<Void>.makeStream()
+        var held: [CheckedContinuation<Void, Never>] = []
         var holding = false
         let center = HomeInboxCenter(
             readFeed: {
-                if holding { for await _ in gate { break } }
+                if holding { await withCheckedContinuation { held.append($0) } }
                 return feed
             },
             readRecords: { _ in [:] },
@@ -370,17 +380,159 @@ final class HomeWaitingInboxTests: XCTestCase {
         await center.refresh()
         let row = try XCTUnwrap(center.state(now: InboxListFeeds.now).waiting?.rows.first)
         holding = true
-        let first = Task { await center.press(row) }
-        for _ in 0..<5000 where tower.acts.isEmpty { await Task.yield() }
-        for _ in 0..<5000 where center.busy.isEmpty { await Task.yield() }
+        let press = Task { await center.press(row) }
+        for _ in 0..<5000 where held.isEmpty { await Task.yield() }
         XCTAssertEqual(tower.acts.count, 1)
-        XCTAssertTrue(center.busy.contains(row.id), "busy while the read after the press runs")
+        let minute = Task { await center.refresh() }
+        for _ in 0..<5000 where held.count < 2 { await Task.yield() }
+        held[0].resume() // the press's own read lands, superseded
+        await press.value
+        XCTAssertTrue(center.busy.contains(row.id), "a superseded read does not release the row")
         await center.press(row)
         XCTAssertEqual(tower.acts.count, 1, "the second press sends nothing")
-        holding = false
-        open.yield()
-        await first.value
+        held[1].resume() // the minute read publishes
+        await minute.value
         XCTAssertFalse(center.busy.contains(row.id))
+    }
+
+    /// Home never falls back to the `watchtower` CLI: an Inbox view model
+    /// with no tower writer is passed over, and the press goes to the tower
+    /// (or fails at once without one).
+    func testNoCLIFallbackFromHome() async throws {
+        let pool = try pool()
+        let tower = try FeedCaseTransport.seeded("desktop_rows_action_kinds", pool: pool)
+        let runner = FakeCLIRunner()
+        // swiftlint:disable trailing_closure
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: runner, defaults: try defaults(), clock: { Date() })
+        // swiftlint:enable trailing_closure
+        await vm.follow(tower)
+        XCTAssertNil(vm.towerWrites)
+        let feed = try XCTUnwrap(vm.towerFeed)
+        let row = try XCTUnwrap(HomeWaitingModel(feed: feed, records: records(vm), now: Date()).rows.first)
+        XCTAssertEqual(row.press.label, "Approve")
+
+        _ = await sender(tower, strip: vm)(row)
+        XCTAssertTrue(runner.invocations.isEmpty, "no CLI: \(runner.invocations)")
+        XCTAssertEqual(tower.acts.last?.target, "a1")
+        XCTAssertEqual(tower.acts.last?.params.approvalVerb, .approve)
+
+        let none = HomeInboxSender(strip: vm, writes: nil) {}
+        let failure = await none.send(row)
+        XCTAssertEqual(failure, TowerText.couldNotSend)
+        XCTAssertTrue(runner.invocations.isEmpty)
+    }
+
+    /// A thread row's press is the Inbox's own when it lists that row: its
+    /// failure stays on the Inbox's row too.
+    func testThreadPressGoesThroughTheInbox() async throws {
+        let (vm, tower) = try await following("desktop_folder_pane_reply_row")
+        let feed = try XCTUnwrap(vm.towerFeed)
+        let entry = try XCTUnwrap(vm.listEntries.first { $0.id == "o1#inbox_item:1" })
+        let request = try XCTUnwrap(entry.refRequest(.resolve, requestID: ""))
+        let row = HomeWaitingRow(entry: entry, press: .ref(label: "Done", request))
+        _ = feed
+        tower.actRefusal = "Couldn't mark it done: the database is busy."
+        let failure = await sender(tower, strip: vm)(row)
+        XCTAssertEqual(failure, "Couldn't mark it done: the database is busy.")
+        XCTAssertEqual(vm.entryFailure(row.id), failure, "the Inbox's row shows it")
+        XCTAssertEqual(tower.acts.last?.params, ActParams(refKind: .inboxItem, refID: 1, refVerb: .resolve))
+    }
+
+    /// A read already on its way at Home's press neither settles nor drops
+    /// the open; the answer of the open's own read settles it.
+    func testAnInFlightOlderReadNeitherSettlesNorDrops() async throws {
+        let (vm, tower) = try await following("desktop_folder_pane_reply_row")
+        let loader = try XCTUnwrap(vm.feedLoader)
+        loader.onFeed = { [weak vm] in vm?.receiveTowerFeed($0) }
+        let full = try XCTUnwrap(vm.towerFeed)
+        var empty = full
+        empty.cards = []
+        let gate = ReadGate()
+        tower.feedGate = { await gate.wait() }
+        loader.reload() // the older read, on its way
+        await gate.waitForAHeldRead()
+        let open = Task { await vm.openFromHome(cardID: "o1", replyTo: 1) }
+        for _ in 0..<10_000 where vm.pendingReply == nil { await Task.yield() }
+        tower.feedOverride = empty // the older read answers a feed without the card
+        await gate.releaseNext()
+        // The open's own read, on its way.
+        await gate.waitForAHeldRead()
+        let heldReads = await gate.waiting
+        XCTAssertEqual(heldReads, 1, "the open's reload is read after the older one")
+        await vm.refresh()
+        XCTAssertEqual(vm.pendingReply, 1, "the older answer did not drop it")
+        XCTAssertNil(vm.replyState(1), "nor settle it")
+        tower.feedOverride = full
+        tower.feedGate = nil
+        await gate.releaseNext()
+        await open.value
+        await vm.refresh()
+        XCTAssertNil(vm.pendingReply)
+        XCTAssertEqual(vm.replyState(1), .composing(text: "", error: nil), "the open's own read settles it")
+    }
+
+    /// A cardless open before the Inbox's first read lands on All: the
+    /// saved filter is not restored over it, and stays saved.
+    func testColdCardlessOpenLandsOnAll() async throws {
+        let pool = try pool()
+        let tower = try FeedCaseTransport.seeded("desktop_rows_action_kinds", pool: pool)
+        let saved = try defaults()
+        saved.set(ActionStripViewModel.storedValue(.needsApproval), forKey: ActionStripViewModel.folderKey)
+        let vm = try strip(pool, defaults: saved)
+        await vm.openFromHome(cardID: nil, replyTo: nil)
+        await vm.followWriting(tower)
+        XCTAssertEqual(vm.listFilter, .all)
+        XCTAssertEqual(saved.string(forKey: ActionStripViewModel.folderKey), "needs-approval",
+                       "the owner's saved filter is not overwritten")
+    }
+
+    /// Home's forced All never overwrites the owner's saved filter.
+    func testHomeOpenKeepsTheSavedFilter() async throws {
+        let pool = try pool()
+        let tower = try FeedCaseTransport.seeded("desktop_rows_action_kinds", pool: pool)
+        let saved = try defaults()
+        let vm = try strip(pool, defaults: saved)
+        await vm.followWriting(tower)
+        vm.setListFilter(.needsApproval)
+        for cardID in ["a10", nil] as [String?] {
+            await vm.openFromHome(cardID: cardID, replyTo: nil)
+            XCTAssertEqual(vm.listFilter, .all)
+            XCTAssertEqual(saved.string(forKey: ActionStripViewModel.folderKey), "needs-approval")
+        }
+    }
+
+    /// The pane says Home's card is gone; never "Select a card", the empty
+    /// Inbox or another card.
+    func testGoneHomeCardIsSaidInThePane() async throws {
+        let (vm, _) = try await following("desktop_rows_action_kinds")
+        await vm.openFromHome(cardID: "a99", replyTo: nil)
+        XCTAssertTrue(vm.selectedCardGone, "Task 10's gone state drives the pane")
+        let pane = ActionStripActionsView(
+            vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
+        XCTAssertNoThrow(try pane.inspect().find(viewWithAccessibilityIdentifier: "inbox.cardGone").find(text: "This card is gone"))
+        XCTAssertThrowsError(try pane.inspect().find(text: "Select a card"))
+    }
+
+    /// A hidden folder's waiting card leaves both Home and the badge.
+    func testHiddenFolderLeavesHomeAndTheBadge() async throws {
+        let (vm, _) = try await following("desktop_rows_action_kinds")
+        var feed = try XCTUnwrap(vm.towerFeed)
+        let before = HomeWaitingModel(feed: feed, records: [:], now: Date()).count
+        XCTAssertEqual(before, InboxRootModel(feed: feed, platform: .mac).badge)
+        // a5 moves into an owner folder of its own, which is then hidden.
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == "a5" })
+        feed.cards[index].folderID = 30
+        feed.folders = feed.folders.map { folder in
+            var folder = folder
+            if folder.kind == .approvals { folder.count -= 1; folder.waiting -= 1 }
+            return folder
+        } + [InboxListFeeds.folder(30, title: "Hidden", count: 1, waiting: 1, hidden: true)]
+        let home = HomeWaitingModel(feed: feed, records: [:], now: Date()).count
+        let badge = InboxRootModel(feed: feed, platform: .mac).badge
+        XCTAssertEqual(home, badge)
+        XCTAssertLessThan(home, before)
+        XCTAssertGreaterThan(home, 0)
     }
 
     /// Home reuses the open Inbox's feed only while its last read succeeded;
@@ -416,7 +568,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         await center.refresh()
         XCTAssertEqual(asides, 1, "a fresh read, not the failed Inbox's kept feed")
         XCTAssertTrue(center.readFailed)
-        let zone = HomeWaitingZoneView(state: center.state(now: Date()), onAct: { _ in }, onOpen: { _, _ in }, onRetry: {})
+        let zone = HomeWaitingZoneView(state: center.state(now: Date()), onAct: { _ in }, onOpen: { _ in }, onRetry: {})
         XCTAssertNoThrow(try zone.inspect().find(text: "Couldn't read the Inbox."))
         XCTAssertThrowsError(try zone.inspect().find(text: "All clear — nothing waits for you."))
     }
@@ -502,5 +654,29 @@ final class HomeWaitingInboxTests: XCTestCase {
         await vm.openFromHome(cardID: nil, replyTo: nil)
         XCTAssertEqual(vm.listFilter, .all)
         XCTAssertNil(vm.pendingReply)
+    }
+}
+
+/// Holds each `inbox.feed` answer until the test releases it, one at a time.
+private actor ReadGate {
+    private var held: [CheckedContinuation<Void, Never>] = []
+    var waiting: Int { held.count }
+
+    func wait() async {
+        await withCheckedContinuation { held.append($0) }
+    }
+
+    /// Yields until a read is held (bounded: a test never hangs on it).
+    func waitForAHeldRead() async {
+        var spins = 0
+        while held.isEmpty, spins < 10_000 {
+            spins += 1
+            await Task.yield()
+        }
+    }
+
+    func releaseNext() {
+        guard !held.isEmpty else { return }
+        held.removeFirst().resume()
     }
 }

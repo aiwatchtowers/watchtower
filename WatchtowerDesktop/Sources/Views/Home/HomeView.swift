@@ -24,7 +24,7 @@ struct HomeView: View {
                 onAsk: { appState.toggleHelpChat() },
                 inbox: appState.homeInbox.state(now: context.date),
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
-                onOpenInbox: { appState.openInboxFromHome(cardID: $0, replyTo: $1) },
+                onOpenInbox: { appState.openInboxFromHome($0) },
                 onRetryInbox: { Task { await appState.homeInbox.retry() } },
                 brief: HomeBriefState(
                     brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
@@ -70,8 +70,8 @@ struct HomeContent: View {
     let inbox: HomeWaitingState
     /// A row's own press (`HomeInboxCenter.press`).
     let onInboxAct: (HomeWaitingRow) -> Void
-    /// The Inbox, on a card (nil: as it is), with an item's Reply composer.
-    let onOpenInbox: (_ cardID: String?, _ replyTo: Int?) -> Void
+    /// Where a Waiting for you press opens the Inbox.
+    let onOpenInbox: (HomeInboxDestination) -> Void
     let onRetryInbox: () -> Void
     /// Brief of the day: today's brief from the Inbox feed, its read state
     /// and the readiness line before it.
@@ -104,7 +104,7 @@ struct HomeContent: View {
         onAsk: @escaping () -> Void = {},
         inbox: HomeWaitingState = HomeWaitingState(),
         onInboxAct: @escaping (HomeWaitingRow) -> Void = { _ in },
-        onOpenInbox: @escaping (_ cardID: String?, _ replyTo: Int?) -> Void = { _, _ in },
+        onOpenInbox: @escaping (HomeInboxDestination) -> Void = { _ in },
         onRetryInbox: @escaping () -> Void = {},
         brief: HomeBriefState = HomeBriefState(),
         onRetryBrief: @escaping (Set<HomeBriefPart>) -> Void = { _ in },
@@ -182,7 +182,7 @@ struct HomeContent: View {
             HomeRowsLayout(shares: [3, 2], spacing: Spacing.page) {
                 HomeWaitingZoneView(state: inbox, onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
                 HomeBriefZoneView(
-                    feed: snapshot.feed, state: brief, onLink: onLink, onOpenBrief: { onOpenInbox($0, nil) },
+                    feed: snapshot.feed, state: brief, onLink: onLink, onOpenBrief: { onOpenInbox(.card($0)) },
                     onRetry: onRetryBrief, calendar: calendar)
             }
             HomeRowsLayout(spacing: Spacing.page) {

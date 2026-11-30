@@ -122,8 +122,9 @@ enum InboxListFeeds {
         card.legacy?.kind = .morningBrief
         card.legacy?.items = []
         card.legacy?.dayTitle = "3 meetings · 2 urgent"
+        // Newest first, as Go sends History: Oct 30, Oct 29, …
         card.legacy?.history = (0..<days).map {
-            BriefDay(date: "2025-10-\(String(format: "%02d", $0 + 1))", stamp: "", unread: false, title: "Your day")
+            BriefDay(date: "2025-10-\(String(format: "%02d", days - $0))", stamp: "", unread: false, title: "Your day")
         }
         return card
     }

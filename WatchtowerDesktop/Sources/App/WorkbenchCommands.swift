@@ -41,6 +41,45 @@ private struct WorkbenchMenuContextKey: FocusedValueKey {
     typealias Value = WorkbenchMenuContext
 }
 
+/// What the Workbench menu's panel item acts on while the Inbox is in front
+/// (Inbox redesign spec §2 "Keys"): the Inbox publishes it as a scene value,
+/// so ⌥⌘S hides or shows its list panel there.
+@MainActor
+struct InboxMenuContext {
+    let vm: ActionStripViewModel
+
+    var panelToggleTitle: String { vm.listPanelHidden ? "Show List Panel" : "Hide List Panel" }
+}
+
+private struct InboxMenuContextKey: FocusedValueKey {
+    typealias Value = InboxMenuContext
+}
+
+/// The one ⌥⌘S item: its title and target follow the page in front — the
+/// sessions panel on a workbench, the list panel on the Inbox — and it is
+/// disabled elsewhere. One item and one chord, so nothing clashes.
+@MainActor
+struct PanelToggleItem {
+    let title: String
+    /// Nil: the item is disabled.
+    let toggle: (() -> Void)?
+
+    var isEnabled: Bool { toggle != nil }
+
+    static func current(workbench: WorkbenchMenuContext?, inbox: InboxMenuContext?) -> Self {
+        if let workbench {
+            let vm = workbench.vm
+            return Self(title: workbench.panelToggleTitle,
+                        toggle: workbench.canTogglePanel ? { vm.panelVisible.toggle() } : nil)
+        }
+        if let inbox {
+            let vm = inbox.vm
+            return Self(title: inbox.panelToggleTitle) { vm.listPanelHidden.toggle() }
+        }
+        return Self(title: "Show Sessions Panel", toggle: nil)
+    }
+}
+
 /// Published by the focused session chat pane while a subagent is open in
 /// it: pops one level (⌘[ through View → Back, `ItemShortcutCommands`).
 private struct SessionChatPopKey: FocusedValueKey {
@@ -51,6 +90,11 @@ extension FocusedValues {
     var workbenchMenu: WorkbenchMenuContext? {
         get { self[WorkbenchMenuContextKey.self] }
         set { self[WorkbenchMenuContextKey.self] = newValue }
+    }
+
+    var inboxMenu: InboxMenuContext? {
+        get { self[InboxMenuContextKey.self] }
+        set { self[InboxMenuContextKey.self] = newValue }
     }
 
     var sessionChatPop: (() -> Void)? {
@@ -64,6 +108,7 @@ extension FocusedValues {
 /// the title row keeps its buttons, without shortcuts.
 struct WorkbenchCommands: Commands {
     @FocusedValue(\.workbenchMenu) private var context
+    @FocusedValue(\.inboxMenu) private var inbox
     let appState: AppState
 
     /// The page's chords act only while its window itself is key: a sheet
@@ -92,11 +137,14 @@ struct WorkbenchCommands: Commands {
             Button("Go to…") { onPage { $0.openGoTo() } }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(context == nil)
-            Button(context?.panelToggleTitle ?? "Show Sessions Panel") {
-                onPage { $0.vm.panelVisible.toggle() }
+            // The page in front's panel: a workbench's sessions, the Inbox's list.
+            let panel = PanelToggleItem.current(workbench: context, inbox: inbox)
+            Button(panel.title) {
+                guard Self.pageTakesKeys(NSApp.keyWindow) else { return }
+                PanelToggleItem.current(workbench: context, inbox: inbox).toggle?()
             }
             .keyboardShortcut("s", modifiers: [.command, .option])
-            .disabled(context?.canTogglePanel != true)
+            .disabled(!panel.isEnabled)
             // ⌘[ (Back) and ⌘1…⌘9 (Go to Item) are the View menu's shared
             // items (`ItemShortcutCommands`, spec 2026-10-26 §4, §5.4).
             Divider()

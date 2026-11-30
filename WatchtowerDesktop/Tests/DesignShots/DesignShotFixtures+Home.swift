@@ -267,20 +267,16 @@ extension HomeShotFixtures {
         func state() throws -> HomeWaitingState {
             switch self {
             case .mockup:
-                // Records 1…3: a1 and a3 are plain proposals the row may
-                // approve (§6). A `save_automation` never offers Approve in a
-                // row (STRIP-03: it opens its draft), so the shot's
-                // "Save “Weekly mail roundup”" is drawn as a plain proposal.
+                // a1's record: a plain proposal the row may approve (§6).
+                // "Save “Weekly mail roundup”" is a `save_automation`, which
+                // never offers Approve in a row (STRIP-03): Review, as the app
+                // shows it (a deviation from §6, recorded for the owner).
                 let records = try TestDatabase.create().write { db in
-                    for _ in 1...3 { try TestDatabase.insertAgentAction(db, argsJSON: #"{"title":"Upgrade SDK to 4.2"}"#) }
-                    return try AgentActionQueries.fetch(db, ids: [1, 3])
-                }
-                var feed = try InboxListFeeds.mockup()
-                if let index = feed.cards.firstIndex(where: { $0.id == "a3" }) {
-                    feed.cards[index].approval?.tool = "create_target"
+                    try TestDatabase.insertAgentAction(db, argsJSON: #"{"title":"Upgrade SDK to 4.2"}"#)
+                    return try AgentActionQueries.fetch(db, ids: [1])
                 }
                 return HomeWaitingState(waiting: HomeWaitingModel(
-                    feed: feed, records: Dictionary(records.map { ($0.id, $0) }) { first, _ in first },
+                    feed: try InboxListFeeds.mockup(), records: Dictionary(records.map { ($0.id, $0) }) { first, _ in first },
                     now: InboxListFeeds.now))
             case .allClear:
                 return HomeWaitingState(

@@ -127,6 +127,17 @@ enum HomeWaitingPress: Equatable {
     }
 }
 
+/// Where Home opens the Inbox: as the owner left it ("Inbox ›"), on All
+/// ("N more ›"), on a card's row (Review), or on a thread row with its
+/// Reply composer. Only the last three show All, and none of them
+/// overwrites the owner's saved filter.
+enum HomeInboxDestination: Equatable {
+    case inbox
+    case all
+    case card(String)
+    case reply(cardID: String, itemID: Int)
+}
+
 /// What the zone draws: the rows (nil before the first read), whether the
 /// last read failed, and each row's press in flight or refused.
 struct HomeWaitingState: Equatable {
@@ -141,14 +152,13 @@ struct HomeWaitingZoneView: View {
     let state: HomeWaitingState
     /// A row's own press (Home's center sends it).
     let onAct: (HomeWaitingRow) -> Void
-    /// The Inbox, on card `cardID` (nil: the Inbox as it is), with item
-    /// `replyTo`'s composer open.
-    let onOpen: (_ cardID: String?, _ replyTo: Int?) -> Void
+    /// Where a press opens the Inbox (`HomeInboxDestination`).
+    let onOpen: (HomeInboxDestination) -> Void
     let onRetry: () -> Void
 
     var body: some View {
         HomeZone(title: "Waiting for you", detail: countDetail) {
-            Button("Inbox ›") { onOpen(nil, nil) }
+            Button("Inbox ›") { onOpen(.inbox) }
         } content: {
             if state.readFailed {
                 failedLine
@@ -160,7 +170,7 @@ struct HomeWaitingZoneView: View {
                         rowView(row, prominent: row.id == waiting.rows.first?.id)
                     }
                     if waiting.more > 0 {
-                        Button("\(waiting.more) more ›") { onOpen(nil, nil) }
+                        Button("\(waiting.more) more ›") { onOpen(.all) }
                             .buttonStyle(.kitQuiet)
                             .controlSize(.small)
                             .homeZoneInset()
@@ -243,8 +253,8 @@ struct HomeWaitingZoneView: View {
         let action = {
             switch row.press {
             case .approve, .reminderDone, .ref: onAct(row)
-            case .review: onOpen(row.entry.cardID, nil)
-            case let .reply(itemID): onOpen(row.entry.cardID, itemID)
+            case .review: onOpen(.card(row.entry.cardID))
+            case let .reply(itemID): onOpen(.reply(cardID: row.entry.cardID, itemID: itemID))
             }
         }
         Group {

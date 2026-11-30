@@ -567,7 +567,7 @@ final class HomeViewTests: XCTestCase {
     private func waitingZone(
         _ waiting: HomeWaitingModel?,
         readFailed: Bool = false,
-        onOpen: @escaping (String?, Int?) -> Void = { _, _ in },
+        onOpen: @escaping (HomeInboxDestination) -> Void = { _ in },
         onRetry: @escaping () -> Void = {}
     ) -> HomeWaitingZoneView {
         HomeWaitingZoneView(
@@ -597,12 +597,12 @@ final class HomeViewTests: XCTestCase {
     /// Up to five rows, each with its primary button, then "N more ›" for
     /// every row past them; the header counts every row that waits.
     func testWaitingShowsFiveThenMore() throws {
-        var opened: [String?] = []
+        var opened: [HomeInboxDestination] = []
         let waiting = try Self.mockupWaiting()
         XCTAssertEqual(waiting.rows.count, 5)
         XCTAssertEqual(waiting.count, 6)
         XCTAssertEqual(waiting.more, 1)
-        let zone = waitingZone(waiting) { cardID, _ in opened.append(cardID) }
+        let zone = waitingZone(waiting) { opened.append($0) }
         let all = try texts(zone)
         XCTAssertTrue(all.contains("· 6"), "\(all)")
         // Ranked as the Inbox's All ranks them (P4): approvals, the reminder, then threads.
@@ -612,7 +612,7 @@ final class HomeViewTests: XCTestCase {
         XCTAssertFalse(all.contains("Colleague 2 · #release-acme"), "the sixth row is behind N more")
         try zone.inspect().find(button: "1 more ›").tap()
         try zone.inspect().find(button: "Inbox ›").tap()
-        XCTAssertEqual(opened, [nil, nil], "both open the Inbox")
+        XCTAssertEqual(opened, [.all, .inbox], "N more opens All; Inbox › the Inbox as the owner left it")
         XCTAssertEqual(try zone.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Reply" }.count, 1)
         XCTAssertNoThrow(try zone.inspect().find(button: "Done"), "the reminder's own Done")
     }
@@ -680,17 +680,14 @@ final class HomeViewTests: XCTestCase {
 
     /// A row that cannot be decided in the row shows Review, which opens its card.
     func testReviewOpensTheCardInTheInbox() throws {
-        var opened: [String?] = []
+        var opened: [HomeInboxDestination] = []
         let edit = try InboxListFeeds.approval("a10", tool: "edit_confluence_page", title: "Page edit “Runbook acme”")
         let waiting = HomeWaitingModel(feed: InboxListFeeds.feed(cards: [edit]), records: [:], now: InboxListFeeds.now)
         XCTAssertEqual(waiting.rows.map(\.press), [.review])
-        let zone = waitingZone(waiting) { cardID, replyTo in
-            opened.append(cardID)
-            XCTAssertNil(replyTo)
-        }
+        let zone = waitingZone(waiting) { opened.append($0) }
         XCTAssertThrowsError(try zone.inspect().find(button: "Approve"))
         try zone.inspect().find(button: "Review").tap()
-        XCTAssertEqual(opened, ["a10"])
+        XCTAssertEqual(opened, [.card("a10")])
     }
 
     // MARK: - Brief of the day (its meetings and targets; Task 16 adds the brief)
@@ -827,11 +824,11 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(brief.meetings.map(\.title), ["Release sync", "1:1 with colleague A", "Contractor call"])
         XCTAssertEqual(brief.urgent, ["acme 2.0 release review", "Q1 budget"])
 
-        var opened: [(String?, Int?)] = []
+        var opened: [HomeInboxDestination] = []
         let page = HomeContent(
             snapshot: HomeSnapshot(gettingReady: .hidden, firstSync: nil, feed: Self.feed()),
             today: Self.feedNow, calendar: Self.utc, onLink: { _ in }, onHideGettingReady: {},
-            onOpenInbox: { opened.append(($0, $1)) }, brief: HomeBriefState(brief: brief))
+            onOpenInbox: { opened.append($0) }, brief: HomeBriefState(brief: brief))
         let all = try texts(page)
         for text in ["· 3 meetings · 2 urgent", "10:00", "Release sync", "Urgent: acme 2.0 release review, Q1 budget"] {
             XCTAssertTrue(all.contains(text), text)
@@ -840,8 +837,7 @@ final class HomeViewTests: XCTestCase {
         XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("conflict") }, "\(all)")
         XCTAssertFalse(all.contains("Nothing else today."))
         try page.inspect().find(button: "Whole brief ›").tap()
-        XCTAssertEqual(opened.map(\.0), ["brief-2027-01-15"])
-        XCTAssertEqual(opened.map(\.1), [nil])
+        XCTAssertEqual(opened, [.card("brief-2027-01-15")])
 
         // The placeholder (no item, no attention) and another day's card are no brief.
         let placeholder = InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(

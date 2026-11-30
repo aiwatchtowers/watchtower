@@ -51,14 +51,15 @@ struct InboxWaitingRowActions: View {
 
     var body: some View {
         let card = vm.feedCard(entry.cardID)
+        let primary = InboxRowActions.primaryPress(entry, card: card, vm: vm)
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.regular) {
                 if let card, card.approval != nil || card.cardKind == .approvalNative {
-                    approvalButtons(card)
+                    approvalButtons(card, primary: primary)
                 } else if let card, entry.refKey == nil, ActionStripViewModel.isReminder(card) {
-                    reminderButtons(card)
+                    reminderButtons(card, primary: primary)
                 } else if let facts = refFacts(card) {
-                    threadButtons(facts)
+                    threadButtons(facts, primary: primary)
                 }
                 Spacer(minLength: 0)
             }
@@ -74,19 +75,26 @@ struct InboxWaitingRowActions: View {
             }
         }
         .controlSize(.small)
+        // ⌘↩ presses this row's prominent button as drawn (`InboxListKeys`).
+        .modifier(ShowsPrimary(vm: vm, key: ShownPrimary.rowKey(entry.id), press: primary?.shown))
     }
 
     // MARK: - An approval
 
+    /// The row's one prominent button (`InboxRowActions.primaryPress`), the
+    /// same press ⌘↩ makes.
+    private func primaryButton(_ press: InboxRowActions.PrimaryPress) -> some View {
+        Button(press.title) { Task { await press.perform() } }
+            .buttonStyle(.kitPrimary)
+            .disabled(press.isBusy)
+    }
+
     @ViewBuilder
-    private func approvalButtons(_ card: Card) -> some View {
+    private func approvalButtons(_ card: Card, primary: InboxRowActions.PrimaryPress?) -> some View {
         let id = InboxRowActions.actionID(card)
-        let record = id.flatMap { id in vm.actionRows.first { $0.id == id } }
         let busy = id.map { vm.actionFeed.inFlight.contains($0) } ?? false
-        if let id, let digest = InboxRowActions.approveDigest(entry, card: card, record: record) {
-            Button("Approve") { Task { await vm.approve(id, digest: digest) } }
-                .buttonStyle(.kitPrimary)
-                .disabled(busy)
+        if let primary {
+            primaryButton(primary)
         }
         if let id, card.approval?.status == "pending" {
             Button("Reject") { Task { await vm.reject(id) } }
@@ -109,12 +117,12 @@ struct InboxWaitingRowActions: View {
     // MARK: - A reminder
 
     @ViewBuilder
-    private func reminderButtons(_ card: Card) -> some View {
+    private func reminderButtons(_ card: Card, primary: InboxRowActions.PrimaryPress?) -> some View {
         if let id = ActionStripViewModel.reminderID(card) {
             let busy = vm.isWriting(reminder: id)
-            Button("Done") { Task { await vm.markReminderDone(id) } }
-                .buttonStyle(.kitPrimary)
-                .disabled(busy)
+            if let primary {
+                primaryButton(primary)
+            }
             Button("Snooze 1h") {
                 let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
                 Task { await vm.snoozeReminder(id, until: until) }
@@ -126,32 +134,31 @@ struct InboxWaitingRowActions: View {
 
     // MARK: - A thread row (P3b)
 
+    /// Reply… (prominent) and the row's presses; without Reply the first
+    /// press is the prominent one, unless it is Dismiss (quiet text).
     @ViewBuilder
-    private func threadButtons(_ facts: RefFacts) -> some View {
+    private func threadButtons(_ facts: RefFacts, primary: InboxRowActions.PrimaryPress?) -> some View {
         let model = InboxRefRowModel(facts: facts, platform: .mac, grants: Grants(permissions: true, typing: true))
         let busy = vm.isWritingEntry(entry.id)
-        let replies = facts.kind == .inboxItem && model.canReply && !facts.replyWaiting
-        if replies {
-            Button("Reply…") {
-                // The composer opens at once, in the card the row stands for.
-                vm.startReply(Int(facts.id))
-                Task { await vm.selectListEntry(entry.id, byOwner: true) }
-            }
-            .buttonStyle(.kitPrimary)
+        let replies = InboxRowActions.replies(facts, model: model)
+        if replies, let primary {
+            primaryButton(primary)
         }
         let presses = InboxRowActions.threadPresses(model)
         ForEach(Array(presses.enumerated()), id: \.element.label) { index, press in
-            threadButton(press, prominent: !replies && index == 0).disabled(busy)
+            if !replies, index == 0, press.verb != .dismiss, let primary {
+                primaryButton(primary)
+            } else {
+                threadButton(press).disabled(busy)
+            }
         }
     }
 
     @ViewBuilder
-    private func threadButton(_ press: InboxRowActions.ThreadPress, prominent: Bool) -> some View {
+    private func threadButton(_ press: InboxRowActions.ThreadPress) -> some View {
         let action = { Task { await vm.pressThread(entry.id, verb: press.verb) } }
         if press.verb == .dismiss {
             InboxDismissButton { _ = action() }
-        } else if prominent {
-            Button(press.label) { _ = action() }.buttonStyle(.kitPrimary)
         } else {
             Button(press.label) { _ = action() }.buttonStyle(.kitSecondary)
         }
@@ -201,7 +208,9 @@ enum InboxRowActions {
     /// Discuss…: AI Chat with the card attached and its first message in the
     /// composer, not sent.
     static func discuss(_ card: Card, entry: InboxListEntry) -> InboxCardCommand {
-        let selection: InboxSelection = actionID(card).map(InboxSelection.proposal)
+        // An approval discusses its proposal; any other card its output, even with an action ref.
+        let isApproval = card.approval != nil || card.cardKind == .approvalNative
+        let selection: InboxSelection = (isApproval ? actionID(card).map(InboxSelection.proposal) : nil)
             ?? (Int64(card.id.dropFirst()).map(InboxSelection.output) ?? .output(0))
         let subject = InboxCardSubject(
             selection: selection, title: entry.title, provenance: entry.meta, body: entry.detail,
@@ -215,6 +224,68 @@ enum InboxRowActions {
     struct ThreadPress: Equatable {
         let label: String
         let verb: RefVerb
+    }
+
+    /// A thread row can be replied to here: Reply… is its prominent button.
+    static func replies(_ facts: RefFacts, model: InboxRefRowModel) -> Bool {
+        facts.kind == .inboxItem && model.canReply && !facts.replyWaiting
+    }
+
+    /// A row's one prominent button: what it says, whether a write of its
+    /// row is under way, and its press. The selected waiting row draws it
+    /// (`InboxWaitingRowActions`) and ⌘↩ presses it (`InboxListKeys`), so
+    /// both go one way.
+    struct PrimaryPress {
+        /// What it presses, with the digest shown (`ShownPrimary.id`).
+        let id: String
+        let title: String
+        let isBusy: Bool
+        let perform: @MainActor () async -> Void
+
+        /// The press ⌘↩ may run while it is drawn; nil while it is disabled.
+        var shown: ShownPrimary? { isBusy ? nil : ShownPrimary(id: id, perform: perform) }
+    }
+
+    /// `entry`'s prominent button, per kind; nil when it has none:
+    /// - an approval: Approve, only where the row may decide and its native
+    ///   card offers it (`approveDigest`, STRIP-03), at the digest shown;
+    /// - a reminder: Done, on the reminder itself;
+    /// - a thread row: Reply… when it can be replied to, else its first
+    ///   press unless that is Dismiss.
+    @MainActor
+    static func primaryPress(_ entry: InboxListEntry, card: Card?, vm: ActionStripViewModel) -> PrimaryPress? {
+        guard let card else { return nil }
+        if card.approval != nil || card.cardKind == .approvalNative {
+            let id = actionID(card)
+            let record = id.flatMap { id in vm.actionRows.first { $0.id == id } }
+            guard let id, let digest = approveDigest(entry, card: card, record: record) else { return nil }
+            return PrimaryPress(id: "approve:\(id):\(digest)", title: "Approve",
+                                isBusy: vm.actionFeed.inFlight.contains(id)) {
+                await vm.approve(id, digest: digest)
+            }
+        }
+        if entry.refKey == nil, ActionStripViewModel.isReminder(card) {
+            guard let id = ActionStripViewModel.reminderID(card) else { return nil }
+            return PrimaryPress(id: "done:r\(id)", title: "Done", isBusy: vm.isWriting(reminder: id)) {
+                await vm.markReminderDone(id)
+            }
+        }
+        guard let key = entry.refKey, let facts = card.refFacts.first(where: { InboxRefRowModel.key($0) == key }) else {
+            return nil
+        }
+        let model = InboxRefRowModel(facts: facts, platform: .mac, grants: Grants(permissions: true, typing: true))
+        if replies(facts, model: model) {
+            return PrimaryPress(id: "reply:\(entry.id)", title: "Reply…", isBusy: false) {
+                // The composer opens at once, in the card the row stands for.
+                vm.startReply(Int(facts.id))
+                await vm.selectListEntry(entry.id, byOwner: true)
+            }
+        }
+        guard let press = threadPresses(model).first, press.verb != .dismiss else { return nil }
+        return PrimaryPress(id: "thread:\(entry.id):\(press.verb)", title: press.label,
+                            isBusy: vm.isWritingEntry(entry.id)) {
+            await vm.pressThread(entry.id, verb: press.verb)
+        }
     }
 
     static func threadPresses(_ model: InboxRefRowModel) -> [ThreadPress] {

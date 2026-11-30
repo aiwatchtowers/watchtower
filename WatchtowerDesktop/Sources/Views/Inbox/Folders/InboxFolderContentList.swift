@@ -55,7 +55,7 @@ struct InboxFolderContentList<EmptyExtra: View>: View {
                 }
                 .accessibilityIdentifier("inbox.emptyFolder")
             } else {
-                // A List, as today's Inbox list (`InboxSplitView`): arrow keys
+                // A List, as a legacy card's items (`InboxLegacyListPane`): arrow keys
                 // move the selection and VoiceOver reads the rows as a list.
                 List(selection: Binding(get: { content.selection }, set: { onSelect($0) })) {
                     Text(content.folderTitle)

@@ -201,6 +201,43 @@ final class InboxFeedLoaderTests: XCTestCase {
         XCTAssertEqual(transport.feedCalls.count, 2, "the changes during a read make exactly one more read")
     }
 
+    /// A watch's change during a read, then `close()`: the change dies with
+    /// the watch, so no further read.
+    func testAWatchChangeDuringAReadThenCloseReadsNoMore() async {
+        let transport = ScriptedFeedTransport()
+        transport.holdReads(true)
+        let loader = loader(transport)
+
+        loader.open()
+        await transport.until { $0.heldReads == 1 && $0.openWatches == 1 }
+        transport.changed()
+        for _ in 0..<10_000 where loader.requested < 2 { await Task.yield() }
+        XCTAssertEqual(loader.requested, 2, "the change asked for a read")
+        loader.close()
+        transport.holdReads(false)
+        transport.release()
+        await settle(loader)
+        XCTAssertEqual(transport.feedCalls.count, 1, "closed: the watch's change is not read")
+    }
+
+    /// An explicit `reload()` during a read while closed (Home's open waits
+    /// for it): exactly one further read, whose answer is the newer request.
+    func testAnExplicitReloadDuringAReadWhileClosedReadsOnceMore() async {
+        let transport = ScriptedFeedTransport()
+        transport.holdReads(true)
+        let loader = loader(transport)
+
+        loader.reload()
+        await transport.until { $0.heldReads == 1 }
+        loader.reload()
+        transport.holdReads(false)
+        transport.release()
+        await settle(loader)
+        XCTAssertFalse(loader.isOpen)
+        XCTAssertEqual(transport.feedCalls.count, 2, "exactly one more read")
+        XCTAssertEqual(loader.answeredRequest, 2, "the feed answers the second request")
+    }
+
     func testWatchClosesWhenTheWindowHides() async {
         let transport = ScriptedFeedTransport()
         let loader = loader(transport)
