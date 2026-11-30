@@ -18,7 +18,7 @@ extension ActionStripViewModel {
     /// either end, nothing moved.
     package func selectAdjacentListEntry(_ offset: Int) -> Task<Void, Never>? {
         guard let id = adjacentListEntryID(offset) else { return nil }
-        return selectListEntryNow(id) ?? Task {}
+        return selectListEntryNow(id, byOwner: true) ?? Task {}
     }
 
     /// The row `offset` rows from the selected one among the shown rows: the

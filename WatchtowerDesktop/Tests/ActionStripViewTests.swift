@@ -5,6 +5,7 @@ import SwiftUI
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerInterface
+import DesignKit
 import WatchtowerTestSupport
 
 /// The Inbox list panel's keys (Inbox redesign spec §2 "Keys", Task 11):
@@ -168,20 +169,85 @@ final class ActionStripViewTests: XCTestCase {
         try draw(ActionStripActionsView(vm: vm, cheatSheetRows: [], feature: .off, isEnabling: false,
                                         featureError: nil, onEnable: {}, onOpenSettings: {}, onOpen: { _ in },
                                         onCardAction: { commands.append($0) }))
-        await keys.press(.primary)?.value
         let card = try XCTUnwrap(vm.outputRows.first { $0.id == 4 })
-        XCTAssertEqual(commands.count, 1, "one press")
-        let pressed = try XCTUnwrap(commands.first)
-        switch pressed {
-        case let .reply(outputID, action, contentHash):
-            XCTAssertEqual(outputID, 4)
-            XCTAssertEqual(action, 0, "the first, prominent action")
-            XCTAssertEqual(contentHash, card.contentHash, "at the version drawn")
-        case .openAutomation:
-            break // the reply cannot send from here: the button's own fallback
-        default:
-            XCTFail("unexpected press \(pressed)")
+        XCTAssertEqual(vm.shownPrimaries[ShownPrimary.cardKey("o4")]?.id, "card:o4:0:\(card.contentHash)",
+                       "the pane drew action 0 prominent, at this version")
+        await keys.press(.primary)?.value
+        XCTAssertEqual(commands, [.reply(outputID: 4, action: 0, contentHash: card.contentHash)],
+                       "one press: Move to Backlog, at the version drawn")
+    }
+
+    /// Review round 2: a card that left the pane leaves nothing to press.
+    /// The same view draws o5's primary, then o6's; o5 is then selected
+    /// with nothing drawn for it, and ⌘↩ presses nothing.
+    func testACardThatLeftThePaneLeavesNothingToPress() async throws {
+        let (vm, _) = try await following("desktop_output_lists_open")
+        vm.earlierFolded = false
+        var pressed: [String] = []
+        func drawn(_ cardID: String) -> some View {
+            Color.clear.frame(width: 10, height: 10).modifier(ShowsPrimary(
+                vm: vm, key: ShownPrimary.cardKey(cardID),
+                press: ShownPrimary(id: "card:\(cardID):0:v1") { pressed.append(cardID) }))
         }
+        let host = NSHostingView(rootView: AnyView(drawn("o5")))
+        host.frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        // Lays out and lets `onAppear`/`onChange` run, as `ViewRenderProbe` does (the window is never ordered in).
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        }
+        settle()
+        XCTAssertNotNil(vm.shownPrimaries[ShownPrimary.cardKey("o5")])
+        host.rootView = AnyView(drawn("o6"))
+        settle()
+        XCTAssertNil(vm.shownPrimaries[ShownPrimary.cardKey("o5")], "o5's press left with its card")
+        XCTAssertNotNil(vm.shownPrimaries[ShownPrimary.cardKey("o6")])
+
+        await vm.selectListEntry("o5", byOwner: false)
+        XCTAssertNil(InboxListKeys(vm: vm).press(.primary))
+        XCTAssertTrue(pressed.isEmpty)
+    }
+
+    /// Review round 2: a card drawn from blocks offers ⌘↩ exactly the
+    /// card-level action `ArtifactActionsView` draws prominent.
+    func testBlockCardPrimaryFollowsTheDrawnRule() {
+        func action(_ label: String, primary: Bool, target: Bool = false) -> ArtifactAction {
+            ArtifactAction(label: label, payload: target
+                ? .target(ArtifactTargetAction(title: label, intent: nil, parent: nil))
+                : .reply(value: label, dataJSON: nil), primary: primary)
+        }
+        func pressable(_ count: Int) -> [InboxCardAction] {
+            (0..<count).map { InboxCardAction(index: $0, label: "a\($0)", kind: .reply(value: "a\($0)"), primary: false) }
+        }
+        var pressed: [Int] = []
+        var env = ArtifactEnvironment()
+        env.onAction = { pressed.append($0) }
+        func shown(_ actions: [ArtifactAction], pressable count: Int, env: ArtifactEnvironment = env) -> ShownPrimary? {
+            InboxArtifactCard.shownPrimary(cardActions: actions, pressable: pressable(count), cardID: 9,
+                                           contentHash: "v1", environment: env)
+        }
+
+        // The normal case: the first primary card action.
+        let normal = shown([action("Later", primary: false), action("Ship", primary: true)], pressable: 2)
+        XCTAssertEqual(normal?.id, "card:o9:1:v1")
+        XCTAssertEqual(ArtifactCardActions.prominentIndex([action("Later", primary: false), action("Ship", primary: true)]), 1)
+
+        // The first primary is a target proposal: drawn as a target button, never pressed by the key.
+        XCTAssertNil(shown([action("Make a task", primary: true, target: true), action("Ship", primary: true)],
+                           pressable: 2))
+        // A primary only in a block (no card-level primary): nothing is drawn prominent.
+        XCTAssertNil(shown([action("Later", primary: false)], pressable: 3))
+        // Disabled or not pressable: nothing.
+        var disabled = env
+        disabled.isActionEnabled = { _ in false }
+        XCTAssertNil(shown([action("Ship", primary: true)], pressable: 1,
+                           env: disabled))
+        XCTAssertNil(shown([action("Ship", primary: true)], pressable: 0))
+        XCTAssertTrue(pressed.isEmpty)
     }
 
     // MARK: - Space

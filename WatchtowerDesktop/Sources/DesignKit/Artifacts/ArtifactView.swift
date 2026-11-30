@@ -391,6 +391,15 @@ struct ArtifactLinkView: View {
     }
 }
 
+/// The card-level action drawn prominent: the first `primary` one among the
+/// card's own actions (never a block's). `ArtifactActionsView` draws it and
+/// the Inbox's ⌘↩ presses it, by this one rule.
+public enum ArtifactCardActions {
+    public static func prominentIndex(_ cardActions: [ArtifactAction]) -> Int? {
+        cardActions.firstIndex(where: \.primary)
+    }
+}
+
 /// A row of buttons: an `actions` block, or the card's own buttons
 /// (`cardLevel`), where the first primary one is the prominent action.
 struct ArtifactActionsView: View {
@@ -400,7 +409,7 @@ struct ArtifactActionsView: View {
     let cardLevel: Bool
 
     var body: some View {
-        let prominent = cardLevel ? actions.firstIndex(where: \.primary) : nil
+        let prominent = cardLevel ? ArtifactCardActions.prominentIndex(actions) : nil
         HStack(spacing: Spacing.regular) {
             ForEach(Array(actions.enumerated()), id: \.offset) { offset, action in
                 ArtifactActionButton(action: action, index: firstIndex + offset, mode: mode,

@@ -770,7 +770,7 @@ package final class ActionStripViewModel {
     /// `selectListEntry`, the selection moved before it returns; the owner's
     /// read mark is written by the task returned (nil: nothing to write).
     @discardableResult
-    package func selectListEntryNow(_ id: String?, byOwner: Bool = true) -> Task<Void, Never>? {
+    package func selectListEntryNow(_ id: String?, byOwner: Bool) -> Task<Void, Never>? {
         // A route's older day stays requested only while its brief is shown.
         if let openDay, listEntries.first(where: { $0.id == id })?.cardID != "brief-\(openDay)" {
             // The route's older day leaves the feed with the next read.

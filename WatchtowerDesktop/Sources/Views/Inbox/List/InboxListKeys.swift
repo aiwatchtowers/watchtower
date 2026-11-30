@@ -62,6 +62,12 @@ struct ShowsPrimary: ViewModifier {
         content
             .onAppear { vm?.showPrimary(key, press) }
             .onChange(of: press?.id) { vm?.showPrimary(key, press) }
+            // The same view now draws another card or row: the old one's
+            // press leaves with it, so ⌘↩ on it presses nothing.
+            .onChange(of: key) { old, new in
+                vm?.showPrimary(old, nil)
+                vm?.showPrimary(new, press)
+            }
             .onDisappear { vm?.hidePrimary(key, id: press?.id) }
     }
 }
