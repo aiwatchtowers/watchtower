@@ -4,11 +4,11 @@ import WatchtowerCore
 import WatchtowerInterface
 
 /// Home's "Waiting for you" (Inbox redesign spec §5, C13): its own read of
-/// the Inbox feed — the open Inbox's feed when the Inbox is reading, else
-/// one whole read beside the screen (no folder, no limit, the owner's
-/// zone), never the badge's one-card read — the approval records the
-/// approve gate needs, and the rows' presses as `inbox.act` through the
-/// app's writer. App-wide, so coming back to Home shows the last read.
+/// the Inbox feed — the open Inbox's feed while its last read succeeded,
+/// else one whole read beside the screen (no folder, no limit, the owner's
+/// zone), never the badge's one-card read — the approval records of the
+/// rows shown, and the rows' presses (`HomeInboxSender`). App-wide, so
+/// coming back to Home shows the last read.
 @MainActor
 @Observable
 final class HomeInboxCenter {
@@ -19,33 +19,43 @@ final class HomeInboxCenter {
     private(set) var readFailed = false
     /// Go's sentence for a refused press, by row; the next press on the row clears it.
     private(set) var failures: [String: String] = [:]
+    /// Rows whose press, and the read after it, are under way.
     private(set) var busy: Set<String> = []
 
     @ObservationIgnored private let readFeed: () async -> Feed?
     @ObservationIgnored private let readRecords: ([Int64]) async -> [Int64: AgentAction]
     /// Sends one press; Go's sentence when it did not land.
-    @ObservationIgnored private let act: (ActRequest) async -> String?
-    /// After a press: what else re-reads (the Inbox, the badge).
-    @ObservationIgnored private let afterAct: () async -> Void
+    @ObservationIgnored private let send: (HomeWaitingPress) async -> String?
+    /// Retry's way back to the tower (start or restart the daemon).
+    @ObservationIgnored private let retryTower: () async -> Void
     /// Bumped per read: an older read landing late is dropped.
     @ObservationIgnored private var generation = 0
 
     init(
         readFeed: @escaping () async -> Feed?,
         readRecords: @escaping ([Int64]) async -> [Int64: AgentAction],
-        act: @escaping (ActRequest) async -> String?,
-        afterAct: @escaping () async -> Void = {}
+        send: @escaping (HomeWaitingPress) async -> String?,
+        retryTower: @escaping () async -> Void = {}
     ) {
         self.readFeed = readFeed
         self.readRecords = readRecords
-        self.act = act
-        self.afterAct = afterAct
+        self.send = send
+        self.retryTower = retryTower
     }
 
     /// The whole feed beside the screen's read (`readAside`: never the
     /// screen's last read, never its state); nil when the tower did not answer.
     static func readAside(_ client: TowerClient) async -> Feed? {
         await client.readAside(.inboxFeed, params: FeedRequest(tz: TimeZone.current.identifier))
+    }
+
+    /// The open Inbox's feed while its loader is open and its last read
+    /// succeeded; otherwise a fresh read (`aside`).
+    static func feed(strip: ActionStripViewModel?, aside: () async -> Feed?) async -> Feed? {
+        if let strip, let loader = strip.feedLoader, loader.isOpen, loader.failure == nil, let feed = strip.towerFeed {
+            return feed
+        }
+        return await aside()
     }
 
     func refresh() async {
@@ -55,7 +65,7 @@ final class HomeInboxCenter {
             if current == generation { readFailed = true }
             return
         }
-        let records = await readRecords(HomeWaitingModel.approvalIDs(read))
+        let records = await readRecords(HomeWaitingModel.shownApprovalIDs(read, now: Date()))
         guard current == generation else { return }
         feed = read
         self.records = records
@@ -64,22 +74,68 @@ final class HomeInboxCenter {
         failures = failures.filter { shown.contains($0.key) }
     }
 
-    /// A row's `.act` press: one at a time per row; a refusal stays under
-    /// the row; then Home, the Inbox and the badge read again.
+    /// Retry under "Couldn't read the Inbox.": the tower's own retry (it
+    /// starts a stopped daemon), then a read.
+    func retry() async {
+        await retryTower()
+        await refresh()
+    }
+
+    /// A row's own press: the row stays busy until the read after it has
+    /// landed, so a second press meanwhile sends nothing; a refusal stays
+    /// under the row.
     func press(_ row: HomeWaitingRow) async {
-        guard case let .act(_, request) = row.press, !busy.contains(row.id) else { return }
+        guard row.press.request != nil, !busy.contains(row.id) else { return }
         busy.insert(row.id)
         failures[row.id] = nil
-        let failure = await act(request)
-        busy.remove(row.id)
+        let failure = await send(row.press)
         if let failure { failures[row.id] = failure }
-        await afterAct()
         await refresh()
+        busy.remove(row.id)
     }
 
     func state(now: Date) -> HomeWaitingState {
         HomeWaitingState(
             waiting: feed.map { HomeWaitingModel(feed: $0, records: records, now: now) },
             readFailed: readFailed, failures: failures, busy: busy)
+    }
+}
+
+/// How a Home press reaches the tower. With the Inbox's view model, Approve
+/// and a reminder's Done go through it (`approve(_:digest:)`,
+/// `markReminderDone`), so the Inbox shows the same press in flight and its
+/// failure; a thread row's press, and every press without the view model,
+/// is one `inbox.act`. Then whoever counts reads again: the view model
+/// (whose refresh also refreshes the sidebar badge), else the badge itself.
+struct HomeInboxSender {
+    let strip: ActionStripViewModel?
+    let writes: InboxTowerWrites?
+    let refreshSidebar: () async -> Void
+
+    @MainActor
+    func send(_ press: HomeWaitingPress) async -> String? {
+        if let strip {
+            switch press {
+            case let .approve(id, digest):
+                await strip.approve(id, digest: digest)
+                return strip.actionFeed.rowErrors[id]?.message
+            case let .reminderDone(id) where strip.feed.reminders.map(\.id).contains(id):
+                await strip.markReminderDone(id)
+                return strip.rowErrors[.reminder(id)]?.message
+            default:
+                break
+            }
+        }
+        guard let request = press.request else { return nil }
+        let failure: String? = if let writes {
+            switch await writes.act(target: request.target, verb: request.verb, params: request.params) {
+            case .done: nil
+            case let .failed(sentence): sentence
+            }
+        } else {
+            TowerText.couldNotSend
+        }
+        if let strip { await strip.refresh() } else { await refreshSidebar() }
+        return failure
     }
 }

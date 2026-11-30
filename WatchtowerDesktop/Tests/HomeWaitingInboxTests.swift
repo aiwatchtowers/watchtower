@@ -54,16 +54,15 @@ final class HomeWaitingInboxTests: XCTestCase {
         return (vm, tower)
     }
 
-    /// The app's writer over `tower`: what `AppState.actFromHome` sends through.
-    private func writer(_ tower: FeedCaseTransport) -> (ActRequest) async -> String? {
+    /// The app's sender over `tower` (`AppState.sendFromHome`): through
+    /// `strip` where it sends the press, else `inbox.act` on the tower.
+    private func sender(
+        _ tower: FeedCaseTransport, strip: ActionStripViewModel? = nil, onSidebar: @escaping () -> Void = {}
+    ) -> (HomeWaitingPress) async -> String? {
         let writes = InboxTowerWrites(client: TowerClient(
             transport: tower, clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil))
-        return { request in
-            if case let .failed(sentence) = await writes.act(target: request.target, verb: request.verb, params: request.params) {
-                return sentence
-            }
-            return nil
-        }
+        let sender = HomeInboxSender(strip: strip, writes: writes) { onSidebar() }
+        return { await sender.send($0) }
     }
 
     private func records(_ vm: ActionStripViewModel) -> [Int64: AgentAction] {
@@ -80,8 +79,10 @@ final class HomeWaitingInboxTests: XCTestCase {
             state: HomeWaitingState(waiting: waiting, failures: failures), onAct: onAct, onOpen: onOpen) {}
     }
 
-    /// Home's center over `tower`: every press through the app's writer.
-    private func center(_ tower: FeedCaseTransport, feed: Feed? = nil) -> HomeInboxCenter {
+    /// Home's center over `tower`: every press through the app's sender.
+    private func center(
+        _ tower: FeedCaseTransport, feed: Feed? = nil, strip: ActionStripViewModel? = nil
+    ) -> HomeInboxCenter {
         let client = TowerClient(transport: tower, clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil)
         return HomeInboxCenter(
             readFeed: {
@@ -89,7 +90,7 @@ final class HomeWaitingInboxTests: XCTestCase {
                 return await HomeInboxCenter.readAside(client)
             },
             readRecords: { _ in [:] },
-            act: writer(tower))
+            send: sender(tower, strip: strip))
     }
 
     /// The row the zone's button handed over.
@@ -106,11 +107,13 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// Home counts what the sidebar badge counts: `Folder.waiting` of the
     /// shown folders, through Task 6's list model, on every Go case tried.
     func testWaitingCountEqualsTheBadge() async throws {
-        for name in ["desktop_rows_action_kinds", "desktop_folder_pane_reply_row", "desktop_rows_idea_refs"] {
+        for name in ["desktop_rows_action_kinds", "desktop_folder_pane_reply_row", "desktop_rows_idea_refs",
+                     "desktop_folders_menu_tree"] {
             let (vm, _) = try await following(name)
             let feed = try XCTUnwrap(vm.towerFeed, name)
             let waiting = HomeWaitingModel(feed: feed, records: records(vm), now: Date())
-            XCTAssertGreaterThan(waiting.count, 0, name)
+            // The folder tree case waits on nothing: the badge and Home agree on 0 (the all-clear).
+            if name != "desktop_folders_menu_tree" { XCTAssertGreaterThan(waiting.count, 0, name) }
             XCTAssertEqual(waiting.count, InboxRootModel(feed: feed, platform: .mac).badge, name)
             XCTAssertEqual(waiting.rows.count + waiting.more, waiting.count, name)
         }
@@ -126,7 +129,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         let center = HomeInboxCenter(
             readFeed: { await HomeInboxCenter.readAside(client) },
             readRecords: { _ in [:] },
-            act: { _ in nil })
+            send: { _ in nil })
         await center.refresh()
         XCTAssertEqual(tower.feedRequests.last, FeedRequest(tz: TimeZone.current.identifier))
         XCTAssertNotNil(center.feed)
@@ -154,8 +157,8 @@ final class HomeWaitingInboxTests: XCTestCase {
         let row = try pressed("Approve", in: waiting)
         XCTAssertEqual(row, first)
         let before = tower.acts.count
-        await center(tower, feed: feed).press(row)
-        XCTAssertEqual(tower.acts.count, before + 1)
+        await center(tower, feed: feed, strip: vm).press(row)
+        XCTAssertEqual(tower.acts.count, before + 1, "one act, sent by the Inbox's own approve")
         let act = try XCTUnwrap(tower.acts.last)
         XCTAssertEqual(act.target, "a1")
         XCTAssertEqual(act.verb, .approval)
@@ -223,13 +226,16 @@ final class HomeWaitingInboxTests: XCTestCase {
     func testRefusedPressShowsItsSentence() async throws {
         let (vm, tower) = try await following("desktop_rows_action_kinds")
         let feed = try XCTUnwrap(vm.towerFeed)
-        let center = HomeInboxCenter(readFeed: { feed }, readRecords: { _ in self.records(vm) }, act: writer(tower))
+        let center = HomeInboxCenter(
+            readFeed: { feed }, readRecords: { _ in self.records(vm) }, send: sender(tower, strip: vm))
         await center.refresh()
         let state = center.state(now: Date())
         let row = try XCTUnwrap(state.waiting?.rows.first)
         tower.actRefusal = "Couldn't approve it: the database is busy."
         await center.press(row)
         XCTAssertEqual(center.failures[row.entry.id], "Couldn't approve it: the database is busy.")
+        XCTAssertEqual(vm.actionFeed.rowErrors[1]?.message, "Couldn't approve it: the database is busy.",
+                       "the Inbox's card shows the same failure")
         let view = zone(try XCTUnwrap(center.state(now: Date()).waiting), failures: center.failures)
         XCTAssertNoThrow(try view.inspect().find(text: "Couldn't approve it: the database is busy."))
 
@@ -314,5 +320,187 @@ final class HomeWaitingInboxTests: XCTestCase {
         await vm.openFromHome(cardID: "a10", replyTo: nil)
         XCTAssertEqual(vm.listFilter, .all)
         XCTAssertEqual(vm.selectedEntryID, "a10")
+    }
+
+    // MARK: - Fix round 1
+
+    /// A reminder's Done from Home: `inbox.act ref` done on the reminder,
+    /// the same request with or without an Inbox that holds its record; the
+    /// sidebar reads again only when no Inbox view model does it.
+    func testReminderDoneFromHomeSendsItsRef() async throws {
+        let feed = InboxListFeeds.feed(cards: [try InboxListFeeds.reminder("r1")])
+        let waiting = HomeWaitingModel(feed: feed, records: [:], now: InboxListFeeds.now)
+        let row = try XCTUnwrap(waiting.rows.first)
+        XCTAssertEqual(row.press, .reminderDone(id: 1))
+        XCTAssertEqual(try pressed("Done", in: waiting), row)
+        let expected = ActParams(refKind: .reminder, refID: 1, refVerb: .done)
+
+        let lone = try FeedCaseTransport.serving(feed, pool: try pool())
+        var sidebar = 0
+        _ = await sender(lone) { sidebar += 1 }(row.press)
+        XCTAssertEqual(lone.acts.map(\.target), ["r1"])
+        XCTAssertEqual(lone.acts.first?.verb, .ref)
+        XCTAssertEqual(lone.acts.first?.params, expected)
+        XCTAssertEqual(sidebar, 1, "no Inbox view model: the badge reads itself")
+
+        let held = try pool()
+        let tower = try FeedCaseTransport.serving(feed, pool: held)
+        let vm = try strip(held)
+        await vm.followWriting(tower)
+        let before = tower.acts.count
+        _ = await sender(tower, strip: vm) { sidebar += 1 }(row.press)
+        XCTAssertEqual(tower.acts.dropFirst(before).map(\.params), [expected])
+        XCTAssertEqual(sidebar, 1, "the Inbox's refresh refreshes the badge; no second read")
+    }
+
+    /// The row stays busy until the read after its press has landed: a
+    /// second press meanwhile sends nothing.
+    func testSecondPressDuringTheRefreshSendsNothing() async throws {
+        let feed = InboxListFeeds.feed(cards: [try InboxListFeeds.reminder("r1")])
+        let tower = try FeedCaseTransport.serving(feed, pool: try pool())
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        var holding = false
+        let center = HomeInboxCenter(
+            readFeed: {
+                if holding { for await _ in gate { break } }
+                return feed
+            },
+            readRecords: { _ in [:] },
+            send: sender(tower))
+        await center.refresh()
+        let row = try XCTUnwrap(center.state(now: InboxListFeeds.now).waiting?.rows.first)
+        holding = true
+        let first = Task { await center.press(row) }
+        for _ in 0..<5000 where tower.acts.isEmpty { await Task.yield() }
+        for _ in 0..<5000 where center.busy.isEmpty { await Task.yield() }
+        XCTAssertEqual(tower.acts.count, 1)
+        XCTAssertTrue(center.busy.contains(row.id), "busy while the read after the press runs")
+        await center.press(row)
+        XCTAssertEqual(tower.acts.count, 1, "the second press sends nothing")
+        holding = false
+        open.yield()
+        await first.value
+        XCTAssertFalse(center.busy.contains(row.id))
+    }
+
+    /// Home reuses the open Inbox's feed only while its last read succeeded;
+    /// after a failed read it reads for itself, and a failure there is said.
+    func testHomeFeedReusesTheOpenInboxOnlyAfterASuccessfulRead() async throws {
+        let (vm, tower) = try await following("desktop_rows_action_kinds")
+        let loader = try XCTUnwrap(vm.feedLoader)
+        loader.open()
+        defer { loader.close() }
+        while let read = loader.pendingRead { await read.value }
+        var asides = 0
+        let open = await HomeInboxCenter.feed(strip: vm) {
+            asides += 1
+            return nil
+        }
+        XCTAssertNotNil(open)
+        XCTAssertEqual(asides, 0, "the open Inbox's current feed")
+
+        tower.feedRefusal = "The database is busy."
+        loader.reload()
+        while let read = loader.pendingRead { await read.value }
+        XCTAssertNotNil(loader.failure)
+        XCTAssertNotNil(vm.towerFeed, "the Inbox keeps its last feed")
+        let center = HomeInboxCenter(
+            readFeed: {
+                await HomeInboxCenter.feed(strip: vm) {
+                    asides += 1
+                    return nil
+                }
+            },
+            readRecords: { _ in [:] },
+            send: { _ in nil })
+        await center.refresh()
+        XCTAssertEqual(asides, 1, "a fresh read, not the failed Inbox's kept feed")
+        XCTAssertTrue(center.readFailed)
+        let zone = HomeWaitingZoneView(state: center.state(now: Date()), onAct: { _ in }, onOpen: { _, _ in }, onRetry: {})
+        XCTAssertNoThrow(try zone.inspect().find(text: "Couldn't read the Inbox."))
+        XCTAssertThrowsError(try zone.inspect().find(text: "All clear — nothing waits for you."))
+    }
+
+    /// Retry goes through the tower's own retry (which starts a stopped
+    /// daemon), then reads.
+    func testRetryRestartsTheTowerThenReads() async {
+        var calls: [String] = []
+        let center = HomeInboxCenter(
+            readFeed: {
+                calls.append("read")
+                return nil
+            },
+            readRecords: { _ in [:] },
+            send: { _ in nil },
+            retryTower: { calls.append("tower") })
+        await center.retry()
+        XCTAssertEqual(calls, ["tower", "read"])
+    }
+
+    /// A reload that fails replays the kept feed: nothing settles and
+    /// nothing is dropped until a new answer.
+    func testFailedReloadNeitherSettlesNorDrops() async throws {
+        let (vm, tower) = try await following("desktop_folder_pane_reply_row")
+        tower.feedRefusal = "The database is busy."
+        await vm.openFromHome(cardID: "o1", replyTo: 99)
+        XCTAssertEqual(vm.pendingReply, 99, "not dropped on a feed from before the press")
+        await vm.openFromHome(cardID: "o1", replyTo: 1)
+        XCTAssertEqual(vm.pendingReply, 1)
+        XCTAssertNil(vm.replyState(1), "not settled on a feed from before the press")
+
+        tower.feedRefusal = nil
+        await vm.openFromHome(cardID: "o1", replyTo: 1)
+        XCTAssertEqual(vm.replyState(1), .composing(text: "", error: nil))
+    }
+
+    /// The owner's next filter or row pick, or leaving the Inbox, cancels
+    /// what Home opened and is still pending.
+    func testOwnerPickCancelsThePendingOpen() async throws {
+        let first = try pool()
+        let tower = try FeedCaseTransport.seeded("desktop_folder_pane_reply_row", pool: first)
+        let filtered = try strip(first)
+        await filtered.openFromHome(cardID: "o1", replyTo: 1)
+        XCTAssertEqual(filtered.pendingReply, 1)
+        filtered.setListFilter(.needsApproval)
+        XCTAssertNil(filtered.pendingReply)
+        await filtered.followWriting(tower)
+        XCTAssertEqual(filtered.listFilter, .needsApproval, "the owner's pick stands")
+        XCTAssertNil(filtered.replyState(1))
+
+        let other = try pool()
+        let picked = try strip(other)
+        await picked.openFromHome(cardID: "o1", replyTo: 1)
+        await picked.selectListEntry("o1", byOwner: true)
+        XCTAssertNil(picked.pendingReply)
+        await picked.followWriting(try FeedCaseTransport.seeded("desktop_folder_pane_reply_row", pool: other))
+        XCTAssertNil(picked.replyState(1))
+
+        let third = try pool()
+        let left = try strip(third)
+        left.setOnScreen(true)
+        await left.openFromHome(cardID: "o1", replyTo: 1)
+        left.setOnScreen(false)
+        XCTAssertNil(left.pendingReply, "leaving the Inbox cancels it")
+    }
+
+    /// Home's card left the feed: its id is selected as the owner's pick,
+    /// never another card, and later reads keep it so.
+    func testGoneHomeCardSelectsNoOtherCard() async throws {
+        let (vm, _) = try await following("desktop_rows_action_kinds")
+        XCTAssertEqual(vm.selectedEntryID, "a1", "entering selected the first waiting row")
+        await vm.openFromHome(cardID: "a99", replyTo: nil)
+        XCTAssertEqual(vm.selectedEntryID, "a99")
+        XCTAssertNil(vm.selectedCardEntry, "no unrelated card in the pane")
+        await vm.refresh()
+        XCTAssertEqual(vm.selectedEntryID, "a99")
+    }
+
+    /// "N more ›" and "Inbox ›" open the Inbox on All, with no card.
+    func testMoreOpensAll() async throws {
+        let (vm, _) = try await following("desktop_rows_action_kinds")
+        vm.setListFilter(.needsApproval)
+        await vm.openFromHome(cardID: nil, replyTo: nil)
+        XCTAssertEqual(vm.listFilter, .all)
+        XCTAssertNil(vm.pendingReply)
     }
 }

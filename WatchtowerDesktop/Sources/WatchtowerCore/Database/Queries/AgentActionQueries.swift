@@ -57,6 +57,14 @@ package enum AgentActionQueries {
         try AgentAction.fetchOne(db, sql: "SELECT * FROM agent_actions WHERE id = ?", arguments: [id])
     }
 
+    /// The rows of `ids` that exist, in one read.
+    package static func fetch(_ db: Database, ids: [Int64]) throws -> [AgentAction] {
+        guard !ids.isEmpty else { return [] }
+        let marks = Array(repeating: "?", count: ids.count).joined(separator: ", ")
+        return try AgentAction.fetchAll(
+            db, sql: "SELECT * FROM agent_actions WHERE id IN (\(marks))", arguments: StatementArguments(ids))
+    }
+
     /// The row's `context_type`; nil when the row is gone.
     package static func contextType(_ db: Database, id: Int64) throws -> String? {
         try String.fetchOne(db, sql: "SELECT context_type FROM agent_actions WHERE id = ?", arguments: [id])

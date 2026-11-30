@@ -23,7 +23,7 @@ struct HomeView: View {
                 inbox: appState.homeInbox.state(now: context.date),
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
                 onOpenInbox: { appState.openInboxFromHome(cardID: $0, replyTo: $1) },
-                onRetryInbox: { Task { await appState.homeInbox.refresh() } },
+                onRetryInbox: { Task { await appState.homeInbox.retry() } },
                 onReconnect: { appState.openAccountConnection(source: $0) },
                 purges: appState.accountPurgeCenter?.openRows ?? [],
                 learn: appState.learnCenter.zone,

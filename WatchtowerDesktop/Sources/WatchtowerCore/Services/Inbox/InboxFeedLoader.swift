@@ -22,6 +22,9 @@ package final class InboxFeedLoader {
     package private(set) var failure: TowerFailure?
     /// When the last answered read landed ("Showing the list from 09:14").
     package private(set) var answeredAt: Date?
+    /// Counts the tower's answers: a feed newer than a moment is one whose
+    /// count passed that moment's (a failed read leaves it as it was).
+    @ObservationIgnored package private(set) var answers = 0
     /// The clock `answeredAt` is read from.
     @ObservationIgnored package var clock: () -> Date = Date.init
     /// True while the tower has been down long enough to show
@@ -127,6 +130,7 @@ package final class InboxFeedLoader {
     }
 
     private func answered(_ feed: Feed) {
+        answers += 1
         self.feed = feed
         answeredAt = clock()
         failure = nil
