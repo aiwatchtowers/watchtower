@@ -69,8 +69,6 @@ package final class ReportProblemModel: Identifiable {
     /// `--iphone on|off`, read on every collection: a Retry after the hub
     /// reported its status sends the current answer.
     @ObservationIgnored private let iPhoneOn: () -> Bool
-    /// A corporate build: Save Diagnostics… only, no GitHub, no Discussions.
-    @ObservationIgnored package let isCorp: Bool
     @ObservationIgnored private let openURL: (URL) -> Bool
     /// True when the pasteboard took the text.
     @ObservationIgnored private let writePasteboard: (String) -> Bool
@@ -81,7 +79,6 @@ package final class ReportProblemModel: Identifiable {
         appVersion: String,
         macOS: String,
         iPhoneOn: @autoclosure @escaping () -> Bool,
-        isCorp: Bool,
         openURL: @escaping (URL) -> Bool,
         writePasteboard: @escaping (String) -> Bool,
         writeFile: @escaping (String, URL) throws -> Void = ReportProblemModel.writeAtomically
@@ -90,7 +87,6 @@ package final class ReportProblemModel: Identifiable {
         self.appVersion = appVersion
         self.macOS = macOS
         self.iPhoneOn = iPhoneOn
-        self.isCorp = isCorp
         self.openURL = openURL
         self.writePasteboard = writePasteboard
         self.writeFile = writeFile
@@ -111,10 +107,10 @@ package final class ReportProblemModel: Identifiable {
         return nil
     }
 
-    /// Open GitHub Issue: never in a corporate build, never while collecting,
-    /// and only with a non-blank "What happened?".
+    /// Open GitHub Issue: never while collecting, and only with a non-blank
+    /// "What happened?".
     package var canOpen: Bool {
-        !isCorp && !isCollecting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isCollecting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Save Diagnostics…: in every state but collecting.
@@ -129,9 +125,9 @@ package final class ReportProblemModel: Identifiable {
     package var canCopyLink: Bool { canOpen }
 
     /// "Describe the problem to continue." under the field: the diagnostics
-    /// are in but Open waits for text. A corporate build has no Open.
+    /// are in but Open waits for text.
     package var showsFieldRequired: Bool {
-        !isCorp && !isCollecting && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isCollecting && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Save Diagnostics…'s suggested name, `watchtower-diagnostics-<yyyy-MM-dd>.txt`

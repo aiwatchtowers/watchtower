@@ -26,6 +26,8 @@ func TestDiagnostics_VersionLine(t *testing.T) {
 		{"dev flavor", Build{Version: "1.2.3", Commit: "abc1234", Flavor: "dev"}, "Watchtower 1.2.3 (commit abc1234, flavor: default)", FlavorDefault},
 		{"corp flavor", Build{Version: "1.2.3", Commit: "abc1234", Flavor: "acme-corp", AppVersion: "1.2.4"},
 			"Watchtower 1.2.3 (commit abc1234, flavor: corp) · app 1.2.4", FlavorCorp},
+		{"dev is case-sensitive", Build{Version: "1.2.3", Commit: "abc1234", Flavor: "Dev"}, "Watchtower 1.2.3 (commit abc1234, flavor: corp)", FlavorCorp},
+		{"blank is not empty", Build{Version: "1.2.3", Commit: "abc1234", Flavor: " "}, "Watchtower 1.2.3 (commit abc1234, flavor: corp)", FlavorCorp},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -37,30 +39,6 @@ func TestDiagnostics_VersionLine(t *testing.T) {
 				t.Errorf("raw flavor printed: %q", got)
 			}
 		})
-	}
-}
-
-// TestFlavorCases pins Flavor to the case table shared with the Swift
-// HubIdentity.flavor(buildFlavor:) (ReportProblemFlavorCasesTests).
-func TestFlavorCases(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "report_problem_flavor_cases.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cases []struct {
-		BuildFlavor string `json:"build_flavor"`
-		Flavor      string `json:"flavor"`
-	}
-	if err := json.Unmarshal(data, &cases); err != nil {
-		t.Fatal(err)
-	}
-	if len(cases) < 5 {
-		t.Fatalf("only %d flavor cases", len(cases))
-	}
-	for _, c := range cases {
-		if got := Flavor(c.BuildFlavor); got != c.Flavor {
-			t.Errorf("Flavor(%q) = %q, want %q", c.BuildFlavor, got, c.Flavor)
-		}
 	}
 }
 

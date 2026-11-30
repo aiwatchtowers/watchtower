@@ -21,9 +21,10 @@ import (
 // label (the Slot adds it) and never an error text, name or path (DIAG-01).
 
 // Flavor maps the build flavor to what the report may print: `default` for
-// an empty or exactly "dev" flavor, `corp` for anything else — the rule of
-// HubIdentity.flavor(buildFlavor:), pinned by testdata/
-// report_problem_flavor_cases.json on both sides.
+// an empty or exactly "dev" flavor, `corp` for anything else. The release
+// build is always empty or `dev` (build-app.sh refuses any other flavor), so
+// `corp` only stands for a hand-built binary; the raw value is never printed
+// (DIAG-01). The Desktop has no corporate mode (ask #1960).
 func Flavor(buildFlavor string) string {
 	if buildFlavor == "" || buildFlavor == "dev" {
 		return FlavorDefault

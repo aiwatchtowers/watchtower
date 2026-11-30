@@ -40,7 +40,7 @@ final class ReportProblemPresentationTests: XCTestCase {
         let appState = try makeAppState()
         let runner = blockingRunner()
         appState.openMainWindow = {}
-        appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: runner)
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         await runner.untilInvocations(1)
@@ -62,7 +62,7 @@ final class ReportProblemPresentationTests: XCTestCase {
         appState.openMainWindow = {
             events.append(appState.reportProblemModel == nil ? "open" : "open after the sheet")
         }
-        appState.reportProblem(windows: [], activate: { events.append("activate") }, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: { events.append("activate") }, runner: blockingRunner())
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         XCTAssertEqual(events, ["activate", "open"], "no window: one opens before the sheet is set")
@@ -78,8 +78,7 @@ final class ReportProblemPresentationTests: XCTestCase {
         appState.reportProblem(
             windows: [window],
             activate: { events.append(appState.reportProblemModel == nil ? "activate" : "activate after the sheet") },
-            runner: blockingRunner(),
-            buildFlavor: nil
+            runner: blockingRunner()
         )
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
@@ -90,14 +89,14 @@ final class ReportProblemPresentationTests: XCTestCase {
         let appState = try makeAppState()
         appState.openMainWindow = {}
         let runner = blockingRunner()
-        appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: runner)
         let first = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(first) }
         first.text = "The sync stopped."
         var fronted = 0
         appState.openMainWindow = { fronted += 1 }
         let second = blockingRunner()
-        appState.reportProblem(windows: [], activate: {}, runner: second, buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: second)
         XCTAssertTrue(appState.reportProblemModel === first, "the same sheet, not a second one")
         XCTAssertEqual(first.text, "The sync stopped.")
         XCTAssertEqual(fronted, 1, "the second call still brings the window forward")
@@ -106,24 +105,13 @@ final class ReportProblemPresentationTests: XCTestCase {
         XCTAssertTrue(second.invocations.isEmpty, "no second collection")
     }
 
-    func testCorpFlavorBuildsCorpModel() throws {
-        for (flavor, corp) in [(nil, false), ("", false), ("dev", false), ("acme", true)] as [(String?, Bool)] {
-            let appState = try makeAppState()
-            appState.openMainWindow = {}
-            appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: flavor)
-            let model = try XCTUnwrap(appState.reportProblemModel)
-            XCTAssertEqual(model.isCorp, corp, "flavor \(flavor ?? "nil")")
-            appState.closeReportProblem(model)
-        }
-    }
-
     // MARK: - Closing
 
     func testCloseCancelsTheRunAndDropsTheModel() async throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
         let runner = blockingRunner()
-        appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: runner)
         let model = try XCTUnwrap(appState.reportProblemModel)
         await runner.untilInvocations(1)
         appState.closeReportProblem(model)
@@ -136,10 +124,10 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testLateCloseOfAnOldSheetKeepsTheNewOne() throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
-        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner())
         let old = try XCTUnwrap(appState.reportProblemModel)
         appState.closeReportProblem(old)
-        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner())
         let current = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(current) }
         appState.closeReportProblem(old)
@@ -150,7 +138,7 @@ final class ReportProblemPresentationTests: XCTestCase {
     private func openCollecting(_ appState: AppState) async throws -> ReportProblemModel {
         appState.openMainWindow = {}
         let runner = blockingRunner()
-        appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: runner)
         let model = try XCTUnwrap(appState.reportProblemModel)
         await runner.untilInvocations(1)
         XCTAssertNotNil(model.collection)
@@ -205,7 +193,7 @@ final class ReportProblemPresentationTests: XCTestCase {
         let appState = try makeAppState()
         appState.openMainWindow = {}
         let runner = FakeCLIRunner(error: CLIRunnerError.binaryNotFound)
-        appState.reportProblem(windows: [], activate: {}, runner: runner, buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: runner)
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         await model.collection?.value
@@ -225,7 +213,7 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testOnlyTheFrontedWindowPresents() throws {
         let appState = try makeAppState()
         let (front, other) = (mainWindow(), mainWindow())
-        appState.reportProblem(windows: [front, other], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [front, other], activate: {}, runner: blockingRunner())
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         let frontHost = ReportProblemSheetHost.presented(appState: appState, window: ObjectIdentifier(front))
@@ -248,7 +236,7 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testOpenedWindowClaimsTheSheet() throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
-        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner())
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         // Both windows live for the whole test: a freed one's identifier could be reused.
@@ -269,11 +257,11 @@ final class ReportProblemPresentationTests: XCTestCase {
         var fronted: [String] = []
         first.onFront = { fronted.append("first") }
         presenting.onFront = { fronted.append("presenting") }
-        appState.reportProblem(windows: [presenting], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [presenting], activate: {}, runner: blockingRunner())
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         fronted = []
-        appState.reportProblem(windows: [first, presenting], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [first, presenting], activate: {}, runner: blockingRunner())
         XCTAssertEqual(fronted, ["presenting"])
     }
 
@@ -284,12 +272,12 @@ final class ReportProblemPresentationTests: XCTestCase {
         appState.openMainWindow = {}
         let mainWindow = mainWindow()
         let window = ObjectIdentifier(mainWindow)
-        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner())
         appState.claimReportProblem(for: window)
         let old = try XCTUnwrap(appState.reportProblemModel)
         let oldBinding = ReportProblemSheetHost.presented(appState: appState, window: window)
         appState.closeReportProblem(old)
-        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner())
         appState.claimReportProblem(for: window)
         let reopened = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(reopened) }
@@ -306,12 +294,12 @@ final class ReportProblemPresentationTests: XCTestCase {
         let (closed, open) = (mainWindow(), mainWindow())
         var fronted: [String] = []
         open.onFront = { fronted.append("open") }
-        appState.reportProblem(windows: [closed], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [closed], activate: {}, runner: blockingRunner())
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         XCTAssertEqual(model.presentingWindow, ObjectIdentifier(closed))
 
-        appState.reportProblem(windows: [open], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [open], activate: {}, runner: blockingRunner())
         XCTAssertTrue(appState.reportProblemModel === model)
         XCTAssertEqual(model.presentingWindow, ObjectIdentifier(open))
         XCTAssertEqual(fronted, ["open"])
@@ -319,7 +307,7 @@ final class ReportProblemPresentationTests: XCTestCase {
         // No window left: the one opened claims it.
         var opens = 0
         appState.openMainWindow = { opens += 1 }
-        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner())
         XCTAssertEqual(opens, 1)
         XCTAssertNil(model.presentingWindow)
         appState.claimReportProblem(for: ObjectIdentifier(closed))
@@ -331,7 +319,7 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testHostedWindowClaimsTheSheet() throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
-        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner())
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         XCTAssertNil(model.presentingWindow)
@@ -367,7 +355,7 @@ final class ReportProblemPresentationTests: XCTestCase {
             FakeCLIRunner(error: CLIRunnerError.binaryNotFound),
             FakeCLIRunner(stdout: answerJSON)
         ])
-        appState.reportProblem(windows: [], activate: {}, runner: runners.next(), buildFlavor: nil)
+        appState.reportProblem(windows: [], activate: {}, runner: runners.next())
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         await model.collection?.value
@@ -385,7 +373,7 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testCopyLinkButtonFollowsItsGuard() async throws {
         let model = ReportProblemModel(
             runner: FakeCLIRunner(stdout: answerJSON), appVersion: "0.27.0", macOS: "15.5",
-            iPhoneOn: false, isCorp: false, openURL: { _ in false }, writePasteboard: { _ in true }
+            iPhoneOn: false, openURL: { _ in false }, writePasteboard: { _ in true }
         )
         model.start()
         await model.collection?.value

@@ -130,15 +130,13 @@ final class ReportProblemModelTests: XCTestCase {
 
     private func makeModel(
         _ runner: @autoclosure @escaping @Sendable () -> FakeRunner,
-        iPhoneOn: @autoclosure @escaping () -> Bool = false,
-        isCorp: Bool = false
+        iPhoneOn: @autoclosure @escaping () -> Bool = false
     ) -> ReportProblemModel {
         ReportProblemModel(
             runner: runner(),
             appVersion: "0.27.0",
             macOS: "15.5",
             iPhoneOn: iPhoneOn(),
-            isCorp: isCorp,
             openURL: { [weak self] url in
                 self?.opened.append(url)
                 return self?.openResult ?? false
@@ -155,12 +153,9 @@ final class ReportProblemModelTests: XCTestCase {
         )
     }
 
-    private func collected(
-        _ outcome: FakeRunner.Outcome,
-        isCorp: Bool = false
-    ) async -> (ReportProblemModel, FakeRunner) {
+    private func collected(_ outcome: FakeRunner.Outcome) async -> (ReportProblemModel, FakeRunner) {
         let runner = FakeRunner(outcome)
-        let model = makeModel(runner, isCorp: isCorp)
+        let model = makeModel(runner)
         model.start()
         await model.collection?.value
         return (model, runner)
@@ -638,25 +633,6 @@ final class ReportProblemModelTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["watchtower-diagnostics.txt"])
     }
 
-    // MARK: - Corporate build
-
-    func testCorpBuildOffersSaveOnly() async {
-        let (model, _) = await collected(.answer(Fixture.json()), isCorp: true)
-        for text in ["", "The sync stopped."] {
-            model.text = text
-            XCTAssertFalse(model.canOpen)
-            model.openIssue()
-            model.copyLink()
-        }
-        XCTAssertTrue(opened.isEmpty)
-        XCTAssertTrue(pasteboard.isEmpty)
-        XCTAssertFalse(model.afterOpen)
-        XCTAssertEqual(model.notice, .none)
-        XCTAssertTrue(model.canSave)
-        model.save(to: URL(fileURLWithPath: "/tmp/watchtower-diagnostics.txt"))
-        XCTAssertEqual(written.count, 1)
-    }
-
     // MARK: - Sheet details (Task 15)
 
     func testFieldRequiredShownOnlyWhenOpenWaitsForText() async {
@@ -672,10 +648,6 @@ final class ReportProblemModelTests: XCTestCase {
         XCTAssertTrue(model.showsFieldRequired, "blank text still waits")
         model.text = "The sync stopped."
         XCTAssertFalse(model.showsFieldRequired)
-
-        let (corp, _) = await collected(.answer(Fixture.json()), isCorp: true)
-        XCTAssertTrue(corp.isCorp)
-        XCTAssertFalse(corp.showsFieldRequired, "a corporate build has no Open to wait for")
 
         let (failed, _) = await collected(.failure(CLIRunnerError.binaryNotFound))
         XCTAssertTrue(failed.showsFieldRequired, "failed still needs text for Open")

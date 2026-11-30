@@ -101,7 +101,7 @@ struct ReportProblemSheet: View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 Text(Copy.title).font(.title3.weight(.semibold))
-                Text(model.isCorp ? Copy.corpIntro : Copy.intro)
+                Text(Copy.intro)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -109,12 +109,10 @@ struct ReportProblemSheet: View {
             field
             diagnostics
             notice
-            if !model.isCorp {
-                VStack(alignment: .leading, spacing: Spacing.small) {
-                    Text(Copy.publicNote).font(.caption).foregroundStyle(.secondary)
-                    Button(Copy.discussionsLink) { openURL(ReleaseLinks.discussions) }
-                    .buttonStyle(.kitQuiet)
-                }
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                Text(Copy.publicNote).font(.caption).foregroundStyle(.secondary)
+                Button(Copy.discussionsLink) { openURL(ReleaseLinks.discussions) }
+                .buttonStyle(.kitQuiet)
             }
             buttons
         }
@@ -139,7 +137,7 @@ struct ReportProblemSheet: View {
                     .scrollContentBackground(.hidden)
                     .frame(height: Self.fieldHeight)
                 if model.text.isEmpty {
-                    Text(model.isCorp ? Copy.corpFieldPlaceholder : Copy.fieldPlaceholder)
+                    Text(Copy.fieldPlaceholder)
                         .foregroundStyle(.tertiary)
                         .padding(.leading, Spacing.small)
                         .allowsHitTesting(false)
@@ -257,18 +255,12 @@ struct ReportProblemSheet: View {
         Button(model.afterOpen ? Copy.done : Copy.cancel, action: close)
             .buttonStyle(.kitQuiet)
             .keyboardShortcut(.cancelAction)
-        if model.isCorp {
-            Button(Copy.saveDiagnostics, action: save)
-                .buttonStyle(.kitPrimary)
-                .disabled(!model.canSave)
-        } else {
-            Button(Copy.saveDiagnostics, action: save)
-                .buttonStyle(.kitSecondary)
-                .disabled(!model.canSave)
-            Button(Copy.openIssue) { model.openIssue() }
-                .buttonStyle(.kitPrimary)
-                .disabled(!model.canOpen)
-        }
+        Button(Copy.saveDiagnostics, action: save)
+            .buttonStyle(.kitSecondary)
+            .disabled(!model.canSave)
+        Button(Copy.openIssue) { model.openIssue() }
+            .buttonStyle(.kitPrimary)
+            .disabled(!model.canOpen)
     }
 
     /// Save Diagnostics…: the system save panel, then one atomic write.
