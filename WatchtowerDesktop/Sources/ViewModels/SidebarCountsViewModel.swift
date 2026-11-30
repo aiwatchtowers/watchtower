@@ -125,9 +125,9 @@ final class SidebarCountsViewModel {
     private(set) var towerBadgeRead: Task<Void, Never>?
     private var towerBadgeGeneration = 0
 
-    /// The Inbox badge from the tower (mobile Inbox spec §5.1: the sum of
-    /// the visible folders' counts, `InboxRootModel.countBadge`); nil keeps
-    /// the last count (no tower wired, or it did not answer).
+    /// The Inbox badge from the tower (Inbox redesign spec §2 "Sidebar": the
+    /// visible folders' waiting summed, `ActionStripViewModel.sidebarBadge`);
+    /// nil keeps the last count (no tower wired, or it did not answer).
     var towerInboxBadge: (@MainActor () async -> Int?)?
     /// Once the tower has answered, the local count never replaces its badge.
     private var towerBadgeKnown = false

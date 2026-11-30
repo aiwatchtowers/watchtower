@@ -390,10 +390,17 @@ package final class ActionStripViewModel {
         await refresh()
     }
 
-    /// The sidebar's Inbox badge from the tower: the sum of the visible
-    /// folders' counts (`InboxRootModel.countBadge`); nil without a feed.
+    /// The sidebar's Inbox badge from the tower (`sidebarBadge`); nil without a feed.
     package var towerBadge: Int? {
-        towerFeed.map { InboxRootModel(feed: $0, platform: .mac).countBadge }
+        towerFeed.map(Self.sidebarBadge)
+    }
+
+    /// The sidebar's Inbox badge in `feed`: only what waits on the owner,
+    /// the visible folders' `waiting` summed (`InboxRootModel.badge`, Inbox
+    /// redesign spec §2 "Sidebar"), never the unread plain cards a folder's
+    /// `count` also holds.
+    nonisolated package static func sidebarBadge(_ feed: Feed) -> Int {
+        InboxRootModel(feed: feed, platform: .mac).badge
     }
 
     /// The tower's writer: every Inbox write is one `inbox.act` call; the
