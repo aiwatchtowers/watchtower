@@ -14,27 +14,27 @@ A Claude Code session takes your line while it works and reads it at its next st
 
 ## Using it
 
-### Now and sessions
+### Inbox and sessions
 <!-- learn
 id: iphone-now-answer-chips
-title: Answer from Now in one tap
-text: A question's suggested answers are chips on the phone's **Now**; finished sessions move to **Ended**.
+title: Answer from Inbox in one tap
+text: A question's suggested answers are chips on the phone's **Inbox**; finished sessions move to **Ended**.
 area: iphone
 level: basics
 kind: feature
 since: 0.28.3
 -->
 
-**Now** starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
+**Inbox** starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
 
-- **Waiting for you**, newest first across workbenches: asks, permission prompts, failed runs you can **Continue**. A question's suggested answers are chips, one tap each; with many or long answers, **Answer…** opens the ask. Once answered, the row shows **Sending answer…**, **Answer waiting to send**, or **Answer not delivered** with **Retry**. The first 20 show; the rest are **N more on your tower**.
+- **Waiting for you**, newest first: asks, permission prompts, failed runs you can **Continue**. A question's suggested answers are chips, one tap each; with many or long answers, **Answer…** opens the ask. Once answered, the row shows **Sending answer…**, **Answer waiting to send**, or **Answer not delivered** with **Retry**. The rest are **N more on your tower** after 20.
 - **Working**: sessions whose agent is working, each with its timer (**as of 40 min ago** while the Mac is asleep).
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. A session with an open ask shows only as that ask. **Clear** hides them all on this phone; touch and hold a row for **Seen** to hide one.
-- **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after.
+- **Record** for the next meeting is on **Apps**, from 10 minutes before it starts to 10 minutes after.
 
-The **Now** tab's badge counts what waits for you on the tower on screen; the app icon's, on all your towers.
+The **Inbox** tab's badge counts what waits for you on the tower on screen; the app icon's, on all your towers.
 
-A workbench opens on its sessions, split as on **Now** (checks count as waiting), then **N older** folded. **N closed** at the end holds answered asks. The board's counts show on **Board**; a group there counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then those in the archive, and **N more on the tower** for any the phone does not hold.
+A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), then **N older** folded. **N closed** at the end holds answered asks. The board's counts show on **Board**; a group there counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then those in the archive, and **N more on the tower** for any the phone does not hold.
 
 ### Follow a session
 <!-- learn
@@ -58,7 +58,7 @@ kind: tip
 since: 0.28.3
 -->
 
-Tap a session in **Now** or a workbench. The top shows the workbench, the title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits on you. Your lines sit on the right, the agent's text on the left. **Brief** opens what the session was told at start. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
+Tap a session in **Inbox** or a workbench. The top shows the workbench, the title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits on you. Your lines sit on the right, the agent's text on the left. **Brief** opens what the session was told at start. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
 
 Under it, once the turn is over, a card says what's next, even before the chat loads: a finished session's summary, PR and **Report**; after an error, **Continue** (sends "Continue") and **New session** on its target; a session no longer running, **New session**. The phone can't restart a session.
 
