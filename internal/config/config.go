@@ -125,8 +125,8 @@ type KnowledgeConfig struct {
 	// space is selected.
 	Connectors KnowledgeConnectorsConfig `mapstructure:"connectors"`
 	// LinkFetchDenyHosts are hosts (subdomains included) whose links the
-	// media pass never fetches. They add to the company bundles' lists
-	// (and the build seed, media.BuildDenyHosts), never replace them.
+	// media pass never fetches. They add to the company bundles' lists,
+	// never replace them.
 	LinkFetchDenyHosts []string `mapstructure:"link_fetch_deny_hosts"`
 }
 
