@@ -197,13 +197,23 @@ func parseLogTime(line []byte, loc *time.Location) (time.Time, bool) {
 	return t.UTC(), true
 }
 
+// goFuncName is what a frame's function reads as once its argument list is
+// cut: a package path and a name, with receivers, closures and generics.
+var goFuncName = regexp.MustCompile(`^watchtower/[A-Za-z0-9_./()*\[\]-]*[A-Za-z0-9_\]]$`)
+
 // frameFunction cuts a frame line's argument list:
-// "watchtower/x.(*T).run(0xc0, {0x1})" → "watchtower/x.(*T).run".
+// "watchtower/x.(*T).run(0xc0, {0x1})" → "watchtower/x.(*T).run". A line that
+// does not then read as a Go function name gives "" (location unknown): the
+// report is public, and a truncated or interleaved line could carry a path or
+// other text.
 func frameFunction(line []byte) string {
 	if bytes.HasSuffix(line, []byte(")")) {
 		if i := bytes.LastIndexByte(line, '('); i > 0 {
 			line = line[:i]
 		}
+	}
+	if !goFuncName.Match(line) {
+		return ""
 	}
 	return string(line)
 }

@@ -25,7 +25,7 @@ Nothing here? Run `watchtower status` and `watchtower logs` in a terminal ([Comm
 <!-- learn
 id: troubleshooting-report-a-problem
 title: Report a problem from the app
-text: Choose **Help → Report a Problem…**, describe it, and a GitHub bug form opens with a privacy-safe report filled in.
+text: Choose **Help → Report a Problem…**, describe it, and review the privacy-safe report before it fills a GitHub bug form.
 area: setup
 level: basics
 kind: tip
