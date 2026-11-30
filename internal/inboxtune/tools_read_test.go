@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -250,4 +252,64 @@ func TestReadTools_SurfaceAndMarks(t *testing.T) {
 	assert.Equal(t, []string{"inbox_overview", "inbox_presses"}, names)
 	assert.True(t, ts[0].CompanyData, "card titles come from synced source text (READ-01)")
 	assert.Nil(t, tools.UndecidedReadTools(ts))
+}
+
+// outputAt writes one Inbox card of automation a created createdAgo before
+// testNow and last written writtenAgo before it; stamps sets press columns
+// (read_at, done_at, dismissed_at) to their own times ago.
+func (f *fixture) outputAt(t *testing.T, a int64, title string, createdAgo, writtenAgo time.Duration, stamps map[string]time.Duration) {
+	t.Helper()
+	at := func(ago time.Duration) string { return testNow.Add(-ago).UTC().Format(time.RFC3339) }
+	res, err := f.d.Exec(`INSERT INTO automation_outputs (automation_id, run_id, kind, title, body, created_at, written_at, changed_at)
+		VALUES (?, ?, 'inbox', ?, 'body', ?, ?, ?)`, a, a, title, at(createdAgo), at(writtenAgo), at(writtenAgo))
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	for column, ago := range stamps {
+		f.exec(t, `UPDATE automation_outputs SET `+column+` = ? WHERE id = ?`, at(ago), id)
+	}
+}
+
+// Each count reads its own time: a card written 20 days ago and dismissed
+// today counts its dismissal, not its write; a card opened 20 days ago and
+// rewritten today counts its write, not its opening (and is not "never
+// opened", since it was read).
+func TestInboxPresses_EachPressByItsOwnTime(t *testing.T) {
+	f := newFixture(t)
+	f.automation(t, 1, "standup", "Standup digest")
+	f.outputAt(t, 1, "old, dismissed today", 20*day, 20*day, map[string]time.Duration{"dismissed_at": time.Hour})
+	f.outputAt(t, 1, "opened long ago, rewritten today", 20*day, time.Hour, map[string]time.Duration{"read_at": 20 * day})
+	f.outputAt(t, 1, "old and untouched", 20*day, 20*day, map[string]time.Duration{"done_at": 19 * day})
+
+	out, err := f.call(t, "inbox_presses", `{}`)
+	require.NoError(t, err)
+	rows := pressRows(t, out)
+	require.Len(t, rows, 1)
+	assert.Equal(t, map[string]any{"automation_id": 1.0, "name": "Standup digest", "slug": "standup", "builtin_id": "",
+		"enabled": true, "removed": false, "written": 1.0, "opened": 0.0, "done": 0.0, "dismissed": 1.0,
+		"never_opened": 0.0}, rows[0])
+}
+
+// A recipe-written title is cut on a rune boundary before it reaches the
+// chat.
+func TestInboxOverview_ClipsLongTitles(t *testing.T) {
+	f := newFixture(t)
+	f.automation(t, 1, "standup", "Standup digest")
+	long := strings.Repeat("é", 400) // 800 bytes
+	f.outputAt(t, 1, long, time.Hour, time.Hour, nil)
+
+	out, err := f.call(t, "inbox_overview", `{}`)
+	require.NoError(t, err)
+	cards, ok := out["cards"].([]any)
+	require.True(t, ok)
+	var title string
+	for _, c := range cards {
+		if m := c.(map[string]any); m["automation_id"] == 1.0 {
+			title = m["title"].(string)
+		}
+	}
+	require.NotEmpty(t, title)
+	assert.LessOrEqual(t, len(title), titleClipBytes)
+	assert.True(t, utf8.ValidString(title))
+	assert.True(t, strings.HasPrefix(long, title))
 }

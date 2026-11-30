@@ -21,7 +21,7 @@ func TestChatSurfaces_MatchSharedFixture(t *testing.T) {
 }
 
 func TestKnownChatSurface(t *testing.T) {
-	for _, s := range []string{"main", "target", "automation_editor", "tuning"} {
+	for _, s := range []string{"main", "target", "automation_editor", "tuning", "inbox_tuning"} {
 		assert.True(t, tools.KnownChatSurface(s), s)
 	}
 	for _, s := range []string{"automation", "inbox", "project", "nope", ""} {
