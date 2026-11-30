@@ -82,11 +82,11 @@ package struct CoachProposal: Decodable, Equatable, Identifiable, Sendable {
     /// The skill a skill destination edits (`claude_skill_user`,
     /// `codex_skill_user`, `pack_overlay`); absent for the others.
     package var skill: String?
-    /// `weekly` (the coach's run) or `chat` (the tuning chat); an older CLI
+    /// `weekly` (the coach's run) or `chat` (the tuning session); an older CLI
     /// that has no `origin` key reads as `weekly`.
     package var origin = "weekly"
-    /// The tuning chat a `chat` proposal came from; nil for weekly ones and
-    /// once that conversation is deleted.
+    /// The retired tuning chat a `chat` proposal came from; nil for weekly
+    /// ones, a tuning session's, and once that conversation is deleted.
     package var conversationID: Int64?
     /// `repo_*`: the branch Accept wrote on; "" otherwise or before Accept.
     package var writtenBranch = ""

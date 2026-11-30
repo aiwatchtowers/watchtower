@@ -54,13 +54,11 @@ type ChatChanged struct {
 }
 
 // ChatSetTitleRequest is chat.set_title: an automatic title, never the
-// owner's (an embedded chat's tab name, the tuning chat's first line).
-// IfEmpty writes it only while the title is empty.
+// owner's (an embedded chat's tab name).
 type ChatSetTitleRequest struct {
 	WriteParams
 	ConversationID int64  `json:"conversation_id"`
 	Title          string `json:"title"`
-	IfEmpty        bool   `json:"if_empty,omitempty"`
 }
 
 // ChatDeleteRequest is chat.delete: an embedded chat of ContextType, its

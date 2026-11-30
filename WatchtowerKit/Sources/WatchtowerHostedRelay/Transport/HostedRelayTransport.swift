@@ -193,10 +193,13 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         loginNotBefore = nil
         wantsSocket = true
         for zone in CloudZoneID.allCases { resyncHolds[zone] = .distantPast }
-        if !attached, await client.accountID == nil {
+        // Only a register that went out counts as a call: an id the client reuses contacts nothing, so says nothing
+        // about reachability (the client alone decides reuse).
+        if !attached {
             do {
-                _ = try await call(nil) { try await self.client.register() }
+                if try await client.registerIfNeeded().contacted { setReachable(true) }
             } catch {
+                await note(error, zone: nil)
                 Self.logger.error("relay start: register failed")
             }
         }

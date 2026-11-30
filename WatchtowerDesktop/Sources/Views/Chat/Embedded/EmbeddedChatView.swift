@@ -114,8 +114,6 @@ struct EmbeddedChatFeed<Accessory: View> {
     let density: ChatDensity
     let accessory: (ChatThreadItem) -> Accessory
     let openArtifact: (ChatArtifactContent) -> Void
-    /// The hint and starter prompts of an empty chat; off for a surface with its own (the tuning chat).
-    var showsEmptyState = true
 
     static var queuedCaption: String { "Queued" }
     static var notSavedLine: String { "Not saved" }
@@ -228,7 +226,7 @@ struct EmbeddedChatFeed<Accessory: View> {
     @ViewBuilder
     private func footer(lastAssistantID: Int64?) -> some View {
         let engine = engine
-        if showsEmptyState, engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil {
+        if engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil {
             EmbeddedChatEmptyState(hint: engine.spec.emptyHint, prompts: engine.spec.starterPrompts) { prompt in
                 if prompt.sendsImmediately {
                     engine.send(prompt.text)
@@ -294,10 +292,14 @@ struct EmbeddedChatComposer: View {
     var density: ChatDensity = .regular
     var onEscape: (() -> Void)?
     var autoFocus = false
+    /// The surface shows the banner's failure itself, with its own Retry
+    /// (the "Not clear?" chat's first turn that never started): the status
+    /// line leaves it out, so it shows once.
+    var hidesError = false
 
     var body: some View {
         ChatComposerBar(
-            status: status,
+            status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
             input: ChatComposerField(
                 text: $engine.draft,
@@ -322,9 +324,10 @@ struct EmbeddedChatComposer: View {
         if let onEscape { onEscape() } else { engine.stop() }
     }
 
-    private var status: ChatComposerStatus? {
+    static func status(of engine: EmbeddedChatEngine, hidesError: Bool = false) -> ChatComposerStatus? {
         if engine.isQueued { return .queued }
         if engine.isApplyingChanges { return .finishing }
+        if hidesError { return nil }
         return engine.bannerError.map { .error($0) }
     }
 }

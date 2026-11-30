@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tune — the tuning session panel (board #2425)</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f5f7; --panel: #fff; --line: #d9d9de; --muted: #6e6e73; --accent: #0a66d8; --warn: #c77700; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1c1c1e; --panel: #2c2c2e; --line: #3a3a3c; --muted: #98989d; --accent: #4a9eff; --warn: #ffb340; } }
+  body { margin: 24px; font: 13px -apple-system, system-ui, sans-serif; background: var(--bg); color: CanvasText; }
+  h1 { font-size: 17px; } h2 { font-size: 14px; margin: 28px 0 8px; }
+  p.note { color: var(--muted); max-width: 820px; }
+  .win { display: flex; height: 380px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); max-width: 1100px; }
+  .pane { flex: 1; padding: 14px; border-right: 1px solid var(--line); color: var(--muted); }
+  .pane .hdr { display: flex; gap: 8px; align-items: center; color: CanvasText; font-weight: 600; }
+  .tune { margin-left: auto; padding: 3px 10px; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 500; }
+  .side { width: 460px; display: flex; flex-direction: column; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .bar .title { font-weight: 600; } .bar .sub { color: var(--muted); }
+  .btn { margin-left: auto; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; }
+  .btn + .btn { margin-left: 0; }
+  .feed { flex: 1; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+  .msg { padding: 8px 10px; border-radius: 8px; background: var(--bg); }
+  .msg.me { align-self: flex-end; background: var(--accent); color: #fff; max-width: 75%; }
+  .tool { color: var(--muted); font-size: 12px; }
+  .composer { margin: 10px 12px 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); text-align: center; padding: 24px; }
+  .center .big { font-size: 28px; }
+  .primary { padding: 4px 12px; border-radius: 6px; background: var(--accent); color: #fff; }
+  .banner { display: flex; gap: 8px; align-items: center; margin: 12px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 14%, transparent); }
+  .banner b { color: var(--warn); }
+</style>
+</head>
+<body>
+<h1>Tune: the tuning session panel</h1>
+<p class="note">Spec: <code>docs/superpowers/specs/2026-11-28-tuning-as-workbench-session-design.md</code> §2.3. Analytics stays on the left. The right panel is the existing <code>PanelSplit</code> (460 pt, 360–720). The header uses <code>SectionHeader</code>-style text and <code>KitSecondaryButtonStyles</code>. The body is <code>SessionChatView</code>; the start error is <code>WriteErrorBanner</code> above a <code>TabEmptyState</code>-style centre with one prominent action. Placeholder data only.</p>
+
+<h2>1. Running: the session's Workchat</h2>
+<div class="win">
+  <div class="pane"><div class="hdr">Analytics · last 30 days <span class="tune">Tune</span></div><p>Agent report, Proposed edits, Accepted edits…</p></div>
+  <div class="side">
+    <div class="bar"><span class="title">Tuning</span><span class="sub">Claude Code · running</span><span class="btn">Open in Terminal</span><span class="btn">New Tuning Session</span></div>
+    <div class="feed">
+      <div class="msg me">Skills: 5 used, 31 never. Let's tune.</div>
+      <div class="tool">get_agent_report · list_skills · Bash ls ~/.claude/plugins/cache</div>
+      <div class="msg">The plugin brings 12 skills; you used 4 in 90 days. I can copy those 4 into ~/.claude/skills now. That's a direct edit, so Watchtower won't measure it or roll it back. Go ahead?</div>
+    </div>
+    <div class="composer">Message the tuning session…</div>
+  </div>
+</div>
+
+<h2>2. Starting</h2>
+<div class="win">
+  <div class="pane"><div class="hdr">Analytics · last 30 days <span class="tune">Tune</span></div></div>
+  <div class="side">
+    <div class="bar"><span class="title">Tuning</span><span class="sub">Starting…</span></div>
+    <div class="center"><div class="big">⋯</div>Starting a tuning session in this workbench folder…</div>
+  </div>
+</div>
+
+<h2>3. Start failed</h2>
+<div class="win">
+  <div class="pane"><div class="hdr">Analytics · last 30 days <span class="tune">Tune</span></div></div>
+  <div class="side">
+    <div class="bar"><span class="title">Tuning</span></div>
+    <div class="banner"><b>⚠</b> Couldn't start the session: your organization doesn't allow Codex.</div>
+    <div class="center"><span class="primary">Try Again</span></div>
+  </div>
+</div>
+
+<h2>4. Not running (the process ended while the panel was open)</h2>
+<div class="win">
+  <div class="pane"><div class="hdr">Analytics · last 30 days <span class="tune">Tune</span></div></div>
+  <div class="side">
+    <div class="bar"><span class="title">Tuning</span><span class="sub">Claude Code · not running</span><span class="btn">Open in Terminal</span><span class="btn">New Tuning Session</span></div>
+    <div class="center">The session is not running<span class="primary">Resume</span></div>
+  </div>
+</div>
+</body>
+</html>

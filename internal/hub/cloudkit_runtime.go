@@ -119,25 +119,15 @@ func (h *hubRuntime) pairCloudKit(s transport.Shares, token string) (ControlAnsw
 
 // relayCodeFallback: a CloudKit code refused with err gives way to a relay
 // code (iCloud is not needed for linking) — only when the hub's relay is
-// connected now (relayConnected), and only when iCloud is really unusable:
-// the bridge answered with an account that refuses linking, or the account
-// or the Mac's iCloud user (ErrOwnerUnknown) could not be read although the
-// bridge is past its start (iCloudStarting: it never launched, waits to
-// restart, or runs past the grace). Such a read inside the grace, an account
-// change and any other failure keep their refusal, so the Mac still says
-// what is wrong with iCloud, or to try again.
+// connected now (relayConnected), and only when the bridge answered with an
+// account that refuses linking (no_icloud: no account, restricted, no
+// entitlement), which no retry fixes. An unreadable account, the Mac's
+// iCloud user not read (ErrOwnerUnknown), a temporarily unavailable
+// account, an account change and any other failure keep their refusal: the
+// Mac says to try again, since a relay code links only a phone with a Relay
+// subscription and a Mac whose iCloud merely stumbled should not offer it.
 func (h *hubRuntime) relayCodeFallback(err error) bool {
-	if !h.relayConnected() {
-		return false
-	}
-	if errors.Is(err, link.ErrOwnerUnknown) {
-		return !h.iCloudStarting()
-	}
-	var ae *link.AccountError
-	if !errors.As(err, &ae) {
-		return false
-	}
-	return ae.Account != link.AccountUnreadable || !h.iCloudStarting()
+	return h.relayConnected() && LinkErrClass(err) == ErrClassNoICloud
 }
 
 // relayConnected: the hub has a relay and it is connected now — by the

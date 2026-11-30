@@ -470,7 +470,7 @@ func TestCodexWatch_HostAdoptionRearms(t *testing.T) {
 	if err := json.Unmarshal(c1.expect(Launched), &info); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { reap(t, info.Pid) })
+	t.Cleanup(func() { reap(t, path, info) })
 	if !info.Watched {
 		t.Fatal("Launched does not say the run is watched")
 	}
@@ -495,7 +495,7 @@ func TestCodexWatch_HostAdoptionRearms(t *testing.T) {
 	}
 	mu.Unlock()
 
-	reap(t, info.Pid)
+	reap(t, path, info)
 	store.waitUntil(func() bool { return store.closed })
 }
 
@@ -525,7 +525,7 @@ func TestCodexWatch_OnlyCodexLaunchesWithADatabase(t *testing.T) {
 		if err := json.Unmarshal(ci.expect(Launched), &info); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { reap(t, info.Pid) })
+		t.Cleanup(func() { reap(t, path, info) })
 		if info.Watched {
 			t.Fatalf("launch %+v reads watched", *w)
 		}
@@ -559,7 +559,7 @@ func TestCodexWatch_StoreThatDoesNotOpenLeavesTheRunToTheBridge(t *testing.T) {
 	if err := json.Unmarshal(c.expect(Launched), &info); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { reap(t, info.Pid) })
+	t.Cleanup(func() { reap(t, path, info) })
 	if info.Watched {
 		t.Fatal("a run whose store did not open reads watched")
 	}

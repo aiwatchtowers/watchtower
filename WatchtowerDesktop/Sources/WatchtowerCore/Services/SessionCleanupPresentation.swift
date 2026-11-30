@@ -41,7 +41,12 @@ package enum SessionCleanupPresentation {
         .notSelected: "not selected",
         .notInPlan: "not in the plan",
         .notAttempted: "not attempted after a failure",
-        .bundleUnreadable: "its bundle could not be checked"
+        .bundleUnreadable: "its bundle could not be checked",
+        .leftover: "git does not know it",
+        .leftoverSymlink: "a link, not a folder",
+        .leftoverGitData: "has git data of its own",
+        .leftoverRecent: "changed in the last hour",
+        .leftoverSpecial: "not a regular file or folder"
     ]
 
     /// A reason in words: "uncommitted changes".

@@ -10,6 +10,7 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 | `watchtower status` | Sync status and statistics |
 | `watchtower logs` | Sync log output |
 | `watchtower version` | Version |
+| `watchtower diagnostics` | The privacy-safe summary **Help → Report a Problem…** puts in a bug report: kinds, counts, states and error types, never names or text. Three things are printed as given: `--app-version`, the Go function name of a crash, and stored pipeline names (only when they match the step-name pattern, otherwise `unknown`). Does not change the database contents or the config; `--json` for scripts. See [Report a problem](../troubleshooting/README.md#report-a-problem) |
 | `watchtower guide learn` | The Learn cards Home shows, read from this guide and checked; `--json` for scripts |
 | `watchtower workspace init` | Create the local workspace (data directory and database) |
 | `watchtower db migrate` | Apply database migrations |
@@ -110,7 +111,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | `watchtower hub pair` | Link a phone from this terminal: a QR code, a link, then **Confirm code 1234 on your phone? [y/N]**. Scripts use `--json --stream` |
 | `watchtower hub phones` | Linked phones with their device ids and grants |
 | `watchtower hub diagnostics [--days N]` | How long the hub took to apply phone actions and save what they changed, p50 and p90 per step and transport (and per kind of action) over the last 1–7 days (7 by default), and how many alerts were dropped because too many were waiting. Timings only, kept on this machine; works without a running hub |
-| `watchtower hub allow <device> typing\|permissions\|start_sessions` | Let a phone type into sessions, answer permission prompts or start sessions; `--revoke` takes it back |
+| `watchtower hub allow <device> typing\|permissions\|start_sessions\|chat` | Let a phone type into sessions, answer permission prompts, start sessions or use AI chat; `--revoke` takes it back |
 | `watchtower hub unlink <device>` | Unlink a phone |
 | `watchtower hub name <name>` | The name phones show for this host (the hostname by default) |
 | `watchtower hub enable\|disable` | Turn the hub on or off |

@@ -318,7 +318,7 @@ func (c *checker) openRefsOf(board []db.BoardNode) map[string]bool {
 			return
 		}
 		folder, _ := c.folderOf(n)
-		if b := strings.TrimSpace(n.Target.Branch); b != "" {
+		if b := trimBranch(n.Target.Branch); b != "" {
 			refs[refKey(folder, "branch", b)] = true
 		}
 		if p := strings.TrimSpace(n.Target.PR); p != "" {
@@ -446,7 +446,7 @@ func skipped(n db.BoardNode, now time.Time) bool {
 
 func (c *checker) contextOf(n db.BoardNode, folder string) targetCtx {
 	t := n.Target
-	branch, prRef := strings.TrimSpace(t.Branch), strings.TrimSpace(t.PR)
+	branch, prRef := trimBranch(t.Branch), strings.TrimSpace(t.PR)
 	return targetCtx{
 		status: t.Status, branch: branch, prRef: prRef, parent: len(n.Children) > 0,
 		sharedRef: (branch != "" && c.openRefs[refKey(folder, "branch", branch)]) ||
@@ -546,3 +546,8 @@ func latest(ts ...time.Time) time.Time {
 	}
 	return out
 }
+
+// trimBranch drops the ASCII padding a board field may carry (stray spaces,
+// a newline), never Unicode whitespace: a branch name may end with it, and
+// the branch reads are byte for byte (#2484).
+func trimBranch(s string) string { return strings.Trim(s, " \t\r\n\v\f") }

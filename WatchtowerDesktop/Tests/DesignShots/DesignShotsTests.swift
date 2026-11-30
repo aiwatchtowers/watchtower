@@ -85,8 +85,9 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
-    func testTuningChatShotsRender() throws {
-        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-chat-") })
+    /// The tuning session panel's four states (spec 2026-11-28 §2.3).
+    func testTuningSessionShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
     }
 
     /// The coach's pull-request states (spec 2026-11-19 §4.6).
@@ -122,6 +123,11 @@ final class DesignShotsTests: XCTestCase {
     /// The other polish states on the built pane (#2201 T8): 01–03, 06, 07, 10–12.
     func testWorkchatPolishRealShotsRender() throws {
         try renderShots(WorkchatPolishRealShotFixtures.shots)
+    }
+
+    /// A pasted image as a thumbnail in the owner's bubble (the echo and the outgoing line), a swept one as a chip.
+    func testWorkchatPastedImageShotsRender() throws {
+        try renderShots(WorkchatPastedImageShotFixtures.shots)
     }
 
     /// The same states on the built views (#2065), `workchat-agents-real-NN-…` beside each mockup.
@@ -303,18 +309,49 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(WatchmanTuningShotFixtures.shots)
     }
 
+    /// The "Not clear?" on an ask spec's mockups (#2355).
+    func testAskExplainShotsRender() throws {
+        try renderShots(AskExplainMockShotFixtures.shots)
+    }
+
+    /// "Not clear?" on each item of an ask, design only (#2412).
+    func testAskExplainItemsShotsRender() throws {
+        try renderShots(AskExplainItemsMockShotFixtures.shots)
+    }
+
+    /// The same states from the built views (#2412): an entry on each
+    /// question and step, each item's chat with its card, plus the question
+    /// view scrolled to question 3, that question's chat opened and closed
+    /// over it: the scroll survives the chat.
+    func testAskExplainBuiltShotsRender() throws {
+        try renderShots(AskExplainBuiltShotFixtures.shots)
+        let outputDir = try shotsDir()
+        for (suffix, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let shot = try AskExplainBuiltShotFixtures.backScrolled(try XCTUnwrap(NSAppearance(named: name)))
+            XCTAssertEqual(shot.offset, shot.bottom, accuracy: 1,
+                           "the question view lost its bottom scroll across the chat (\(suffix))")
+            try shot.png.write(to: outputDir.appendingPathComponent("ask-explain-built-back-scrolled-\(suffix).png"))
+        }
+    }
+
     /// The company setup screens spec's mockups (#1887).
     func testCompanySetupShotsRender() throws {
         try renderShots(CompanySetupShotFixtures.shots)
     }
 
-    private func renderShots(_ shots: [DesignShot]) throws {
+    /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
+    private func shotsDir() throws -> URL {
         guard let outputDir = ProcessInfo.processInfo.environment["DESKTOP_SHOTS_DIR"]
             .flatMap({ $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) })
         else {
             throw XCTSkip("DESKTOP_SHOTS_DIR is not set; run `make desktop-shots`")
         }
         try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        return outputDir
+    }
+
+    private func renderShots(_ shots: [DesignShot]) throws {
+        let outputDir = try shotsDir()
         for shot in shots {
             let view = try Self.prepared(shot)
             // A zero height means "as tall as the content".
@@ -486,6 +523,11 @@ private actor ShotGate {
 }
 
 extension DesignShotsTests {
+    /// The Clean Up screen's states only (#1107, leftovers #2404).
+    func testCleanupShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
+    }
+
     /// The auto-cleanup states only (board #1716), for iterating on them.
     func testAutoCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("auto-cleanup-") })

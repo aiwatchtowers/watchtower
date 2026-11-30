@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -196,6 +197,27 @@ func (db *DB) WorkbenchByFolder(folder string) (*Workbench, error) {
 		return nil, fmt.Errorf("finding the workbench of %s: %w", folder, err)
 	}
 	return p, nil
+}
+
+// WorkbenchIDs returns every workbench's id in order, reading under ctx.
+func (db *DB) WorkbenchIDs(ctx context.Context) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM projects ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("listing project ids: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning project id: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing project ids: %w", err)
+	}
+	return out, nil
 }
 
 // ListWorkbenches returns every workbench in id order.
@@ -407,8 +429,43 @@ func (db *DB) DeleteWorkbench(id int64) error {
 		if err := deleteWorkbenchCodeQuestions(tx, id); err != nil {
 			return err
 		}
-		return deleteWorkbenchSpecReviewThreads(tx, id)
+		if err := deleteWorkbenchSpecReviewThreads(tx, id); err != nil {
+			return err
+		}
+		return deleteWorkbenchAskExplainChats(tx, id)
 	})
+}
+
+// deleteWorkbenchAskExplainChats drops a workbench's "Not clear?" chats on its
+// asks: `chat_conversations` rows of context type `owner_ask_explain` whose
+// `context_id` starts with `<id>:`, the prefix matched exactly as in
+// deleteWorkbenchCodeQuestions. The asks go with the workbench. Their queued
+// follow-ups in `chat_queued_drafts` go too: the Desktop keys them by the
+// chat's surface key `owner_ask_explain.<id>:<ask>.<conversation>` or, for
+// an item chat, `owner_ask_explain.<id>:<ask>:<item>.<conversation>` (spec
+// 2026-11-27 D3) (AskExplainDraftKeyPrefix), matched exactly by prefix — the
+// one prefix covers both shapes.
+func deleteWorkbenchAskExplainChats(tx *sql.Tx, workbenchID int64) error {
+	prefix := strconv.FormatInt(workbenchID, 10) + ":"
+	if _, err := tx.Exec(`DELETE FROM chat_conversations WHERE context_type = ?
+		AND substr(context_id, 1, length(?)) = ?`, AskExplainContextType, prefix, prefix); err != nil {
+		return fmt.Errorf("deleting workbench %d ask explain chats: %w", workbenchID, err)
+	}
+	draftPrefix := AskExplainDraftKeyPrefix(workbenchID)
+	if _, err := tx.Exec(`DELETE FROM chat_queued_drafts
+		WHERE substr(surface_key, 1, length(?)) = ?`, draftPrefix, draftPrefix); err != nil {
+		return fmt.Errorf("deleting workbench %d ask explain drafts: %w", workbenchID, err)
+	}
+	return nil
+}
+
+// AskExplainDraftKeyPrefix is the start of every `chat_queued_drafts`
+// surface key of workbench workbenchID's "Not clear?" chats: the Desktop's
+// EmbeddedChatKey description `<context_type>.<context_id>.<conversation>`
+// with context_id `<workbench>:<ask>` or `<workbench>:<ask>:<item>` (an item
+// chat, spec 2026-11-27 D3): both start `<workbench>:`.
+func AskExplainDraftKeyPrefix(workbenchID int64) string {
+	return AskExplainContextType + "." + strconv.FormatInt(workbenchID, 10) + ":"
 }
 
 // deleteWorkbenchCodeQuestions drops a workbench's code questions (spec

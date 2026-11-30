@@ -295,6 +295,21 @@ extension WorkbenchesViewModel {
         )
     }
 
+    /// The Analytics pane's tuning session (spec 2026-11-28 §2.3): a new
+    /// "Tuning" session of the default agent, off screen, always in the
+    /// workbench's main folder — never its own worktree, so its edits and
+    /// the coach's repository cards see one copy. Throws the start's
+    /// failure (`TargetStartError.failed` carries the reported text).
+    func startTuningSession(project: Workbench, brief: String) async throws -> TerminalSession {
+        let agent = currentDefaultAgent()
+        return try await createAndActivate(
+            .init(projectID: project.id, kind: TerminalSession.Kind(agent), title: TuningChatTexts.title,
+                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: agent)),
+            prompt: brief, placement: .background, ticket: nil, checkLaunch: true,
+            placing: (project, .folder, nil, .home)
+        )
+    }
+
     /// "Work on it" (spec §4): the target's most recently active session
     /// (resumed), else a new one named after the target
     /// and started with the fixed work-on prompt (the group prompt for a

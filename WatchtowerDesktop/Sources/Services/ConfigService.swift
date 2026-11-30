@@ -75,9 +75,9 @@ final class ConfigService {
     /// `digestEnabled`.
     var ideasEnabled: Bool = true
     var ideasMineIntervalHours: Int = 6
-    /// `privacy.purge_revoked_data` (board #601): nil = absent, the build
-    /// default applies. Written only once the owner sets it; the effective
-    /// value (policy > this > build default) comes from Go,
+    /// `privacy.purge_revoked_data` (board #601): nil = absent, the default
+    /// (off) applies. Written only once the owner sets it; the effective
+    /// value (policy > this > default) comes from Go,
     /// `watchtower accounts purges --json`.
     var purgeRevokedData: Bool? // swiftlint:disable:this discouraged_optional_boolean
     /// The last `save()` wrote a new purge setting. The daemon reads the

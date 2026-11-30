@@ -71,14 +71,7 @@ struct NowTopBlocks: View {
             }
         }
         .sheet(isPresented: $showsSubscription) {
-            NavigationStack {
-                RelaySubscriptionView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(RelayBannerModel.sheetClose) { showsSubscription = false }
-                        }
-                    }
-            }
+            RelaySubscriptionSheet { showsSubscription = false }
         }
     }
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,7 +48,8 @@ type Request struct {
 	// PruneBuilds lets an apply that names no item, of a session that
 	// ended (finished or being deleted), outside a terminal session,
 	// delete the build output of the worktrees it keeps for their work
-	// (#2131, builds.go). Ignored anywhere else.
+	// (#2131, builds.go), and the repository pass's (repoPass). Ignored
+	// anywhere else — the owner's sweep included.
 	PruneBuilds bool
 	// NoTerminate: the apply signals no process; a worktree with an orphan
 	// in it is kept (process_running), as in a sweep. The daemon's
@@ -59,6 +61,18 @@ type Request struct {
 	// resumed since it was listed loses nothing. The automatic apply sets
 	// it (#2131).
 	RequireEnded bool
+	// Quiet: the session never called finish_session but has been quiet
+	// for 24 h (#2402), so it counts as ended for the build prune like a
+	// finished one. Only the automatic pass sets it, for a quiet row
+	// (with RequireEnded off: there is no finish to re-check); the CLI
+	// never does.
+	Quiet bool
+	// QuietBefore: with Quiet, the session stands as ended only while
+	// its newest activity (last_active_at, agent_state_at) is at or before
+	// this, re-read under the repository lock and before each removal; a
+	// session that reopened since it was listed loses nothing. A row that
+	// got finished meanwhile still stands as ended.
+	QuietBefore time.Time
 	// BuildsChecked are worktree roots whose build folders an earlier
 	// automatic apply, since the session's finish, already found nothing
 	// left to delete in: the prune does not walk them again.
@@ -83,7 +97,54 @@ type Request struct {
 	// scope is the folder set Apply read once and locked (repoScope); nil
 	// = read here as before (a plan).
 	scope *repoScope
+	// repoPass marks the daemon's repository pass (#2402 §2, repopass.go):
+	// a sweep whose apply may prune the build output of the worktrees it
+	// keeps (pruneBuilds). The owner's sweep never sets it.
+	repoPass bool
+	// onlyRoots, in a sweep, limits the evaluation to these worktree roots
+	// and their branches, with no stale LaunchServices entry: the
+	// repository pass's batch. nil = every worktree.
+	onlyRoots map[string]bool
+	// allOwners: in a sweep, every session that recorded a worktree, of
+	// any workbench — a folder that left its bench included — is its owner
+	// (W2), read afresh by every evaluation and re-check: the repository
+	// pass's owners (#2402).
+	allOwners bool
+	// liveNow, when set, re-reads the session host's live runs for every
+	// re-check (applier.fresh): a session the host started since
+	// LiveSessions was read counts. An error fails the re-check. The
+	// repository pass also reads it right before each removal and prune
+	// (liveClear); a quiet session's automatic apply, right before each
+	// destructive step, for the session itself (quietStillStands).
+	liveNow func(ctx context.Context) ([]int64, error)
+	// repoKey, when set, is the git common dir whose cleanup lock the
+	// caller holds (the repository pass): an evaluation whose folder now
+	// resolves to another repository fails (errRepositoryMoved).
+	repoKey string
+	// pendingBranches, in the repository pass's pending phase
+	// (finishPending), are the entries its pending file still holds, by
+	// branch: the evaluation's only candidates (with onlyRoots empty: no
+	// worktree), each first held to its entry (catchPendingIdentity: the
+	// recorded worktree no longer registered, the recorded tip, read
+	// byte-safe) and last to catchPendingEvidence, and deleted with no
+	// worktree removed in the same apply.
+	pendingBranches map[string]pendingEntry
+	// recordPending, in the repository pass's batches, records a branch
+	// that is to go with its worktree right before that worktree's removal
+	// (applier.notePending, pending.go); nil = nothing recorded.
+	// It returns the undo of that record, for a worktree kept before its
+	// removal ran.
+	recordPending func(pendingEntry) (undo func(), err error)
+	// passOwners, in the repository pass, is the ledger's owners as the pass
+	// first read them, which liveClear adds to a fresh lookup of each root
+	// right before every destructive step (passOwners.of); nil = the whole
+	// ledger read at each call.
+	passOwners *passOwners
 }
+
+// errRepositoryMoved: the evaluated folder resolves to another repository
+// than the one whose lock is held.
+var errRepositoryMoved = errors.New("the folder now belongs to another repository than the one locked")
 
 // builder carries one evaluation's facts.
 type builder struct {
@@ -97,25 +158,45 @@ type builder struct {
 	// ledgerRoots are the roots the session's own cwd ledger recorded
 	// (session mode): when its folder left the bench, only these can go.
 	ledgerRoots map[string]bool
-	folders     []string
+	folders     []string // the workbench folders, symlink-resolved
 	claudeHome  []string // ~/.claude as given and symlink-resolved
 	homeErr     error    // the home directory is unknown: every worktree is kept
 	procs       []Proc
 	activity    map[int64]SessionActivity
 	live        map[int64]bool
 	rootOwners  map[string][]int64 // sweep
+
+	// folderSpellings are the workbench folders as stored (folders[i] is
+	// folderSpellings[i] resolved) and agentCwdSpellings the agents' cwd as
+	// reported, by session id (activity holds them resolved): a leftover
+	// check matches either spelling.
+	folderSpellings   []string
+	agentCwdSpellings map[int64]string
+
 	// walked caches W9's walk per worktree root (nil = walk every time).
 	// Apply shares one map between its evaluation and the early re-checks,
 	// so a worktree is walked once there and once more right before
 	// `git worktree remove`.
 	walked map[string]string
-	walkMu sync.Mutex // guards walked: worktrees are checked concurrently
+	walkMu sync.Mutex // guards walked and judged: worktrees are checked concurrently
+	// judged is, per root, the lock W3 let pass (merged and idle): the only
+	// lock an apply may then unlock (unlock.go).
+	judged map[string]lockSeen
 	report *reporter
 	// notes are the plan's notes (Plan.Notes), in session mode.
 	notes []string
 	// extras are each worktree to remove's orphans and bundles, found
 	// right after its catches.
 	extras map[string][]Item
+	// leftovers is the one read of .claude/worktrees (scanLeftovers),
+	// shared by the listing and the evaluation; nil = not read yet.
+	leftovers *leftoverScan
+	// known indexes the listed roots for the leftover read (gitKnows);
+	// nil = not built yet.
+	known *knownPaths
+	// resolvedFolders caches each live session's resolved folder_path for
+	// the leftover catch L3 (resolvedFolder).
+	resolvedFolders map[int64]string
 
 	// After the worktree pass: where each branch is checked out, and the
 	// subset of worktrees that stay.
@@ -149,6 +230,7 @@ func PlanResult(ctx context.Context, d Deps, r Request) (Result, error) {
 func (b *builder) evaluate(ctx context.Context) Plan {
 	items := b.worktreeItems(ctx)
 	items = append(items, b.branchItems(ctx, items)...)
+	items = append(items, b.leftoverItems(ctx)...)
 	items = append(items, b.extraItems(ctx, items)...)
 	return Plan{Items: items, DefaultBranch: b.repo.defaultBranch, Notes: append([]string{}, b.notes...)}
 }
@@ -177,6 +259,15 @@ func newBuilder(ctx context.Context, d Deps, r Request) (*builder, error) {
 	}
 	if err := b.loadRepo(ctx, gitCmd{run: d.Git, bin: bin}); err != nil {
 		return nil, err
+	}
+	if r.repoKey != "" && b.repo.commonDir != r.repoKey {
+		return nil, fmt.Errorf("%w: %s, not %s", errRepositoryMoved, b.repo.commonDir, r.repoKey)
+	}
+	if sc := r.scope; sc != nil && len(sc.locked) > 0 && !slices.Contains(sc.locked, b.repo.commonDir) {
+		// The folder resolves as before the lock wait, yet leads to another
+		// repository than any whose lock was taken (#2414): fail closed.
+		return nil, fmt.Errorf("%w: %s, not one of %s", errRepositoryMoved, b.repo.commonDir,
+			strings.Join(sc.locked, ", "))
 	}
 	return b, b.loadFacts(ctx)
 }
@@ -234,13 +325,27 @@ func (b *builder) loadRepo(ctx context.Context, g gitCmd) error {
 		}
 		folder = home
 	}
-	folder = resolvePath(folder)
+	folder, err := b.req.scope.resolveLocked(folder)
+	if err != nil {
+		return err
+	}
 	if !gitbin.InsideRepository(folder) {
 		return fmt.Errorf("the workbench folder %s is not in a git repository", folder)
 	}
-	var err error
-	b.repo, err = readRepo(ctx, g, folder, !b.req.recheck)
-	return err
+	if b.repo, err = readRepo(ctx, g, folder, !b.req.recheck); err != nil {
+		return err
+	}
+	if k, ok := b.req.scope.keyFor(folder); ok && b.repo.commonDir != k {
+		// Another repository than the one locked for this folder — even one
+		// the apply locked for another folder (#2414 fix round 2).
+		return fmt.Errorf("%w: %s leads to %s, locked as %s", errRepositoryMoved, folder, b.repo.commonDir, k)
+	}
+	if !b.req.scope.sameKeyDir(b.repo.commonDir) {
+		// Same path, another directory: a repository swapped in during the
+		// wait (#2414 fix round 3).
+		return fmt.Errorf("%w: %s is not the directory locked under that path", errRepositoryMoved, b.repo.commonDir)
+	}
+	return nil
 }
 
 // loadFacts reads everything the catches consult, once per evaluation.
@@ -251,15 +356,20 @@ func (b *builder) loadFacts(ctx context.Context) error {
 	}
 	for _, f := range folders {
 		b.folders = append(b.folders, resolvePath(f))
+		b.folderSpellings = append(b.folderSpellings, f)
 	}
 	b.loadClaudeHome()
 	acts, err := b.deps.DB.AllSessionActivity(ctx)
 	if err != nil {
-		return fmt.Errorf("reading the terminal sessions: %w", err)
+		// Tagged: a prune's re-check that cannot read who works where
+		// stops the repository pass (R3-4).
+		return fmt.Errorf("reading the terminal sessions: %w: %w", errLiveUnreadable, err)
 	}
 	b.activity = map[int64]SessionActivity{}
+	b.agentCwdSpellings = map[int64]string{}
 	for _, a := range acts {
 		if a.AgentCwd != "" {
+			b.agentCwdSpellings[a.ID] = a.AgentCwd
 			a.AgentCwd = resolvePath(a.AgentCwd)
 		}
 		b.activity[a.ID] = a
@@ -293,14 +403,24 @@ func (b *builder) loadClaudeHome() {
 }
 
 func (b *builder) loadOwners(ctx context.Context) error {
-	owners, err := b.deps.DB.WorkbenchSessionWorktrees(ctx, b.req.WorkbenchID)
-	if err != nil {
+	var owners map[string][]int64
+	var err error
+	if b.req.allOwners {
+		if owners, err = b.deps.DB.SessionWorktreeOwners(ctx); err != nil {
+			return fmt.Errorf("reading the session worktree owners: %w: %w", errLiveUnreadable, err)
+		}
+	} else if owners, err = b.deps.DB.WorkbenchSessionWorktrees(ctx, b.req.WorkbenchID); err != nil {
 		return fmt.Errorf("reading workbench %d session worktrees: %w", b.req.WorkbenchID, err)
 	}
 	b.rootOwners = map[string][]int64{}
 	for root, ids := range owners {
+		// Two spellings of one root resolve to one key: each id once.
 		key := resolvePath(root)
-		b.rootOwners[key] = append(b.rootOwners[key], ids...)
+		for _, id := range ids {
+			if !slices.Contains(b.rootOwners[key], id) {
+				b.rootOwners[key] = append(b.rootOwners[key], id)
+			}
+		}
 	}
 	return nil
 }
@@ -652,7 +772,7 @@ func (b *builder) listing() []Item {
 			items = append(items, Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name})
 		}
 	}
-	return items
+	return append(items, b.leftoverListing()...)
 }
 
 func (b *builder) markStaying(w worktree) {
@@ -664,7 +784,7 @@ func (b *builder) markStaying(w worktree) {
 func (b *builder) listsWorktree(w worktree) bool {
 	structural, _, _ := catchFolders(context.Background(), b, w)
 	if b.req.Sweep {
-		return structural == ""
+		return structural == "" && (b.req.onlyRoots == nil || b.req.onlyRoots[w.Root])
 	}
 	if structural != "" {
 		return b.declaredRoot(w.Root)
@@ -708,6 +828,7 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 			break
 		}
 	}
+	markFailure(ctx, &it) // a check that could not be made, as it is recorded
 	if b.req.Sweep {
 		it.Owner = b.ownerHint(w.Root)
 	}
@@ -753,6 +874,19 @@ func (b *builder) branchItems(ctx context.Context, worktreeItems []Item) []Item 
 	var items []Item
 	for _, name := range b.branchCandidates(worktreeItems) {
 		sha, ok := b.repo.branchTip(name)
+		if len(b.req.pendingBranches) > 0 {
+			// A pending branch is gone only when that is confirmed (exactTip),
+			// never because a listing missed it (#2414 fix round 4).
+			var err error
+			if sha, ok, err = b.repo.exactTip(ctx, name); err != nil {
+				it := Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name,
+					Action: ActionKeep, Reason: ReasonCheckFailed, Detail: err.Error()}
+				markFailure(ctx, &it) // a budget run out here is the stop, not a failure
+				items = append(items, it)
+				b.report.checked(it)
+				continue
+			}
+		}
 		if !ok {
 			items = append(items, Item{Key: b.branchKey(name), Kind: KindBranch, Name: name, Branch: name,
 				Action: ActionKeep, Reason: ReasonNotABranch})
@@ -771,6 +905,23 @@ func (b *builder) branchItems(ctx context.Context, worktreeItems []Item) []Item 
 // the ones checked out in a worktree that stays.
 func (b *builder) branchCandidates(worktreeItems []Item) []string {
 	set := map[string]bool{}
+	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
+		// The pending phase: the names its file still holds, nothing else.
+		for name := range b.req.pendingBranches {
+			set[name] = true
+		}
+		return sortedKeys(set)
+	}
+	if b.req.Sweep && b.req.onlyRoots != nil {
+		// The batch's branches only: those of its worktrees that may go.
+		for _, it := range worktreeItems {
+			if it.Kind == KindWorktree && it.Action == ActionRemove && it.Branch != "" &&
+				it.Branch != b.repo.defaultBranch {
+				set[it.Branch] = true
+			}
+		}
+		return sortedKeys(set)
+	}
 	if b.req.Sweep {
 		for _, br := range b.repo.branches {
 			_, staying := b.checkedOutStaying[br.Name]
@@ -823,6 +974,7 @@ func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 			break
 		}
 	}
+	markFailure(ctx, &it)
 	if b.req.Sweep {
 		it.Owner = &OwnerHint{Unknown: true}
 		if root, ok := b.checkedOutIn[br.Name]; ok {
@@ -833,12 +985,12 @@ func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 }
 
 // extraItems are, per worktree to remove, its size and its extras (found
-// with its catches); and in the sweep the stale LaunchServices entries
-// under the workbench folder.
+// with its catches), each leftover to remove's size; and in the sweep the
+// stale LaunchServices entries under the workbench folder.
 func (b *builder) extraItems(ctx context.Context, items []Item) []Item {
 	var removed []int
 	for i, it := range items {
-		if it.Kind == KindWorktree && it.Action == ActionRemove && it.Detail != detailGone {
+		if it.Action == ActionRemove && (it.Kind == KindWorktree && it.Detail != detailGone || it.Kind == KindLeftover) {
 			removed = append(removed, i)
 		}
 	}
@@ -846,7 +998,9 @@ func (b *builder) extraItems(ctx context.Context, items []Item) []Item {
 	// listing can show them while the sizes are still coming in.
 	var extra []Item
 	for _, i := range removed {
-		extra = append(extra, b.extras[items[i].Key[len("worktree:"):]]...)
+		if items[i].Kind == KindWorktree {
+			extra = append(extra, b.extras[items[i].Key[len("worktree:"):]]...)
+		}
 	}
 	b.measureAll(ctx, items, removed)
 	stale := b.staleItems(ctx)
@@ -867,11 +1021,20 @@ func (b *builder) measureAll(ctx context.Context, items []Item, idx []int) {
 		wg.Go(func() {
 			defer func() { <-slots }()
 			it := &items[i]
-			it.Bytes, it.BytesKnown = b.deps.Sizer.Size(ctx, it.Key[len("worktree:"):], sizeBudget)
+			it.Bytes, it.BytesKnown = b.deps.Sizer.Size(ctx, sizedPath(*it), sizeBudget)
 			b.report.sized(it.Key, it.Bytes, it.BytesKnown)
 		})
 	}
 	wg.Wait()
+}
+
+// sizedPath is what measureAll measures for it: a worktree's root, a
+// leftover's entry.
+func sizedPath(it Item) string {
+	if path, _, _, ok := parseLeftoverKey(it.Key); ok && it.Kind == KindLeftover {
+		return path
+	}
+	return strings.TrimPrefix(it.Key, "worktree:")
 }
 
 func (b *builder) orphanItems(root string) []Item {
@@ -897,7 +1060,7 @@ func (b *builder) bundleItems(root string) []Item {
 }
 
 func (b *builder) staleItems(ctx context.Context) []Item {
-	if !b.req.Sweep || b.deps.LS == nil {
+	if !b.req.Sweep || b.req.onlyRoots != nil || b.deps.LS == nil {
 		return nil
 	}
 	var items []Item

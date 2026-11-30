@@ -2,7 +2,10 @@ package sessioncleanup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -68,7 +71,7 @@ func (b *builder) worktreeCatches(w worktree) []worktreeCatch {
 		own = catchRecentOwner
 	}
 	if w.Prunable {
-		return []worktreeCatch{catchClaudeHome, catchFolders, own, catchUnpushed}
+		return []worktreeCatch{catchClaudeHome, catchFolders, own, catchUnlockPending, catchUnpushed}
 	}
 	return []worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted, catchProcesses,
 		catchSessionInIt, catchUnpushed, catchOperation, catchNested, catchIgnoredWork}
@@ -152,10 +155,46 @@ func (b *builder) recentlyActive(a SessionActivity) bool {
 	return !a.Finished && !last.IsZero() && b.now.Sub(last) <= recentOwnerWindow
 }
 
-// catchLocked is W3.
-func catchLocked(_ context.Context, _ *builder, w worktree) (string, string, error) {
-	if w.Locked {
-		return ReasonLocked, "", nil
+// catchLocked is W3: a locked worktree is kept unless its branch is merged
+// with a commit of its own and it has been idle for idleFor (#2402 §3,
+// lockedMayGo); its lock is read afresh from its admin dir. A worktree an
+// earlier apply unlocked and could not lock again (its marker is there) is
+// kept as check_failed.
+func catchLocked(ctx context.Context, b *builder, w worktree) (string, string, error) {
+	admin := b.repo.adminDirs[w.Root]
+	st, err := readLock(w, admin)
+	switch {
+	case err != nil:
+		return "", "", err
+	case st.marked:
+		return "", "", errUnlockPending
+	case !st.locked:
+		return "", "", nil
+	case w.Locked && b.sameLockAsListed(admin, st.seen) && b.lockedMayGo(ctx, w, admin):
+		// Only the lock the listing showed is judged (fix rounds 2–3,
+		// R2-1/R3-1): one taken or replaced since is someone claiming the
+		// worktree now, whatever its idleness says.
+		b.judge(w.Root, st.seen)
+		return "", "", nil
+	}
+	return ReasonLocked, "", nil
+}
+
+// catchUnlockPending is catchLocked's marker check for a prunable worktree,
+// which meets no lock check (final review residual Q3): an earlier apply
+// unlocked it and could not lock it again, so it is kept as check_failed
+// (errUnlockPending) rather than removed with its marker. A marker that
+// cannot be read is an error too.
+func catchUnlockPending(_ context.Context, b *builder, w worktree) (string, string, error) {
+	admin := b.repo.adminDirs[w.Root]
+	if admin == "" {
+		return "", "", nil
+	}
+	switch _, err := os.Lstat(filepath.Join(admin, unlockMarker)); {
+	case err == nil:
+		return "", "", errUnlockPending
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", "", fmt.Errorf("reading the lock of %s: %w", w.Root, err)
 	}
 	return "", "", nil
 }
@@ -220,13 +259,21 @@ func procLabel(p Proc) string {
 // deleted — the planned one included, in a Clean Up screen plan or a
 // headless --session N — keeps W6 as before.
 func catchSessionInIt(_ context.Context, b *builder, w worktree) (string, string, error) {
+	reason, detail := b.sessionWorkingIn(func(a SessionActivity) bool { return pathWithin(a.AgentCwd, w.Root) })
+	return reason, detail, nil
+}
+
+// sessionWorkingIn is W6's rule over the sessions with an agent cwd that
+// inside says is in the place judged: catchSessionInIt's for a worktree,
+// sessionInLeftover's (by identity) for a leftover.
+func (b *builder) sessionWorkingIn(inside func(a SessionActivity) bool) (string, string) {
 	reason, detail := "", ""
 	for _, a := range b.activity {
-		if !pathWithin(a.AgentCwd, w.Root) {
+		if a.AgentCwd == "" || !inside(a) {
 			continue
 		}
 		if b.req.CallerSessionID != 0 && a.ID == b.req.CallerSessionID {
-			return ReasonYouAreInIt, "", nil
+			return ReasonYouAreInIt, ""
 		}
 		if a.DeleteRequested && !b.live[a.ID] {
 			continue
@@ -235,7 +282,7 @@ func catchSessionInIt(_ context.Context, b *builder, w worktree) (string, string
 			reason, detail = ReasonSessionInIt, a.Title
 		}
 	}
-	return reason, detail, nil
+	return reason, detail
 }
 
 // catchUnpushed is W7: HEAD in neither the default branch nor a remote ref.
@@ -305,6 +352,12 @@ func (b *builder) branchCatches() []branchCatch {
 	own := catchOwnBranch
 	if b.req.Sweep {
 		own = catchBranchRecentOwner
+	}
+	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
+		// The pending phase (pending.go): the entry's identity first, the
+		// merge evidence last.
+		return []branchCatch{catchPendingIdentity, catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed,
+			catchPendingEvidence}
 	}
 	return []branchCatch{catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed}
 }

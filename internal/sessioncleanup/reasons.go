@@ -1,7 +1,7 @@
 package sessioncleanup
 
 // allReasonCodes is every reason code an item can carry, in declaration
-// order (catches, ownership, apply). The Desktop sorts each into a group
+// order (catches, ownership, apply, leftovers). The Desktop sorts each into a group
 // of the background cleanup's outcome (WatchtowerCore
 // `SessionAutoCleanupOutcome`) and reads this list from
 // testdata/reason_codes.json, so a code added here without a group fails
@@ -43,5 +43,11 @@ func allReasonCodes() []string {
 		ReasonWorktreeKept,
 		ReasonBundleExists,
 		ReasonBundleUnreadable,
+		// Leftovers (leftovers.go).
+		ReasonLeftover,
+		ReasonLeftoverSymlink,
+		ReasonLeftoverGitData,
+		ReasonLeftoverRecent,
+		ReasonLeftoverSpecial,
 	}
 }

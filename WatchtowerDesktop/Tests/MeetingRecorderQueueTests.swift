@@ -573,7 +573,7 @@ final class MeetingRecorderQueueTests: MeetingRecorderTestCase {
         let first = MeetingRecorderCenter.uniqueRecordingURL(in: recordingsDir, date: date)
         XCTAssertTrue(first.lastPathComponent.hasPrefix("rec_"),
                       "the Go orphan sweep matches on the rec_ family")
-        XCTAssertEqual(first.pathExtension, "caf")
+        XCTAssertEqual(first.pathExtension, "aac", "new Mac recordings are ADTS")
 
         try Data([0x00]).write(to: first)
         let second = MeetingRecorderCenter.uniqueRecordingURL(in: recordingsDir, date: date)
@@ -1061,6 +1061,10 @@ final class MeetingRecorderQueueTests: MeetingRecorderTestCase {
         let stopA = Task { await center.stopAndProcess(config: config) }
         var entered = liveGate.enteredStream.makeAsyncIterator()
         _ = await entered.next()
+        // The live pass runs off the main actor and reaches the gate from
+        // `emitLive`, possibly before Stop is back from `recorder.stop()`: until
+        // Stop ended A's capture, B's start is a no-op. Wait for A's job.
+        guard await waitUntil("A's stop to enqueue its job", { center.jobs.count == 1 }) else { return }
 
         // Recording B starts while A's tail drains, then takes the slot over.
         await center.startRecording(eventID: nil, title: "B", config: config)
