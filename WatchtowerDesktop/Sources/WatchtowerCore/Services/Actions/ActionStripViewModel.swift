@@ -451,7 +451,10 @@ package final class ActionStripViewModel {
         return await pendingWrites.run(key) {
             lastError = nil
             let item: InboxSelection? = if press != nil, case let .card(item) = key { item } else { nil }
-            if let item { rowErrors[item] = nil }
+            if let item {
+                rowErrors[item] = nil
+                failedRequests[item] = nil
+            }
             let outcome = await towerWrites?.act(target: target, verb: verb, params: params)
                 ?? .failed(TowerText.daemonDown)
             await refresh()
@@ -460,7 +463,14 @@ package final class ActionStripViewModel {
                 // A row's failure stays on its row only (mockup §7); a press
                 // with no row says it in the Inbox-wide line.
                 if let item, let press {
-                    if !gone { rowErrors[item] = InboxRowFailure(message: sentence, press: press) }
+                    if !gone {
+                        rowErrors[item] = InboxRowFailure(message: sentence, press: press)
+                        // Retry sends this very request again (same target and
+                        // params: the same key, so a request whose answer was
+                        // lost keeps its request_id), from the list or the card.
+                        failedRequests[item] = FailedRequest(key: key, press: press, target: target, verb: verb,
+                                                             params: params)
+                    }
                 } else if !gone {
                     lastError = sentence
                 }
@@ -604,6 +614,19 @@ package final class ActionStripViewModel {
     /// Earlier's rows are drawn: the owner unfolded it, or a route did.
     package var showsEarlier: Bool { !earlierFolded || earlierOpenedByRoute }
 
+    /// Leaving the Inbox folds back an Earlier a route opened; a row
+    /// selected in it gives way to the first waiting row (no read mark), so
+    /// the pane never shows a card whose row is folded away.
+    private func refoldEarlier() {
+        guard earlierOpenedByRoute else { return }
+        earlierOpenedByRoute = false
+        guard !showsEarlier, let selected = selectedEntryID,
+              listModel?.groups.first(where: { $0.group == .earlier })?.entries.contains(where: { $0.id == selected })
+                == true else { return }
+        entrySelection = nil
+        _ = showListEntry(listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
+    }
+
     /// Earlier's fold pressed: shown rows fold (the owner's pick, saved), folded ones open.
     package func toggleEarlier() {
         if showsEarlier {
@@ -681,10 +704,8 @@ package final class ActionStripViewModel {
     /// The menu picked a filter: the list shows it, the first waiting row
     /// selected (never marked read). The pick is remembered (`folderKey`).
     package func setListFilter(_ filter: InboxListFilter) {
-        if openDay != nil {
-            openDay = nil
-            feedLoader?.reload()
-        }
+        // A route's day leaves with `navigate`'s read below.
+        openDay = nil
         listFilter = filter
         defaults.set(Self.storedValue(filter), forKey: Self.folderKey)
         folderMenu.select(folderID(for: filter))
@@ -757,14 +778,40 @@ package final class ActionStripViewModel {
                          verb: request.verb, params: request.params)
     }
 
-    /// Retry under a list row: the failed press its record holds
-    /// (`rowErrors`, whichever of the list or the card pane made it), sent
-    /// again with its arguments on the row's ref.
+    /// Retry under a list row: the failed request its record holds, sent
+    /// again exactly (`replayFailure`).
     package func retryThread(_ entryID: String) async {
-        guard let record = threadRecord(entryID), let press = rowErrors[record]?.press,
-              let retry = Self.refRetry(press, kind: threadRefKind(entryID)) else { return }
-        await pressThread(entryID, verb: retry.verb, until: retry.until)
+        guard let record = threadRecord(entryID) else { return }
+        _ = await replayFailure(record)
     }
+
+    /// Row `entryID`'s failure can be sent again from the list: a request
+    /// the strip made is kept with it. A press only the card's own handler
+    /// makes (an idea verdict, Make a Task) shows its message alone there.
+    package func canRetryEntry(_ entryID: String) -> Bool {
+        guard let record = threadRecord(entryID) else { return false }
+        return rowErrors[record] != nil && failedRequests[record] != nil
+    }
+
+    /// Sends `record`'s failed request again, exactly as it was sent; false
+    /// when none is kept (the caller repeats its own press).
+    package func replayFailure(_ record: InboxSelection) async -> Bool {
+        guard rowErrors[record] != nil, let failed = failedRequests[record] else { return false }
+        await towerWrite(failed.key, press: failed.press, target: failed.target, verb: failed.verb,
+                         params: failed.params)
+        return true
+    }
+
+    /// A row's failed `inbox.act` request, kept with its `rowErrors` entry.
+    private struct FailedRequest {
+        let key: CardKey
+        let press: InboxRowPress
+        let target: String
+        let verb: ActVerb
+        let params: ActParams
+    }
+
+    @ObservationIgnored private var failedRequests: [InboxSelection: FailedRequest] = [:]
 
     /// A press on row `entryID`'s record is under way: its buttons wait.
     package func isWritingEntry(_ entryID: String) -> Bool {
@@ -782,15 +829,12 @@ package final class ActionStripViewModel {
         return InboxRef(kind: ref.kind, id: ref.id).selection
     }
 
-    private func threadRefKind(_ entryID: String) -> InboxRef.Kind? {
-        threadRef(entryID)?.kind
-    }
-
+    /// The ref an exploded row's requests name (any verb names the same ref).
     private func threadRef(_ entryID: String) -> (kind: InboxRef.Kind, id: Int64)? {
-        guard let key = listEntries.first(where: { $0.id == entryID })?.refKey,
-              let colon = key.lastIndex(of: ":"),
-              let kind = InboxRef.Kind(rawValue: String(key[..<colon])),
-              let id = Int64(key[key.index(after: colon)...]) else { return nil }
+        guard let params = listEntries.first(where: { $0.id == entryID })?
+                  .refRequest(.resolve, requestID: "")?.params,
+              let kind = params.refKind.flatMap({ InboxRef.Kind(rawValue: $0.rawValue) }),
+              let id = params.refID else { return nil }
         return (kind, id)
     }
 
@@ -804,20 +848,6 @@ package final class ActionStripViewModel {
         case .stop: .stopWatching
         case .notNow: .notNow(until: until ?? "")
         default: .done
-        }
-    }
-
-    /// A row press as the ref verb (and its argument) that repeats it on a
-    /// ref of `kind`; nil for a press the list does not send.
-    nonisolated static func refRetry(_ press: InboxRowPress, kind: InboxRef.Kind?) -> (verb: RefVerb, until: String?)? {
-        switch press {
-        case .done: (kind == .inboxItem ? .resolve : .done, nil)
-        case .hide, .dismiss: (.dismiss, nil)
-        case .approve: (.approve, nil)
-        case .reject: (.reject, nil)
-        case .stopWatching: (.stop, nil)
-        case let .notNow(until): (.notNow, until.isEmpty ? nil : until)
-        default: nil
         }
     }
 
@@ -1239,7 +1269,7 @@ package final class ActionStripViewModel {
     /// screen after a skipped tick, one refresh at once. On screen starts the
     /// 30 s poll the first time.
     package func setOnScreen(_ onScreen: Bool) {
-        if !onScreen { earlierOpenedByRoute = false }
+        if !onScreen { refoldEarlier() }
         if refreshGate.setOnScreen(onScreen) { onScreenRefresh = Task { await refresh() } }
         if onScreen { startPolling() }
         inboxShown = onScreen
@@ -1252,6 +1282,9 @@ package final class ActionStripViewModel {
     package func setWindowOnScreen(_ onScreen: Bool) {
         windowShown = onScreen
         syncFeedWatch()
+        // Back after midnight passed off screen: the feed of the new day
+        // (once; the watch's own read, if it opened, already is one).
+        if onScreen, feedLoader?.pendingRead == nil { reloadFeedOnNewDay() }
     }
 
     @ObservationIgnored private var inboxShown = false
@@ -1268,7 +1301,7 @@ package final class ActionStripViewModel {
     /// One tick of the 30 s poll (its loop's body; tests call it directly).
     package func pollTick() async {
         guard refreshGate.tick() else { return }
-        reloadFeedOnNewDay()
+        if windowShown { reloadFeedOnNewDay() }
         await refresh()
     }
 
@@ -1678,6 +1711,7 @@ package final class ActionStripViewModel {
     ) async {
         await pendingWrites.run(CardKey.card(item)) {
             rowErrors[item] = nil
+            failedRequests[item] = nil
             let failure = await body()
             await refresh()
             // A record gone meanwhile leaves quietly, as `RowNotFoundError` does.
@@ -1692,6 +1726,7 @@ package final class ActionStripViewModel {
         if !rowErrors.isEmpty {
             rowErrors = rowErrors.filter { item, _ in isOpenRecord(item) }
         }
+        failedRequests = failedRequests.filter { item, _ in rowErrors[item] != nil }
         if !replyDrafts.isEmpty {
             // A draft whose reply now waits in Needs approval goes too (a
             // propose that timed out may have landed): it never comes back

@@ -65,8 +65,11 @@ struct InboxWaitingRowActions: View {
             if let failure = vm.entryFailure(entry.id) {
                 HStack(spacing: Spacing.regular) {
                     Text(failure).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
-                    Button("Retry") { Task { await vm.retryThread(entry.id) } }
-                        .buttonStyle(.kitSecondary)
+                    // Only a request the list can send again: never a dead Retry.
+                    if vm.canRetryEntry(entry.id) {
+                        Button("Retry") { Task { await vm.retryThread(entry.id) } }
+                            .buttonStyle(.kitSecondary)
+                    }
                 }
             }
         }

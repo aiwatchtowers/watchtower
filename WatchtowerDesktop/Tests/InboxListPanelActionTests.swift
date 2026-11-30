@@ -306,7 +306,8 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertEqual(vm.rowErrors[.message(1)]?.press, .hide)
         tower.actRefusal = nil
         await vm.retryThread(row)
-        XCTAssertEqual(tower.acts.last?.target, "o1")
+        // The pane's own request again: its target and params.
+        XCTAssertEqual(tower.acts.last?.target, "messages")
         XCTAssertEqual(tower.acts.last?.params, ActParams(refKind: .inboxItem, refID: 1, refVerb: .dismiss))
     }
 
@@ -329,7 +330,9 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertEqual(vm.rowErrors[.idea(ideaID)]?.press, .notNow(until: until), "not Done")
         tower.actGate = nil
         tower.actRefusal = nil
+        let sent = tower.acts.count
         await vm.retryThread(row.id)
+        XCTAssertEqual(tower.acts.count, sent + 1, "Retry sent one request")
         XCTAssertEqual(tower.acts.last?.params.refVerb, .notNow)
         XCTAssertEqual(tower.acts.last?.params.until, until)
     }
@@ -366,7 +369,80 @@ final class InboxListPanelActionTests: XCTestCase {
         clock.now = InboxListFeeds.now.addingTimeInterval(86_400)
         let reads = tower.feedReads
         await vm.pollTick()
+        while let read = vm.feedLoader?.pendingRead { await read.value }
         XCTAssertEqual(tower.feedReads, reads)
+    }
+
+    func testMidnightReadWaitsForTheWindow() async throws {
+        let clock = TestClock(InboxListFeeds.now)
+        let (vm, tower) = try await serving(try InboxListFeeds.mockup()) { clock.now }
+        let loader = try XCTUnwrap(vm.feedLoader)
+        vm.setWindowOnScreen(false)
+        clock.now = InboxListFeeds.now.addingTimeInterval(86_400)
+        let reads = tower.feedReads
+        await vm.pollTick()
+        while let read = loader.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, reads, "no read while the window is off screen")
+        vm.setWindowOnScreen(true)
+        while let read = loader.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, reads + 1, "one read on its return")
+    }
+
+    /// Leaving the Inbox folds back the Earlier a route opened: its selected
+    /// row gives way to a shown one, with no read mark.
+    func testLeavingRefoldsEarlierAndMovesItsSelection() async throws {
+        let (vm, tower) = try await following("desktop_output_with_run_proposal_and_reminder")
+        await vm.open(folder: nil, select: .card(.output(1)))
+        XCTAssertEqual(vm.selectedEntryID, "o1")
+        XCTAssertTrue(vm.showsEarlier)
+        let reads = tower.acts.filter { $0.verb == .read }.count
+        vm.setOnScreen(false)
+        XCTAssertFalse(vm.showsEarlier)
+        let waiting = try XCTUnwrap(vm.listModel?.groups.first { $0.group == .waiting }?.entries.first)
+        XCTAssertEqual(vm.selectedEntryID, waiting.id)
+        XCTAssertEqual(tower.acts.filter { $0.verb == .read }.count, reads, "no read mark")
+    }
+
+    // MARK: - Round 3: Retry sends the very request
+
+    /// A Snooze pressed in the card fails: the list's Retry sends the
+    /// identical request (target, verb, params: the client's key, so a
+    /// request whose answer was lost keeps its request_id, `TowerClient.act`).
+    func testListRetryReplaysThePanesSnoozeExactly() async throws {
+        let (vm, tower) = try await following("desktop_folder_pane_reply_row")
+        tower.actRefusal = "Couldn't snooze it."
+        await vm.snoozeMessage(1, duration: "1d")
+        XCTAssertNotNil(vm.rowErrors[.message(1)])
+        let first = try XCTUnwrap(tower.acts.last)
+        XCTAssertTrue(vm.canRetryEntry("o1#inbox_item:1"))
+        tower.actRefusal = nil
+        await vm.retryThread("o1#inbox_item:1")
+        XCTAssertEqual(tower.acts.count, 2)
+        let again = try XCTUnwrap(tower.acts.last)
+        XCTAssertEqual(again.target, first.target)
+        XCTAssertEqual(again.verb, first.verb)
+        XCTAssertEqual(again.params, first.params)
+        XCTAssertEqual(first.target, "messages", "the card's own target, not the artifact")
+    }
+
+    /// A track's Done pressed in the card (target `tracks`): the list's
+    /// Retry sends it to `tracks`, not to the artifact.
+    func testListRetryKeepsThePanesTarget() async throws {
+        let pool = try pool()
+        let trackID = try await pool.write { db in try TestDatabase.insertTrack(db) }
+        let card = try InboxListFeeds.artifact("o70", unread: true, waiting: 1, group: .waiting,
+                                               refs: [InboxListFeeds.ref(.track, trackID)])
+        let tower = try FeedCaseTransport.serving(InboxListFeeds.feed(cards: [card]), pool: pool)
+        let clock: @Sendable () -> Date = { InboxListFeeds.now }
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner(), defaults: try defaults(), clock: clock)
+        await vm.followWriting(tower)
+        tower.actRefusal = "Couldn't mark it done."
+        await vm.markTrackDone(Int(trackID))
+        XCTAssertNotNil(vm.rowErrors[.track(Int(trackID))])
+        tower.actRefusal = nil
+        await vm.retryThread("o70#track:\(trackID)")
+        XCTAssertEqual(tower.acts.map(\.target), ["tracks", "tracks"])
+        XCTAssertEqual(tower.acts.last?.params, ActParams(refKind: .track, refID: trackID, refVerb: .done))
     }
 
     /// A route's folder hidden later: the list shows All, the owner's own
