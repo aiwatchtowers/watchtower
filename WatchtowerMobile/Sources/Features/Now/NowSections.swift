@@ -169,7 +169,7 @@ struct NowWorkingList: View {
             let model = NowModel.live(env, linking: linking, now: context.date.addingTimeInterval(clockOffset))
             if !model.working.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
-                    SectionHeader("Working", count: model.working.count)
+                    SectionHeader("Working", count: model.working.count, style: .title)
                     rows(model.working)
                 }
             }
@@ -442,7 +442,7 @@ private struct NowOutboxGroup: View {
             .padding(.top, Spacing.large)
         }
         if let count = rows.waitingCount {
-            SectionHeader(rows.waitingTitle, count: count)
+            SectionHeader(rows.waitingTitle, count: count, style: .title)
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 ForEach(rows.queued) { row in
                     VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -597,7 +597,7 @@ private struct NowEndedHeader: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            SectionHeader(NowModel.endedTitle, count: count)
+            SectionHeader(NowModel.endedTitle, count: count, style: .title)
             Button(NowModel.clearTitle, action: onClear)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(PhoneTone.accent.color)

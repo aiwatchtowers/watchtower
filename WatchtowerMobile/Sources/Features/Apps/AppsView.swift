@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Apps tab (three tabs spec §3): its own stack, a link per tile — Calendar, Recordings, Towers, Settings — and
+/// The Apps tab (three tabs spec §3): its own stack, the header row (§4), a link per tile — Calendar, Recordings, Towers, Settings — and
 /// every screen they push: the agenda's event and recap, Settings → Towers → a hub.
 struct AppsView: View {
     @Environment(AppEnvironment.self) private var env
@@ -12,9 +12,9 @@ struct AppsView: View {
                 content(AppsModel(
                     events: env.calendarReplica.snapshot.events, transcripts: env.calendarReplica.snapshot.transcripts,
                     seen: env.recordingsSeen.value, linkedCount: env.linkedHubIDs.count, now: context.date, calendar: .current
-                ))
+                ), now: context.date)
             }
-            .navigationTitle(RootTabView.Tab.apps.title)
+            .tabRoot()
             .hubSwitcher()
             .navigationDestination(for: AppsRoute.self) { route in
                 switch route {
@@ -31,9 +31,11 @@ struct AppsView: View {
         }
     }
 
-    private func content(_ model: AppsModel) -> some View {
+    /// The header row first in the scroll view, as on the other tab roots, then the meeting card and the tiles.
+    private func content(_ model: AppsModel, now: Date) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.medium) {
+                TabHeaderRow(now: now, showsFreshness: false)
                 if let meeting = model.meeting {
                     meetingCard(meeting, range: model.meetingRange)
                 }

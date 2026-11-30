@@ -131,7 +131,7 @@ struct InboxTabView: View {
                     center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot
                 )
             }
-            .navigationTitle(InboxPhoneText.tabTitle)
+            .tabRoot()
             .hubSwitcher()
             .navigationDestination(for: InboxRoute.self) { route in
                 InboxDestination(route: route, center: center, shot: shot)
@@ -218,7 +218,7 @@ struct InboxRootList: View {
                     blocksReadable: InboxCardDocument.readable
                 )
                 if !folder.cards.isEmpty {
-                    SectionHeader(InboxPhoneText.rootHeader)
+                    SectionHeader(InboxPhoneText.rootHeader, style: .title)
                 }
                 InboxCardList(center: center, cards: folder.cards, inputs: inputs, showsPreview: false)
                 if let older = folder.olderLine {

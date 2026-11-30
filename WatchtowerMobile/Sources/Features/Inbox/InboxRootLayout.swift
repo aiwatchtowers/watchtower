@@ -81,12 +81,9 @@ struct InboxRootScreen: View {
                 ForEach(sections, id: \.self) { section in
                     switch section {
                     case .header:
-                        VStack(alignment: .leading, spacing: 0) {
-                            HubSwitcherChip(now: now)
-                            // The Relay banner below says when Relay does not answer.
-                            ReplicaFreshnessLine(now: now, showsOffline: false)
-                        }
-                        .padding(.horizontal, Spacing.large)
+                        // The Relay banner below says when Relay does not answer.
+                        TabHeaderRow(now: now, showsFreshness: true, showsOffline: false)
+                            .padding(.horizontal, Spacing.large)
                     case .nowTop:
                         NowTopBlocks(model: model, banner: nowShot?.banner, termRows: nowShot?.termRows)
                             .padding(.horizontal, Spacing.large)
@@ -99,7 +96,7 @@ struct InboxRootScreen: View {
                     case .nextMeeting:
                         if let meeting {
                             VStack(alignment: .leading, spacing: 0) {
-                                SectionHeader("Next meeting")
+                                SectionHeader("Next meeting", style: .title)
                                 NextMeetingRow(card: meeting)
                             }
                             .padding(.horizontal, Spacing.large)
@@ -123,7 +120,7 @@ struct InboxRootScreen: View {
         let inboxCount = center.badge(capability: inputs.capability)
         let total = InboxRootLayout.waitingCount(now: nowCount, approvals: inboxCount)
         return VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(Self.waitingTitle, count: total > 0 ? total : nil, tone: model.waitingHeaderTone)
+            SectionHeader(Self.waitingTitle, count: total > 0 ? total : nil, tone: model.waitingHeaderTone, style: .title)
             if InboxRootLayout.showsEmptyWaiting(now: nowCount, approvals: inboxCount) {
                 Text(NowModel.emptyWaitingText)
                     .font(TypeScale.rowTitle)

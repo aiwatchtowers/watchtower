@@ -48,8 +48,7 @@ struct InboxCardDetailView: View {
             .padding(.bottom, Spacing.large)
             .opacity(showsMenu ? PhoneOpacity.disabled : 1)
         }
-        .navigationTitle(header.showsTitle ? model.title : "")
-        .navigationBarTitleDisplayMode(header.showsTitle ? .large : .inline)
+        .pushedTitle(header.showsTitle ? model.title : "")
         .toolbar {
             if model.card.automation != nil {
                 ToolbarItem(placement: .topBarTrailing) {

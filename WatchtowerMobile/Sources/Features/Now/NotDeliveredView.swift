@@ -25,7 +25,7 @@ struct NotDeliveredView: View {
             content(model(at: context.date))
         }
         .background(Color(.systemBackground))
-        .navigationTitle(NotDeliveredModel.title)
+        .pushedTitle(NotDeliveredModel.title)
         .onChange(of: isEmpty, initial: true) { _, empty in
             if empty { dismiss() }
         }
