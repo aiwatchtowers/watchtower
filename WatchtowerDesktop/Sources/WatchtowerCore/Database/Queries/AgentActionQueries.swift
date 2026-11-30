@@ -76,7 +76,16 @@ package enum AgentActionQueries {
     /// WHERE clause with no `?`: `awaitingOwnerCount`'s predicate, shared with
     /// the Inbox's render-time check of an `action` ref (`InboxRefState`).
     package static let awaitingOwnerClause =
-        "status IN ('pending','failed') AND \(notWorkbenchRow) AND NOT \(settledSessionCall)"
+        "status IN ('pending','failed') AND \(notWorkbenchRow) AND NOT \(settledSessionCall) AND NOT \(dismissedFailure)"
+
+    /// A failed row the owner dismissed, whatever its tool (Go `db.AwaitingOwnerClause`; owner-approved 2026-11-30,
+    /// ask #1971: a dismissed failed row no longer counts). Today Dismiss stamps a connector call's unknown outcome
+    /// and a no-retry tool's failure (`ChatAgentAction.awaitsNoRetryDismissal`). It is settled like
+    /// `settledSessionCall`: off the badge, Home's Waiting on you and the strip's waiting group.
+    private static let dismissedFailure = "(status = 'failed' AND dismissed_at != '')"
+
+    /// A failed row that no longer waits: a settled session call or a dismissed failure.
+    private static let settledFailure = "(\(settledSessionCall) OR \(dismissedFailure))"
 
     /// The rows `awaitingOwnerCount` counts (pending/failed, `notWorkbenchRow`), newest first.
     package static func awaitingOwner(_ db: Database, limit: Int) throws -> [AgentAction] {
@@ -110,11 +119,11 @@ package enum AgentActionQueries {
     package static func fetchStrip(_ db: Database, terminalSince: String) throws -> [AgentAction] {
         try AgentAction.fetchAll(db, sql: """
             SELECT * FROM agent_actions
-            WHERE ((status IN ('pending','approved','failed','executing') AND NOT \(settledSessionCall))
+            WHERE ((status IN ('pending','approved','failed','executing') AND NOT \(settledFailure))
                    OR (status IN ('applied','rejected') AND decided_at >= ?)
-                   OR (\(settledSessionCall) AND (applied_at >= ? OR dismissed_at >= ?)))
+                   OR (\(settledFailure) AND (applied_at >= ? OR dismissed_at >= ?)))
               AND \(notWorkbenchRow)
-            ORDER BY (status IN ('applied','rejected') OR \(settledSessionCall)) ASC, created_at DESC, id DESC
+            ORDER BY (status IN ('applied','rejected') OR \(settledFailure)) ASC, created_at DESC, id DESC
             """, arguments: [terminalSince, terminalSince, terminalSince])
     }
 

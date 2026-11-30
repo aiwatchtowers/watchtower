@@ -514,8 +514,10 @@ func (f *fixture) awaiting(t *testing.T, id int64) bool {
 
 // TestInboxRouteAction_FailedRouteIsDismissed: a failed route has no Retry,
 // so the owner's Dismiss (inboxfeed.DismissAction, the one rule of inbox.act
-// and the hub) stamps dismissed_at; the status and error stay, and a second
-// Dismiss is already. A pending or approved route is refused dismiss.
+// and the hub) stamps dismissed_at and it stops waiting on the owner — off
+// the count, the badge and Needs approval (owner-approved 2026-11-30, ask
+// #1971); the status and error stay, and a second Dismiss is already. A
+// pending or approved route is refused dismiss.
 func TestInboxRouteAction_FailedRouteIsDismissed(t *testing.T) {
 	f := newRouteFixture(t)
 	f.automation(t, 1, "standup", "Standup digest")
@@ -543,6 +545,15 @@ func TestInboxRouteAction_FailedRouteIsDismissed(t *testing.T) {
 	assert.NotEmpty(t, row.DismissedAt)
 	assert.Equal(t, "failed", row.Status)
 	assert.Equal(t, failure, row.Error)
+	assert.False(t, f.awaiting(t, id), "a dismissed failed route no longer waits on the owner (ask #1971)")
+	feed, err := inboxfeed.Build(context.Background(), f.d, inboxfeed.Options{Now: testNow})
+	require.NoError(t, err)
+	for _, fo := range feed.Folders {
+		assert.Zero(t, fo.Waiting, "folder %s still waits on the dismissed route", fo.Slug)
+	}
+	for _, c := range feed.Cards {
+		assert.NotEqual(t, fmt.Sprintf("a%d", id), c.ID, "the dismissed route is not drawn")
+	}
 	res, err := inboxfeed.DismissAction(f.d, f.reg, id)
 	require.NoError(t, err)
 	assert.True(t, res.Already)
