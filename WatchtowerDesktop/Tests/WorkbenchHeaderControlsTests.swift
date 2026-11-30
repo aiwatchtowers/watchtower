@@ -369,6 +369,50 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertNil(vm.sessionViewTarget(projectID: p), "no agent: nothing to report on or review")
     }
 
+    /// [shell | Board] with the Board expanded: the Session tab brings an
+    /// agent's terminal back, never the shell's (spec rule 6: the header's
+    /// Session button skips shell rows).
+    func testTheSessionTabRevealsTheAgentNotAShellInASlot() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        var layout = Self.split(.session(shell.id), .board)
+        layout.expanded = .board
+        vm.setLayout(layout, projectID: p)
+        let agent = try XCTUnwrap(vm.sessionViewTarget(projectID: p))
+        XCTAssertNotEqual(agent, shell.id)
+        XCTAssertFalse(vm.layout(projectID: p).pane(forSession: agent).isWorkchat, "the agent's terminal mode")
+
+        await vm.showSessionTab(project: s.project)
+
+        let visible = vm.layout(projectID: p).visiblePanes
+        XCTAssertTrue(visible.contains(.session(agent)), "\(visible)")
+        XCTAssertFalse(visible.contains(.session(shell.id)), "\(visible)")
+    }
+
+    /// With no agent on the bench the Session tab still shows the shell.
+    func testTheSessionTabShowsTheShellWithNoAgent() async throws {
+        let dir = folder.appendingPathComponent("shells", isDirectory: true).path
+        let project = try await pool.write { d in
+            let p = try TestDatabase.insertWorkbench(d, name: "shells", folder: dir)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [p]))
+        }
+        let shell = try await insertShell(project)
+        let vm = makeVM()
+        vm.selectedWorkbenchID = project.id
+        await vm.loadSessions(projectID: project.id)
+        var layout = Self.split(.session(shell.id), .board)
+        layout.expanded = .board
+        vm.setLayout(layout, projectID: project.id)
+
+        await vm.showSessionTab(project: project)
+
+        XCTAssertTrue(vm.layout(projectID: project.id).visiblePanes.contains(.session(shell.id)))
+    }
+
     /// ⌃` over a shell: no Workchat to switch to, the layout stays.
     func testToggleWorkchatOverAShellChangesNothing() async throws {
         let s = try await seed()

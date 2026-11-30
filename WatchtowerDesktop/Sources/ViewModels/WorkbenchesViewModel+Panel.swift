@@ -704,11 +704,20 @@ extension WorkbenchesViewModel {
     /// session view target in the mode it was last shown in — its Workchat
     /// or its terminal — the way today's Workchat / Terminal buttons put it
     /// (`showView`). In a split a Workchat takes the second pane and the
-    /// first stays, as the terminal does (`revealTerminal`). With no
-    /// session, Terminal's path.
+    /// first stays, as the terminal does (`revealTerminal`). Terminal's path
+    /// brings back the first terminal in a slot; when that is a shell and
+    /// there is an agent, the agent's terminal comes instead (spec
+    /// 2026-11-27 rule 6). With no session, or no agent, Terminal's path.
     func showSessionTab(project: Workbench) async {
         var updated = layout(projectID: project.id)
-        guard let id = sessionViewTarget(projectID: project.id), updated.pane(forSession: id).isWorkchat else {
+        let target = sessionViewTarget(projectID: project.id)
+        guard let id = target, updated.pane(forSession: id).isWorkchat else {
+            if let id = target, let slot = updated.sessionIDs.first, !offersSessionViews(slot, projectID: project.id) {
+                Self.revealTerminal(id, keeping: updated.visiblePanes.first ?? updated.primary, in: &updated)
+                beginSwitch(projectID: project.id)
+                setLayout(updated, projectID: project.id)
+                return
+            }
             await showView(.terminal, project: project)
             return
         }
