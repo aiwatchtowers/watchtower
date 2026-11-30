@@ -394,4 +394,89 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         await pass?.value
         XCTAssertEqual(screen(center).primary?.action, .subscribe)
     }
+
+    // MARK: - Review round 5
+
+    /// A Buy whose row an automatic submit is already sending joins that flight: its entitlement is marked as the press's
+    /// own, so a read overtaken before the newer one lands shows S26, not **Subscribe** right after the charge.
+    func testAPressJoiningAnAutomaticSubmitIsPending() async throws {
+        let (bed, token) = try await registeredBed()
+        bed.store.productResult = price
+        let row = bed.row(token: token)
+        bed.store.unfinishedResult = [row]
+        bed.http.hold(row.jws)
+        let center = bed.makeCenter()
+        center.start()
+        await center.loadProduct()
+        let pass = center.foreground()
+        try await bed.until("the automatic submit in flight") { bed.http.isHolding(row.jws) }
+
+        bed.store.purchaseResult = .purchased(row)
+        bed.http.holdReads()
+        let buy = Task { await center.buy() }
+        try await bed.until("the press joined") { center.purchase == .confirming }
+        bed.http.release(row.jws)
+        try await bed.until("both reads out") { bed.http.heldReads == 2 }
+        let newer = Task { await center.refresh() }
+        try await bed.until("the newer read out") { bed.http.heldReads == 3 }
+
+        bed.http.releaseFirstRead()
+        bed.http.releaseFirstRead()
+        await buy.value
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed)
+        XCTAssertNotEqual(screen(center).primary?.action, .subscribe)
+
+        bed.http.releaseReads()
+        await newer.value
+        await pass?.value
+        XCTAssertEqual(center.purchase, .done)
+        XCTAssertNil(center.pendingEntitlementSince)
+    }
+
+    /// A Restore from a pending S26 that found nothing: closing and reopening shows S26 again, as the marker says.
+    func testAPendingEntitlementOutlivesALaterPressOnClose() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await pendingS26(bed, token)
+        bed.store.restoreResult = nil
+        await center.restore()
+        XCTAssertEqual(center.purchase, .noSubscriptionFound)
+
+        center.screenClosed()
+        await center.loadProduct()
+
+        XCTAssertEqual(center.purchase, .boughtNotConfirmed)
+    }
+
+    /// An approved Ask to Buy the relay refuses ends on the press's refusal.
+    func testAnApprovedPurchaseRefusedShowsTheRefusal() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        bed.store.purchaseResult = .pending
+        await center.buy()
+        bed.fake.failNext("submitTransaction", with: .invalidTransaction)
+
+        bed.store.emit(bed.row(token: token))
+        try await bed.until("the approval's answer") { center.purchase == .refused }
+
+        XCTAssertEqual(center.unconfirmed, .refused)
+        XCTAssertNil(center.pendingEntitlementSince)
+    }
+
+    /// An approved Ask to Buy that does not reach the relay ends on S26, not pending: its row stays unfinished.
+    func testAnApprovedPurchaseNotReachedIsS26() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        bed.store.purchaseResult = .pending
+        await center.buy()
+        let row = bed.row(token: token)
+        bed.store.unfinishedResult = [row]
+        bed.fake.crash()
+
+        bed.store.emit(row)
+        try await bed.until("the approval's answer") { center.purchase == .boughtNotConfirmed }
+
+        XCTAssertEqual(center.unconfirmed, .notReached)
+        XCTAssertNil(center.pendingEntitlementSince)
+        XCTAssertEqual(bed.store.finished, [])
+    }
 }

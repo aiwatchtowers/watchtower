@@ -399,8 +399,8 @@ final class RelayAccountCenter {
         switch purchase {
         case .done, .noSubscriptionFound, .accountFailed, .restoreFailed, .refused, .transferLimit, .notImplemented, .updateRequired,
              .boughtNotConfirmed, .productFailed, .storeFailed:
-            if purchase == .boughtNotConfirmed, pendingEntitlementSince != nil { return }
-            purchase = .idle
+            // An entitlement no later answer settled shows S26 again, whatever a later press ended on (#1752).
+            purchase = pendingEntitlementSince != nil ? .boughtNotConfirmed : .idle
         default:
             break
         }
@@ -1006,7 +1006,8 @@ final class RelayAccountCenter {
         }
         // Ask to Buy approved in the process that pressed Buy: the press's own row, past the read and the claim.
         // It ends as a press does: S26 while an entitlement no later answer settled (#1752).
-        if purchase == .pending, !transaction.isRenewal, let token = transaction.appAccountToken, await ownAccountID() == token {
+        if purchase == .pending, !transaction.isRenewal, let token = transaction.appAccountToken, await ownAccountID() == token,
+           purchase == .pending {
             purchase = .confirming
             await confirm([transaction], tracksCharge: true)
             return
@@ -1023,6 +1024,8 @@ final class RelayAccountCenter {
     private func submit(_ transaction: RelayTransaction, byPress: Bool, tracksCharge: Bool) async -> SubmitAnswer {
         if let flight = flights[transaction.id] {
             let answer = await flight.value
+            // A press that joined an automatic flight: its entitlement is marked as its own would have been (#1752).
+            if byPress, answer == .entitled, pendingEntitlementSince == nil { pendingEntitlementSince = readGeneration }
             guard byPress, case .refused = answer else { return answer }
             if let next = flights[transaction.id] { return await next.value }
         }
