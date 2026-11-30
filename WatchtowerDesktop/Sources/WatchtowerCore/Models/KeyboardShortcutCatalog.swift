@@ -75,6 +75,7 @@ package enum KeyboardShortcutCatalog {
         ]),
         Area("Workbench", note: "The Workbench menu lists most of these; ⌘1–⌘9 and ⌘[ are in the View menu.", [
             Entry("⌘T", "New session"),
+            Entry("⇧⌘T", "New terminal"),
             Entry("⌘1–⌘9", "Open session 1–9 of the sessions list"),
             Entry("⌘K", "Go to… (the Files editor keeps ⌘K)"),
             Entry("⌥⌘S", "Show or hide the sessions panel"),
