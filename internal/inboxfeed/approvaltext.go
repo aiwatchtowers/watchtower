@@ -18,6 +18,7 @@ const (
 	toolConnectorCall   = "claude_ai_connector_call"
 	toolConfluenceEdit  = "edit_confluence_page"
 	toolBriefContext    = "brief_context"
+	toolInboxRoute      = "propose_inbox_route"
 	automationRunCtx    = "automation_run"
 	defaultProposalLine = "Assistant proposal"
 )
@@ -45,6 +46,7 @@ var toolTitles = map[string]string{
 	"edit_confluence_page":     "Edit a Confluence page",
 	"send_slack_message":       "Send to Slack",
 	"claude_ai_connector_call": "Use a claude.ai connector",
+	toolInboxRoute:             "Move to a folder",
 }
 
 // ToolTitle is a tool's human name (AgentActionCardView.title(for:)).
@@ -198,6 +200,8 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 			lines = append(lines, v)
 		}
 		return lines, true
+	case toolInboxRoute:
+		return inboxRouteLines(argOr, nonEmpty), true
 	case toolBriefContext:
 		if v, ok := stringValue(result["summary"]); ok {
 			return []string{v}, true
@@ -208,6 +212,30 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 		return []string{argsJSON}, true
 	}
 	return nil, false
+}
+
+// inboxRouteLines are a propose_inbox_route proposal's lines
+// (ActionSummaryLines.inboxRouteSummaryLines) from the args Go pinned when
+// it was proposed (internal/inboxtune): the folder, new or existing, the
+// automation and how many of its open cards move, and the reason.
+func inboxRouteLines(argOr func(string, string) string, nonEmpty func(string) (string, bool)) []string {
+	folder := "Folder · " + argOr("folder_title", "?")
+	if _, ok := nonEmpty("new_folder_title"); ok {
+		folder = "New folder · " + argOr("folder_title", "?")
+	}
+	move := "Move “" + argOr("automation_name", "?") + "” here"
+	switch n := argOr("past_cards", "0"); n {
+	case "0":
+	case "1":
+		move += ", with its 1 past card"
+	default:
+		move += ", with its " + n + " past cards"
+	}
+	lines := []string{folder, move}
+	if v, ok := nonEmpty("reason"); ok {
+		lines = append(lines, "Why: "+v)
+	}
+	return lines
 }
 
 // issueWriteLines are the existing-issue Jira and the Linear writes' lines
