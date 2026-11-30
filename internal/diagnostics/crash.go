@@ -198,24 +198,32 @@ func parseLogTime(line []byte, loc *time.Location) (time.Time, bool) {
 }
 
 // goFuncName is what a frame's function reads as once its argument list is
-// cut: watchtower/internal|cmd/<pkg>.[(*T).]name, with closures (.func1,
-// glob..func1), method values (-fm) and generics ([...]) — nothing else.
-var goFuncName = regexp.MustCompile(`^watchtower/(internal|cmd)(/[a-z0-9_]+)*\.(\(\*?[A-Za-z0-9_]+(\[\.\.\.\])?\)\.)?[A-Za-z0-9_]+(\[\.\.\.\])?((\.\.?|-)[A-Za-z0-9_]+(\[\.\.\.\])?)*$`)
+// cut: watchtower/internal|cmd/<pkg>. then dot-joined components, each an
+// identifier with an optional receiver ((*T)., nested ones too) and generics
+// ([...]), closures (.func1, glob..func1) and the method-value suffix -fm —
+// nothing else.
+var goFuncName = regexp.MustCompile(`^watchtower/(internal|cmd)(/[a-z0-9_]+)*\.` +
+	goFuncComponent + `(\.\.?` + goFuncComponent + `|-fm)*$`)
+
+const goFuncComponent = `(\(\*?[A-Za-z0-9_]+(\[\.\.\.\])?\)\.)?[A-Za-z0-9_]+(\[\.\.\.\])?`
 
 // maxFuncName caps a printed crash location.
 const maxFuncName = 200
 
 // frameFunction cuts a frame line's argument list:
-// "watchtower/x.(*T).run(0xc0, {0x1})" → "watchtower/x.(*T).run". A line that
-// does not then read as a Go function name gives "" (location unknown): the
-// report is public, and a truncated or interleaved line could carry a path or
-// other text.
+// "watchtower/x.(*T).run(0xc0, {0x1})" → "watchtower/x.(*T).run". A line with
+// no argument list, or whose rest does not read as a Go function name, gives
+// "" (location unknown): the report is public, and a truncated or interleaved
+// line could carry a path or other text.
 func frameFunction(line []byte) string {
-	if bytes.HasSuffix(line, []byte(")")) {
-		if i := bytes.LastIndexByte(line, '('); i > 0 {
-			line = line[:i]
-		}
+	if !bytes.HasSuffix(line, []byte(")")) {
+		return ""
 	}
+	i := bytes.LastIndexByte(line, '(')
+	if i <= 0 {
+		return ""
+	}
+	line = line[:i]
 	if len(line) > maxFuncName || !goFuncName.Match(line) {
 		return ""
 	}
