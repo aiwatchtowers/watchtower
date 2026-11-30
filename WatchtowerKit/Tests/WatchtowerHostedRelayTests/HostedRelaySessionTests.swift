@@ -263,6 +263,7 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
 
         await transport.start()
 
+        await eventually { events.relayEvents.contains(.reachable(false)) }
         XCTAssertFalse(events.relayEvents.contains(.reachable(true)), "\(events.relayEvents)")
         await transport.stop()
     }

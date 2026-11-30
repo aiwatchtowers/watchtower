@@ -88,16 +88,35 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
             session: HostedRelaySession(client: phone.client),
             identity: KeychainRelayIdentity(backend: phone.keychain, group: Self.group)
         )
+        // Every change of the client's joined count, finished once any caller ends: a caller that throws early, or
+        // (single-flight broken) one whose own register passes the gate, ends the wait instead of hanging it.
+        let (joins, joined) = AsyncStream<Int>.makeStream()
+        await phone.client.observeRegisterJoiners { joined.yield($0) }
         // The first caller's register is held at the relay; the others start while it is. A first caller that ends
         // before its register reached the relay wakes the wait, so the test fails instead of hanging.
         let viaAccount = Task {
-            defer { gate.wake() }
+            defer {
+                gate.wake()
+                joined.finish()
+            }
             return try await phone.account.accountID()
         }
         await gate.untilHeld()
         XCTAssertEqual(gate.registerRequests, 1, "the first register is held")
-        let viaOther = Task { try await other.accountID() }
-        let viaTransport = Task { try await phone.client.registerIfNeeded() }
+        let viaOther = Task {
+            defer { joined.finish() }
+            return try await other.accountID()
+        }
+        let viaTransport = Task {
+            defer { joined.finish() }
+            return try await phone.client.registerIfNeeded().accountID
+        }
+        var bothJoined = false
+        for await count in joins where count >= 2 {
+            bothJoined = true
+            break
+        }
+        XCTAssertTrue(bothJoined, "the two later callers joined the register in flight")
         gate.release()
 
         let first = try await viaAccount.value
@@ -599,7 +618,8 @@ private final class RegisterGateHTTP: RelayHTTP, @unchecked Sendable {
             await withCheckedContinuation { continuation in
                 let (passes, watchers) = lock.withLock { () -> (Bool, [CheckedContinuation<Void, Never>]) in
                     requests += 1
-                    if released { return (true, []) }
+                    // Only the first register is held: a second one (single-flight broken) passes and ends its caller.
+                    if released || requests > 1 { return (true, []) }
                     held.append(continuation)
                     defer { heldWatchers = [] }
                     return (false, heldWatchers)

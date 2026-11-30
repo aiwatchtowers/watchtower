@@ -42,6 +42,12 @@ public actor HostedRelayClient {
     private var loginTask: Task<String, any Error>?
     /// The register in flight, shared the same way; cleared on the actor when it ends.
     private var registerTask: Task<String, any Error>?
+    /// Callers currently joined to the register in flight (observable in tests).
+    var registerJoiners = 0 {
+        didSet { onRegisterJoiners?(registerJoiners) }
+    }
+    /// Told every change of `registerJoiners` (tests await a join with it).
+    private var onRegisterJoiners: (@Sendable (Int) -> Void)?
     public private(set) var accountID: String?
 
     public init(
@@ -81,12 +87,13 @@ public actor HostedRelayClient {
     /// The phone's first use of the relay (#2488): the account id this client already registered for, else one
     /// `register` (joining one in flight). The link flow's account read, an account press and a transport's start all
     /// come here, so App Attest attests once. A phone's id that is no UUID is never reused: the next call registers again
-    /// (and the caller refuses the answer, `HostedRelayAccount.accountID()`).
-    public func registerIfNeeded() async throws -> String {
-        if let accountID, kind != .phone || UUID(uuidString: accountID) != nil { return accountID }
+    /// (and the caller refuses the answer, `HostedRelayAccount.accountID()`). `contacted`: a register went out for this
+    /// call (its own or the one it joined), so the answer says the relay was reached; a reused id contacts nothing.
+    public func registerIfNeeded() async throws -> (accountID: String, contacted: Bool) {
+        if let accountID, kind != .phone || UUID(uuidString: accountID) != nil { return (accountID, false) }
         _ = try await register()
         guard let accountID else { throw HostedRelayError.undecodable(status: 200) }
-        return accountID
+        return (accountID, true)
     }
 
     /// Registers the device (idempotent; also a re-register): `challenge{REGISTER}`,
@@ -94,7 +101,11 @@ public actor HostedRelayClient {
     /// `clientDataHash`, then `register`. Keeps the phone's account id. Concurrent callers share the register in
     /// flight (#2488).
     public func register() async throws -> String {
-        if let registerTask { return try await registerTask.value }
+        if let registerTask {
+            registerJoiners += 1
+            defer { registerJoiners -= 1 }
+            return try await registerTask.value
+        }
         let task = Task {
             defer { self.registerTask = nil }
             return try await self.registerOnce()
@@ -130,6 +141,8 @@ public actor HostedRelayClient {
         accountID = registered.accountID
         return deviceID
     }
+
+    func observeRegisterJoiners(_ observer: @escaping @Sendable (Int) -> Void) { onRegisterJoiners = observer }
 
     /// Opens a new session (joining a login already in flight).
     public func login() async throws {

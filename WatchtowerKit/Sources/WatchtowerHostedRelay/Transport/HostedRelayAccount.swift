@@ -68,7 +68,7 @@ public struct HostedRelayAccount: Sendable {
     /// `HostedRelayError.undecodable` and nothing is stored.
     public func accountID() async throws -> UUID {
         if let stored = try identity.accountID() { return stored }
-        let text = try await refusing("register") { try await client.registerIfNeeded() }
+        let text = try await refusing("register") { try await client.registerIfNeeded().accountID }
         guard let id = UUID(uuidString: text) else {
             Self.logger.error("relay register: the account id is no UUID")
             throw HostedRelayError.undecodable(status: 200)
