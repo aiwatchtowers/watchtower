@@ -3,7 +3,7 @@ import GRDB
 import SwiftUI
 import ViewInspector
 @testable import WatchtowerDesktop
-import WatchtowerCore
+@testable import WatchtowerCore
 import WatchtowerTestSupport
 
 /// The workbench row's `[Session | Board | Files] … ⚡ ▥ ◫ ⋯` (spec
@@ -344,6 +344,29 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         layout.show(.session(one.id))
         vm.setLayout(layout, projectID: project.id)
         XCTAssertNil(vm.sessionViewTarget(projectID: project.id))
+    }
+
+    /// A listed row of workbench `p`, of `kind`, never started.
+    private static func row(_ id: Int64, _ kind: TerminalSession.Kind, projectID p: Int64) -> TerminalSession {
+        TerminalSession(
+            id: id, projectID: p, kind: kind, title: "row \(id)", titleSource: .auto, targetID: nil,
+            folderPath: FileManager.default.temporaryDirectory.path, claudeSessionID: nil,
+            createdAt: "2026-11-08T10:00:00Z", lastActiveAt: "2026-11-08T10:00:00Z"
+        )
+    }
+
+    /// Step 3 is the spec's "first agent in the panel" (rule 6): a kind
+    /// this build does not know is no agent, even listed first.
+    func testSessionViewTargetFallsBackPastAnUnsupportedRowToTheAgent() async throws {
+        let vm = makeVM()
+        let p: Int64 = 7
+        vm.terminalSessions[p] = [Self.row(12, .unsupported("gemini"), projectID: p), Self.row(11, .claude, projectID: p)]
+        vm.setLayout(.default, projectID: p)
+        XCTAssertEqual(vm.orderedSessions(projectID: p).map(\.id), [12, 11], "the unsupported row is listed first")
+        XCTAssertEqual(vm.sessionViewTarget(projectID: p), 11)
+
+        vm.terminalSessions[p] = [Self.row(12, .unsupported("gemini"), projectID: p)]
+        XCTAssertNil(vm.sessionViewTarget(projectID: p), "no agent: nothing to report on or review")
     }
 
     /// ⌃` over a shell: no Workchat to switch to, the layout stays.

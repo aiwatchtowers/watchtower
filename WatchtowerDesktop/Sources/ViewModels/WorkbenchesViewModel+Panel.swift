@@ -300,17 +300,21 @@ extension WorkbenchesViewModel {
     }
 
     /// The session the Session and Changes views open on: the one on screen,
-    /// else the active one, else the first listed session — a shell skipped
-    /// at every step (`offersSessionViews`), as it has no Workchat, report or
-    /// branch of its own; the active session is a live agent by definition
-    /// (`TerminalSessionPolicy.activeSession`), so it needs no check. nil =
-    /// none, nothing to report on or review (`showView(.report / .changes)`
-    /// then changes nothing).
+    /// else the active one, else the first agent listed — a shell skipped
+    /// at every step, as it has no Workchat, report or branch of its own
+    /// (spec 2026-11-27 rule 6). The shown step uses `offersSessionViews`,
+    /// whose fail-open keeps a fresh start not listed yet; the active
+    /// session is a live agent by definition
+    /// (`TerminalSessionPolicy.activeSession`), so it needs no check; the
+    /// last step walks listed rows only, where that fail-open has nothing to
+    /// cover, so it is the spec's "first agent in the panel" (`isAgent`) and
+    /// passes over a kind this build does not know. nil = none, nothing to
+    /// report on or review (`showView(.report / .changes)` then changes
+    /// nothing).
     func sessionViewTarget(projectID: Int64) -> Int64? {
-        let offers = { (id: Int64) in self.offersSessionViews(id, projectID: projectID) }
-        return layout(projectID: projectID).shownSessionIDs.first(where: offers)
+        layout(projectID: projectID).shownSessionIDs.first { offersSessionViews($0, projectID: projectID) }
             ?? activeSessionID(projectID: projectID)
-            ?? orderedSessions(projectID: projectID).first { offers($0.id) }?.id
+            ?? orderedSessions(projectID: projectID).first { $0.kind.isAgent }?.id
     }
 
     /// A session row's Review Changes (board #328): its workbench on screen,
