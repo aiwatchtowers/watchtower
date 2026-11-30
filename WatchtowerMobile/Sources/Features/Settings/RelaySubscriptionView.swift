@@ -145,3 +145,19 @@ struct RelaySubscriptionView: View {
         }
     }
 }
+
+/// `RelaySubscriptionView` as a sheet with its own Close (Now's banner, a link refusal's Subscribe).
+struct RelaySubscriptionSheet: View {
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            RelaySubscriptionView()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(RelayBannerModel.sheetClose, action: close)
+                    }
+                }
+        }
+    }
+}

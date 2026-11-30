@@ -40,8 +40,8 @@ public enum RelaySubmitRefusal: Error, Equatable, Sendable {
     case unreachable
     /// `UNSUPPORTED_VERSION`, or App Attest asks for an app update.
     case updateRequired
-    /// App Attest failed transiently: no relay call for a while.
-    case attestationBackoff
+    /// App Attest failed transiently: no relay call before `until`.
+    case attestationBackoff(until: Date)
 }
 
 /// The phone's relay account over the process's `HostedRelaySession`: its id (the StoreKit
@@ -62,13 +62,14 @@ public struct HostedRelayAccount: Sendable {
         session.client
     }
 
-    /// The stored id, else `register` once and keep it (`relay.account`). Never registers while one is
-    /// stored; a locked Keychain throws before any call. An answer that is no UUID is
+    /// The stored id, else `HostedRelayClient.registerIfNeeded()` (the id this process's client already registered for,
+    /// as a transport's `start()` does without the Keychain, else one register, joining one in flight); kept in
+    /// `relay.account`. A locked Keychain throws before any call. An answer that is no UUID is
     /// `HostedRelayError.undecodable` and nothing is stored.
     public func accountID() async throws -> UUID {
         if let stored = try identity.accountID() { return stored }
-        _ = try await refusing("register") { try await client.register() }
-        guard let text = await client.accountID, let id = UUID(uuidString: text) else {
+        let text = try await refusing("register") { try await client.registerIfNeeded().accountID }
+        guard let id = UUID(uuidString: text) else {
             Self.logger.error("relay register: the account id is no UUID")
             throw HostedRelayError.undecodable(status: 200)
         }
@@ -139,8 +140,10 @@ public struct HostedRelayAccount: Sendable {
             return (500..<600).contains(status) ? .unreachable : nil
         case .unsupportedVersion, .attestation(.updateRequired):
             return .updateRequired
-        case .attestation(.retryLater):
-            return .attestationBackoff
+        case .attestation(.retryLater(let after)):
+            let parts = after.components
+            return .attestationBackoff(
+                until: client.clock.now().addingTimeInterval(TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18))
         case .attestation(.notSupported):
             return nil
         }
