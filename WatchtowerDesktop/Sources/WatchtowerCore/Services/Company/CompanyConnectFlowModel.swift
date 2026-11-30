@@ -320,6 +320,28 @@ package final class CompanyConnectFlowModel {
         finish()
     }
 
+    /// A failed vendor's row offers **Try again**, in the chain and in the
+    /// done list.
+    package func showsRetry(_ row: VendorRow) -> Bool {
+        guard phase == .chain || phase == .done, case .failed = row.state else { return false }
+        return true
+    }
+
+    /// **Try again** is pressable once the chain has ended and nothing else runs.
+    package var canRetry: Bool { phase == .done && !working }
+
+    /// **Try again**: the chain over that vendor alone, the stored bundle
+    /// as it is (no second paste); the other rows keep their end state.
+    package func retry(_ vendor: CompanyVendor) {
+        guard canRetry, let row = rows.first(where: { $0.vendor == vendor }), showsRetry(row) else { return }
+        guard !externalBusy() else {
+            connectError = Self.anotherRunning
+            return
+        }
+        connectError = nil
+        startChain([vendor], keepingOtherRows: true)
+    }
+
     /// **Skip this service**: ends the waiting vendor's step only.
     package func skipCurrent() {
         guard let flow = chainFlow, let vendor = currentVendor else { return }
@@ -436,11 +458,12 @@ package final class CompanyConnectFlowModel {
 
     // MARK: - The chain
 
-    private func startChain(_ vendors: [CompanyVendor]) {
+    private func startChain(_ vendors: [CompanyVendor], keepingOtherRows: Bool = false) {
         let flow = linkFlow ?? makeFlowID()
         linkFlow = nil
         let chain = Self.chainOrder.filter(vendors.contains)
-        rows = rows.filter { chain.contains($0.vendor) }.map { row in
+        rows = rows.filter { keepingOtherRows || chain.contains($0.vendor) }.map { row in
+            guard chain.contains(row.vendor) else { return row }
             var row = row
             row.state = .pending
             return row
@@ -744,6 +767,7 @@ package final class CompanyConnectFlowModel {
     package static let stopTitle = "Stop"
     package static let skipTitle = "Skip this service"
     package static let doneTitle = "Done"
+    package static let retryTitle = "Try again"
     package static let closeTitle = "Close"
     package static let replaceTitle = "Replace"
     package static let keepCurrentTitle = "Keep current"
@@ -823,8 +847,9 @@ package final class CompanyConnectFlowModel {
             return (.failed, done ? Self.notConnected : Self.chainDenied)
         case let .failed(message):
             let reason = Self.clean(message)
-            return (.failed, done ? Self.notConnected
-                : "Could not connect: \(reason.isEmpty ? "the sign-in did not finish" : reason). Connect it later from Connections.")
+            // The done list keeps the reason too: Try again sits under it.
+            let line = "Could not connect: \(reason.isEmpty ? "the sign-in did not finish" : reason)"
+            return (.failed, done ? line : line + ". Connect it later from Connections.")
         case let .skipped(message):
             return (.skipped, done || message.isEmpty ? Self.skipped : message)
         }

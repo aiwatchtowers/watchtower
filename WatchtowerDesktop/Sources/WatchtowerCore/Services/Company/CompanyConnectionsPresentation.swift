@@ -617,10 +617,10 @@ package enum CompanyConnectionsPresentation {
         guard a.status == "error" else { return nil }
         switch a.error {
         case codeChangedApp, codeInvalidClient:
-            // A Replace re-logs through the stored bundle's app for this vendor; without
-            // one (no bundle, or the new one dropped the vendor) the new link is the way.
-            if a.error == codeChangedApp,
-               let company = companies.first(where: { !a.companySlug.isEmpty && $0.slug == a.companySlug }),
+            // A tied row of a company whose stored bundle still has the vendor signs in again
+            // through it (a Replace's changed app, or a client the vendor refused); without one
+            // (no bundle, or the new one dropped the vendor) the new link is the way.
+            if let company = companies.first(where: { !a.companySlug.isEmpty && $0.slug == a.companySlug }),
                company.vendors[a.vendor] != nil {
                 return RowStatus(text: reloginChanged(company.name), tone: .error, action: .relogin)
             }

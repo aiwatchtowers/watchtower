@@ -186,10 +186,17 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
     func testInvalidClientRow() {
         let a = account(.google, 1, "dave@example.com", slug: "acme", status: "error", error: "invalid_client")
         let status = Pres.rowStatus(a, purgeLease: nil, companies: [acme])
-        XCTAssertEqual(status, RowStatus(text: "Re-login needed — your company changed its app; open the new link",
-                                         tone: .error, action: .pasteCode))
-        XCTAssertEqual(RowStatus.Action.pasteCode.title, "Paste a company code")
+        // The bundle still has Google: a fresh sign-in through it is the way.
+        XCTAssertEqual(status, RowStatus(text: "Re-login needed — Acme changed its app", tone: .error, action: .relogin))
         XCTAssertTrue(status?.needsAttention == true)
+        // Untied, or the company's bundle dropped the vendor: the new link is the way.
+        let untied = account(.google, 1, "dave@example.com", status: "error", error: "invalid_client")
+        let noGoogle = CompanyRef(slug: "acme", name: "Acme", vendors: [.slack: ""])
+        for (row, companies) in [(untied, [acme]), (a, [noGoogle])] {
+            let status = Pres.rowStatus(row, purgeLease: nil, companies: companies)
+            XCTAssertEqual(status?.action, .pasteCode)
+            XCTAssertEqual(RowStatus.Action.pasteCode.title, "Paste a company code")
+        }
     }
 
     func testUntiedRow() {

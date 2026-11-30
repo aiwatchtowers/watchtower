@@ -544,6 +544,81 @@ final class CompanyConnectFlowModelTests: XCTestCase {
         XCTAssertEqual(rig.model.title, "Acme is connected")
     }
 
+    // MARK: - One paste, one chain; Try again (#2508)
+
+    func testPasteRunsSlackThenGoogleToDone() async {
+        let rig = await makeRig()
+        rig.fake.enqueue(inspect(vendors: ["slack", "google"]))
+        let error = await rig.model.paste(wire)
+        XCTAssertNil(error)
+        rig.fake.enqueue(stored)
+        await rig.model.connect()
+        rig.emit(vendor(.slack, .waiting, flow: "chain-1"))
+        rig.emit(vendor(.slack, .connected, label: "alice", flow: "chain-1"))
+        rig.emit(vendor(.google, .waiting, flow: "chain-1"))
+        rig.emit(vendor(.google, .connected, label: "alice@example.com", flow: "chain-1"))
+        rig.fake.enqueue(inspect(state: "same", vendors: ["slack", "google"], connected: ["slack", "google"]))
+        rig.emit(.companyDone(flow: "chain-1", states: [.slack: .connected, .google: .connected]))
+        XCTAssertEqual(rig.model.phase, .done)
+        XCTAssertEqual(rig.model.rows.map { rig.model.progress($0).mark }, [.done, .done])
+        XCTAssertEqual(rig.runs.filter { $0.args.starts(with: ["company", "confirm"]) }.count, 1, "one paste")
+        XCTAssertEqual(rig.sent.filter { $0.contains("company_connect") }.count, 1)
+    }
+
+    /// A chain whose Slack step failed and Google connected, in the done phase.
+    private func slackFailedGoogleConnected(_ rig: Rig) async {
+        rig.fake.enqueue(inspect(vendors: ["slack", "google"]))
+        _ = await rig.model.paste(wire)
+        rig.fake.enqueue(stored)
+        await rig.model.connect()
+        rig.emit(vendor(.slack, .failed, message: "a Slack connection is waiting in Connections", flow: "chain-1"))
+        rig.emit(vendor(.google, .connected, label: "alice@example.com", flow: "chain-1"))
+        rig.fake.enqueue(inspect(state: "same", vendors: ["slack", "google"], connected: ["google"]))
+        rig.emit(.companyDone(flow: "chain-1", states: [.slack: .failed, .google: .connected]))
+        XCTAssertEqual(rig.model.phase, .done)
+    }
+
+    func testRetryFailedVendorOnly() async {
+        let rig = await makeRig()
+        await slackFailedGoogleConnected(rig)
+        XCTAssertEqual(rig.model.progress(rig.model.rows[0]).detail,
+                       "Could not connect: a Slack connection is waiting in Connections")
+        XCTAssertTrue(rig.model.showsRetry(rig.model.rows[0]))
+        XCTAssertFalse(rig.model.showsRetry(rig.model.rows[1]), "a connected row has no Try again")
+        XCTAssertTrue(rig.model.canRetry)
+
+        let before = rig.sent.count
+        rig.model.retry(.slack)
+        XCTAssertEqual(rig.model.phase, .chain)
+        XCTAssertEqual(rig.sent.count, before + 1)
+        XCTAssertEqual(rig.sent.last, #"{"cmd":"company_connect","flow":"chain-1","slug":"acme","vendors":["slack"]}"#)
+        XCTAssertEqual(rig.runs.filter { $0.args.starts(with: ["company", "confirm"]) }.count, 1, "no second paste")
+        XCTAssertEqual(rig.model.rows.map(\.vendor), [.slack, .google], "the connected row stays")
+        XCTAssertEqual(rig.model.rows[0].state, .pending)
+        XCTAssertEqual(rig.model.rows[1].state, .connected(label: "alice@example.com"))
+
+        rig.emit(vendor(.slack, .waiting, flow: "chain-1"))
+        rig.emit(vendor(.slack, .connected, label: "acme-team", flow: "chain-1"))
+        rig.fake.enqueue(inspect(state: "same", vendors: ["slack", "google"], connected: ["slack", "google"]))
+        rig.emit(.companyDone(flow: "chain-1", states: [.slack: .connected]))
+        XCTAssertEqual(rig.model.phase, .done)
+        XCTAssertEqual(rig.model.rows.map { rig.model.progress($0).mark }, [.done, .done])
+    }
+
+    func testRetryDisabledWhileRunning() async {
+        let rig = await makeRig()
+        await inChain(rig)
+        rig.emit(vendor(.slack, .failed, message: "refused"))
+        rig.emit(vendor(.google, .waiting))
+        XCTAssertEqual(rig.model.phase, .chain)
+        XCTAssertTrue(rig.model.showsRetry(rig.model.rows[0]), "the failed row shows it")
+        XCTAssertFalse(rig.model.canRetry, "but not while the chain runs")
+        let before = rig.sent.count
+        rig.model.retry(.slack)
+        XCTAssertEqual(rig.sent.count, before, "nothing is sent")
+        XCTAssertEqual(rig.model.rows[0].state, .failed("refused"))
+    }
+
     func testListenerDeathEndsTheChain() async {
         let rig = await makeRig()
         await inChain(rig)
@@ -553,7 +628,8 @@ final class CompanyConnectFlowModelTests: XCTestCase {
         rig.host.onCompanyChildEnded?()
         XCTAssertEqual(rig.model.phase, .done)
         XCTAssertEqual(rig.model.rows.map { rig.model.progress($0).mark }, [.done, .failed, .failed, .failed, .failed])
-        XCTAssertEqual(rig.model.progress(rig.model.rows[1]).detail, "Not connected")
+        XCTAssertEqual(rig.model.progress(rig.model.rows[1]).detail,
+                       "Could not connect: Watchtower's connect listener stopped")
         XCTAssertFalse(rig.model.isRunning, "no auto-resume")
     }
 

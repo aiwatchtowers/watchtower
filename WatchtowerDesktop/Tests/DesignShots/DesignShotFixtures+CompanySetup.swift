@@ -25,7 +25,7 @@ enum CompanySetupShotFixtures {
 
     /// Every screen family with its narrow frame (the exact set the spec lists).
     static let narrowShots = narrowWizardSteps.map { "company-wizard-\($0)-narrow" } + [
-        "company-connect-confirm-narrow", "company-overview-companies-narrow", "company-google-detail-narrow",
+        "company-connect-confirm-narrow", "company-connect-done-failed-narrow", "company-overview-companies-narrow", "company-google-detail-narrow",
         "company-jira-detail-narrow", "company-ownGoogle-empty-narrow", "company-token-empty-narrow"
     ]
 
@@ -53,6 +53,9 @@ enum CompanySetupShotFixtures {
         var shots = scenes.map { name, model in shot("connect-\(name)", 460) { CompanyConnectSheet(flow: model()) } }
         if let confirm = scenes.first(where: { $0.0 == "confirm" }) {
             shots.append(shot("connect-confirm-narrow", 360) { CompanyConnectSheet(flow: confirm.1()) })
+        }
+        if let failed = scenes.first(where: { $0.0 == "done-failed" }) {
+            shots.append(shot("connect-done-failed-narrow", 360) { CompanyConnectSheet(flow: failed.1()) })
         }
         return shots
     }
