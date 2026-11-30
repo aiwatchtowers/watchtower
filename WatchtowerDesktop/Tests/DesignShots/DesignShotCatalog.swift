@@ -665,6 +665,7 @@ enum DesignShotCatalog {
                     .detailBackground())
             }
         } + ProviderFallbackShotFixtures.runtimeShots + InboxBuilderAShotFixtures.shots + InboxBuilderBShotFixtures.shots
+            + InboxCardPaneShotFixtures.shots // The Inbox card pane (#2427 Task 10).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
             + TuningChatShotFixtures.shots // The tuning chat over the Analytics pane (#1517).
@@ -729,6 +730,7 @@ enum DesignShotFixtures {
         ReviewerShotFixtures.cleanUp()
         SpecReviewShotFixtures.cleanUp()
         InboxShotFixtures.cleanUp()
+        InboxCardPaneShotFixtures.cleanUp()
         OneInboxShotFixtures.cleanUp()
         AutomationShotFixtures.cleanUp()
         BuiltinShotFixtures.cleanUp()

@@ -63,7 +63,7 @@ extension AppState {
         guard let strip = actionStripViewModel, let loader = strip.feedLoader else { return nil }
         if loader.isOpen, let badge = strip.towerBadge { return badge }
         guard let feed: Feed = await towerClient.readAside(.inboxFeed, params: FeedRequest(limit: 1)) else { return nil }
-        return InboxRootModel(feed: feed, platform: .mac).countBadge
+        return ActionStripViewModel.sidebarBadge(feed)
     }
 
     /// `TowerClient`'s `startDaemon` (Retry after down): one start on the

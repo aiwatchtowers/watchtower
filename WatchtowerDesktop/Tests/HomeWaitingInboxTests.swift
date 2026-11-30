@@ -506,11 +506,11 @@ final class HomeWaitingInboxTests: XCTestCase {
     func testGoneHomeCardIsSaidInThePane() async throws {
         let (vm, _) = try await following("desktop_rows_action_kinds")
         await vm.openFromHome(cardID: "a99", replyTo: nil)
-        XCTAssertTrue(vm.showsGoneHomeCard)
+        XCTAssertTrue(vm.selectedCardGone, "Task 10's gone state drives the pane")
         let pane = ActionStripActionsView(
             vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
             onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
-        XCTAssertNoThrow(try pane.inspect().find(text: "This card is gone"))
+        XCTAssertNoThrow(try pane.inspect().find(viewWithAccessibilityIdentifier: "inbox.cardGone").find(text: "This card is gone"))
         XCTAssertThrowsError(try pane.inspect().find(text: "Select a card"))
     }
 

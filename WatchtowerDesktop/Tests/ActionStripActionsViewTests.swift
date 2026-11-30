@@ -101,10 +101,9 @@ final class ActionStripActionsViewTests: XCTestCase {
         XCTAssertFalse(vm.actionRows.isEmpty, "fixture must produce a non-empty strip")
         let sut = view(vm, rows: await dictionaryRows(pool), feature: .off)
 
-        // The negative finds walk only the card pane (the third view of the
-        // row: list panel, resize handle, card pane): the list panel holds no
+        // The negative finds walk only the card pane: the list panel holds no
         // cheat sheet, and walking it on every miss made this test take minutes.
-        let inbox = try sut.inspect().vStack().hStack(1).vStack(2)
+        let inbox = try sut.inspect().find(viewWithAccessibilityIdentifier: InboxCardPane<EmptyView>.identifier)
         XCTAssertThrowsError(try inbox.find(ReactionCheatSheetView.self), "no inline sheet among real cards")
         XCTAssertThrowsError(try inbox.find(button: "Enable Reaction Commands"))
         XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))

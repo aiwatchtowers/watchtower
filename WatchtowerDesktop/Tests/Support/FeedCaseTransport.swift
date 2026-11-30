@@ -70,6 +70,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         var feedRefusal: String?
         var dayFeed: Feed?
         var feedOverride: Feed?
+        var historyFeed: Feed?
     }
 
     package let fixture: Case
@@ -174,12 +175,12 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
 
     /// The sidebar's Inbox badge as the app reads it beside the screen: one
     /// `inbox.feed` read through a `TowerClient`, its visible folders'
-    /// counts summed (`InboxRootModel.countBadge`); nil when it fails.
+    /// waiting summed (`ActionStripViewModel.sidebarBadge`); nil when it fails.
     @MainActor
     package func badge() async -> Int? {
         let client = TowerClient(transport: self, clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil)
         guard let feed: Feed = await client.readAside(.inboxFeed, params: FeedRequest(limit: 1)) else { return nil }
-        return InboxRootModel(feed: feed, platform: .mac).countBadge
+        return ActionStripViewModel.sidebarBadge(feed)
     }
 
     /// Every `inbox.feed` request's params, in order.
@@ -219,6 +220,13 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         set { state.withLock { $0.dayFeed = newValue } }
     }
 
+    /// Served instead of the case's feed to a read that names an older
+    /// History page (`history_before`; Go pages the brief's History then).
+    package var historyFeed: Feed? {
+        get { state.withLock { $0.historyFeed } }
+        set { state.withLock { $0.historyFeed = newValue } }
+    }
+
     /// Awaited before an `inbox.act` is answered (a test holding a press).
     package var actGate: (@Sendable () async -> Void)?
 
@@ -248,6 +256,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
             if let sentence = feedRefusal {
                 return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: sentence))
             }
+            if params?.historyBefore != nil, let historyFeed { return try Self.ok(request, historyFeed) }
             if params?.day != nil, let dayFeed { return try Self.ok(request, dayFeed) }
             return try Self.ok(request, feedOverride ?? feed)
         case TowerCommand.inboxAct.rawValue:

@@ -142,6 +142,7 @@ struct HomeInboxSender {
                 return strip.rowErrors[.reminder(id)]?.message
             case let .ref(_, request) where strip.listEntries.map(\.id).contains(row.id):
                 guard let verb = request.params.refVerb else { break }
+                // A failure can come back blank when the Inbox thinks the record is gone; the next read corrects it.
                 await strip.pressThread(row.id, verb: verb, until: request.params.until)
                 return strip.entryFailure(row.id)
             default:
