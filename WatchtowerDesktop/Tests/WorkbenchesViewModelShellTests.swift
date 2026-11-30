@@ -1,0 +1,272 @@
+import GRDB
+import XCTest
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+
+/// Spec 2026-11-27 (workbench shell session) through the view model: a plain
+/// terminal started from a workbench is a `kind = shell` row of that
+/// workbench, opened where the context session works (or a bench folder's
+/// root), recording the bench folder it starts in. Agent starts go through
+/// Go's scripted runner (as NewSessionFolderStartTests); a shell is inserted
+/// and launched by the app on a fake process.
+@MainActor
+final class WorkbenchesViewModelShellTests: XCTestCase {
+    private var pool: DatabasePool!
+    private var path: String!
+    private var defaults: UserDefaults!
+    private var root: URL!
+    private var processes: [FakeTerminalSession] = []
+    private var transports: [FakeSessionHostTransport] = []
+    private var center: TerminalCenter!
+    private var runner: ScriptedSessionStartRunner!
+    private var vm: WorkbenchesViewModel!
+    private var projectID: Int64 = 0
+    private var home: Int64 = 0
+    private var site: Int64 = 0
+
+    override func setUp() async throws {
+        try await super.setUp()
+        (pool, path) = try TestDatabase.createPool()
+        defaults = try XCTUnwrap(UserDefaults(suiteName: "WorkbenchesViewModelShellTests-\(UUID().uuidString)"))
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("wt shell \(UUID().uuidString)", isDirectory: true)
+        for name in ["acme", "site"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        processes = []
+        transports = []
+        center = TerminalCenter { [weak self] in
+            let process = FakeTerminalSession(pid: 0)
+            self?.processes.append(process)
+            return process
+        }
+        center.shell = { "/bin/zsh" }
+        let client = SessionHostClient(socketPath: "/tmp/wt-test.sock", cliPath: { nil }, makeTransport: { [weak self] _ in
+            let transport = FakeSessionHostTransport()
+            self?.transports.append(transport)
+            return transport
+        })
+        let running = await client.ensureRunning()
+        XCTAssertTrue(running)
+        center.sessionHost = client
+        let acme = root.appendingPathComponent("acme").path
+        let sitePath = root.appendingPathComponent("site").path
+        (projectID, home, site) = try await pool.write { db in
+            let bench = try TestDatabase.insertWorkbench(db, name: "acme", folder: acme)
+            let home = try XCTUnwrap(WorkbenchFolderQueries.homeFolderID(db, workbenchID: bench))
+            try db.execute(sql: """
+                INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+                VALUES (?, ?, 1, 'owner', 'site')
+                """, arguments: [bench, sitePath])
+            return (bench, home, db.lastInsertedRowID)
+        }
+        runner = ScriptedSessionStartRunner(pool: pool)
+        vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults, terminalCenter: center)
+        vm.now = { Date(timeIntervalSince1970: 1_760_000_000) }
+        vm.goSessionStart = GoSessionStartWait(poll: .milliseconds(1), deadline: .seconds(5)) { [weak self] _ in
+            guard let self, let id = runner.startedIDs.last else { return }
+            if !control.listed.contains(where: { $0.row == id }) {
+                control.listed.append(SessionHostSessionInfo(row: id, run: "run-\(id)", pid: 4242,
+                                                             startedAtMs: 1_760_000_000_000, exited: false, code: nil))
+            }
+            await Task.yield()
+        }
+        await vm.loadBenchFolders(projectID: projectID)
+        vm.selectedWorkbenchID = projectID
+    }
+
+    override func tearDown() async throws {
+        for id in center.liveIDs { (center.process(for: id) as? HostedTerminalSession)?.detachFromHost() }
+        try? FileManager.default.removeItem(at: root)
+        TestDatabase.cleanup(path: path)
+        try await super.tearDown()
+    }
+
+    private var control: FakeSessionHostTransport { transports[0] }
+    private var acme: String { root.appendingPathComponent("acme").path }
+    private var sitePath: String { root.appendingPathComponent("site").path }
+
+    private func rows() async throws -> [TerminalSession] {
+        let projectID = projectID
+        return try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: projectID) }
+            .sorted { $0.id < $1.id }
+    }
+
+    private func shells() async throws -> [TerminalSession] { try await rows().filter { $0.kind == .shell } }
+
+    private func firstShell() async throws -> TerminalSession {
+        let all = try await shells()
+        return try XCTUnwrap(all.first)
+    }
+
+    private func show(_ sessionID: Int64) {
+        var layout = WorkspaceLayout.default
+        layout.primary = .session(sessionID)
+        vm.setLayout(layout, projectID: projectID)
+    }
+
+    /// An agent row of the bench working in `folderPath`, on screen.
+    private func contextSession(folderPath: String, folderID: Int64?) async throws -> TerminalSession {
+        let projectID = projectID
+        let row = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: projectID, kind: .claude, title: "agent", folderPath: folderPath,
+                claudeSessionID: UUID().uuidString.lowercased(), workbenchFolderID: folderID
+            ))
+        }
+        await vm.loadSessions(projectID: projectID)
+        show(row.id)
+        return row
+    }
+
+    // 1
+    func testNewShellOnAOneFolderBenchIsAShellRowOfTheWorkbenchShownOnThePage() async throws {
+        await vm.newShell(projectID: projectID)
+
+        let all = try await rows()
+        XCTAssertEqual(all.count, 1)
+        let shell = try XCTUnwrap(all.first)
+        XCTAssertEqual(shell.kind, .shell)
+        XCTAssertEqual(shell.projectID, projectID)
+        XCTAssertNil(shell.claudeSessionID)
+        XCTAssertEqual(shell.title, "zsh — acme")
+        XCTAssertEqual(shell.folderPath, acme)
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.session(shell.id)])
+        XCTAssertTrue(vm.sessionState(shell).live)
+        XCTAssertEqual(processes.flatMap(\.launches).map(\.args), [["-l"]], "the login shell alone")
+        XCTAssertTrue(runner.startedIDs.isEmpty, "a shell is not started through Go")
+    }
+
+    // 2
+    func testAContextSessionInItsOwnWorktreeOpensTheShellThere() async throws {
+        let worktree = root.appendingPathComponent("site/.claude/worktrees/export", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        _ = try await contextSession(folderPath: worktree.path, folderID: site)
+
+        await vm.newShell(projectID: projectID)
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, worktree.path)
+        XCTAssertEqual(shell.workbenchFolderID, site, "the context session's folder")
+        XCTAssertEqual(shell.title, "zsh — export")
+        XCTAssertEqual(processes.flatMap(\.launches).map(\.currentDirectory), [worktree.path])
+    }
+
+    // 3
+    func testAnInFolderEntryRecordsThatFolderAndTheNextAgentStartsThere() async throws {
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.workbenchFolderID, site)
+        XCTAssertEqual(shell.folderPath, sitePath)
+        XCTAssertEqual(shell.title, "zsh — site")
+
+        show(shell.id)
+        await vm.newSessionOnPage()
+        let args = try XCTUnwrap(runner.invocations.last { $0.starts(with: ["workbench", "session", "start"]) })
+        XCTAssertEqual(args.firstIndex(of: "--folder").map { args[$0 + 1] }, String(site),
+                       "⌘T with the shell focused starts in its folder")
+    }
+
+    // 4
+    func testFromHomeTheRowStoresTheHomeFolder() async throws {
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.workbenchFolderID, home, "filled by create")
+        XCTAssertEqual(shell.folderPath, acme)
+    }
+
+    // 5
+    func testNewShellInAPaneReplacesThatSlot() async throws {
+        var layout = WorkspaceLayout.default
+        layout.primary = .board
+        layout.secondary = .files
+        vm.setLayout(layout, projectID: projectID)
+
+        await vm.newShell(inPane: .files, projectID: projectID, folder: nil)
+
+        let shell = try await firstShell()
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.board, .session(shell.id)])
+    }
+
+    // 6
+    func testAPolicyForbiddingClaudeStillStartsTheShell() async throws {
+        vm.managedPolicy = { ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]) }
+
+        await vm.newShell(projectID: projectID)
+
+        let shell = try await firstShell()
+        XCTAssertTrue(vm.sessionState(shell).live)
+        XCTAssertNil(vm.sessionErrors[projectID])
+    }
+
+    // 7
+    func testAFailingInsertSaysSoAndLeavesNoRow() async throws {
+        try await pool.write { db in
+            try db.execute(sql: """
+                CREATE TEMP TRIGGER refuse_session_insert BEFORE INSERT ON terminal_sessions
+                BEGIN SELECT RAISE(ABORT, 'insert refused'); END
+                """)
+        }
+        await vm.newShell(projectID: projectID)
+        try await pool.write { try $0.execute(sql: "DROP TRIGGER temp.refuse_session_insert") }
+
+        let error = try XCTUnwrap(vm.sessionErrors[projectID])
+        XCTAssertTrue(error.hasPrefix("Could not create a terminal session: "), error)
+        let left = try await rows()
+        XCTAssertTrue(left.isEmpty)
+        XCTAssertTrue(processes.isEmpty)
+    }
+
+    // 8
+    func testAContextSessionDeletedBeforeTheCallLeavesTheBenchRoot() async throws {
+        let worktree = root.appendingPathComponent("acme/.claude/worktrees/export", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let context = try await contextSession(folderPath: worktree.path, folderID: nil)
+        await vm.delete(context)
+
+        await vm.newShell(projectID: projectID)
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, acme)
+        XCTAssertEqual(shell.workbenchFolderID, home)
+    }
+
+    // 9
+    func testAGoneBenchFolderRootCreatesTheRowAndRefusesTheLaunch() async throws {
+        try FileManager.default.removeItem(atPath: sitePath)
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, sitePath)
+        XCTAssertEqual(center.states[shell.id], .unavailable("The folder \(sitePath) no longer exists."))
+        XCTAssertFalse(vm.sessionState(shell).live)
+        XCTAssertTrue(processes.isEmpty)
+    }
+
+    // 10
+    func testAShellThatCannotLaunchStaysNotRunningWithTheLaunchError() async throws {
+        center.makeProcess = { nil }
+
+        await vm.newShell(projectID: projectID)
+
+        let all = try await rows()
+        XCTAssertEqual(all.map(\.kind), [.shell])
+        let shell = try XCTUnwrap(all.first)
+        XCTAssertEqual(center.states[shell.id], .unavailable(TerminalCenter.noSessionHostReason))
+        XCTAssertFalse(vm.sessionState(shell).live)
+    }
+
+    func testNewShellOnPageStartsInTheSelectedWorkbench() async throws {
+        await vm.newShellOnPage()
+        var started = try await shells()
+        XCTAssertEqual(started.count, 1)
+
+        vm.selectedWorkbenchID = nil
+        await vm.newShellOnPage()
+        started = try await shells()
+        XCTAssertEqual(started.count, 1, "no workbench on the page: nothing starts")
+    }
+}
