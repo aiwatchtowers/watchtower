@@ -29,7 +29,7 @@ text: Choose **Help → Report a Problem…**, describe it, and review the priva
 area: setup
 level: basics
 kind: tip
-since: next
+since: 0.29.9
 -->
 
 Choose **Help → Report a Problem…** (or **Report a Problem…** next to **Open Logs** in **Settings → System**), describe what happened, and press **Open GitHub Issue**. Review the text in Watchtower first: pressing the button puts your description and the report into the link, so GitHub receives them when the form loads in your browser, before you submit. They become public only when you submit the form there, and Watchtower itself sends nothing.
@@ -38,4 +38,6 @@ The report carries versions, macOS and the chip, the AI provider, the features y
 
 - **A question, not a problem?** Ask in [Discussions](https://github.com/aiwatchtowers/watchtower/discussions) instead.
 - **The report did not fit in the link:** press **Copy Report** and paste it into **Logs** on GitHub.
+- **Your browser did not open:** press **Copy Link** and paste it into a browser.
+- **To keep a copy:** **Save Diagnostics…** saves the report as a text file.
 - **From a terminal:** run `watchtower diagnostics` and paste its output into **Logs**.

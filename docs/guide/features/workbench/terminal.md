@@ -24,7 +24,7 @@ text: Press ⇧⌘T on a workbench page to open a shell where the focused sessio
 area: development
 level: next
 kind: shortcut
-since: next
+since: 0.29.9
 action: nav:projects
 -->
 
