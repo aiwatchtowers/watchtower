@@ -143,8 +143,9 @@ func slackConnectReason(err error) string {
 
 // writeConnectedAccount stores a connect flow's grant: the one write path
 // of every PKCE connect (ask #1425, A6). The row is slackConnectRow's:
-// t.AccountID when set, else the team's existing row (a hidden one too,
-// #2508), else a new one, created only after the grant passed every check.
+// t.AccountID when set, else the team's visible row, else (#2508) the
+// team's hidden row of the grant's Slack user, else a new one, created only
+// after the grant passed every check.
 // On an existing row the home-team check and the same-user check (A18) run
 // before any write, and an explicit target is refused while another
 // visible account holds the team. A re-bound hidden row comes back ok and
@@ -189,7 +190,17 @@ func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db
 			"the Slack token is for workspace %s, not %s; nothing was connected", identity.TeamID, t.TeamID)}
 	}
 	if id == 0 {
-		return writeNewSlackAccount(ctx, cfg, database, identity, g, t.CompanySlug, warn)
+		// The user is known now: a hidden row of that user comes back.
+		if id, err = teamRowForConnect(database, t.TeamID, 0, identity.UserID); err != nil {
+			return 0, "", err
+		}
+		if id == 0 {
+			return writeNewSlackAccount(ctx, cfg, database, identity, g, t.CompanySlug, warn)
+		}
+		// Early for the hidden row too; checked again under the lock.
+		if err := refuseSlackConnectDuringPurge(database, id); err != nil {
+			return 0, "", err
+		}
 	}
 	reboundFrom, err = writeSlackGrant(ctx, cfg, database, id, identity, g, t.CompanySlug, warn)
 	if err != nil {
@@ -205,30 +216,31 @@ var errSlackTeamHasLiveRow = errors.New("another Slack account is already connec
 
 // slackRowHidden reports a row the Connections list hides (#2509): removed
 // (slack remove) or purged (its data deleted). Such a row never blocks a
-// connect and is never named by a refusal; a connect of its team re-binds
-// it (teamRowForConnect).
+// connect and is never named by a refusal; a connect of its team by the
+// Slack user it was re-binds it (teamRowForConnect).
 func slackRowHidden(status string) bool {
 	return status == "removed" || status == "purged"
 }
 
-// slackConnectRow picks the account a connect writes — one rule for the
-// Slack pane's Add account and Re-login and the company chain (#2508):
-// t.AccountID (refused only while another visible account holds t's team; a
-// hidden one is left as it is), else the team's row teamRowForConnect
-// picks (re-bound, whatever its status), else 0: a new row, created by
-// writeNewSlackAccount once the grant is checked.
+// slackConnectRow picks the account a connect writes before its grant is
+// known — one rule for the Slack pane's Add account and Re-login and the
+// company chain (#2508): t.AccountID (refused only while another visible
+// account holds t's team; a hidden one is left as it is), else the team's
+// newest visible row (re-bound), else 0. With 0, writeConnectedAccount
+// looks again once the grant's user is known: a hidden row of that user is
+// re-bound, otherwise writeNewSlackAccount creates a new row.
 func slackConnectRow(database *db.DB, t slackconnect.Target) (int64, error) {
 	if t.AccountID != 0 {
 		if _, err := database.GetSlackAccount(t.AccountID); err != nil {
 			return 0, fmt.Errorf("account %d not found: %w", t.AccountID, err)
 		}
 	}
-	row, hidden, err := teamRowForConnect(database, t.TeamID, t.AccountID)
+	row, err := teamRowForConnect(database, t.TeamID, t.AccountID, "")
 	if err != nil {
 		return 0, err
 	}
 	switch {
-	case t.AccountID != 0 && row != 0 && !hidden:
+	case t.AccountID != 0 && row != 0:
 		return 0, fmt.Errorf("account %d is on this workspace already; use Reconnect on it: %w", row, errSlackTeamHasLiveRow)
 	case t.AccountID != 0:
 		return t.AccountID, nil
@@ -238,12 +250,16 @@ func slackConnectRow(database *db.DB, t slackconnect.Target) (int64, error) {
 }
 
 // teamRowForConnect returns the account other than except whose home team
-// is team: the newest visible one, else the newest hidden one (hidden
-// true), else 0. refuseDuplicateSlackTeam keeps the visible ones single.
-func teamRowForConnect(database *db.DB, team string, except int64) (id int64, hidden bool, err error) {
+// is team: the newest visible one, else, when user (a grant's Slack user
+// id) is given, the newest hidden one that user was signed in as, else 0.
+// A hidden row of another user is never picked: re-binding it would fail
+// the same-user check (A18) on a row the list does not show, and no later
+// connect could get past it. refuseDuplicateSlackTeam keeps the visible
+// rows single.
+func teamRowForConnect(database *db.DB, team string, except int64, user string) (int64, error) {
 	accounts, err := database.ListSlackAccounts()
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	var visibleID, hiddenID int64
 	for _, a := range accounts { // oldest first: a later match is newer
@@ -252,21 +268,20 @@ func teamRowForConnect(database *db.DB, team string, except int64) (id int64, hi
 		}
 		home, err := database.SlackAccountHomeTeam(a)
 		if err != nil {
-			return 0, false, err
+			return 0, err
 		}
-		if home.ID != team {
-			continue
-		}
-		if slackRowHidden(a.Status) {
-			hiddenID = a.ID
-		} else {
+		switch {
+		case home.ID != team:
+		case !slackRowHidden(a.Status):
 			visibleID = a.ID
+		case user != "" && a.CurrentUserID == watchtowerslack.Namespace(a.ID, user):
+			hiddenID = a.ID
 		}
 	}
 	if visibleID != 0 {
-		return visibleID, false, nil
+		return visibleID, nil
 	}
-	return hiddenID, hiddenID != 0, nil
+	return hiddenID, nil
 }
 
 // writeNewSlackAccount creates the row (tied to company slug, "" = none) for

@@ -799,6 +799,31 @@ func TestCompanyChainServe_ExistingRowSameTeam(t *testing.T) {
 	}
 }
 
+// A hidden row of the team that another Slack user signed in as is left
+// alone: one paste connects Slack on a new row and Google.
+func TestCompanyChainServe_HiddenRowOfAnotherUser(t *testing.T) {
+	env := newConnectEnv(t)
+	hidden := env.seedAccount(t, connTeam, connRetiredID)
+	env.setSlackRowUser(t, hidden, connOtherUser)
+	env.hideSlackRow(t, hidden, "removed")
+	before := env.account(t, hidden)
+	h := startChainServe(t, env, okLogins(&calls{}))
+
+	h.send(t, chainConnectAcme)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	h.callback(t, "code-1")
+	h.expectVendor(t, "slack", chainConnected)
+	h.expectVendor(t, "google", chainWaiting)
+	h.expectVendor(t, "google", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "connected", "google": "connected"}, h.expect(t, "company_done")["states"])
+	accounts, err := env.db.ListSlackAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 2)
+	env.requireRebound(t, accounts[1].ID, 2, "acme")
+	assert.Equal(t, before, env.account(t, hidden), "the hidden row is untouched")
+}
+
 // A purge running on the team's row refuses the Slack step before any
 // sign-in opens, with the wait named; Google still connects. Once the purge
 // is done, Try again (a one-vendor company_connect) re-binds the row.
@@ -842,7 +867,10 @@ func TestCompanyChainServe_PurgeRunningRefusesThenRetry(t *testing.T) {
 // A Slack pane flow still waiting when the chain's Slack step starts (a
 // link that landed between company_connect and the step) is never
 // cancelled: the step fails with the way out and the chain goes on. Once
-// the pane flow ended, Try again starts the Slack sign-in.
+// the pane flow ended, Try again starts the Slack sign-in. The test drives
+// the step on a hand-built server, not through serve's stdin: serve answers
+// company_connect with busy while a flow is live, so the step meets the
+// flow only in that race, which a serve-level test cannot set up.
 func TestCompanyChainServe_PaneFlowWaitingFailsWithTryAgain(t *testing.T) {
 	env := newConnectEnv(t)
 	require.NoError(t, company.NewStore(env.cfg.WorkspaceDir()).Save("acme", chainBundle()))

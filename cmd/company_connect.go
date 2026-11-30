@@ -464,8 +464,8 @@ func (s *slackConnectServer) chainCallback(ev slackconnect.Event, done chan slac
 
 // chainTeamMismatchError is a chain Slack step's sign-in into another
 // workspace than the company's: "You signed in to <other>; <Company>'s Slack
-// is <team>". The team is named by its row when the install has one, else
-// by its id; the company by its bundle, else its slug.
+// is <team>". The team is named by a row of it when the install has one,
+// else by its id; the company by its bundle, else its slug.
 func (s *slackConnectServer) chainTeamMismatchError(t slackconnect.Target, other string) error {
 	// The names only dress the message: a read that fails is logged and
 	// the slug or the id stands in.
@@ -477,15 +477,30 @@ func (s *slackConnectServer) chainTeamMismatchError(t slackconnect.Target, other
 	case ok && e.Bundle.Company != "":
 		companyName = e.Bundle.Company
 	}
-	team := t.TeamID
-	row, _, err := teamRowForConnect(s.database, t.TeamID, 0)
-	switch {
-	case err != nil:
+	team, err := slackTeamName(s.database, t.TeamID)
+	if err != nil {
 		s.logger.Printf("naming Slack team %s in a team mismatch: %v", t.TeamID, err)
-	case row != 0:
-		team = slackWorkspaceName(s.database, row)
 	}
 	return &slackTeamMismatchError{msg: fmt.Sprintf("You signed in to %s; %s's Slack is %s", other, companyName, team)}
+}
+
+// slackTeamName is team's name as the newest row of the team (hidden rows
+// too) knows it, else team itself.
+func slackTeamName(database *db.DB, team string) (string, error) {
+	accounts, err := database.ListSlackAccounts()
+	if err != nil {
+		return team, err
+	}
+	for _, a := range slices.Backward(accounts) {
+		home, err := database.SlackAccountHomeTeam(a)
+		if err != nil {
+			return team, err
+		}
+		if home.ID == team && home.Name != "" {
+			return home.Name, nil
+		}
+	}
+	return team, nil
 }
 
 // runningChain is the serve child's one chain; only the serve loop reads
