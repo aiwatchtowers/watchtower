@@ -1,7 +1,7 @@
 import XCTest
 @testable import WatchtowerDesktop
 
-/// The corp rule's Swift half (#1527): `AppState.isCorpBuild(_:)` decides the
+/// The corp rule's Swift half (#1527): `AppState.reportProblemIsCorp(_:)` decides the
 /// sheet even when the CLI failed, Go's `diagnostics.Flavor` prints it. Both
 /// read the one case table `internal/diagnostics/testdata/report_problem_flavor_cases.json`
 /// (Go `TestFlavorCases`), the `policy_cases.json` pattern.
@@ -27,7 +27,7 @@ final class ReportProblemFlavorCasesTests: XCTestCase {
         for item in cases {
             XCTAssertTrue(["default", "corp"].contains(item.flavor), "unknown flavor \(item.flavor)")
             XCTAssertEqual(
-                AppState.isCorpBuild(item.buildFlavor), item.flavor == "corp",
+                AppState.reportProblemIsCorp(item.buildFlavor), item.flavor == "corp",
                 "build flavor \(item.buildFlavor.debugDescription)"
             )
         }

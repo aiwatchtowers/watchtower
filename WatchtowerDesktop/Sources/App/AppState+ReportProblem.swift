@@ -15,7 +15,7 @@ extension AppState {
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate,
         runner: @autoclosure @escaping @Sendable () -> any CLIRunnerProtocol = AppState.reportProblemRunner(),
-        buildFlavor: String? = Bundle.main.object(forInfoDictionaryKey: "WTBuildFlavor") as? String
+        buildFlavor: String? = CompanyBridgeLaunch.bundleFlavor
     ) {
         if let model = reportProblemModel {
             let all = windows ?? NSApp?.windows ?? []
@@ -43,7 +43,7 @@ extension AppState {
                 hubState: self.hubCenter?.status?.state,
                 mobileSyncMode: self.managedPolicy.policy.mobileSyncMode
             ),
-            isCorp: Self.isCorpBuild(buildFlavor),
+            isCorp: Self.reportProblemIsCorp(buildFlavor),
             openURL: { NSWorkspace.shared.open($0) },
             writePasteboard: { text in
                 NSPasteboard.general.clearContents()
@@ -92,6 +92,14 @@ extension AppState {
     nonisolated static func reportProblemIPhoneOn(hubState: String?, mobileSyncMode: String) -> Bool {
         guard mobileSyncMode != "off", let hubState else { return false }
         return hubState != "off"
+    }
+
+    /// A corporate build for the sheet: `WTBuildFlavor` (build-app.sh) is
+    /// anything but absent or `dev`. Go's `diagnostics.Flavor` applies the
+    /// same rule; both are pinned by `report_problem_flavor_cases.json`.
+    nonisolated static func reportProblemIsCorp(_ flavor: String?) -> Bool {
+        let flavor = flavor ?? ""
+        return !flavor.isEmpty && flavor != "dev"
     }
 
     /// `macOS <x.y>` of the partial lines and the link.
