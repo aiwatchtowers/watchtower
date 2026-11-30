@@ -67,7 +67,6 @@ type accountPurgesJSON struct {
 var purgeOriginText = map[purge.Origin]string{
 	purge.OriginPolicy:  "set by your organisation",
 	purge.OriginSetting: "your setting",
-	purge.OriginBuild:   "build default",
 	purge.OriginDefault: "default",
 }
 

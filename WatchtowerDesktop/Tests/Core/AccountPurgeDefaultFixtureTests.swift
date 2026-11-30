@@ -12,13 +12,12 @@ final class AccountPurgeDefaultFixtureTests: XCTestCase {
         let name: String
         let policy: Bool? // swiftlint:disable:this discouraged_optional_boolean
         let setting: Bool? // swiftlint:disable:this discouraged_optional_boolean
-        let build: String
         let statusEnabled: Bool? // swiftlint:disable:this discouraged_optional_boolean
         let statusEnabledBy: String
         let shown: Bool
 
         enum CodingKeys: String, CodingKey {
-            case name, policy, setting, build, shown
+            case name, policy, setting, shown
             case statusEnabled = "status_enabled"
             case statusEnabledBy = "status_enabled_by"
         }
@@ -36,10 +35,8 @@ final class AccountPurgeDefaultFixtureTests: XCTestCase {
 
     func testSharedCases() throws {
         let all = try cases()
-        // A build default is Go-only: the Desktop learns it from the CLI status.
-        let desktop = all.filter { $0.build.isEmpty }
-        XCTAssertGreaterThanOrEqual(desktop.count, 8)
-        for c in desktop {
+        XCTAssertGreaterThanOrEqual(all.count, 8)
+        for c in all {
             let status = c.statusEnabled.map { AccountPurgeStatus(enabled: $0, enabledBy: c.statusEnabledBy) }
             XCTAssertEqual(
                 AccountPurgeStatus.shownValue(policy: c.policy, setting: c.setting, status: status), c.shown, c.name)
