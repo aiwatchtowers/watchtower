@@ -1,21 +1,21 @@
-import GRDB
 import SwiftUI
 import WatchtowerCore
 import ChatUI
 
-/// The Inbox read like mail (spec B1, C1 §6.1): the list on the left —
-/// Needs your decision, Today, Earlier, for the legacy entry the root opened
-/// (Track my threads, Idea finder, Messages), or its empty state — and the reading pane on the right, which also
-/// holds the reaction cheat sheet, Learned Rules or Assistant Profile when
-/// the header opens one.
-/// Arrow keys move the selection, Escape clears it, and opening a card marks
-/// it read (`ActionStripViewModel.select`). Done, Dismiss, Hide or Snooze on
-/// the shown card opens the next row.
-struct InboxSplitView<EmptyList: View>: View {
+/// A legacy list card in the card pane (Inbox redesign P6, mockup §7):
+/// Track my threads, Idea finder or Messages shows its items here — today's
+/// rows (`InboxListRow`) under their section titles — and an item opens in
+/// their place with "‹ <card title>" back to the list. There is no separate
+/// list column any more. Escape goes back too; Done, Dismiss, Hide or Snooze
+/// on the shown item opens the next one, as mail does, and opening an item
+/// marks it read (`ActionStripViewModel.select`).
+struct InboxLegacyListPane<EmptyList: View>: View {
+    static var identifier: String { "inbox.legacyListPane" }
+
     let vm: ActionStripViewModel
-    /// A proposal's card in the reading pane.
+    /// A proposal's card in the item's pane.
     let proposalCard: (AgentAction) -> MacAgentActionCard
-    /// A pending `save_automation` proposal in the reading pane.
+    /// A pending `save_automation` proposal in the item's pane.
     let saveProposal: ((AgentAction) -> SaveAutomationProposalPane)?
     /// The workbenches a card's agent press can go to.
     let workbenches: [Workbench]
@@ -29,19 +29,11 @@ struct InboxSplitView<EmptyList: View>: View {
     let onOpenAutomationRun: ((Int64) -> Void)?
     /// The moment Today starts from; nil is now (design shots fix it).
     let now: Date?
-    /// What the header opened in the reading pane; nil shows the card.
-    @Binding var aux: InboxAuxPane?
-    /// The reaction cheat sheet the `?` opens; nil says it is unavailable.
-    let cheatSheet: ReactionCheatSheetView?
-    /// Learned Rules' database; nil says it is unavailable.
-    let learnedRulesDB: DatabasePool?
-    /// Assistant Profile's view model; nil says it is unavailable.
-    let profile: SecretaryProfileViewModel?
     /// The track card's view model and a custom track's controls; nil
     /// (tests, design shots) shows a track card's title and source line.
     let tracks: TracksViewModel?
     let trackControls: (any CustomTrackControlling)?
-    /// The list column when the list has nothing.
+    /// The pane when the list has nothing.
     let emptyList: EmptyList
     /// A message card's Reply (`messageReply(_:onPress:)`); nil draws none.
     private(set) var messageReplyContent: (HomeFeedInboxRow) -> InboxRowActionsContent? = { _ in nil }
@@ -60,10 +52,6 @@ struct InboxSplitView<EmptyList: View>: View {
         ideaPane: ((Idea) -> InboxIdeaPane?)? = nil,
         onOpenAutomationRun: ((Int64) -> Void)? = nil,
         now: Date? = nil,
-        aux: Binding<InboxAuxPane?> = .constant(nil),
-        cheatSheet: ReactionCheatSheetView? = nil,
-        learnedRulesDB: DatabasePool? = nil,
-        profile: SecretaryProfileViewModel? = nil,
         tracks: TracksViewModel? = nil,
         trackControls: (any CustomTrackControlling)? = nil,
         @ViewBuilder emptyList: () -> EmptyList
@@ -78,41 +66,44 @@ struct InboxSplitView<EmptyList: View>: View {
         self.ideaPane = ideaPane
         self.onOpenAutomationRun = onOpenAutomationRun
         self.now = now
-        _aux = aux
-        self.cheatSheet = cheatSheet
-        self.learnedRulesDB = learnedRulesDB
-        self.profile = profile
         self.tracks = tracks
         self.trackControls = trackControls
         self.emptyList = emptyList()
     }
 
-    /// This split view with Reply on its reading pane's message card
+    /// This pane with Reply on its item's message card
     /// (`InboxReadingPane.messageReply(_:onPress:)`).
     func messageReply(
         _ content: @escaping (HomeFeedInboxRow) -> InboxRowActionsContent?,
         onPress: @escaping (Int, InboxRowPress) -> Void
     ) -> Self {
-        var split = self
-        split.messageReplyContent = content
-        split.onMessageReplyPress = onPress
-        return split
+        var pane = self
+        pane.messageReplyContent = content
+        pane.onMessageReplyPress = onPress
+        return pane
     }
 
     var body: some View {
         let now = now ?? Date()
         let sections = vm.sections
-        PanelSplit(isPanelShown: true, width: inboxPaneWidth) {
-            list(sections, now: now)
-        } panel: {
-            if let aux {
-                InboxAuxPaneView(pane: aux, cheatSheet: cheatSheet, learnedRulesDB: learnedRulesDB,
-                                 profile: profile) { self.aux = nil }
+        let shown = vm.selection.flatMap { id in sections.flatMap(\.items).first { $0.id == id } }
+        Group {
+            if let shown {
+                VStack(alignment: .leading, spacing: 0) {
+                    Button("‹ \(vm.legacyList?.title ?? "Back")") { Task { await vm.select(nil) } }
+                        .buttonStyle(.kitQuiet)
+                        .controlSize(.small)
+                        .help("Back to the list")
+                        .padding(.horizontal, Spacing.medium)
+                        .padding(.top, Spacing.regular)
+                    pane(shown, in: sections, now: now)
+                }
+                .onExitCommand { Task { await vm.select(nil) } }
             } else {
-                pane(sections, now: now)
+                list(sections, now: now)
             }
         }
-        .detailBackground()
+        .accessibilityIdentifier(Self.identifier)
     }
 
     // MARK: - The list
@@ -141,7 +132,6 @@ struct InboxSplitView<EmptyList: View>: View {
                 }
             }
             .clearPlainList()
-            .onExitCommand { Task { await vm.select(nil) } }
         }
     }
 
@@ -164,9 +154,8 @@ struct InboxSplitView<EmptyList: View>: View {
     }
 
     private var selection: Binding<InboxSelection?> {
-        // The highlight moves at once; only the opening's `read_at` waits.
+        // The item opens at once; only the opening's `read_at` waits.
         Binding(get: { vm.selection }, set: { item in
-            aux = nil
             vm.selection = item
             Task { await vm.select(item) }
         })
@@ -180,23 +169,20 @@ struct InboxSplitView<EmptyList: View>: View {
         }
     }
 
-    // MARK: - The reading pane
+    // MARK: - An item
 
-    private func pane(_ sections: [InboxSection], now: Date) -> some View {
-        let shown = vm.selection.flatMap { id in sections.flatMap(\.items).first { $0.id == id } }
-        return InboxReadingPane(
+    private func pane(_ shown: InboxListItem, in sections: [InboxSection], now: Date) -> some View {
+        InboxReadingPane(
             item: shown,
             navScreens: navScreens,
             targets: vm.targetButtons(now: now),
             now: now,
-            isWriting: shown.map { vm.isWriting($0.id) } ?? false,
+            isWriting: vm.isWriting(shown.id),
             onCommand: onCardAction,
             onOpenAutomationRun: onOpenAutomationRun,
-            onDone: { shown.map { close($0.id, in: sections, done) } },
-            onDismiss: { shown.map { close($0.id, in: sections, dismiss) } },
-            onSnooze: { duration in
-                shown.map { card in close(card.id, in: sections) { id in await snooze(id, duration) } }
-            },
+            onDone: { close(shown.id, in: sections, done) },
+            onDismiss: { close(shown.id, in: sections, dismiss) },
+            onSnooze: { duration in close(shown.id, in: sections) { id in await snooze(id, duration) } },
             proposalCard: proposalCard,
             saveProposal: saveProposal,
             onRetryBuiltin: onRetryBuiltin,
@@ -221,7 +207,7 @@ struct InboxSplitView<EmptyList: View>: View {
         .messageReply(messageReplyContent, onPress: onMessageReplyPress)
     }
 
-    /// The track card; Done and Stop watching open the next row once it left.
+    /// The track card; Done and Stop watching open the next item once it left.
     @ViewBuilder
     private func trackPane(_ card: InboxTrackCard, in sections: [InboxSection], now: Date) -> some View {
         let id = InboxSelection.track(card.track.id)
@@ -239,7 +225,7 @@ struct InboxSplitView<EmptyList: View>: View {
         }
     }
 
-    /// Runs `write` on the shown row; once the row has left the list, opens
+    /// Runs `write` on the shown item; once it has left the list, opens
     /// the next one, as mail does.
     private func close(
         _ id: InboxSelection,
@@ -291,66 +277,5 @@ struct InboxSplitView<EmptyList: View>: View {
         case .message(let message): await vm.snoozeMessage(message, duration: duration)
         case .proposal, .output, .day, .track, .idea, .builtinNotice: break
         }
-    }
-}
-
-/// The reading pane's width, shared by every `InboxSplitView` and the folder list.
-let inboxPaneWidth = PanelSplitWidth(key: "inbox.readingPaneWidth", range: 420...900, ideal: 560)
-
-/// The reaction cheat sheet, Learned Rules or Assistant Profile in the
-/// reading pane, under a title with a close button back to the card.
-struct InboxAuxPaneView: View {
-    let pane: InboxAuxPane
-    let cheatSheet: ReactionCheatSheetView?
-    let learnedRulesDB: DatabasePool?
-    let profile: SecretaryProfileViewModel?
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(pane.title).font(.headline)
-                Spacer()
-                Button(action: onClose) { Image(systemName: "xmark") }
-                    .buttonStyle(.kitIcon(isOn: false))
-                    .help("Close")
-                    .accessibilityLabel("Close")
-            }
-            .padding(.horizontal, Spacing.medium)
-            .padding(.vertical, Spacing.regular)
-            content
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch pane {
-        case .reactionCommands:
-            if let cheatSheet {
-                ScrollView {
-                    cheatSheet.padding(Spacing.medium)
-                }
-            } else {
-                unavailable
-            }
-        case .learnedRules:
-            if let learnedRulesDB {
-                InboxLearnedRulesView(db: learnedRulesDB)
-            } else {
-                unavailable
-            }
-        case .profile:
-            if let profile {
-                SecretaryProfileView(vm: profile)
-            } else {
-                unavailable
-            }
-        }
-    }
-
-    private var unavailable: some View {
-        Text("Database unavailable")
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
