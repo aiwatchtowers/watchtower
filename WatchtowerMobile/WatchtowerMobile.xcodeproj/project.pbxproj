@@ -86,6 +86,7 @@
 		2CFEF414FF433DE57CCB0673 /* PushLaunchSocketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34D1B5A60BD91F03BDAA61C4 /* PushLaunchSocketTests.swift */; };
 		2DBC73EB92D6356CAEC0E1DE /* MacDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD7C29E7FA56B9E7A085F69C /* MacDetailView.swift */; };
 		2E08297036EBDEE39370914A /* TowerTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28EBDF47B99C4A235324ECDD /* TowerTextTests.swift */; };
+		2E23467CBC4D15BB8CB52AFA /* AppsViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9405C24B93C36DD98242E38 /* AppsViewTests.swift */; };
 		2E3168D3BC931B2646C1D085 /* WatchtowerHostedRelay in Frameworks */ = {isa = PBXBuildFile; productRef = 1C53FC403A2C3717C2D23C92 /* WatchtowerHostedRelay */; };
 		2E501FB28759AC41191F14E4 /* TabRootTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C090E1897A7B2CF97B37991 /* TabRootTests.swift */; };
 		2EDD7B7533E80AD3C0747DC2 /* NotifyService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CE1581266064A628CA86BA7B /* NotifyService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -403,6 +404,7 @@
 		FC9C26E4A3E2C0EA3C2005F0 /* RelayKeychainDeviceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6E4EA3D2A7BAFFCDB7ADE84 /* RelayKeychainDeviceTests.swift */; };
 		FCB37BC344AB98D7BB234654 /* PhoneChatStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2BCD0E5DFEEEA85A359D5DD /* PhoneChatStyle.swift */; };
 		FCD29A2F591EE6CBFA85E2E2 /* CachingPhoneKeyStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D467487E4F392B60617E94FE /* CachingPhoneKeyStoreTests.swift */; };
+		FD1CB0E51782D5A31753861F /* AppsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7558436D935CCBAD75CFC01 /* AppsModel.swift */; };
 		FDDD889A450FB1417C3D82E0 /* MacsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C16FF4E0A505B91DDC1D96D /* MacsModel.swift */; };
 /* End PBXBuildFile section */
 
@@ -805,6 +807,7 @@
 		E5938883927F0CCDE98C0790 /* DemoSeed+ChatConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DemoSeed+ChatConversation.swift"; sourceTree = "<group>"; };
 		E87EB2750CF04CA690B2E098 /* HubBootTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubBootTests.swift; sourceTree = "<group>"; };
 		E9403473D4755D9239D806F3 /* ChatSendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSendTests.swift; sourceTree = "<group>"; };
+		E9405C24B93C36DD98242E38 /* AppsViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsViewTests.swift; sourceTree = "<group>"; };
 		EA88CC67A10A74097B033DF8 /* ObservationHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObservationHealth.swift; sourceTree = "<group>"; };
 		EAAF630213ECD765645A000A /* BoardFolds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardFolds.swift; sourceTree = "<group>"; };
 		EAE19619029A8B7286D78A2B /* HubSwitcherChip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubSwitcherChip.swift; sourceTree = "<group>"; };
@@ -829,6 +832,7 @@
 		F5B73829BDCC72FD6095664C /* SettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModel.swift; sourceTree = "<group>"; };
 		F6CC7B3E7EA9A863558A8DE6 /* AgendaModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgendaModel.swift; sourceTree = "<group>"; };
 		F6D260627EE7F272A12C5F7C /* MacNotShowingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacNotShowingView.swift; sourceTree = "<group>"; };
+		F7558436D935CCBAD75CFC01 /* AppsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsModel.swift; sourceTree = "<group>"; };
 		F7CFE5AE719977FA1B0F3599 /* SettingsWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWiringTests.swift; sourceTree = "<group>"; };
 		FA2466DA58D361D0BBFD4A7D /* HubSession+Wake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HubSession+Wake.swift"; sourceTree = "<group>"; };
 		FA4C19BC528865AFEB075299 /* LinkedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkedView.swift; sourceTree = "<group>"; };
@@ -964,6 +968,7 @@
 				3BDA9266AD378B28E6BD60E4 /* AlertSubscriptionTests.swift */,
 				053CC4A750066E97EA5E2292 /* AppRootRelinkTests.swift */,
 				F3734E9D1BDF9ADC4CC57B2F /* AppRootWiringTests.swift */,
+				E9405C24B93C36DD98242E38 /* AppsViewTests.swift */,
 				B8929F28520AC73CF61CD217 /* AskFormTests.swift */,
 				6070125CDBB3B0B35BBE2B92 /* AutomationRunWiringTests.swift */,
 				2323398F35DB7A152A2A4FEE /* BackgroundWorkTests.swift */,
@@ -1112,6 +1117,7 @@
 		2A0521AB045AD234841C09BD /* Apps */ = {
 			isa = PBXGroup;
 			children = (
+				F7558436D935CCBAD75CFC01 /* AppsModel.swift */,
 				1DD96163375CF8982CE02AFE /* AppsView.swift */,
 			);
 			path = Apps;
@@ -1696,6 +1702,7 @@
 				E81881EA20B31F4E1CD0CD62 /* AppRoot+Tour.swift in Sources */,
 				2F6150397FE0073D784D87A3 /* AppRoot.swift in Sources */,
 				1578A13E2714A82FC78C1FC9 /* AppRootView.swift in Sources */,
+				FD1CB0E51782D5A31753861F /* AppsModel.swift in Sources */,
 				5FFFB0ABC555B316E4A3BD51 /* AppsView.swift in Sources */,
 				967B04AA367ACC272253AA96 /* AskAnswerer.swift in Sources */,
 				AABE1CB3835D3B2E87CD6EEB /* AskDraft.swift in Sources */,
@@ -1920,6 +1927,7 @@
 				72ABB8F65B86230BFD849A0A /* AlertSubscriptionTests.swift in Sources */,
 				0A54345DFDE0F6C63CD51F01 /* AppRootRelinkTests.swift in Sources */,
 				EAC8764F94CE640D172AC883 /* AppRootWiringTests.swift in Sources */,
+				2E23467CBC4D15BB8CB52AFA /* AppsViewTests.swift in Sources */,
 				6B53905088D5CF5CBCC67FBA /* AskFormTests.swift in Sources */,
 				1FC05439880318B492E3183D /* AutomationRunWiringTests.swift in Sources */,
 				75B1A08C76EC9686965D9CC4 /* BackgroundWorkTests.swift in Sources */,
