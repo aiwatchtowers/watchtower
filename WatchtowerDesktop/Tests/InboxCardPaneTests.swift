@@ -475,6 +475,53 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertFalse(fx.vm.pressedEntryIDs.contains(id), "a failed press is not this Mac's close")
     }
 
+    /// Fix round 4: this Mac's own press that landed opens the next waiting
+    /// row even when another filter still lists the card (approved in All,
+    /// it settles into Needs approval only): the pane is never stranded on it.
+    func testOwnApproveInAllOpensTheNextRowThoughNeedsApprovalKeepsIt() async throws {
+        let fx = try await following("desktop_rows_action_kinds")
+        XCTAssertEqual(fx.vm.listFilter, .all)
+        await fx.vm.selectListEntry("a1", byOwner: true)
+        let digest = try XCTUnwrap(fx.vm.feedCard("a1")?.approval?.argsSHA256)
+        await fx.vm.approve(1, digest: digest)
+        XCTAssertTrue(fx.tower.acts.contains { $0.target == "a1" && $0.params.approvalVerb == .approve })
+        XCTAssertTrue(fx.vm.pressedEntryIDs.contains("a1"), "the press landed")
+        var feed = try XCTUnwrap(fx.vm.towerFeed)
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == "a1" })
+        feed.cards[index].approval?.status = "applied"
+        feed.cards[index].waiting = 0
+        feed.cards[index].group = .earlier
+        fx.vm.receiveTowerFeed(feed)
+        await fx.vm.refresh()
+        XCTAssertNotNil(fx.vm.filterListing("a1"), "Needs approval still lists it")
+        let next = try XCTUnwrap(fx.vm.listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
+        XCTAssertEqual(fx.vm.selectedEntryID, next, "the next waiting row")
+        XCTAssertNotEqual(fx.vm.paneEntry?.id, "a1", "not stranded on the approved card")
+        XCTAssertFalse(fx.vm.selectedCardGone)
+    }
+
+    /// The same for Done on a waiting output of an owner folder, seen in All.
+    func testOwnDoneOnAFolderOutputInAllOpensTheNextRow() async throws {
+        let output = try InboxListFeeds.artifact("o5", folder: 10, automation: 7, title: "Release status",
+                                                 unread: true, waiting: 1, group: .waiting)
+        let other = try InboxListFeeds.artifact("o6", automation: 8, title: "Mail", unread: true,
+                                                waiting: 1, group: .waiting)
+        let fx = try await serving(InboxListFeeds.feed(cards: [output, other]))
+        XCTAssertEqual(fx.vm.listFilter, .all)
+        await fx.vm.selectListEntry("o5", byOwner: true)
+        await fx.vm.markOutputDone(5, contentHash: output.contentHash)
+        XCTAssertEqual(fx.tower.acts.last?.verb, .done)
+        XCTAssertTrue(fx.vm.pressedEntryIDs.contains("o5"))
+        var read = output
+        read.waiting = 0
+        read.group = .earlier
+        fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [read, other]))
+        await fx.vm.refresh()
+        XCTAssertNotNil(fx.vm.filterListing("o5"), "its folder still lists it")
+        XCTAssertEqual(fx.vm.selectedEntryID, "o6", "the next waiting row")
+        XCTAssertFalse(fx.vm.selectedCardGone)
+    }
+
     /// The gone pane's title never goes blank, even when the owner picks the gone row again.
     func testGoneTitleStaysWhenTheGoneRowIsPickedAgain() async throws {
         let feed = try InboxListFeeds.mockup()

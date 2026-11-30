@@ -433,7 +433,10 @@ package final class ActionStripViewModel {
             var json: WatchtowerInterface.RawJSON?
             if let patch {
                 // Never approve without the owner's edits: an edit that does not encode fails the press.
-                guard let encoded = try? WatchtowerInterface.RawJSON(data: Data(patch.utf8)) else { return TowerText.couldNotSend }
+                guard let encoded = try? WatchtowerInterface.RawJSON(data: Data(patch.utf8)) else {
+                    settlePress(pressed, landed: false)
+                    return TowerText.couldNotSend
+                }
                 json = encoded
             }
             params = ActParams(approvalVerb: .approve, argsSHA256: sha, patch: json)
@@ -442,9 +445,10 @@ package final class ActionStripViewModel {
         case .dismiss: params = ActParams(approvalVerb: .dismiss)
         }
         if case let .failed(sentence) = await towerWrites.act(target: "a\(id)", verb: .approval, params: params) {
-            pressedEntryIDs.subtract(pressed)
+            settlePress(pressed, landed: false)
             return sentence
         }
+        settlePress(pressed, landed: true)
         return nil
     }
 
@@ -462,7 +466,7 @@ package final class ActionStripViewModel {
     ) async -> InboxTowerWrites.Outcome? {
         let towerWrites = towerWrites
         let pressed: Set<String> = if case let .card(item) = key { markPressed(item) } else { [] }
-        return await pendingWrites.run(key) {
+        let result = await pendingWrites.run(key) {
             lastError = nil
             let item: InboxSelection? = if press != nil, case let .card(item) = key { item } else { nil }
             if let item {
@@ -471,10 +475,10 @@ package final class ActionStripViewModel {
             }
             let outcome = await towerWrites?.act(target: target, verb: verb, params: params)
                 ?? .failed(TowerText.daemonDown)
+            // Landed: its row leaving is this Mac's doing; failed: another hand's, later.
+            if case .failed = outcome { settlePress(pressed, landed: false) } else { settlePress(pressed, landed: true) }
             await refresh()
             if case let .failed(sentence) = outcome {
-                // Nothing closed here: its row leaving later is another hand's.
-                pressedEntryIDs.subtract(pressed)
                 let gone = item.map { !isOpenRecord($0) } ?? false
                 // A row's failure stays on its row only (mockup §7); a press
                 // with no row says it in the Inbox-wide line.
@@ -493,6 +497,9 @@ package final class ActionStripViewModel {
             }
             return outcome
         }
+        // Another press on the card was under way: this one never ran.
+        if result == nil { settlePress(pressed, landed: false) }
+        return result
     }
 
     /// The selected folder's entries and rows from the tower's feed; nil
@@ -703,6 +710,9 @@ package final class ActionStripViewModel {
     /// leaving is this Mac's doing, so the next waiting row opens instead
     /// of "This card is gone". A failed press takes its rows back out.
     @ObservationIgnored package internal(set) var pressedEntryIDs: Set<String> = []
+    /// The rows of a press made here that is still under way (`markPressed`):
+    /// they stay shown, so a failure lands on its row.
+    @ObservationIgnored package internal(set) var pressingEntryIDs: Set<String> = []
     /// The rows this Mac's own Move Automation to Folder took out of this
     /// filter: the next row opens, though the card is still in the feed.
     @ObservationIgnored var movedEntryIDs: Set<String> = []

@@ -46,17 +46,19 @@ extension ActionStripViewModel {
     /// does, "This card is gone". Never when a press or move made here took
     /// it away (the next waiting row opens).
     func keepsOwnersSelection() -> Bool {
-        guard let id = selectedEntryID, selectionIsOwners, towerFeed != nil, !movedEntryIDs.contains(id) else {
+        // This Mac's own move, or own press that landed: the next row opens,
+        // whether or not another filter still lists the card.
+        guard let id = selectedEntryID, selectionIsOwners, towerFeed != nil, !movedEntryIDs.contains(id),
+              !pressedEntryIDs.contains(id) else {
             return false
         }
         if filterListing(id) != nil {
             // Still in the feed: its card (a legacy card's list included)
-            // stays shown, even while a press made here is under way on it.
+            // stays shown, a press under way here included (its failure
+            // lands on its row).
             if selection == nil, legacyList == nil { _ = showListEntry(id) }
             return true
         }
-        // Left the feed: by this Mac's own press or move, the next row opens.
-        guard !pressedEntryIDs.contains(id) else { return false }
         if legacyList != nil { legacyList = nil }
         if selection != nil { selection = nil }
         return true
@@ -65,7 +67,7 @@ extension ActionStripViewModel {
     /// The first other filter whose list has row `id` (All, Needs approval,
     /// Waiting for me, then each owner folder) and the row as it lists it;
     /// nil when none does. Cached per feed, filter, folds and row.
-    func filterListing(_ id: String) -> ListingAnswer? {
+    package func filterListing(_ id: String) -> ListingAnswer? {
         guard let towerFeed else { return nil }
         let key = "\(feedRevision)|\(listFilter)|\(expandedThreadFolds.sorted())|\(id)"
         if let listingCache, listingCache.key == key { return listingCache.value }
@@ -117,8 +119,15 @@ extension ActionStripViewModel {
             }
         }
         let ids = Set(rows.map(\.id))
-        pressedEntryIDs.formUnion(ids)
+        pressingEntryIDs.formUnion(ids)
         return ids
+    }
+
+    /// A press made here answered: landed rows become this Mac's own
+    /// (`pressedEntryIDs`); a failed one's rows are nobody's.
+    func settlePress(_ rows: Set<String>, landed: Bool) {
+        pressingEntryIDs.subtract(rows)
+        if landed { pressedEntryIDs.formUnion(rows) }
     }
 
     /// Another row is selected: its card opens on its first segment, its
@@ -127,6 +136,7 @@ extension ActionStripViewModel {
         cardSegment = .card
         selectionIsOwners = false
         pressedEntryIDs = []
+        pressingEntryIDs = []
         movedEntryIDs = []
         historyDayOpen = false
         dayReadFailure = nil
