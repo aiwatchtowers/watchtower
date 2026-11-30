@@ -5,42 +5,19 @@ import XCTest
 @testable import WatchtowerDesktop
 @testable import WatchtowerCore
 
-/// Inbox builder B (plan Task 1): every state of the folder menu, the
-/// folder list, Needs approval, Waiting for me, the native row actions, the
-/// ⋯ menus and the editor's folder line, drawn on plain values before any
-/// wiring. Compared with the mockups `docs/design/mockups/inbox-builder/b-01
+/// Inbox builder B (plan Task 1): the folder list, Needs approval, Waiting
+/// for me, the native row actions, the ⋯ menus and the editor's folder
+/// line, drawn on plain values before any wiring. Compared with the mockups `docs/design/mockups/inbox-builder/b-01
 /// … b-04`. Rows with a `ref` are list rows drawn by A's `ArtifactView`
 /// with the Desktop's native actions through `InboxRefHooks` (Task 13); the
 /// Changed row is a stand-in over A's row model (Task 15 re-renders it from
-/// `AutomationSaveConfirmation`). Sample data only.
+/// `AutomationSaveConfirmation`). The folder menu's states are drawn inside
+/// the "Inbox ⌄" menu since the Inbox redesign (`InboxFolderMenuShotFixtures`).
+/// Sample data only.
 @MainActor
 enum InboxBuilderBShotFixtures {
     static var shots: [DesignShot] {
-        menuShots + listShots + approvalShots + rowShots + menusShots + editorShots
-    }
-
-    // MARK: - Folder menu
-
-    /// Drawn from `InboxFolderMenuModel` since Task 11
-    /// (`InboxFolderMenuShotFixtures`); the menu's other uses below stay on
-    /// plain rows.
-    private static var menuShots: [DesignShot] {
-        let names = ["inbox-b-menu-hidden-shown", "inbox-b-menu-new-folder", "inbox-b-menu-drag",
-                     "inbox-b-menu-changed", "inbox-b-menu-cli-unavailable", "inbox-b-menu-write-refused",
-                     "inbox-b-menu-move-pending", "inbox-b-folder-delete-confirm"]
-        return [
-            DesignShot(name: "inbox-b-menu-root", prepare: {
-                await InboxFoldersShotFixtures.root()
-            }, size: NSSize(width: 1180, height: 640))
-        ] + names.map { name in
-            DesignShot(name: name, prepare: {
-                do {
-                    return menuColumn(try await InboxFolderMenuShotFixtures.content(name))
-                } catch {
-                    return DesignShotFixtures.failure(error)
-                }
-            }, size: NSSize(width: 260, height: 300))
-        }
+        listShots + approvalShots + rowShots + menusShots + editorShots
     }
 
     private static let root = InboxFolderRow(id: 1, kind: .root, title: "Inbox", icon: "", depth: 0, count: 9)
@@ -54,12 +31,6 @@ enum InboxBuilderBShotFixtures {
     }
 
     private static var fullTree: [InboxFolderRow] { [root, approvals, release(depth: 1, count: 2), blockers, team] }
-
-    private static func menuColumn(_ content: InboxFolderMenuContent) -> AnyView {
-        AnyView(InboxFolderMenu(content: content)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .detailBackground())
-    }
 
     // MARK: - Folder lists
 

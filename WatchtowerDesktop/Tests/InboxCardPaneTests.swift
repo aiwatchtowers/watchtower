@@ -611,6 +611,16 @@ final class InboxCardPaneTests: XCTestCase {
 
     // MARK: - A legacy list card (P6)
 
+    /// Idea finder's list holds the ideas awaiting a verdict under the
+    /// Inbox's own "Waiting for you", not the old "Needs your decision".
+    func testLegacyIdeasWaitUnderWaitingForYou() async throws {
+        let fx = try await following("desktop_kinds_track_and_idea")
+        await fx.vm.selectListEntry("ideas", byOwner: true)
+        XCTAssertEqual(fx.vm.legacyList, .ideas)
+        XCTAssertEqual(fx.vm.sections.first?.title, "Waiting for you")
+        XCTAssertFalse(fx.vm.sections.contains { $0.title == "Needs your decision" })
+    }
+
     /// Track my threads opens in the card pane as its list of tracks; a
     /// track opens inside it with "‹ Track my threads", which goes back.
     func testLegacyTracksCardShowsItsItems() async throws {

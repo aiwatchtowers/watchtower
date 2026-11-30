@@ -171,7 +171,7 @@ struct InboxLegacyListPane<EmptyList: View>: View {
 
     private static func icon(_ section: String) -> String {
         switch section {
-        case "Needs your decision": "hand.raised"
+        case "Waiting for you": "hand.raised"
         case "Today": "sun.max"
         default: "clock"
         }

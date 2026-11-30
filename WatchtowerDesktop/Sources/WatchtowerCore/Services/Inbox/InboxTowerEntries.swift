@@ -50,8 +50,9 @@ package enum InboxTowerEntries {
 
     /// A legacy entry's list (Track my threads, Idea finder, Messages): its
     /// items in the feed's order, grouped as the Mac groups them — ideas
-    /// awaiting a verdict under Needs your decision, the rest under Today and
-    /// Earlier by the client's day, and the Stopped fold of stopped tracks.
+    /// awaiting a verdict under Waiting for you (the list's own word for
+    /// what waits on the owner), the rest under Today and Earlier by the
+    /// client's day, and the Stopped fold of stopped tracks.
     package static func sections(
         _ list: InboxLegacyList,
         feed: Feed,
@@ -84,7 +85,7 @@ package enum InboxTowerEntries {
             }
         }
         var sections = [
-            InboxSection(title: TowerText.needsYourDecision, items: decisions),
+            InboxSection(title: TowerText.waitingForYou, items: decisions),
             InboxSection(title: TowerText.today, items: today),
             InboxSection(title: TowerText.earlier, items: earlier)
         ].filter { !$0.items.isEmpty }
