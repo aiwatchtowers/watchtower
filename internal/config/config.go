@@ -463,7 +463,7 @@ type HubConfig struct {
 type PrivacyConfig struct {
 	// PurgeRevokedData turns on the purge of an account's synced data after
 	// its access is revoked or its 30-day lease runs out (board #601). nil =
-	// absent = the build default (purge.Enabled); no SetDefault on purpose.
+	// absent = the default (purge.Enabled); no SetDefault on purpose.
 	PurgeRevokedData *bool `mapstructure:"purge_revoked_data"`
 }
 
