@@ -29,6 +29,17 @@ final class AgentActionCardDecisionTests: XCTestCase {
                        "a superseded button row offers no Retry")
     }
 
+    /// A failed propose_inbox_route offers no Retry (FOLDER-02, Go `Tool.NoRetry`): its error already says to ask Tune
+    /// again. An approved one whose apply never started still runs.
+    func testFailedRouteOffersNoRetry() {
+        let failed = action(tool: "propose_inbox_route", error: "the Inbox menu changed. Ask Tune to propose it again.")
+        XCTAssertFalse(failed.canRetry)
+        XCTAssertEqual(AgentActionCard.settledOffer(for: failed), .none)
+        XCTAssertEqual(AgentActionCard.settledRow(for: failed, services: wired, offersRetry: true, state: nil), .none)
+        XCTAssertEqual(AgentActionCard.settledOffer(for: action(tool: "propose_inbox_route", status: "approved", error: "")),
+                       .retry)
+    }
+
     /// Dismiss only on a session call whose outcome is unknown, the one row Go dismisses (ask #1549 Q1 = A); an ordinary
     /// failed row never offers it, and a dismissed call stops offering it.
     func testDismissOnlyOnUnknownOutcome() {

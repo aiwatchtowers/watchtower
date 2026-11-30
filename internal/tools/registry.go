@@ -164,6 +164,13 @@ type Tool struct {
 	// Like External it can never be granted execute trust and is never
 	// applied inline by a direct-apply session.
 	AlwaysAsk bool
+	// NoRetry marks a tool whose failed row is never run again: the
+	// proposal's args were computed against state that has since moved
+	// (propose_inbox_route's pinned revision, FOLDER-02), so a fresh
+	// proposal is the only way forward. The owner's Retry (inboxfeed
+	// RetryAction) refuses such a row and no card offers it; the tool's own
+	// Execute refuses Call.Retry, which covers `actions apply`.
+	NoRetry bool
 	// Surfaces lists the chat surfaces that may see the tool; empty = every
 	// surface.
 	Surfaces []string

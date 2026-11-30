@@ -90,6 +90,18 @@ final class InboxApprovalModelTests: XCTestCase {
         XCTAssertFalse(InboxApprovalModel(card: superseded, platform: .mac, grants: .all).canRetry)
     }
 
+    /// A failed propose_inbox_route offers no Retry on either platform (FOLDER-02: its pinned revision is stale, Tune
+    /// proposes it again); the tower refuses one too (Go `Tool.NoRetry`).
+    func testFailedRouteOffersNoRetry() throws {
+        let route = try Fix.approval {
+            $0.tool = "propose_inbox_route"
+            $0.status = "failed"
+            $0.error = "the Inbox menu changed. Ask Tune to propose it again."
+        }
+        XCTAssertFalse(InboxApprovalModel(card: route, platform: .mac, grants: .all).canRetry)
+        XCTAssertFalse(InboxApprovalModel(card: route, platform: .phone, grants: .all).canRetry)
+    }
+
     func testTargetRowFollowsTheMacMapping() throws {
         let now = try Fix.date("2026-11-16T12:00:00Z")
         func row(_ target: String, status: String = "approved", until: String = "") throws -> InboxApprovalModel.TargetRow {

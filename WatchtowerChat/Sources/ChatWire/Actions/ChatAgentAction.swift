@@ -133,8 +133,15 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// `Registry.Apply` accepts `approved` as well as `failed`, so an approve
     /// whose CLI process died before the claim is retriable, not a dead end —
     /// except a session-applied call, which Apply refuses outright (only the
-    /// chat session that proposed it runs it).
-    public var canRetry: Bool { !isSessionApplied && (status == "failed" || status == "approved") }
+    /// chat session that proposed it runs it). A failed row of a no-retry tool (`noRetryTools`) is never re-run.
+    public var canRetry: Bool {
+        guard !isSessionApplied else { return false }
+        return status == "approved" || (status == "failed" && !Self.noRetryTools.contains(tool))
+    }
+
+    /// Go `Tool.NoRetry`: a failed row is never run again, a fresh proposal is (propose_inbox_route, FOLDER-02:
+    /// its pinned folder-menu revision is stale once it failed). Its error ends with "Ask Tune to propose it again."
+    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an
     /// unknown outcome, which waits for the owner's Dismiss

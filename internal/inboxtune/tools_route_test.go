@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -184,13 +185,22 @@ func TestFolder02_RouteRunsOnlyOnApprove(t *testing.T) {
 		f.setRevision(t, rev+1)
 		row := f.approveApply(t, id)
 		require.Equal(t, "failed", row.Status)
+		first := row.Error
+		wantConflict := fmt.Sprintf("%s (revision %d, you had %d)", conflictCopy, rev+1, rev)
+		assert.Contains(t, first, wantConflict)
 		// The menu is back at the proposal's revision: only the refusal
-		// of a retry keeps the failed row from routing now.
+		// of a retry keeps the failed row from routing now. Pressed twice,
+		// the row keeps its own failure, the ask-again line once.
 		f.setRevision(t, rev)
-		row, err := f.reg.Apply(ctx, id)
-		require.NoError(t, err)
-		assert.Equal(t, "failed", row.Status)
-		assert.Contains(t, row.Error, "never retried")
+		for range 2 {
+			var err error
+			row, err = f.reg.Apply(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", row.Status)
+		}
+		assert.Equal(t, first, row.Error)
+		assert.True(t, strings.HasPrefix(row.Error, wantConflict), row.Error)
+		assert.Equal(t, 1, strings.Count(row.Error, askAgain), row.Error)
 		assert.Empty(t, f.routes(t))
 		assert.Equal(t, rev, f.revision(t))
 	})
@@ -215,6 +225,8 @@ func TestFolder02_ApprovedRouteRunsInProcess(t *testing.T) {
 	rev := f.revision(t)
 
 	t.Setenv("PATH", t.TempDir())
+	// The markers of cmd/actions.go's agentEnvMarkers (~line 486), under
+	// which `inbox folders route` refuses; cmd is not importable here.
 	for _, marker := range []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", tools.TerminalSessionEnv,
 		"WATCHTOWER_AUTOMATION_RUN_ID"} {
 		t.Setenv(marker, "1")
@@ -247,7 +259,7 @@ func TestInboxRouteAction_StaleRevision(t *testing.T) {
 	f.setRevision(t, 4)
 	row := f.approveApply(t, id)
 	assert.Equal(t, "failed", row.Status)
-	assert.Contains(t, row.Error, conflictCopy+" (revision 4, you had 3)")
+	assert.Equal(t, conflictCopy+" (revision 4, you had 3). "+askAgain, row.Error)
 	assert.Empty(t, f.routes(t))
 	assert.EqualValues(t, 4, f.revision(t))
 }
@@ -298,6 +310,7 @@ func TestInboxRoute_TrustCannotBeExecute(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, tools.AccessWrite, tl.Access)
 	assert.True(t, tl.AlwaysAsk)
+	assert.True(t, tl.NoRetry, "a failed route card offers no Retry")
 	assert.False(t, tl.External)
 	assert.Equal(t, []string{tools.SurfaceInboxTuning}, tl.Surfaces)
 	require.ErrorIs(t, f.reg.SetTrust(routeToolName, tools.SurfaceInboxTuning, tools.TrustExecute), tools.ErrAlwaysAsk)
@@ -318,7 +331,7 @@ func TestInboxRouteAction_FolderDeleted(t *testing.T) {
 
 	row := f.approveApply(t, id)
 	assert.Equal(t, "failed", row.Status)
-	assert.Equal(t, `the folder “Release” was deleted after this route was proposed; nothing was routed`, row.Error)
+	assert.Equal(t, `the folder “Release” was deleted after this route was proposed; nothing was routed. `+askAgain, row.Error)
 	assert.Empty(t, f.routes(t))
 	assert.Equal(t, rev, f.revision(t))
 }
@@ -335,7 +348,7 @@ func TestInboxRouteAction_AutomationDeleted(t *testing.T) {
 
 	row := f.approveApply(t, id)
 	assert.Equal(t, "failed", row.Status)
-	assert.Equal(t, `the automation “Standup digest” was deleted after this route was proposed; nothing was routed`, row.Error)
+	assert.Equal(t, `the automation “Standup digest” was deleted after this route was proposed; nothing was routed. `+askAgain, row.Error)
 	assert.Empty(t, f.routes(t))
 	assert.Equal(t, rev, f.revision(t))
 }
@@ -376,6 +389,8 @@ func TestInboxRouteAction_NewFolderUnderRevision(t *testing.T) {
 func TestInboxRoute_ProposalRefusals(t *testing.T) {
 	f := newRouteFixture(t)
 	f.automation(t, 1, "standup", "Standup digest")
+	f.automation(t, 3, "approvals", "Needs approval")
+	f.exec(t, `UPDATE automations SET origin = 'builtin', builtin_id = 'needs-approval' WHERE id = 3`)
 	release := f.folder(t, "Release")
 	approvals := f.approvalsFolder(t)
 	routed := f.mustPropose(t, routeTo(1, release))
@@ -389,6 +404,7 @@ func TestInboxRoute_ProposalRefusals(t *testing.T) {
 		{"unknown folder", routeTo(1, 999), "no folder 999"},
 		{"needs approval", routeTo(1, approvals), "Needs approval holds only its own approvals"},
 		{"already there", routeTo(1, release), "already goes to “Release”"},
+		{"needs approval built-in", routeTo(3, release), "Needs approval's automation stays in Needs approval"},
 		{"bad title", routeNew(1, "a\nb"), "a folder title is 1 to"},
 		{"title taken", routeNew(1, "release"), "a folder named “Release” already exists"},
 		{"pinned fields", fmt.Sprintf(`{"automation_id": 1, "folder_id": %d, "expect_revision": 99, "reason": "r"}`, release),
@@ -418,4 +434,74 @@ func TestInboxRoute_NotOnOtherSurfaces(t *testing.T) {
 	var ve *tools.ValidationError
 	require.ErrorAs(t, err, &ve)
 	assert.Contains(t, err.Error(), "not available on the main surface")
+}
+
+func (f *fixture) rootFolder(t *testing.T) int64 {
+	t.Helper()
+	var id int64
+	require.NoError(t, f.d.QueryRow(`SELECT id FROM inbox_folders WHERE kind = 'root'`).Scan(&id))
+	return id
+}
+
+// TestInboxRoute_EffectiveFolderRefused: an automation without a route row
+// already lands in the root, so a route to the root is refused; once routed
+// elsewhere the root is a real move, and its route folder is refused.
+func TestInboxRoute_EffectiveFolderRefused(t *testing.T) {
+	f := newRouteFixture(t)
+	f.automation(t, 1, "standup", "Standup digest")
+	root := f.rootFolder(t)
+	release := f.folder(t, "Release")
+
+	_, err := f.propose(t, routeTo(1, root))
+	var ve *tools.ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, err.Error(), "already goes to “Inbox”")
+
+	f.approveApply(t, f.mustPropose(t, routeTo(1, release)))
+	_, err = f.propose(t, routeTo(1, release))
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, err.Error(), "already goes to “Release”")
+	id := f.mustPropose(t, routeTo(1, root))
+	assert.Equal(t, "Inbox", f.storedArgs(t, id)["folder_path"])
+}
+
+// TestInboxRoute_PinsFolderPath: two folders of one title read apart on the
+// card: the stored path names each one's parents below the root.
+func TestInboxRoute_PinsFolderPath(t *testing.T) {
+	ctx := context.Background()
+	f := newRouteFixture(t)
+	f.automation(t, 1, "standup", "Standup digest")
+	store := inboxfolders.NewStore(f.d)
+	work := f.folder(t, "Work")
+	_, nested, err := store.Create(ctx, inboxfolders.CreateRequest{Title: "Release", ParentID: &work, ExpectRevision: f.revision(t)})
+	require.NoError(t, err)
+	top := f.folder(t, "Release")
+
+	args := f.storedArgs(t, f.mustPropose(t, routeTo(1, nested.ID)))
+	assert.Equal(t, "Work / Release", args["folder_path"])
+	assert.Equal(t, "Release", args["folder_title"])
+	args = f.storedArgs(t, f.mustPropose(t, routeTo(1, top)))
+	assert.Equal(t, "Release", args["folder_path"])
+	args = f.storedArgs(t, f.mustPropose(t, routeNew(1, "Digests")))
+	assert.Equal(t, "Digests", args["folder_path"])
+}
+
+// TestInboxRoute_NewFolderAtTheCapRefused: at MaxOwnerFolders owner folders
+// a new_folder_title proposal is refused when proposed, writing no row; a
+// route to an existing folder still proposes.
+func TestInboxRoute_NewFolderAtTheCapRefused(t *testing.T) {
+	f := newRouteFixture(t)
+	f.automation(t, 1, "standup", "Standup digest")
+	var last int64
+	for i := range inboxfolders.MaxOwnerFolders {
+		last = f.folder(t, fmt.Sprintf("Folder %d", i))
+	}
+	_, err := f.propose(t, routeNew(1, "One more"))
+	var ve *tools.ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, err.Error(), "the Inbox holds at most 100 folders")
+	var n int
+	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&n))
+	assert.Zero(t, n)
+	f.mustPropose(t, routeTo(1, last))
 }

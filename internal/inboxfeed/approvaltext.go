@@ -216,12 +216,18 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 
 // inboxRouteLines are a propose_inbox_route proposal's lines
 // (ActionSummaryLines.inboxRouteSummaryLines) from the args Go pinned when
-// it was proposed (internal/inboxtune): the folder, new or existing, the
-// automation and how many of its open cards move, and the reason.
+// it was proposed (internal/inboxtune): the folder, new or existing, by its
+// path ("Work / Release", so two folders of one title read apart; its
+// title on a row without one), the automation and how many of its open
+// cards move, and the reason.
 func inboxRouteLines(argOr func(string, string) string, nonEmpty func(string) (string, bool)) []string {
-	folder := "Folder · " + argOr("folder_title", "?")
+	where, ok := nonEmpty("folder_path")
+	if !ok {
+		where = argOr("folder_title", "?")
+	}
+	folder := "Folder · " + where
 	if _, ok := nonEmpty("new_folder_title"); ok {
-		folder = "New folder · " + argOr("folder_title", "?")
+		folder = "New folder · " + where
 	}
 	move := "Move “" + argOr("automation_name", "?") + "” here"
 	switch n := argOr("past_cards", "0"); n {

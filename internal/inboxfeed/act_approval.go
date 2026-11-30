@@ -160,6 +160,10 @@ func (r *ActionRefusal) Error() string { return string(r.Code) + ": " + r.Reason
 // reasonSessionOnly refuses a Retry of a session-applied call.
 const reasonSessionOnly = "it runs only in its chat on the Mac."
 
+// reasonNoRetry refuses a Retry of a failed row of a tools.Tool.NoRetry
+// tool (propose_inbox_route): only a fresh proposal moves it.
+const reasonNoRetry = "ask Tune to propose it again."
+
 // RetryAction is the one retry rule of an approval row for the owner,
 // shared by inbox.act's approval retry and the hub's chat_action_answer
 // retry (mobile Inbox spec §12.9): a failed or approved row is ready to run
@@ -167,7 +171,8 @@ const reasonSessionOnly = "it runs only in its chat on the Mac."
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row and a session-applied call are refused (*ActionRefusal). A missing
+// row, a session-applied call and a failed row of a NoRetry tool are
+// refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
 	row, err := d.GetAgentAction(id)
@@ -184,8 +189,12 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	if newer != 0 {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeChanged}
 	}
-	if t, known := reg.Get(row.Tool); known && t.AppliedBySession {
+	t, known := reg.Get(row.Tool)
+	if known && t.AppliedBySession {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
+	}
+	if known && t.NoRetry && row.Status == "failed" {
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonNoRetry}
 	}
 	switch row.Status {
 	case "approved", "failed":

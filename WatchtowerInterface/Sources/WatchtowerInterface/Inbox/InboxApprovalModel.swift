@@ -28,7 +28,7 @@ public struct InboxApprovalModel: Equatable, Sendable {
     /// the grant, "Open Draft — on your Mac" for a save_automation.
     public let approveNote: String?
     public let canReject: Bool
-    /// Retry of a failed row; never on a superseded one (the CLI refuses it).
+    /// Retry of a failed row; never on a superseded one (the CLI refuses it), nor on a no-retry tool's.
     public let canRetry: Bool
     public let canEdit: Bool
     /// "Edit on your Mac" on the phone for a proposal the Mac's Edit… changes.
@@ -55,11 +55,16 @@ public struct InboxApprovalModel: Equatable, Sendable {
         }
         canReject = pending && decidable
         canRetry = failed && mayDecide && card.approval?.superseded != true && decidable
+            && !Self.noRetryTools.contains(card.approval?.tool ?? "")
         let editable = card.approval?.editOnMac == true && pending
         canEdit = editable && platform == .mac
         editNote = editable && platform == .phone ? TowerText.editOnYourMac : nil
         targetRow = Self.targetRow(card.approval, status: status, now: now)
     }
+
+    /// Go `Tool.NoRetry` (ChatWire's `ChatAgentAction.noRetryTools`): a failed row of these tools offers no Retry
+    /// and the tower refuses one; the row's error says to ask Tune again (propose_inbox_route, FOLDER-02).
+    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
     public static func target(of card: Card) -> String? {

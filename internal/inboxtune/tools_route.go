@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -32,14 +33,23 @@ type routeInput struct {
 // routeArgs are the stored args: the input plus what Normalize pins when the
 // proposal is made, so the owner approves exactly this and Execute re-derives
 // nothing. ExpectRevision is the folder tree's revision the checks read;
-// PastCards, AutomationName and FolderTitle are the card's text.
+// AutomationName, FolderTitle and FolderPath (the folder's titles from below
+// the root down, "Work / Release", so two folders of one title read apart)
+// are the card's text, read from that same tree. PastCards is a snapshot
+// count for the card: the automation's open, unplaced cards when proposed;
+// the route moves whatever is unplaced when it is applied.
 type routeArgs struct {
 	routeInput
 	ExpectRevision int64  `json:"expect_revision"`
 	PastCards      int    `json:"past_cards"`
 	AutomationName string `json:"automation_name"`
 	FolderTitle    string `json:"folder_title"`
+	FolderPath     string `json:"folder_path"`
 }
+
+// askAgain ends a failed route's error: the card offers no Retry (a stale
+// proposal is never replayed), the Tune chat proposes it afresh.
+const askAgain = "Ask Tune to propose it again."
 
 // routeResult is an applied route: the folder and the tree's new revision.
 type routeResult struct {
@@ -76,6 +86,7 @@ func RouteTool() *tools.Tool {
 		InputSchema: routeSchema(),
 		Access:      tools.AccessWrite,
 		AlwaysAsk:   true,
+		NoRetry:     true,
 		Surfaces:    []string{tools.SurfaceInboxTuning},
 		// The checks that read the menu run once, in Normalize, against the
 		// same tree whose revision they pin.
@@ -142,14 +153,14 @@ func resolveRoute(ctx context.Context, d *db.DB, raw json.RawMessage) (routeArgs
 	}
 	a := routeArgs{routeInput: in, ExpectRevision: tree.Revision, AutomationName: name}
 	if in.FolderID != nil {
-		if a.FolderTitle, err = existingTarget(tree, *in.FolderID, in.AutomationID); err != nil {
+		if a.FolderTitle, a.FolderPath, err = existingTarget(tree, *in.FolderID, in.AutomationID); err != nil {
 			return routeArgs{}, err
 		}
 	} else {
 		if a.FolderTitle, err = newTarget(tree, in.NewFolderTitle); err != nil {
 			return routeArgs{}, err
 		}
-		a.NewFolderTitle = a.FolderTitle
+		a.NewFolderTitle, a.FolderPath = a.FolderTitle, a.FolderTitle
 	}
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM automation_outputs WHERE automation_id = ? AND kind = 'inbox'
 		AND folder_id IS NULL AND done_at IS NULL AND dismissed_at IS NULL`, in.AutomationID).Scan(&a.PastCards); err != nil {
@@ -173,37 +184,48 @@ func automationOf(ctx context.Context, d *db.DB, id int64) (name, builtinID stri
 	return name, builtinID, err
 }
 
-// existingTarget checks a route to folder id and returns its title.
-func existingTarget(tree inboxfolders.Tree, id, automationID int64) (string, error) {
-	for _, f := range tree.Folders {
-		if f.ID != id {
-			continue
-		}
-		if f.Kind == "approvals" {
-			return "", invalid("%v", inboxfolders.ErrApprovalsHoldsNothingElse)
-		}
-		for _, a := range f.AutomationIDs {
-			if a == automationID {
-				return "", invalid("automation %d already goes to “%s”", automationID, f.Title)
-			}
-		}
-		return f.Title, nil
+// existingTarget checks a route to folder id and returns its title and
+// path. The automation's effective folder is its route, the root without
+// one: a route to where its cards already go is refused.
+func existingTarget(tree inboxfolders.Tree, id, automationID int64) (title, path string, err error) {
+	target, ok := folderByID(tree, id)
+	if !ok {
+		return "", "", invalid("no folder %d", id)
 	}
-	return "", invalid("no folder %d", id)
+	if target.Kind == "approvals" {
+		return "", "", invalid("%v", inboxfolders.ErrApprovalsHoldsNothingElse)
+	}
+	current := rootOf(tree).ID
+	for _, f := range tree.Folders {
+		if slices.Contains(f.AutomationIDs, automationID) {
+			current = f.ID
+		}
+	}
+	path = folderPath(tree, target)
+	if current == id {
+		return "", "", invalid("automation %d already goes to “%s”", automationID, path)
+	}
+	return target.Title, path, nil
 }
 
-// newTarget checks a new root folder's title and returns it cleaned.
+// newTarget checks a new root folder against the same tree Route will
+// check (the folder cap, a sibling of the same title) and returns its
+// cleaned title.
 func newTarget(tree inboxfolders.Tree, raw string) (string, error) {
 	title, err := inboxfolders.CleanTitle(raw)
 	if err != nil {
 		return "", invalid("%v", err)
 	}
-	var root int64
+	owners := 0
 	for _, f := range tree.Folders {
-		if f.Kind == "root" {
-			root = f.ID
+		if f.Kind == "owner" {
+			owners++
 		}
 	}
+	if owners >= inboxfolders.MaxOwnerFolders {
+		return "", invalid("%v: route to an existing folder instead", inboxfolders.ErrTooMany)
+	}
+	root := rootOf(tree).ID
 	for _, f := range tree.Folders {
 		if f.ParentID != nil && *f.ParentID == root && strings.EqualFold(f.Title, title) {
 			return "", invalid("a folder named “%s” already exists: route to it with folder_id %d", f.Title, f.ID)
@@ -212,27 +234,88 @@ func newTarget(tree inboxfolders.Tree, raw string) (string, error) {
 	return title, nil
 }
 
-// executeRoute applies an approved route in this process. A retry of a
-// failed row is refused: its revision and text are what the owner saw
-// then, so a new proposal reads the menu again.
+func folderByID(tree inboxfolders.Tree, id int64) (inboxfolders.Folder, bool) {
+	for _, f := range tree.Folders {
+		if f.ID == id {
+			return f, true
+		}
+	}
+	return inboxfolders.Folder{}, false
+}
+
+func rootOf(tree inboxfolders.Tree) inboxfolders.Folder {
+	for _, f := range tree.Folders {
+		if f.Kind == "root" {
+			return f
+		}
+	}
+	return inboxfolders.Folder{}
+}
+
+// folderPath is f's titles from below the root down, joined by " / "; the
+// root is its own title.
+func folderPath(tree inboxfolders.Tree, f inboxfolders.Folder) string {
+	if f.Kind == "root" {
+		return f.Title
+	}
+	titles := []string{f.Title}
+	for f.ParentID != nil {
+		parent, ok := folderByID(tree, *f.ParentID)
+		if !ok || parent.Kind == "root" {
+			break
+		}
+		titles = append([]string{parent.Title}, titles...)
+		f = parent
+	}
+	return strings.Join(titles, " / ")
+}
+
+// executeRoute applies an approved route in this process. Every failure
+// ends with askAgain. A retry of a failed row (`actions apply`, an older
+// card) is refused with the row's own failure, kept as it was: its revision
+// and text are what the owner saw then, so only a new proposal routes.
 func executeRoute(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
 	if call.Retry {
-		return nil, errors.New("a failed route is never retried: ask the Tune chat to propose it again, " +
-			"so it reads the Inbox menu as it is now")
+		return nil, retryRefusal(d, call.ActionID)
 	}
 	var a routeArgs
 	if err := json.Unmarshal(call.Args, &a); err != nil {
 		return nil, fmt.Errorf("decoding %s args: %w", routeToolName, err)
 	}
 	if err := stillThere(ctx, d, a); err != nil {
-		return nil, err
+		return nil, withAskAgain(err.Error())
 	}
 	tree, f, created, err := inboxfolders.NewStore(d).Route(ctx, a.AutomationID, inboxfolders.RouteRequest{
 		FolderID: a.FolderID, NewTitle: a.NewFolderTitle, ExpectRevision: a.ExpectRevision})
 	if err != nil {
-		return nil, err
+		return nil, withAskAgain(err.Error())
 	}
 	return routeResult{Revision: tree.Revision, FolderID: f.ID, FolderTitle: f.Title, Created: created}, nil
+}
+
+// retryRefusal is a retried row's prior error (Apply carries it through its
+// claim), askAgain added once; repeated presses leave it as it is.
+func retryRefusal(d *db.DB, id int64) error {
+	row, err := d.GetAgentAction(id)
+	if err != nil {
+		return fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	prior := ""
+	if row != nil {
+		prior = row.Error
+	}
+	if prior == "" {
+		prior = "this route failed"
+	}
+	return withAskAgain(prior)
+}
+
+// withAskAgain is msg ending with askAgain, never twice.
+func withAskAgain(msg string) error {
+	if strings.HasSuffix(msg, askAgain) {
+		return errors.New(msg)
+	}
+	return errors.New(strings.TrimRight(msg, ". ") + ". " + askAgain)
 }
 
 // stillThere names what was deleted since the proposal: the automation or
@@ -258,7 +341,11 @@ func stillThere(ctx context.Context, d *db.DB, a routeArgs) error {
 		return fmt.Errorf("reading folder %d: %w", *a.FolderID, err)
 	}
 	if !ok {
-		return fmt.Errorf("the folder “%s” was deleted after this route was proposed; nothing was routed", a.FolderTitle)
+		name := a.FolderPath
+		if name == "" {
+			name = a.FolderTitle
+		}
+		return fmt.Errorf("the folder “%s” was deleted after this route was proposed; nothing was routed", name)
 	}
 	return nil
 }
