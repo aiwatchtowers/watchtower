@@ -263,3 +263,22 @@ enum WizardPasteboard {
         NSPasteboard.general.setString(text, forType: .string)
     }
 }
+
+/// **Save…** for the IT profile (Publish, Invite): places the made
+/// `.mobileconfig` through a save panel. Returns the problem line, or nil
+/// (saved, or the panel cancelled).
+enum WizardProfileFile {
+    @MainActor
+    static func save(_ data: Data?, fileName: String) -> String? {
+        guard let data else { return CompanySetupWizardModel.profileFailed }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = fileName
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            try data.write(to: url, options: .atomic)
+            return nil
+        } catch {
+            return CompanySetupWizardModel.profileSaveFailed(error.localizedDescription)
+        }
+    }
+}

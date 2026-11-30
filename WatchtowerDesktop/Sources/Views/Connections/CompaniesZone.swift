@@ -11,6 +11,8 @@ struct CompaniesZoneActions {
     var connectAll: (String) -> Void = { _ in }
     var connectRest: (String) -> Void = { _ in }
     var relogin: (String, [CompanyVendor]) -> Void = { _, _ in }
+    /// **Invite colleagues**: the company's Invite page.
+    var invite: (String) -> Void = { _ in }
     /// Cancel on a card's waiting sign-in: **Stop** of the hidden chain.
     var stopChain: () -> Void = {}
     var submitCode: () -> Void = {}
@@ -121,9 +123,11 @@ struct CompaniesZone: View {
             case .connectAll: actions.connectAll(slug)
             case .connectRest: actions.connectRest(slug)
             case .relogin(let vendors): actions.relogin(slug, vendors)
+            case .invite: actions.invite(slug)
             }
         }
-        .disabled(flowBusy)
+        // Invite only reads: a running connect flow never blocks it.
+        .disabled(flowBusy && action != .invite)
         if action.isProminent {
             button.buttonStyle(.kitPrimary)
         } else {

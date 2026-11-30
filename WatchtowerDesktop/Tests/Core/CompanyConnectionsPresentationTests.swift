@@ -87,7 +87,7 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertEqual(card.line, "3 of 5 services connected")
         XCTAssertEqual(card.missingLine, "Not connected: Gmail and Calendar, Linear")
         XCTAssertNil(card.problemLine)
-        XCTAssertEqual(card.actions, [.connectRest])
+        XCTAssertEqual(card.actions, [.connectRest, .invite])
         XCTAssertEqual(CompanyCard.Action.connectRest.title, "Connect the rest")
         XCTAssertFalse(card.managed)
         XCTAssertEqual(zone(companies: [acme], accounts: accounts).actions, [.setUpForCompany, .connectWithCode])
@@ -101,12 +101,12 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertEqual(status.action, .connect)
         XCTAssertEqual(RowStatus.Action.connect.title, "Connect")
 
-        // Every vendor connected: no missing line, no button.
+        // Every vendor connected: no missing line, no connect button.
         let all = CompanyVendor.allCases.enumerated().map { account($0.element, $0.offset, "x", slug: "acme") }
         let full = zone(companies: [acme], accounts: all).body.cards[0]
         XCTAssertEqual(full.line, "5 of 5 services connected")
         XCTAssertNil(full.missingLine)
-        XCTAssertEqual(full.actions, [])
+        XCTAssertEqual(full.actions, [.invite], "Invite colleagues stays when everything is connected")
         // Connected means an ok account, as `company inspect` counts it: a revoked or rejected one is not.
         let broken = [account(.linear, 1, "Acme", slug: "acme", status: "revoked"),
                       account(.google, 2, "x", slug: "acme", status: "error", error: "invalid_client")]
@@ -161,6 +161,25 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertEqual(loading.actions, [])
     }
 
+    /// **Invite colleagues** (#2184) on every stored card, the MDM-forced one
+    /// included, last and never prominent; a personal bundle has no card.
+    func testEveryCardInvites() {
+        let forced = CompanyRef(slug: "acme-mdm", name: "Acme", forced: true, vendors: acme.vendors)
+        let other = CompanyRef(slug: "aaa", name: "AAA", vendors: [.linear: ""])
+        let replaced = account(.google, 1, "alice@example.com", slug: "acme", status: "error", error: "company_changed_app")
+        let all = CompanyVendor.allCases.enumerated().map { account($0.element, $0.offset + 10, "x", slug: "aaa") }
+        let cards = zone(companies: [acme, forced, other], accounts: [replaced] + all).body.cards
+        XCTAssertEqual(cards.count, 3)
+        for card in cards {
+            XCTAssertEqual(card.actions.last, .invite, card.slug)
+            XCTAssertEqual(card.actions.filter { $0 == .invite }.count, 1, card.slug)
+        }
+        XCTAssertEqual(CompanyCard.Action.invite.title, "Invite colleagues")
+        XCTAssertFalse(CompanyCard.Action.invite.isProminent)
+        let personal = CompanyRef(slug: "me", name: "Me", personal: true, vendors: [.linear: ""])
+        XCTAssertFalse(zone(companies: [personal]).body.cards.contains { $0.slug == "me" }, "a personal bundle has no card")
+    }
+
     func testMDMCompanyIsProminent() {
         let forced = CompanyRef(slug: "acme-mdm", name: "Acme", forced: true, vendors: acme.vendors)
         let other = CompanyRef(slug: "aaa", name: "AAA", vendors: [.linear: ""])
@@ -170,14 +189,14 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertTrue(card.managed)
         XCTAssertEqual(card.line, "Set up by your organization · nothing connected yet")
         XCTAssertNil(card.missingLine)
-        XCTAssertEqual(card.actions, [.connectAll])
+        XCTAssertEqual(card.actions, [.connectAll, .invite])
         XCTAssertTrue(CompanyCard.Action.connectAll.isProminent)
         XCTAssertEqual(CompanyCard.Action.connectAll.title, "Connect all")
         XCTAssertFalse(CompanyCard.Action.connectRest.isProminent)
         // Once something is connected it reads like any card, still managed.
         let some = zone(companies: [forced], accounts: [account(.slack, 1, "acme", slug: "acme-mdm")]).body.cards[0]
         XCTAssertEqual(some.line, "1 of 5 services connected")
-        XCTAssertEqual(some.actions, [.connectRest])
+        XCTAssertEqual(some.actions, [.connectRest, .invite])
         XCTAssertTrue(some.managed)
     }
 
@@ -211,7 +230,7 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         // Its company's card names it, with the Re-login of the changed vendors.
         let card = zone(companies: [acme], accounts: [a]).body.cards[0]
         XCTAssertEqual(card.problemLine, "Google: Re-login needed — Acme changed its app")
-        XCTAssertEqual(card.actions, [.relogin([.google]), .connectRest])
+        XCTAssertEqual(card.actions, [.relogin([.google]), .connectRest, .invite])
         XCTAssertFalse(card.missingLine?.contains("Gmail") ?? true, "a Replace's vendor is not also Not connected")
         XCTAssertEqual(CompanyCard.Action.relogin([.google]).title, "Re-login")
         let atl = account(.atlassian, 2, "acme.atlassian.net", slug: "acme", status: "error", error: "company_changed_app")

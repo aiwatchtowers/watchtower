@@ -6,7 +6,8 @@ private typealias Model = CompanySetupWizardModel
 
 /// **Publish** (company screens spec §2.10): the company name and the
 /// summary, the token when Slack's is gone, the run's marks, and the done
-/// state with the link, the code, the profile for IT and the IT guide.
+/// state with the invitation, the link, the code, the profile for IT and
+/// the IT guide.
 struct CompanySetupPublishStep: View {
     @Bindable var model: CompanySetupWizardModel
     @Environment(\.openURL) private var openURL
@@ -83,6 +84,8 @@ struct CompanySetupPublishStep: View {
         let company = model.publishName
         WizardNotice(icon: "checkmark.circle.fill", tone: Tone.success, title: Model.publishedTitle(company),
                      text: published.onSlackPage ? Model.publishedBody : Model.publishedNoSlack)
+        // The same text the company's Invite page shows (`company.Invitation`); none from an older CLI.
+        if !published.invitation.isEmpty { CompanyInvitationBlock(text: published.invitation, prominent: false) }
         VStack(alignment: .leading, spacing: Spacing.medium) {
             WizardValueRow(label: Model.linkLabel, value: published.link, button: Model.copyTitle) {
                 WizardPasteboard.copy(published.link)
@@ -91,7 +94,7 @@ struct CompanySetupPublishStep: View {
                 WizardPasteboard.copy(published.code)
             }
             WizardValueRow(label: Model.profileLabel, value: Model.profileFileName(company), button: Model.saveProfile) {
-                Task { await saveProfile(fileName: Model.profileFileName(company)) }
+                Task { profileProblem = WizardProfileFile.save(await model.profile(), fileName: Model.profileFileName(company)) }
             }
         }
         .padding(Spacing.medium)
@@ -100,22 +103,5 @@ struct CompanySetupPublishStep: View {
         if let left = model.publishDraftLeft { WizardProblem(text: left) }
         if let profileProblem { WizardProblem(text: profileProblem) }
         Button(ManagedPolicyHelp.label) { openURL(ManagedPolicyHelp.itGuideURL) }.buttonStyle(.kitQuiet)
-    }
-
-    /// **Save…**: `company profile` makes the file; a save panel places it.
-    private func saveProfile(fileName: String) async {
-        profileProblem = nil
-        guard let data = await model.profile() else {
-            profileProblem = Model.profileFailed
-            return
-        }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = fileName
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            profileProblem = Model.profileSaveFailed(error.localizedDescription)
-        }
     }
 }

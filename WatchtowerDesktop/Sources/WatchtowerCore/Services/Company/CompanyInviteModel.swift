@@ -1,0 +1,133 @@
+import Foundation
+import Observation
+
+/// The **Invite** page of a stored company (company connections fixes spec
+/// §1, #2184): what an admin sends colleagues — Go's invitation text, the
+/// connect link and code — read by `company share --slug S --json`, and
+/// the IT profile made by `company profile --slug S` (as Publish does).
+/// On `AppState`, so the page in the Connections detail area survives a
+/// redraw; each open reads again.
+///
+/// Writers: none. Both verbs only read the stored bundle; nothing here
+/// writes a file, a row or a lock.
+///
+/// Failures: no such slug, a damaged file, the CLI missing or an
+/// unreadable answer is `.failed` with the CLI's line, and **Try again**
+/// (`retry`) reads again. Two reads racing (re-opened on another card):
+/// the last one started wins.
+@MainActor
+@Observable
+package final class CompanyInviteModel {
+    package enum State: Equatable, Sendable {
+        case loading
+        case ready(CompanyShare)
+        case failed(String)
+    }
+
+    package private(set) var state: State = .loading
+    /// The company the page was opened for.
+    package private(set) var slug = ""
+
+    @ObservationIgnored private let makeStreamer: @MainActor () -> (any CLILineStreaming)?
+    @ObservationIgnored private var generation = 0
+
+    package init(makeStreamer: @escaping @MainActor () -> (any CLILineStreaming)?) {
+        self.makeStreamer = makeStreamer
+    }
+
+    /// A model held in `state`, for the design shots: it runs no CLI.
+    package static func preview(_ state: State, slug: String = "acme") -> CompanyInviteModel {
+        let model = CompanyInviteModel { nil }
+        model.slug = slug
+        model.state = state
+        return model
+    }
+
+    // MARK: Reading
+
+    /// Reads `slug`'s invitation; a newer call's answer wins.
+    package func load(slug: String) async {
+        generation += 1
+        let mine = generation
+        self.slug = slug
+        state = .loading
+        let answer = await read(["company", "share", "--slug", slug, "--json"])
+        guard mine == generation else { return }
+        switch answer {
+        case .failure(let line): state = .failed(line.message)
+        case .success(let lines):
+            guard let last = lines.last(where: { $0.hasPrefix("{") }),
+                  let share = try? JSONDecoder().decode(CompanyShare.self, from: Data(last.utf8))
+            else {
+                state = .failed(Self.noAnswer)
+                return
+            }
+            state = .ready(share)
+        }
+    }
+
+    /// **Try again** after a failed read.
+    package func retry() async {
+        await load(slug: slug)
+    }
+
+    /// The `.mobileconfig` for IT (`company profile --slug`); nil before a
+    /// read landed or when it could not be made.
+    package func profile() async -> Data? {
+        guard case .ready(let share) = state else { return nil }
+        guard case .success(let lines) = await read(["company", "profile", "--slug", share.slug]), !lines.isEmpty
+        else { return nil }
+        return Data(lines.map { $0 + "\n" }.joined().utf8)
+    }
+
+    // MARK: Words
+
+    /// The company's name once read.
+    private var company: String? {
+        if case .ready(let share) = state { return share.company }
+        return nil
+    }
+
+    package var title: String {
+        company.map { "Invite colleagues to \($0)" } ?? "Invite colleagues"
+    }
+
+    package var caption: String {
+        let apps = company.map { "\($0)'s apps" } ?? "your company's apps"
+        return "Send this to colleagues in Slack or by mail. Anyone with it connects \(apps); it holds no one's sign-in."
+    }
+
+    package var profileFileName: String {
+        CompanySetupWizardModel.profileFileName(company ?? slug)
+    }
+
+    package static let loadingLine = "Reading the company's invitation…"
+    package static let invitationLabel = "Invitation"
+    package static let copyInvitation = "Copy invitation"
+    package static let noAnswer = "watchtower gave no readable answer"
+
+    // MARK: The CLI
+
+    private struct Failure: Error {
+        let message: String
+    }
+
+    /// Every stdout line of one run, or why it failed (the CLI's stderr line).
+    private func read(_ args: [String]) async -> Result<[String], Failure> {
+        guard let streamer = makeStreamer() else {
+            return .failure(Failure(message: CLIRunnerError.binaryNotFound.localizedDescription))
+        }
+        var lines: [String] = []
+        do {
+            for try await line in streamer.lines(args: args, stdin: nil) {
+                lines.append(line.trimmingCharacters(in: .whitespaces))
+            }
+        } catch let CLIRunnerError.nonZeroExit(_, stderr) {
+            let text = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(Failure(message: text.isEmpty ? Self.noAnswer : text))
+        } catch {
+            return .failure(Failure(message: error.localizedDescription))
+        }
+        return .success(lines)
+    }
+}

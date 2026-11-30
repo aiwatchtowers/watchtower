@@ -37,6 +37,8 @@ enum ConnectionService: String, CaseIterable, Identifiable {
     case slack, google, email, calendar, jira, linear, quickConnections
     /// Not a service: the company setup wizard's page in the detail area (company screens spec §2.2).
     case companySetup
+    /// Not a service: a stored company's Invite page (#2184); the company is `AppState.companyInvite`'s slug.
+    case companyInvite
     var id: String { rawValue }
 
     var label: String {
@@ -49,6 +51,7 @@ enum ConnectionService: String, CaseIterable, Identifiable {
         case .linear: "Linear"
         case .quickConnections: "Quick Connections"
         case .companySetup: "Set up for my company"
+        case .companyInvite: "Invite colleagues"
         }
     }
 
@@ -62,6 +65,7 @@ enum ConnectionService: String, CaseIterable, Identifiable {
         case .linear: "line.3.horizontal.decrease.circle"
         case .quickConnections: "bolt.horizontal.circle"
         case .companySetup: "building.2"
+        case .companyInvite: "person.badge.plus"
         }
     }
 }
