@@ -17,6 +17,8 @@ enum TypeScale {
     static let capsHeader = Font.caption2.weight(.semibold)
     /// A tab root's section header (three tabs spec §4): 20 pt bold, sentence case.
     static let titleHeader = Font.title3.weight(.bold)
+    /// The count pill after a tab root's section header: 13 pt bold.
+    static let titleBadge = Font.footnote.weight(.bold)
     /// A board lane's title (mockup 5's `.lane`), sentence case.
     static let laneHeader = Font.footnote.weight(.semibold)
     /// A flat row's title, a card's body text.

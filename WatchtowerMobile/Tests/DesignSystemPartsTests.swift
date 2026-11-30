@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
@@ -228,6 +229,23 @@ extension DesignSystemTests {
         XCTAssertEqual(SectionHeader.displayText("Waiting for you", style: .title), "Waiting for you", "a tab root's header, not uppercased")
         XCTAssertEqual(SectionHeader.insets.leading, Spacing.small, "the page pads 16; the header adds the mockup's 4")
         XCTAssertEqual(SectionHeader.spokenLabel("In progress", count: 2), "In progress, 2")
+    }
+
+    /// The `.title` header's count pill: its digits reach WCAG's 4.5:1 on the waiting tone's fill, light and dark.
+    func testTheTitleCountIsReadableOnTheWaitingTone() {
+        func luminance(_ color: UIColor) -> CGFloat {
+            var rgba: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            color.getRed(&rgba.0, green: &rgba.1, blue: &rgba.2, alpha: &rgba.3)
+            func linear(_ c: CGFloat) -> CGFloat { c <= 0.039_28 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(rgba.0) + 0.7152 * linear(rgba.1) + 0.0722 * linear(rgba.2)
+        }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let fill = luminance(UIColor(PhoneTone.waitingForYou.color).resolvedColor(with: traits))
+            let ink = luminance(UIColor(SectionHeader.titleBadgeInk).resolvedColor(with: traits))
+            let ratio = (max(fill, ink) + 0.05) / (min(fill, ink) + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(style == .light ? "light" : "dark"): \(ratio)")
+        }
     }
 
     /// Dimming, pending and pressed are named phone values.

@@ -62,5 +62,6 @@ final class TabRootTests: XCTestCase {
         XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 2 }, "Settings pushed")
         XCTAssertTrue(host.pump { host.navigationController?.isNavigationBarHidden == false }, "a pushed screen keeps its bar")
         XCTAssertEqual(host.navigationController?.topViewController?.navigationItem.largeTitleDisplayMode, .never, "an inline title")
+        XCTAssertEqual(host.navigationController?.topViewController?.navigationItem.title, "Settings", "the pushed screen's title")
     }
 }

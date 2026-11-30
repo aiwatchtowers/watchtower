@@ -15,8 +15,9 @@ extension View {
 }
 
 /// A tab root's first row (three tabs spec §4, mockup Headers): the hub switcher chip on the left, the freshness line
-/// next to it where the tab shows one, and at most one action on the right. The freshness line goes under the chip
-/// when the row is too narrow for both.
+/// next to it where the tab shows one, and at most one action on the right. When that does not fit on one line (a
+/// narrow screen, large text, a long hub name), the capsule and the action keep the first line and the questions on
+/// other hubs and the freshness line each take a full-width line under them, wrapping rather than truncating.
 ///
 ///     TabHeaderRow(now: context.date, showsFreshness: true)
 ///     TabHeaderRow(now: now, showsFreshness: false) { newChatButton }
@@ -36,18 +37,20 @@ struct TabHeaderRow<Trailing: View>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
+            // Everything at its full width on one line, or the next layout.
             HStack(spacing: Spacing.regular) {
-                HubSwitcherChip(now: now)
+                HubSwitcherChip(now: now).fixedSize(horizontal: true, vertical: false)
                 freshness.fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: Spacing.regular)
                 trailing
             }
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
                 HStack(spacing: Spacing.regular) {
-                    HubSwitcherChip(now: now)
+                    HubSwitcherChip(now: now, part: .capsule)
                     Spacer(minLength: Spacing.regular)
                     trailing
                 }
+                HubSwitcherChip(now: now, part: .asks)
                 freshness
             }
         }

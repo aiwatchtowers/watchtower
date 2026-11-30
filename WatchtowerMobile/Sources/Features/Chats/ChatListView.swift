@@ -128,6 +128,8 @@ struct ChatsTabView: View {
             }
         }
         .macsList()
+        // The search field is a row: a scroll puts the keyboard away, as the board's does.
+        .scrollDismissesKeyboard(.immediately)
         .listSectionSpacing(0)
         .environment(\.defaultMinListRowHeight, 0)
         .task(id: query) {

@@ -172,8 +172,9 @@ struct CardRowDivider: View {
 /// - `lane` (mockup 5's board lanes): bold sentence case in primary, the
 ///   count right after it in secondary ("In progress  2").
 /// - `title` (three tabs mockup Headers): a tab root's header, 20 pt bold
-///   sentence case in primary, the count right after it — a badge in the
-///   tone, or secondary digits when the tone is `.secondary`.
+///   sentence case in primary, the count right after it — a 13 pt pill in
+///   the tone with black digits, or secondary digits when the tone is
+///   `.secondary`.
 ///
 /// The page pads its content 16; the header adds the mockups' 4 on the
 /// sides (`insets`), 16 above and 8 below. In a system `List`, keep the
@@ -221,7 +222,7 @@ struct SectionHeader: View {
             }
             if let count {
                 if style == .title, tone != .secondary {
-                    CountBadge(count: count, tone: tone)
+                    titleBadge(count)
                 } else {
                     Text("\(count)").monospacedDigit().fontWeight(.medium).foregroundStyle(.secondary)
                 }
@@ -237,6 +238,22 @@ struct SectionHeader: View {
         .accessibilityLabel(Self.spokenLabel(text, count: count))
         .accessibilityAddTraits(.isHeader)
     }
+
+    /// The `.title` count as the mockup's pill (13 pt bold) in the tone. Black digits: white on system orange is
+    /// about 2.2:1 (light, #FF9500) and 2.1:1 (dark, #FF9F0A), black is 9.5:1 and 10.2:1 (WCAG relative luminance),
+    /// over the 4.5:1 a small number needs.
+    private func titleBadge(_ count: Int) -> some View {
+        Text("\(count)")
+            .font(TypeScale.titleBadge)
+            .monospacedDigit()
+            .foregroundStyle(Self.titleBadgeInk)
+            .padding(.horizontal, Spacing.compact)
+            .padding(.vertical, Spacing.tight)
+            .background(tone.color, in: Capsule())
+    }
+
+    /// The `.title` count's digits over a tone fill.
+    static let titleBadgeInk = Color.black
 
     private var font: Font {
         switch style {
