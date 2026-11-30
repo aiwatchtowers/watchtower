@@ -8,7 +8,7 @@ import Observation
 /// The app writes nothing on its own: the pasteboard only on Copy Report /
 /// Copy Link, a file only on Save, the browser only on Open GitHub Issue.
 @MainActor @Observable
-package final class ReportProblemModel {
+package final class ReportProblemModel: Identifiable {
     package enum Phase: Equatable {
         case collecting
         case ready(DiagnosticsAnswer)
@@ -51,26 +51,39 @@ package final class ReportProblemModel {
     /// What the last Open said; a save failure's notice gives way back to it.
     private var openNotice: Notice = .none
 
+    /// The main window the sheet is presented on (with File → New Window
+    /// there can be several): the one `AppState.reportProblem()` fronted, or
+    /// the window it opened, which claims the sheet when it appears. Nil
+    /// until then. Only that window's host presents the sheet.
+    package var presentingWindow: ObjectIdentifier?
+
     /// The running diagnostics collection, nil when none runs.
     @ObservationIgnored package private(set) var collection: Task<Void, Never>?
 
-    @ObservationIgnored private let runner: any CLIRunnerProtocol
+    /// Evaluated on every collection (the first and each Retry), inside the
+    /// collection's task and off the main actor (a cold CLI lookup checks
+    /// files), so a CLI installed after a "missing" failure is found by Retry.
+    @ObservationIgnored private let runner: @Sendable () -> any CLIRunnerProtocol
     @ObservationIgnored private let appVersion: String
     @ObservationIgnored private let macOS: String
-    @ObservationIgnored private let iPhoneOn: Bool
-    @ObservationIgnored private let isCorp: Bool
+    /// `--iphone on|off`, read on every collection: a Retry after the hub
+    /// reported its status sends the current answer.
+    @ObservationIgnored private let iPhoneOn: () -> Bool
+    /// A corporate build: Save Diagnostics… only, no GitHub, no Discussions.
+    @ObservationIgnored package let isCorp: Bool
     @ObservationIgnored private let openURL: (URL) -> Bool
-    @ObservationIgnored private let writePasteboard: (String) -> Void
+    /// True when the pasteboard took the text.
+    @ObservationIgnored private let writePasteboard: (String) -> Bool
     @ObservationIgnored private let writeFile: (String, URL) throws -> Void
 
     package init(
-        runner: any CLIRunnerProtocol,
+        runner: @autoclosure @escaping @Sendable () -> any CLIRunnerProtocol,
         appVersion: String,
         macOS: String,
-        iPhoneOn: Bool,
+        iPhoneOn: @autoclosure @escaping () -> Bool,
         isCorp: Bool,
         openURL: @escaping (URL) -> Bool,
-        writePasteboard: @escaping (String) -> Void,
+        writePasteboard: @escaping (String) -> Bool,
         writeFile: @escaping (String, URL) throws -> Void = ReportProblemModel.writeAtomically
     ) {
         self.runner = runner
@@ -106,6 +119,31 @@ package final class ReportProblemModel {
 
     /// Save Diagnostics…: in every state but collecting.
     package var canSave: Bool { !isCollecting }
+
+    /// Copy Report: whenever the diagnostics are in (the button shows only
+    /// after an Open offered it).
+    package var canCopyReport: Bool { !isCollecting }
+
+    /// Copy Link: the link needs what Open needs, so clearing the text after
+    /// a failed Open disables it.
+    package var canCopyLink: Bool { canOpen }
+
+    /// "Describe the problem to continue." under the field: the diagnostics
+    /// are in but Open waits for text. A corporate build has no Open.
+    package var showsFieldRequired: Bool {
+        !isCorp && !isCollecting && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Save Diagnostics…'s suggested name, `watchtower-diagnostics-<yyyy-MM-dd>.txt`
+    /// on the owner's calendar day.
+    package nonisolated static func saveFileName(on date: Date, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return "watchtower-diagnostics-\(formatter.string(from: date)).txt"
+    }
 
     /// The diagnostics block exactly as it will be sent.
     package var diagnosticsText: String {
@@ -166,15 +204,13 @@ package final class ReportProblemModel {
     }
 
     package func copyReport() {
-        guard !isCollecting else { return }
-        writePasteboard(report)
-        notice = .copied(.report)
+        guard canCopyReport else { return }
+        copied(.report, wrote: writePasteboard(report))
     }
 
     package func copyLink() {
-        guard canOpen else { return }
-        writePasteboard(makeLink().url.absoluteString)
-        notice = .copied(.link)
+        guard canCopyLink else { return }
+        copied(.link, wrote: writePasteboard(makeLink().url.absoluteString))
     }
 
     /// A successful save only takes back its own failure notice, returning to
@@ -198,8 +234,19 @@ package final class ReportProblemModel {
 
     // MARK: - Private
 
+    /// "Copied" only when the pasteboard took the text; a failed write drops
+    /// an earlier "copied" back to what the last Open said and leaves any
+    /// other notice (a save failure) as it is.
+    private func copied(_ kind: CopiedKind, wrote: Bool) {
+        if wrote {
+            notice = .copied(kind)
+        } else if case .copied = notice {
+            notice = openNotice
+        }
+    }
+
     private var arguments: [String] {
-        ["diagnostics", "--json", "--app-version", appVersion, "--iphone", iPhoneOn ? "on" : "off"]
+        ["diagnostics", "--json", "--app-version", appVersion, "--iphone", iPhoneOn() ? "on" : "off"]
     }
 
     private func makeLink() -> (url: URL, shortened: Bool) {
@@ -208,9 +255,12 @@ package final class ReportProblemModel {
 
     private func collect() {
         phase = .collecting
-        let runner = runner
+        let resolve = runner
         let args = arguments
         collection = Task { [weak self] in
+            let runner = await Self.resolve(resolve)
+            // Closed during the lookup: never launch the CLI.
+            guard !Task.isCancelled else { return }
             let result = await Self.run(runner, args: args)
             // A cancelled run (the sheet closed) changes nothing, even when
             // the runner still answers.
@@ -218,6 +268,11 @@ package final class ReportProblemModel {
             self.phase = result
             self.collection = nil
         }
+    }
+
+    /// Runs the lookup on the cooperative pool, not the main actor.
+    nonisolated private static func resolve(_ make: @Sendable () -> any CLIRunnerProtocol) async -> any CLIRunnerProtocol {
+        make()
     }
 
     private static func run(_ runner: any CLIRunnerProtocol, args: [String]) async -> Phase {
