@@ -124,7 +124,7 @@ package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
     /// Go's last fallback (`purge.Enabled`, origin `default`): off in every
     /// build (owner decision 2026-11-23). The shared fixture
     /// `internal/purge/testdata/default_cases.json` pins both sides.
-    package static let buildDefault = false
+    package static let defaultValue = false
 
     /// The Privacy switch's title (spec §8).
     package static let switchTitle = "Delete an account's data when its access ends"
@@ -138,7 +138,7 @@ package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
     package static func shownValue(
         policy: Bool?, setting: Bool?, status: Self? // swiftlint:disable:this discouraged_optional_boolean
     ) -> Bool {
-        policy ?? setting ?? status?.enabled ?? buildDefault
+        policy ?? setting ?? status?.enabled ?? defaultValue
     }
 
     /// The origin of the value `shownValue` picks, from the same inputs: a

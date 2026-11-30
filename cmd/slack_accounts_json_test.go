@@ -214,6 +214,36 @@ func TestSlackAccountsJSON_SharedAppByClientIDOnly(t *testing.T) {
 	}
 }
 
+// A row tied to a company on the retired shared id (corp 0.29.x installs
+// whose bridge tied them, ask #1644) is that company's app and re-logs in
+// with connect; an untied row on the same id is still shared and moves.
+func TestSlackAccountsJSON_CompanyTiedRetiredIDConnects(t *testing.T) {
+	setSlackBuild(t, "", "", jsonSharedID)
+	configPath, ids := slackAccountsWorkspace(t, jsonSharedID, jsonSharedID)
+	cfg, err := config.Load(configPath)
+	require.NoError(t, err)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	require.NoError(t, database.SetAccountCompany("slack", ids[0], "acme"))
+	database.Close()
+
+	accounts := jsonAccounts(t, runSlackAccountsJSON(t, configPath))
+	require.Len(t, accounts, 2)
+	byID := map[float64]map[string]any{}
+	for _, a := range accounts {
+		byID[a["id"].(float64)] = a
+	}
+	tied, untied := byID[float64(ids[0])], byID[float64(ids[1])]
+	require.NotNil(t, tied)
+	require.NotNil(t, untied)
+	assert.Equal(t, jsonSharedID, tied["client_id"])
+	assert.Equal(t, false, tied["shared_app"], "a company-tied row is the company's app")
+	assert.Equal(t, "connect", tied["relogin"])
+	assert.Equal(t, jsonSharedID, untied["client_id"])
+	assert.Equal(t, true, untied["shared_app"], "an untied row on the retired id is still shared")
+	assert.Equal(t, "move", untied["relogin"])
+}
+
 // `slack accounts` runs the A17 backfill before listing.
 func TestSlackAccountsJSON_BackfillsEmptyClientIDs(t *testing.T) {
 	setSlackBuild(t, jsonSharedID, "test-secret", jsonSharedID)

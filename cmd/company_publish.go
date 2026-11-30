@@ -216,12 +216,11 @@ func refusedPublish(reason, msg string) companyPublishResult {
 // bundle's write gives the draft its old name back. A name another company
 // holds (its file, the forced bundle, a once-forced pin, a personal
 // project) is refused as name_taken; a rename of the company the forced
-// bundle names, or of the corp build's baked company (the bridge finds it
-// by name), as company_forced. A link of the old name confirmed later is
+// bundle names as company_forced. A link of the old name confirmed later is
 // another company to the store (names are its identity), under a new slug.
 //
-// Writers of company/<slug>.json: company check, company confirm, company
-// bridge and this publish, each under the file's flock and against the file
+// Writers of company/<slug>.json: company check, company confirm and this
+// publish, each under the file's flock and against the file
 // it read (SaveIfUnchanged / SaveRenamed): whoever takes the lock first
 // wins; a publish that lost gets stored_changed and changes nothing more.
 // Writers of the draft: the wizard's save, a check's mark and this publish

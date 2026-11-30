@@ -366,8 +366,8 @@ type saveOpts struct {
 	forced string
 }
 
-// save validates b the way a stored file is read (Save is also the bridge's
-// and the wizard's writer, whose bundles do not all come out of Parse), so
+// save validates b the way a stored file is read (Save is also the
+// wizard's writer, whose bundles do not all come out of Parse), so
 // nothing unreadable lands on disk.
 func (s Store) save(slug string, b companybundle.Bundle, o saveOpts) error {
 	if !slugRE.MatchString(slug) || slug == draftSlug {

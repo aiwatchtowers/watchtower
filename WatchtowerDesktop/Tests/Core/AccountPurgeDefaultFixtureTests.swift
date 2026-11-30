@@ -44,7 +44,7 @@ final class AccountPurgeDefaultFixtureTests: XCTestCase {
     }
 
     func testUnknownStatusShowsOff() {
-        XCTAssertFalse(AccountPurgeStatus.buildDefault)
+        XCTAssertFalse(AccountPurgeStatus.defaultValue)
         XCTAssertFalse(AccountPurgeStatus.shownValue(policy: nil, setting: nil, status: nil))
     }
 }
