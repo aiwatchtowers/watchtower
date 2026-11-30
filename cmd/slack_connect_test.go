@@ -793,3 +793,142 @@ func TestAuthLogin_RefusedOffTheBuiltinApp(t *testing.T) {
 		})
 	}
 }
+
+// --- the shared re-bind rule (#2508, #2509): which row a connect writes ---
+
+// hideSlackRow turns account id into a row the Connections list hides:
+// "removed" (slack remove: disabled, its token file gone) or "purged" (its
+// data deleted by the purge).
+func (e connectEnv) hideSlackRow(t *testing.T, id int64, status string) {
+	t.Helper()
+	switch status {
+	case "removed":
+		require.NoError(t, e.db.SetSlackAccountRemoved(id))
+		require.NoError(t, e.store(id).Delete())
+	case "purged":
+		_, err := e.db.Exec(`UPDATE slack_accounts SET status = 'purged', error = '', enabled = 0 WHERE id = ?`, id)
+		require.NoError(t, err)
+	default:
+		t.Fatalf("not a hidden status: %q", status)
+	}
+}
+
+// requireRebound asserts a connect brought account id back: the same row
+// (no row added), ok and enabled, tied to slug, and shown by the
+// Desktop's Slack list, which hides removed and purged rows
+// (SlackAccount.isGone).
+func (e connectEnv) requireRebound(t *testing.T, id int64, rows int, slug string) {
+	t.Helper()
+	accounts, err := e.db.ListSlackAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, rows, "no row was added")
+	a := e.account(t, id)
+	assert.Equal(t, "ok", a.Status)
+	assert.True(t, a.Enabled)
+	assert.Equal(t, slug, a.CompanySlug)
+	assert.NotContains(t, []string{"removed", "purged"}, a.Status, "the Desktop's list shows the row")
+}
+
+// The pane's Add account (and a company chain) on a team whose only rows
+// are hidden re-binds the newest of them; no new row.
+func TestSlackConnectRow_RebindsHiddenRow(t *testing.T) {
+	for _, slug := range []string{"", "acme"} {
+		t.Run("slug="+slug, func(t *testing.T) {
+			env := newConnectEnv(t)
+			stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+			older := env.seedAccount(t, connTeam, connRetiredID)
+			env.hideSlackRow(t, older, "purged")
+			newer := env.seedAccount(t, connTeam, connRetiredID)
+			env.hideSlackRow(t, newer, "removed")
+
+			tgt := connTarget(connNewID)
+			row, err := slackConnectRow(env.db, tgt)
+			require.NoError(t, err)
+			assert.Equal(t, newer, row, "the newest hidden row")
+
+			tgt.CompanySlug = slug
+			got, _, err := env.write(tgt, connGrant(connNewID))
+			require.NoError(t, err)
+			assert.Equal(t, newer, got)
+			env.requireRebound(t, newer, 2, slug)
+			assert.Equal(t, "purged", env.account(t, older).Status, "the older hidden row is left as it is")
+		})
+	}
+}
+
+// A visible row of the team wins over a newer hidden one.
+func TestSlackConnectRow_VisibleRowBeforeHidden(t *testing.T) {
+	env := newConnectEnv(t)
+	visible := env.seedAccount(t, connTeam, connRetiredID)
+	require.NoError(t, env.db.SetSlackAccountAuthState(visible, "revoked", ""))
+	hidden := env.seedAccount(t, connTeam, connRetiredID)
+	env.hideSlackRow(t, hidden, "removed")
+
+	row, err := slackConnectRow(env.db, connTarget(connNewID))
+	require.NoError(t, err)
+	assert.Equal(t, visible, row)
+}
+
+// A Re-login aimed at a row (t.AccountID) is refused only by another
+// visible row of the team; a hidden one never blocks it and is left as it
+// is.
+func TestSlackConnectRow_HiddenRowNeverBlocksRelogin(t *testing.T) {
+	for _, hiddenStatus := range []string{"removed", "purged"} {
+		t.Run(hiddenStatus, func(t *testing.T) {
+			env := newConnectEnv(t)
+			stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+			target := env.seedAccount(t, connTeam, connRetiredID)
+			require.NoError(t, env.db.SetSlackAccountAuthState(target, "revoked", ""))
+			hidden := env.seedAccount(t, connTeam, connRetiredID)
+			env.hideSlackRow(t, hidden, hiddenStatus)
+
+			tgt := connTarget(connNewID)
+			tgt.AccountID = target
+			row, err := slackConnectRow(env.db, tgt)
+			require.NoError(t, err)
+			assert.Equal(t, target, row)
+
+			got, _, err := env.write(tgt, connGrant(connNewID))
+			require.NoError(t, err)
+			assert.Equal(t, target, got)
+			env.requireRebound(t, target, 2, "")
+			assert.Equal(t, hiddenStatus, env.account(t, hidden).Status, "the hidden row is left as it is")
+
+			// The hidden row aimed at itself: the visible row refuses it.
+			tgt.AccountID = hidden
+			_, err = slackConnectRow(env.db, tgt)
+			require.ErrorIs(t, err, errSlackTeamHasLiveRow)
+			assert.Contains(t, err.Error(), "account "+strconv.FormatInt(target, 10))
+		})
+	}
+}
+
+// `slack add`'s duplicate check never names a row the list hides.
+func TestRefuseDuplicateSlackTeam_SkipsHiddenRows(t *testing.T) {
+	env := newConnectEnv(t)
+	removed := env.seedAccount(t, connTeam, connRetiredID)
+	env.hideSlackRow(t, removed, "removed")
+	purged := env.seedAccount(t, connTeam, connRetiredID)
+	env.hideSlackRow(t, purged, "purged")
+	identity := slackIdentity{TeamID: connTeam}
+	require.NoError(t, refuseDuplicateSlackTeam(env.db, 0, identity))
+
+	revoked := env.seedAccount(t, connTeam, connRetiredID)
+	require.NoError(t, env.db.SetSlackAccountAuthState(revoked, "revoked", ""))
+	err := refuseDuplicateSlackTeam(env.db, 0, identity)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "account "+strconv.FormatInt(revoked, 10))
+}
+
+// A running purge refuses a connect with the wait named: the workspace's
+// data is being deleted.
+func TestSlackLinkConnect_PurgeRunningMessageNamesTheWait(t *testing.T) {
+	env := newConnectEnv(t)
+	stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+	id := env.seedAccount(t, connTeam, connRetiredID)
+	startRunningPurge(t, env.db, "slack", id)
+
+	_, _, err := env.write(connTarget(connNewID), connGrant(connNewID))
+	require.ErrorIs(t, err, errLoginDuringPurge)
+	assert.Equal(t, "Slack data of Acme is being deleted; try again in a minute", err.Error())
+}
