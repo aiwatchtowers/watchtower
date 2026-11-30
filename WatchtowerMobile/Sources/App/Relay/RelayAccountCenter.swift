@@ -464,6 +464,7 @@ final class RelayAccountCenter {
     func restore() async {
         guard !pressRunning else { return }
         let prior = purchase
+        let wasPending = pendingEntitlementSince != nil
         lastPress = .restore
         cancelledBuy = nil
         purchase = .restoring
@@ -479,6 +480,8 @@ final class RelayAccountCenter {
             // S46 and S46b would no longer be true, and S46's **Try Again** would now run a restore. `.idle`: the open screen loads.
             let stale = prior == .loadingProduct || prior == .accountFailed || prior == .restoreFailed
             purchase = stale ? product.map(PurchaseState.ready) ?? .idle : prior
+            // An S26 an answer settled during the prompt ends on that answer (#1752).
+            if wasPending, pendingEntitlementSince == nil { endEntitled() }
         } catch {
             Self.logger.error("relay account: restore failed: \(Self.code(error), privacy: .public)")
             purchase = .storeFailed
@@ -571,7 +574,7 @@ final class RelayAccountCenter {
         }
         switch outcome {
         case .entitled:
-            pendingEntitlementSince = readGeneration
+            // `take` marked the entitlement when the answer came, before the finish: an answer since then settled it.
             await read()
             endEntitled()
         case .refused(let refusal):
@@ -1002,9 +1005,10 @@ final class RelayAccountCenter {
             return
         }
         // Ask to Buy approved in the process that pressed Buy: the press's own row, past the read and the claim.
+        // It ends as a press does: S26 while an entitlement no later answer settled (#1752).
         if purchase == .pending, !transaction.isRenewal, let token = transaction.appAccountToken, await ownAccountID() == token {
-            _ = await submit(transaction, byPress: true, tracksCharge: true)
-            await read()
+            purchase = .confirming
+            await confirm([transaction], tracksCharge: true)
             return
         }
         _ = await synced { answered in
@@ -1022,17 +1026,17 @@ final class RelayAccountCenter {
             guard byPress, case .refused = answer else { return answer }
             if let next = flights[transaction.id] { return await next.value }
         }
-        return await fly(transaction, tracksCharge: tracksCharge).value
+        return await fly(transaction, byPress: byPress, tracksCharge: tracksCharge).value
     }
 
-    private func fly(_ transaction: RelayTransaction, tracksCharge: Bool) -> Task<SubmitAnswer, Never> {
+    private func fly(_ transaction: RelayTransaction, byPress: Bool, tracksCharge: Bool) -> Task<SubmitAnswer, Never> {
         let counts = isCurrent(transaction)
         let tracks = counts && tracksCharge && !transaction.isRenewal
         if tracks, unconfirmed == nil { unconfirmed = .confirming }
         let flight = Task { [self] in
             let answer = await send(transaction)
             flights[transaction.id] = nil
-            await take(answer, for: transaction, counts: counts, tracksCharge: tracks)
+            await take(answer, for: transaction, byPress: byPress, counts: counts, tracksCharge: tracks)
             return answer
         }
         flights[transaction.id] = flight
@@ -1061,9 +1065,13 @@ final class RelayAccountCenter {
         }
     }
 
-    private func take(_ answer: SubmitAnswer, for transaction: RelayTransaction, counts: Bool, tracksCharge: Bool) async {
+    private func take(
+        _ answer: SubmitAnswer, for transaction: RelayTransaction, byPress: Bool, counts: Bool, tracksCharge: Bool
+    ) async {
         switch answer {
         case .entitled:
+            // A press's entitlement, marked when it came (`pendingEntitlementSince`): any answer applied from here on is later.
+            if byPress { pendingEntitlementSince = readGeneration }
             refusedIDs.remove(transaction.id)
             unconfirmed = nil
             write(.holds)

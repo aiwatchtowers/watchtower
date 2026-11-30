@@ -314,4 +314,84 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         XCTAssertNotEqual(center.purchase, .done)
         XCTAssertNotEqual(screen(center).primary?.action, .done)
     }
+
+    // MARK: - Review round 4
+
+    /// A move control while the entitled press's row is being finished: the move is the later answer and settles the
+    /// entitlement, so no S26 shows on a moved phone when the press's own read then fails.
+    func testAMoveDuringTheFinishIsTheLaterAnswer() async throws {
+        let (bed, token) = try await registeredBed()
+        bed.store.productResult = price
+        let center = await started(bed)
+        await center.loadProduct()
+        bed.sell(bed.row(token: token))
+        bed.store.parkFinish()
+        bed.fake.failNext("getAccountState", with: .unspecified)
+        let buy = Task { await center.buy() }
+        try await bed.until("the finish parked") { bed.store.finishIsParked }
+
+        bed.emit(.control(kind: .subscriptionMoved, detail: ""))
+        try await bed.until("the move") { center.phase == .moved }
+        bed.store.releaseFinish()
+        await buy.value
+
+        XCTAssertNil(center.pendingEntitlementSince)
+        XCTAssertEqual(center.purchase, .ready(price))
+    }
+
+    /// An Ask to Buy approved and entitled whose read fails: S26 pending, never "Waiting for approval", and the next answer
+    /// settles it.
+    func testAnApprovedPurchaseWhoseReadFailsIsPendingS26() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await started(bed)
+        bed.store.purchaseResult = .pending
+        await center.buy()
+        XCTAssertEqual(center.purchase, .pending)
+
+        bed.fake.failNext("getAccountState", with: .unspecified)
+        bed.store.emit(bed.row(token: token))
+        try await bed.until("the approval's answer") { center.purchase == .boughtNotConfirmed }
+        XCTAssertNotNil(center.pendingEntitlementSince)
+
+        await center.refresh()
+        XCTAssertEqual(center.purchase, .done)
+        XCTAssertNil(center.pendingEntitlementSince)
+    }
+
+    /// A Restore started over a pending S26, a move control during the App Store's prompt, then Cancel: nothing is
+    /// pending any more, so the press ends on the answer, not the stale S26.
+    func testACancelledRestoreAfterTheEntitlementSettledEndsOnTheAnswer() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await pendingS26(bed, token)
+        bed.store.parkRestore()
+        bed.store.restoreError = RelayStoreError.cancelled
+        let restore = Task { await center.restore() }
+        try await bed.until("the prompt") { bed.store.restoreIsParked }
+
+        bed.emit(.control(kind: .subscriptionMoved, detail: ""))
+        try await bed.until("the move") { center.phase == .moved }
+        bed.store.releaseRestore()
+        await restore.value
+
+        XCTAssertEqual(center.purchase, .ready(price))
+    }
+
+    /// While the first read is out (`.checking`) nothing sells: the screen offers no **Subscribe** until it answers.
+    func testNothingSellsWhileTheFirstReadIsOut() async throws {
+        let (bed, _) = try await registeredBed()
+        bed.store.productResult = price
+        let center = bed.makeCenter()
+        center.start()
+        bed.http.holdReads()
+        let pass = center.foreground()
+        try await bed.until("the first read in flight") { bed.http.heldReads == 1 }
+        await center.loadProduct()
+        XCTAssertEqual(center.phase, .checking)
+        XCTAssertEqual(center.purchase, .ready(price))
+        XCTAssertEqual(screen(center).primary, RelaySubscriptionModel.Button(title: "Checking your subscription…", action: nil))
+
+        bed.http.releaseReads()
+        await pass?.value
+        XCTAssertEqual(screen(center).primary?.action, .subscribe)
+    }
 }

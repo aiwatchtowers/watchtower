@@ -12,7 +12,8 @@ import WatchtowerHostedRelay
 /// purchase only, because the latch stops a sale and does not rewrite an answer. Then the press's result, except that an
 /// account the relay gave no answer about (`.unknown`) sells nothing and says nothing is done: the phone may be paying
 /// (ask #1954, board #1752). The frames that would become "Couldn't check" with **Retry**; StoreKit's own answers (S45,
-/// S57) and a Buy's account failure (S46) keep their line, and their button becomes that **Retry** too.
+/// S57) and a Buy's account failure (S46) keep their line, and their button becomes that **Retry** too. While the first
+/// read is out (`.checking`) the same frames show "Checking your subscription…" in its place.
 struct RelaySubscriptionModel: Equatable {
     struct Button: Equatable {
         enum Action: Equatable {
@@ -74,7 +75,12 @@ struct RelaySubscriptionModel: Equatable {
     ) {
         let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired)
         let own = Self.frame(of: shown, product: product)
-        let frame = phase == .unknown ? Self.unchecked(shown, own) : own
+        let frame: Frame
+        switch phase {
+        case .unknown: frame = Self.unchecked(shown, own, with: Self.retryCheck)
+        case .checking: frame = Self.unchecked(shown, own, with: Self.checking)
+        default: frame = own
+        }
         lead = frame.sells ? Self.leadLine : nil
         bullets = frame.sells ? Self.pitchBullets : []
         primary = frame.primary
@@ -146,14 +152,18 @@ struct RelaySubscriptionModel: Equatable {
         }
     }
 
-    /// An unknown account's frame: nothing sells, nothing says Relay is on, and a Buy's retry opens no payment sheet.
-    private static func unchecked(_ shown: RelayAccountCenter.PurchaseState, _ own: Frame) -> Frame {
-        let retry = Button(title: "Retry", action: .refreshAccount)
+    private static let retryCheck = Button(title: "Retry", action: .refreshAccount)
+    private static let checking = Button(title: "Checking your subscription…", action: nil)
+
+    /// An account with no answer yet (`.unknown`, or `.checking` while the first read is out): nothing sells, nothing
+    /// says Relay is on, and a Buy's retry opens no payment sheet. `button` is **Retry**, or the check's progress label.
+    private static func unchecked(_ shown: RelayAccountCenter.PurchaseState, _ own: Frame, with button: Button) -> Frame {
         switch shown {
         case .idle, .loadingProduct, .ready, .productFailed, .done:
-            return Frame(primary: retry, line: "Couldn't check your subscription. Check your connection.", isError: true)
+            guard button.action != nil else { return Frame(primary: button) }
+            return Frame(primary: button, line: "Couldn't check your subscription. Check your connection.", isError: true)
         case .noSubscriptionFound, .storeFailed, .accountFailed:
-            return Frame(primary: retry, line: own.line, isError: own.isError)
+            return Frame(primary: button, line: own.line, isError: own.isError)
         default:
             return own
         }

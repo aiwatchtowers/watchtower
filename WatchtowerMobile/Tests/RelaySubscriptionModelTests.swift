@@ -298,6 +298,21 @@ final class RelaySubscriptionModelTests: XCTestCase {
         XCTAssertEqual(model(.refused, phase: .unknown).line, refused)
     }
 
+    /// The first read still out: nothing sells, the frame says it is checking; a press's own line stays.
+    func testACheckingAccountSellsNothing() {
+        let checking = Model.Button(title: "Checking your subscription…", action: nil)
+        for purchase: RelayAccountCenter.PurchaseState in [.idle, .loadingProduct, .ready(price), .productFailed, .done] {
+            let shown = model(purchase, phase: .checking, product: price)
+            XCTAssertEqual(shown.primary, checking, "\(purchase)")
+            XCTAssertNil(shown.line, "\(purchase)")
+            XCTAssertNil(shown.lead, "\(purchase)")
+        }
+        let none = model(.noSubscriptionFound, phase: .checking, product: price)
+        XCTAssertEqual(none.primary, checking)
+        XCTAssertEqual(none.line, "No subscription found on this Apple ID.")
+        XCTAssertEqual(model(.buying, phase: .checking).primary?.title, "Waiting for the App Store…")
+    }
+
     /// Only an answer sells: a known free phone, never subscribed or ended, still sees **Subscribe**.
     func testAKnownFreeAccountStillSells() {
         for phase: RelayAccountCenter.Phase in [.free(ended: false), .free(ended: true)] {
@@ -387,7 +402,8 @@ final class RelaySubscriptionModelTests: XCTestCase {
         let center = bed.makeCenter()
         bed.store.productResult = nil
         await center.loadProduct()
-        let shown = model(center.purchase, unconfirmed: center.unconfirmed, phase: center.phase, product: center.product)
+        // A center never started stays `.checking`; the account here is a known free one.
+        let shown = model(center.purchase, unconfirmed: center.unconfirmed, product: center.product)
         XCTAssertEqual(shown.line, "Couldn't load the subscription. Check your connection.")
         XCTAssertEqual(shown.primary?.title, "Retry")
         XCTAssertEqual(shown.primary?.action, .reloadProduct)
@@ -396,7 +412,7 @@ final class RelaySubscriptionModelTests: XCTestCase {
         bed.store.productResult = price
         await center.loadProduct()
         XCTAssertEqual(center.product, price)
-        XCTAssertEqual(model(center.purchase, phase: center.phase).primary?.title, subscribe)
+        XCTAssertEqual(model(center.purchase).primary?.title, subscribe)
     }
 
     func testDoneNamesTheNextStep() {
