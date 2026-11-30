@@ -47,7 +47,7 @@ A caption under the session name says what the agent does. When several apply, t
 
 A ring instead of a filled dot means the session is not running: blue is finished, orange still has a question, purple still has checks or reviews for you. A state from before an exit, a Restart or a Watchtower restart is never shown.
 
-Two limits: interrupting the agent (Esc, Ctrl+C) reports nothing, so it keeps saying "Working" until your next prompt; and only sessions started in Watchtower's workbench terminal report a state.
+Only sessions started in Watchtower's workbench terminal report a state.
 
 After 30 minutes without news from a helper, Watchtower asks Claude Code every 30 minutes whether the session still works, and shows **Idle** on a no or after two failed checks.
 
@@ -86,6 +86,7 @@ action: nav:projects
 -->
 
 - **+** in the sessions panel starts a session of the default agent (hold it to pick one; ⌘T on a workbench page). It shows at once and reads **Starting…** while it is set up (and its [worktree](worktrees-and-cleanup.md) made, when it gets one).
+- **New Terminal** (⇧⌘T) opens a shell, not an agent: [Terminals in a workbench](terminal.md).
 - **Work on It** on a board card starts a session for that target. See [Board and targets](board-and-targets.md).
 - **Resume** continues a stopped session where it left off. **Restart** appears when one exits and **Start fresh** when it cannot be resumed.
 - **Settings → System → Workbench → Default Agent** picks the agent for new sessions. Codex differs in a few ways; see [Codex](codex.md).
@@ -144,7 +145,7 @@ While Watchtower is in the background, a running session that turns idle, needs 
 - **Only a green dot.** The workbench needs **Repair install** or **Re-run Setup**; see [Workbench](README.md).
 - **"state hooks missing" on the install icon.** The same fix. Without them the agent count drops only at the agent's next turn.
 - **"Pick a session" in the Report view.** No Claude Code session is selected, or it is a plain shell, or it was deleted.
-- **A session says Working but nothing happens.** You may have interrupted it with Esc; send a prompt.
+- **A session says Working but nothing happens.** You may have interrupted it with Esc or Ctrl+C; send a prompt.
 
 Session not reporting a state? See [A Workbench session or ask is stuck](../../troubleshooting/workbench-session-or-ask-stuck.md).
 
