@@ -29,7 +29,7 @@ action: nav:projects
 -->
 
 - **Workbench → New Terminal** (⇧⌘T) opens one where the focused session works.
-- Every New session menu (the panel's **+**, a session strip's menu, an empty pane) has **New Terminal** after the agents. On a bench with several folders, each **in <folder>** submenu has one too; it opens in that folder's root.
+- Every New session menu has **New Terminal** after the agents: the panel's **+** (hold it for the menu; a click starts your default agent), a session strip's menu and an empty pane. On a bench with several folders, each **in <folder>** submenu has one too; it opens in that folder's root.
 - **In This Folder** and **In Its Own Worktree** have no terminal: a worktree belongs to an agent session.
 
 ### Keep or clear it
@@ -41,8 +41,10 @@ action: nav:projects
 ## When it's empty or wrong
 
 - **The terminal opened in the bench folder's root, not the worktree.** The session's worktree was removed; `cd` to where you want to be.
-- **It does not start and its pane says why.** The bench folder itself was removed or moved, so there is nowhere to open it. Put the folder back or delete the terminal.
-- **The Session and Changes buttons ignore it.** They follow the agent sessions on screen; a terminal has no session view or branch of its own.
+- **It opened in the home folder and the panel says the folder left the bench.** The **in <folder>** entry named a folder removed from the bench since.
+- **It does not start and its pane reads "The folder <path> no longer exists."** The bench folder itself was removed or moved, so there is nowhere to open it. Put the folder back or delete the terminal.
+- **The header's Session tab and a strip's Report and Review skip it.** They follow agent sessions: a terminal has no Workchat, report or branch of its own.
+- **Known limit: in a terminal opened in an agent's worktree, ⌘-clicked file paths open in the bench folder's main checkout.** The file there may differ from the worktree's. Open it from the agent's own pane instead.
 
 ## Related
 
