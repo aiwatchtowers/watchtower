@@ -315,7 +315,7 @@ struct ActionStripActionsView: View {
 
     private var inbox: some View {
         InboxCardPane(vm: vm, title: paneTitle, showsStatusBar: aux == nil && (vm.selectedCard != nil || vm.selectedCardGone),
-                      onCardAction: onCardAction, statusExtra: statusExtra) {
+                      showsCardControls: aux == nil, onCardAction: onCardAction, statusExtra: statusExtra) {
             VStack(spacing: 0) {
                 // The feed's line (mockup §7): over the kept list, or alone before
                 // the first list, where "Loading the Inbox…" stands in for it.
@@ -428,6 +428,8 @@ struct ActionStripActionsView: View {
                 onOpen: { date in Task { await vm.openHistoryDay(date) } },
                 onOlder: { Task { await vm.loadOlderHistory() } },
                 onNewest: { Task { await vm.loadNewestHistory() } })
+        } else if let reason = vm.dayReadFailure, let day = vm.openDay {
+            InboxDayReadFailure(reason: reason) { Task { await vm.openHistoryDay(day) } }
         } else if vm.historyDayMissing {
             InboxNothingForThisDay { Task { await vm.closeHistoryDay() } }
         } else if let day = vm.shownPastDayEntry {

@@ -93,12 +93,13 @@ struct InboxLegacyListPane<EmptyList: View>: View {
                     Button("‹ \(vm.legacyList?.title ?? "Back")") { Task { await vm.select(nil) } }
                         .buttonStyle(.kitQuiet)
                         .controlSize(.small)
-                        .help("Back to the list")
+                        .help("Back to the list (Esc)")
+                        // Esc goes back while the item is shown.
+                        .keyboardShortcut(.cancelAction)
                         .padding(.horizontal, Spacing.medium)
                         .padding(.top, Spacing.regular)
                     pane(shown, in: sections, now: now)
                 }
-                .onExitCommand { Task { await vm.select(nil) } }
             } else {
                 list(sections, now: now)
             }

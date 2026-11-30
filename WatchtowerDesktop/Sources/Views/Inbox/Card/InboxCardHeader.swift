@@ -13,6 +13,9 @@ struct InboxCardHeader: View {
     /// The Tune panel's toggle and whether it is open; nil draws no Tune
     /// icon (Task 19 builds the panel and passes it).
     var tune: (isOpen: Bool, toggle: () -> Void)?
+    /// A card is on screen: segments and ⋯. Off while the list's header
+    /// opened Learned Rules, Assistant Profile or the cheat sheet.
+    var showsCardControls = true
 
     var body: some View {
         KitPaneHeader {
@@ -26,7 +29,7 @@ struct InboxCardHeader: View {
                 .lineLimit(1)
                 .help(title)
         } center: {
-            let segments = vm.cardSegments
+            let segments = showsCardControls ? vm.cardSegments : []
             if segments.count > 1 {
                 KitSegmentedPicker(
                     title: "Card view",
@@ -41,7 +44,7 @@ struct InboxCardHeader: View {
                         .help("Tune the Inbox")
                         .accessibilityLabel("Tune")
                 }
-                moreMenu
+                if showsCardControls { moreMenu }
             }
         }
         .buttonStyle(.borderless)

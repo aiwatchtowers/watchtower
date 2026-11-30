@@ -93,6 +93,44 @@ final class InboxCardStateTests: XCTestCase {
         XCTAssertEqual(fx.vm.selectedEntryID, brief.id, "still the brief")
     }
 
+    /// A History day whose read failed says why, with Retry: never
+    /// "Nothing for this day.", which needs an answer for that day.
+    func testDayReadFailureIsNotNothingForThisDay() async throws {
+        let brief = try brief()
+        let fx = try await serving(InboxListFeeds.feed(cards: [brief]))
+        await fx.vm.selectListEntry(brief.id, byOwner: true)
+        let sentence = "The database is busy."
+        fx.tower.feedRefusal = sentence
+        await fx.vm.openHistoryDay("2025-11-14")
+        XCTAssertEqual(fx.vm.dayReadFailure, sentence)
+        XCTAssertFalse(fx.vm.historyDayMissing)
+        let sut = try actionsView(fx.vm).inspect()
+        XCTAssertNoThrow(try sut.find(text: "Couldn't read this day."))
+        XCTAssertThrowsError(try sut.find(text: "Nothing for this day."))
+
+        XCTAssertNoThrow(try sut.find(button: "Retry"))
+        fx.tower.feedRefusal = nil
+        await fx.vm.openHistoryDay("2025-11-14") // what Retry calls
+        XCTAssertNil(fx.vm.dayReadFailure)
+        XCTAssertTrue(fx.vm.historyDayMissing, "answered, and the day is not listed")
+    }
+
+    /// Learned Rules, Assistant Profile or the cheat sheet in the pane: the
+    /// header keeps only the list toggle (no segments, no ⋯).
+    func testAuxPaneHeaderHasNoCardControls() async throws {
+        let fx = try await serving(try InboxListFeeds.mockup())
+        await fx.vm.selectListEntry("brief-2025-11-16", byOwner: true)
+        let cardHeader = try actionsView(fx.vm).inspect().find(InboxCardHeader.self)
+        XCTAssertNoThrow(try cardHeader.find(KitSegmentedPicker<InboxCardSegment>.self))
+        let sut = ActionStripActionsView(
+            vm: fx.vm, cheatSheetRows: [], feature: .off, isEnabling: false, featureError: nil,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, now: InboxListFeeds.now, aux: .reactionCommands)
+        let header = try sut.inspect().find(InboxCardHeader.self)
+        XCTAssertThrowsError(try header.find(KitSegmentedPicker<InboxCardSegment>.self))
+        XCTAssertThrowsError(try header.find(viewWithAccessibilityLabel: "Card actions"))
+        XCTAssertNoThrow(try header.find(viewWithAccessibilityLabel: "Hide List Panel"))
+    }
+
     /// The header's ⋯ holds the row menu's card items: Move Automation to
     /// Folder ▸ routes the automation (Task 9's `moveCard`), never Open.
     func testCardMoreMenuMoveToFolder() async throws {

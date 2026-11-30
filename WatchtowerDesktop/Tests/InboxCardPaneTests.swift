@@ -154,22 +154,36 @@ final class InboxCardPaneTests: XCTestCase {
         let crumbs = "Needs approval · agent · workbench acme-api · 12 min"
         XCTAssertNoThrow(try sut.inspect().find(InboxCardStatusBar.self).find(text: crumbs))
 
-        // The buttons come from the proposal's record (Go's case): primary last.
+        // Fix round 1 ruling: an approval's decision is its card body's
+        // (draft-aware), so the bar has Discuss in Chat only, for every approval.
         let go = try await following("desktop_rows_action_kinds")
-        await go.vm.selectListEntry("a1", byOwner: true)
-        let bar = try actionsView(go.vm).inspect().find(InboxCardStatusBar.self)
-        XCTAssertEqual(try stripTitles(bar), ["Discuss in Chat", "Reject", "Approve"])
-        let shown = try XCTUnwrap(go.vm.feedCard("a1")?.approval?.argsSHA256)
-        try tapStrip("Approve", in: bar)
-        await waitUntil { go.tower.acts.contains { $0.verb == .approval } }
-        let act = try XCTUnwrap(go.tower.acts.last { $0.verb == .approval })
-        XCTAssertEqual(act.params.approvalVerb, .approve)
-        XCTAssertEqual(act.params.argsSHA256, shown, "pinned to the digest shown")
+        for row in go.vm.listEntries {
+            await go.vm.selectListEntry(row.id, byOwner: true)
+            let bar = try actionsView(go.vm).inspect().find(InboxCardStatusBar.self)
+            XCTAssertEqual(try stripTitles(bar), ["Discuss in Chat"], row.id)
+        }
+    }
 
-        // A save_automation opens its draft: no Approve there either.
-        await go.vm.selectListEntry("a5", byOwner: true)
-        let save = try actionsView(go.vm).inspect().find(InboxCardStatusBar.self)
-        XCTAssertEqual(try stripTitles(save), ["Discuss in Chat", "Reject"])
+    /// A Slack send whose draft the owner edited in the card body is
+    /// approved through the body, with the edit as its patch; the bar
+    /// offers no Approve that would skip it.
+    func testSlackEditedDraftApprovesThroughTheBody() async throws {
+        let fx = try await following("desktop_rows_action_kinds")
+        await fx.vm.selectListEntry("a9", byOwner: true)
+        let sut = try actionsView(fx.vm).inspect()
+        XCTAssertFalse(try stripTitles(sut.find(InboxCardStatusBar.self)).contains("Approve"))
+        let record = try XCTUnwrap(fx.vm.actionRows.first { $0.id == 9 })
+        XCTAssertEqual(record.tool, "send_slack_message")
+        let card = try sut.find(MacAgentActionCard.self).actualView()
+        let patch = #"{"text":"edited reply"}"#
+        card.services.decide(record, .approve(patch: patch))
+        await waitUntil { fx.tower.acts.contains { $0.verb == .approval } }
+        let act = try XCTUnwrap(fx.tower.acts.last { $0.verb == .approval })
+        XCTAssertEqual(act.target, "a9")
+        XCTAssertEqual(act.params.approvalVerb, .approve)
+        let sent = try XCTUnwrap(act.params.patch).data
+        let text = try XCTUnwrap(String(bytes: sent, encoding: .utf8))
+        XCTAssertTrue(text.contains("edited reply"), "the edit is the patch: \(text)")
     }
 
     /// The brief: Today and History (Automation only with its automation);
@@ -188,7 +202,7 @@ final class InboxCardPaneTests: XCTestCase {
         let fx = try await serving(InboxListFeeds.feed(cards: [brief]))
         await fx.vm.selectListEntry(brief.id, byOwner: true)
         XCTAssertEqual(Array(fx.vm.cardCrumbs.prefix(2)), ["Daily brief", "Sun, Nov 16"])
-        XCTAssertEqual(fx.vm.previousBriefDay?.date, "2025-11-14")
+        XCTAssertEqual(fx.vm.previousBriefDay?.label, "‹ Fri 14")
         let sut = actionsView(fx.vm)
         let header = try sut.inspect().find(InboxCardHeader.self)
         XCTAssertNoThrow(try header.find(KitSegmentedPicker<InboxCardSegment>.self))
@@ -211,13 +225,60 @@ final class InboxCardPaneTests: XCTestCase {
         let fx = try await serving(InboxListFeeds.feed(cards: [brief]))
         await fx.vm.selectListEntry(brief.id, byOwner: true)
         fx.vm.cardSegment = .history
-        XCTAssertEqual(fx.vm.cardCrumbs, ["Daily brief", "History", "30 days"])
+        XCTAssertEqual(fx.vm.cardCrumbs, ["Daily brief", "History", "Last 30 days"], "older days exist")
         let list = try actionsView(fx.vm).inspect().find(InboxBriefHistoryList.self)
         XCTAssertEqual(try list.findAll(InboxBriefHistoryRow.self).count, 30)
         XCTAssertNoThrow(try list.find(text: "PAST DAYS"))
         try list.find(button: "Older…").tap()
         await waitUntil { fx.tower.feedRequests.last?.historyBefore != nil }
-        XCTAssertEqual(fx.tower.feedRequests.last?.historyBefore, "2025-10-30")
+        XCTAssertEqual(fx.tower.feedRequests.last?.historyBefore, "2025-10-01", "the oldest day listed")
+        let titles = try list.findAll(InboxBriefHistoryRow.self).map { try $0.actualView().day.date }
+        XCTAssertEqual(titles.first, "2025-10-30", "newest first")
+    }
+
+    /// "‹ previous day" past the loaded page: the page before the day on
+    /// screen is read (`history_before`), and its newest earlier day opens.
+    func testPreviousDayReadsThePageBeforeIt() async throws {
+        var brief = try InboxListFeeds.brief(history: 0)
+        brief.legacy?.history = [
+            BriefDay(date: "2025-11-15", stamp: "", unread: false, title: "Your day"),
+            BriefDay(date: "2025-11-14", stamp: "", unread: false, title: "Your day")
+        ]
+        brief.legacy?.historyMore = true
+        let fx = try await serving(InboxListFeeds.feed(cards: [brief]))
+        var older = brief
+        older.legacy?.history = [
+            BriefDay(date: "2025-11-13", stamp: "", unread: false, title: "Your day"),
+            BriefDay(date: "2025-11-12", stamp: "", unread: false, title: "Your day")
+        ]
+        older.legacy?.historyMore = false
+        fx.tower.historyFeed = InboxListFeeds.feed(cards: [older])
+        await fx.vm.selectListEntry(brief.id, byOwner: true)
+        XCTAssertEqual(fx.vm.previousBriefDay, .known(try XCTUnwrap(brief.legacy?.history.first)))
+
+        await fx.vm.openHistoryDay("2025-11-14")
+        XCTAssertEqual(fx.vm.previousBriefDay, .older, "the page has no earlier day, Go has")
+        XCTAssertEqual(fx.vm.previousBriefDay?.label, "‹ Previous Day")
+        await fx.vm.openPreviousDay()
+        XCTAssertTrue(fx.tower.feedRequests.contains { $0.historyBefore == "2025-11-14" }, "the page before the day shown")
+        XCTAssertEqual(fx.vm.openDay, "2025-11-13", "its newest earlier day")
+        XCTAssertEqual(fx.tower.feedRequests.last?.day, "2025-11-13")
+    }
+
+    /// History lists while its day is open: that day's own card is kept out of the list.
+    func testOpenHistoryDayIsNotAListRow() async throws {
+        var brief = try InboxListFeeds.brief(history: 0)
+        brief.legacy?.history = [BriefDay(date: "2025-11-14", stamp: "", unread: false, title: "Your day")]
+        let fx = try await serving(InboxListFeeds.feed(cards: [brief]))
+        var past = brief
+        past.id = "brief-2025-11-14"
+        past.group = .earlier
+        fx.tower.dayFeed = InboxListFeeds.feed(cards: [brief, past])
+        await fx.vm.selectListEntry(brief.id, byOwner: true)
+        await fx.vm.openHistoryDay("2025-11-14")
+        XCTAssertEqual(fx.vm.shownBriefDay?.id, "brief-2025-11-14", "the day is on screen")
+        XCTAssertFalse(fx.vm.listEntries.contains { $0.cardID == "brief-2025-11-14" }, "not a row of its own")
+        XCTAssertEqual(fx.vm.selectedEntryID, brief.id)
     }
 
     // MARK: - Gone
@@ -294,6 +355,111 @@ final class InboxCardPaneTests: XCTestCase {
         await fx.vm.refresh()
         XCTAssertEqual(fx.vm.selectedEntryID, "o7#inbox_item:1")
         XCTAssertFalse(fx.vm.selectedCardGone)
+    }
+
+    /// Fix round 1: a card only filtered away is never "gone".
+    /// - The owner's pick of a row another filter lists switches to that filter.
+    /// - A card moved to another folder elsewhere stays selected under a filter that lists it.
+    /// - This Mac's own move opens the next row.
+    func testFilteredAwayCardIsNotGone() async throws {
+        let fx = try await serving(try InboxListFeeds.mockup())
+        fx.vm.setListFilter(.needsApproval)
+        await fx.vm.selectListEntry("o105", byOwner: true)
+        XCTAssertEqual(fx.vm.listFilter, .all, "the filter that lists it")
+        XCTAssertEqual(fx.vm.selectedEntryID, "o105")
+        XCTAssertFalse(fx.vm.selectedCardGone)
+        let sut = try actionsView(fx.vm).inspect()
+        XCTAssertThrowsError(try sut.find(text: "This card is gone"))
+        XCTAssertNoThrow(try sut.find(InboxCardHeader.self).find(text: "Digest 5"))
+
+        // Moved by another hand from the folder the list shows.
+        let inFolder = try InboxListFeeds.artifact("o5", folder: 10, automation: 7, title: "Release status", unread: true)
+        let other = try await serving(InboxListFeeds.feed(cards: [inFolder]))
+        other.vm.setListFilter(.folder(10))
+        await other.vm.selectListEntry("o5", byOwner: true)
+        var moved = inFolder
+        moved.folderID = 1
+        moved.group = .today
+        other.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [moved]))
+        await other.vm.refresh()
+        XCTAssertEqual(other.vm.selectedEntryID, "o5", "the selection stays")
+        XCTAssertFalse(other.vm.selectedCardGone)
+        XCTAssertNotEqual(other.vm.listFilter, .folder(10), "a filter that lists it")
+        XCTAssertThrowsError(try actionsView(other.vm).inspect().find(text: "This card is gone"))
+    }
+
+    /// This Mac's own Move Automation to Folder on the selected card, in a
+    /// folder filter: no gone copy; the next row opens.
+    func testOwnMoveInAFolderFilterIsNotGone() async throws {
+        let first = try InboxListFeeds.artifact("o5", folder: 10, automation: 7, title: "Release status", unread: true)
+        let second = try InboxListFeeds.artifact("o6", folder: 10, automation: 8, title: "Release notes", unread: true)
+        // `route --json`'s answer (the keys `AppStateInboxArtifactMenuTests` pins).
+        let route = Data((#"{"revision":2,"automation_id":7,"created":false,"folder":{"id":1,"kind":"root","#
+            + #""slug":"inbox","title":"Inbox","icon":"","parent_id":null,"position":0,"hidden":false,"#
+            + #""automation_ids":[7]}}"#).utf8)
+        let fx = try await serving(InboxListFeeds.feed(cards: [first, second]), runner: FakeCLIRunner(stdout: route))
+        fx.vm.setListFilter(.folder(10))
+        await fx.vm.selectListEntry("o5", byOwner: true)
+        await fx.vm.moveCard("o5", to: 1)
+        XCTAssertNil(fx.vm.lastError, "the route landed")
+        XCTAssertTrue(fx.runner.invocations.contains { $0.contains("route") })
+        var moved = first
+        moved.folderID = 1
+        fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [moved, second]))
+        await fx.vm.refresh()
+        // No gone copy: the pane draws it only for `selectedCardGone` (`testCardGone`).
+        XCTAssertFalse(fx.vm.selectedCardGone)
+        XCTAssertEqual(fx.vm.listFilter, .folder(10), "the owner's filter stays")
+        XCTAssertNotEqual(fx.vm.selectedEntryID, "o5", "the move was this Mac's: the automatic selection takes over")
+    }
+
+    /// The press marker is the row pressed, not the selection, and a
+    /// failed press takes it back: either way a row closed elsewhere is gone.
+    func testPressMarksThePressedRowAndAFailureClearsIt() async throws {
+        let threads = try InboxListFeeds.threads(n: 3)
+        let fx = try await serving(InboxListFeeds.feed(cards: [threads]))
+        await fx.vm.selectListEntry("o7#inbox_item:1", byOwner: true)
+        await fx.vm.pressThread("o7#inbox_item:2", verb: .resolve)
+        XCTAssertEqual(fx.vm.pressedEntryIDs, ["o7#inbox_item:2"], "the row pressed, not the one selected")
+        var closed = threads
+        closed.refFacts[0].open = false
+        closed.waiting = 2
+        fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [closed]))
+        await fx.vm.refresh()
+        XCTAssertTrue(fx.vm.selectedCardGone, "row 1 left by another hand")
+
+        await fx.vm.selectListEntry("o7#inbox_item:3", byOwner: true)
+        fx.tower.actRefusal = "Couldn't mark it done: the database is busy."
+        await fx.vm.pressThread("o7#inbox_item:3", verb: .resolve)
+        XCTAssertFalse(fx.vm.pressedEntryIDs.contains("o7#inbox_item:3"), "a failed press is not this Mac's close")
+        closed.refFacts[2].open = false
+        closed.waiting = 1
+        fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [closed]))
+        await fx.vm.refresh()
+        XCTAssertEqual(fx.vm.selectedEntryID, "o7#inbox_item:3")
+        XCTAssertTrue(fx.vm.selectedCardGone)
+    }
+
+    /// Reply… from the Automation segment shows the card, where its composer is.
+    func testReplyMovesToTheCardSegment() async throws {
+        let fx = try await serving(InboxListFeeds.feed(cards: [try InboxListFeeds.threads(n: 2)]))
+        await fx.vm.selectListEntry("o7#inbox_item:1", byOwner: true)
+        fx.vm.cardSegment = .automation
+        XCTAssertEqual(fx.vm.shownSegment, .automation)
+        fx.vm.startReply(1)
+        XCTAssertEqual(fx.vm.shownSegment, .card)
+    }
+
+    /// Discuss in Chat on an artifact discusses its output, even with an action ref.
+    func testDiscussOnAnArtifactNamesItsOutput() throws {
+        let card = try InboxListFeeds.artifact("o12", refs: [InboxListFeeds.ref(.action, 4)])
+        let entry = try XCTUnwrap(InboxListModel(
+            feed: InboxListFeeds.feed(cards: [card]), filter: .all, platform: .mac, hidden: InboxHiddenRows(),
+            now: InboxListFeeds.now).groups.flatMap(\.entries).first)
+        guard case let .chat(subject, _) = InboxRowActions.discuss(card, entry: entry) else {
+            return XCTFail("a chat")
+        }
+        XCTAssertEqual(subject.selection, .output(12))
     }
 
     // MARK: - A legacy list card (P6)

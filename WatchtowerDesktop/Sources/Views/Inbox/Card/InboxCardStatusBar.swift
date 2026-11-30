@@ -24,8 +24,8 @@ struct InboxCardStatusBar: View {
                 .truncationMode(.tail)
                 .layoutPriority(-1)
             if let previous = vm.previousBriefDay {
-                Button(InboxCardCrumbs.previousDayLabel(previous.date)) {
-                    Task { await vm.openHistoryDay(previous.date) }
+                Button(previous.label) {
+                    Task { await vm.openPreviousDay() }
                 }
                 .buttonStyle(.kitQuiet)
                 .fixedSize()
@@ -59,9 +59,11 @@ struct InboxCardStatusBar: View {
 }
 
 /// The selected card's buttons in the status bar, per kind, primary last:
-/// - an approval: Discuss in Chat; its failed step (Retry or Dismiss, the
-///   row's own); Reject while pending; Approve only where the row offers it
-///   (`InboxRowActions.approveDigest`, STRIP-03), at the digest shown;
+/// - an approval: Discuss in Chat only. Its decision (Approve with an
+///   edited draft's patch, a Slack workspace pick, Open Draft, the sign-in
+///   wait; Reject; a failed one's Retry or Dismiss) is the card body's
+///   (`MacAgentActionCard`), which alone knows the draft — a deviation from
+///   mockup §1's Reject · Approve in the bar (fix round 1 ruling);
 /// - a reminder: Snooze 1h (the Workbench's secondary pill), then Done;
 /// - a thread row (P3b): its own presses, then Reply… when it can be replied to;
 /// - an artifact: Discuss in Chat.
@@ -88,24 +90,8 @@ struct InboxCardStatusActions: View {
 
     // MARK: - An approval
 
-    @ViewBuilder
     private var approvalButtons: some View {
-        let id = InboxRowActions.actionID(card)
-        let record = id.flatMap { id in vm.actionRows.first { $0.id == id } }
-        let busy = id.map { vm.actionFeed.inFlight.contains($0) } ?? false
         InboxStripButton(title: Self.discussInChat) { onCardAction(InboxRowActions.discuss(card, entry: entry)) }
-        if let id, entry.nextStep == TowerText.retry {
-            InboxStripButton(title: TowerText.retry) { Task { await vm.retry(id) } }.disabled(busy)
-        }
-        if let id, entry.nextStep == InboxRowActions.dismissStep {
-            InboxStripButton(title: InboxRowActions.dismissStep) { Task { await vm.dismiss(id) } }.disabled(busy)
-        }
-        if let id, card.approval?.status == "pending" {
-            InboxStripButton(title: "Reject") { Task { await vm.reject(id) } }.disabled(busy)
-        }
-        if let id, let digest = InboxRowActions.approveDigest(entry, card: card, record: record) {
-            InboxStripButton(title: "Approve") { Task { await vm.approve(id, digest: digest) } }.disabled(busy)
-        }
     }
 
     // MARK: - A reminder
@@ -115,7 +101,7 @@ struct InboxCardStatusActions: View {
         if let id = ActionStripViewModel.reminderID(card) {
             let busy = vm.isWriting(reminder: id)
             Button("Snooze 1h") {
-                let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+                let until = ISO8601DateFormatter().string(from: vm.clock().addingTimeInterval(3600))
                 Task { await vm.snoozeReminder(id, until: until) }
             }
             .buttonStyle(.kitSecondary)
@@ -162,5 +148,8 @@ struct InboxStripButton: View {
         KitStripToggle(title, isOn: Binding(get: { false }, set: { _ in action() }), help: help ?? title)
             .segmentCapsule()
             .fixedSize()
+            // An action, not a state: VoiceOver reads a button.
+            .accessibilityRemoveTraits(.isToggle)
+            .accessibilityAddTraits(.isButton)
     }
 }
