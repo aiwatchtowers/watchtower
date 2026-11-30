@@ -254,6 +254,51 @@ extension WorkbenchesViewModel {
         )
     }
 
+    /// ⇧⌘T: a plain terminal in the workbench on screen (`newShell`).
+    func newShellOnPage() async {
+        guard let projectID = selectedWorkbenchID else { return }
+        await newShell(projectID: projectID)
+    }
+
+    /// A pane picker's "New Terminal": starts one in that pane.
+    func newShell(inPane slot: WorkspacePane, projectID: Int64, folder: NewSessionFolder.Context? = nil) async {
+        await newShell(projectID: projectID, placement: .replacing(slot), folder: folder)
+    }
+
+    /// A plain terminal of the workbench (spec 2026-11-27 workbench shell
+    /// session): a `shell` row with the workbench's id, never an agent, so
+    /// no policy check, no placement, no prompt. `folder` nil (the top entry,
+    /// ⇧⌘T): where the context session works (`contextSession`), else the
+    /// root of ⌘T's context folder; an `in <folder>` entry: that folder's
+    /// root (`NewShellPlace`). The row records the bench folder it starts in.
+    /// The start notice becomes this start's: a folder that left the bench
+    /// says so, anything else clears an earlier start's notice.
+    func newShell(projectID: Int64, placement: Placement = .show, folder: NewSessionFolder.Context? = nil) async {
+        let ticket = beginSwitch(projectID: projectID)
+        guard let project = await project(id: projectID) else { return }
+        let context: NewShellPlace.Context = if let folder {
+            .folder(folder)
+        } else if let session = contextSession(projectID: projectID) {
+            .session(folderPath: session.folderPath, workbenchFolderID: session.workbenchFolderID)
+        } else {
+            .folder(shortcutFolder(projectID: projectID))
+        }
+        let place = NewShellPlace.resolve(
+            context: context, workbenchPath: project.folderPath, bench: benchFolders[projectID],
+            fileExists: FileManager.default.fileExists(atPath:)
+        )
+        let row = await createAndStart(
+            .init(projectID: projectID, kind: .shell,
+                  title: TerminalSessionNaming.shell(shellPath: terminalCenter?.shell(), folder: place.folderPath),
+                  folderPath: place.folderPath, claudeSessionID: nil, workbenchFolderID: place.workbenchFolderID),
+            prompt: nil,
+            placement: placement,
+            ticket: ticket
+        )
+        // A failed insert leaves no notice beside its error.
+        startNotice[projectID] = row == nil ? nil : place.notice
+    }
+
     /// A terminal outside any project, in `folder`, put on screen (a
     /// standalone terminal replaces the project page). A shell is named
     /// mechanically and never gets an AI title. Codex is never offered here:

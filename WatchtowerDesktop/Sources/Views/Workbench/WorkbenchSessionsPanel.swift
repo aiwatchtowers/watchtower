@@ -169,6 +169,8 @@ struct WorkbenchSessionsPanel: View {
             Menu {
                 NewSessionMenuItems(vm: vm, projectID: project.id) { agent, worktree, folder in
                     Task { await vm.newSessionOnPage(agent: agent, worktree: worktree, folder: folder) }
+                } startShell: { folder in
+                    Task { await vm.newShell(projectID: project.id, folder: folder) }
                 }
             } label: {
                 Image(systemName: "plus")
