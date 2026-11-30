@@ -406,6 +406,42 @@ final class ReportProblemModelTests: XCTestCase {
         XCTAssertEqual(model.noticeText, ReportProblemCopy.linkCopied)
     }
 
+    /// Copy Link builds the link again from the edited text: when that link
+    /// now carries the paste placeholder, Copy Report is offered with it,
+    /// and a copied link that fits again takes the offer back (#2501).
+    func testCopyLinkUpdatesCopyReportFromTheCopiedLink() async {
+        let (model, _) = await collected(.answer(Fixture.json()))
+        model.text = "The sync stopped."
+        openResult = false
+        model.openIssue()
+        XCTAssertFalse(model.offersCopyReport, "the opened link fit")
+
+        let long = String(repeating: "ж", count: ReportProblemLink.maxTextLength)
+        model.text = long
+        let edited = ReportProblemLink.make(userText: long, answer: Fixture.answer, appVersion: "0.27.0", macOS: "15.5")
+        XCTAssertTrue(edited.shortened, "precondition: the edited link no longer fits")
+        model.copyLink()
+        XCTAssertEqual(pasteboard, [edited.url.absoluteString])
+        XCTAssertTrue(model.offersCopyReport, "GitHub gets the placeholder: Copy Report is offered")
+        XCTAssertTrue(model.offersCopyLink)
+
+        model.text = "The sync stopped."
+        model.copyLink()
+        XCTAssertFalse(model.offersCopyReport, "the copied link carries the diagnostics again")
+    }
+
+    /// A refused copy reached nobody: the offers stay as they were.
+    func testFailedCopyLinkKeepsTheOffers() async {
+        let (model, _) = await collected(.answer(Fixture.json()))
+        model.text = "The sync stopped."
+        openResult = false
+        model.openIssue()
+        model.text = String(repeating: "ж", count: ReportProblemLink.maxTextLength)
+        pasteboardTakes = false
+        model.copyLink()
+        XCTAssertFalse(model.offersCopyReport)
+    }
+
     /// Copy Link's enabled state follows its guard: offered after a failed
     /// Open, disabled (and doing nothing) once the text is cleared.
     func testCopyLinkDisabledOnceTextCleared() async {

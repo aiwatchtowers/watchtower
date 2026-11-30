@@ -16,8 +16,10 @@ extension AppState {
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate,
         runner: @autoclosure @escaping @Sendable () -> any CLIRunnerProtocol = AppState.reportProblemRunner()
     ) {
+        // Best first (`reportProblemWindowOrder`): a new report, or a draft
+        // whose window is gone, lands on the key main window when there is one.
+        let all = Self.reportProblemWindowOrder(windows ?? Self.frontToBackWindows())
         if let model = reportProblemModel {
-            let all = windows ?? NSApp?.windows ?? []
             let presenting = all.first {
                 ObjectIdentifier($0) == model.presentingWindow
                     && TrayAppDelegate.isMainWindow($0) && ($0.isVisible || $0.isMiniaturized)
@@ -32,7 +34,7 @@ extension AppState {
             }
             return
         }
-        let shown = bringMainWindowForward(windows: windows, activate: activate)
+        let shown = bringMainWindowForward(windows: all, activate: activate)
         let model = ReportProblemModel(
             runner: runner(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
@@ -51,6 +53,25 @@ extension AppState {
         model.presentingWindow = shown.map(ObjectIdentifier.init)
         reportProblemModel = model
         model.start()
+    }
+
+    /// The main windows a report may land on, best first: the key one, then
+    /// the visible ones in the order given (front to back), then minimized
+    /// ones — so with two main windows the sheet never goes to the one
+    /// behind, nor restores a minimized one while another is on screen.
+    static func reportProblemWindowOrder(_ windows: [NSWindow]) -> [NSWindow] {
+        let main = windows.filter(TrayAppDelegate.isMainWindow)
+        return main.filter { $0.isVisible && $0.isKeyWindow }
+            + main.filter { $0.isVisible && !$0.isKeyWindow }
+            + main.filter { !$0.isVisible && $0.isMiniaturized }
+    }
+
+    /// The app's windows front to back (`orderedWindows`), then any it
+    /// leaves out, so a minimized window is still found.
+    private static func frontToBackWindows() -> [NSWindow] {
+        guard let app = NSApp else { return [] }
+        let ordered = app.orderedWindows
+        return ordered + app.windows.filter { window in !ordered.contains { $0 === window } }
     }
 
     /// The sheet `window`'s host presents: the open one when `window` is its

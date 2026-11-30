@@ -265,6 +265,65 @@ final class ReportProblemPresentationTests: XCTestCase {
         XCTAssertEqual(fronted, ["presenting"])
     }
 
+    /// A new report goes to the key main window, wherever it sits in the
+    /// list (#2501).
+    func testNewReportPicksTheKeyMainWindow() throws {
+        let appState = try makeAppState()
+        let (background, key) = (mainWindow(), mainWindow())
+        key.key = true
+        var fronted: [String] = []
+        background.onFront = { fronted.append("background") }
+        key.onFront = { fronted.append("key") }
+        appState.reportProblem(windows: [background, key], activate: {}, runner: blockingRunner())
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        XCTAssertEqual(fronted, ["key"])
+        XCTAssertEqual(model.presentingWindow, ObjectIdentifier(key))
+    }
+
+    /// No key main window (Settings is key): the frontmost visible main
+    /// window wins over a minimized one listed before it, which stays put.
+    func testNewReportPrefersAVisibleWindowOverAMinimizedOne() throws {
+        let appState = try makeAppState()
+        let (minimized, front, behind) = (mainWindow(), mainWindow(), mainWindow())
+        minimized.minimized = true
+        var fronted: [String] = []
+        minimized.onFront = { fronted.append("minimized") }
+        front.onFront = { fronted.append("front") }
+        behind.onFront = { fronted.append("behind") }
+        appState.reportProblem(windows: [minimized, front, behind], activate: {}, runner: blockingRunner())
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        XCTAssertEqual(fronted, ["front"], "the list is front-to-back: the first visible one")
+        XCTAssertEqual(model.presentingWindow, ObjectIdentifier(front))
+    }
+
+    /// Only minimized main windows: one is restored and takes the sheet.
+    func testNewReportRestoresAMinimizedWindowWhenNoneIsVisible() throws {
+        let appState = try makeAppState()
+        let minimized = mainWindow()
+        minimized.minimized = true
+        var opens = 0
+        appState.openMainWindow = { opens += 1 }
+        appState.reportProblem(windows: [minimized], activate: {}, runner: blockingRunner())
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        XCTAssertEqual(opens, 0)
+        XCTAssertEqual(model.presentingWindow, ObjectIdentifier(minimized))
+    }
+
+    /// The order rule on its own: key, then visible front-to-back, then
+    /// minimized; non-main windows are left out.
+    func testReportProblemWindowOrder() {
+        let (minimized, visible, key) = (mainWindow(), mainWindow(), mainWindow())
+        minimized.minimized = true
+        key.key = true
+        let settings = RecordingWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        settings.key = true
+        let ordered = AppState.reportProblemWindowOrder([settings, minimized, visible, key])
+        XCTAssertEqual(ordered.map(ObjectIdentifier.init), [key, visible, minimized].map(ObjectIdentifier.init))
+    }
+
     /// A dismissal that lands after the sheet was closed and reopened in the
     /// same window closes only the sheet it was made for.
     func testLateClearOfAnOldBindingKeepsTheReopenedSheet() throws {
@@ -414,6 +473,11 @@ private func blockingRunner() -> FakeCLIRunner {
 /// Reports itself visible and records fronting, without a real window server.
 private final class RecordingWindow: NSWindow {
     var onFront: () -> Void = {}
-    override var isVisible: Bool { true }
+    var key = false
+    var minimized = false
+    override var isVisible: Bool { !minimized }
+    override var isMiniaturized: Bool { minimized }
+    override var isKeyWindow: Bool { key }
+    override func deminiaturize(_ sender: Any?) {}
     override func makeKeyAndOrderFront(_ sender: Any?) { onFront() }
 }
