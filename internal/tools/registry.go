@@ -390,8 +390,11 @@ func visibleOn(t *Tool, surface string) bool {
 // namedOnlySurface is a surface that sees only the tools naming it: the
 // tuning chat reads no company source text (spec 2026-11-03-tuning-chat-design
 // D62), so the surface-less source reads (messages, Jira, people, …) stay off
-// it.
-func namedOnlySurface(surface string) bool { return surface == SurfaceTuning }
+// it; the inbox Tune chat reads only its Inbox, automation and folder tools
+// (spec 2026-11-28-inbox-redesign-design §4).
+func namedOnlySurface(surface string) bool {
+	return surface == SurfaceTuning || surface == SurfaceInboxTuning
+}
 
 // VisibleOn reports whether surface may see t (a surface-less tool is
 // visible everywhere but on a named-only surface) — the check Propose makes, for a caller that wants it
@@ -458,8 +461,9 @@ func CheckTrustable(t *Tool) error {
 }
 
 // trustSurfaceErr refuses a surface that is no trust place for t: one t is
-// not on, the workbench (DEV-06), the inbox (the owner's own press) and the
-// tuning chat (DirectApply; the card's Accept is the approval). The automation surface is a trust place
+// not on, the workbench (DEV-06), the inbox (the owner's own press), the
+// tuning chat (DirectApply; the card's Accept is the approval) and the inbox
+// Tune chat (every write waits for the owner's Approve, plan P8). The automation surface is a trust place
 // like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
 // are a separate table the registry reads first.
 func trustSurfaceErr(t *Tool, surface string) error {
@@ -470,6 +474,8 @@ func trustSurfaceErr(t *Tool, surface string) error {
 		return fmt.Errorf("%w: inbox tools run only on the owner's press, which is the approval", ErrSurfaceNotOffered)
 	case surface == SurfaceTuning:
 		return fmt.Errorf("%w: tuning tools only file a card, and the owner's Accept on it is the approval", ErrSurfaceNotOffered)
+	case surface == SurfaceInboxTuning:
+		return fmt.Errorf("%w: inbox tuning tools only file an approval card, and the owner's Approve is the approval", ErrSurfaceNotOffered)
 	case strings.TrimSpace(surface) == "" || !visibleOn(t, surface):
 		return fmt.Errorf("%w: %s is not on the %q surface", ErrSurfaceNotOffered, t.Name, surface)
 	}
@@ -479,16 +485,17 @@ func trustSurfaceErr(t *Tool, surface string) error {
 // TrustSurfaces is the surfaces of t a trust level is kept for: none for a
 // read tool, and for a write tool every surface but the workbench, whose
 // write tools apply under DirectApply and never read trust (DEV-06, target
-// 167), the inbox, whose press is the owner's approval, and the tuning chat,
-// which applies directly and whose card's Accept is the approval. The automation
-// surface is one (spec §6.2 step 4).
+// 167), the inbox, whose press is the owner's approval, the tuning chat,
+// which applies directly and whose card's Accept is the approval, and the
+// inbox Tune chat, whose writes always wait for the owner's Approve (P8). The
+// automation surface is one (spec §6.2 step 4).
 func TrustSurfaces(t *Tool) []string {
 	out := make([]string, 0, len(t.Surfaces))
 	if t.Access != AccessWrite {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s != WorkbenchSurface && s != InboxSurface && s != SurfaceTuning {
+		if s != WorkbenchSurface && s != InboxSurface && s != SurfaceTuning && s != SurfaceInboxTuning {
 			out = append(out, s)
 		}
 	}
@@ -845,9 +852,10 @@ func (r *Registry) resolveTrust(t *Tool, args json.RawMessage, b Binding) (trust
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)
 	}
-	// The inbox is no trust place (trustSurfaceErr): a stray tool_trust row
-	// for it is never read, so its proposals always wait for Approve.
-	if t.External || t.AlwaysAsk || b.Surface == InboxSurface {
+	// The inbox and the inbox Tune chat are no trust places
+	// (trustSurfaceErr): a stray tool_trust row for either is never read, so
+	// their proposals always wait for Approve.
+	if t.External || t.AlwaysAsk || b.Surface == InboxSurface || b.Surface == SurfaceInboxTuning {
 		return TrustAsk, false, nil
 	}
 	if b.DirectApply {

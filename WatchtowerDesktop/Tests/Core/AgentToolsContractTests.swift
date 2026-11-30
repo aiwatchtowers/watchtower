@@ -70,6 +70,18 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertEqual(AgentToolsContract.promptBlock(surface: .tuning), try Self.goFixture("tuning"))
     }
 
+    /// The inbox Tune chat's block is byte-identical to Go's (the same fixture
+    /// `TestActionsContract_InboxTuningGolden` reads) and promises no
+    /// pre-approval: the surface is no trust place (plan P8).
+    func testInboxTuningMatchesGo() throws {
+        let block = AgentToolsContract.promptBlock(surface: .inboxTuning)
+        XCTAssertEqual(block, try Self.goFixture("inbox_tuning"))
+        XCTAssertEqual(AgentSurface.inboxTuning.rawValue, "inbox_tuning")
+        XCTAssertFalse(block.contains("pre-approved"))
+        XCTAssertTrue(block.contains("- draft_automation — "))
+        XCTAssertTrue(block.contains("- save_automation — "))
+    }
+
     /// Every agent surface is a chat surface, in the Go list's order.
     func testAgentSurfacesMatchTheChatSurfaceList() {
         XCTAssertEqual(AgentSurface.allCases.map(\.rawValue), AssistantToolSurface.chatSurfaces)

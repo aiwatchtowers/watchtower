@@ -1,0 +1,125 @@
+package cmd
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/providers/transport"
+	"watchtower/internal/tools"
+)
+
+// The inbox Tune chat (spec 2026-11-28-inbox-redesign-design §4, plan P8) is
+// bound to its conversation and its inbox_tuning context like the tuning
+// chat, but never applies directly: every write on it is a pending proposal
+// the owner approves.
+func TestInboxTuning_NotDirectApply(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceInboxTuning, 7
+	mcpFlagContextType, mcpFlagContextID = "inbox_tuning", "3"
+	b, err := mcpChatBinding("t1", nil)
+	require.NoError(t, err)
+	assert.Equal(t, tools.Binding{Surface: "inbox_tuning", ConversationID: 7, TurnID: "t1",
+		ContextType: "inbox_tuning", ContextID: "3"}, b)
+	assert.False(t, b.DirectApply)
+	_, err = mcpChatOptions(&config.Config{ActiveWorkspace: "test-ws"}, openMCPTestDB(t), "t1", nil)
+	require.NoError(t, err)
+}
+
+func TestInboxTuning_MCPNeedsConversationAndContext(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	mcpFlagChat, mcpFlagSurface = true, tools.SurfaceInboxTuning
+	mcpFlagConversation, mcpFlagContextType = 0, "inbox_tuning"
+	_, err := mcpChatOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+	require.ErrorContains(t, err, "--surface inbox_tuning needs --conversation")
+
+	for _, ctxType := range []string{"", "analytics_tuning"} {
+		mcpFlagConversation, mcpFlagContextType = 7, ctxType
+		_, err = mcpChatOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+		require.ErrorContains(t, err, "--surface inbox_tuning needs --context-type inbox_tuning", ctxType)
+	}
+}
+
+// `ai query` checks the same binding before the provider starts.
+func TestAIQuery_InboxTuningNeedsBindingBeforeProvider(t *testing.T) {
+	origFlagConfig := flagConfig
+	flagConfig = filepath.Join(t.TempDir(), "does-not-exist.yaml")
+	t.Cleanup(func() { flagConfig = origFlagConfig })
+	resetSystemPromptFlags(t)
+	oldTools, oldEvents := aiFlagTools, aiFlagEvents
+	t.Cleanup(func() { aiFlagTools, aiFlagEvents = oldTools, oldEvents })
+	aiFlagTools, aiFlagEvents = "chat", "v1"
+
+	setAIChatFlags(t, tools.SurfaceInboxTuning, 7, "t1", "", "3")
+	out := captureStdout(t, func() {
+		require.NoError(t, runAIQuery(aiQueryCmd, []string{"hi"}))
+	})
+	var ev map[string]any
+	require.NoError(t, json.Unmarshal([]byte(strings.Split(out, "\n")[0]), &ev))
+	assert.Equal(t, "error", ev["type"])
+	assert.Contains(t, ev["error"], "--surface inbox_tuning needs --context-type inbox_tuning")
+}
+
+// The runtime-B loop refuses the inbox Tune chat as it does the tuning chat
+// (the Desktop keeps both draft-only on such a provider), and neither chat
+// mounts the owner's Quick Connections.
+func TestAIQuery_RuntimeBRefusesInboxTuning(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "ollama"}}
+	dbPath := seedQuickConnection(t, cfg)
+
+	oldTools, oldModel, oldSurface := aiFlagTools, aiFlagModel, aiFlagSurface
+	defer func() { aiFlagTools, aiFlagModel, aiFlagSurface = oldTools, oldModel, oldSurface }()
+	aiFlagTools, aiFlagModel, aiFlagSurface = "chat", "llama", tools.SurfaceInboxTuning
+	client, _, err := newQueryClient(cfg, dbPath, transport.Options{})
+	require.ErrorContains(t, err, "Tune chat needs Claude or Codex")
+	assert.Nil(t, client)
+	assert.False(t, quickConnectionsOn(tools.SurfaceInboxTuning))
+}
+
+// The inbox Tune chat's server mounts exactly its two reads, the automation
+// and folder reads, draft_automation and save_automation (C17): no
+// surface-less source read and no other write. save_automation takes no
+// trust there, ask included (C16: TrustAsk passes the AlwaysAsk check and
+// reaches trustSurfaceErr).
+func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	for _, dt := range tools.DependentReadTools(tools.ReadDeps{}) {
+		require.NoError(t, reg.Register(dt))
+	}
+
+	want := []string{"inbox_overview", "inbox_presses", "list_automations", "get_automation",
+		"list_automation_runs", "list_inbox_folders", "draft_automation", "save_automation"}
+	var got []string
+	for name := range surfaceToolNames(reg, tools.SurfaceInboxTuning) {
+		got = append(got, name)
+	}
+	assert.ElementsMatch(t, want, got)
+	assert.Equal(t, []string{"save_automation"}, surfaceNamesOf(reg, tools.SurfaceInboxTuning, tools.AccessWrite))
+	main := surfaceToolNames(reg, "main")
+	for _, name := range []string{"inbox_overview", "inbox_presses"} {
+		assert.False(t, main[name], "%s leaked onto main", name)
+	}
+	assert.Empty(t, tools.UndecidedReadTools(reg.All()))
+
+	err = reg.SetTrust("save_automation", tools.SurfaceInboxTuning, tools.TrustAsk)
+	require.ErrorIs(t, err, tools.ErrSurfaceNotOffered)
+	assert.NotErrorIs(t, err, tools.ErrAlwaysAsk)
+	assert.Contains(t, err.Error(), "inbox tuning tools only file an approval card, and the owner's Approve is the approval")
+	save, ok := reg.Get("save_automation")
+	require.True(t, ok)
+	assert.NotContains(t, tools.TrustSurfaces(save), tools.SurfaceInboxTuning)
+}
