@@ -444,9 +444,9 @@ final class HomeViewTests: XCTestCase {
 
     private static let links = [
         HomeLinkRow(kind: .briefing, title: "Briefing", status: "ready 08:12", highlighted: false, link: .briefing(id: 7)),
-        HomeLinkRow(kind: .catchUp, title: "Catch-Up", status: "new recap", highlighted: true, link: .catchUp),
         HomeLinkRow(kind: .dayPlan, title: "Day plan", status: "2 of 6 done", highlighted: false,
                     link: .feature(.dayPlan)),
+        HomeLinkRow(kind: .catchUp, title: "Catch-Up", status: "new recap", highlighted: true, link: .catchUp),
         HomeLinkRow(kind: .digests, title: "Digests", status: nil, highlighted: false, link: .feature(.digests))
     ]
 
@@ -457,7 +457,7 @@ final class HomeViewTests: XCTestCase {
     func testLinksRowsInOrderAndOpen() throws {
         var tapped: [HomeLink] = []
         let view = makeContent(viewSnapshot(links: Self.links)) { tapped.append($0) }
-        let order = ["Briefing", "Catch-Up", "Day plan", "Digests"]
+        let order = ["Briefing", "Day plan", "Catch-Up", "Digests"]
         XCTAssertEqual(try texts(view).filter(order.contains), order)
         try view.inspect().find(button: "Catch-Up").tap()
         try view.inspect().find(button: "Day plan").tap()
@@ -815,16 +815,16 @@ final class HomeViewTests: XCTestCase {
     }
 
     /// Today's brief: Go's day title, the meetings with their times in the
-    /// calendar's zone (a meeting that starts before an earlier one ends is a
-    /// conflict), what is urgent, and Whole brief ›, which opens the Inbox on
-    /// the brief card (Home's `openFromHome`, an owner open that marks it read).
+    /// calendar's zone, what is urgent, and Whole brief ›, which opens the
+    /// Inbox on the brief card (Home's `openFromHome`, an owner open that
+    /// marks it read). Home derives no conflict: two overlapping meetings
+    /// that Go does not call a conflict get no chip.
     func testWholeBriefOpensTheInboxOnTheBrief() throws {
         let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: try Self.briefFeed(), now: Self.feedNow, calendar: Self.utc))
         XCTAssertEqual(brief.cardID, "brief-2027-01-15")
         XCTAssertEqual(brief.dayTitle, "3 meetings · 2 urgent")
         XCTAssertEqual(brief.meetings.map(\.time), ["10:00", "13:30", "13:45"])
         XCTAssertEqual(brief.meetings.map(\.title), ["Release sync", "1:1 with colleague A", "Contractor call"])
-        XCTAssertEqual(brief.meetings.map(\.conflict), [false, false, true])
         XCTAssertEqual(brief.urgent, ["acme 2.0 release review", "Q1 budget"])
 
         var opened: [(String?, Int?)] = []
@@ -833,9 +833,11 @@ final class HomeViewTests: XCTestCase {
             today: Self.feedNow, calendar: Self.utc, onLink: { _ in }, onHideGettingReady: {},
             onOpenInbox: { opened.append(($0, $1)) }, brief: HomeBriefState(brief: brief))
         let all = try texts(page)
-        for text in ["· 3 meetings · 2 urgent", "10:00", "Release sync", "conflict", "Urgent: acme 2.0 release review, Q1 budget"] {
+        for text in ["· 3 meetings · 2 urgent", "10:00", "Release sync", "Urgent: acme 2.0 release review, Q1 budget"] {
             XCTAssertTrue(all.contains(text), text)
         }
+        // 13:30–14:00 and 13:45–14:30 overlap, and the feed carries no conflict for them.
+        XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("conflict") }, "\(all)")
         XCTAssertFalse(all.contains("Nothing else today."))
         try page.inspect().find(button: "Whole brief ›").tap()
         XCTAssertEqual(opened.map(\.0), ["brief-2027-01-15"])
@@ -848,6 +850,26 @@ final class HomeViewTests: XCTestCase {
         let yesterday = InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(
             date: "2027-01-14", dayTitle: "1 meeting", meetings: [("Sync", "2027-01-14T10:00:00Z", "")])])
         XCTAssertNil(HomeBriefOfTheDay(feed: yesterday, now: Self.feedNow, calendar: Self.utc))
+    }
+
+    /// With today's brief, the targets due and overdue still show under it,
+    /// and a failed targets read is said with Retry for the targets (Task 15
+    /// review: a target due today never vanishes from Home).
+    func testBriefShowsTheTargetsDue() throws {
+        let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: try Self.briefFeed(), now: Self.feedNow, calendar: Self.utc))
+        let feed = Self.feed(due: [FeedDue(id: 1, title: "Q1 budget", overdue: false),
+                                   FeedDue(id: 2, title: "Old plan", overdue: true)])
+        let all = try texts(briefZone(feed, state: HomeBriefState(brief: brief)))
+        let order = ["Release sync", "Urgent: acme 2.0 release review, Q1 budget", "Due today: Q1 budget",
+                     "Overdue: Old plan"]
+        XCTAssertEqual(all.filter(order.contains), order)
+
+        var retried: [Set<HomeBriefPart>] = []
+        let failed = briefZone(Self.feed(failed: [.targets, .calendar]), state: HomeBriefState(brief: brief)) { _ in } onRetry: {
+            retried.append($0)
+        }
+        try failed.inspect().find(button: "Retry").tap()
+        XCTAssertEqual(retried, [[.targets]], "the calendar is the brief's own; the targets are drawn")
     }
 
     /// The three tiles take equal shares and one row height, the tallest's,
@@ -898,8 +920,8 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(links, [.watchmanSettings, .watchmanJournal])
     }
 
-    /// Links and Learn are one quiet line under the tiles: Briefing · Catch-Up
-    /// · Day plan · Digests · Learn Watchtower, with no zone of their own;
+    /// Links and Learn are one quiet line under the tiles: Briefing · Day plan
+    /// · Catch-Up · Digests · Learn Watchtower, with no zone of their own;
     /// a link's status is its tooltip.
     func testLinksAreOneLine() throws {
         let card = LearnCard(id: "inbox", title: "Title inbox", text: "Text.", area: .communication, level: .basics,
@@ -908,7 +930,7 @@ final class HomeViewTests: XCTestCase {
         let line = LinksZoneView(links: Self.links, failed: false, learn: learn) { _ in }
         let row = try line.inspect().find(ViewType.HStack.self)
         let titles = try row.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
-        XCTAssertEqual(titles, ["Briefing", "Catch-Up", "Day plan", "Digests", "Learn Watchtower"])
+        XCTAssertEqual(titles, ["Briefing", "Day plan", "Catch-Up", "Digests", "Learn Watchtower"])
         let all = try texts(line)
         XCTAssertFalse(all.contains("Links"), "no zone title")
         XCTAssertEqual(try line.inspect().find(button: "Briefing").help().string(), "ready 08:12", "statuses are tooltips")

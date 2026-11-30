@@ -5,9 +5,9 @@ import WatchtowerInterface
 /// Today's brief as Brief of the day shows it (Inbox redesign spec §5): the
 /// feed's own brief card for today (`brief-<today>`), never one recounted
 /// here. Its one-line title is Go's (`LegacySection.dayTitle`); its meetings
-/// are the plan's timed items with their times in the owner's zone, a
-/// meeting that starts before an earlier one ends marked as a conflict; its
-/// urgent items are the brief's high-priority attention items. nil while
+/// are the plan's timed items with their times in the owner's zone; its
+/// urgent items are the brief's high-priority attention items. Home derives
+/// no conflict: the feed carries none for the plan, so none is shown. nil while
 /// today has no brief: no card, or only today's placeholder (no item and no
 /// attention item yet).
 struct HomeBriefOfTheDay: Equatable {
@@ -16,7 +16,6 @@ struct HomeBriefOfTheDay: Equatable {
         /// "10:00", in the calendar's zone.
         let time: String
         let title: String
-        let conflict: Bool
     }
 
     static let meetingsShown = 5
@@ -38,13 +37,10 @@ struct HomeBriefOfTheDay: Equatable {
         cardID = id
         dayTitle = legacy.dayTitle
         let timed = legacy.items
-            .compactMap { item in HomeFeedQueries.parse(item.stamp).map { (item, $0, HomeFeedQueries.parse(item.end)) } }
+            .compactMap { item in HomeFeedQueries.parse(item.stamp).map { (item, $0) } }
             .sorted { $0.1 < $1.1 }
-        var latestEnd = Date.distantPast
-        let all = timed.map { item, start, end in
-            defer { latestEnd = max(latestEnd, end ?? start) }
-            return Meeting(id: item.id, time: FeedTime.string(start, "HH:mm", calendar), title: item.title,
-                           conflict: start < latestEnd)
+        let all = timed.map { item, start in
+            Meeting(id: item.id, time: FeedTime.string(start, "HH:mm", calendar), title: item.title)
         }
         meetings = Array(all.prefix(Self.meetingsShown))
         moreMeetings = all.count - meetings.count
@@ -72,8 +68,8 @@ struct HomeBriefState: Equatable {
 }
 
 /// Home's Brief of the day (Inbox redesign spec §5, mockup `final.html`
-/// §6). With today's brief: its meetings with their times and conflicts,
-/// what is urgent, and **Whole brief ›**, which opens the brief in the
+/// §6). With today's brief: its meetings with their times, what is
+/// urgent, the targets due, and **Whole brief ›**, which opens the brief in the
 /// Inbox (an owner open: it marks it read). Before the brief: the
 /// readiness line, then the meeting in progress, today's later meetings,
 /// the targets due and the next day with meetings, read from the calendar
@@ -123,14 +119,12 @@ struct HomeBriefZoneView: View {
     }
 
     /// The parts whose read failed: the Inbox always (today's brief may be
-    /// there unseen); the calendar and the targets only while they stand in
-    /// for the brief.
+    /// there unseen) and the targets always (their due lines show with or
+    /// without the brief); the calendar only while it stands in for the brief.
     static func failedParts(_ feed: HomeFeed, _ state: HomeBriefState) -> Set<HomeBriefPart> {
         var parts: Set<HomeBriefPart> = state.briefFailed ? [.brief] : []
-        if state.brief == nil {
-            if feed.failed.contains(.calendar) { parts.insert(.calendar) }
-            if feed.failed.contains(.targets) { parts.insert(.targets) }
-        }
+        if feed.failed.contains(.targets) { parts.insert(.targets) }
+        if state.brief == nil, feed.failed.contains(.calendar) { parts.insert(.calendar) }
         return parts
     }
 
@@ -165,9 +159,6 @@ struct HomeBriefZoneView: View {
                 Text(meeting.title)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if meeting.conflict {
-                    Chip(text: "conflict", color: Tone.warning)
-                }
                 Spacer(minLength: 0)
             }
             .padding(.vertical, Spacing.tight)
@@ -183,8 +174,21 @@ struct HomeBriefZoneView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Spacing.small)
                 .homeZoneInset()
-        } else if brief.meetings.isEmpty {
+        } else if brief.meetings.isEmpty, feed.due.isEmpty {
             FeedStatusLine(text: "No meetings today.")
+        }
+        dueLines
+    }
+
+    /// "— Due today: …" and "— Overdue: …" from the targets read, with or
+    /// without today's brief.
+    @ViewBuilder
+    private var dueLines: some View {
+        if let line = Self.dueLine(feed.due, overdue: false) {
+            FeedDueLine(text: line) { onLink(Self.dueLink(feed.due.filter { !$0.overdue })) }
+        }
+        if let line = Self.dueLine(feed.due, overdue: true) {
+            FeedDueLine(text: line) { onLink(Self.dueLink(feed.due.filter(\.overdue))) }
         }
     }
 
@@ -203,12 +207,7 @@ struct HomeBriefZoneView: View {
         ForEach(feed.laterToday) { event in
             FeedEventRow(event: event, muted: false, calendar: calendar, onLink: onLink)
         }
-        if let line = Self.dueLine(feed.due, overdue: false) {
-            FeedDueLine(text: line) { onLink(Self.dueLink(feed.due.filter { !$0.overdue })) }
-        }
-        if let line = Self.dueLine(feed.due, overdue: true) {
-            FeedDueLine(text: line) { onLink(Self.dueLink(feed.due.filter(\.overdue))) }
-        }
+        dueLines
         // A failed read is never "nothing else".
         if failed.isEmpty, feed.ongoing == nil, feed.laterToday.isEmpty, feed.due.isEmpty {
             FeedStatusLine(text: "Nothing else today.")
@@ -288,7 +287,7 @@ struct FeedEventRow: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(event.isOngoing ? AnyShapeStyle(Tone.now) : AnyShapeStyle(.secondary))
                     .frame(width: FeedRowMetrics.time, alignment: .leading)
-                Chip(text: event.chip, color: event.isOngoing ? Tone.now : Tone.feedEvent(event.id))
+                Chip(text: event.chip, color: event.isOngoing ? Tone.now : Tone.meeting)
                     .lineLimit(1)
                     .frame(width: FeedRowMetrics.chip, alignment: .leading)
                 HStack(spacing: Spacing.small) {

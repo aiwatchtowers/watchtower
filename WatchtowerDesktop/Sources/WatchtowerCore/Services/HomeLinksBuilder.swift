@@ -1,8 +1,9 @@
 import Foundation
 
-/// A destination the links zone offers, in its fixed order.
+/// A destination Home's links line offers, in its fixed order (mockup
+/// `final.html` §6: Briefing · Day plan · Catch Up, then Digests).
 package enum HomeLinkKind: CaseIterable, Sendable {
-    case briefing, catchUp, dayPlan, digests
+    case briefing, dayPlan, catchUp, digests
 }
 
 /// One row of the links zone.

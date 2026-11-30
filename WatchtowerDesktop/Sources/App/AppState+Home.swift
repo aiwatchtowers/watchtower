@@ -11,8 +11,8 @@ extension AppState {
     /// only while both do. The brief and the plan open Inbox day cards.
     private static let homeLinkTabs: [(HomeLinkKind, SidebarDestination, ReadinessFeature?)] = [
         (.briefing, .inbox, .briefing),
-        (.catchUp, .catchUp, nil),
         (.dayPlan, .inbox, .dayPlan),
+        (.catchUp, .catchUp, nil),
         (.digests, .digests, nil)
     ]
 
@@ -96,6 +96,8 @@ extension AppState {
     }
 
     /// Settings → Profile scrolled to Watchman (Home's Watchman tile Turn On).
+    /// The tile turns from Turn On to its night on Home's next 30 s tick:
+    /// `watchman_workbenches` is written by the CLI, which no observation sees.
     private func openWatchmanSettings() {
         settingsTab = .profile
         settingsAnchor = .watchman

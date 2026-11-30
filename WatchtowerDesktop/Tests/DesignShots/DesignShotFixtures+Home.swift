@@ -112,9 +112,9 @@ enum HomeShotFixtures {
             links: [
                 HomeLinkRow(kind: .briefing, title: "Briefing", status: "ready 08:12", highlighted: false,
                             link: .briefing(id: 7)),
-                HomeLinkRow(kind: .catchUp, title: "Catch-Up", status: "new recap", highlighted: true, link: .catchUp),
                 HomeLinkRow(kind: .dayPlan, title: "Day plan", status: "2 of 6 done", highlighted: false,
                             link: .feature(.dayPlan)),
+                HomeLinkRow(kind: .catchUp, title: "Catch-Up", status: "new recap", highlighted: true, link: .catchUp),
                 HomeLinkRow(kind: .digests, title: "Digests", status: nil, highlighted: false, link: .feature(.digests))
             ],
             numbers: numbers,

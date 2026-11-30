@@ -10,10 +10,12 @@ struct HomeView: View {
 
     var body: some View {
         TimelineView(.everyMinute) { context in
+            // One calendar for the page and today's brief, so both agree on "today".
+            let calendar = Calendar.current
             HomeContent(
                 snapshot: appState.homeCenter.snapshot,
                 today: context.date,
-                calendar: .current,
+                calendar: calendar,
                 digestsTurnOn: appState.digestsTurnOnState,
                 onLink: { appState.openHomeLink($0) },
                 onDecideCoach: { await appState.decideCoachProposal(id: $0, accept: $1) },
@@ -25,7 +27,7 @@ struct HomeView: View {
                 onOpenInbox: { appState.openInboxFromHome(cardID: $0, replyTo: $1) },
                 onRetryInbox: { Task { await appState.homeInbox.refresh() } },
                 brief: HomeBriefState(
-                    brief: appState.homeInbox.brief(now: context.date, calendar: .current),
+                    brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
                     briefFailed: appState.homeInbox.readFailed,
                     readiness: HomeBriefZoneView.readinessLine(
                         appState.readinessCenter.readiness[.briefing], briefingHour: appState.readinessCenter.briefingHour)),
