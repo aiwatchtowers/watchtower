@@ -64,6 +64,16 @@ extension WorkbenchesViewModel {
         terminalSessions[projectID]?.first { $0.id == id }
     }
 
+    /// Session `id` has a Workchat, report and branch of its own: its strip
+    /// offers Terminal/Workchat, Report and Review, ⌃` may swap its modes,
+    /// and the Session view, Branch review and Workchat may open on it —
+    /// every session but a shell (spec 2026-11-27 rule 6). A row not (yet)
+    /// in the page's list counts as one on purpose: a fresh agent start
+    /// keeps its mode buttons in the turn before `loadSessions` lists it.
+    func offersSessionViews(_ id: Int64, projectID: Int64) -> Bool {
+        session(id, projectID: projectID)?.kind.showsSessionModes != false
+    }
+
     /// What level 2 highlights: the session on screen — the expanded pane,
     /// else the pane the last panel click filled (the secondary of a split),
     /// else the other one. nil when no session is visible (the panel lists
@@ -290,15 +300,17 @@ extension WorkbenchesViewModel {
     }
 
     /// The session the Session and Changes views open on: the one on screen,
-    /// else the active one, else the first listed agent session — a shell
-    /// skipped at every step, as it has no Workchat, report or branch of its
-    /// own; nil = none, nothing to report on or review
-    /// (`showView(.report / .changes)` then changes nothing).
+    /// else the active one, else the first listed session — a shell skipped
+    /// at every step (`offersSessionViews`), as it has no Workchat, report or
+    /// branch of its own; the active session is a live agent by definition
+    /// (`TerminalSessionPolicy.activeSession`), so it needs no check. nil =
+    /// none, nothing to report on or review (`showView(.report / .changes)`
+    /// then changes nothing).
     func sessionViewTarget(projectID: Int64) -> Int64? {
-        let notShell = { (id: Int64) in self.session(id, projectID: projectID)?.kind.showsSessionModes != false }
-        return layout(projectID: projectID).shownSessionIDs.first(where: notShell)
-            ?? activeSessionID(projectID: projectID).flatMap { notShell($0) ? $0 : nil }
-            ?? orderedSessions(projectID: projectID).first { $0.kind.isAgent }?.id
+        let offers = { (id: Int64) in self.offersSessionViews(id, projectID: projectID) }
+        return layout(projectID: projectID).shownSessionIDs.first(where: offers)
+            ?? activeSessionID(projectID: projectID)
+            ?? orderedSessions(projectID: projectID).first { offers($0.id) }?.id
     }
 
     /// A session row's Review Changes (board #328): its workbench on screen,
@@ -386,9 +398,9 @@ extension WorkbenchesViewModel {
         let shown = (layout.expanded.map { [$0] } ?? [layout.primary] + (layout.secondary.map { [$0] } ?? []))
             .compactMap(WorkspaceLayout.sessionID(of:))
         let focused = terminalCenter?.focusOrder.last(where: shown.contains)
-        if let focused, session(focused, projectID: projectID)?.kind.showsSessionModes == false { return nil }
+        if let focused, !offersSessionViews(focused, projectID: projectID) { return nil }
         guard var id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
-        if session(id, projectID: projectID)?.kind.showsSessionModes == false {
+        if !offersSessionViews(id, projectID: projectID) {
             guard let focused else { return nil }
             id = focused
         }

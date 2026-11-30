@@ -35,7 +35,7 @@ struct WorkbenchSessionStrip: View {
             }
             // A shell has no Workchat, report or branch of its own: no mode
             // button, Report or Review (spec 2026-11-27-workbench-shell-session rule 6).
-            if vm.session(sessionID, projectID: project.id)?.kind.showsSessionModes != false {
+            if vm.offersSessionViews(sessionID, projectID: project.id) {
                 modeButton()
                     // The button never truncates; the session name and the crumbs do.
                     .fixedSize()
