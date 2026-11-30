@@ -432,7 +432,7 @@ enum InboxBuilderBShotFixtures {
             + #""new":"{\"schedule\":\"0 9 * * 1-5\"}"}]"#)
     }
 
-    /// A new recipe from + New Artifact… in Release.
+    /// A new recipe from + New Automation in Release.
     private static func newRecipeColumn() -> AutomationDraftColumnModel {
         column(isNew: true, changes: "[]")
     }

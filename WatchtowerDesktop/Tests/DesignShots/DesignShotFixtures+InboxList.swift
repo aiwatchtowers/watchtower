@@ -331,6 +331,7 @@ enum InboxFolderMenuShotFixtures {
             let vm = viewModel(pool, runner: FakeCLIRunner())
             await vm.follow(tower)
             let release: Int64 = 3
+            vm.folderMenu.select(release)
             vm.folderMenu.askDelete(release)
             XCTAssertNotNil(vm.folderMenu.deleteConfirmation)
             return vm

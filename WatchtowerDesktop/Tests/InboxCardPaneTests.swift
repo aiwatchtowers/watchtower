@@ -231,9 +231,9 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertNoThrow(try list.find(text: "PAST DAYS"))
         try list.find(button: "Older…").tap()
         await waitUntil { fx.tower.feedRequests.last?.historyBefore != nil }
-        XCTAssertEqual(fx.tower.feedRequests.last?.historyBefore, "2025-10-01", "the oldest day listed")
+        XCTAssertEqual(fx.tower.feedRequests.last?.historyBefore, "2025-10-17", "the oldest day listed")
         let titles = try list.findAll(InboxBriefHistoryRow.self).map { try $0.actualView().day.date }
-        XCTAssertEqual(titles.first, "2025-10-30", "newest first")
+        XCTAssertEqual(titles.first, "2025-11-15", "newest first")
     }
 
     /// "‹ previous day" past the loaded page: the page before the day on

@@ -241,7 +241,7 @@ struct ActionStripActionsView: View {
     var onTurnOnApprovals: () async -> String? = { nil }
     /// Needs approval's **Run History**: the automation's card, the run open.
     var onRunHistory: (Int64, Int64?) -> Void = { _, _ in }
-    /// **+ New Artifact…** and the empty folders' **New Artifact…**: the
+    /// **+ New Automation** and the empty folders' **New Automation…**: the
     /// Automations tab's New flow, the selected owner folder as its route.
     var onNewArtifact: () -> Void = {}
     /// A track row's **Make a Task** (`AppState.makeTask(fromTrack:)`): why it failed, or nil.

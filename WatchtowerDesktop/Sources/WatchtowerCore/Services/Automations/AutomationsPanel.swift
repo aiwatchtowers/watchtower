@@ -37,7 +37,7 @@ package enum AutomationScopeChoice: Hashable, Sendable {
 package struct AutomationNewFlow: Equatable, Sendable {
     package var fixedScope: AutomationScopeChoice?
     package var composerPrefill: String?
-    /// **+ New Artifact…** from an Inbox folder: the folder the saved
+    /// **+ New Automation** from an Inbox folder: the folder the saved
     /// automation is routed to; nil (the root, or any other way in) sends
     /// no route.
     package var route: InboxNewArtifactRoute?
@@ -54,7 +54,7 @@ package struct AutomationNewFlow: Equatable, Sendable {
 }
 
 /// The Inbox folder an automation goes to once saved: an existing folder
-/// (**+ New Artifact…** from it, or the editor chat's suggestion naming it),
+/// (**+ New Automation** from it, or the editor chat's suggestion naming it),
 /// or a folder the route creates (the suggestion of a new one). `title` is
 /// the folder's, for the lines that name it.
 package struct InboxNewArtifactRoute: Equatable, Hashable, Sendable {
