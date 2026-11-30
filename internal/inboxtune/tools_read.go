@@ -24,6 +24,10 @@ const (
 // inboxfeed.Limit); the rest is counted in more.
 const overviewLimit = 200
 
+// titleClipBytes is the most of a card title inbox_overview returns: a title
+// is written by a recipe, and 200 long ones must not flood the chat.
+const titleClipBytes = 512
+
 // stampLayout is how the automation tables write their times (RFC 3339 UTC,
 // whole seconds), so a window bound compares as text.
 const stampLayout = "2006-01-02T15:04:05Z"
@@ -34,16 +38,18 @@ func ReadTools(deps Deps) []*tools.Tool {
 		readTool[struct{}]("inbox_overview",
 			"Read the owner's Inbox as it is now: every folder (id, kind, title, hidden) and up to 200 cards (waiting "+
 				"first), each with its id, folder_id, title, kind, group (waiting, today or earlier), unread and the "+
-				"automation behind it (automation_id, automation); no card body. open_folder_id is the folder the "+
+				"automation behind it (automation_id, automation); no card body, titles cut at 512 bytes. "+
+				"open_folder_id is the folder the "+
 				"owner had open when this chat started; more counts the cards left out.",
 			true,
 			func(ctx context.Context, d *db.DB, b tools.Binding, _ struct{}) (any, error) {
 				return overview(ctx, d, b, deps)
 			}),
 		readTool[pressesArgs]("inbox_presses",
-			"Count, per automation, the Inbox cards it wrote in the last days (default 14, at most 90) and what the "+
-				"owner did with them: opened, done, dismissed and never_opened (never opened = not read), noisiest "+
-				"first, with totals. An automation that wrote no card in the window is not listed.",
+			"Count, per automation, what happened to its Inbox cards in the last days (default 14, at most 90), each "+
+				"by its own time: written (cards written in the window), opened, done and dismissed (the owner's presses "+
+				"made in the window, on cards of any age) and never_opened (cards written in the window and not read), "+
+				"noisiest first, with totals. An automation with nothing in the window is not listed.",
 			false,
 			func(ctx context.Context, d *db.DB, _ tools.Binding, a pressesArgs) (any, error) {
 				return presses(ctx, d, deps, a.Days)
@@ -128,7 +134,8 @@ func overview(ctx context.Context, d *db.DB, b tools.Binding, deps Deps) (any, e
 		}
 	}
 	for _, c := range feed.Cards {
-		oc := overviewCard{ID: c.ID, FolderID: c.FolderID, Title: c.Title, Kind: string(c.CardKind),
+		title, _ := inboxfeed.Clip(c.Title, titleClipBytes)
+		oc := overviewCard{ID: c.ID, FolderID: c.FolderID, Title: title, Kind: string(c.CardKind),
 			Group: string(c.Group), Unread: c.Unread}
 		if c.Automation != nil {
 			oc.AutomationID, oc.Automation = c.Automation.ID, c.Automation.Name
@@ -174,19 +181,28 @@ type pressesResult struct {
 	Totals      pressCounts `json:"totals"`
 }
 
-// pressesSQL counts each automation's Inbox cards last written at or after
-// the window's start. A deleted automation's outputs are gone with it (ON
-// DELETE CASCADE); a removed one (removed_at) is still listed.
+// pressesSQL counts each event of an automation's Inbox cards by its own
+// time against the window's start (every ? is since): a card written (its
+// last write, written_at, else created_at), opened (read_at), done (done_at)
+// or dismissed (dismissed_at) at or after it — a press in the window on an
+// older card counts, an older press on a card rewritten in the window does
+// not — and never_opened among the cards written in the window. A deleted
+// automation's outputs are gone with it (ON DELETE CASCADE); a removed one
+// (removed_at) is still listed.
 const pressesSQL = `SELECT a.id, a.name, a.slug, COALESCE(a.builtin_id, ''), a.enabled, a.removed_at IS NOT NULL,
-	COUNT(*),
-	COUNT(o.read_at),
-	COUNT(o.done_at),
-	COUNT(o.dismissed_at),
-	SUM(o.read_at IS NULL)
+	SUM(COALESCE(o.written_at, o.created_at) >= ?),
+	SUM(COALESCE(o.read_at >= ?, 0)),
+	SUM(COALESCE(o.done_at >= ?, 0)),
+	SUM(COALESCE(o.dismissed_at >= ?, 0)),
+	SUM(COALESCE(o.written_at, o.created_at) >= ? AND o.read_at IS NULL)
 FROM automation_outputs o JOIN automations a ON a.id = o.automation_id
-WHERE o.kind = 'inbox' AND COALESCE(o.written_at, o.created_at) >= ?
+WHERE o.kind = 'inbox' AND (COALESCE(o.written_at, o.created_at) >= ? OR o.read_at >= ? OR o.done_at >= ?
+	OR o.dismissed_at >= ?)
 GROUP BY a.id
-ORDER BY COUNT(*) DESC, a.id`
+ORDER BY 7 DESC, a.id`
+
+// pressesSQLArgs is how many times pressesSQL names the window's start.
+const pressesSQLArgs = 9
 
 // presses reads the window's counts in one statement, outside any write
 // transaction.
@@ -202,7 +218,11 @@ func presses(ctx context.Context, d *db.DB, deps Deps, days int) (any, error) {
 	}
 	days = min(days, maxPressDays)
 	since := deps.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour).Format(stampLayout)
-	rows, err := d.QueryContext(ctx, pressesSQL, since)
+	args := make([]any, pressesSQLArgs)
+	for i := range args {
+		args[i] = since
+	}
+	rows, err := d.QueryContext(ctx, pressesSQL, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading the Inbox presses: %w", err)
 	}

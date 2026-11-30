@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -69,4 +70,35 @@ func TestListInboxFolders_ReadErrorIsToolError(t *testing.T) {
 	require.Error(t, err, "a failed read is the tool's error, never an empty menu")
 	assert.Nil(t, res)
 	assert.Contains(t, err.Error(), "reading the Inbox folders")
+}
+
+// Each folder lists the automations routed to it, so the inbox Tune chat can
+// tell where an automation's future cards go; a folder with no route lists
+// none (the field is omitted).
+func TestListInboxFolders_RoutedAutomations(t *testing.T) {
+	d := openDB(t)
+	ctx := context.Background()
+	s := inboxfolders.NewStore(d)
+	for _, id := range []int64{7, 8} {
+		_, err := d.Exec(`INSERT INTO automations (id, slug, scope, path, name) VALUES (?, ?, 'personal', ?, 'x')`,
+			id, fmt.Sprintf("a-%d", id), fmt.Sprintf("/recipes/a-%d.md", id))
+		require.NoError(t, err)
+	}
+	tree, err := s.List(ctx)
+	require.NoError(t, err)
+	_, acme, err := s.Create(ctx, inboxfolders.CreateRequest{Title: "Acme", ExpectRevision: tree.Revision})
+	require.NoError(t, err)
+	for _, id := range []int64{8, 7} {
+		tree, err = s.List(ctx)
+		require.NoError(t, err)
+		_, _, _, err = s.Route(ctx, id, inboxfolders.RouteRequest{FolderID: &acme.ID, ExpectRevision: tree.Revision})
+		require.NoError(t, err)
+	}
+
+	rows := listInboxFolders(t, d)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "inbox", rows[0].Slug)
+	assert.Empty(t, rows[0].AutomationIDs)
+	assert.Equal(t, "acme", rows[1].Slug)
+	assert.ElementsMatch(t, []int64{7, 8}, rows[1].AutomationIDs)
 }
