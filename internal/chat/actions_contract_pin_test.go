@@ -113,7 +113,7 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 			named = append(named, name)
 		}
 	}
-	assert.Equal(t, []string{"draft_automation", "save_automation"}, named)
+	assert.Equal(t, []string{"draft_automation", "save_automation", "propose_inbox_route"}, named)
 	for _, read := range []string{"inbox_overview", "inbox_presses", "list_automations", "get_automation",
 		"list_automation_runs", "list_inbox_folders"} {
 		assert.Contains(t, block, read)

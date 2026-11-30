@@ -24,7 +24,7 @@ const routeToolName = "propose_inbox_route"
 // so a model cannot pass the fields Normalize pins.
 type routeInput struct {
 	AutomationID   int64  `json:"automation_id" jsonschema:"the automation whose cards move"`
-	FolderID       *int64 `json:"folder_id,omitempty" jsonschema:"an existing folder's id (from list_inbox_folders or inbox_overview); or new_folder_title"`
+	FolderID       *int64 `json:"folder_id,omitempty" jsonschema:"an existing folder's id (inbox_overview lists them); or new_folder_title"`
 	NewFolderTitle string `json:"new_folder_title,omitempty" jsonschema:"the title of a new folder at the Inbox root to create and route to; or folder_id"`
 	Reason         string `json:"reason" jsonschema:"why this route, grounded in the Inbox figures"`
 }
