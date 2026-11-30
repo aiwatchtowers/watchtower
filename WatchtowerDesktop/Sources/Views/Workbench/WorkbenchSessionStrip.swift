@@ -33,15 +33,19 @@ struct WorkbenchSessionStrip: View {
                 WatchmanArmControl(center: watchman, scope: .session(sessionID), workbench: project.name, style: .strip,
                                    workbenchID: project.id)
             }
-            modeButton()
-                // The button never truncates; the session name and the crumbs do.
-                .fixedSize()
-                .layoutPriority(1)
-            viewToggle("Report", view: .report)
-            // Review only while this session has something to review or its
-            // Branch review pane is on screen (board #712, spec §5).
-            if vm.showsReviewButton(sessionID: sessionID, projectID: project.id) {
-                viewToggle(WorkspaceView.changes.reviewButtonTitle, view: .changes)
+            // A shell has no Workchat, report or branch of its own: no mode
+            // button, Report or Review (spec 2026-11-27-workbench-shell-session rule 6).
+            if vm.session(sessionID, projectID: project.id)?.kind.showsSessionModes != false {
+                modeButton()
+                    // The button never truncates; the session name and the crumbs do.
+                    .fixedSize()
+                    .layoutPriority(1)
+                viewToggle("Report", view: .report)
+                // Review only while this session has something to review or its
+                // Branch review pane is on screen (board #712, spec §5).
+                if vm.showsReviewButton(sessionID: sessionID, projectID: project.id) {
+                    viewToggle(WorkspaceView.changes.reviewButtonTitle, view: .changes)
+                }
             }
             if isSplit {
                 WorkspacePaneButtons(vm: vm, project: project, pane: pane, isExpanded: isExpanded)

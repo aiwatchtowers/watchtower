@@ -290,11 +290,14 @@ extension WorkbenchesViewModel {
     }
 
     /// The session the Session and Changes views open on: the one on screen,
-    /// else the active one, else the first listed agent session; nil = none,
-    /// nothing to report on or review (`showView(.report / .changes)` then
-    /// changes nothing).
+    /// else the active one, else the first listed agent session — a shell
+    /// skipped at every step, as it has no Workchat, report or branch of its
+    /// own; nil = none, nothing to report on or review
+    /// (`showView(.report / .changes)` then changes nothing).
     func sessionViewTarget(projectID: Int64) -> Int64? {
-        layout(projectID: projectID).shownSessionIDs.first ?? activeSessionID(projectID: projectID)
+        let notShell = { (id: Int64) in self.session(id, projectID: projectID)?.kind.showsSessionModes != false }
+        return layout(projectID: projectID).shownSessionIDs.first(where: notShell)
+            ?? activeSessionID(projectID: projectID).flatMap { notShell($0) ? $0 : nil }
             ?? orderedSessions(projectID: projectID).first { $0.kind.isAgent }?.id
     }
 
@@ -374,9 +377,11 @@ extension WorkbenchesViewModel {
     }
 
     /// The session ⌃` acts on: the one on screen, when the toggle would
-    /// change what is on screen (not with both its modes side by side).
+    /// change what is on screen (not with both its modes side by side); nil
+    /// for a shell, which has no Workchat.
     func workchatToggleSession(projectID: Int64) -> Int64? {
         guard let id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)),
+              session(id, projectID: projectID)?.kind.showsSessionModes != false,
               layout(projectID: projectID).togglesVisibly(sessionID: id) else { return nil }
         return id
     }
