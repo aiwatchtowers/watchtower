@@ -14,7 +14,7 @@ import XCTest
 @MainActor
 enum ReportProblemShotFixtures {
     enum Frame: String, CaseIterable {
-        case collecting, empty, filled, busy, failed, opened, tooLong, browserFailed, saveFailed, corp
+        case collecting, empty, filled, busy, failed, opened, tooLong, browserFailed, saveFailed
         /// All 20 recent errors: the diagnostics block scrolls, the buttons stay.
         case manyErrors
     }
@@ -67,19 +67,16 @@ enum ReportProblemShotFixtures {
             runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: -1, stderr: ""))
         case .busy:
             runner = FakeCLIRunner(stdout: answerJSON(busySample, partial: true))
-        case .corp:
-            runner = FakeCLIRunner(stdout: answerJSON(sample(corp: true), flavor: "corp"))
         case .manyErrors:
-            runner = FakeCLIRunner(stdout: answerJSON(sample(corp: false, errors: 20)))
+            runner = FakeCLIRunner(stdout: answerJSON(sample(errors: 20)))
         default:
-            runner = FakeCLIRunner(stdout: answerJSON(sample(corp: false)))
+            runner = FakeCLIRunner(stdout: answerJSON(sample()))
         }
         let model = ReportProblemModel(
             runner: runner,
             appVersion: "0.27.0",
             macOS: "15.5",
             iPhoneOn: frame == .busy,
-            isCorp: frame == .corp,
             openURL: { _ in frame != .browserFailed },
             writePasteboard: { _ in
                 XCTFail("a shot never writes the pasteboard")
@@ -127,18 +124,18 @@ enum ReportProblemShotFixtures {
         return String((typed + "\n" + String(repeating: step, count: 40)).prefix(2_000))
     }
 
-    private static func answerJSON(_ text: String, partial: Bool = false, flavor: String = "default") -> Data {
+    private static func answerJSON(_ text: String, partial: Bool = false) -> Data {
         let object: [String: Any] = [
             "text": text, "version": "0.27.0", "macos": "15.5", "chip": "Apple M3",
-            "provider": "Claude Code", "flavor": flavor, "sources": ["Slack", "Gmail", "Jira"], "partial": partial
+            "provider": "Claude Code", "flavor": "default", "sources": ["Slack", "Gmail", "Jira"], "partial": partial
         ]
         // A literal dictionary always serialises.
         // swiftlint:disable:next force_try
         return try! JSONSerialization.data(withJSONObject: object)
     }
 
-    private static func sample(corp: Bool, errors: Int = 3) -> String { """
-    Watchtower 0.27.0 (commit 1a2b3c4, flavor: \(corp ? "corp" : "default")) · app 0.27.0
+    private static func sample(errors: Int = 3) -> String { """
+    Watchtower 0.27.0 (commit 1a2b3c4, flavor: default) · app 0.27.0
     macOS 15.5 · Apple M3
     Config: ok
     AI: Claude Code · reserve Codex, automatic
@@ -149,7 +146,7 @@ enum ReportProblemShotFixtures {
     \(errorLines(errors))
     Crash: none in the logs
     Logs: watchtower.log 4 MB · daemon.log 12 KB (not attached)
-    Database: schema 166 · 1.2 GB · managed by organization: \(corp ? "yes" : "no")
+    Database: schema 166 · 1.2 GB · managed by organization: no
     """ }
 
     /// `count` recent-error lines, newest first: the three the mockups show,
