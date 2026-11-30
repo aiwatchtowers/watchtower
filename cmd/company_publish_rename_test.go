@@ -25,10 +25,10 @@ func renameHarness(t *testing.T) (*publishHarness, int64) {
 	return h, id
 }
 
-func (h *publishHarness) publishWith(t *testing.T, forced, buildCompany string, in companyPublishInput) companyPublishResult {
+func (h *publishHarness) publishWith(t *testing.T, forced string, in companyPublishInput) companyPublishResult {
 	t.Helper()
 	deps := h.deps(t)
-	deps.forced, deps.buildCompany = forced, buildCompany
+	deps.forced = forced
 	res, err := publishCompany(t.Context(), deps, in)
 	require.NoError(t, err)
 	return res
@@ -111,7 +111,6 @@ func TestPublish_RenameToATakenNameIsRefused(t *testing.T) {
 		name    string
 		setup   func(t *testing.T, h *publishHarness)
 		forced  string
-		build   string
 		reason  string
 		message string
 	}{
@@ -127,8 +126,6 @@ func TestPublish_RenameToATakenNameIsRefused(t *testing.T) {
 		{name: "the company the MDM bundle forces is renamed", reason: publishReasonForced, message: "organization sets",
 			forced: mustEncode(t, companybundle.Bundle{V: 1, Company: "Acme", Linear: &companybundle.Linear{ClientID: "acmelinear01"}}),
 			setup:  func(*testing.T, *publishHarness) {}},
-		{name: "the corp build's baked company is renamed", reason: publishReasonForced, message: "organization sets",
-			build: "Acme", setup: func(*testing.T, *publishHarness) {}},
 		{name: "a company forced before pins the name", reason: publishReasonNameTaken, message: "another company",
 			setup: func(t *testing.T, h *publishHarness) {
 				require.NoError(t, os.WriteFile(filepath.Join(h.store.Dir, ".forced-acme-corp.seen"),
@@ -138,7 +135,7 @@ func TestPublish_RenameToATakenNameIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := renameHarness(t)
 			tc.setup(t, h)
-			res := h.publishWith(t, tc.forced, tc.build, companyPublishInput{Company: "Acme Corp", ConfigToken: publishTestToken})
+			res := h.publishWith(t, tc.forced, companyPublishInput{Company: "Acme Corp", ConfigToken: publishTestToken})
 			assert.Equal(t, publishRefused, res.Result)
 			assert.Equal(t, tc.reason, res.Reason)
 			assert.Contains(t, res.Message, tc.message)

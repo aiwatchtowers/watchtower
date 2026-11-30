@@ -856,7 +856,7 @@ func TestConfig_BackfillZeroIsKept(t *testing.T) {
 }
 
 // privacy.purge_revoked_data is tri-state (#601): absent stays nil so the
-// build default decides; true and false are kept as set.
+// default decides; true and false are kept as set.
 func TestLoad_PurgeRevokedDataTriState(t *testing.T) {
 	cfg, err := Load(writeTestConfig(t, "active_workspace: acme\n"))
 	require.NoError(t, err)

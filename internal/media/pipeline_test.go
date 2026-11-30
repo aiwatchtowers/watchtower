@@ -1241,15 +1241,11 @@ func TestSniff_Types(t *testing.T) {
 	assert.Equal(t, []int{100, 50}, []int{w, h})
 }
 
-func TestDenyHosts_ConfigUnitesWithBuildSeed(t *testing.T) {
-	prev := BuildDenyHosts
-	BuildDenyHosts = "corp.example, tenant.example,,"
-	t.Cleanup(func() { BuildDenyHosts = prev })
-
-	withList := &config.Config{Knowledge: config.KnowledgeConfig{LinkFetchDenyHosts: []string{" extra.example ", ""}}}
+func TestDenyHosts_ConfigList(t *testing.T) {
+	withList := &config.Config{Knowledge: config.KnowledgeConfig{LinkFetchDenyHosts: []string{" corp.example ", "", "tenant.example", " extra.example "}}}
 	assert.Equal(t, []string{"corp.example", "tenant.example", "extra.example"}, DenyHosts(withList, nil))
-	assert.Equal(t, []string{"corp.example", "tenant.example"}, DenyHosts(&config.Config{}, nil))
-	assert.Equal(t, []string{"corp.example", "tenant.example"}, DenyHosts(nil, nil))
+	assert.Empty(t, DenyHosts(&config.Config{}, nil))
+	assert.Empty(t, DenyHosts(nil, nil))
 
 	set := linkrule.NormalizeHostSet(DenyHosts(withList, nil))
 	for _, raw := range []string{"https://corp.example/x", "https://wiki.tenant.example/", "https://EXTRA.example./a"} {

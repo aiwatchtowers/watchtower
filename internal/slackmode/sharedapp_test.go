@@ -58,7 +58,7 @@ func TestSlackAccountSharedApp_RetiredIDOnly(t *testing.T) {
 
 // TestSlackAccountSharedApp_CompanyTiedIsCompanyApp: the corp build's app is
 // the retired public shared app (one Slack app, one client id), so after the
-// company bridge the public build sees corp accounts on the retired id. An
+// corp 0.29.0 company bridge the public build sees corp accounts on the retired id. An
 // account tied to a company bundle is that company's app (#1425, ask #1644):
 // not shared, and Re-login connects through it instead of moving.
 func TestSlackAccountSharedApp_CompanyTiedIsCompanyApp(t *testing.T) {
