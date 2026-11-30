@@ -377,6 +377,8 @@ final class InboxListPanelActionTests: XCTestCase {
         let clock = TestClock(InboxListFeeds.now)
         let (vm, tower) = try await serving(try InboxListFeeds.mockup()) { clock.now }
         let loader = try XCTUnwrap(vm.feedLoader)
+        vm.setOnScreen(true)
+        while let read = loader.pendingRead { await read.value }
         vm.setWindowOnScreen(false)
         clock.now = InboxListFeeds.now.addingTimeInterval(86_400)
         let reads = tower.feedReads
@@ -386,6 +388,7 @@ final class InboxListPanelActionTests: XCTestCase {
         vm.setWindowOnScreen(true)
         while let read = loader.pendingRead { await read.value }
         XCTAssertEqual(tower.feedReads, reads + 1, "one read on its return")
+        vm.setOnScreen(false)
     }
 
     /// Leaving the Inbox folds back the Earlier a route opened: its selected
@@ -424,6 +427,79 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertEqual(again.params, first.params)
         XCTAssertEqual(first.target, "messages", "the card's own target, not the artifact")
     }
+
+    // MARK: - Round 4
+
+    /// A refused Snooze retried later snoozes from the retry's moment.
+    func testReplayedSnoozeEndsInTheFuture() async throws {
+        let clock = TestClock(InboxListFeeds.now)
+        let (vm, tower) = try await following("desktop_folder_pane_reply_row") { clock.now }
+        tower.actRefusal = "Couldn't snooze it."
+        await vm.snoozeMessage(1, duration: "1d")
+        let first = try XCTUnwrap(tower.acts.last?.params.until)
+        clock.now = InboxListFeeds.now.addingTimeInterval(3 * 86_400)
+        tower.actRefusal = nil
+        await vm.retryThread("o1#inbox_item:1")
+        XCTAssertEqual(tower.acts.count, 2)
+        let again = try XCTUnwrap(tower.acts.last?.params.until)
+        let today = HomeFeedBuilder.dayString(clock.now, calendar: .current)
+        XCTAssertGreaterThan(again, today, "after the retry's day")
+        XCTAssertGreaterThan(again, first)
+        // An hour's snooze likewise.
+        let later = ActionStripViewModel.freshened(ActParams(until: "2025-11-16T13:00:00Z"), press: .snoozeHour,
+                                                   now: clock.now)
+        let laterUntil = try XCTUnwrap(later.until.flatMap { ISO8601DateFormatter().date(from: $0) })
+        XCTAssertGreaterThan(laterUntil, clock.now)
+    }
+
+    /// The window back after midnight with the Inbox hidden reads nothing;
+    /// showing the Inbox reads once, for the new day, with the zone.
+    func testWindowBackWithTheInboxHiddenWaitsForTheInbox() async throws {
+        let clock = TestClock(InboxListFeeds.now)
+        let (vm, tower) = try await serving(try InboxListFeeds.mockup()) { clock.now }
+        let loader = try XCTUnwrap(vm.feedLoader)
+        vm.setWindowOnScreen(false)
+        clock.now = InboxListFeeds.now.addingTimeInterval(86_400)
+        let reads = tower.feedReads
+        vm.setWindowOnScreen(true)
+        while let read = loader.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, reads, "the Inbox is not shown")
+        vm.setOnScreen(true)
+        while let read = loader.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, reads + 1)
+        XCTAssertNil(tower.feedRequests.last?.day)
+        XCTAssertEqual(tower.feedRequests.last?.tz, TimeZone.current.identifier)
+        vm.setOnScreen(false)
+    }
+
+    /// Leaving the Inbox with a routed past brief selected in Earlier: the
+    /// selection moves and the day is dropped, with no read off screen.
+    func testRefoldingDropsTheRoutedDay() async throws {
+        var withDay = try InboxListFeeds.mockup()
+        var past = try InboxListFeeds.brief(history: 0)
+        past.id = "brief-2025-11-10"
+        past.group = .earlier
+        past.unread = false
+        withDay.cards.append(past)
+        let pool = try pool()
+        let tower = try FeedCaseTransport.serving(try InboxListFeeds.mockup(), pool: pool)
+        tower.dayFeed = withDay
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner(), defaults: try defaults(),
+                                      clock: clock)
+        await vm.followWriting(tower)
+        await vm.open(folder: nil, select: .card(.day("2025-11-10")))
+        XCTAssertEqual(vm.feedRequest().day, "2025-11-10")
+        XCTAssertEqual(vm.selectedEntryID, "brief-2025-11-10")
+        XCTAssertTrue(vm.showsEarlier)
+        let reads = tower.feedReads
+        vm.setOnScreen(false)
+        XCTAssertNotEqual(vm.selectedEntryID, "brief-2025-11-10")
+        XCTAssertNil(vm.feedRequest().day, "the next read leaves the day out")
+        while let read = vm.feedLoader?.pendingRead { await read.value }
+        XCTAssertEqual(tower.feedReads, reads, "no read while off screen")
+    }
+
+    private let clock: @Sendable () -> Date = { InboxListFeeds.now }
 
     /// A track's Done pressed in the card (target `tracks`): the list's
     /// Retry sends it to `tracks`, not to the artifact.

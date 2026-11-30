@@ -624,6 +624,11 @@ package final class ActionStripViewModel {
               listModel?.groups.first(where: { $0.group == .earlier })?.entries.contains(where: { $0.id == selected })
                 == true else { return }
         entrySelection = nil
+        // The routed past day goes with its row: the next read (on the
+        // watch's open) leaves it out, with no read while off screen.
+        if let openDay, listEntries.first(where: { $0.id == selected })?.cardID == "brief-\(openDay)" {
+            self.openDay = nil
+        }
         _ = showListEntry(listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
     }
 
@@ -798,8 +803,23 @@ package final class ActionStripViewModel {
     package func replayFailure(_ record: InboxSelection) async -> Bool {
         guard rowErrors[record] != nil, let failed = failedRequests[record] else { return false }
         await towerWrite(failed.key, press: failed.press, target: failed.target, verb: failed.verb,
-                         params: failed.params)
+                         params: Self.freshened(failed.params, press: failed.press, now: clock()))
         return true
+    }
+
+    /// A snooze's end told again from `now` (a replay later than the press
+    /// must not snooze into the past); every other request as it was.
+    nonisolated package static func freshened(_ params: ActParams, press: InboxRowPress, now: Date) -> ActParams {
+        var params = params
+        switch press {
+        case .snoozeHour:
+            params.until = ISO8601DateFormatter().string(from: now.addingTimeInterval(3600))
+        case let .snooze(duration):
+            if let until = snoozeDate(duration, now: now) { params.until = until }
+        default:
+            break
+        }
+        return params
     }
 
     /// A row's failed `inbox.act` request, kept with its `rowErrors` entry.
@@ -1284,7 +1304,8 @@ package final class ActionStripViewModel {
         syncFeedWatch()
         // Back after midnight passed off screen: the feed of the new day
         // (once; the watch's own read, if it opened, already is one).
-        if onScreen, feedLoader?.pendingRead == nil { reloadFeedOnNewDay() }
+        // With the Inbox hidden, opening it reads anyway (`InboxFeedLoader.open`).
+        if onScreen, inboxShown, feedLoader?.pendingRead == nil { reloadFeedOnNewDay() }
     }
 
     @ObservationIgnored private var inboxShown = false

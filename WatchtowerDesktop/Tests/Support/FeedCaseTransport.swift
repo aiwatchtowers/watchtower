@@ -68,6 +68,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         var actAnswer = ActResult()
         var feedRequests: [FeedRequest] = []
         var feedRefusal: String?
+        var dayFeed: Feed?
     }
 
     package let fixture: Case
@@ -210,6 +211,13 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         set { state.withLock { $0.feedRefusal = newValue } }
     }
 
+    /// Served instead of the case's feed to a read that names a day (Go
+    /// lists an older day only when asked for it).
+    package var dayFeed: Feed? {
+        get { state.withLock { $0.dayFeed } }
+        set { state.withLock { $0.dayFeed = newValue } }
+    }
+
     /// Awaited before an `inbox.act` is answered (a test holding a press).
     package var actGate: (@Sendable () async -> Void)?
 
@@ -229,6 +237,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
             if let sentence = feedRefusal {
                 return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: sentence))
             }
+            if params?.day != nil, let dayFeed { return try Self.ok(request, dayFeed) }
             return try Self.ok(request, feed)
         case TowerCommand.inboxAct.rawValue:
             let act = request.params.flatMap { try? JSONDecoder().decode(ActRequest.self, from: $0.data) }
