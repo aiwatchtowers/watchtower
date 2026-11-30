@@ -872,6 +872,19 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(retried, [[.targets]], "the calendar is the brief's own; the targets are drawn")
     }
 
+    /// A brief with attention items and no timed plan item says nothing
+    /// about meetings: only Go knows the day had none, so no meetings line.
+    func testBriefWithoutMeetingsHasNoMeetingsLine() throws {
+        let feed = InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(
+            date: "2027-01-15", dayTitle: "1 urgent", meetings: [], attention: [("Q1 budget", "high")])])
+        let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: feed, now: Self.feedNow, calendar: Self.utc))
+        XCTAssertTrue(brief.meetings.isEmpty)
+        let all = try texts(briefZone(Self.feed(), state: HomeBriefState(brief: brief)))
+        XCTAssertTrue(all.contains("Urgent: Q1 budget"))
+        XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("no meetings") }, "\(all)")
+        XCTAssertFalse(all.contains("Nothing else today."))
+    }
+
     /// The three tiles take equal shares and one row height, the tallest's,
     /// and each is at least `HomeTile.minHeight` tall however little it holds.
     func testTilesShareOneHeight() throws {

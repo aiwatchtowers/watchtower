@@ -174,8 +174,6 @@ struct HomeBriefZoneView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Spacing.small)
                 .homeZoneInset()
-        } else if brief.meetings.isEmpty, feed.due.isEmpty {
-            FeedStatusLine(text: "No meetings today.")
         }
         dueLines
     }
@@ -361,7 +359,7 @@ enum FeedTime {
     }
 }
 
-/// The zone's one-line states: "Nothing else today.", "No meetings today.".
+/// The zone's one-line states: "Nothing else today.", "N more in the brief".
 private struct FeedStatusLine: View {
     let text: String
 

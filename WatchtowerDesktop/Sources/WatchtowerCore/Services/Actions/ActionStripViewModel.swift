@@ -1619,14 +1619,14 @@ package final class ActionStripViewModel {
         await pendingWrites.run(CardKey.card(.message(itemID))) {
             replyDrafts[itemID]?.error = nil
             guard let runner = runner ?? ProcessCLIRunner.makeDefault() else {
-                replyDrafts[itemID]?.error = HomeFeedActionError.cliUnavailable.localizedDescription
+                replyDrafts[itemID]?.error = InboxCLIError.cliUnavailable.localizedDescription
                 return
             }
             let failure: String?
             do {
                 let data = try await runner.run(
                     args: InboxReplyPolicy.arguments(itemID: itemID, tool: tool, args: args),
-                    timeout: HomeFeedActionError.cliTimeout)
+                    timeout: InboxCLIError.cliTimeout)
                 failure = Self.proposeFailure(data)
             } catch {
                 failure = Self.replyRefusal(AutomationsViewModel.message(for: error))
