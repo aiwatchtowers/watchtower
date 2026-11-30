@@ -101,7 +101,8 @@ final class InboxTabHostedTests: XCTestCase {
                       let top = host.navigationController?.topViewController?.viewIfLoaded else { return false }
                 pushed = Self.accessibilityIdentifiers(in: top)
                 return pushed.contains(screen)
-            }, "\(route) did not push \(screen): \(Set(pushed))")
+            }, "\(route) did not push \(screen): \(Set(pushed)); \(host.navigationState); labels "
+                + "\(host.navigationController?.topViewController?.viewIfLoaded.map(Self.accessibilityLabels) ?? [])")
             root.env.navigation.inboxPath = NavigationPath()
             XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 1 }, "\(route) popped")
         }
@@ -141,8 +142,13 @@ final class InboxTabHostedTests: XCTestCase {
     private static func accessibilityStrings(in root: UIView, _ read: (NSObject) -> String?) -> [String] {
         var labels: [String] = []
         var seen = Set<ObjectIdentifier>()
+        // Every visited element stays alive until the walk ends: SwiftUI makes its accessibility elements on demand
+        // and frees them once the array that handed them out is gone, so a later element can reuse a freed one's
+        // address — an `ObjectIdentifier` seen before — and its whole subtree would be skipped.
+        var visited: [NSObject] = []
         func walk(_ element: NSObject) {
             guard seen.insert(ObjectIdentifier(element)).inserted else { return }
+            visited.append(element)
             if let label = read(element), !label.isEmpty {
                 labels.append(label)
             }
@@ -159,6 +165,7 @@ final class InboxTabHostedTests: XCTestCase {
             }
         }
         walk(root)
+        withExtendedLifetime(visited) {}
         return labels
     }
 }
