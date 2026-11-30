@@ -363,6 +363,46 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(vm.layout(projectID: s.project.id), before)
     }
 
+    /// ⌃` in a split with a shell follows the focused pane (spec rule 6:
+    /// it does nothing while a shell pane is focused): [shell (focused) |
+    /// agent] → nothing; [agent (focused) | shell] → the agent.
+    func testToggleWorkchatBesideAShellFollowsTheFocusedPane() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+
+        vm.setLayout(Self.split(.session(shell.id), .session(s.first.id)), projectID: p)
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatToggleSession(projectID: p), "a focused shell: no toggle, not the agent beside it")
+
+        vm.setLayout(Self.split(.session(s.first.id), .session(shell.id)), projectID: p)
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.first.id, "a focused agent beside a shell toggles")
+        let before = vm.layout(projectID: p)
+        vm.toggleWorkchat(projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionChat(s.first.id), .session(shell.id)])
+        XCTAssertNotEqual(vm.layout(projectID: p), before)
+    }
+
+    /// Two agents side by side keep #711's pick (the second pane), whatever
+    /// the focus.
+    func testToggleWorkchatOverTwoAgentsKeepsTheSecondPane() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        vm.setLayout(Self.split(.session(s.first.id), .session(s.second.id)), projectID: p)
+
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.second.id)
+        center.focus(s.second.id)
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.second.id)
+    }
+
     // MARK: - Split
 
     /// The split button splits the pane, and then reads as its way back to

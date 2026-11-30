@@ -378,12 +378,21 @@ extension WorkbenchesViewModel {
 
     /// The session ⌃` acts on: the one on screen, when the toggle would
     /// change what is on screen (not with both its modes side by side); nil
-    /// for a shell, which has no Workchat.
+    /// for a shell, which has no Workchat. Beside a shell the focused pane
+    /// decides (spec 2026-11-27 rule 6): a focused shell toggles nothing, a
+    /// focused agent toggles itself; any other split keeps #711's pick.
     func workchatToggleSession(projectID: Int64) -> Int64? {
-        guard let id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)),
-              session(id, projectID: projectID)?.kind.showsSessionModes != false,
-              layout(projectID: projectID).togglesVisibly(sessionID: id) else { return nil }
-        return id
+        let layout = layout(projectID: projectID)
+        let shown = (layout.expanded.map { [$0] } ?? [layout.primary] + (layout.secondary.map { [$0] } ?? []))
+            .compactMap(WorkspaceLayout.sessionID(of:))
+        let focused = terminalCenter?.focusOrder.last(where: shown.contains)
+        if let focused, session(focused, projectID: projectID)?.kind.showsSessionModes == false { return nil }
+        guard var id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
+        if session(id, projectID: projectID)?.kind.showsSessionModes == false {
+            guard let focused else { return nil }
+            id = focused
+        }
+        return layout.togglesVisibly(sessionID: id) ? id : nil
     }
 
     /// ⌃` and the View menu's Show Terminal / Show Workchat (#711): the
