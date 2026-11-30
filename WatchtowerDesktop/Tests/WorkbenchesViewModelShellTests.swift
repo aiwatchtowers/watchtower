@@ -370,6 +370,80 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertNil(vm.startNotice[projectID])
     }
 
+    // MARK: - Rules 5 and 7 on a workbench shell row
+
+    func testRestartAfterExitRelaunchesALoginShellInTheSameFolder() async throws {
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+        let shell = try await firstShell()
+        let first = try XCTUnwrap(processes.first)
+        first.onExit?(0)
+        XCTAssertFalse(vm.sessionState(shell).live)
+
+        await vm.open(shell)
+
+        let launches = processes.flatMap(\.launches)
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(launches.last?.args, ["-l"], "a login shell, no agent")
+        XCTAssertEqual(launches.last?.currentDirectory, sitePath)
+        XCTAssertTrue(runner.startedIDs.isEmpty, "never started through Go")
+    }
+
+    func testAHostRestartRelaunchesAWorkbenchShellAsAShell() async throws {
+        let projectID = projectID
+        let site = site
+        let sitePath = sitePath
+        let shell = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: projectID, kind: .shell, title: "zsh — site", folderPath: sitePath,
+                claudeSessionID: nil, workbenchFolderID: site
+            ))
+        }
+        await vm.loadSessions(projectID: projectID)
+
+        let outcome = await vm.relaunchAfterHostRestart(rowID: shell.id)
+
+        XCTAssertEqual(outcome, .launched)
+        let launch = try XCTUnwrap(processes.flatMap(\.launches).last)
+        XCTAssertEqual(launch.args, ["-l"])
+        XCTAssertEqual(launch.currentDirectory, sitePath)
+        XCTAssertTrue(runner.startedIDs.isEmpty)
+    }
+
+    func testAWorkbenchShellIsNeverOfferedForAnAITitle() async throws {
+        var asked: [Int64] = []
+        vm.titleService = { row in
+            asked.append(row.id)
+            return .init(title: "", written: false)
+        }
+        await vm.newShell(projectID: projectID)
+        let shell = try await firstShell()
+        XCTAssertTrue(vm.sessionState(shell).live)
+
+        await vm.refreshTitles()
+
+        XCTAssertEqual(asked, [], "a shell is named mechanically")
+    }
+
+    func testDeletingAWorkbenchShellRemovesTheRow() async throws {
+        vm.deleteSleep = { _ in }
+        let streamer = RepliedCleanupStreamer(replies: [.success(AutoCleanupFixture.nothing)])
+        let cleanup = SessionCleanupCenter(runner: nil, streamer: streamer)
+        cleanup.liveSessionIDs = { [center] in center?.liveIDs ?? [] }
+        vm.sessionCleanup = cleanup
+        await vm.newShell(projectID: projectID)
+        let shell = try await firstShell()
+
+        await vm.delete(shell)
+        await vm.deleteCommitTask?.value
+        await vm.autoCleanupIdle()
+
+        let left = try await rows()
+        XCTAssertTrue(left.isEmpty, "the row is gone")
+        XCTAssertNil(vm.notFullyCleaned[shell.id], "not Not fully cleaned")
+        XCTAssertNil(vm.sessionErrors[projectID])
+        streamer.finishAll()
+    }
+
     func testNewShellOnPageStartsInTheSelectedWorkbench() async throws {
         await vm.newShellOnPage()
         var started = try await shells()
