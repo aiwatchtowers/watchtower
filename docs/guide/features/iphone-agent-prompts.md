@@ -53,7 +53,7 @@ since: 0.24.0
 
 ### Read the board count
 
-On the phone's board, a task whose branch is already merged into the branch of the task above it counts apart, as on the Mac: "1 / 3 targets · 1 merged".
+On the phone's board, a task not done yet whose branch is already merged into the branch of the task above it counts apart, as on the Mac: "1 / 3 targets · 1 merged".
 
 ## When it's empty or wrong
 

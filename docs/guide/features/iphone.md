@@ -81,7 +81,7 @@ since: 0.24.0
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
 - **Apps** (a round button beside the tab bar on iOS 26, a plain fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers** and **Settings**. **Calendar** lists events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
 
-Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a note) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
+Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or a note) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
 
 ### Read a session's chat
 A session opens as its chat, with a field to write to it and its report behind **⋯**. Tool output is never shown. See [iPhone: the workchat](iphone-workbench.md).

@@ -25,6 +25,8 @@ After the Mac's weekly key change, a phone that has not yet received the new key
 
 If your Mac moved on without this iPhone, **Inbox** and **Apps → Towers** show a banner with a date. After that date, if Relay still refuses this iPhone when you open the app, the link ends: its history on this iPhone and unsent changes go, and you link it again.
 
+Another tower Relay refuses gets a quiet row with its name in **Inbox**; tap it to open **Apps → Settings → Towers**.
+
 ## Using it
 <!-- learn: none -->
 

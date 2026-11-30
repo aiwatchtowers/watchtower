@@ -90,10 +90,22 @@ final class FetchCadenceWiringTests: XCTestCase {
         }
     }
 
-    /// The Inbox root's one pull-to-refresh (three tabs spec §2): a single `.pull` fetch brings both Now's records
-    /// (the workbench replica) and the Inbox feed.
+    /// The Inbox root's one pull-to-refresh (three tabs spec §2): the live Inbox tab carries exactly one refresh
+    /// control, and pulling it is a single `.pull` fetch that brings both Now's records (the workbench replica) and the
+    /// Inbox feed.
     func testOnePullRefreshesBoth() async throws {
         let wired = try await makeWired()
+        let appDefaults = try makeDefaults()
+        let app = AppEnvironment.single(wired.env, defaults: appDefaults)
+        let root = try AppRoot.demo(app, defaults: appDefaults)
+        let host = HostedStack(InboxTabView(), env: app, linking: root.linking)
+        defer { host.close() }
+        var controls: [UIRefreshControl] = []
+        XCTAssertTrue(host.pump {
+            controls = Self.refreshControls(in: host.window)
+            return !controls.isEmpty
+        }, "the Inbox root's scroll view carries a refresh control")
+        XCTAssertEqual(controls.count, 1, "exactly one pull-to-refresh on the composed screen")
         try await poll({ wired.env.inbox.feed != nil && !wired.env.workbenchReplica.snapshot.workbenches.isEmpty }, "the demo seed landed")
         let workbenches = wired.env.workbenchReplica.snapshot.workbenches.count
         let fetches = wired.remote.depths.count
@@ -105,7 +117,11 @@ final class FetchCadenceWiringTests: XCTestCase {
             CloudRecordFactory.record(for: SliceRecord(kind: .inboxCard, id: card.id, modifiedAt: now, payload: try JSONEncoder().encode(card)))
         ])
 
-        _ = await wired.env.refresh(.pull)
+        // The owner's pull: the control's action runs the root's `.refreshable`.
+        let control = try XCTUnwrap(controls.first)
+        control.beginRefreshing()
+        control.sendActions(for: .valueChanged)
+        try await poll({ wired.remote.depths.count > fetches }, "the pull fetched")
 
         XCTAssertEqual(wired.remote.depths.count, fetches + 1, "one pull is one fetch")
         try await poll({
@@ -113,6 +129,12 @@ final class FetchCadenceWiringTests: XCTestCase {
                 && wired.env.inbox.feed?.cards.contains { $0.id == card.id } == true
         }, "the pull brought both the workbench and the Inbox card")
         XCTAssertEqual(wired.remote.depths.count, fetches + 1, "nothing fetched again for the Inbox")
+    }
+
+    /// Every refresh control on a scroll view under `view`.
+    private static func refreshControls(in view: UIView) -> [UIRefreshControl] {
+        let own = (view as? UIScrollView)?.refreshControl.map { [$0] } ?? []
+        return own + view.subviews.flatMap { refreshControls(in: $0) }
     }
 
     // MARK: - Return to the foreground

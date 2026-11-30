@@ -73,6 +73,21 @@ final class AppsViewTests: XCTestCase {
         XCTAssertEqual(model(linked: 1).tiles[2].subtitle, "1 linked")
     }
 
+    /// The tile counts what Settings' Towers row and the Towers list count: the registry's rows and the unreadable
+    /// links, not the sessions the app holds (a pairing adds one before its registry row).
+    func testTowersCountIsTheRegistrysRowsAndUnreadableLinks() {
+        let row = HubRow(
+            link: LinkRecord(
+                hubID: "hub-acme", macName: "Acme Mac", scope: .private, ownerName: "_owner-acme", userRecordName: "_owner-acme",
+                nonce: "nonce-acme", dataShareURL: nil, relayShareURL: nil, deviceID: "device-acme-1", linkedAt: nil
+            ),
+            flavor: nil, sortOrder: 0, state: .linked, grantMissingSince: nil, lastHeartbeatAt: now, linkedOn: now
+        )
+        XCTAssertEqual(AppsModel.towersCount(links: [row], unreadable: []), 1)
+        XCTAssertEqual(AppsModel.towersCount(links: [row], unreadable: ["hub-broken"]), 2)
+        XCTAssertEqual(AppsModel.towersCount(links: [], unreadable: []), 0)
+    }
+
     func testSettingsSubtitle() {
         XCTAssertEqual(model().tiles[3].subtitle, "Relay, diagnostics")
     }

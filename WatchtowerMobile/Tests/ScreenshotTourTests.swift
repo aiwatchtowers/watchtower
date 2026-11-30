@@ -301,7 +301,7 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     /// The demo Mac asleep: its heartbeat `at` (40 min ago by default), published and fetched, so every chip reads it.
-    private func putDemoMacToSleep(_ demo: DemoHub, env: AppEnvironment, at stale: Date = Date().addingTimeInterval(-2_400)) async throws {
+    func putDemoMacToSleep(_ demo: DemoHub, env: AppEnvironment, at stale: Date = Date().addingTimeInterval(-2_400)) async throws {
         let beat = try XCTUnwrap(DemoSeed.records(now: stale).first { $0.recordName == HeartbeatPayload.recordName })
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
         try await sealing.save([beat])
@@ -310,7 +310,7 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     /// The demo Mac awake again: a fresh heartbeat, published and fetched.
-    private func wakeDemoMac(_ demo: DemoHub, env: AppEnvironment) async throws {
+    func wakeDemoMac(_ demo: DemoHub, env: AppEnvironment) async throws {
         let beat = try XCTUnwrap(DemoSeed.records(now: Date()).first { $0.recordName == HeartbeatPayload.recordName })
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
         try await sealing.save([beat])
@@ -561,46 +561,6 @@ final class ScreenshotTourTests: XCTestCase {
             sharing: .none, hubKind: kind,
             capabilities: chat == nil && reason == nil ? nil : HeartbeatCapabilities(chat: chat, chatReason: reason?.rawValue)
         )
-    }
-
-    /// T1–T6 (three-tabs spec §§3–5): the Apps tab, the Inbox with Now merged in, and the header row on every tab root. Last of
-    /// the app shots, since it wakes the Mac, puts it to sleep again and moves the demo's calendar 20 min closer.
-    private func captureThreeTabs(host: ScreenshotHost, demo: DemoHub) async throws -> [ScreenshotHost.IndexRow] {
-        let env = host.env
-        try await wakeDemoMac(demo, env: env)
-        let inbox = "Features/Inbox/InboxTabView.swift"
-        let apps = "Features/Apps/AppsView.swift"
-        // The demo roadmap review starts in 25 min: the card shows it, with no Record yet.
-        try await host.capture("T1-apps-root", Self.app(.apps)(env))
-        try await host.capture("T3-inbox-root-now-merged", Self.app(.inbox)(env))
-        try await host.capture("T6-chats-header-row", Self.app(.chats)(env))
-        // An older hub publishes no Inbox: its state message sits under the merged Now sections, so the end frame shows it.
-        env.activate(DemoSeed.secondary.hubID)
-        try await host.capture("T5-inbox-off-older-hub", Self.app(.inbox)(env), endName: "T5e-inbox-off-older-hub")
-        env.activate(DemoSeed.primary.hubID)
-        try await putDemoMacToSleep(demo, env: env)
-        try await host.capture("T4-inbox-mac-asleep", Self.app(.inbox)(env), endName: "T4e-inbox-mac-asleep")
-        try await wakeDemoMac(demo, env: env)
-        // The demo's calendar seeded 20 min back: the roadmap review starts in about 5 min, inside Record's window.
-        let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
-        try await sealing.save(try DemoSeed.calendarRecords(now: Date().addingTimeInterval(-20 * 60)))
-        _ = await env.refresh(.pull)
-        try await poll({ env.calendarReplica.snapshot.events.contains { $0.id == "demo-evt-roadmap" && $0.startDate.timeIntervalSinceNow < 600 } },
-                       "the calendar moved 20 min closer")
-        try await host.capture("T2-apps-meeting-record", Self.app(.apps)(env))
-        func row(_ number: String, _ view: String, _ source: String, _ reached: String) -> ScreenshotHost.IndexRow {
-            ScreenshotHost.IndexRow(number: number, view: view, source: source, reached: reached)
-        }
-        return [
-            row("T1", "AppsView", apps, "full app, Apps tab: next-meeting card (no Record yet) and tiles"),
-            row("T2", "AppsView", apps, "full app, Apps tab, calendar 20 min closer: card with Record"),
-            row("T3", "InboxTabView", inbox, "full app, Inbox tab: Now's sections merged above the folders"),
-            row("T4", "InboxTabView", inbox, "full app, Mac asleep: freshness line in the header, as-of line"),
-            row("T4e", "InboxTabView", inbox, "full app, Mac asleep, scrolled to the end: the as-of line above the folders"),
-            row("T5", "InboxTabView", inbox, "full app, older hub without the Inbox"),
-            row("T5e", "InboxTabView", inbox, "full app, older hub without the Inbox, scrolled to the end"),
-            row("T6", "ChatsTabView", "Features/Chats/ChatListView.swift", "full app, Chats tab header row")
-        ]
     }
 
     /// 01m, 01me (#1785): Now with its clock 20 min ahead, so the demo's next meeting starts in about 4 min and its
@@ -1708,7 +1668,9 @@ final class ScreenshotTourTests: XCTestCase {
     // MARK: - How a screen is reached
 
     /// A tab of the full app, with the Apps stack at `path`.
-    private static func app(_ tab: RootTabView.Tab, path: [any Hashable] = []) -> @MainActor (AppEnvironment) -> AnyView {
+    static func app(
+        _ tab: RootTabView.Tab, path: [any Hashable] = [], calendarNow: Date? = nil
+    ) -> @MainActor (AppEnvironment) -> AnyView {
         { env in
             env.navigation.tab = tab
             var apps = NavigationPath()
@@ -1716,7 +1678,7 @@ final class ScreenshotTourTests: XCTestCase {
                 apps.append(route)
             }
             env.navigation.appsPath = apps
-            return AnyView(RootTabView())
+            return AnyView(RootTabView(appsCalendarNow: calendarNow))
         }
     }
 

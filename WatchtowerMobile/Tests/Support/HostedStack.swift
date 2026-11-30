@@ -1,6 +1,7 @@
 import QuartzCore
 import SwiftUI
 import UIKit
+import XCTest
 @testable import WatchtowerMobile
 
 /// A live SwiftUI screen for a test: the view (with the app's environment and link model) as the root of a key window
@@ -57,5 +58,65 @@ final class HostedStack {
     func close() {
         window.isHidden = true
         window.rootViewController = nil
+    }
+}
+
+/// The hosted tree's accessibility strings: which screen a push drew (its identifier) and what it says.
+extension HostedStack {
+    /// SwiftUI builds its accessibility elements only while an assistive client is on: the automation switch of
+    /// the simulator's accessibility library (`_AXSSetAutomationEnabled`), the one UI tests turn on. Without it the
+    /// hosted tree exposes no labels.
+    static func setAccessibilityAutomation(_ on: Bool) {
+        guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
+            XCTFail("libAccessibility's automation switch is not on this simulator")
+            return
+        }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(on ? 1 : 0)
+    }
+
+    /// Every accessibility label under `root`: its views and the elements each exposes, depth first.
+    static func accessibilityLabels(in root: UIView) -> [String] {
+        accessibilityStrings(in: root) { $0.accessibilityLabel }
+    }
+
+    /// Every accessibility identifier under `root`.
+    static func accessibilityIdentifiers(in root: UIView) -> [String] {
+        // SwiftUI's elements answer the identification selector without declaring the protocol.
+        let selector = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
+        return accessibilityStrings(in: root) { element in
+            element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() as? String : nil
+        }
+    }
+
+    private static func accessibilityStrings(in root: UIView, _ read: (NSObject) -> String?) -> [String] {
+        var labels: [String] = []
+        var seen = Set<ObjectIdentifier>()
+        // Every visited element stays alive until the walk ends: SwiftUI makes its accessibility elements on demand
+        // and frees them once the array that handed them out is gone, so a later element can reuse a freed one's
+        // address — an `ObjectIdentifier` seen before — and its whole subtree would be skipped.
+        var visited: [NSObject] = []
+        func walk(_ element: NSObject) {
+            guard seen.insert(ObjectIdentifier(element)).inserted else { return }
+            visited.append(element)
+            if let label = read(element), !label.isEmpty {
+                labels.append(label)
+            }
+            if let elements = element.accessibilityElements {
+                elements.compactMap { $0 as? NSObject }.forEach(walk)
+            } else {
+                let count = element.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    (0..<count).compactMap { element.accessibilityElement(at: $0) as? NSObject }.forEach(walk)
+                }
+            }
+            if let view = element as? UIView {
+                view.subviews.forEach(walk)
+            }
+        }
+        walk(root)
+        withExtendedLifetime(visited) {}
+        return labels
     }
 }

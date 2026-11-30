@@ -12,26 +12,13 @@ import XCTest
 final class InboxTabHostedTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        Self.setAccessibilityAutomation(true)
+        HostedStack.setAccessibilityAutomation(true)
     }
 
     override func tearDown() {
         // Off again, so no later test in the run builds SwiftUI's accessibility tree.
-        Self.setAccessibilityAutomation(false)
+        HostedStack.setAccessibilityAutomation(false)
         super.tearDown()
-    }
-
-    /// SwiftUI builds its accessibility elements only while an assistive client is on: the automation switch of
-    /// the simulator's accessibility library (`_AXSSetAutomationEnabled`), the one UI tests turn on. Without it the
-    /// hosted tree exposes no labels.
-    private static func setAccessibilityAutomation(_ on: Bool) {
-        guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else {
-            XCTFail("libAccessibility's automation switch is not on this simulator")
-            return
-        }
-        typealias SetEnabled = @convention(c) (Int32) -> Void
-        unsafeBitCast(symbol, to: SetEnabled.self)(on ? 1 : 0)
     }
 
     /// Both demo Macs, `active` on screen, once its replica holds the hub's heartbeat.
@@ -56,8 +43,8 @@ final class InboxTabHostedTests: XCTestCase {
         return root
     }
 
-    /// Every route Now's stack pushed (`NowStackScreen`) and the Not delivered list push their own screen (its
-    /// `screenID` on the pushed root) on the live Inbox stack and pop back to its root. The root's Waiting for you
+    /// Every route Now's stack pushed (`NowStackScreen`) and the Not delivered list push their own screen (the
+    /// drawn view's `ScreenID`) on the live Inbox stack and pop back to its root. The root's Waiting for you
     /// counts what the Inbox tab's badge counts.
     func testInboxStackCarriesNowsDestinations() async throws {
         let root = try await demo(DemoSeed.primary)
@@ -66,7 +53,7 @@ final class InboxTabHostedTests: XCTestCase {
         XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 1 }, "the Inbox root")
         var labels: [String] = []
         XCTAssertTrue(host.pump {
-            labels = Self.accessibilityLabels(in: host.window)
+            labels = HostedStack.accessibilityLabels(in: host.window)
             return labels.contains { $0.contains(InboxPhoneText.needsApproval) }
         }, "the demo Inbox shows Needs approval under Waiting for you: \(labels)")
         let env = root.env
@@ -99,10 +86,10 @@ final class InboxTabHostedTests: XCTestCase {
             XCTAssertTrue(host.pump {
                 guard host.navigationController?.viewControllers.count == 2,
                       let top = host.navigationController?.topViewController?.viewIfLoaded else { return false }
-                pushed = Self.accessibilityIdentifiers(in: top)
+                pushed = HostedStack.accessibilityIdentifiers(in: top)
                 return pushed.contains(screen)
             }, "\(route) did not push \(screen): \(Set(pushed)); \(host.navigationState); labels "
-                + "\(host.navigationController?.topViewController?.viewIfLoaded.map(Self.accessibilityLabels) ?? [])")
+                + "\(host.navigationController?.topViewController?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? [])")
             root.env.navigation.inboxPath = NavigationPath()
             XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 1 }, "\(route) popped")
         }
@@ -118,54 +105,10 @@ final class InboxTabHostedTests: XCTestCase {
         XCTAssertTrue(host.pump { host.navigationController != nil })
         var labels: [String] = []
         XCTAssertTrue(host.pump {
-            labels = Self.accessibilityLabels(in: host.window)
+            labels = HostedStack.accessibilityLabels(in: host.window)
             return labels.contains { $0.hasPrefix("Waiting for you") }
         }, "Waiting for you shows without the Inbox: \(labels)")
         XCTAssertTrue(labels.contains { $0.hasPrefix("Update Watchtower on") }, "the older hub's message: \(labels)")
         XCTAssertFalse(labels.contains { $0.contains(InboxPhoneText.needsApproval) }, "\(labels)")
-    }
-
-    /// Every accessibility label under `root`: its views and the elements each exposes, depth first.
-    private static func accessibilityLabels(in root: UIView) -> [String] {
-        accessibilityStrings(in: root) { $0.accessibilityLabel }
-    }
-
-    /// Every accessibility identifier under `root`.
-    private static func accessibilityIdentifiers(in root: UIView) -> [String] {
-        // SwiftUI's elements answer the identification selector without declaring the protocol.
-        let selector = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
-        return accessibilityStrings(in: root) { element in
-            element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() as? String : nil
-        }
-    }
-
-    private static func accessibilityStrings(in root: UIView, _ read: (NSObject) -> String?) -> [String] {
-        var labels: [String] = []
-        var seen = Set<ObjectIdentifier>()
-        // Every visited element stays alive until the walk ends: SwiftUI makes its accessibility elements on demand
-        // and frees them once the array that handed them out is gone, so a later element can reuse a freed one's
-        // address — an `ObjectIdentifier` seen before — and its whole subtree would be skipped.
-        var visited: [NSObject] = []
-        func walk(_ element: NSObject) {
-            guard seen.insert(ObjectIdentifier(element)).inserted else { return }
-            visited.append(element)
-            if let label = read(element), !label.isEmpty {
-                labels.append(label)
-            }
-            if let elements = element.accessibilityElements {
-                elements.compactMap { $0 as? NSObject }.forEach(walk)
-            } else {
-                let count = element.accessibilityElementCount()
-                if count != NSNotFound, count > 0 {
-                    (0..<count).compactMap { element.accessibilityElement(at: $0) as? NSObject }.forEach(walk)
-                }
-            }
-            if let view = element as? UIView {
-                view.subviews.forEach(walk)
-            }
-        }
-        walk(root)
-        withExtendedLifetime(visited) {}
-        return labels
     }
 }
