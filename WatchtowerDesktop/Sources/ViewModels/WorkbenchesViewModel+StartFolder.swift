@@ -47,10 +47,13 @@ extension WorkbenchesViewModel {
 
     /// The page's context session (⌘T's and ⇧⌘T's): the focused session
     /// whose pane is on screen, else the first one on screen; nil with none.
-    /// Read from the page's current session list.
+    /// Read from the page's current session list. Focus is the terminal
+    /// center's focus order, which every session reports to, shells included
+    /// (`activeSessionID` keeps live agents only, so a focused shell would
+    /// never be the context).
     func contextSession(projectID: Int64) -> TerminalSession? {
         let visible = layout(projectID: projectID).visiblePanes.compactMap(WorkspaceLayout.sessionID(ofAny:))
-        let focused = activeSessionID(projectID: projectID).flatMap { visible.contains($0) ? $0 : nil }
+        let focused = terminalCenter?.focusOrder.last(where: visible.contains)
         return (focused ?? visible.first).flatMap { id in terminalSessions[projectID]?.first { $0.id == id } }
     }
 

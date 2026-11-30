@@ -261,6 +261,83 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertFalse(vm.sessionState(shell).live)
     }
 
+    // MARK: - The context session follows focus, shells included (rules 3–4)
+
+    /// [agent in acme | shell in site] on screen, `focused` focused.
+    private func agentBesideSiteShell() async throws -> (agent: TerminalSession, shell: TerminalSession) {
+        let agent = try await contextSession(folderPath: acme, folderID: nil)
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+        let shell = try await firstShell()
+        split(agent.id, shell.id)
+        return (agent, shell)
+    }
+
+    private func split(_ first: Int64, _ second: Int64) {
+        var layout = WorkspaceLayout.default
+        layout.primary = .session(first)
+        layout.secondary = .session(second)
+        vm.setLayout(layout, projectID: projectID)
+    }
+
+    private func lastStartFolder() throws -> String? {
+        let args = try XCTUnwrap(runner.invocations.last { $0.starts(with: ["workbench", "session", "start"]) })
+        return args.firstIndex(of: "--folder").map { args[$0 + 1] }
+    }
+
+    func testAFocusedShellBesideAnAgentIsTheContextOfNewTerminal() async throws {
+        let (_, shell) = try await agentBesideSiteShell()
+        center.focus(shell.id)
+
+        await vm.newShell(projectID: projectID)
+
+        let started = try await shells()
+        XCTAssertEqual(started.count, 2)
+        let second = try XCTUnwrap(started.last)
+        XCTAssertEqual(second.folderPath, sitePath, "the focused shell's folder, not the agent's")
+        XCTAssertEqual(second.workbenchFolderID, site)
+    }
+
+    func testAFocusedShellBesideAnAgentIsTheContextOfNewSession() async throws {
+        let (_, shell) = try await agentBesideSiteShell()
+        center.focus(shell.id)
+
+        await vm.newSessionOnPage()
+
+        XCTAssertEqual(try lastStartFolder(), String(site), "⌘T with the shell focused starts in its folder")
+    }
+
+    func testAFocusedAgentBesideAShellStaysTheContext() async throws {
+        let (agent, _) = try await agentBesideSiteShell()
+        center.focus(agent.id)
+
+        await vm.newShell(projectID: projectID)
+        let afterAgent = try await shells()
+        let second = try XCTUnwrap(afterAgent.last)
+        XCTAssertEqual(second.folderPath, acme)
+        XCTAssertEqual(second.workbenchFolderID, home)
+
+        split(agent.id, second.id)
+        center.focus(agent.id)
+        await vm.newSessionOnPage()
+        XCTAssertNil(try lastStartFolder(), "home sends no --folder")
+    }
+
+    func testOfTwoShellsTheFocusedSecondIsTheContext() async throws {
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+        let pair = try await shells()
+        XCTAssertEqual(pair.map(\.folderPath), [acme, sitePath])
+        split(pair[0].id, pair[1].id)
+        center.focus(pair[1].id)
+
+        await vm.newShell(projectID: projectID)
+
+        let all = try await shells()
+        let third = try XCTUnwrap(all.last)
+        XCTAssertEqual(third.folderPath, sitePath, "the focused second shell, not the first on screen")
+        XCTAssertEqual(third.workbenchFolderID, site)
+    }
+
     func testNewShellOnPageStartsInTheSelectedWorkbench() async throws {
         await vm.newShellOnPage()
         var started = try await shells()
