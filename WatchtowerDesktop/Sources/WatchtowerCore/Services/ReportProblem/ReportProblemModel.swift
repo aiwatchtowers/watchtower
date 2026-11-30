@@ -63,7 +63,7 @@ package final class ReportProblemModel: Identifiable {
     /// Evaluated on every collection (the first and each Retry), inside the
     /// collection's task and off the main actor (a cold CLI lookup checks
     /// files), so a CLI installed after a "missing" failure is found by Retry.
-    @ObservationIgnored private let runner: () -> any CLIRunnerProtocol
+    @ObservationIgnored private let runner: @Sendable () -> any CLIRunnerProtocol
     @ObservationIgnored private let appVersion: String
     @ObservationIgnored private let macOS: String
     /// `--iphone on|off`, read on every collection: a Retry after the hub
@@ -77,7 +77,7 @@ package final class ReportProblemModel: Identifiable {
     @ObservationIgnored private let writeFile: (String, URL) throws -> Void
 
     package init(
-        runner: @autoclosure @escaping () -> any CLIRunnerProtocol,
+        runner: @autoclosure @escaping @Sendable () -> any CLIRunnerProtocol,
         appVersion: String,
         macOS: String,
         iPhoneOn: @autoclosure @escaping () -> Bool,
@@ -204,13 +204,13 @@ package final class ReportProblemModel: Identifiable {
     }
 
     package func copyReport() {
-        guard canCopyReport, writePasteboard(report) else { return }
-        notice = .copied(.report)
+        guard canCopyReport else { return }
+        copied(.report, wrote: writePasteboard(report))
     }
 
     package func copyLink() {
-        guard canCopyLink, writePasteboard(makeLink().url.absoluteString) else { return }
-        notice = .copied(.link)
+        guard canCopyLink else { return }
+        copied(.link, wrote: writePasteboard(makeLink().url.absoluteString))
     }
 
     /// A successful save only takes back its own failure notice, returning to
@@ -234,6 +234,12 @@ package final class ReportProblemModel: Identifiable {
 
     // MARK: - Private
 
+    /// "Copied" only when the pasteboard took the text; a failed write drops
+    /// an earlier "copied" back to what the last Open said.
+    private func copied(_ kind: CopiedKind, wrote: Bool) {
+        notice = wrote ? .copied(kind) : openNotice
+    }
+
     private var arguments: [String] {
         ["diagnostics", "--json", "--app-version", appVersion, "--iphone", iPhoneOn() ? "on" : "off"]
     }
@@ -248,6 +254,8 @@ package final class ReportProblemModel: Identifiable {
         let args = arguments
         collection = Task { [weak self] in
             let runner = await Self.resolve(resolve)
+            // Closed during the lookup: never launch the CLI.
+            guard !Task.isCancelled else { return }
             let result = await Self.run(runner, args: args)
             // A cancelled run (the sheet closed) changes nothing, even when
             // the runner still answers.
@@ -258,7 +266,7 @@ package final class ReportProblemModel: Identifiable {
     }
 
     /// Runs the lookup on the cooperative pool, not the main actor.
-    nonisolated private static func resolve(_ make: () -> any CLIRunnerProtocol) async -> any CLIRunnerProtocol {
+    nonisolated private static func resolve(_ make: @Sendable () -> any CLIRunnerProtocol) async -> any CLIRunnerProtocol {
         make()
     }
 

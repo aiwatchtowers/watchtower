@@ -14,13 +14,23 @@ extension AppState {
     func reportProblem(
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate,
-        runner: @autoclosure @escaping () -> any CLIRunnerProtocol = AppState.reportProblemRunner(),
+        runner: @autoclosure @escaping @Sendable () -> any CLIRunnerProtocol = AppState.reportProblemRunner(),
         buildFlavor: String? = Bundle.main.object(forInfoDictionaryKey: "WTBuildFlavor") as? String
     ) {
         if let model = reportProblemModel {
             let all = windows ?? NSApp?.windows ?? []
-            let presenting = all.filter { ObjectIdentifier($0) == model.presentingWindow }
-            bringMainWindowForward(windows: presenting + all, activate: activate)
+            let presenting = all.first {
+                ObjectIdentifier($0) == model.presentingWindow
+                    && TrayAppDelegate.isMainWindow($0) && ($0.isVisible || $0.isMiniaturized)
+            }
+            if let presenting {
+                bringMainWindowForward(windows: [presenting], activate: activate)
+            } else {
+                // Its window closed before the sheet showed (or none claimed
+                // it yet): the window fronted now, or opened, takes it.
+                model.presentingWindow = bringMainWindowForward(windows: all, activate: activate)
+                    .map(ObjectIdentifier.init)
+            }
             return
         }
         let shown = bringMainWindowForward(windows: windows, activate: activate)

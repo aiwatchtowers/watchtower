@@ -251,7 +251,9 @@ final class ReportProblemPresentationTests: XCTestCase {
         appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
-        let (opened, later) = (ObjectIdentifier(mainWindow()), ObjectIdentifier(mainWindow()))
+        // Both windows live for the whole test: a freed one's identifier could be reused.
+        let (openedWindow, laterWindow) = (mainWindow(), mainWindow())
+        let (opened, later) = (ObjectIdentifier(openedWindow), ObjectIdentifier(laterWindow))
         XCTAssertNil(appState.reportProblemModel(presentedIn: opened), "not claimed yet")
         appState.claimReportProblem(for: opened)
         appState.claimReportProblem(for: later)
@@ -280,7 +282,8 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testLateClearOfAnOldBindingKeepsTheReopenedSheet() throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
-        let window = ObjectIdentifier(mainWindow())
+        let mainWindow = mainWindow()
+        let window = ObjectIdentifier(mainWindow)
         appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
         appState.claimReportProblem(for: window)
         let old = try XCTUnwrap(appState.reportProblemModel)
@@ -293,11 +296,38 @@ final class ReportProblemPresentationTests: XCTestCase {
         oldBinding.wrappedValue = nil
         XCTAssertTrue(appState.reportProblemModel === reopened)
         XCTAssertNotNil(reopened.collection)
+        withExtendedLifetime(mainWindow) {}
+    }
+
+    /// The sheet's window closed before the sheet showed: the next Report a
+    /// Problem… moves it to the window it fronts, or to the one it opens.
+    func testSheetBoundToAClosedWindowMoves() throws {
+        let appState = try makeAppState()
+        let (closed, open) = (mainWindow(), mainWindow())
+        var fronted: [String] = []
+        open.onFront = { fronted.append("open") }
+        appState.reportProblem(windows: [closed], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        let model = try XCTUnwrap(appState.reportProblemModel)
+        defer { appState.closeReportProblem(model) }
+        XCTAssertEqual(model.presentingWindow, ObjectIdentifier(closed))
+
+        appState.reportProblem(windows: [open], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        XCTAssertTrue(appState.reportProblemModel === model)
+        XCTAssertEqual(model.presentingWindow, ObjectIdentifier(open))
+        XCTAssertEqual(fronted, ["open"])
+
+        // No window left: the one opened claims it.
+        var opens = 0
+        appState.openMainWindow = { opens += 1 }
+        appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
+        XCTAssertEqual(opens, 1)
+        XCTAssertNil(model.presentingWindow)
+        appState.claimReportProblem(for: ObjectIdentifier(closed))
+        XCTAssertEqual(model.presentingWindow, ObjectIdentifier(closed))
     }
 
     /// The real host in a window that is never ordered in: it reads its
-    /// window, claims the sheet `reportProblem()` opened a window for, and
-    /// presents it there.
+    /// window and claims the sheet `reportProblem()` opened a window for.
     func testHostedWindowClaimsAndPresentsTheSheet() async throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
@@ -318,6 +348,8 @@ final class ReportProblemPresentationTests: XCTestCase {
         await fulfillment(of: [claimed], timeout: 2)
 
         XCTAssertEqual(model.presentingWindow, ObjectIdentifier(window))
+        // The binding this window's sheet reads. AppKit attaches no sheet to
+        // a window that was never ordered in, so the sheet itself is not checked.
         XCTAssertTrue(appState.reportProblemModel(presentedIn: ObjectIdentifier(window)) === model)
     }
 
@@ -328,11 +360,11 @@ final class ReportProblemPresentationTests: XCTestCase {
     func testRetryFindsTheCLIInstalledAfterAMissingRun() async throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
-        var runners = [
+        let runners = RunnerQueue([
             FakeCLIRunner(error: CLIRunnerError.binaryNotFound),
-            FakeCLIRunner(stdout: Self.answerJSON)
-        ]
-        appState.reportProblem(windows: [], activate: {}, runner: runners.removeFirst(), buildFlavor: nil)
+            FakeCLIRunner(stdout: answerJSON)
+        ])
+        appState.reportProblem(windows: [], activate: {}, runner: runners.next(), buildFlavor: nil)
         let model = try XCTUnwrap(appState.reportProblemModel)
         defer { appState.closeReportProblem(model) }
         await model.collection?.value
@@ -349,7 +381,7 @@ final class ReportProblemPresentationTests: XCTestCase {
     /// the text is cleared, as its guard is.
     func testCopyLinkButtonFollowsItsGuard() async throws {
         let model = ReportProblemModel(
-            runner: FakeCLIRunner(stdout: Self.answerJSON), appVersion: "0.27.0", macOS: "15.5",
+            runner: FakeCLIRunner(stdout: answerJSON), appVersion: "0.27.0", macOS: "15.5",
             iPhoneOn: false, isCorp: false, openURL: { _ in false }, writePasteboard: { _ in true }
         )
         model.start()
@@ -361,12 +393,23 @@ final class ReportProblemPresentationTests: XCTestCase {
         model.text = ""
         XCTAssertTrue(try sheet.inspect().find(button: ReportProblemCopy.copyLink).isDisabled())
     }
+}
 
-    /// One line: the app decodes the last line of stdout.
-    private static let answerJSON = Data((
-        #"{"text":"Watchtower 0.27.0","version":"0.27.0","macos":"15.5","chip":"Apple M3","#
-            + #""provider":"Claude","flavor":"default","sources":[],"partial":false}"#
-    ).utf8)
+/// One line: the app decodes the last line of stdout.
+private let answerJSON = Data((
+    #"{"text":"Watchtower 0.27.0","version":"0.27.0","macos":"15.5","chip":"Apple M3","#
+        + #""provider":"Claude","flavor":"default","sources":[],"partial":false}"#
+).utf8)
+
+/// Hands out one runner per lookup, in order, from any thread.
+private final class RunnerQueue<Runner>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var runners: [Runner]
+
+    init(_ runners: [Runner]) { self.runners = runners }
+
+    func next() -> Runner { lock.withLock { runners.removeFirst() } }
+    var isEmpty: Bool { lock.withLock { runners.isEmpty } }
 }
 
 /// A runner that never answers until its task is cancelled. File scope, so

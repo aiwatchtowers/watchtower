@@ -129,7 +129,7 @@ final class ReportProblemModelTests: XCTestCase {
     }
 
     private func makeModel(
-        _ runner: @autoclosure @escaping () -> FakeRunner,
+        _ runner: @autoclosure @escaping @Sendable () -> FakeRunner,
         iPhoneOn: @autoclosure @escaping () -> Bool = false,
         isCorp: Bool = false
     ) -> ReportProblemModel {
@@ -442,6 +442,25 @@ final class ReportProblemModelTests: XCTestCase {
         pasteboardTakes = true
         model.copyReport()
         XCTAssertEqual(model.notice, .copied(.report))
+        // A failed copy after a good one drops the stale "copied".
+        pasteboardTakes = false
+        model.copyLink()
+        XCTAssertEqual(model.notice, .browserFailed)
+    }
+
+    /// Closed while the CLI was being looked up: the CLI never starts.
+    func testCloseDuringTheLookupNeverRunsTheCLI() async {
+        let runner = FakeRunner(.answer(Fixture.json()))
+        let lookup = GatedLookup()
+        let model = makeModel(lookup.resolve(runner))
+        model.start()
+        let collection = model.collection
+        await lookup.untilEntered()
+        model.cancel()
+        lookup.release()
+        await collection?.value
+        XCTAssertEqual(runner.runCount, 0)
+        XCTAssertEqual(model.phase, .collecting, "a cancelled run changes nothing")
     }
 
     /// `--iphone` is read on every collection: Retry after the hub came up
@@ -461,8 +480,8 @@ final class ReportProblemModelTests: XCTestCase {
     /// Each collection resolves its runner again: a CLI missing on the first
     /// attempt is found by Retry, and the typed text stays.
     func testRetryResolvesTheRunnerAgain() async {
-        var runners = [FakeRunner(.failure(CLIRunnerError.binaryNotFound)), FakeRunner(.answer(Fixture.json()))]
-        let model = makeModel(runners.removeFirst())
+        let runners = RunnerQueue([FakeRunner(.failure(CLIRunnerError.binaryNotFound)), FakeRunner(.answer(Fixture.json()))])
+        let model = makeModel(runners.next())
         model.start()
         await model.collection?.value
         XCTAssertEqual(model.phase, .failed(.missing))
@@ -664,4 +683,47 @@ final class ReportProblemModelTests: XCTestCase {
         XCTAssertEqual(ReportProblemModel.saveFileName(on: date, timeZone: utc), "watchtower-diagnostics-2026-11-04.txt")
         XCTAssertEqual(ReportProblemModel.saveFileName(on: date, timeZone: plusTwo), "watchtower-diagnostics-2026-11-05.txt")
     }
+}
+
+/// Hands out one runner per lookup, in order, from any thread.
+private final class RunnerQueue<Runner>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var runners: [Runner]
+
+    init(_ runners: [Runner]) { self.runners = runners }
+
+    func next() -> Runner { lock.withLock { runners.removeFirst() } }
+    var isEmpty: Bool { lock.withLock { runners.isEmpty } }
+}
+
+/// A runner lookup that blocks (off the main actor) until `release()`.
+private final class GatedLookup: @unchecked Sendable {
+    private let gate = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var entered = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func resolve<Runner>(_ runner: Runner) -> Runner {
+        let waiting: CheckedContinuation<Void, Never>? = lock.withLock {
+            entered = true
+            defer { waiter = nil }
+            return waiter
+        }
+        waiting?.resume()
+        gate.wait()
+        return runner
+    }
+
+    func untilEntered() async {
+        await withCheckedContinuation { continuation in
+            let now: Bool = lock.withLock {
+                if entered { return true }
+                waiter = continuation
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    func release() { gate.signal() }
 }
