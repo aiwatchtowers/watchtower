@@ -47,6 +47,12 @@ final class HostedStack {
         return nil
     }
 
+    /// The stack's depth and whether a push or pop is still animating, for a failure message.
+    var navigationState: String {
+        let navigation = navigationController
+        return "depth \(navigation?.viewControllers.count ?? 0), transition \(navigation?.transitionCoordinator != nil)"
+    }
+
     /// Takes the window off the scene.
     func close() {
         window.isHidden = true
