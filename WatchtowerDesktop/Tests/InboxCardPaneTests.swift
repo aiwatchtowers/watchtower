@@ -272,6 +272,26 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertEqual(fx.tower.feedRequests.last?.day, "2025-11-13")
     }
 
+    /// A failed "‹ Previous Day" page read is cleared by a later read of that page that lands (the watch's).
+    func testPreviousDayPageFailureClearsOnALaterRead() async throws {
+        var brief = try InboxListFeeds.brief(history: 0)
+        brief.legacy?.history = [BriefDay(date: "2025-11-15", stamp: "", unread: false, title: "Your day")]
+        brief.legacy?.historyMore = true
+        let fx = try await serving(InboxListFeeds.feed(cards: [brief]))
+        await fx.vm.selectListEntry(brief.id, byOwner: true)
+        await fx.vm.openHistoryDay("2025-11-15")
+        fx.tower.feedRefusal = "The database is busy."
+        await fx.vm.openPreviousDay()
+        XCTAssertEqual(fx.vm.dayReadFailure, "The database is busy.")
+        fx.tower.feedRefusal = nil
+        let loader = try XCTUnwrap(fx.vm.feedLoader)
+        loader.reload()
+        while let read = loader.pendingRead { await read.value }
+        fx.vm.receiveTowerFeed(try XCTUnwrap(loader.feed))
+        XCTAssertEqual(fx.tower.feedRequests.last?.historyBefore, "2025-11-15", "the page's read")
+        XCTAssertNil(fx.vm.dayReadFailure)
+    }
+
     /// History lists while its day is open: that day's own card is kept out of the list.
     func testOpenHistoryDayIsNotAListRow() async throws {
         var brief = try InboxListFeeds.brief(history: 0)
@@ -414,6 +434,58 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertEqual(fx.vm.legacyList, .ideas, "the automatic selection leaves the shown card alone")
         XCTAssertNoThrow(try actionsView(fx.vm).inspect()
             .find(viewWithAccessibilityIdentifier: InboxLegacyListPane<EmptyView>.identifier))
+    }
+
+    /// A thread row the pane shows from another filter (`paneEntry`, after
+    /// a feed took it out of this one) still acts: Done in the bar sends its
+    /// ref, and its busy state and failure follow it.
+    func testPaneEntryThreadPressActs() async throws {
+        var threads = try InboxListFeeds.threads(n: 2)
+        threads.folderID = 10
+        let fx = try await serving(InboxListFeeds.feed(cards: [threads]))
+        // Thread 1's record (inbox item 1), so a failure stays on its row.
+        try await fx.vm.databasePool.write { db in try TestDatabase.insertInboxItem(db) }
+        await fx.vm.refresh()
+        fx.vm.setListFilter(.folder(10))
+        let id = "o7#inbox_item:1"
+        await fx.vm.selectListEntry(id, byOwner: true)
+        var moved = threads
+        moved.folderID = 1
+        fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [moved]))
+        await fx.vm.refresh()
+        XCTAssertNil(fx.vm.selectedListEntry, "out of this filter")
+        XCTAssertEqual(fx.vm.paneEntry?.id, id, "the pane keeps it")
+        XCTAssertEqual(fx.vm.entry(id)?.id, id)
+
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        fx.tower.actGate = { for await _ in gate { break } }
+        fx.tower.actRefusal = "Couldn't mark it done: the database is busy."
+        let bar = try actionsView(fx.vm).inspect().find(InboxCardStatusBar.self)
+        try tapStrip("Done", in: bar)
+        await waitUntil { fx.vm.isWritingEntry(id) }
+        XCTAssertTrue(fx.vm.isWritingEntry(id), "busy while the press runs")
+        open.yield()
+        open.finish()
+        await waitUntil { !fx.vm.isWritingEntry(id) && fx.vm.entryFailure(id) != nil }
+        let act = try XCTUnwrap(fx.tower.acts.last)
+        XCTAssertEqual(act.verb, .ref)
+        XCTAssertEqual(act.params.refID, 1)
+        XCTAssertEqual(act.params.refVerb, .resolve)
+        XCTAssertEqual(fx.vm.entryFailure(id), "Couldn't mark it done: the database is busy.")
+        XCTAssertFalse(fx.vm.pressedEntryIDs.contains(id), "a failed press is not this Mac's close")
+    }
+
+    /// The gone pane's title never goes blank, even when the owner picks the gone row again.
+    func testGoneTitleStaysWhenTheGoneRowIsPickedAgain() async throws {
+        let feed = try InboxListFeeds.mockup()
+        let fx = try await serving(feed)
+        await fx.vm.selectListEntry("a3", byOwner: true)
+        fx.vm.receiveTowerFeed(removing("a3", from: feed))
+        await fx.vm.refresh()
+        await fx.vm.selectListEntry("a3", byOwner: true)
+        XCTAssertTrue(fx.vm.selectedCardGone)
+        XCTAssertEqual(fx.vm.lastSelectedEntry?.title, "Save “Weekly mail roundup”")
+        XCTAssertNoThrow(try actionsView(fx.vm).inspect().find(InboxCardHeader.self).find(text: "Save “Weekly mail roundup”"))
     }
 
     /// This Mac's own Move Automation to Folder on the selected card, in a

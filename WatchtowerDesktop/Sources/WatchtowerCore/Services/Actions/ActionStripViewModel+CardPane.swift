@@ -46,14 +46,17 @@ extension ActionStripViewModel {
     /// does, "This card is gone". Never when a press or move made here took
     /// it away (the next waiting row opens).
     func keepsOwnersSelection() -> Bool {
-        guard let id = selectedEntryID, selectionIsOwners, towerFeed != nil, !pressedEntryIDs.contains(id) else {
+        guard let id = selectedEntryID, selectionIsOwners, towerFeed != nil, !movedEntryIDs.contains(id) else {
             return false
         }
         if filterListing(id) != nil {
-            // Its card (a legacy card's list included) stays shown.
+            // Still in the feed: its card (a legacy card's list included)
+            // stays shown, even while a press made here is under way on it.
             if selection == nil, legacyList == nil { _ = showListEntry(id) }
             return true
         }
+        // Left the feed: by this Mac's own press or move, the next row opens.
+        guard !pressedEntryIDs.contains(id) else { return false }
         if legacyList != nil { legacyList = nil }
         if selection != nil { selection = nil }
         return true
@@ -87,13 +90,20 @@ extension ActionStripViewModel {
         folderMenu.select(folderID(for: filter))
     }
 
+    /// Row `id`: as listed, or the selected row the pane shows from another
+    /// filter (`paneEntry`), so its presses, busy state and failure work.
+    package func entry(_ id: String) -> InboxListEntry? {
+        listEntries.first { $0.id == id } ?? (id == selectedEntryID ? paneEntry : nil)
+    }
+
     /// The rows `item`'s press acts on: its card's own row (an output, a
     /// proposal, a reminder) or the thread rows of its ref. Recorded as
     /// this Mac's own (`pressedEntryIDs`) and returned so a failure can
     /// take them back.
     func markPressed(_ item: InboxSelection) -> Set<String> {
         let ref = InboxRef(item)
-        let rows = listEntries.filter { entry in
+        let shown = selectedEntryID.flatMap { id in listEntries.contains { $0.id == id } ? nil : paneEntry }
+        let rows = (listEntries + (shown.map { [$0] } ?? [])).filter { entry in
             guard let card = feedCard(entry.cardID) else { return false }
             if entry.refKey != nil {
                 guard let ref else { return false }
@@ -117,6 +127,7 @@ extension ActionStripViewModel {
         cardSegment = .card
         selectionIsOwners = false
         pressedEntryIDs = []
+        movedEntryIDs = []
         historyDayOpen = false
         dayReadFailure = nil
         retryPreviousPage = false

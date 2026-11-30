@@ -337,6 +337,11 @@ package final class ActionStripViewModel {
             dayAnswered = openDay
             if !retryPreviousPage { dayReadFailure = nil }
         }
+        // A later page read that lands clears "‹ Previous Day"'s failed one.
+        if retryPreviousPage, dayReadFailure != nil, historyBefore != nil, feedLoader?.failure == nil {
+            dayReadFailure = nil
+            retryPreviousPage = false
+        }
         feedDay = HomeFeedBuilder.dayString(clock(), calendar: .current)
         folderMenu.towerFeed = feed
         rebuildSections()
@@ -698,6 +703,9 @@ package final class ActionStripViewModel {
     /// leaving is this Mac's doing, so the next waiting row opens instead
     /// of "This card is gone". A failed press takes its rows back out.
     @ObservationIgnored package internal(set) var pressedEntryIDs: Set<String> = []
+    /// The rows this Mac's own Move Automation to Folder took out of this
+    /// filter: the next row opens, though the card is still in the feed.
+    @ObservationIgnored var movedEntryIDs: Set<String> = []
     /// The History day whose read answered (`openHistoryDay`): only then can it be missing.
     package internal(set) var dayAnswered: String?
     /// Why the read of a History day, or of the page before it, failed (Retry reads it again).
@@ -836,7 +844,7 @@ package final class ActionStripViewModel {
     /// actions are: the card pane's buttons for it wait meanwhile, and a
     /// failure stays on the row (`rowErrors`) with Retry, in the list and in the card.
     package func pressThread(_ entryID: String, verb: RefVerb, until: String? = nil) async {
-        guard let entry = listEntries.first(where: { $0.id == entryID }),
+        guard let entry = entry(entryID),
               let request = entry.refRequest(verb, requestID: "", until: until),
               let record = threadRecord(entryID) else { return }
         await towerWrite(.card(record), press: Self.rowPress(verb, until: until), target: request.target,
@@ -911,8 +919,7 @@ package final class ActionStripViewModel {
 
     /// The ref an exploded row's requests name (any verb names the same ref).
     private func threadRef(_ entryID: String) -> (kind: InboxRef.Kind, id: Int64)? {
-        guard let params = listEntries.first(where: { $0.id == entryID })?
-                  .refRequest(.resolve, requestID: "")?.params,
+        guard let params = entry(entryID)?.refRequest(.resolve, requestID: "")?.params,
               let kind = params.refKind.flatMap({ InboxRef.Kind(rawValue: $0.rawValue) }),
               let id = params.refID else { return nil }
         return (kind, id)
@@ -939,9 +946,9 @@ package final class ActionStripViewModel {
         guard let card = feedCard(cardID), Self.isMovable(card), let automation = card.automation else { return }
         // The rows of every card of the automation leave this filter by this Mac's own move.
         let moved = Set(listEntries.filter { feedCard($0.cardID)?.automation?.id == automation.id }.map(\.id))
-        pressedEntryIDs.formUnion(moved)
+        movedEntryIDs.formUnion(moved)
         if let reason = await folderMenu.route(automation.id, to: .folder(folderID)) {
-            pressedEntryIDs.subtract(moved)
+            movedEntryIDs.subtract(moved)
             lastError = Self.moveFailure(reason)
             return
         }
@@ -1034,7 +1041,8 @@ package final class ActionStripViewModel {
     func showListEntry(_ id: String?) -> InboxSelection? {
         if id != selectedEntryID { resetCardPane() }
         selectedEntryID = id
-        lastSelectedEntry = selectedListEntry
+        // Never blank: the gone pane's title is the row as last seen.
+        if let shown = paneEntry { lastSelectedEntry = shown } else if id == nil { lastSelectedEntry = nil }
         entrySelection = nil
         guard let entry = selectedCardEntry else {
             legacyList = nil
