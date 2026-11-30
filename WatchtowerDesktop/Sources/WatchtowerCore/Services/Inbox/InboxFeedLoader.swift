@@ -22,9 +22,13 @@ package final class InboxFeedLoader {
     package private(set) var failure: TowerFailure?
     /// When the last answered read landed ("Showing the list from 09:14").
     package private(set) var answeredAt: Date?
-    /// Counts the tower's answers: a feed newer than a moment is one whose
-    /// count passed that moment's (a failed read leaves it as it was).
-    @ObservationIgnored package private(set) var answers = 0
+    /// Counts the reads asked for (`reload`): a read sent later carries a
+    /// higher number. `answeredRequest` is the number of the read whose
+    /// answer the feed is, so a feed answers a request made after a moment
+    /// only when it is above that moment's `requested` (a failed read, or
+    /// one already on its way at that moment, never is).
+    @ObservationIgnored package private(set) var requested = 0
+    @ObservationIgnored package private(set) var answeredRequest = 0
     /// The clock `answeredAt` is read from.
     @ObservationIgnored package var clock: () -> Date = Date.init
     /// True while the tower has been down long enough to show
@@ -98,6 +102,7 @@ package final class InboxFeedLoader {
 
     /// Reads now, or once more after the read on its way.
     package func reload() {
+        requested += 1
         guard reading == nil else {
             dirty = true
             return
@@ -120,17 +125,21 @@ package final class InboxFeedLoader {
     private func readUntilClean() async {
         repeat {
             dirty = false
+            let generation = requested
             let result: Result<Feed, TowerFailure> = await client.read(.inboxFeed, params: request())
             switch result {
-            case .success(let feed): answered(feed)
+            case .success(let feed):
+                answeredRequest = generation
+                answered(feed)
             case .failure(let failure): self.failure = failure
             }
-        } while dirty && isOpen
+        // A reload asked for while a read was on its way is read even when
+        // closed (`close` drops a watch's pending one): its caller waits for it.
+        } while dirty
         reading = nil
     }
 
     private func answered(_ feed: Feed) {
-        answers += 1
         self.feed = feed
         answeredAt = clock()
         failure = nil

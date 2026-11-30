@@ -47,21 +47,28 @@ extension AppState {
     }
 
     /// One Home press (`HomeInboxSender`): through the Inbox's view model
-    /// where it sends that press, else `inbox.act` on the app's tower.
-    func sendFromHome(_ press: HomeWaitingPress) async -> String? {
+    /// where it sends that press, else `inbox.act` on the app's tower;
+    /// never the CLI.
+    func sendFromHome(_ row: HomeWaitingRow) async -> String? {
         let sender = HomeInboxSender(
             strip: actionStripViewModel,
             writes: screenTower == nil ? nil : InboxTowerWrites(client: towerClient)
         ) { [weak self] in await self?.sidebarCountsViewModel?.refresh() }
-        return await sender.send(press)
+        return await sender.send(row)
     }
 
-    /// Home's "Inbox ›", "N more ›", Review and a thread's Reply: the Inbox
-    /// on All, with the card's row selected and, for Reply, that row's own
-    /// composer open (`ActionStripViewModel.openFromHome`).
-    func openInboxFromHome(cardID: String?, replyTo: Int?) {
+    /// Home's "Inbox ›" (the Inbox as the owner left it), "N more ›" (All),
+    /// Review (the card's row) and a thread's Reply (its row and composer):
+    /// `ActionStripViewModel.openFromHome`, which never overwrites the
+    /// owner's saved filter.
+    func openInboxFromHome(_ destination: HomeInboxDestination) {
         selectedDestination = .inbox
         guard let strip = actionStripViewModel else { return }
-        Task { await strip.openFromHome(cardID: cardID, replyTo: replyTo) }
+        switch destination {
+        case .inbox: return
+        case .all: Task { await strip.openFromHome(cardID: nil, replyTo: nil) }
+        case let .card(cardID): Task { await strip.openFromHome(cardID: cardID, replyTo: nil) }
+        case let .reply(cardID, itemID): Task { await strip.openFromHome(cardID: cardID, replyTo: itemID) }
+        }
     }
 }

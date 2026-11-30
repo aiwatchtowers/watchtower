@@ -22,7 +22,7 @@ struct HomeView: View {
                 onAsk: { appState.toggleHelpChat() },
                 inbox: appState.homeInbox.state(now: context.date),
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
-                onOpenInbox: { appState.openInboxFromHome(cardID: $0, replyTo: $1) },
+                onOpenInbox: { appState.openInboxFromHome($0) },
                 onRetryInbox: { Task { await appState.homeInbox.retry() } },
                 onReconnect: { appState.openAccountConnection(source: $0) },
                 purges: appState.accountPurgeCenter?.openRows ?? [],
@@ -62,8 +62,8 @@ struct HomeContent: View {
     let inbox: HomeWaitingState
     /// A row's own press (`HomeInboxCenter.press`).
     let onInboxAct: (HomeWaitingRow) -> Void
-    /// The Inbox, on a card (nil: as it is), with an item's Reply composer.
-    let onOpenInbox: (_ cardID: String?, _ replyTo: Int?) -> Void
+    /// Where a Waiting for you press opens the Inbox.
+    let onOpenInbox: (HomeInboxDestination) -> Void
     let onRetryInbox: () -> Void
     /// Open account purges (board #601): the red banner above Getting ready.
     let purges: [AccountPurge]
@@ -91,7 +91,7 @@ struct HomeContent: View {
         onAsk: @escaping () -> Void = {},
         inbox: HomeWaitingState = HomeWaitingState(),
         onInboxAct: @escaping (HomeWaitingRow) -> Void = { _ in },
-        onOpenInbox: @escaping (_ cardID: String?, _ replyTo: Int?) -> Void = { _, _ in },
+        onOpenInbox: @escaping (HomeInboxDestination) -> Void = { _ in },
         onRetryInbox: @escaping () -> Void = {},
         onReconnect: @escaping (String) -> Void = { _ in },
         purges: [AccountPurge] = [],

@@ -567,7 +567,9 @@ package final class ActionStripViewModel {
     /// The first read: the folder the owner last picked, or the root when
     /// it no longer exists (or none was saved).
     private func restoreSavedFolder() {
-        listFilter = Self.storedFilter(defaults.object(forKey: Self.folderKey), tree: folderMenu.tree)
+        // Home opened the Inbox on All before its first read: All wins, and
+        // the owner's saved pick stays saved for the next launch.
+        listFilter = homeShowsAll ? .all : Self.storedFilter(defaults.object(forKey: Self.folderKey), tree: folderMenu.tree)
         folderMenu.select(folderID(for: listFilter))
     }
 
@@ -711,15 +713,16 @@ package final class ActionStripViewModel {
     /// selected (never marked read). The pick is remembered (`folderKey`).
     package func setListFilter(_ filter: InboxListFilter) {
         cancelHomeOpen()
-        applyFilter(filter)
+        applyFilter(filter, remember: true)
     }
 
-    /// `setListFilter` without cancelling what Home opened (its own settle).
-    private func applyFilter(_ filter: InboxListFilter) {
+    /// `setListFilter` without cancelling what Home opened; Home's All is
+    /// not `remember`ed, so the owner's saved pick stays.
+    private func applyFilter(_ filter: InboxListFilter, remember: Bool) {
         // A route's day leaves with `navigate`'s read below.
         openDay = nil
         listFilter = filter
-        defaults.set(Self.storedValue(filter), forKey: Self.folderKey)
+        if remember { defaults.set(Self.storedValue(filter), forKey: Self.folderKey) }
         folderMenu.select(folderID(for: filter))
         feedLoader?.navigate(to: folderMenu.selectedFolderID)
         entrySelection = nil
@@ -755,43 +758,41 @@ package final class ActionStripViewModel {
     package private(set) var pendingReply: Int?
     /// The card Home opened, waiting for a read that lists it.
     @ObservationIgnored private var pendingHomeCard: String?
-    /// The loader's answer count at Home's press: only a tower answer after
-    /// it settles the open or says the card is gone (a feed kept from
-    /// before, or replayed after a failed read, may predate the press).
-    @ObservationIgnored private var homeOpenAnswers = 0
-    /// The first settle forces All once (a cold Inbox's first read restores
-    /// the owner's saved filter); a later pick of the owner's stands.
-    @ObservationIgnored private var homeOpenForcedAll = false
+    /// The loader's `requested` at Home's press: only the answer of a read
+    /// asked for after it settles the open or says the card is gone (a
+    /// feed kept from before, replayed after a failed read, or answering a
+    /// read already on its way at the press may predate it).
+    @ObservationIgnored private var homeOpenRequest = 0
+    /// Home opened the Inbox on All: a cold Inbox's first read keeps All
+    /// instead of restoring the saved filter (`restoreSavedFolder`).
+    @ObservationIgnored private var homeShowsAll = false
     /// Home's card left the feed: its id stays selected as the owner's pick
-    /// (the pane says it is gone) instead of the first waiting row.
-    @ObservationIgnored private var goneHomeSelection: String?
+    /// and the pane says it is gone, instead of showing another card.
+    package private(set) var goneHomeSelection: String?
 
     /// Home's Review (`replyTo` nil), a thread row's Reply or "N more ›"
     /// (`cardID` nil): the list on All, so no folder filter hides the card,
-    /// then, after the next tower answer, the card's row selected by the
+    /// without overwriting the owner's saved filter; then, after the answer
+    /// of a read asked for after the press, the card's row selected by the
     /// owner and, for a Reply, that row's own inline composer open and
     /// empty. The owner's next filter or row pick, or leaving the Inbox,
     /// cancels what is still pending.
     package func openFromHome(cardID: String?, replyTo: Int?) async {
-        clearHomeOpen()
-        if listFilter != .all { setListFilter(.all) }
+        cancelHomeOpen()
+        homeOpenRequest = feedLoader?.requested ?? 0
+        homeShowsAll = true
+        if listFilter != .all { applyFilter(.all, remember: false) }
         guard let cardID else { return }
         pendingHomeCard = cardID
         pendingReply = replyTo
-        homeOpenAnswers = feedLoader?.answers ?? 0
-        homeOpenForcedAll = false
         await rereadFeed()
     }
 
-    /// Runs after every records read: lands what Home opened once a tower
-    /// answer after the press holds it, or says it is gone.
+    /// Runs after every records read: lands what Home opened once the
+    /// answer of a read asked for after the press holds it, or says it is gone.
     private func settleHomeOpen() {
         guard let cardID = pendingHomeCard, let towerFeed, let feedLoader,
-              feedLoader.answers > homeOpenAnswers else { return }
-        if !homeOpenForcedAll {
-            homeOpenForcedAll = true
-            if listFilter != .all { applyFilter(.all) }
-        }
+              feedLoader.answeredRequest > homeOpenRequest else { return }
         let rowID: String
         if let itemID = pendingReply {
             let facts = refFacts(InboxRef(kind: .inboxItem, id: Int64(itemID)))
@@ -823,7 +824,7 @@ package final class ActionStripViewModel {
     }
 
     /// Home's card is no longer in the feed: its id is selected as the
-    /// owner's pick, so no other card takes the pane.
+    /// owner's pick, so no other card takes the pane, which says it is gone.
     private func showGoneHomeCard(_ cardID: String) {
         clearHomeOpen()
         ownerPicks += 1
@@ -831,9 +832,16 @@ package final class ActionStripViewModel {
         goneHomeSelection = cardID
     }
 
-    /// The owner picked a filter or a row, or the Inbox left the screen.
+    /// The pane shows "This card is gone": Home's card, still selected.
+    package var showsGoneHomeCard: Bool {
+        goneHomeSelection != nil && selectedEntryID == goneHomeSelection
+    }
+
+    /// The owner picked a filter or a row, Home opened again, or the Inbox
+    /// left the screen.
     private func cancelHomeOpen() {
         clearHomeOpen()
+        homeShowsAll = false
         goneHomeSelection = nil
     }
 

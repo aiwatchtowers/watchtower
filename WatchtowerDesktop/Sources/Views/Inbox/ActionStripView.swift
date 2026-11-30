@@ -417,6 +417,12 @@ struct ActionStripActionsView: View {
             auxPane(aux)
         } else if let list = vm.legacyList {
             legacySplit(list)
+        } else if vm.showsGoneHomeCard {
+            // Home's card left the feed (Task 15). A placeholder: Task 10's gone pane replaces it.
+            Text("This card is gone")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .detailBackground()
         } else if let entry = vm.selectedCardEntry {
             cardPane(entry)
         } else if vm.listEntries.isEmpty {
