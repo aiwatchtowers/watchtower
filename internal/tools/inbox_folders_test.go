@@ -52,10 +52,12 @@ func TestListInboxFolders_TreeWithHiddenBranchMarked(t *testing.T) {
 	}, listInboxFolders(t, d), "menu order, Needs approval left out, a hidden folder's children marked hidden too")
 }
 
+// The editor chat and the inbox Tune chat (spec 2026-11-28 §4) read the
+// folders; no other surface does.
 func TestListInboxFolders_EditorSurfaceOnly(t *testing.T) {
 	tool := NewListInboxFolders()
 	assert.Equal(t, AccessRead, tool.Access)
-	assert.Equal(t, []string{AutomationEditorSurface}, tool.Surfaces)
+	assert.Equal(t, []string{AutomationEditorSurface, SurfaceInboxTuning}, tool.Surfaces)
 	assert.False(t, tool.CompanyData, "folder titles are the owner's own menu (READ-01 unmarked list)")
 	assert.Empty(t, UndecidedReadTools([]*Tool{tool}))
 }

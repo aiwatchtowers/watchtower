@@ -243,6 +243,11 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 			// in-process loop has no DirectApply binding (spec D52).
 			return nil, noop, errors.New("tuning tools need Claude or Codex — pick one in Settings → System → AI")
 		}
+		if aiFlagSurface == tools.SurfaceInboxTuning {
+			// The Desktop keeps the Inbox's Tune chat draft-only on such a
+			// provider, as it does the tuning chat (AGENT-04).
+			return nil, noop, errors.New("the Inbox's Tune chat needs Claude or Codex — pick one in Settings → System → AI")
+		}
 		database, err := db.Open(dbPath)
 		if err != nil {
 			return nil, noop, err
@@ -293,10 +298,12 @@ func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface string) fu
 
 // quickConnectionsOn reports whether a chat surface mounts the owner's Quick
 // Connections. The automation editor carries only draft/save and read tools
-// (spec 2026-10-14 §14.5, D11) and the tuning chat only its own tools (spec
-// 2026-11-03 §4.1); an external server may expose writes.
+// (spec 2026-10-14 §14.5, D11), the tuning chat only its own tools (spec
+// 2026-11-03 §4.1) and the inbox Tune chat only its own (spec 2026-11-28 §4);
+// an external server may expose writes.
 func quickConnectionsOn(surface string) bool {
-	return surface != tools.AutomationEditorSurface && surface != tools.SurfaceTuning
+	return surface != tools.AutomationEditorSurface && surface != tools.SurfaceTuning &&
+		surface != tools.SurfaceInboxTuning
 }
 
 // loadExternalMCPServers reads the owner's enabled external MCP connections

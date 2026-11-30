@@ -28,3 +28,11 @@ func TestKnownChatSurface(t *testing.T) {
 		assert.False(t, tools.KnownChatSurface(s), s)
 	}
 }
+
+// The chat surfaces and their order are pinned: the inbox Tune chat
+// (spec 2026-11-28-inbox-redesign-design §4) comes last, after tuning.
+func TestChatSurfaces_PinnedOrder(t *testing.T) {
+	assert.Equal(t, []string{"main", "target", "automation_editor", "tuning", "inbox_tuning"}, tools.ChatSurfaces())
+	assert.Equal(t, "inbox_tuning", tools.SurfaceInboxTuning)
+	assert.True(t, tools.KnownChatSurface(tools.SurfaceInboxTuning))
+}

@@ -326,8 +326,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, fmt.Sprintf("unknown chat surface %q", aiFlagSurface))
 		return nil
 	}
-	if aiFlagTools == "chat" && aiFlagSurface == tools.SurfaceTuning {
-		if err := checkTuningBinding(aiFlagConversation, aiFlagContextType); err != nil {
+	if aiFlagTools == "chat" {
+		if err := checkTuningBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType); err != nil {
 			emitError(enc, err.Error())
 			return nil
 		}

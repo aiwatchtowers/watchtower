@@ -152,11 +152,12 @@ func TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces(t *testing.T) {
 }
 
 // pinAuthoringTools pins draft_automation and save_automation (Automations P3,
-// spec 2026-10-14 §11): both on main and automation_editor only; save is an
+// spec 2026-10-14 §11): both on main, automation_editor and, since the Inbox
+// redesign (spec 2026-11-28 §4, C17), the inbox Tune chat only; save is an
 // AlwaysAsk write, draft a read that stays out of tools.ReadTools() (DEV-01).
 func pinAuthoringTools(t *testing.T, reg *tools.Registry, main, target, reaction, project map[string]bool) {
 	t.Helper()
-	want := []string{"main", tools.AutomationEditorSurface}
+	want := []string{"main", tools.AutomationEditorSurface, tools.SurfaceInboxTuning}
 	save, ok := reg.Get("save_automation")
 	require.True(t, ok, "save_automation missing")
 	assert.Equal(t, tools.AccessWrite, save.Access)
@@ -168,7 +169,7 @@ func pinAuthoringTools(t *testing.T, reg *tools.Registry, main, target, reaction
 	assert.Equal(t, want, draft.Surfaces)
 	for _, name := range []string{"draft_automation", "save_automation"} {
 		assert.True(t, main[name], "%s missing on main", name)
-		assert.False(t, target[name] || reaction[name] || project[name], "%s is main + automation_editor only", name)
+		assert.False(t, target[name] || reaction[name] || project[name], "%s is main + automation_editor + inbox_tuning only", name)
 		assert.False(t, surfaceToolNames(reg, tools.AutomationSurface)[name], "%s is never offered to automations", name)
 		for _, rt := range tools.ReadTools() {
 			assert.NotEqual(t, name, rt.Name, "dev-mode MCP never mounts %s (DEV-01)", name)
@@ -207,7 +208,8 @@ func TestAutomationEditorSurface_MountsOnlyDraftSaveAndReads(t *testing.T) {
 		assert.True(t, listed[name], "%s missing on automation_editor", name)
 	}
 	// The Inbox folder list (inbox builder B, Task 15) is the editor chat's
-	// alone: a recipe names folders by slug, and no other chat proposes one.
+	// and the inbox Tune chat's (TestBuildToolRegistry_InboxTuningSurfaceTools):
+	// a recipe names folders by slug, and no other chat proposes one.
 	for _, surface := range []string{"main", "target", "inbox", "project", "reaction", tools.AutomationSurface} {
 		assert.False(t, surfaceToolNames(reg, surface)["list_inbox_folders"], "list_inbox_folders leaked onto %s", surface)
 	}
@@ -220,7 +222,8 @@ func TestAutomationEditorSurface_MountsOnlyDraftSaveAndReads(t *testing.T) {
 	for _, tool := range reg.List(tools.AutomationEditorSurface) {
 		assert.False(t, strings.HasPrefix(tool.Name, "mcp__"), "no Quick Connection on automation_editor: %s", tool.Name)
 	}
-	// Run history is for the two authoring chats only (spec 2026-10-24 §7).
+	// Run history is for the two authoring chats (spec 2026-10-24 §7) and,
+	// all but get_automation_run, the inbox Tune chat (its own test).
 	mainTools := surfaceToolNames(reg, "main")
 	for _, name := range []string{"list_automation_runs", "get_automation_run", "list_automations", "get_automation"} {
 		assert.True(t, mainTools[name], "%s missing on main", name)

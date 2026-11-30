@@ -31,6 +31,7 @@ var unmarkedReadTools = map[string]string{
 	"list_automations":     "the owner's own recipes",
 	"get_automation":       "the owner's own recipe",
 	"list_automation_runs": "run metadata only (trigger, status, times, tokens, error); no step results or outputs",
+	"inbox_presses":        "counts per automation and the owner's own recipe names; no card text",
 }
 
 // UndecidedReadTools returns one problem per read tool in ts that is neither

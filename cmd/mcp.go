@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
@@ -267,24 +268,41 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,
 		ContextType: mcpFlagContextType, ContextID: mcpFlagContextID, ChatProjectID: mcpFlagChatProject,
 	}
-	if mcpFlagSurface == tools.SurfaceTuning {
-		if err := checkTuningBinding(mcpFlagConversation, mcpFlagContextType); err != nil {
-			return tools.Binding{}, err
-		}
-		b.DirectApply = true
+	if err := checkTuningBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
+		return tools.Binding{}, err
 	}
+	// Only the tuning chat applies directly (its proposal files a coach card);
+	// the inbox Tune chat's writes wait for the owner's Approve (plan P8).
+	b.DirectApply = mcpFlagSurface == tools.SurfaceTuning
 	return b, nil
 }
 
-// checkTuningBinding is what a tuning chat must name: its conversation and
-// its context type. `ai query` checks it too, so a turn missing either fails
-// before the provider starts instead of running without its MCP child.
-func checkTuningBinding(conversation int64, contextType string) error {
-	if conversation <= 0 {
-		return errors.New("--surface tuning needs --conversation N")
+// tunedContextType is the context type a tuning-style chat surface must be
+// bound to, "" for a surface that names none.
+func tunedContextType(surface string) string {
+	switch surface {
+	case tools.SurfaceTuning:
+		return tuning.ContextType
+	case tools.SurfaceInboxTuning:
+		return inboxtune.ContextType
 	}
-	if contextType != tuning.ContextType {
-		return fmt.Errorf("--surface tuning needs --context-type %s", tuning.ContextType)
+	return ""
+}
+
+// checkTuningBinding is what a tuning chat (Analytics' or the Inbox's) must
+// name: its conversation and its context type. `ai query` checks it too, so
+// a turn missing either fails before the provider starts instead of running
+// without its MCP child. Other surfaces pass.
+func checkTuningBinding(surface string, conversation int64, contextType string) error {
+	want := tunedContextType(surface)
+	if want == "" {
+		return nil
+	}
+	if conversation <= 0 {
+		return fmt.Errorf("--surface %s needs --conversation N", surface)
+	}
+	if contextType != want {
+		return fmt.Errorf("--surface %s needs --context-type %s", surface, want)
 	}
 	return nil
 }

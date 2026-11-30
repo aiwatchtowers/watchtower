@@ -33,7 +33,7 @@ func NewListInboxFolders() *Tool {
 			"rather than proposing a near-duplicate. An unknown parent_slug puts a new folder at the root.",
 		InputSchema: mustSchema[struct{}]("list_inbox_folders"),
 		Access:      AccessRead,
-		Surfaces:    []string{AutomationEditorSurface},
+		Surfaces:    []string{AutomationEditorSurface, SurfaceInboxTuning},
 		Execute: func(ctx context.Context, d *db.DB, _ Call) (any, error) {
 			tree, err := inboxfolders.NewStore(d).List(ctx)
 			if err != nil {
