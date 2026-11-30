@@ -91,6 +91,9 @@ type companyPublishResult struct {
 	Link   string `json:"link,omitempty"`
 	// Code is the connect code (the bundle's wire form).
 	Code string `json:"code,omitempty"`
+	// Invitation is the message to send colleagues (company.Invitation,
+	// the same text `company share` returns).
+	Invitation string `json:"invitation,omitempty"`
 	// Reason is our reason for a refused publish, or Slack's error code.
 	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -306,6 +309,7 @@ func publishCompany(ctx context.Context, deps companyPublishDeps, in companyPubl
 		return refusedPublish(publishReasonBundle, err.Error()), nil
 	}
 	res := companyPublishResult{Slug: slug, Link: company.ConnectLink(wire), Code: wire}
+	res.Invitation = company.Invitation(name, res.Link, res.Code, company.SlackAppLink(setup.TeamID, setup.AppID))
 	about := company.AboutText(name, res.Link, res.Code)
 	if withSlack {
 		if _, err := slackmanifest.Description(about); err != nil {
@@ -359,7 +363,7 @@ func publishCompany(ctx context.Context, deps companyPublishDeps, in companyPubl
 			if linkRes.Err != nil {
 				fmt.Fprintf(deps.warn, "company publish: %v\n", linkRes.Err)
 			}
-			fail.Slug, fail.Link, fail.Code = res.Slug, res.Link, res.Code
+			fail.Slug, fail.Link, fail.Code, fail.Invitation = res.Slug, res.Link, res.Code, res.Invitation
 			return *fail, nil
 		}
 		deps.emitStep(publishStepWriteLink, slackapp.StateDone)

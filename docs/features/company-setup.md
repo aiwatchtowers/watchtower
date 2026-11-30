@@ -37,6 +37,7 @@ The public build ships no Google or Atlassian app of ours for company data. A co
 | `company draft show\|save\|discard\|discover [--json]` | The wizard's draft and the known-client discovery |
 | `company publish [--json]` | Reads `{company, config_token}` on stdin, packs and stores the bundle, writes the About text through `apps.manifest.update`, deletes the draft. Results `ok`, `no_slack`, `token_expired`, `network`, `refused`, `atlassian_unchecked` |
 | `company profile --slug S` | Prints the `.mobileconfig` |
+| `company share --slug S [--json]` | Read-only (database opened query-only, nothing written): `{slug, company, link, code, invitation, slack_app_link}` for a stored or forced company; the invitation is `company.Invitation`, also in `company publish`'s result |
 | `company connect --slug S [--vendors …] [--json]` | One-shot chain over the company's vendors, by default those without a working account; JSON lines `company_vendor`, `company_done` |
 
 Each vendor's login takes `--company <slug>`: `google add`, `jira add`, `linear add`, `outlook login`. `google add --client-id X --client-secret-stdin` stores an own project as a personal bundle; `jira add|login --api-token-stdin` connects with an API token ([jira-multi-account.md](jira-multi-account.md)). New verbs are listed in `cmd/audit_cli_test.go`.

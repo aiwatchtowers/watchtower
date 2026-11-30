@@ -187,6 +187,7 @@ func TestPublish_WritesLinkToDescription(t *testing.T) {
 	require.Equal(t, publishOK, res.Result, res.Message)
 	assert.Equal(t, "acme", res.Slug)
 	assert.Equal(t, company.ConnectLink(res.Code), res.Link)
+	assert.Equal(t, company.Invitation("Acme", res.Link, res.Code, "slack://app?team=T0ACME&id=A0ACME&tab=about"), res.Invitation)
 
 	b, err := companybundle.Parse(res.Code, companybundle.OriginCode)
 	require.NoError(t, err, "the code is the bundle's wire form")
