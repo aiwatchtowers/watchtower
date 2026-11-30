@@ -483,6 +483,25 @@ final class WorkbenchSessionStripTests: XCTestCase {
         return shell
     }
 
+    /// A shell's strip (spec rule 6, Tests): no Terminal/Workchat mode
+    /// button, no Report, no Review even with something to review — but its
+    /// name, its live dot and the crumbs stay.
+    func testAShellsStripHasNoModeButtonReportOrReview() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        let shell = try await addShell(to: s.project, vm: vm)
+        vm.gitStatus[p] = Self.status(branch: "feature/x", dirty: true)
+        vm.setLayout({ var l = WorkspaceLayout.default; l.show(.session(shell.id)); return l }(), projectID: p)
+
+        let sut = try strip(vm, s.project, .session(shell.id)).inspect()
+        XCTAssertEqual(try sut.findAll(ViewType.Toggle.self).map(Self.title), [],
+                       "no Terminal/Workchat mode button, Report or Review")
+        let sessions = try sut.find(WorkbenchSessionsMenu.self)
+        XCTAssertNoThrow(try sessions.find(text: "zsh — acme"), "the session's name")
+        XCTAssertNoThrow(try sessions.find(SessionLiveDot.self), "its live dot")
+        XCTAssertTrue(try hasCrumbs(vm, s.project, .session(shell.id)), "its crumbs")
+    }
+
     private func filesPicker(_ vm: WorkbenchesViewModel, _ project: Workbench) throws -> InspectableView<ViewType.Menu> {
         try pane(vm, project, .files, isSplit: true)
             .find(ViewType.Menu.self) { try $0.help().string() == "Show something else in this pane" }
