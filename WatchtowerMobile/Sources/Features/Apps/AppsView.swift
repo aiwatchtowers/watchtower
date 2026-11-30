@@ -12,15 +12,7 @@ struct AppsView: View {
                 content(AppsModel(
                     events: env.calendarReplica.snapshot.events, transcripts: env.calendarReplica.snapshot.transcripts,
                     seen: env.recordingsSeen.value, linkedCount: env.linkedHubIDs.count, now: context.date, calendar: .current
-                ))
-            }
-            // The header row over the content, on the content's background: the content scrolls under it.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    TabHeaderRow(now: context.date, showsFreshness: false)
-                }
-                .padding(.horizontal, Spacing.large)
-                .background(Color(.systemGroupedBackground))
+                ), now: context.date)
             }
             .tabRoot()
             .hubSwitcher()
@@ -39,9 +31,11 @@ struct AppsView: View {
         }
     }
 
-    private func content(_ model: AppsModel) -> some View {
+    /// The header row first in the scroll view, as on the other tab roots, then the meeting card and the tiles.
+    private func content(_ model: AppsModel, now: Date) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.medium) {
+                TabHeaderRow(now: now, showsFreshness: false)
                 if let meeting = model.meeting {
                     meetingCard(meeting, range: model.meetingRange)
                 }
