@@ -847,9 +847,8 @@ package final class CompanyConnectFlowModel {
             return (.failed, done ? Self.notConnected : Self.chainDenied)
         case let .failed(message):
             let reason = Self.clean(message)
-            // The done list keeps the reason too: Try again sits under it.
-            let line = "Could not connect: \(reason.isEmpty ? "the sign-in did not finish" : reason)"
-            return (.failed, done ? line : line + ". Connect it later from Connections.")
+            // Try again sits beside the reason, in the chain and in the done list.
+            return (.failed, "Could not connect: \(reason.isEmpty ? "the sign-in did not finish" : reason)")
         case let .skipped(message):
             return (.skipped, done || message.isEmpty ? Self.skipped : message)
         }

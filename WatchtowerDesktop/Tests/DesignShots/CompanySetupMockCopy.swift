@@ -289,7 +289,7 @@ enum CompanySetupMockCopy {
     static let chainBrowserAtlassian = "Finish in your browser: Atlassian asks you to allow Watchtower."
     static let chainNext = "Next"
     static let chainDenied = "You did not allow Watchtower. Connect it later from Connections."
-    static let chainFailed = "Could not connect: the request timed out. Connect it later from Connections."
+    static let chainFailed = "Could not connect: the request timed out"
     static let chainCaption = "You can close this window: the chain goes on and Connections shows where it is."
     static let skipService = "Skip this service"
     static let stop = "Stop"

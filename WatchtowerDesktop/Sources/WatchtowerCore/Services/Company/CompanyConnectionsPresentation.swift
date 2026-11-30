@@ -447,7 +447,9 @@ package enum CompanyConnectionsPresentation {
         // Connected = an ok account, as `company inspect` counts it (the connect sheet's rows).
         let connected = vendors.filter { v in tied.contains { $0.vendor == v && $0.status == "ok" } }
         let changed = vendors.filter { v in
-            tied.contains { $0.vendor == v && $0.status == "error" && $0.error == codeChangedApp }
+            // The same rule as the row's Re-login (`rowStatus`): a client the vendor refused or a changed app,
+            // while the bundle still has the vendor.
+            tied.contains { $0.vendor == v && $0.status == "error" && [codeChangedApp, codeInvalidClient].contains($0.error) }
         }
         // A Replace's vendor has its own Re-login, not Connect the rest.
         let missing = vendors.filter { !connected.contains($0) && !changed.contains($0) }

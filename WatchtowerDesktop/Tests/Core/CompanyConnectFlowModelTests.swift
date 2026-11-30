@@ -471,7 +471,7 @@ final class CompanyConnectFlowModelTests: XCTestCase {
 
         rig.emit(vendor(.atlassian, .failed, message: "the request timed out"))
         XCTAssertEqual(rig.model.progress(rig.model.rows[2]).detail,
-                       "Could not connect: the request timed out. Connect it later from Connections.")
+                       "Could not connect: the request timed out")
     }
 
     func testEmptyLabelSaysConnected() async {

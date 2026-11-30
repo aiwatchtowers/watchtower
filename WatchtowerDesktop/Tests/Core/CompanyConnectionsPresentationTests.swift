@@ -107,9 +107,9 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertEqual(full.line, "5 of 5 services connected")
         XCTAssertNil(full.missingLine)
         XCTAssertEqual(full.actions, [])
-        // Connected means an ok account, as `company inspect` counts it: a revoked or rejected one is not.
+        // Connected means an ok account, as `company inspect` counts it: a revoked or failed one is not (an invalid_client row is the card's Re-login instead).
         let broken = [account(.linear, 1, "Acme", slug: "acme", status: "revoked"),
-                      account(.google, 2, "x", slug: "acme", status: "error", error: "invalid_client")]
+                      account(.google, 2, "x", slug: "acme", status: "error", error: "network down")]
         let brokenCard = zone(companies: [acme], accounts: all.filter { $0.vendor != .linear && $0.vendor != .google } + broken)
             .body.cards[0]
         XCTAssertEqual(brokenCard.line, "3 of 5 services connected")
@@ -197,6 +197,16 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
             XCTAssertEqual(status?.action, .pasteCode)
             XCTAssertEqual(RowStatus.Action.pasteCode.title, "Paste a company code")
         }
+    }
+
+    func testCardCountsAnInvalidClientRowAsReloginLikeTheRow() {
+        let a = account(.google, 1, "dave@example.com", slug: "acme", status: "error", error: "invalid_client")
+        let card = zone(companies: [acme], accounts: [a]).body.cards[0]
+        XCTAssertEqual(card.problemLine, "Google: Re-login needed — Acme changed its app")
+        XCTAssertEqual(card.actions, [.relogin([.google]), .connectRest])
+        // The bundle dropped the vendor: the row asks for the new link, the card has no Re-login for it.
+        let noGoogle = CompanyRef(slug: "acme", name: "Acme", vendors: [.slack: ""])
+        XCTAssertNil(zone(companies: [noGoogle], accounts: [a]).body.cards[0].problemLine)
     }
 
     func testUntiedRow() {
