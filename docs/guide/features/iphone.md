@@ -52,7 +52,7 @@ done_when: iphone.paired
 2. Under **Phones**, press **Link a phone…**. A QR code appears for 10 minutes. **New code** makes another.
 3. On the iPhone, tap **Scan the code on your tower** (or scan with the Camera app) and point it at the code.
 4. The phone shows a four-digit code. Check it matches the code on the Mac, then click **Link** there (**Refuse** cancels).
-5. The phone shows **Linked to <Mac name>**. **Continue** asks for notification permission and opens **Now**.
+5. The phone shows **Linked to <Mac name>**. **Continue** asks for notification permission and opens **Inbox**.
 
 On the Mac's Apple ID, the phone syncs through your private iCloud. With another Apple ID, it joins the two folders the Mac shares. Failed phone recordings wait under **Recordings** (**Retry**, **Discard…**).
 
@@ -60,7 +60,7 @@ On the Mac's Apple ID, the phone syncs through your private iCloud. With another
 <!-- learn
 id: iphone-answer-asks
 title: Answer asks from your phone
-text: A session's question shows under **Waiting for you** on the phone's **Now**; answer it and the session goes on.
+text: A session's question shows under **Waiting for you** on the phone's **Inbox**; answer it and the session goes on.
 area: iphone
 level: basics
 kind: feature
@@ -69,20 +69,19 @@ since: 0.24.0
 <!-- learn
 id: iphone-record
 title: Record a meeting on your iPhone
-text: Tap **Record** in the phone's **Calendar**; your Mac transcribes the audio and writes the recap.
+text: Tap **Record** on the next meeting in **Inbox** or **Apps**; your Mac transcribes and writes the recap.
 area: iphone
 level: next
 kind: feature
 since: 0.24.0
 -->
 
-- **Now** shows your tower's status, then **Waiting for you**, **Working**, **Ended** and the next meeting (see [Now and sessions](iphone-workbench.md#now-and-sessions)). The gear opens Settings.
-- **Inbox** is the Mac's Inbox; the orange badge counts what waits on you. Swipe a row for **Done**, **Snooze** or **Hide**, or hold it. See [Inbox](inbox.md).
-- **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Now) or **Board** (targets with status, priority and comments). A group's done sub-targets hide behind **Show done (N)** (remembered).
+- **Inbox** starts with **Waiting for you**, **Working**, **Next meeting** and **Ended** (see [Now and sessions](iphone-workbench.md#now-and-sessions)), then the Mac's Inbox; the orange badge counts what waits on you. Swipe a row for **Done**, **Snooze** or **Hide**. See [Inbox](inbox.md).
+- **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Inbox) or **Board**. A group's done sub-targets hide behind **Show done (N)** (remembered).
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
-- **Calendar** shows your tower's events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
+- **Apps** (a round button beside the tab bar on iOS 26, a plain fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers** and **Settings**. **Calendar** lists events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
 
-Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or a note) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
+Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a note) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
 
 ### Read a session's chat
 A session opens as its chat, with a field to write to it and its report behind **⋯**. Tool output is never shown. See [iPhone: the workchat](iphone-workbench.md).
@@ -139,7 +138,7 @@ Settings → **Diagnostics** shows "Action → result on screen · 7 days": your
 <!-- learn
 id: iphone-more-macs
 title: Link up to four towers
-text: In the phone's Settings → **Towers**, press **Add tower** and scan another code, then switch between them.
+text: In the phone's **Apps → Towers**, press **Add tower** and scan another code, then switch between them.
 area: iphone
 level: power
 kind: feature
@@ -148,14 +147,14 @@ since: 0.24.0
 <!-- learn
 id: iphone-tower-switcher
 title: Switch towers from the status chip
-text: With several towers linked, tap the status chip atop **Now** to see them all and switch every tab.
+text: With several towers linked, tap the status chip atop every tab to see them all and switch every tab.
 area: iphone
 level: next
 kind: tip
 since: 0.28.3
 -->
 
-Settings → **Towers** lists your towers. **Add tower** scans another code (up to four); drag rows to reorder. **Unlink** (or **Forget**, for one that removed the phone or is long offline) deletes its data from the phone and says how many unsent changes it lost. With several, the status chip atop Now, Workbench and Calendar (**Acme Mac · online ▾**) lists them and the questions waiting on the others; a tap switches every tab.
+**Apps → Towers** lists your towers. **Add tower** scans another code (up to four); drag to reorder. **Unlink** (or **Forget**, for one that removed the phone or is long offline) deletes its data from the phone and says how many unsent changes it lost. With several, the status chip atop every tab lists them and their waiting questions; tap one to switch.
 
 On the Mac, **Remove…** next to a phone unlinks it. On the phone, that Mac's hub freezes in both cases: what it synced stays readable, nothing new arrives, until you tap **Forget**. A phone on another Apple ID also leaves the Mac's iCloud sharing.
 

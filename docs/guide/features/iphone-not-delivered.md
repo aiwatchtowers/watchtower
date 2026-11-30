@@ -1,6 +1,6 @@
 # iPhone: changes that are not delivered
 
-For a linked hub that supports ordered delivery, the iPhone shows changes that have not reached it on **Now**. A held change holds the ones after it. The current Mac app's iCloud hub does not enable ordered delivery, so these lists do not appear for that hub; see [iPhone](iphone.md).
+For a linked hub that supports ordered delivery, the iPhone shows changes that have not reached it on **Inbox**. A held change holds the ones after it. The current Mac app's iCloud hub does not enable ordered delivery, so these lists do not appear for that hub; see [iPhone](iphone.md).
 
 ## Why use it
 <!-- learn: none -->
@@ -17,13 +17,13 @@ Ordered delivery starts when the linked hub supports it. Until then, your phone 
 
 Relay isn't in the current version of Watchtower for iPhone.
 
-While the relay gives no answer, **Now** shows "Relay unavailable for 3 min. Your changes wait on this iPhone." above **Waiting to send**. The rows stay queued and go out in order when the relay is back, or over iCloud after **Switch Work Mac to iCloud**, which appears at 10 minutes.
+While the relay gives no answer, **Inbox** shows "Relay unavailable for 3 min. Your changes wait on this iPhone." above **Waiting to send**. The rows stay queued and go out in order when the relay is back, or over iCloud after **Switch Work Mac to iCloud**, which appears at 10 minutes.
 
 When your subscription ends and the Mac moves to iCloud, changes the Mac had not confirmed go out again over iCloud. If the Mac stays on Relay because another subscribed phone uses it, they land under **Not delivered** with "Work Mac runs over Relay now". See [iPhone: Relay](iphone-relay.md).
 
 After the Mac's weekly key change, a phone that has not yet received the new keys waits for them. Your changes stay queued; nothing is lost.
 
-If your Mac moved on without this iPhone, **Now** and **Settings → Towers** show a banner with a date. After that date, if Relay still refuses this iPhone when you open the app, the link ends: its history on this iPhone and unsent changes go, and you link it again.
+If your Mac moved on without this iPhone, **Inbox** and **Apps → Towers** show a banner with a date. After that date, if Relay still refuses this iPhone when you open the app, the link ends: its history on this iPhone and unsent changes go, and you link it again.
 
 ## Using it
 <!-- learn: none -->
@@ -32,7 +32,7 @@ If your Mac moved on without this iPhone, **Now** and **Settings → Towers** sh
 <!-- learn
 id: iphone-not-delivered
 title: See what did not reach your tower
-text: With an ordered-delivery hub, open **Not delivered** on **Now** and press **Retry** to send a change again.
+text: With an ordered-delivery hub, open **Not delivered** on **Inbox** and press **Retry** to send a change again.
 area: iphone
 level: next
 kind: feature
@@ -51,9 +51,9 @@ Each row in the **Not delivered** list has **Retry**, which sends that change ag
 ## When it's empty or wrong
 <!-- learn: none -->
 
-- **No delivery lists on Now.** Your hub does not enable ordered delivery, or there are no queued or undelivered changes.
+- **No delivery lists on Inbox.** Your hub does not enable ordered delivery, or there are no queued or undelivered changes.
 - **Unlock your iPhone to retry.** Unlock the phone, then press **Retry** again.
-- **A row you no longer use, or no banner though the Mac moved.** Open **Settings → Towers**, press **Forget This Tower**, then link it again by QR code. This also applies when this iPhone pays for Relay but the Mac moved to iCloud.
+- **A row you no longer use, or no banner though the Mac moved.** Open **Apps → Towers**, press **Forget This Tower**, then link it again by QR code. This also applies when this iPhone pays for Relay but the Mac moved to iCloud.
 
 ## Related
 <!-- learn: none -->

@@ -4,13 +4,13 @@ The phone shows "<tower> · offline", never finds the Mac, an answered ask stays
 
 ## What you see
 
-- On **Now**: "<tower> · online", "<tower> · offline" or "No tower linked".
+- On **Inbox**: "<tower> · online", "<tower> · offline" or "No tower linked".
 - A change that stays at **Waiting for your tower**.
 - While linking: "This code expired" (with **This iPhone is already linked to <tower>** under it when the phone is linked to that tower), "This code can't be used", "Couldn't reach iCloud — Check the connection and scan again.", or "Sign in to iCloud on this iPhone to use Watchtower".
 - In the Mac's link sheet instead of a code: "… not available on this Mac: sign in to iCloud in System Settings to link an iPhone." or "… could not be reached from this Mac: try again in a moment."
 - On the Mac, **Settings → Mobile** shows why Mobile is off, **Needs a signed build**, "iCloud is slowing sync down", "Paused until iCloud is available on this Mac." or "Mobile is run by a newer Watchtower".
 - "<tower> hasn't synced for a day" or "<tower> removed this phone".
-- A red line under the tower on **Now** and the **Workbench** tab: "Updated 15:20 · <tower> is not sending updates", "Updated 8:26 · <tower> is not sending some updates" or "Updated 15:20 · this iPhone can't reach Relay". The time is how fresh the data on screen is.
+- A red line under the tower on **Inbox** and **Workbench**: "Updated 15:20 · <tower> is not sending updates", "Updated 8:26 · <tower> is not sending some updates" or "Updated 15:20 · this iPhone can't reach Relay". The time is how fresh the data on screen is.
 - On a Mac that runs over Relay, **Settings → Mobile** shows "Relay unavailable for <N> min.", "This Mac's Relay storage is full (5 GB).", "<phone>'s Relay mailbox is full.", "Doesn't get updates: this Mac runs over Relay.", "On this Mac's side, <N> actions from this phone are not applied yet." or "Notifications aren't set up on this iPhone."
 
 ## Why
@@ -41,7 +41,7 @@ The Mac is the hub. It publishes your data into your iCloud and applies the phon
 
 ## How to check
 
-**Now** reads "<tower> · online", and a waiting change leaves **Waiting for your tower**. Over Relay, the Mac's **Relay** row reads "Connected · last change delivered <age> ago" (just "Connected" before the first change) and the phone's row shows no warning line.
+**Inbox** reads "<tower> · online", and a waiting change leaves **Waiting for your tower**. Over Relay, the Mac's **Relay** row reads "Connected · last change delivered <age> ago" (just "Connected" before the first change) and the phone's row shows no warning line.
 
 ## If it did not help
 
