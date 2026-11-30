@@ -19,8 +19,8 @@ final class SidebarCountsViewModel {
     var recommendationCount: Int = 0
     var activeTaskCount: Int = 0
     var overdueTaskCount: Int = 0
-    /// The Inbox badge (`ActionStripViewModel.badgeCount`): the sum of the
-    /// counts of every folder the Inbox menu shows.
+    /// The Inbox badge (`ActionStripViewModel.sidebarBadge`): what waits on
+    /// the owner, the `waiting` of every folder the Inbox menu shows.
     var inboxStripCount: Int = 0
     /// The feature ids the owner turned off (AppState's feature
     /// visibility): the Inbox badge counts no Waiting for me while

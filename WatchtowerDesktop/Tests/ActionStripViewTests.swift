@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import AppKit
 import SwiftUI
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -73,12 +74,15 @@ final class ActionStripViewTests: XCTestCase {
         let rows = vm.listEntries.map(\.id)
         XCTAssertEqual(rows, ["o6", "o5", "o4"])
 
-        await keys.press(.down)?.value
-        XCTAssertEqual(vm.selectedEntryID, "o6", "nothing selected: ↓ takes the first row")
-        XCTAssertEqual(reads(tower), ["o6"], "the owner's pick marks the unread card read")
-        await keys.press(.down)?.value
-        XCTAssertEqual(vm.selectedEntryID, "o5")
-        XCTAssertEqual(reads(tower), ["o6"], "a read card writes nothing")
+        // A held arrow: two presses before either read lands. The selection
+        // moves at once, so the second goes on to the next row.
+        let first = keys.press(.down)
+        XCTAssertEqual(vm.selectedEntryID, "o6", "nothing selected: ↓ takes the first row, at once")
+        let second = keys.press(.down)
+        XCTAssertEqual(vm.selectedEntryID, "o5", "the second press moves on, never re-picks o6")
+        await first?.value
+        await second?.value
+        XCTAssertEqual(reads(tower), ["o6"], "the owner's pick marks the unread card read; a read card writes nothing")
         await keys.press(.down)?.value
         XCTAssertEqual(vm.selectedEntryID, "o4")
         XCTAssertEqual(reads(tower), ["o6", "o4"], "one read mark per pick")
@@ -95,6 +99,13 @@ final class ActionStripViewTests: XCTestCase {
 
     // MARK: - ⌘↩
 
+    /// Draws `view` off screen (no window ordered in), which runs its
+    /// `onAppear`: the primary buttons it draws register what ⌘↩ presses.
+    private func draw(_ view: some View) throws {
+        let aqua = try XCTUnwrap(NSAppearance(named: .aqua))
+        _ = try ViewRenderProbe(size: NSSize(width: 900, height: 700)).render(view, aqua)
+    }
+
     func testCommandReturnPressesPrimary() async throws {
         let (vm, tower) = try await following("desktop_rows_action_kinds")
         let keys = InboxListKeys(vm: vm)
@@ -103,6 +114,8 @@ final class ActionStripViewTests: XCTestCase {
         let row = try XCTUnwrap(vm.selectedListEntry)
         XCTAssertEqual(InboxRowActions.primaryPress(row, card: vm.feedCard("a1"), vm: vm)?.title, "Approve",
                        "the row's prominent button is what ⌘↩ presses")
+        XCTAssertNil(keys.press(.primary), "nothing drawn yet: nothing to press")
+        try draw(InboxWaitingRowActions(vm: vm, entry: row))
         await keys.press(.primary)?.value
         let act = try XCTUnwrap(tower.acts.last)
         XCTAssertEqual(act.verb, .approval)
@@ -112,12 +125,63 @@ final class ActionStripViewTests: XCTestCase {
         // A save_automation opens its draft: no Approve inline, none from the key (STRIP-03).
         let sent = tower.acts.count
         await vm.selectListEntry("a5", byOwner: false)
+        try draw(InboxWaitingRowActions(vm: vm, entry: try XCTUnwrap(vm.selectedListEntry)))
         XCTAssertNil(keys.press(.primary))
         XCTAssertEqual(tower.acts.count, sent)
 
         // Nothing selected: nothing to press.
         await vm.selectListEntry(nil, byOwner: false)
         XCTAssertNil(keys.press(.primary))
+    }
+
+    /// Codex P1 (STRIP-03): a feed with a new digest lands after the row was
+    /// drawn and before ⌘↩; the key presses the button as drawn, at the
+    /// digest the owner saw, never the new one.
+    func testCommandReturnPressesTheDigestDrawnNotANewerOne() async throws {
+        let (vm, tower) = try await following("desktop_rows_action_kinds")
+        let keys = InboxListKeys(vm: vm)
+        let shown = try XCTUnwrap(vm.feedCard("a1")?.approval?.argsSHA256)
+        await vm.selectListEntry("a1", byOwner: false)
+        try draw(InboxWaitingRowActions(vm: vm, entry: try XCTUnwrap(vm.selectedListEntry)))
+
+        var feed = try XCTUnwrap(vm.towerFeed)
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == "a1" })
+        feed.cards[index].approval?.argsSHA256 = "newer-digest-never-drawn"
+        vm.receiveTowerFeed(feed)
+        XCTAssertEqual(vm.feedCard("a1")?.approval?.argsSHA256, "newer-digest-never-drawn")
+
+        await keys.press(.primary)?.value
+        let approvals = tower.acts.filter { $0.verb == .approval }
+        XCTAssertEqual(approvals.map(\.params.argsSHA256), [shown], "only the digest drawn is ever sent")
+    }
+
+    /// Codex P2: a selected Today or Earlier artifact has no inline buttons;
+    /// ⌘↩ presses the card pane's prominent action, as the pane drew it.
+    /// Go's case: o4 in Today, its first action "Move to Backlog" (a reply).
+    func testCommandReturnPressesTheCardPanesPrimaryOnASessionRow() async throws {
+        let (vm, _) = try await following("desktop_shot_inbox_reading_pane")
+        let keys = InboxListKeys(vm: vm)
+        let row = try XCTUnwrap(vm.listEntries.first { $0.cardID == "o4" })
+        XCTAssertEqual(row.style, .session)
+        await vm.selectListEntry(row.id, byOwner: false)
+        var commands: [InboxCardCommand] = []
+        try draw(ActionStripActionsView(vm: vm, cheatSheetRows: [], feature: .off, isEnabling: false,
+                                        featureError: nil, onEnable: {}, onOpenSettings: {}, onOpen: { _ in },
+                                        onCardAction: { commands.append($0) }))
+        await keys.press(.primary)?.value
+        let card = try XCTUnwrap(vm.outputRows.first { $0.id == 4 })
+        XCTAssertEqual(commands.count, 1, "one press")
+        let pressed = try XCTUnwrap(commands.first)
+        switch pressed {
+        case let .reply(outputID, action, contentHash):
+            XCTAssertEqual(outputID, 4)
+            XCTAssertEqual(action, 0, "the first, prominent action")
+            XCTAssertEqual(contentHash, card.contentHash, "at the version drawn")
+        case .openAutomation:
+            break // the reply cannot send from here: the button's own fallback
+        default:
+            XCTFail("unexpected press \(pressed)")
+        }
     }
 
     // MARK: - Space

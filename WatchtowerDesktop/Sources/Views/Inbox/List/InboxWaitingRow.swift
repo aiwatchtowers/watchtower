@@ -75,6 +75,8 @@ struct InboxWaitingRowActions: View {
             }
         }
         .controlSize(.small)
+        // ⌘↩ presses this row's prominent button as drawn (`InboxListKeys`).
+        .modifier(ShowsPrimary(vm: vm, key: ShownPrimary.rowKey(entry.id), press: primary?.shown))
     }
 
     // MARK: - An approval
@@ -232,9 +234,14 @@ enum InboxRowActions {
     /// (`InboxWaitingRowActions`) and ⌘↩ presses it (`InboxListKeys`), so
     /// both go one way.
     struct PrimaryPress {
+        /// What it presses, with the digest shown (`ShownPrimary.id`).
+        let id: String
         let title: String
         let isBusy: Bool
         let perform: @MainActor () async -> Void
+
+        /// The press ⌘↩ may run while it is drawn; nil while it is disabled.
+        var shown: ShownPrimary? { isBusy ? nil : ShownPrimary(id: id, perform: perform) }
     }
 
     /// `entry`'s prominent button, per kind; nil when it has none:
@@ -250,27 +257,31 @@ enum InboxRowActions {
             let id = actionID(card)
             let record = id.flatMap { id in vm.actionRows.first { $0.id == id } }
             guard let id, let digest = approveDigest(entry, card: card, record: record) else { return nil }
-            return PrimaryPress(title: "Approve", isBusy: vm.actionFeed.inFlight.contains(id)) {
+            return PrimaryPress(id: "approve:\(id):\(digest)", title: "Approve",
+                                isBusy: vm.actionFeed.inFlight.contains(id)) {
                 await vm.approve(id, digest: digest)
             }
         }
         if entry.refKey == nil, ActionStripViewModel.isReminder(card) {
             guard let id = ActionStripViewModel.reminderID(card) else { return nil }
-            return PrimaryPress(title: "Done", isBusy: vm.isWriting(reminder: id)) { await vm.markReminderDone(id) }
+            return PrimaryPress(id: "done:r\(id)", title: "Done", isBusy: vm.isWriting(reminder: id)) {
+                await vm.markReminderDone(id)
+            }
         }
         guard let key = entry.refKey, let facts = card.refFacts.first(where: { InboxRefRowModel.key($0) == key }) else {
             return nil
         }
         let model = InboxRefRowModel(facts: facts, platform: .mac, grants: Grants(permissions: true, typing: true))
         if replies(facts, model: model) {
-            return PrimaryPress(title: "Reply…", isBusy: false) {
+            return PrimaryPress(id: "reply:\(entry.id)", title: "Reply…", isBusy: false) {
                 // The composer opens at once, in the card the row stands for.
                 vm.startReply(Int(facts.id))
                 await vm.selectListEntry(entry.id, byOwner: true)
             }
         }
         guard let press = threadPresses(model).first, press.verb != .dismiss else { return nil }
-        return PrimaryPress(title: press.label, isBusy: vm.isWritingEntry(entry.id)) {
+        return PrimaryPress(id: "thread:\(entry.id):\(press.verb)", title: press.label,
+                            isBusy: vm.isWritingEntry(entry.id)) {
             await vm.pressThread(entry.id, verb: press.verb)
         }
     }

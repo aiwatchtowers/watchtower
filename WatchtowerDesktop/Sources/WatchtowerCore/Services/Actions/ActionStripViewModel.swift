@@ -696,6 +696,11 @@ package final class ActionStripViewModel {
     /// A press made here while this row was selected: its card leaving is
     /// this Mac's doing, so the next waiting row opens instead.
     @ObservationIgnored var pressedEntryID: String?
+    /// The primary buttons on screen, as drawn (`ShownPrimary`): ⌘↩ runs one of these, never a press rebuilt from a newer feed.
+    @ObservationIgnored package var shownPrimaries: [String: ShownPrimary] = [:]
+    /// The list panel took the keyboard on its first appearance: later
+    /// appearances leave it where it is (a composer a route opened keeps it).
+    @ObservationIgnored package var listTookKeyboard = false
     private struct ListKey: Equatable {
         let feed: Int
         let filter: InboxListFilter
@@ -759,6 +764,13 @@ package final class ActionStripViewModel {
     /// Selects row `id` and shows its card. Only the owner's own click or
     /// key (`byOwner`) writes the card's read mark (STRIP-02).
     package func selectListEntry(_ id: String?, byOwner: Bool) async {
+        await selectListEntryNow(id, byOwner: byOwner)?.value
+    }
+
+    /// `selectListEntry`, the selection moved before it returns; the owner's
+    /// read mark is written by the task returned (nil: nothing to write).
+    @discardableResult
+    package func selectListEntryNow(_ id: String?, byOwner: Bool = true) -> Task<Void, Never>? {
         // A route's older day stays requested only while its brief is shown.
         if let openDay, listEntries.first(where: { $0.id == id })?.cardID != "brief-\(openDay)" {
             // The route's older day leaves the feed with the next read.
@@ -768,8 +780,8 @@ package final class ActionStripViewModel {
         if byOwner { ownerPicks += 1 }
         let opening = showListEntry(id)
         if byOwner { selectionIsOwners = id != nil }
-        guard let opening, byOwner else { return }
-        await select(opening)
+        guard let opening, byOwner else { return nil }
+        return Task { await self.select(opening) }
     }
 
     /// The automatic selection (entering the Inbox, a filter picked, the

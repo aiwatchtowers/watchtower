@@ -65,6 +65,7 @@ struct InboxArtifactCard: View {
 
     /// An agent press waiting for the owner's workbench.
     @State private var pickingTask: String?
+    @Environment(\.inboxShownPrimaries) private var shownPrimaries
 
     private var layout: InboxCardLayout { .artifact(result, cardActions: cardActions) }
 
@@ -91,6 +92,14 @@ struct InboxArtifactCard: View {
                              drawsOwnActions: false, targets: targets, showsDoneDismiss: showsDoneDismiss)
                 .padding(.top, Spacing.small)
         }
+        // ⌘↩ in the Inbox list presses the blocks' prominent action as drawn,
+        // through the blocks' own press (`ArtifactEnvironment.onAction`).
+        .modifier(ShowsPrimary(
+            vm: shownPrimaries, key: ShownPrimary.cardKey("o\(card.id)"),
+            press: InboxCardAction.shownPrimary(
+                layout.pressable, card: card,
+                isDisabled: { InboxCardPress.isDisabled($0, buttons: buttons, isWriting: isWriting, navScreens: navScreens) },
+                press: { environment(buttons: buttons).onAction($0.index) })))
     }
 
     /// The chat's markdown renderer for a block's `md` text: the Inbox

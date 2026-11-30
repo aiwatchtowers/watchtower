@@ -278,7 +278,7 @@ struct ActionStripActionsView: View {
     @AppStorage(Self.listPanelWidth.key) private var listWidth = Self.listPanelWidth.ideal
     @State private var liveListWidth: Double?
     /// The list panel has the keyboard (`InboxListKeys`): a row click and
-    /// entering the Inbox give it; a click into a field takes it away.
+    /// the list's first appearance give it; a click into a field takes it away.
     @FocusState private var listHasKeyboard: Bool
 
     /// The strip's error line over the whole Inbox (b-01), then the list
@@ -327,7 +327,12 @@ struct ActionStripActionsView: View {
                   InboxListKeys(vm: vm).press(key) != nil else { return .ignored }
             return .handled
         }
-        .onAppear { listHasKeyboard = true }
+        .onAppear {
+            // Only the first time: a later entry may open a composer that keeps the keyboard.
+            guard !vm.listTookKeyboard else { return }
+            vm.listTookKeyboard = true
+            listHasKeyboard = true
+        }
     }
 
     private var inbox: some View {
@@ -347,6 +352,7 @@ struct ActionStripActionsView: View {
                 }
             }
         }
+        .environment(\.inboxShownPrimaries, vm)
         .confirmationDialog(deleteTitle, isPresented: deleteConfirming,
                             presenting: artifactMenu?.pendingDelete) { pending in
             Button("Delete", role: .destructive) {

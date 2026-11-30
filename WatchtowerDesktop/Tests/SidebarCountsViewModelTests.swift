@@ -211,7 +211,8 @@ final class SidebarCountsViewModelTests: XCTestCase {
     /// neither Waiting for me nor the Messages stand-in counts, even on a
     /// row the daemon stopped earlier (the owner's off wins). Since the
     /// badge counts only what waits (Inbox redesign spec §2), the stand-in's
-    /// unread message counts nothing while the feature is on either.
+    /// unread message counts nothing while the feature is on either, so the
+    /// two states are told apart by which of Go's feeds the badge read.
     func testInboxBadgeCountsNoWaitingForMeWhileAttentionDetectionIsOff() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -227,10 +228,14 @@ final class SidebarCountsViewModelTests: XCTestCase {
         await vm.loadInitial()
         await Self.settleBadge(vm)
         XCTAssertEqual(vm.inboxStripCount, 0, "stopped by the daemon: the Messages entry stands in, unread, not waiting")
+        XCTAssertEqual(stopped.feedReads, 1, "on: the badge reads the feed built with the feature on")
+        XCTAssertEqual(turnedOff.feedReads, 0)
 
         vm.disabledFeatures = [InboxFolderQueries.waitingForMeFeatureID]
         await vm.refresh()
         await Self.settleBadge(vm)
+        XCTAssertGreaterThan(turnedOff.feedReads, 0, "off: the badge reads the feed built with the feature off")
+        XCTAssertEqual(stopped.feedReads, 1, "and no longer the one built with it on")
         XCTAssertEqual(vm.inboxStripCount, 0, "turned off by the owner: nothing counts")
     }
 

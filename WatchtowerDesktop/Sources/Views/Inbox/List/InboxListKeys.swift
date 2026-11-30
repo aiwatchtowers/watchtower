@@ -2,13 +2,14 @@ import SwiftUI
 import WatchtowerCore
 
 /// The Inbox list panel's keys (Inbox redesign spec §2 "Keys"), while the
-/// panel has the keyboard (a row click or entering the Inbox gives it):
+/// panel has the keyboard (a row click or the list's first appearance gives it):
 /// - ↑/↓ select the row above or below as the owner's pick
 ///   (`selectListEntry(byOwner: true)`), so its card is marked read once, as
 ///   a click does; rows folded away are skipped;
-/// - ⌘↩ presses the selected waiting row's prominent button through that
-///   button's own action (`InboxRowActions.primaryPress`): an Approve only
-///   where the row offers it (STRIP-03), at the digest shown;
+/// - ⌘↩ presses the primary button drawn for the selected row, as drawn
+///   (`ShownPrimary`): the waiting row's own (`InboxRowActions.primaryPress`,
+///   an Approve only where the row offers it, STRIP-03, at the digest shown),
+///   else the card pane's primary for its card;
 /// - Space marks the selected card read, as the row menu's Mark as Read
 ///   does. Go has no unread verb, so a read card stays read.
 @MainActor
@@ -36,17 +37,51 @@ struct InboxListKeys {
     func press(_ key: Key) -> Task<Void, Never>? {
         switch key {
         case .up, .down:
-            guard let id = vm.adjacentListEntryID(key == .down ? 1 : -1) else { return nil }
-            return Task { await vm.selectListEntry(id, byOwner: true) }
+            return vm.selectAdjacentListEntry(key == .down ? 1 : -1)
         case .primary:
-            guard let entry = vm.selectedListEntry, entry.style == .ask,
-                  let press = InboxRowActions.primaryPress(entry, card: vm.feedCard(entry.cardID), vm: vm),
-                  !press.isBusy else { return nil }
-            return Task { await press.perform() }
+            // The button as drawn, never one rebuilt from a newer feed (STRIP-03).
+            guard let shown = vm.selectedShownPrimary else { return nil }
+            return Task { await shown.perform() }
         case .markRead:
             guard let entry = vm.selectedListEntry, let card = vm.feedCard(entry.cardID),
                   vm.canMarkRead(card) else { return nil }
             return Task { await vm.markCardRead(card) }
         }
+    }
+}
+
+/// Keeps a drawn primary button in `ActionStripViewModel.shownPrimaries`
+/// while it is on screen, at the press it was drawn with: ⌘↩ runs that.
+/// A nil press (none drawn, or disabled) leaves nothing to press.
+struct ShowsPrimary: ViewModifier {
+    let vm: ActionStripViewModel?
+    let key: String
+    let press: ShownPrimary?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { vm?.showPrimary(key, press) }
+            .onChange(of: press?.id) { vm?.showPrimary(key, press) }
+            .onDisappear { vm?.hidePrimary(key, id: press?.id) }
+    }
+}
+
+extension EnvironmentValues {
+    /// The Inbox whose ⌘↩ the card pane's primary button answers
+    /// (`ShowsPrimary`); nil outside the Inbox (Automations, shots).
+    @Entry var inboxShownPrimaries: ActionStripViewModel?
+}
+
+extension InboxCardAction {
+    /// A card's ⌘↩ button (`ShowsPrimary`): its first prominent action that
+    /// is not a target proposal, as `InboxCardButtons` and the blocks draw it.
+    static func shownPrimary(
+        _ actions: [Self], card: AutomationOutputCard, isDisabled: (Self) -> Bool, press: @escaping (Self) -> Void
+    ) -> ShownPrimary? {
+        guard let action = actions.first(where: { action in
+            if case .target = action.kind { return false }
+            return action.primary
+        }), !isDisabled(action) else { return nil }
+        return ShownPrimary(id: "card:o\(card.id):\(action.index):\(card.contentHash)") { press(action) }
     }
 }
