@@ -49,7 +49,9 @@ func ReadTools(deps Deps) []*tools.Tool {
 			"Count, per automation, what happened to its Inbox cards in the last days (default 14, at most 90), each "+
 				"by its own time: written (cards written in the window), opened, done and dismissed (the owner's presses "+
 				"made in the window, on cards of any age) and never_opened (cards written in the window and not read), "+
-				"noisiest first, with totals. An automation with nothing in the window is not listed.",
+				"noisiest first, with totals. An automation with nothing in the window is not listed. The counts reflect "+
+				"each card's current state, not a full event history: a rewrite that changes a living card's content "+
+				"clears its read, done and dismissed marks.",
 			false,
 			func(ctx context.Context, d *db.DB, _ tools.Binding, a pressesArgs) (any, error) {
 				return presses(ctx, d, deps, a.Days)

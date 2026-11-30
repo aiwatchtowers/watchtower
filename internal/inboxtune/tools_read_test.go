@@ -295,7 +295,9 @@ func TestInboxPresses_EachPressByItsOwnTime(t *testing.T) {
 func TestInboxOverview_ClipsLongTitles(t *testing.T) {
 	f := newFixture(t)
 	f.automation(t, 1, "standup", "Standup digest")
-	long := strings.Repeat("é", 400) // 800 bytes
+	// One ASCII byte first: byte 512 falls inside an "é", so a raw byte cut
+	// would leave half a rune.
+	long := "a" + strings.Repeat("é", 400) // 801 bytes
 	f.outputAt(t, 1, long, time.Hour, time.Hour, nil)
 
 	out, err := f.call(t, "inbox_overview", `{}`)
@@ -308,8 +310,6 @@ func TestInboxOverview_ClipsLongTitles(t *testing.T) {
 			title = m["title"].(string)
 		}
 	}
-	require.NotEmpty(t, title)
-	assert.LessOrEqual(t, len(title), titleClipBytes)
+	assert.Equal(t, "a"+strings.Repeat("é", 255), title, "cut back to the last whole rune: 511 bytes")
 	assert.True(t, utf8.ValidString(title))
-	assert.True(t, strings.HasPrefix(long, title))
 }
