@@ -198,8 +198,12 @@ func parseLogTime(line []byte, loc *time.Location) (time.Time, bool) {
 }
 
 // goFuncName is what a frame's function reads as once its argument list is
-// cut: a package path and a name, with receivers, closures and generics.
-var goFuncName = regexp.MustCompile(`^watchtower/[A-Za-z0-9_./()*\[\]-]*[A-Za-z0-9_\]]$`)
+// cut: watchtower/internal|cmd/<pkg>.[(*T).]name, with closures (.func1,
+// glob..func1), method values (-fm) and generics ([...]) — nothing else.
+var goFuncName = regexp.MustCompile(`^watchtower/(internal|cmd)(/[a-z0-9_]+)*\.(\(\*?[A-Za-z0-9_]+(\[\.\.\.\])?\)\.)?[A-Za-z0-9_]+(\[\.\.\.\])?((\.\.?|-)[A-Za-z0-9_]+(\[\.\.\.\])?)*$`)
+
+// maxFuncName caps a printed crash location.
+const maxFuncName = 200
 
 // frameFunction cuts a frame line's argument list:
 // "watchtower/x.(*T).run(0xc0, {0x1})" → "watchtower/x.(*T).run". A line that
@@ -212,7 +216,7 @@ func frameFunction(line []byte) string {
 			line = line[:i]
 		}
 	}
-	if !goFuncName.Match(line) {
+	if len(line) > maxFuncName || !goFuncName.Match(line) {
 		return ""
 	}
 	return string(line)
