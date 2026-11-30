@@ -410,6 +410,43 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(s.first.id), .session(shell.id)])
     }
 
+    /// The View menu's item is titled by the pane ⌃` swaps out: beside a
+    /// shell that is the focused agent's, never the shell's.
+    func testTheTogglePaneIsTheFocusedAgentsBesideAShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+
+        vm.setLayout(Self.split(.sessionChat(s.first.id), .session(shell.id)), projectID: p)
+        vm.workchatFocused(sessionID: s.first.id)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .sessionChat(s.first.id), "reads Show Terminal")
+
+        vm.setLayout(Self.split(.session(s.first.id), .session(shell.id)), projectID: p)
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .session(s.first.id), "reads Show Workchat")
+
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatTogglePane(projectID: p), "a focused shell: the item is off")
+    }
+
+    /// Two agents side by side: the second pane, in the mode it shows.
+    func testTheTogglePaneOverTwoAgentsIsTheSecond() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+
+        vm.setLayout(Self.split(.session(s.first.id), .sessionChat(s.second.id)), projectID: p)
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .sessionChat(s.second.id))
+        vm.setLayout(Self.split(.sessionChat(s.first.id), .session(s.second.id)), projectID: p)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .session(s.second.id))
+    }
+
     /// Two agents side by side keep #711's pick (the second pane), whatever
     /// the focus.
     func testToggleWorkchatOverTwoAgentsKeepsTheSecondPane() async throws {

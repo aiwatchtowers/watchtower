@@ -407,6 +407,15 @@ extension WorkbenchesViewModel {
         return layout.togglesVisibly(sessionID: id) ? id : nil
     }
 
+    /// The pane ⌃` swaps out — the toggle session's terminal or Workchat
+    /// on screen — which titles the View menu's item (Show Terminal over a
+    /// Workchat, Show Workchat over a terminal); nil when ⌃` changes
+    /// nothing.
+    func workchatTogglePane(projectID: Int64) -> WorkspacePane? {
+        guard let id = workchatToggleSession(projectID: projectID) else { return nil }
+        return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
+    }
+
     /// The keyboard went into session `id`'s Workchat (its composer or its
     /// feed): the owner focuses that session, the way a click on its
     /// terminal does (`TerminalCenter.focus`). ⌃` and the context session
