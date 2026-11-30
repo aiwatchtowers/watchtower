@@ -40,7 +40,8 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
     private func screen(_ center: RelayAccountCenter, product: RelayProduct? = nil) -> RelaySubscriptionModel {
         RelaySubscriptionModel(
             purchase: center.purchase, unconfirmed: center.unconfirmed, phase: center.phase,
-            config: RelayConfig(origin: nil), product: product ?? center.product, updateRequired: center.updateRequired
+            config: RelayConfig(origin: nil), product: product ?? center.product, updateRequired: center.updateRequired,
+            entitlementPending: center.pendingEntitlementSince != nil
         )
     }
 
@@ -61,7 +62,7 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         XCTAssertNil(center.unconfirmed)
         XCTAssertEqual(center.phase, .unknown)
         XCTAssertEqual(center.purchase, .boughtNotConfirmed)
-        XCTAssertEqual(screen(center, product: price).primary?.action, .retryConfirm)
+        XCTAssertEqual(screen(center, product: price).primary?.action, .refreshAccount, "S26 of an entitlement only checks the account")
         center.screenClosed()
         await center.loadProduct()
         XCTAssertEqual(center.purchase, .boughtNotConfirmed, "reopened, it is still S26")
@@ -478,5 +479,36 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         XCTAssertEqual(center.unconfirmed, .notReached)
         XCTAssertNil(center.pendingEntitlementSince)
         XCTAssertEqual(bed.store.finished, [])
+    }
+
+    // MARK: - Review round 6
+
+    /// S26 over a stale free phase, then a Restore that finds nothing: the screen stays open and never sells; a later
+    /// paying answer is Done.
+    func testARestoreFromAPendingS26NeverSells() async throws {
+        let (bed, token) = try await registeredBed()
+        bed.store.productResult = price
+        let center = await started(bed)
+        await center.loadProduct()
+        bed.sell(bed.row(token: token))
+        bed.http.holdReads()
+        let buy = Task { await center.buy() }
+        try await bed.until("the press's read in flight") { bed.http.heldReads == 1 }
+        let newer = Task { await center.refresh() }
+        try await bed.until("the newer read in flight") { bed.http.heldReads == 2 }
+        bed.http.releaseFirstRead()
+        await buy.value
+        XCTAssertEqual(center.phase, .free(ended: false))
+        XCTAssertNotNil(center.pendingEntitlementSince)
+
+        bed.store.restoreResult = nil
+        await center.restore()
+        XCTAssertEqual(center.purchase, .noSubscriptionFound)
+        XCTAssertNotEqual(screen(center).primary?.action, .subscribe)
+        XCTAssertEqual(screen(center).primary?.action, .refreshAccount)
+
+        bed.http.releaseReads()
+        await newer.value
+        XCTAssertEqual(screen(center).primary?.action, .done)
     }
 }

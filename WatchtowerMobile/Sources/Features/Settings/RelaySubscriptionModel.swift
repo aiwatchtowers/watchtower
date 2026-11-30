@@ -65,16 +65,22 @@ struct RelaySubscriptionModel: Equatable {
 
     /// `product`: the center's last loaded one, for the frames with **Subscribe** that carry none of their own (S45, S57).
     /// Without it they offer **Load the Price** in S22's shape: no price is written in code. `updateRequired`: the center's latch.
+    /// `entitlementPending`: the relay entitled a press and no later answer settled it (`pendingEntitlementSince != nil`):
+    /// S26 over any finished press, never **Subscribe**, and its **Try Again** only checks the account (#1752).
     init(
         purchase: RelayAccountCenter.PurchaseState,
         unconfirmed: RelayAccountCenter.UnconfirmedPurchase?,
         phase: RelayAccountCenter.Phase,
         config: RelayConfig,
         product: RelayProduct? = nil,
-        updateRequired: Bool = false
+        updateRequired: Bool = false,
+        entitlementPending: Bool = false
     ) {
-        let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired)
-        let own = Self.frame(of: shown, product: product)
+        let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired, entitlementPending: entitlementPending)
+        var own = Self.frame(of: shown, product: product)
+        if entitlementPending, own.primary?.action == .retryConfirm {
+            own.primary = Button(title: "Try Again", action: .refreshAccount)
+        }
         let frame: Frame
         switch phase {
         case .unknown: frame = Self.unchecked(shown, own, with: Self.retryCheck)
@@ -119,13 +125,15 @@ struct RelaySubscriptionModel: Equatable {
         _ purchase: RelayAccountCenter.PurchaseState,
         _ unconfirmed: RelayAccountCenter.UnconfirmedPurchase?,
         _ phase: RelayAccountCenter.Phase,
-        updateRequired: Bool
+        updateRequired: Bool,
+        entitlementPending: Bool
     ) -> RelayAccountCenter.PurchaseState {
         switch purchase {
         case .buying, .confirming, .restoring: return purchase
         default: break
         }
         if isPaying(phase) { return .done }
+        if entitlementPending { return .boughtNotConfirmed }
         guard let unconfirmed else {
             return updateRequired && canLeadToAPurchase(purchase) ? .updateRequired : purchase
         }

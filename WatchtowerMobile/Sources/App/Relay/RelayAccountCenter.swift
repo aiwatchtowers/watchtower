@@ -220,7 +220,8 @@ final class RelayAccountCenter {
     /// finished, so nothing in `unconfirmed` holds a sale back. Its **Try Again** only checks the account (`recheck()`).
     /// The first later answer settles it: paying is done, free or moved stands (the price). Cleared there and by a new
     /// press's confirm only.
-    @ObservationIgnored private(set) var pendingEntitlementSince: Int?
+    /// Observed: the subscription screen shows S26 from it.
+    private(set) var pendingEntitlementSince: Int?
     /// Passes `startPass()` joined instead of starting: a test waits on it.
     @ObservationIgnored private(set) var passJoins = 0
     /// Only the newest read writes: a slower older answer, or one a control overtook, is dropped.

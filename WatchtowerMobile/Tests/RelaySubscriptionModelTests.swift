@@ -29,11 +29,12 @@ final class RelaySubscriptionModelTests: XCTestCase {
         phase: RelayAccountCenter.Phase? = nil,
         config: RelayConfig = RelayConfig(origin: nil),
         product: RelayProduct? = nil,
-        updateRequired: Bool = false
+        updateRequired: Bool = false,
+        entitlementPending: Bool = false
     ) -> Model {
         Model(
             purchase: purchase, unconfirmed: unconfirmed, phase: phase ?? free, config: config, product: product,
-            updateRequired: updateRequired
+            updateRequired: updateRequired, entitlementPending: entitlementPending
         )
     }
 
@@ -311,6 +312,26 @@ final class RelaySubscriptionModelTests: XCTestCase {
         XCTAssertEqual(none.primary, checking)
         XCTAssertEqual(none.line, "No subscription found on this Apple ID.")
         XCTAssertEqual(model(.buying, phase: .checking).primary?.title, "Waiting for the App Store…")
+    }
+
+    /// #1752: an entitlement no later answer settled shows S26 over any finished press, never **Subscribe**, and its
+    /// **Try Again** only checks the account. A running press and a paying answer keep theirs.
+    func testAPendingEntitlementNeverSells() {
+        let states: [RelayAccountCenter.PurchaseState] = [
+            .idle, .ready(price), .boughtNotConfirmed, .noSubscriptionFound, .storeFailed, .updateRequired, .accountFailed,
+            .restoreFailed, .done
+        ]
+        for phase: RelayAccountCenter.Phase in [free, .unknown, .moved] {
+            for purchase in states {
+                let shown = model(purchase, phase: phase, product: price, entitlementPending: true)
+                XCTAssertEqual(shown.line, notReached, "\(phase) \(purchase)")
+                XCTAssertEqual(shown.primary, Model.Button(title: "Try Again", action: .refreshAccount), "\(phase) \(purchase)")
+                XCTAssertNil(shown.lead, "\(phase) \(purchase)")
+            }
+        }
+        XCTAssertEqual(model(.restoring, entitlementPending: true).primary?.title, "Restoring…")
+        XCTAssertEqual(model(.idle, phase: .paying(grace: false, macs: []), entitlementPending: true).primary?.action, .done)
+        XCTAssertEqual(model(.boughtNotConfirmed).primary?.action, .retryConfirm, "a charge not reached keeps its Try Again")
     }
 
     /// Only an answer sells: a known free phone, never subscribed or ended, still sees **Subscribe**.

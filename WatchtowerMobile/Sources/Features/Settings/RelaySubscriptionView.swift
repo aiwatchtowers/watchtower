@@ -21,7 +21,8 @@ struct RelaySubscriptionView: View {
         guard let center else { return nil }
         return RelaySubscriptionModel(
             purchase: center.purchase, unconfirmed: center.unconfirmed, phase: center.phase,
-            config: .from(bundle: .main), product: center.product, updateRequired: center.updateRequired
+            config: .from(bundle: .main), product: center.product, updateRequired: center.updateRequired,
+            entitlementPending: center.pendingEntitlementSince != nil
         )
     }
 
