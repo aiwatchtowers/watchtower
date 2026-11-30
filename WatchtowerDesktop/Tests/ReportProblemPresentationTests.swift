@@ -328,7 +328,7 @@ final class ReportProblemPresentationTests: XCTestCase {
 
     /// The real host in a window that is never ordered in: it reads its
     /// window and claims the sheet `reportProblem()` opened a window for.
-    func testHostedWindowClaimsAndPresentsTheSheet() async throws {
+    func testHostedWindowClaimsTheSheet() throws {
         let appState = try makeAppState()
         appState.openMainWindow = {}
         appState.reportProblem(windows: [], activate: {}, runner: blockingRunner(), buildFlavor: nil)
@@ -336,8 +336,6 @@ final class ReportProblemPresentationTests: XCTestCase {
         defer { appState.closeReportProblem(model) }
         XCTAssertNil(model.presentingWindow)
 
-        let claimed = expectation(description: "the window claimed the sheet")
-        withObservationTracking { _ = model.presentingWindow } onChange: { claimed.fulfill() }
         let host = NSHostingView(rootView: Color.clear.modifier(ReportProblemSheetHost(appState: appState)))
         host.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -345,11 +343,16 @@ final class ReportProblemPresentationTests: XCTestCase {
         window.contentView = host
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        await fulfillment(of: [claimed], timeout: 2)
+        // The reader hands its window over on the next main-queue turn, and
+        // the claim follows in that update: turn the run loop without waiting
+        // (a count, never a clock) until it lands — one turn in practice.
+        var turns = 0
+        while model.presentingWindow == nil, turns < 1_000 {
+            RunLoop.main.run(mode: .default, before: .distantPast)
+            turns += 1
+        }
 
         XCTAssertEqual(model.presentingWindow, ObjectIdentifier(window))
-        // The binding this window's sheet reads. AppKit attaches no sheet to
-        // a window that was never ordered in, so the sheet itself is not checked.
         XCTAssertTrue(appState.reportProblemModel(presentedIn: ObjectIdentifier(window)) === model)
     }
 

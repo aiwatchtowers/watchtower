@@ -235,9 +235,14 @@ package final class ReportProblemModel: Identifiable {
     // MARK: - Private
 
     /// "Copied" only when the pasteboard took the text; a failed write drops
-    /// an earlier "copied" back to what the last Open said.
+    /// an earlier "copied" back to what the last Open said and leaves any
+    /// other notice (a save failure) as it is.
     private func copied(_ kind: CopiedKind, wrote: Bool) {
-        notice = wrote ? .copied(kind) : openNotice
+        if wrote {
+            notice = .copied(kind)
+        } else if case .copied = notice {
+            notice = openNotice
+        }
     }
 
     private var arguments: [String] {

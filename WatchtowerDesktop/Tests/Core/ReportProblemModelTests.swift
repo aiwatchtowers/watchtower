@@ -446,6 +446,12 @@ final class ReportProblemModelTests: XCTestCase {
         pasteboardTakes = false
         model.copyLink()
         XCTAssertEqual(model.notice, .browserFailed)
+        // …and leaves a save failure as it is.
+        writeError = WriteFailure()
+        model.save(to: URL(fileURLWithPath: "/tmp/report.txt"))
+        XCTAssertEqual(model.notice, .saveFailed("The disk is full."))
+        model.copyReport()
+        XCTAssertEqual(model.notice, .saveFailed("The disk is full."))
     }
 
     /// Closed while the CLI was being looked up: the CLI never starts.
