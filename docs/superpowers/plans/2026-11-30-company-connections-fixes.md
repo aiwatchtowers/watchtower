@@ -28,9 +28,9 @@ Lanes A, C, E start at once; B and D start at once against the contracts; 6 afte
 
 1. `company.Invitation(company, link, code, slackAppLink string) string` — the spec §1 text, `slackapp.ReleasePage` as the download line, the Slack line only when `slackAppLink != ""`. Golden test against `testdata/invitation.txt` (with and without the Slack line, `-update` flag).
 2. `company.SlackAppLink(teamID, appID string) string` → `slack://app?team=<T>&id=<A>&tab=about`; "" when either is empty.
-3. `company share --slug S [--json]`: `Store.Get(slug, companyForcedBundle())` (forced included); `companybundle.Encode`; link `company.ConnectLink`; app id from `slack_app_setups` for the bundle's Slack `team_id`/`client_id` (read only; none → ""). JSON `{slug, company, link, code, invitation, slack_app_link}`. Unknown slug → exit 1, "no company S is stored (see 'watchtower company list')"; damaged file → its `LoadError`. Writes nothing.
+3. `company share --slug S [--json]`: `Store.Get(slug, companyForcedBundle())` (forced included); `companybundle.Encode`; link `company.ConnectLink`; app id from `slack_app_setups` for the bundle's Slack `team_id`/`client_id` (read only; none → ""). A failed read of the database (missing, locked, damaged) is not an error: `slack_app_link` is "" and one line goes to stderr; the rest of the answer stands. JSON `{slug, company, link, code, invitation, slack_app_link}`. Unknown slug → exit 1, "no company S is stored (see 'watchtower company list')"; damaged file → its `LoadError`. Writes nothing.
 4. `company publish`'s result gains `invitation` (same `company.Invitation`, so Publish and Invite never drift).
-5. Tests: `TestCompanyShare_StoredCompany` (`code` parses back through `companybundle.Parse`, `link` = `ConnectLink(code)`), `_UnknownSlug`, `_ForcedCompany`, `_SlackAppLinkOnlyWhenKnown`, `_WritesNothing` (store dir and DB unchanged), `TestInvitation_Golden`, publish result carries `invitation`; `cmd/audit_cli_test.go` lists `company share`.
+5. Tests: `TestCompanyShare_StoredCompany` (`code` parses back through `companybundle.Parse`, `link` = `ConnectLink(code)`), `_UnknownSlug`, `_ForcedCompany`, `_SlackAppLinkOnlyWhenKnown`, `_DBUnreadableStillShares` (closed/missing DB → link and code returned, `slack_app_link` ""), `_WritesNothing` (store dir and DB unchanged), `TestInvitation_Golden`, publish result carries `invitation`; `cmd/audit_cli_test.go` lists `company share`.
 
 Checks: `go test ./internal/company ./cmd -run 'CompanyShare|Invitation|CompanyPublish|AuditCLI'`, `make lint-diff`.
 
@@ -54,9 +54,10 @@ Checks: `make test-swift FILTER='CompanyInviteModelTests|CompanyConnectionsPrese
 2. `writeConnectedAccount` on a re-bound hidden row sets `status='ok'`, `enabled=1` (check what it does today; SLACK-01's data stays).
 3. Messages: purge running → "Slack data of <workspace> is being deleted; try again in a minute"; `ErrFlowRunning` in the chain → "A Slack connection is waiting in Connections → Slack: finish or cancel it, then Try again"; team mismatch → "You signed in to <other>; <Company>'s Slack is <team>".
 4. A chain started with one vendor (`company_connect` `vendors:["slack"]`) runs that vendor only — confirm and cover (`TestCompanyChainServe_RetryOneVendor`).
-5. End-to-end serve test with the real Slack step against a fake Slack (OAuth access + `auth.test` stubs; the existing serve tests fake only non-Slack vendors): `TestCompanyChainServe_ExistingRowSameTeam` table — removed, purged, revoked, error → one paste connects Slack and Google, row id kept, one `company_done`; `_PurgeRunningRefusesThenRetry`, `_PaneFlowWaitingFailsWithTryAgain`, `_TeamMismatchMessage`.
-6. Unit: `TestSlackConnectRow_RebindsHiddenRow`, `_HiddenRowNeverBlocksRelogin`, `TestRefuseDuplicateSlackTeam_SkipsHiddenRows`.
-7. Update existing `cmd` tests that expect a new row after a remove (grep `slackConnectRow`, `refuseDuplicateSlackTeam`, `TestSlackLinkConnect_`, `Removed` in `cmd/*_test.go`); list each changed assertion in the hand-back. `TestSlackLinkConnect_RebindKeepsHistory`, `TestSlackRemove_*` (SLACK-01) and SLACKFULL-01's tests must pass unchanged.
+5. Every re-bind test (unit and end-to-end) asserts the row afterwards: same id, `status = 'ok'`, `enabled = 1`, `company_slug` set by the chain, and that the Desktop's list filter would show it.
+6. End-to-end serve test with the real Slack step against a fake Slack (OAuth access + `auth.test` stubs; the existing serve tests fake only non-Slack vendors): `TestCompanyChainServe_ExistingRowSameTeam` table — removed, purged, revoked, error → one paste connects Slack and Google, row id kept, one `company_done`; `_PurgeRunningRefusesThenRetry`, `_PaneFlowWaitingFailsWithTryAgain`, `_TeamMismatchMessage`.
+7. Unit: `TestSlackConnectRow_RebindsHiddenRow`, `_HiddenRowNeverBlocksRelogin`, `TestRefuseDuplicateSlackTeam_SkipsHiddenRows`.
+8. Update existing `cmd` tests that expect a new row after a remove (grep `slackConnectRow`, `refuseDuplicateSlackTeam`, `TestSlackLinkConnect_`, `Removed` in `cmd/*_test.go`); list each changed assertion in the hand-back. `TestSlackLinkConnect_RebindKeepsHistory`, `TestSlackRemove_*` (SLACK-01) and SLACKFULL-01's tests must pass unchanged.
 
 Checks: `go test ./cmd -run 'Slack|CompanyChain|CompanyConnect'`, `go test -race ./cmd -run 'CompanyChainServe'`, `make lint-diff`.
 
@@ -65,8 +66,9 @@ Checks: `go test ./cmd -run 'Slack|CompanyChain|CompanyConnect'`, `go test -race
 **Files:** `CompanyConnectFlowModel.swift`, `Views/Company/CompanyConnectSheet.swift`, `CompanyConnectionsPresentation.swift` (`rowStatus`), `AppState+Companies.swift`, tests in `Tests/Core/CompanyConnectFlowModelTests.swift`, `CompanyConnectionsPresentationTests.swift`.
 
 1. A failed vendor row in the chain sheet keeps its message and shows **Try again**, disabled while the chain runs; it sends `company_connect` with that vendor only (`startChain([vendor])`) and the row goes back to running.
-2. `rowStatus`: `codeChangedApp` **or** `codeInvalidClient` on a tied row whose company's bundle still has the vendor → `.relogin` (one-vendor chain); `.pasteCode` only when the bundle dropped the vendor or the row is untied (`codeUnknownClient`).
+2. `rowStatus`: `codeChangedApp` **or** `codeInvalidClient` on a tied row whose company's bundle still has the vendor → `.relogin` (one-vendor chain) — both codes are spec §2's "a tied row of a company whose bundle still has the vendor" (`invalid_client` on a tied row means the vendor refused the client the bundle still names, so a fresh sign-in through it is the way; today it already reads "your company changed its app"); `.pasteCode` only when the bundle dropped the vendor or the row is untied (`codeUnknownClient`).
 3. Tests: `testPasteRunsSlackThenGoogleToDone` (scripted events: slack connected, google connected, done → one paste), `testRetryFailedVendorOnly`, `testRetryDisabledWhileRunning`; presentation — invalid_client tied + vendor in bundle → `.relogin`; the existing `.pasteCode` case (`noGoogle`) unchanged.
+4. Shots: the chain sheet with a failed vendor and its **Try again** (wide + narrow, light + dark, fixture data) registered in `DesignShotCatalog`, committed to `docs/design/mockups/company-connections-fixes/`, looked at before review.
 
 Checks: `make test-swift FILTER='CompanyConnectFlowModelTests|CompanyConnectionsPresentationTests|CompanyConnectAppStateTests'`, `make lint-swift`.
 
@@ -89,6 +91,7 @@ Checks: `make test-swift FILTER='SlackAccountsViewModelTests|CompanyConnectionsP
 2. Empty Companies zone line: "Joining your company's Watchtower? Ask your admin for the invitation, or paste the code from Slack."
 3. Guide: "Invite colleagues" (the Invite page, the invitation) and "Where to find the code" sections, per `docs/guide/WRITING.md`; learn markers as the page's others.
 4. Tests: strings asserted in `CompanyConnectionsPresentationTests`; `go test ./docs/guide`.
+5. Shots: the Companies zone empty (with the new line) and with the code field open (with the caption), wide + narrow, light + dark, registered in `DesignShotCatalog`, committed to `docs/design/mockups/company-connections-fixes/` (the folder Task 2 creates; Task 6 runs after it), looked at before review.
 
 Checks: `make test-swift FILTER=CompanyConnectionsPresentationTests`, `make lint-swift`, `go test ./docs/guide`.
 
