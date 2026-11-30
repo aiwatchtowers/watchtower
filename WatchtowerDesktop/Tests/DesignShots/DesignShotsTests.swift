@@ -67,6 +67,10 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxBuilderBShotFixtures.shots)
     }
 
+    func testInboxCardPaneShotsRender() throws {
+        try renderShots(InboxCardPaneShotFixtures.shots)
+    }
+
     func testReviewerShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("branch-review-reviewer") })
     }

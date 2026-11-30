@@ -36,6 +36,18 @@ package enum InboxTowerEntries {
         return out
     }
 
+    /// The entry card `cardID` stands for, wherever it is filed: the record
+    /// its pane draws (Inbox redesign Task 9: the list lists cards of every
+    /// shown folder under All). A thread briefs card stands for its first
+    /// brief. Nil when the feed has no such card or the last GRDB read does
+    /// not hold its record yet.
+    package static func entry(cardID: String, feed: Feed, records: InboxFeedSnapshot, now: Date = Date()) -> InboxFolderEntry? {
+        guard let card = feed.cards.first(where: { $0.id == cardID }) else { return nil }
+        let approvals = feed.folders.first { $0.id == card.folderID }?.kind == .approvals
+        guard let row = InboxMacFolderRows.rows([card], approvals: approvals, now: now).first else { return nil }
+        return entry(for: row, card: card, records: records)
+    }
+
     /// A legacy entry's list (Track my threads, Idea finder, Messages): its
     /// items in the feed's order, grouped as the Mac groups them — ideas
     /// awaiting a verdict under Needs your decision, the rest under Today and

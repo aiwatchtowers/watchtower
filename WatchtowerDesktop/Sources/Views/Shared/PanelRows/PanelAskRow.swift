@@ -35,8 +35,6 @@ struct PanelAskRow<Actions: View, TitleAccessory: View, OpenModifier: ViewModifi
     static var actionsIndent: CGFloat { 34 }
     private static var rowInset: CGFloat { 3 }
     private static var lineGap: CGFloat { 1 }
-    private static var selectionRadius: CGFloat { 5 }
-    private static var selectionOpacity: Double { 0.15 }
 
     init(
         symbol: String,
@@ -105,10 +103,7 @@ struct PanelAskRow<Actions: View, TitleAccessory: View, OpenModifier: ViewModifi
             }
             .padding(.horizontal, Spacing.regular)
             .padding(.vertical, Self.rowInset)
-            .background(
-                isSelected ? Color.accentColor.opacity(Self.selectionOpacity) : .clear,
-                in: RoundedRectangle(cornerRadius: Self.selectionRadius)
-            )
+            .panelRowSelection(isSelected)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -127,8 +122,10 @@ struct PanelAskRow<Actions: View, TitleAccessory: View, OpenModifier: ViewModifi
         }
     }
 
-    /// One text, so the line truncates as a whole.
+    /// One text, so the line truncates as a whole. A row with no next step
+    /// (an Inbox card that waits on nothing it can name) reads its context.
     private var secondLine: Text {
+        if nextStep.isEmpty, linePrefix == nil { return Text(context) }
         let step = Text(nextStep).foregroundStyle(nextStepTint)
         let lead = linePrefix.map { Text("\($0) \(step)") } ?? step
         return context.isEmpty ? lead : Text("\(lead) · \(context)")
