@@ -43,7 +43,7 @@ struct InboxListKeys {
             guard let shown = vm.selectedShownPrimary else { return nil }
             return Task { await shown.perform() }
         case .markRead:
-            guard let entry = vm.selectedListEntry, let card = vm.feedCard(entry.cardID),
+            guard let entry = vm.paneEntry, let card = vm.feedCard(entry.cardID),
                   vm.canMarkRead(card) else { return nil }
             return Task { await vm.markCardRead(card) }
         }

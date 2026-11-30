@@ -13,13 +13,15 @@ struct InboxCardPane<Content: View>: View {
     let title: String
     /// A card (or the gone state) is shown: the status bar is drawn.
     let showsStatusBar: Bool
+    /// Segments and ⋯ in the header (off under an opened aux pane).
+    var showsCardControls = true
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
     var statusExtra: AnyView?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(spacing: 0) {
-            InboxCardHeader(vm: vm, title: title)
+            InboxCardHeader(vm: vm, title: title, showsCardControls: showsCardControls)
             Divider()
             if showsStatusBar {
                 InboxCardStatusBar(vm: vm, onCardAction: onCardAction, trailingExtra: statusExtra)
@@ -77,6 +79,29 @@ struct InboxNothingForThisDay: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Button("Back to Today", action: onBack)
+                .buttonStyle(.kitSecondary)
+        }
+        .padding(Spacing.page)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A History day whose read failed: why, and Retry (never "Nothing for
+/// this day.", which needs an answer for that day).
+struct InboxDayReadFailure: View {
+    let reason: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(spacing: Spacing.regular) {
+            Text("Couldn't read this day.")
+                .font(.callout.weight(.medium))
+            Text(reason)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+            Button("Retry", action: onRetry)
                 .buttonStyle(.kitSecondary)
         }
         .padding(Spacing.page)

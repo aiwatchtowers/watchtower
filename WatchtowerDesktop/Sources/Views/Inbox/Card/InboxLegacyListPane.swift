@@ -93,17 +93,25 @@ struct InboxLegacyListPane<EmptyList: View>: View {
                     Button("‹ \(vm.legacyList?.title ?? "Back")") { Task { await vm.select(nil) } }
                         .buttonStyle(.kitQuiet)
                         .controlSize(.small)
-                        .help("Back to the list")
+                        .help("Back to the list (Esc)")
+                        // Esc goes back while the item is shown; an open Reply
+                        // composer takes Esc first (its Cancel).
+                        .keyboardShortcut(Self.composing(shown.id, vm: vm) ? nil : .cancelAction)
                         .padding(.horizontal, Spacing.medium)
                         .padding(.top, Spacing.regular)
                     pane(shown, in: sections, now: now)
                 }
-                .onExitCommand { Task { await vm.select(nil) } }
             } else {
                 list(sections, now: now)
             }
         }
         .accessibilityIdentifier(Self.identifier)
+    }
+
+    /// A Reply composer is open on the shown message.
+    static func composing(_ item: InboxSelection, vm: ActionStripViewModel) -> Bool {
+        guard case let .message(id) = item else { return false }
+        return vm.replyDrafts[id] != nil
     }
 
     // MARK: - The list

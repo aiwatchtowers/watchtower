@@ -13,6 +13,9 @@ struct InboxCardHeader: View {
     /// The Tune panel's toggle and whether it is open; nil draws no Tune
     /// icon (Task 19 builds the panel and passes it).
     var tune: (isOpen: Bool, toggle: () -> Void)?
+    /// A card is on screen: segments and ⋯. Off while the list's header
+    /// opened Learned Rules, Assistant Profile or the cheat sheet.
+    var showsCardControls = true
 
     var body: some View {
         KitPaneHeader {
@@ -26,7 +29,7 @@ struct InboxCardHeader: View {
                 .lineLimit(1)
                 .help(title)
         } center: {
-            let segments = vm.cardSegments
+            let segments = showsCardControls ? vm.cardSegments : []
             if segments.count > 1 {
                 KitSegmentedPicker(
                     title: "Card view",
@@ -41,7 +44,7 @@ struct InboxCardHeader: View {
                         .help("Tune the Inbox")
                         .accessibilityLabel("Tune")
                 }
-                moreMenu
+                if showsCardControls { moreMenu }
             }
         }
         .buttonStyle(.borderless)
@@ -52,7 +55,7 @@ struct InboxCardHeader: View {
     @ViewBuilder
     private var moreMenu: some View {
         let items = Self.menuItems(vm: vm)
-        if !items.isEmpty, let entry = vm.selectedListEntry, let card = vm.selectedCard {
+        if !items.isEmpty, let entry = vm.paneEntry, let card = vm.selectedCard {
             Menu {
                 InboxRowMenuItems(items: items) { command in
                     Task { await InboxRowContextMenu.perform(command, on: entry, card: card, vm: vm) }
@@ -73,7 +76,7 @@ struct InboxCardHeader: View {
     /// bar carries (Task 9's `InboxRowContextMenu`, so the words and the
     /// conflict copy are the row's).
     static func menuItems(vm: ActionStripViewModel) -> [InboxRowMenuItem] {
-        guard !vm.selectedCardGone, let entry = vm.selectedListEntry else { return [] }
+        guard !vm.selectedCardGone, let entry = vm.paneEntry else { return [] }
         return InboxRowContextMenu.items(for: entry, vm: vm).filter { $0.command != .primary }
     }
 }

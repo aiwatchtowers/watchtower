@@ -113,7 +113,7 @@ package final class ActionStripViewModel {
     private let defaults: UserDefaults
     /// The moment the list is read and laid out at (Today, Earlier, due
     /// reminders); the design shots fix it.
-    let clock: @Sendable () -> Date
+    package let clock: @Sendable () -> Date
     /// One write per card (board #670).
     private let pendingWrites = PendingWrites()
     private var refreshGate = ForegroundRefreshGate()
@@ -332,6 +332,16 @@ package final class ActionStripViewModel {
         let entriesBefore = folderEntries.map(\.id)
         towerFeed = feed
         feedRevision += 1
+        // A read that answered with the History day open: that day's answer.
+        if historyDayOpen, let openDay, feedLoader?.failure == nil {
+            dayAnswered = openDay
+            if !retryPreviousPage { dayReadFailure = nil }
+        }
+        // A later page read that lands clears "‹ Previous Day"'s failed one.
+        if retryPreviousPage, dayReadFailure != nil, historyBefore != nil, feedLoader?.failure == nil {
+            dayReadFailure = nil
+            retryPreviousPage = false
+        }
         feedDay = HomeFeedBuilder.dayString(clock(), calendar: .current)
         folderMenu.towerFeed = feed
         rebuildSections()
@@ -423,14 +433,17 @@ package final class ActionStripViewModel {
     /// Approve pinned to the arguments drawn, Edit…'s changes as `patch`.
     private func decide(_ decision: AgentActionFeed.TowerDecision, _ id: Int64) async -> String? {
         guard let towerWrites else { return nil }
-        pressedEntryID = selectedEntryID
+        let pressed = markPressed(.proposal(id))
         let params: ActParams
         switch decision {
         case let .approve(sha, patch):
             var json: WatchtowerInterface.RawJSON?
             if let patch {
                 // Never approve without the owner's edits: an edit that does not encode fails the press.
-                guard let encoded = try? WatchtowerInterface.RawJSON(data: Data(patch.utf8)) else { return TowerText.couldNotSend }
+                guard let encoded = try? WatchtowerInterface.RawJSON(data: Data(patch.utf8)) else {
+                    settlePress(pressed, landed: false)
+                    return TowerText.couldNotSend
+                }
                 json = encoded
             }
             params = ActParams(approvalVerb: .approve, argsSHA256: sha, patch: json)
@@ -439,8 +452,10 @@ package final class ActionStripViewModel {
         case .dismiss: params = ActParams(approvalVerb: .dismiss)
         }
         if case let .failed(sentence) = await towerWrites.act(target: "a\(id)", verb: .approval, params: params) {
+            settlePress(pressed, landed: false)
             return sentence
         }
+        settlePress(pressed, landed: true)
         return nil
     }
 
@@ -457,8 +472,8 @@ package final class ActionStripViewModel {
         params: ActParams
     ) async -> InboxTowerWrites.Outcome? {
         let towerWrites = towerWrites
-        if case .card = key { pressedEntryID = selectedEntryID }
-        return await pendingWrites.run(key) {
+        let pressed: Set<String> = if case let .card(item) = key { markPressed(item) } else { [] }
+        let result = await pendingWrites.run(key) {
             lastError = nil
             let item: InboxSelection? = if press != nil, case let .card(item) = key { item } else { nil }
             if let item {
@@ -467,6 +482,8 @@ package final class ActionStripViewModel {
             }
             let outcome = await towerWrites?.act(target: target, verb: verb, params: params)
                 ?? .failed(TowerText.daemonDown)
+            // Landed: its row leaving is this Mac's doing; failed: another hand's, later.
+            if case .failed = outcome { settlePress(pressed, landed: false) } else { settlePress(pressed, landed: true) }
             await refresh()
             if case let .failed(sentence) = outcome {
                 let gone = item.map { !isOpenRecord($0) } ?? false
@@ -487,6 +504,9 @@ package final class ActionStripViewModel {
             }
             return outcome
         }
+        // Another press on the card was under way: this one never ran.
+        if result == nil { settlePress(pressed, landed: false) }
+        return result
     }
 
     /// The selected folder's entries and rows from the tower's feed; nil
@@ -511,7 +531,7 @@ package final class ActionStripViewModel {
 
     /// The legacy list opened from the root (Track my threads, Idea finder,
     /// Messages): today's list for it, with its own reading pane.
-    package private(set) var legacyList: InboxLegacyList? {
+    package internal(set) var legacyList: InboxLegacyList? {
         didSet { if legacyList != oldValue { rebuildSections() } }
     }
 
@@ -609,7 +629,7 @@ package final class ActionStripViewModel {
 
     /// What the list shows ("Inbox ⌄ <filter>"), kept per viewer under
     /// `folderKey` (`storedValue`); All until the first read restores it.
-    package private(set) var listFilter: InboxListFilter = .all
+    package internal(set) var listFilter: InboxListFilter = .all
     /// The list row selected (`InboxListEntry.id`); its card is in the pane.
     package private(set) var selectedEntryID: String?
     /// A route (`open(folder:select:)`) is under way: the reads it makes
@@ -693,9 +713,27 @@ package final class ActionStripViewModel {
     /// The owner picked the selected row: when its card leaves the feed the
     /// pane says so and the selection stays (spec failure table, Review Focus 4).
     @ObservationIgnored var selectionIsOwners = false
-    /// A press made here while this row was selected: its card leaving is
-    /// this Mac's doing, so the next waiting row opens instead.
-    @ObservationIgnored var pressedEntryID: String?
+    /// The rows a press made here acts on (`markPressed`): their card
+    /// leaving is this Mac's doing, so the next waiting row opens instead
+    /// of "This card is gone". A failed press takes its rows back out.
+    @ObservationIgnored package internal(set) var pressedEntryIDs: Set<String> = []
+    /// The rows of a press made here that is still under way (`markPressed`):
+    /// they stay shown, so a failure lands on its row.
+    @ObservationIgnored package internal(set) var pressingEntryIDs: Set<String> = []
+    /// The rows this Mac's own Move Automation to Folder took out of this
+    /// filter: the next row opens, though the card is still in the feed.
+    @ObservationIgnored var movedEntryIDs: Set<String> = []
+    /// The History day whose read answered (`openHistoryDay`): only then can it be missing.
+    package internal(set) var dayAnswered: String?
+    /// Why the read of a History day, or of the page before it, failed (Retry reads it again).
+    package internal(set) var dayReadFailure: String?
+    /// The failed read was "‹ Previous Day"'s page before the day (`openPreviousDay`).
+    @ObservationIgnored var retryPreviousPage = false
+    /// `filterListing`'s answer for one row, per feed, filter and folds.
+    @ObservationIgnored var listingCache: (key: String, value: ListingAnswer?)?
+    /// History has a past day open beside the brief's row (`openHistoryDay`):
+    /// that day's own card is kept out of the list.
+    @ObservationIgnored var historyDayOpen = false
     /// The primary buttons on screen, as drawn (`ShownPrimary`): ⌘↩ runs one of these, never a press rebuilt from a newer feed.
     @ObservationIgnored package var shownPrimaries: [String: ShownPrimary] = [:]
     /// The list panel took the keyboard on its first appearance: later
@@ -704,6 +742,8 @@ package final class ActionStripViewModel {
     private struct ListKey: Equatable {
         let feed: Int
         let filter: InboxListFilter
+        /// A card kept out of the list (the History day open, `historyHiddenCard`).
+        let hiddenCard: String?
         let folds: Set<String>
         /// The minute the rows' ages and day groups are told at.
         let minute: Int
@@ -715,12 +755,15 @@ package final class ActionStripViewModel {
     /// feed, filter, open folds and minute.
     package var listModel: InboxListModel? {
         let now = clock()
-        let key = ListKey(feed: feedRevision, filter: listFilter, folds: expandedThreadFolds,
+        let hiddenCard = historyHiddenCard
+        let key = ListKey(feed: feedRevision, filter: listFilter, hiddenCard: hiddenCard, folds: expandedThreadFolds,
                           minute: Int(now.timeIntervalSince1970 / 60))
         if let listCache, listCache.key == key { return listCache.model }
-        let model = towerFeed.map {
-            InboxListModel(feed: $0, filter: listFilter, platform: .mac, hidden: InboxHiddenRows(), now: now,
-                           expanding: expandedThreadFolds)
+        let model = towerFeed.map { feed in
+            var feed = feed
+            if let hiddenCard { feed.cards.removeAll { $0.id == hiddenCard } }
+            return InboxListModel(feed: feed, filter: listFilter, platform: .mac, hidden: InboxHiddenRows(), now: now,
+                                  expanding: expandedThreadFolds)
         }
         listCache = (key, model)
         return model
@@ -739,7 +782,7 @@ package final class ActionStripViewModel {
     /// The selected row's card as the pane draws it (its record from the last
     /// GRDB read); nil while nothing is selected or the record is not read yet.
     package var selectedCardEntry: InboxFolderEntry? {
-        guard let entry = selectedListEntry, let towerFeed, hasRead else { return nil }
+        guard let entry = paneEntry, let towerFeed, hasRead else { return nil }
         return InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: clock())
     }
 
@@ -778,6 +821,8 @@ package final class ActionStripViewModel {
             feedLoader?.reload()
         }
         if byOwner { ownerPicks += 1 }
+        // A row another filter lists (a route, Home): that filter, so its card shows.
+        if byOwner, let id, !isListed(entryID: id), let listing = filterListing(id) { showFilter(listing.filter) }
         let opening = showListEntry(id)
         if byOwner { selectionIsOwners = id != nil }
         guard let opening, byOwner else { return nil }
@@ -797,13 +842,10 @@ package final class ActionStripViewModel {
             if selection == nil, legacyList == nil, entrySelection == nil { _ = showListEntry(selectedEntryID) }
             return
         }
-        // The owner's row left the feed by another hand: "This card is gone",
-        // and the selection does not jump by itself.
-        if keepsGoneSelection {
-            if legacyList != nil { legacyList = nil }
-            if selection != nil { selection = nil }
-            return
-        }
+        // The owner's row: shown under a filter that lists it, or, once it
+        // left the feed by another hand, "This card is gone" — the
+        // selection does not jump by itself.
+        if keepsOwnersSelection() { return }
         if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }
         let waiting = listModel?.groups.first { $0.group == .waiting }?.entries.first
         _ = showListEntry(waiting?.id)
@@ -831,7 +873,7 @@ package final class ActionStripViewModel {
     /// actions are: the card pane's buttons for it wait meanwhile, and a
     /// failure stays on the row (`rowErrors`) with Retry, in the list and in the card.
     package func pressThread(_ entryID: String, verb: RefVerb, until: String? = nil) async {
-        guard let entry = listEntries.first(where: { $0.id == entryID }),
+        guard let entry = entry(entryID),
               let request = entry.refRequest(verb, requestID: "", until: until),
               let record = threadRecord(entryID) else { return }
         await towerWrite(.card(record), press: Self.rowPress(verb, until: until), target: request.target,
@@ -906,8 +948,7 @@ package final class ActionStripViewModel {
 
     /// The ref an exploded row's requests name (any verb names the same ref).
     private func threadRef(_ entryID: String) -> (kind: InboxRef.Kind, id: Int64)? {
-        guard let params = listEntries.first(where: { $0.id == entryID })?
-                  .refRequest(.resolve, requestID: "")?.params,
+        guard let params = entry(entryID)?.refRequest(.resolve, requestID: "")?.params,
               let kind = params.refKind.flatMap({ InboxRef.Kind(rawValue: $0.rawValue) }),
               let id = params.refID else { return nil }
         return (kind, id)
@@ -932,7 +973,11 @@ package final class ActionStripViewModel {
     /// Never retried: a lost race says so (`InboxFolderMenuModel.routeMenuChanged`).
     package func moveCard(_ cardID: String, to folderID: Int64) async {
         guard let card = feedCard(cardID), Self.isMovable(card), let automation = card.automation else { return }
+        // The rows of every card of the automation leave this filter by this Mac's own move.
+        let moved = Set(listEntries.filter { feedCard($0.cardID)?.automation?.id == automation.id }.map(\.id))
+        movedEntryIDs.formUnion(moved)
         if let reason = await folderMenu.route(automation.id, to: .folder(folderID)) {
+            movedEntryIDs.subtract(moved)
             lastError = Self.moveFailure(reason)
             return
         }
@@ -1007,7 +1052,7 @@ package final class ActionStripViewModel {
     }
 
     /// The folder whose entries back `filter` (the folder menu's selection).
-    private func folderID(for filter: InboxListFilter) -> Int64 {
+    func folderID(for filter: InboxListFilter) -> Int64 {
         let tree = folderMenu.tree
         switch filter {
         case let .folder(id): return tree.folder(id) == nil ? tree.root.id : id
@@ -1025,7 +1070,8 @@ package final class ActionStripViewModel {
     func showListEntry(_ id: String?) -> InboxSelection? {
         if id != selectedEntryID { resetCardPane() }
         selectedEntryID = id
-        lastSelectedEntry = selectedListEntry
+        // Never blank: the gone pane's title is the row as last seen.
+        if let shown = paneEntry { lastSelectedEntry = shown } else if id == nil { lastSelectedEntry = nil }
         entrySelection = nil
         guard let entry = selectedCardEntry else {
             legacyList = nil
@@ -1567,6 +1613,8 @@ package final class ActionStripViewModel {
 
     /// **Reply…**: opens the composer under the row (nothing written).
     package func startReply(_ itemID: Int) {
+        // The composer is in the card: off the Automation segment.
+        cardSegment = .card
         guard replyDrafts[itemID] == nil, !replyWaiting(itemID) else { return }
         replyDrafts[itemID] = InboxReplyDraft()
     }

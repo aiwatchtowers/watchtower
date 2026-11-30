@@ -45,15 +45,15 @@ package enum InboxCardCrumbs {
         segment: InboxCardSegment,
         shownDay: Card?,
         now: Date,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        historyPaged: Bool = false
     ) -> [String] {
         let own = cardCrumbs(card, entry: entry, shownDay: shownDay, now: now, timeZone: timeZone)
         switch segment {
         case .automation:
             return [own.first ?? card.title, InboxCardSegment.automation.title]
         case .history:
-            let days = card.legacy?.history.count ?? 0
-            return [dailyBrief, history, days == 1 ? "1 day" : "\(days) days"]
+            return [dailyBrief, history, historyCount(card.legacy, paged: historyPaged)]
         case .card, .today:
             return own
         }
@@ -66,7 +66,7 @@ package enum InboxCardCrumbs {
             let day = shownDay ?? card
             let stamp = parse(day.stamp)
             return nonEmpty([dailyBrief, dayLabel(briefDate(day.id) ?? ""),
-                             stamp.map { format($0, "h:mm a", timeZone) } ?? ""])
+                             stamp.map { clockLabel($0, timeZone) } ?? ""])
         }
         if let approval = card.approval {
             let detail = entry?.detail ?? (approval.reason.isEmpty ? approval.summary : approval.reason)
@@ -83,6 +83,16 @@ package enum InboxCardCrumbs {
             return nonEmpty([card.sourceLine, card.preview])
         }
         return nonEmpty([card.sourceLine, age(card, now: now)])
+    }
+
+    /// History's size, only as far as it is known: "12 days" when the page
+    /// holds every day, "Last 30 days" when older ones exist, "Older days"
+    /// on an older page.
+    package static func historyCount(_ legacy: LegacySection?, paged: Bool) -> String {
+        let days = legacy?.history.count ?? 0
+        let count = days == 1 ? "1 day" : "\(days) days"
+        if paged { return "Older days" }
+        return legacy?.historyMore == true ? "Last \(count)" : count
     }
 
     /// An approval's state in a word: waiting, failed, running or settled.
@@ -108,27 +118,34 @@ package enum InboxCardCrumbs {
 
     /// "‹ Fri 27": the status bar's way to the day before.
     package static func previousDayLabel(_ date: String) -> String {
-        "‹ " + reformat(date, "EEE d")
+        "‹ " + reformat(date, weekdayDay)
     }
 
     /// "Fri, Nov 27" (History's rows, the brief's crumbs); the raw string when it does not parse.
     package static func dayLabel(_ date: String) -> String {
-        reformat(date, "EEE, MMM d")
+        reformat(date, weekdayMonthDay)
     }
 
     // MARK: - Helpers
 
-    private static func reformat(_ date: String, _ pattern: String) -> String {
-        let utc = TimeZone(identifier: "UTC") ?? .current
-        guard let day = dateFormatter("yyyy-MM-dd", utc).date(from: date) else { return date }
-        return dateFormatter(pattern, utc).string(from: day)
+    private static func reformat(_ date: String, _ formatter: DateFormatter) -> String {
+        guard let day = dayParser.date(from: date) else { return date }
+        return formatter.string(from: day)
     }
 
-    private static func format(_ date: Date, _ pattern: String, _ timeZone: TimeZone) -> String {
-        dateFormatter(pattern, timeZone).string(from: date)
+    /// "8:00 AM" in `timeZone` (the owner's: a new formatter only for another zone).
+    private static func clockLabel(_ date: Date, _ timeZone: TimeZone) -> String {
+        let formatter = timeZone == clockFormatter.timeZone ? clockFormatter : makeFormatter("h:mm a", timeZone)
+        return formatter.string(from: date)
     }
 
-    private static func dateFormatter(_ pattern: String, _ timeZone: TimeZone) -> DateFormatter {
+    private static let utc = TimeZone(identifier: "UTC") ?? .current
+    private static let dayParser = makeFormatter("yyyy-MM-dd", utc)
+    private static let weekdayDay = makeFormatter("EEE d", utc)
+    private static let weekdayMonthDay = makeFormatter("EEE, MMM d", utc)
+    private static let clockFormatter = makeFormatter("h:mm a", .current)
+
+    private static func makeFormatter(_ pattern: String, _ timeZone: TimeZone) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone

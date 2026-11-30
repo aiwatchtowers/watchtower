@@ -69,6 +69,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         var feedRequests: [FeedRequest] = []
         var feedRefusal: String?
         var dayFeed: Feed?
+        var historyFeed: Feed?
     }
 
     package let fixture: Case
@@ -218,6 +219,13 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         set { state.withLock { $0.dayFeed = newValue } }
     }
 
+    /// Served instead of the case's feed to a read that names an older
+    /// History page (`history_before`; Go pages the brief's History then).
+    package var historyFeed: Feed? {
+        get { state.withLock { $0.historyFeed } }
+        set { state.withLock { $0.historyFeed = newValue } }
+    }
+
     /// Awaited before an `inbox.act` is answered (a test holding a press).
     package var actGate: (@Sendable () async -> Void)?
 
@@ -237,6 +245,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
             if let sentence = feedRefusal {
                 return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: sentence))
             }
+            if params?.historyBefore != nil, let historyFeed { return try Self.ok(request, historyFeed) }
             if params?.day != nil, let dayFeed { return try Self.ok(request, dayFeed) }
             return try Self.ok(request, feed)
         case TowerCommand.inboxAct.rawValue:

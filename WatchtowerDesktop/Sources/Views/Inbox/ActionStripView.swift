@@ -337,7 +337,7 @@ struct ActionStripActionsView: View {
 
     private var inbox: some View {
         InboxCardPane(vm: vm, title: paneTitle, showsStatusBar: aux == nil && (vm.selectedCard != nil || vm.selectedCardGone),
-                      onCardAction: onCardAction, statusExtra: statusExtra) {
+                      showsCardControls: aux == nil, onCardAction: onCardAction, statusExtra: statusExtra) {
             VStack(spacing: 0) {
                 // The feed's line (mockup §7): over the kept list, or alone before
                 // the first list, where "Loading the Inbox…" stands in for it.
@@ -381,7 +381,7 @@ struct ActionStripActionsView: View {
     /// listed), else the list's.
     private var paneTitle: String {
         if aux == nil, vm.selectedCardGone { return vm.lastSelectedEntry?.title ?? "" }
-        if aux == nil, let entry = vm.selectedListEntry { return entry.title }
+        if aux == nil, let entry = vm.paneEntry { return entry.title }
         return vm.listModel?.title ?? vm.folderMenu.tree.root.title
     }
 
@@ -451,6 +451,8 @@ struct ActionStripActionsView: View {
                 onOpen: { date in Task { await vm.openHistoryDay(date) } },
                 onOlder: { Task { await vm.loadOlderHistory() } },
                 onNewest: { Task { await vm.loadNewestHistory() } })
+        } else if let reason = vm.dayReadFailure {
+            InboxDayReadFailure(reason: reason) { Task { await vm.retryDayRead() } }
         } else if vm.historyDayMissing {
             InboxNothingForThisDay { Task { await vm.closeHistoryDay() } }
         } else if let day = vm.shownPastDayEntry {

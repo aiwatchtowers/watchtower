@@ -208,7 +208,9 @@ enum InboxRowActions {
     /// Discuss…: AI Chat with the card attached and its first message in the
     /// composer, not sent.
     static func discuss(_ card: Card, entry: InboxListEntry) -> InboxCardCommand {
-        let selection: InboxSelection = actionID(card).map(InboxSelection.proposal)
+        // An approval discusses its proposal; any other card its output, even with an action ref.
+        let isApproval = card.approval != nil || card.cardKind == .approvalNative
+        let selection: InboxSelection = (isApproval ? actionID(card).map(InboxSelection.proposal) : nil)
             ?? (Int64(card.id.dropFirst()).map(InboxSelection.output) ?? .output(0))
         let subject = InboxCardSubject(
             selection: selection, title: entry.title, provenance: entry.meta, body: entry.detail,

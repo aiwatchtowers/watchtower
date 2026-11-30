@@ -64,9 +64,10 @@ extension ActionStripViewModel {
     }
 
     /// What ⌘↩ presses for the selected row: its own inline button when the
-    /// row draws one, else the card pane's primary for its card.
+    /// row draws one, else the card pane's primary for the card the pane
+    /// shows (`paneEntry`, also when another filter lists it).
     package var selectedShownPrimary: ShownPrimary? {
-        guard let entry = selectedListEntry else { return nil }
+        guard let entry = paneEntry else { return nil }
         return shownPrimaries[ShownPrimary.rowKey(entry.id)] ?? shownPrimaries[ShownPrimary.cardKey(entry.cardID)]
     }
 }
