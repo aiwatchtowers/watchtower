@@ -200,10 +200,11 @@ func parseLogTime(line []byte, loc *time.Location) (time.Time, bool) {
 // goFuncName is what a frame's function reads as once its argument list is
 // cut: watchtower/internal|cmd/<pkg>. then dot-joined components, each an
 // identifier with an optional receiver ((*T)., nested ones too) and generics
-// ([...]), closures (.func1, glob..func1) and the method-value suffix -fm —
+// ([...]), closures (.func1, glob..func1), the method-value suffix -fm and
+// range-over-func bodies (-range1) —
 // nothing else.
 var goFuncName = regexp.MustCompile(`^watchtower/(internal|cmd)(/[a-z0-9_]+)*\.` +
-	goFuncComponent + `(\.\.?` + goFuncComponent + `|-fm)*$`)
+	goFuncComponent + `(\.\.?` + goFuncComponent + `|-fm|-range[0-9]+)*$`)
 
 const goFuncComponent = `(\(\*?[A-Za-z0-9_]+(\[\.\.\.\])?\)\.)?[A-Za-z0-9_]+(\[\.\.\.\])?`
 
