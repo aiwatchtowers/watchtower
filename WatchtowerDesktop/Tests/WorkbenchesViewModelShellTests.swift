@@ -322,6 +322,30 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertNil(try lastStartFolder(), "home sends no --folder")
     }
 
+    /// [agent's Workchat | shell]: the shell clicked, then the Workchat —
+    /// ⇧⌘T and ⌘T start where the agent works, not in the shell's folder.
+    func testAWorkchatFocusedAfterAShellIsTheContext() async throws {
+        let (agent, shell) = try await agentBesideSiteShell()
+        var layout = WorkspaceLayout.default
+        layout.primary = .sessionChat(agent.id)
+        layout.secondary = .session(shell.id)
+        vm.setLayout(layout, projectID: projectID)
+        center.focus(shell.id)
+        vm.workchatFocused(sessionID: agent.id)
+
+        XCTAssertEqual(vm.contextSession(projectID: projectID)?.id, agent.id)
+        await vm.newShell(projectID: projectID)
+        let started = try await shells()
+        let second = try XCTUnwrap(started.last)
+        XCTAssertEqual(second.folderPath, acme, "the agent's folder, not the shell's")
+        XCTAssertEqual(second.workbenchFolderID, home)
+
+        vm.setLayout(layout, projectID: projectID)
+        vm.workchatFocused(sessionID: agent.id)
+        await vm.newSessionOnPage()
+        XCTAssertNil(try lastStartFolder(), "home sends no --folder")
+    }
+
     func testOfTwoShellsTheFocusedSecondIsTheContext() async throws {
         await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
         await vm.newShell(projectID: projectID, folder: .menu(folderID: site))

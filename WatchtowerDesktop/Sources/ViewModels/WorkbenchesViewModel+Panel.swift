@@ -407,6 +407,15 @@ extension WorkbenchesViewModel {
         return layout.togglesVisibly(sessionID: id) ? id : nil
     }
 
+    /// The keyboard went into session `id`'s Workchat (its composer or its
+    /// feed): the owner focuses that session, the way a click on its
+    /// terminal does (`TerminalCenter.focus`). ⌃` and the context session
+    /// (⌘T, ⇧⌘T) then follow it, not a shell focused before (spec
+    /// 2026-11-27 rules 3 and 6).
+    func workchatFocused(sessionID id: Int64) {
+        terminalCenter?.focus(id)
+    }
+
     /// ⌃` and the View menu's Show Terminal / Show Workchat (#711): the
     /// session on screen swaps its terminal and its Workchat in place.
     /// No session on screen, or both its modes side by side: nothing changes.

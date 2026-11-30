@@ -165,6 +165,7 @@ struct WorkspacePaneView: View {
             WorkchatAskDrawerHost(vm: vm, projectID: project.id, sessionID: id) {
                 SessionChatView(vm: vm, sessionID: id, projectID: project.id)
             }
+            .background(WorkchatFocusProbe { vm.workchatFocused(sessionID: id) })
             .id(id)
         case let .changes(id):
             if let model = vm.reviewModel(sessionID: id, projectID: project.id) {

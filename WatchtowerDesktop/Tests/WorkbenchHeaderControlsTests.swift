@@ -387,6 +387,29 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertNotEqual(vm.layout(projectID: p), before)
     }
 
+    /// [agent's Workchat | shell]: a click into the shell, then into the
+    /// Workchat — the Workchat has the keyboard, so ⌃` toggles the agent
+    /// back to its terminal (spec rule 6: only a focused shell toggles
+    /// nothing).
+    func testToggleWorkchatFollowsTheWorkchatFocusedAfterAShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        vm.setLayout(Self.split(.sessionChat(s.first.id), .session(shell.id)), projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionChat(s.first.id), .session(shell.id)])
+
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatToggleSession(projectID: p), "the shell has the keyboard")
+        vm.workchatFocused(sessionID: s.first.id)
+
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.first.id)
+        vm.toggleWorkchat(projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(s.first.id), .session(shell.id)])
+    }
+
     /// Two agents side by side keep #711's pick (the second pane), whatever
     /// the focus.
     func testToggleWorkchatOverTwoAgentsKeepsTheSecondPane() async throws {
