@@ -10,7 +10,7 @@ The phone shows "<tower> · offline", never finds the Mac, an answered ask stays
 - In the Mac's link sheet instead of a code: "… not available on this Mac: sign in to iCloud in System Settings to link an iPhone." or "… could not be reached from this Mac: try again in a moment."
 - On the Mac, **Settings → Mobile** shows why Mobile is off, **Needs a signed build**, "iCloud is slowing sync down", "Paused until iCloud is available on this Mac." or "Mobile is run by a newer Watchtower".
 - "<tower> hasn't synced for a day" or "<tower> removed this phone".
-- A red line under the tower on every tab: "Updated 15:20 · <tower> is not sending updates", "Updated 8:26 · <tower> is not sending some updates" or "Updated 15:20 · this iPhone can't reach Relay". The time is how fresh the data on screen is.
+- A red line under the tower on **Inbox** and **Workbench**: "Updated 15:20 · <tower> is not sending updates", "Updated 8:26 · <tower> is not sending some updates" or "Updated 15:20 · this iPhone can't reach Relay". The time is how fresh the data on screen is.
 - On a Mac that runs over Relay, **Settings → Mobile** shows "Relay unavailable for <N> min.", "This Mac's Relay storage is full (5 GB).", "<phone>'s Relay mailbox is full.", "Doesn't get updates: this Mac runs over Relay.", "On this Mac's side, <N> actions from this phone are not applied yet." or "Notifications aren't set up on this iPhone."
 
 ## Why

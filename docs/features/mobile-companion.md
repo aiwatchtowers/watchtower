@@ -404,7 +404,7 @@ On screen the phone calls a hub a **tower** (asks #1318 → #1320): its name whe
 
 ### Inbox (mobile Inbox spec §7, #1170)
 
-The second tab (`RootTabView.Tab.inbox`, `tray`, three tabs plus Apps: Inbox, Workbench, Chats; the former Now screen is merged into Inbox) draws the Mac's Inbox over the shared screen models of `WatchtowerInterface` (`InboxRootModel`, `InboxFolderModel`, `InboxCardModel`, `InboxRefRowModel`, `InboxApprovalModel`, `InboxTabState`, `InboxHiddenRows`; copy in its `TowerText`, phone-only strings in `InboxPhoneText`). Code: `Sources/Features/Inbox/`.
+The first tab (`RootTabView.Tab.inbox`, `tray`, three tabs plus Apps: Inbox, Workbench, Chats; the former Now screen is merged into Inbox) draws the Mac's Inbox over the shared screen models of `WatchtowerInterface` (`InboxRootModel`, `InboxFolderModel`, `InboxCardModel`, `InboxRefRowModel`, `InboxApprovalModel`, `InboxTabState`, `InboxHiddenRows`; copy in its `TowerText`, phone-only strings in `InboxPhoneText`). Code: `Sources/Features/Inbox/`.
 
 - **`HubTransport`** (`TowerTransport`): `tower.hello` answers this build's `InterfaceVersion`; `inbox.feed` assembles the generated `Feed` from the `inbox_folder` (with `more`) and `inbox_card` records (`HubTransport.assemble`: folders by position, cards in the feed's own order from each folder record's `card_ids`; cards an older hub's folders do not list fall back to `inboxfeed.Limit`'s order); `inbox.act` enqueues `inbox_act` (no entity, params = the `ActRequest` JSON) and answers when it settles — applied → `ok` with the echo's result, refused → `refused` with the hub's sentence, Not delivered → `refused` with `InboxPhoneText.notDelivered`, `outcome_unknown` → `unknown`. While queued the call waits (the client shows busy); a call the client gives up on (its 130 s write limit) leaves the action queued, and a re-send of the same `request_id` waits for that action, never a second one. `inbox.watch` yields `changed` on every publish of the two kinds.
 - **`InboxCenter`** (one per `HubSession`, `env.inbox`): the tab's `TowerClient` over `HubTransport`, the feed it read, press states by key (`InboxPressKey`: the row or card, the verb and the drawn hash), the optimistic hide, and the outbox's Inbox lines. Its replica observation (`InboxReplicaSnapshot`) re-reads on a publish and settles failed `inbox_act` rows (then dismisses them, unless listed as Not delivered); the session's applied observer settles applied ones. Only a publish of `inbox_card` counts toward `InboxHiddenRows` (two of them and the hub's state wins). A press while one runs, or after `unknown`, sends nothing; Refresh re-reads and forgets the unconfirmed press.
@@ -658,7 +658,7 @@ The phone gets a Chats tab over the Go hub on the relay (`chat_list`/`chat_feed`
 ## The data's age (2026-11-16, #1873, asks #1396/#1398/#1399)
 
 `ReplicaFreshness` (`Features/Workbench/ReplicaFreshness.swift`) draws one red line (`PhoneTone.red`, role `status`;
-orange stays for waiting-for-you) under the tower chip on every tab, and as the first row of a
+orange stays for waiting-for-you) under the tower chip on the Inbox and Workbench roots (not Chats or Apps), and as the first row of a
 workbench: **stuck** when the heartbeat's `stuck_since` is 10 min old or more ("Updated 8:26 · Acme Mac is not sending
 some updates"), **stale** when the heartbeat is 35 min old or more ("… is not sending updates", time =
 `last_publish_at`, else `updated_at`), **offline** when Relay has not answered this iPhone for 60 s
