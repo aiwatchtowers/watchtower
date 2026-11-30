@@ -338,6 +338,38 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertEqual(third.workbenchFolderID, site)
     }
 
+    // MARK: - Start notices
+
+    private func removeSite() async throws {
+        let site = site
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE workbench_folders SET removed_at = '2026-11-27T10:00:00Z' WHERE id = ?",
+                           arguments: [site])
+        }
+        await vm.loadBenchFolders(projectID: projectID)
+    }
+
+    func testAShellInAFolderThatLeftTheBenchOpensInHomeAndSaysSo() async throws {
+        try await removeSite()
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, acme)
+        XCTAssertEqual(vm.startNotice[projectID],
+                       SessionStartPlacementPresentation.folderLeftTheBench(home: "acme", folder: "site"))
+    }
+
+    func testANewShellClearsAnEarlierAgentStartsNotice() async throws {
+        try await removeSite()
+        await vm.newSessionOnPage(folder: .menu(folderID: site))
+        XCTAssertNotNil(vm.startNotice[projectID], "the agent start left its notice")
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
+
+        XCTAssertNil(vm.startNotice[projectID])
+    }
+
     func testNewShellOnPageStartsInTheSelectedWorkbench() async throws {
         await vm.newShellOnPage()
         var started = try await shells()

@@ -271,6 +271,8 @@ extension WorkbenchesViewModel {
     /// ⇧⌘T): where the context session works (`contextSession`), else the
     /// root of ⌘T's context folder; an `in <folder>` entry: that folder's
     /// root (`NewShellPlace`). The row records the bench folder it starts in.
+    /// The start notice becomes this start's: a folder that left the bench
+    /// says so, anything else clears an earlier start's notice.
     func newShell(projectID: Int64, placement: Placement = .show, folder: NewSessionFolder.Context? = nil) async {
         let ticket = beginSwitch(projectID: projectID)
         guard let project = await project(id: projectID) else { return }
@@ -285,7 +287,7 @@ extension WorkbenchesViewModel {
             context: context, workbenchPath: project.folderPath, bench: benchFolders[projectID],
             fileExists: FileManager.default.fileExists(atPath:)
         )
-        await createAndStart(
+        let row = await createAndStart(
             .init(projectID: projectID, kind: .shell,
                   title: TerminalSessionNaming.shell(shellPath: terminalCenter?.shell(), folder: place.folderPath),
                   folderPath: place.folderPath, claudeSessionID: nil, workbenchFolderID: place.workbenchFolderID),
@@ -293,6 +295,8 @@ extension WorkbenchesViewModel {
             placement: placement,
             ticket: ticket
         )
+        // A failed insert leaves no notice beside its error.
+        startNotice[projectID] = row == nil ? nil : place.notice
     }
 
     /// A terminal outside any project, in `folder`, put on screen (a

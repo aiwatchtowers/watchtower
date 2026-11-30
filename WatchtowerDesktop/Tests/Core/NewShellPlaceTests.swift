@@ -57,7 +57,26 @@ final class NewShellPlaceTests: XCTestCase {
         let removed = WorkbenchFolder(id: siteID, workbenchID: 1, folderPath: "/tmp/acme/site", position: 1,
                                       removedAt: "2026-11-27T10:00:00Z", name: "site")
         let place = resolve(.folder(.menu(folderID: siteID)), bench: BenchFolders(folders: [hub, removed], homeID: homeID))
-        XCTAssertEqual(place, NewShellPlace(folderPath: hub.folderPath, workbenchFolderID: nil))
+        XCTAssertEqual(place, NewShellPlace(
+            folderPath: hub.folderPath, workbenchFolderID: nil,
+            notice: SessionStartPlacementPresentation.folderLeftTheBench(home: "hub", folder: "site")
+        ), "the agent path's notice: the folder left the bench")
+    }
+
+    func testOnlyAFolderThatLeftTheBenchCarriesANotice() {
+        XCTAssertNil(resolve(.folder(.menu(folderID: siteID)), bench: bench).notice)
+        XCTAssertNil(resolve(.folder(.shortcut(currentSession: nil, selectedRoot: nil)), bench: bench).notice)
+        XCTAssertNil(resolve(.folder(.menu(folderID: siteID)), bench: nil).notice)
+    }
+
+    func testAContextSessionWhosePathIsGoneCarriesNoNotice() {
+        let removed = WorkbenchFolder(id: siteID, workbenchID: 1, folderPath: "/tmp/acme/site", position: 1,
+                                      removedAt: "2026-11-27T10:00:00Z", name: "site")
+        let gone = "/tmp/acme/site/.worktrees/gone"
+        XCTAssertNil(resolve(.session(folderPath: gone, workbenchFolderID: siteID), bench: bench).notice)
+        XCTAssertNil(resolve(.session(folderPath: gone, workbenchFolderID: siteID),
+                             bench: BenchFolders(folders: [hub, removed], homeID: homeID)).notice,
+                     "the approved silence, even when its folder left the bench")
     }
 
     func testOneFolderWorkbenchOpensInTheWorkbenchFolder() {

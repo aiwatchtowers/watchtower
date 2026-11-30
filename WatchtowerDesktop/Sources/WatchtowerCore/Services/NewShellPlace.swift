@@ -4,13 +4,17 @@ import Foundation
 /// 2026-11-27 workbench shell session, rules 3–4): the directory it opens in
 /// and the bench folder its row records. A folder id of nil is the home
 /// folder (`TerminalSessionQueries.create` stores home's id for it).
+/// `notice`: the start notice when the folder asked for left the bench (the
+/// agent path's wording, `NewSessionFolder.resolve`); nil otherwise.
 package struct NewShellPlace: Equatable, Sendable {
     package let folderPath: String
     package let workbenchFolderID: Int64?
+    package let notice: String?
 
-    package init(folderPath: String, workbenchFolderID: Int64?) {
+    package init(folderPath: String, workbenchFolderID: Int64?, notice: String? = nil) {
         self.folderPath = folderPath
         self.workbenchFolderID = workbenchFolderID
+        self.notice = notice
     }
 
     package enum Context: Sendable {
@@ -24,8 +28,10 @@ package struct NewShellPlace: Equatable, Sendable {
 
     /// `workbenchPath` is the workbench's own folder (`projects.folder_path`),
     /// used while `bench` is unread or the workbench has no folder row. A
-    /// session path that is gone falls back, with no notice, to the root of
-    /// that session's bench folder (home when it left the bench). A bench
+    /// session path that is gone falls back, with no notice (owner-approved),
+    /// to the root of that session's bench folder (home when it left the
+    /// bench). A folder entry that left the bench opens in home with the
+    /// notice saying so. A bench
     /// folder's own root is not checked: a missing one is refused at launch
     /// as for any session.
     package static func resolve(
@@ -34,7 +40,8 @@ package struct NewShellPlace: Equatable, Sendable {
         switch context {
         case let .session(path, folderID):
             if fileExists(path) { return Self(folderPath: path, workbenchFolderID: folderID) }
-            return benchRoot(workbenchPath, bench) { home in folderID ?? home }
+            let root = benchRoot(workbenchPath, bench) { home in folderID ?? home }
+            return Self(folderPath: root.folderPath, workbenchFolderID: root.workbenchFolderID)
         case let .folder(folderContext):
             return benchRoot(workbenchPath, bench) { NewSessionFolder.folderID(for: folderContext, homeFolderID: $0) }
         }
@@ -42,15 +49,15 @@ package struct NewShellPlace: Equatable, Sendable {
 
     /// The root of the bench folder `wanted(homeID)` names, placed through
     /// `NewSessionFolder.resolve` (a folder that left the bench, or one this
-    /// bench does not hold, resolves to home).
+    /// bench does not hold, resolves to home), with its notice.
     private static func benchRoot(
         _ workbenchPath: String, _ bench: BenchFolders?, wanted: (Int64) -> Int64
     ) -> Self {
         guard let bench, let home = bench.home else { return Self(folderPath: workbenchPath, workbenchFolderID: nil) }
-        let resolved = NewSessionFolder.resolve(wanted(home.id), folders: bench).folderID
-        guard resolved != home.id, let folder = bench.folder(resolved) else {
-            return Self(folderPath: home.folderPath, workbenchFolderID: nil)
+        let resolved = NewSessionFolder.resolve(wanted(home.id), folders: bench)
+        guard resolved.folderID != home.id, let folder = bench.folder(resolved.folderID) else {
+            return Self(folderPath: home.folderPath, workbenchFolderID: nil, notice: resolved.notice)
         }
-        return Self(folderPath: folder.folderPath, workbenchFolderID: folder.id)
+        return Self(folderPath: folder.folderPath, workbenchFolderID: folder.id, notice: resolved.notice)
     }
 }
