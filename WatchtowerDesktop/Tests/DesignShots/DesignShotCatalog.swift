@@ -728,6 +728,7 @@ enum DesignShotFixtures {
         InboxFeedStateShotFixtures.cleanUp()
         TuningSessionShotFixtures.cleanUp()
         ProjectPageShotFixtures.cleanUp()
+        ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         IPhoneChatShotFixtures.cleanUp()
