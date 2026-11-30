@@ -707,18 +707,15 @@ extension WorkbenchesViewModel {
     /// first stays, as the terminal does (`revealTerminal`). Terminal's path
     /// brings back the first terminal in a slot; when that is a shell and
     /// there is an agent, the agent's terminal comes instead (spec
-    /// 2026-11-27 rule 6). With no session, or no agent, Terminal's path.
+    /// 2026-11-27 rule 6). With no terminal in a slot and the agent not on
+    /// screen, the agent's row opens (resumed in its recorded mode):
+    /// Terminal's path would open the most recent row, which can be a shell.
+    /// With no session, or no agent, Terminal's path.
     func showSessionTab(project: Workbench) async {
         var updated = layout(projectID: project.id)
         let target = sessionViewTarget(projectID: project.id)
         guard let id = target, updated.pane(forSession: id).isWorkchat else {
-            if let id = target, let slot = updated.sessionIDs.first, !offersSessionViews(slot, projectID: project.id) {
-                Self.revealTerminal(id, keeping: updated.visiblePanes.first ?? updated.primary, in: &updated)
-                beginSwitch(projectID: project.id)
-                setLayout(updated, projectID: project.id)
-                return
-            }
-            await showView(.terminal, project: project)
+            await showSessionTabTerminal(target, project: project)
             return
         }
         guard updated.isSplit else {
@@ -728,6 +725,25 @@ extension WorkbenchesViewModel {
         updated.reveal(.sessionChat(id), keeping: updated.visiblePanes.first ?? updated.primary)
         beginSwitch(projectID: project.id)
         setLayout(updated, projectID: project.id)
+    }
+
+    /// The Session tab's terminal-mode half: `target` is nil or a session
+    /// whose terminal comes back (spec 2026-11-27 rule 6).
+    private func showSessionTabTerminal(_ target: Int64?, project: Workbench) async {
+        var updated = layout(projectID: project.id)
+        let kept = updated.visiblePanes.first ?? updated.primary
+        if let id = target, let slot = updated.sessionIDs.first, !offersSessionViews(slot, projectID: project.id) {
+            Self.revealTerminal(id, keeping: kept, in: &updated)
+            beginSwitch(projectID: project.id)
+            setLayout(updated, projectID: project.id)
+            return
+        }
+        if let id = target, updated.sessionIDs.isEmpty, !updated.shownSessionIDs.contains(id),
+           let row = orderedSessions(projectID: project.id).first(where: { $0.id == id }) {
+            await open(row, placement: .keeping(kept))
+            return
+        }
+        await showView(.terminal, project: project)
     }
 
     /// The Session tab turned off: a split's session pane closes, the other

@@ -413,6 +413,46 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertTrue(vm.layout(projectID: project.id).visiblePanes.contains(.session(shell.id)))
     }
 
+    /// No terminal in a slot and no agent active (after a restart): the
+    /// Session tab opens the listed agent, never the shell `openMostRecentSession`
+    /// would pick by its newer `last_active_at` (spec rule 6).
+    private func assertTheSessionTabOpensTheAgentNotTheNewerShell(
+        from layout: WorkspaceLayout, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE terminal_sessions SET last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?",
+                          arguments: [shell.id])
+        }
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        vm.setLayout(layout, projectID: p)
+        XCTAssertEqual(vm.terminalSessions[p]?.first?.id, shell.id, "the shell is the most recent row", file: file, line: line)
+        XCTAssertNil(vm.activeSessionID(projectID: p), file: file, line: line)
+        let agent = try XCTUnwrap(vm.sessionViewTarget(projectID: p), file: file, line: line)
+        XCTAssertNotEqual(agent, shell.id, file: file, line: line)
+
+        await vm.showSessionTab(project: s.project)
+
+        let visible = vm.layout(projectID: p).visiblePanes
+        XCTAssertTrue(visible.contains(.session(agent)), "\(visible)", file: file, line: line)
+        XCTAssertFalse(visible.contains(.session(shell.id)), "\(visible)", file: file, line: line)
+        XCTAssertNil(center.process(for: shell.id), "the shell is not opened", file: file, line: line)
+    }
+
+    func testTheSessionTabOverTheBoardAloneOpensTheAgentNotTheNewerShell() async throws {
+        var layout = WorkspaceLayout.default
+        layout.show(.board)
+        try await assertTheSessionTabOpensTheAgentNotTheNewerShell(from: layout)
+    }
+
+    func testTheSessionTabOverBoardAndFilesOpensTheAgentNotTheNewerShell() async throws {
+        try await assertTheSessionTabOpensTheAgentNotTheNewerShell(from: Self.split(.board, .files))
+    }
+
     /// ⌃` over a shell: no Workchat to switch to, the layout stays.
     func testToggleWorkchatOverAShellChangesNothing() async throws {
         let s = try await seed()
