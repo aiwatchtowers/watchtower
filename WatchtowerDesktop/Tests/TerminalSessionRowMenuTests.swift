@@ -41,8 +41,10 @@ final class TerminalSessionRowMenuTests: XCTestCase {
     }
 
     private func menuTitles(_ session: TerminalSession) throws -> [String] {
-        try TerminalSessionRowMenu(session: session, actions: allActions).inspect()
-            .findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
+        try TerminalSessionRowMenu(session: session, actions: allActions)
+            .inspect()
+            .findAll(ViewType.Button.self)
+            .compactMap { try? $0.labelView().text().string() }
     }
 
     func testAWorkbenchShellRowOffersNoAgentActions() async throws {
