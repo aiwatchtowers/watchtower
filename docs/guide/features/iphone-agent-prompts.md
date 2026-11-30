@@ -51,6 +51,10 @@ since: 0.24.0
 
 **Interrupt**, next to **Stop** in a session's menu, sends the agent an Esc. It needs **Type into sessions from this phone** and shows only while a Claude Code session is **Working** with no prompt open. One that reaches the Mac over two minutes late is dropped.
 
+### Read the board count
+
+On the phone's board, a task whose branch is already merged into the branch of the task above it counts apart, as on the Mac: "1 / 3 targets · 1 merged".
+
 ## When it's empty or wrong
 
 - **Only Deny is offered.** The prompt is too long to show, or the edit changes Watchtower or shell settings; answer it on your tower to allow.
