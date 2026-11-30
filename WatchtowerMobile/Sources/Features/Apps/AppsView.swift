@@ -4,6 +4,14 @@ import SwiftUI
 /// every screen they push: the agenda's event and recap, Settings → Towers → a hub.
 struct AppsView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(LinkingViewModel.self) private var linking
+    /// The screenshot tour's fixed clock for the meeting card and the tiles (a daytime moment, so no frame depends on
+    /// the wall clock); nil reads the 30 s tick.
+    private let calendarNow: Date?
+
+    init(calendarNow: Date? = nil) {
+        self.calendarNow = calendarNow
+    }
 
     var body: some View {
         @Bindable var navigation = env.navigation
@@ -11,23 +19,25 @@ struct AppsView: View {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 content(AppsModel(
                     events: env.calendarReplica.snapshot.events, transcripts: env.calendarReplica.snapshot.transcripts,
-                    seen: env.recordingsSeen.value, linkedCount: env.linkedHubIDs.count, now: context.date, calendar: .current
+                    seen: env.recordingsSeen.value, linkedCount: AppsModel.towersCount(links: linking.links, unreadable: linking.unreadableHubIDs),
+                    now: calendarNow ?? context.date, calendar: .current
                 ), now: context.date)
             }
             .tabRoot()
             .hubSwitcher()
+            // Each destination carries its own `ScreenID` (the hosted Apps stack test reads it).
             .navigationDestination(for: AppsRoute.self) { route in
                 switch route {
-                case .calendar: AgendaScreen()
-                case .recordings: RecordingsListView()
-                case .macs: MacsView()
-                case .settings: SettingsView()
+                case .calendar: AgendaScreen().accessibilityIdentifier(ScreenID.agenda)
+                case .recordings: RecordingsListView().accessibilityIdentifier(ScreenID.recordings)
+                case .macs: MacsView().accessibilityIdentifier(ScreenID.macs)
+                case .settings: SettingsView().accessibilityIdentifier(ScreenID.settings)
                 }
             }
-            .navigationDestination(for: MacDetailRoute.self) { MacDetailView(hubID: $0.hubID) }
-            // The agenda's Recordings button, its events, and an event's Open recap.
+            .navigationDestination(for: MacDetailRoute.self) { MacDetailView(hubID: $0.hubID).accessibilityIdentifier(ScreenID.macDetail) }
+            // The agenda's Recordings button, its events (`CalendarRoute.event`), and an event's Open recap. Nothing
+            // pushes a bare event id here: the Apps meeting card is not a link.
             .navigationDestination(for: CalendarRoute.self) { NowStackDestination(screen: .calendar($0), replica: env.workbenchReplica) }
-            .navigationDestination(for: String.self) { NowStackDestination(screen: .event($0), replica: env.workbenchReplica) }
         }
     }
 

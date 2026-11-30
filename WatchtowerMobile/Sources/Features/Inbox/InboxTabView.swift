@@ -161,7 +161,7 @@ struct InboxDestination: View {
             case let .row(cardID, row):
                 InboxRowDetailView(center: center, cardID: cardID, rowKey: row, grants: inputs.grants)
             case .notDelivered:
-                NotDeliveredView().accessibilityIdentifier(NowStackScreen.notDelivered.screenID)
+                NotDeliveredView().accessibilityIdentifier(ScreenID.notDelivered)
             }
         }
     }
@@ -218,7 +218,10 @@ struct InboxRootList: View {
                     blocksReadable: InboxCardDocument.readable
                 )
                 if !folder.cards.isEmpty {
+                    // The list's rows sit at `Spacing.small`; the root's other title headers (Now's parts) at
+                    // `Spacing.large`. The header lines up with them.
                     SectionHeader(InboxPhoneText.rootHeader, style: .title)
+                        .padding(.horizontal, Spacing.large - Spacing.small)
                 }
                 InboxCardList(center: center, cards: folder.cards, inputs: inputs, showsPreview: false)
                 if let older = folder.olderLine {

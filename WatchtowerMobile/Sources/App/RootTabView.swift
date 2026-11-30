@@ -57,10 +57,13 @@ struct RootTabView: View {
     private let chatsShot: ChatsShot?
     /// The Inbox tab's frame in the screenshot tour; nil reads the hub on screen.
     private let inboxShot: InboxShot?
+    /// The Apps tab's fixed calendar clock in the screenshot tour (`AppsView.calendarNow`); nil reads the tick.
+    private let appsCalendarNow: Date?
 
-    init(chatsShot: ChatsShot? = nil, inboxShot: InboxShot? = nil) {
+    init(chatsShot: ChatsShot? = nil, inboxShot: InboxShot? = nil, appsCalendarNow: Date? = nil) {
         self.chatsShot = chatsShot
         self.inboxShot = inboxShot
+        self.appsCalendarNow = appsCalendarNow
         Self.configureTabBarAppearance()
     }
 
@@ -170,7 +173,7 @@ struct RootTabView: View {
         case .chats:
             ChatsTabView(shot: chatsShot)
         case .apps:
-            AppsView()
+            AppsView(calendarNow: appsCalendarNow)
         }
     }
 }

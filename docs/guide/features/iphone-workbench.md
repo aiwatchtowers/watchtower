@@ -30,7 +30,7 @@ The old Now screen is the top of **Inbox**. Tab roots have no large title: the t
 - **Waiting for you**, cards first, then **Needs approval**, newest first: asks, permission prompts, failed runs you can **Continue**. A question's suggested answers are chips, one tap each; with many or long answers, **Answer…** opens the ask. Once answered, the row shows **Sending answer…**, **Answer waiting to send**, or **Answer not delivered** with **Retry**. The rest are **N more on your tower** after 20.
 - **Working**: sessions whose agent is working, each with its timer (**as of 40 min ago** while the Mac is asleep).
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. A session with an open ask shows only as that ask. **Clear** hides them all on this phone; touch and hold a row for **Seen** to hide one.
-- **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. The same card tops **Apps**. Your Inbox folders follow **Ended**.
+- **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if it is today. Your Inbox folders follow **Ended**.
 
 The **Inbox** tab's badge counts asks, permission prompts and failed runs to continue on the tower on screen, plus the Inbox's waiting rows; the **Waiting for you** header shows the same number. The app icon counts only the first part, over all your towers, so the two can differ.
 
@@ -117,7 +117,7 @@ kind: feature
 since: 0.26.2
 -->
 
-A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac right away, the same as **Run now** there. A recipe that asks before it runs asks on the phone. Each row shows its last run, or **Running**. Only running works here: edit or switch recipes on the Mac; results are in the Mac's **Inbox**. Running needs the same allow as starting sessions (see [Let the phone do more](iphone.md#let-the-phone-do-more)).
+A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac right away, the same as **Run now** there. A recipe that asks before it runs asks on the phone. Each row shows its last run, or **Running**. Only running works here: confirm, edit or switch recipes on the Mac; results are in the Mac's **Inbox**. Running needs the same allow as starting sessions (see [Let the phone do more](iphone.md#let-the-phone-do-more)).
 
 ### Keep the Mac awake for the phone
 <!-- learn

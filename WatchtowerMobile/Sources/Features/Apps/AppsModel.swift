@@ -60,4 +60,10 @@ struct AppsModel: Equatable {
             AppsTile(route: .settings, title: "Settings", subtitle: "Relay, diagnostics", systemImage: "gearshape", badge: nil, tone: .secondary)
         ]
     }
+
+    /// The Towers tile's number: what Settings' Towers row and `MacsView` list — the registry's rows and the hubs
+    /// whose saved link could not be read — never a session the app holds before its registry row exists.
+    static func towersCount(links: [HubRow], unreadable: [String]) -> Int {
+        links.count + unreadable.count
+    }
 }

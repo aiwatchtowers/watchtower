@@ -42,14 +42,15 @@ enum InboxRootLayout {
 
     /// Waiting for you's count, the Inbox tab's badge (`RootTabView.Tab.badge`): Now's waiting things and what waits
     /// in the Inbox (`InboxCenter.badge(capability:)` — Needs approval and the folders' rows that wait on the owner).
-    static func waitingCount(now: Int, approvals: Int) -> Int {
-        RootTabView.Tab.inbox.badge(waitingCount: now, inboxWaiting: approvals)
+    static func waitingCount(now: Int, inboxWaiting: Int) -> Int {
+        RootTabView.Tab.inbox.badge(waitingCount: now, inboxWaiting: inboxWaiting)
     }
 
-    /// One "Nothing is waiting for you" line, only while the header counts nothing: no empty line under a count that
-    /// only the Inbox's folder rows make.
-    static func showsEmptyWaiting(now: Int, approvals: Int) -> Bool {
-        now == 0 && approvals == 0
+    /// One "Nothing is waiting for you" line, only while the section draws nothing (spec §2.3): none of Now's cards
+    /// and no Needs approval row. The header's count is the tab badge and may count the Inbox's folder rows below,
+    /// so it does not decide the line.
+    static func showsEmptyWaiting(nowCards: Int, approvalsRow: Bool) -> Bool {
+        nowCards == 0 && !approvalsRow
     }
 }
 
@@ -74,7 +75,8 @@ struct InboxRootScreen: View {
         // One model per tick for every part but Working, which ticks its timers on its own clock.
         let model = NowModel.live(env, linking: linking, now: now)
         let meeting = NextMeetingCardModel(events: env.calendarReplica.snapshot.events, now: now, calendar: .current)
-        let approvals = InboxRootLayout.showsApprovals(state) ? center.feed.flatMap { approvalsRow(in: $0) } : nil
+        let approvals = InboxRootLayout.showsApprovals(state)
+            ? center.feed.flatMap { Self.approvalsRow(in: $0, hidden: center.hidden) } : nil
         let sections = InboxRootLayout.sections(hasWorking: !model.working.isEmpty, hasMeeting: meeting != nil, hasEnded: !model.ended.isEmpty)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -113,15 +115,15 @@ struct InboxRootScreen: View {
         }
     }
 
-    /// The header with the tab badge's count, one empty line while it counts nothing, Now's cards, then Needs
-    /// approval with its own count.
+    /// The header with the tab badge's count, one empty line while the section draws nothing, Now's cards, then
+    /// Needs approval with its own count.
     private func waiting(_ model: NowModel, approvals: ApprovalsRow?) -> some View {
         let nowCount = model.waitingCount ?? 0
         let inboxCount = center.badge(capability: inputs.capability)
-        let total = InboxRootLayout.waitingCount(now: nowCount, approvals: inboxCount)
+        let total = InboxRootLayout.waitingCount(now: nowCount, inboxWaiting: inboxCount)
         return VStack(alignment: .leading, spacing: 0) {
             SectionHeader(Self.waitingTitle, count: total > 0 ? total : nil, tone: model.waitingHeaderTone, style: .title)
-            if InboxRootLayout.showsEmptyWaiting(now: nowCount, approvals: inboxCount) {
+            if InboxRootLayout.showsEmptyWaiting(nowCards: nowCount, approvalsRow: approvals != nil) {
                 Text(NowModel.emptyWaitingText)
                     .font(TypeScale.rowTitle)
                     .foregroundStyle(.secondary)
@@ -170,11 +172,12 @@ struct InboxRootScreen: View {
         var count: Int { row.waiting > 0 ? row.waiting : row.count }
     }
 
-    private func approvalsRow(in feed: Feed) -> ApprovalsRow? {
+    /// Needs approval's row in `feed`, nil while the phone does not list the folder (it holds nothing, or is hidden).
+    static func approvalsRow(in feed: Feed, hidden: InboxHiddenRows) -> ApprovalsRow? {
         let root = InboxRootModel(feed: feed, platform: .phone)
         guard let row = root.rows.first(where: { $0.folder.kind == .approvals }) else { return nil }
         let titles = feed.cards
-            .filter { $0.folderID == row.folder.id && !center.hidden.isHidden($0.id) }
+            .filter { $0.folderID == row.folder.id && !hidden.isHidden($0.id) }
             .map { $0.approval?.title ?? $0.title }
         return ApprovalsRow(row: row, titles: titles)
     }

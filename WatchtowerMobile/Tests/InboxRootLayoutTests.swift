@@ -30,21 +30,46 @@ final class InboxRootLayoutTests: XCTestCase {
 
     /// The header's count is the Inbox tab's badge: Now's things and what waits in the Inbox.
     func testWaitingCountIsBothLists() {
-        XCTAssertEqual(InboxRootLayout.waitingCount(now: 3, approvals: 2), 5)
-        XCTAssertEqual(InboxRootLayout.waitingCount(now: 0, approvals: 0), 0)
+        XCTAssertEqual(InboxRootLayout.waitingCount(now: 3, inboxWaiting: 2), 5)
+        XCTAssertEqual(InboxRootLayout.waitingCount(now: 0, inboxWaiting: 0), 0)
         for (now, inbox) in [(0, 0), (3, 0), (0, 4), (9, 5)] {
             XCTAssertEqual(
-                InboxRootLayout.waitingCount(now: now, approvals: inbox),
+                InboxRootLayout.waitingCount(now: now, inboxWaiting: inbox),
                 RootTabView.Tab.inbox.badge(waitingCount: now, inboxWaiting: inbox)
             )
         }
     }
 
-    /// One "Nothing is waiting for you" line, only while the header counts nothing.
+    /// One "Nothing is waiting for you" line, only while neither Now's cards nor a Needs approval row is drawn
+    /// (spec §2.3).
     func testOneEmptyLineForBothLists() {
-        XCTAssertTrue(InboxRootLayout.showsEmptyWaiting(now: 0, approvals: 0))
-        XCTAssertFalse(InboxRootLayout.showsEmptyWaiting(now: 1, approvals: 0))
-        XCTAssertFalse(InboxRootLayout.showsEmptyWaiting(now: 0, approvals: 1))
+        XCTAssertTrue(InboxRootLayout.showsEmptyWaiting(nowCards: 0, approvalsRow: false))
+        XCTAssertFalse(InboxRootLayout.showsEmptyWaiting(nowCards: 1, approvalsRow: false))
+        XCTAssertFalse(InboxRootLayout.showsEmptyWaiting(nowCards: 0, approvalsRow: true))
+    }
+
+    /// The hub's `builtin_upgrade_notice_card` shape: Needs approval holds two notices and waits on nothing, no ask
+    /// waits. The badge counts nothing, but the row is drawn, so no empty line sits above it.
+    func testNoticesInNeedsApprovalHideTheEmptyLine() throws {
+        let demo = DemoSeed.Inbox.feed(now: Date())
+        let approvals = try XCTUnwrap(demo.folders.first { $0.kind == .approvals })
+        let root = try XCTUnwrap(demo.folders.first { $0.kind == .root })
+        var notices = approvals
+        notices.count = 2
+        notices.waiting = 0
+        var emptyRoot = root
+        emptyRoot.count = 0
+        emptyRoot.waiting = 0
+        let cards = Array(demo.cards.filter { $0.folderID == approvals.id }.prefix(2))
+        XCTAssertEqual(cards.count, 2)
+        let feed = Feed(v: 1, builtAt: demo.builtAt, folders: [emptyRoot, notices], cards: cards)
+
+        let badge = InboxRootModel(feed: feed, platform: .phone).badge
+        XCTAssertEqual(badge, 0, "nothing waits")
+        let row = try XCTUnwrap(InboxRootScreen.approvalsRow(in: feed, hidden: InboxHiddenRows()), "the row is drawn")
+        XCTAssertEqual(row.count, 2, "the row shows its two cards")
+        XCTAssertFalse(InboxRootLayout.showsEmptyWaiting(nowCards: 0, approvalsRow: true))
+        XCTAssertEqual(InboxRootLayout.waitingCount(now: 0, inboxWaiting: badge), 0)
     }
 
     /// An older hub, a policy, a first load or an empty Inbox hide Needs approval and replace the rest of the Inbox;

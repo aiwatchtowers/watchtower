@@ -70,7 +70,8 @@ struct AgendaScreen: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Spacing.regular) {
-                    // The Mac's status and the switcher, as on Now (mockup 7, #1782).
+                    // The Mac's status and the switcher (mockup 7, #1782); a switch resets the Apps stack to its root, as every
+                    // hub switch resets the stacks (three tabs spec §5).
                     HubSwitcherChip(now: now)
                     WeekStripView(strip: strip, select: { selectedDay = $0 }, shiftWeek: shiftWeek)
                     if let empty = agenda.emptyText {

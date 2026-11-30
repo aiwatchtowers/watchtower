@@ -307,8 +307,8 @@ final class AppEnvironment {
     /// (`WorkbenchReplicaModel.waitingCount`: open asks, pending permission
     /// requests, failed sessions to continue): the app icon's badge. A hub
     /// the Mac removed (frozen, writes off) cannot, so its rows are not
-    /// counted. The Now tab's badge is the same count for the hub on screen
-    /// only (#1788).
+    /// counted. The Inbox tab's badge takes the same count for the hub on
+    /// screen only (#1788) and adds the Inbox's waiting rows.
     var openAskTotal: Int {
         sessions.values.filter(\.writesAllowed).reduce(0) { $0 + $1.workbenchReplica.waitingCount }
     }

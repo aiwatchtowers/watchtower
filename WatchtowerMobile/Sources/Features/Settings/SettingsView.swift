@@ -87,7 +87,7 @@ struct SettingsView: View {
                 } label: {
                     SettingsRow(title: "Towers") {
                         HStack(spacing: Spacing.regular) {
-                            Text("\(linking.links.count + linking.unreadableHubIDs.count)")
+                            Text("\(AppsModel.towersCount(links: linking.links, unreadable: linking.unreadableHubIDs))")
                             Image(systemName: "chevron.right").font(TypeScale.badge)
                         }
                     }
