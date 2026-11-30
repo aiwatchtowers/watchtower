@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -473,56 +471,6 @@ func TestPublic_UntiedUnknownClientReloginNeeded(t *testing.T) {
 	_, err = jiraAccountRowOAuthSource(c.ws, j)()
 	require.ErrorIs(t, err, jira.ErrClientRejected)
 	assert.Equal(t, jira.CodeUnknownClient, jira.ClientRejectedCode(j.CompanySlug))
-}
-
-// TestBridge_CorpBuildWithoutCompanyNameFails: build-app.sh and the Makefile
-// refuse a flavored build other than dev without BUILD_COMPANY_NAME.
-func TestBridge_CorpBuildWithoutCompanyNameFails(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("bash and make")
-	}
-	root, err := filepath.Abs("..")
-	require.NoError(t, err)
-	script, err := os.ReadFile(filepath.Join(root, "scripts", "build-app.sh"))
-	require.NoError(t, err)
-	_, block, ok := strings.Cut(string(script), "# BEGIN company-name")
-	require.True(t, ok, "company-name block markers moved in build-app.sh?")
-	block, _, ok = strings.Cut(block, "# END company-name")
-	require.True(t, ok)
-	runBlock := func(flavor, name string) (string, error) {
-		cmd := exec.Command("bash", "-c", "set -euo pipefail\n#"+block)
-		cmd.Env = append(os.Environ(), "FLAVOR="+flavor, "BUILD_COMPANY_NAME="+name)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	out, err := runBlock("corp", "")
-	assert.Error(t, err)
-	assert.Contains(t, out, "BUILD_COMPANY_NAME is required for the corp flavor")
-	_, err = runBlock("corp", "Corp Inc")
-	assert.NoError(t, err, "a name with a space is fine")
-	_, err = runBlock("corp", `Corp's`)
-	assert.Error(t, err, "a quote would break the ldflags")
-	_, err = runBlock("", "")
-	assert.NoError(t, err, "the public build needs no name")
-	_, err = runBlock("dev", "")
-	assert.NoError(t, err, "the dev build bridges nothing")
-
-	if _, err := exec.LookPath("make"); err != nil {
-		t.Skip("no make")
-	}
-	profile := filepath.Join(t.TempDir(), "profile")
-	makeDry := func(content string) (string, error) {
-		require.NoError(t, os.WriteFile(profile, []byte(content), 0o600))
-		cmd := exec.Command("make", "-n", "-C", root, "build", "ENV_FILE="+profile)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	out, err = makeDry("BUILD_FLAVOR=corp\n")
-	assert.Error(t, err)
-	assert.Contains(t, out, "BUILD_COMPANY_NAME is required for the corp flavor")
-	out, err = makeDry("BUILD_FLAVOR=corp\nBUILD_COMPANY_NAME=\"Corp Inc\"\n")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "-X 'watchtower/cmd.BuildCompanyName=Corp Inc'")
 }
 
 // TestBridge_PublicSlackOnRetiredIDStaysCompanyApp: the corp build's Slack app

@@ -19,10 +19,11 @@ import (
 )
 
 // BuildDenyHosts is the build's seed of hosts whose links are never fetched,
-// comma-separated, set by ldflags (`-X watchtower/internal/media.BuildDenyHosts=…`
-// from WATCHTOWER_LINK_FETCH_DENY_HOSTS; the purge.BuildDefault precedent).
-// Optional: the owner's company domains are refused anyway (OrgDomains, ask
-// #598); a build may seed further hosts here.
+// comma-separated. Only the retired corp build set it (ldflags from
+// WATCHTOWER_LINK_FETCH_DENY_HOSTS); since #1988 no build does: a company's
+// hosts come from its bundle's link_deny_hosts, and the owner's company
+// domains are refused anyway (OrgDomains, ask #598). The corp company bridge
+// still reads it.
 var BuildDenyHosts = ""
 
 // DenyHosts is the build seed united with the config's
