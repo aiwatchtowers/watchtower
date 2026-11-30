@@ -13,7 +13,8 @@ import Observation
 ///
 /// Failures: no such slug, a damaged file, the CLI missing or an
 /// unreadable answer is `.failed` with the CLI's line, and **Try again**
-/// (`retry`) reads again. Two reads racing (re-opened on another card):
+/// (`retry`) reads again. A model no card opened (no slug) is `.failed`
+/// with `noCompanyLine`, never an endless loading line. Two reads racing (re-opened on another card):
 /// the last one started wins.
 @MainActor
 @Observable
@@ -24,8 +25,9 @@ package final class CompanyInviteModel {
         case failed(String)
     }
 
-    package private(set) var state: State = .loading
-    /// The company the page was opened for.
+    /// No card opened it yet: it says so instead of spinning.
+    package private(set) var state: State = .failed(CompanyInviteModel.noCompanyLine)
+    /// The company the page was opened for ("" until a card opens it).
     package private(set) var slug = ""
 
     @ObservationIgnored private let makeStreamer: @MainActor () -> (any CLILineStreaming)?
@@ -45,12 +47,20 @@ package final class CompanyInviteModel {
 
     // MARK: Reading
 
-    /// Reads `slug`'s invitation; a newer call's answer wins.
+    /// Opening on `slug`: its loading line at once (never the previous
+    /// company's page while the read is queued); runs nothing.
+    package func prepare(slug: String) {
+        self.slug = slug
+        state = slug.isEmpty ? .failed(Self.noCompanyLine) : .loading
+    }
+
+    /// Reads `slug`'s invitation; a newer call's answer wins. No slug: the
+    /// no-company line, and nothing runs.
     package func load(slug: String) async {
         generation += 1
         let mine = generation
-        self.slug = slug
-        state = .loading
+        prepare(slug: slug)
+        guard !slug.isEmpty else { return }
         let answer = await read(["company", "share", "--slug", slug, "--json"])
         guard mine == generation else { return }
         switch answer {
@@ -105,6 +115,7 @@ package final class CompanyInviteModel {
     package static let invitationLabel = "Invitation"
     package static let copyInvitation = "Copy invitation"
     package static let noAnswer = "watchtower gave no readable answer"
+    package static let noCompanyLine = "No company is chosen. Open Invite colleagues from a company's card."
 
     // MARK: The CLI
 

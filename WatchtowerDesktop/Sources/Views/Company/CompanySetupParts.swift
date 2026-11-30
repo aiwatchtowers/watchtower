@@ -264,13 +264,29 @@ enum WizardPasteboard {
     }
 }
 
-/// **Save…** for the IT profile (Publish, Invite): places the made
-/// `.mobileconfig` through a save panel. Returns the problem line, or nil
-/// (saved, or the panel cancelled).
+/// **Save…** for the IT profile (Publish, Invite): clears the last
+/// problem line, makes the `.mobileconfig` (`make`), places it (`place`,
+/// a save panel in the app) and reports the outcome to `problem` — nil
+/// when saved or the panel was cancelled.
 enum WizardProfileFile {
     @MainActor
-    static func save(_ data: Data?, fileName: String) -> String? {
-        guard let data else { return CompanySetupWizardModel.profileFailed }
+    static func save(
+        fileName: String,
+        problem: (String?) -> Void,
+        make: () async -> Data?,
+        place: (Data, String) -> String? = placeWithPanel
+    ) async {
+        problem(nil)
+        guard let data = await make() else {
+            problem(CompanySetupWizardModel.profileFailed)
+            return
+        }
+        problem(place(data, fileName))
+    }
+
+    /// The save panel; the problem line, or nil.
+    @MainActor
+    static func placeWithPanel(_ data: Data, fileName: String) -> String? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = fileName
         guard panel.runModal() == .OK, let url = panel.url else { return nil }

@@ -70,6 +70,8 @@ final class CompanyEntryPointsTests: XCTestCase {
         let fake = FakeCLILineStream(replies: [.init(lines: [], exitCode: 1, stderr: "no company \"acme\"")])
         appState.companyInvite = CompanyInviteModel { fake }
         appState.companiesZoneActions.invite("acme")
+        XCTAssertEqual(appState.companyInvite.state, .loading, "the loading line at once")
+        XCTAssertEqual(appState.companyInvite.slug, "acme")
         XCTAssertEqual(appState.selectedDestination, .connections)
         XCTAssertEqual(appState.selectedConnection, .companyInvite)
         await fake.signal.until { !fake.invocations.isEmpty }
@@ -114,6 +116,13 @@ final class CompanyEntryPointsTests: XCTestCase {
         XCTAssertNoThrow(try ready.inspect().find(text: "http://127.0.0.1:18551/c"))
         XCTAssertNoThrow(try ready.inspect().find(text: "eyJ2"))
         XCTAssertNoThrow(try ready.inspect().find(text: "Acme-Watchtower.mobileconfig"))
+    }
+
+    /// A page no card opened says so, with no Try again that could only fail again.
+    func testUnopenedInvitePageSaysSo() throws {
+        let page = CompanyInvitePage(model: CompanyInviteModel { nil })
+        XCTAssertNoThrow(try page.inspect().find(text: CompanyInviteModel.noCompanyLine))
+        XCTAssertThrowsError(try page.inspect().find(button: CompanySetupWizardModel.tryAgainTitle))
     }
 
     // MARK: Jira empty state

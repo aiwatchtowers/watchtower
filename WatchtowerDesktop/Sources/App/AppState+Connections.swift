@@ -22,6 +22,7 @@ extension AppState {
     /// **Invite colleagues** on a company card (#2184): the company's Invite
     /// page in the Connections detail area, read again on every open.
     func openCompanyInvite(slug: String) {
+        companyInvite.prepare(slug: slug)
         openConnections(.companyInvite)
         Task { await companyInvite.load(slug: slug) }
     }

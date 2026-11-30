@@ -31,7 +31,10 @@ struct CompanyInvitePage: View {
             case .failed(let line):
                 HStack(alignment: .top, spacing: Spacing.regular) {
                     WizardProblem(text: line)
-                    Button(Wizard.tryAgainTitle) { Task { await model.retry() } }.buttonStyle(.kitSecondary)
+                    // Without a company there is nothing to read again.
+                    if !model.slug.isEmpty {
+                        Button(Wizard.tryAgainTitle) { Task { await model.retry() } }.buttonStyle(.kitSecondary)
+                    }
                 }
             case .ready(let share):
                 ready(share)
@@ -54,7 +57,10 @@ struct CompanyInvitePage: View {
                 WizardPasteboard.copy(share.code)
             }
             WizardValueRow(label: Wizard.profileLabel, value: model.profileFileName, button: Wizard.saveProfile) {
-                Task { profileProblem = WizardProfileFile.save(await model.profile(), fileName: model.profileFileName) }
+                Task {
+                    await WizardProfileFile.save(fileName: model.profileFileName, problem: { profileProblem = $0 },
+                                                 make: { await model.profile() })
+                }
             }
         }
         .padding(Spacing.medium)

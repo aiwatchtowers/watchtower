@@ -94,7 +94,10 @@ struct CompanySetupPublishStep: View {
                 WizardPasteboard.copy(published.code)
             }
             WizardValueRow(label: Model.profileLabel, value: Model.profileFileName(company), button: Model.saveProfile) {
-                Task { profileProblem = WizardProfileFile.save(await model.profile(), fileName: Model.profileFileName(company)) }
+                Task {
+                    await WizardProfileFile.save(fileName: Model.profileFileName(company), problem: { profileProblem = $0 },
+                                                 make: { await model.profile() })
+                }
             }
         }
         .padding(Spacing.medium)

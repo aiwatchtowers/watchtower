@@ -31,10 +31,25 @@ final class CompanyInviteModelTests: XCTestCase {
         return (Model { fake }, fake)
     }
 
-    func testStartsLoading() {
+    /// A model no card opened never spins: it says so, and runs nothing.
+    func testUnopenedModelFailsVisibly() async {
         let (model, fake) = model([])
-        XCTAssertEqual(model.state, .loading)
-        XCTAssertTrue(fake.invocations.isEmpty, "nothing runs before load")
+        XCTAssertEqual(model.state, .failed(Model.noCompanyLine))
+        await model.retry()
+        XCTAssertEqual(model.state, .failed(Model.noCompanyLine))
+        await model.load(slug: "")
+        XCTAssertEqual(model.state, .failed(Model.noCompanyLine))
+        XCTAssertTrue(fake.invocations.isEmpty, "no slug: no CLI run")
+    }
+
+    /// Opening shows the loading line for that company at once, before the read starts.
+    func testPrepareShowsLoadingAtOnce() async throws {
+        let (model, fake) = model([.init(lines: [try Self.shareLine()])])
+        await model.load(slug: "acme")
+        model.prepare(slug: "globex")
+        XCTAssertEqual(model.state, .loading, "never the previous company's page")
+        XCTAssertEqual(model.slug, "globex")
+        XCTAssertEqual(fake.invocations.count, 1, "prepare runs nothing")
     }
 
     func testLoadReadsTheShareAndPassesValuesThrough() async throws {
