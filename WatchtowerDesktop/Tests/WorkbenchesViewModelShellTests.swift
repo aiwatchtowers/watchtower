@@ -489,7 +489,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.startNotice[projectID], leftTheBench)
     }
 
-    func testASlowAgentStartLeavesALaterStartsNotice() async throws {
+    func testASlowAgentStartAddsItsLineAfterALaterStartsNotice() async throws {
         try goListsEveryStart(notices: ["Started in the folder: the first start", "Started in the folder: the second start"])
         let held = try holdSessionReads(1)
         let slow = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
@@ -501,10 +501,12 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         held.gates[0].resume()
         await slow.value
         XCTAssertEqual(runner.startedIDs.count, 2)
-        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the second start", "the later start's notice stays")
+        XCTAssertEqual(vm.startNotice[projectID],
+                       "Started in the folder: the second start Started in the folder: the first start",
+                       "the later start's notice stays, the slow start's line is added, never replaces it")
     }
 
-    func testASlowAgentStartInAFolderThatLeftTheBenchLeavesALaterShellsClearedNotice() async throws {
+    func testASlowAgentStartInAFolderThatLeftTheBenchStillSaysSoBesideALaterQuietShell() async throws {
         try await removeSite()
         try goListsEveryStart(notices: [])
         let held = try holdSessionReads(1)
@@ -516,7 +518,8 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
 
         held.gates[0].resume()
         await slow.value
-        XCTAssertNil(vm.startNotice[projectID], "the later start had nothing to say: the slow start's line does not come back")
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench,
+                       "the session started in home, not in site: never silently, even when a later start began")
     }
 
     func testOfTwoOverlappingAgentStartsTheLaterOnesNoticeShows() async throws {
