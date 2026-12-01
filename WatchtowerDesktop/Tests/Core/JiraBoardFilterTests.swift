@@ -82,6 +82,32 @@ final class JiraBoardFilterTests: XCTestCase {
         XCTAssertEqual(names(list.shown), ["C"])
     }
 
+    func testListAppearReadPinsFreshSelection() {
+        // Ticked on the page earlier: A. Meanwhile the CLI swapped it for C.
+        var list = JiraBoardList()
+        list.refresh(boards: [board(1, 1, "A", selected: true), board(1, 2, "B"), board(1, 3, "C")], sites: [site(1)])
+        list.filter.selectedOnly = true
+        let fresh = [board(1, 1, "A"), board(1, 2, "B"), board(1, 3, "C", selected: true)]
+        // A background refresh keeps the old snapshot…
+        list.refresh(boards: fresh, sites: [site(1)])
+        XCTAssertEqual(names(list.shown), ["A"])
+        // …the read made on appear pins from what it read.
+        list.refresh(boards: fresh, sites: [site(1)], repin: true)
+        XCTAssertEqual(names(list.shown), ["C"])
+    }
+
+    func testListSitesFromAccountsDropAMissingSiteFilter() {
+        // The Connections accounts list re-read without site 2 (removed by
+        // another process): no board observation fired, the filter resets.
+        var list = JiraBoardList()
+        list.refresh(boards: [board(1, 1, "A"), board(2, 1, "B")], sites: [site(1), site(2)])
+        list.filter.accountID = 2
+        list.updateSites([site(1)])
+        XCTAssertNil(list.filter.accountID)
+        XCTAssertEqual(list.sites.map(\.id), [1])
+        XCTAssertEqual(names(list.shown), ["A", "B"])
+    }
+
     func testListDropsAMissingSiteFilter() {
         var list = JiraBoardList()
         list.refresh(boards: [board(1, 1, "A"), board(2, 1, "B")], sites: [site(1), site(2)])

@@ -2,9 +2,10 @@ import Foundation
 
 /// The Boards page's list (Connections → Jira → Boards): the boards and sites
 /// last read, the filter, and the pinned snapshot of the selection the list
-/// orders and filters by. The pin is taken on the first load, on appear and
-/// on a filter change — never on a later refresh (the DB observation, a
-/// finished sync or analysis), so ticking a box never moves or hides a row.
+/// orders and filters by. The pin is taken on the first load, on the fresh
+/// read made on appear and on a filter change — never on a later refresh (the
+/// DB observation, a finished sync or analysis), so ticking a box never moves
+/// or hides a row.
 package struct JiraBoardList: Equatable {
     package var boards: [JiraBoard] = []
     package private(set) var sites: [JiraAccount] = []
@@ -23,23 +24,26 @@ package struct JiraBoardList: Equatable {
     /// The rows to draw.
     package var shown: [JiraBoard] { filter.apply(boards, pinned: pinned) }
 
-    /// New boards and sites from the database. Pins only on the first load.
-    package mutating func refresh(boards: [JiraBoard], sites: [JiraAccount]) {
+    /// New boards and sites from the database. Pins on the first load, and
+    /// when `repin` (the read made on appear: a selection changed elsewhere
+    /// — the CLI, the daemon — shows up in Selected and the order).
+    package mutating func refresh(boards: [JiraBoard], sites: [JiraAccount], repin pin: Bool = false) {
         self.boards = boards
         updateSites(sites)
-        if !loaded {
+        if !loaded || pin {
             loaded = true
             repin()
         }
     }
 
-    /// New sites; a filtered site that is gone falls back to All sites.
+    /// New sites (a database read, or the Connections accounts list when it
+    /// re-reads); a filtered site that is gone falls back to All sites.
     package mutating func updateSites(_ sites: [JiraAccount]) {
         self.sites = sites
         filter.dropMissingSite(sites)
     }
 
-    /// Takes the selection snapshot (appear, filter change).
+    /// Takes the selection snapshot (filter change).
     package mutating func repin() {
         pinned = Set(boards.filter(\.isSelected).map(\.rowID))
     }

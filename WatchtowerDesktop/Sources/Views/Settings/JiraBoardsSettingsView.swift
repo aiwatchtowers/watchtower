@@ -71,7 +71,6 @@ struct JiraBoardsSettingsView: View {
             }
         }
         .onAppear {
-            list.repin()
             startObserving()
             syncManager.onComplete = { [self] in
                 if let db = appState.databaseManager {
@@ -88,6 +87,13 @@ struct JiraBoardsSettingsView: View {
             }
         }
         .onChange(of: list.filter) { list.repin() }
+        // A site removed or disabled by another process fires no board
+        // observation; the Connections accounts list re-reads on appear.
+        .onChange(of: appState.jiraAccountsViewModel?.accounts, initial: true) { _, accounts in
+            if let accounts {
+                list.updateSites(JiraBoardPicker.sites(accounts, before: nil))
+            }
+        }
         .onDisappear { observationTask?.cancel() }
     }
 
@@ -346,7 +352,8 @@ struct JiraBoardsSettingsView: View {
 
     private func startObserving() {
         guard let db = appState.databaseManager else { return }
-        loadBoards(db: db)
+        // Pins from this fresh read, not the boards cached from last time.
+        loadBoards(db: db, repin: true)
         let dbPool = db.dbPool
         observationTask = Task {
             let observation = ValueObservation.tracking { db in try Self.read(db) }
@@ -371,13 +378,13 @@ struct JiraBoardsSettingsView: View {
         (try JiraQueries.fetchAllBoards(db), JiraBoardPicker.sites(try JiraAccountQueries.fetchAll(db), before: nil))
     }
 
-    /// Reads the list again (appear, a finished sync or analysis). Only the
-    /// first load pins (`JiraBoardList.refresh`), so a sync that ends after a
+    /// Reads the list again. Pins only with `repin` (appear) or on the first
+    /// load (`JiraBoardList.refresh`), so a sync or analysis that ends after a
     /// toggle does not move the row.
-    private func loadBoards(db: DatabaseManager) {
+    private func loadBoards(db: DatabaseManager, repin: Bool = false) {
         Task {
             if let (boards, sites) = try? await db.dbPool.read({ db in try Self.read(db) }) {
-                list.refresh(boards: boards, sites: sites)
+                list.refresh(boards: boards, sites: sites, repin: repin)
             }
         }
     }
