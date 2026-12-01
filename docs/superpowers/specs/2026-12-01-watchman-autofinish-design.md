@@ -1,6 +1,6 @@
 # Watchman finishes the target — design
 
-**Board:** #2525 (under the Watchman group #1859). **Status:** draft for the owner's review.
+**Board:** #2525 (under the Watchman group #1859). **Status:** approved (ask #2002).
 **Builds on:** `2026-11-16-watchman-design.md` (phase 1/2), `2026-11-21-watchman-tuning-design.md` (instructions, stall watch), `docs/features/watchman.md`, contracts `docs/inventory/watchman.md`.
 
 ## Goal
@@ -22,8 +22,8 @@ Today the chain breaks in four places (recon, 2026-12-01):
 - D4. Codex sessions' permission prompts stay out of scope — conversation (2026-12-01).
 - D5. Watchman closes an obsolete task itself, with a journal entry the owner can reverse, rather than asking — conversation (2026-12-01).
 - D6. A stuck agent is restarted with context; the owner hears only if the restart stalls too — conversation (2026-12-01).
-- D7. The merge is done by Go code in the daemon, not by the agent: the agent's own `gh pr merge` keeps parking — this spec's proposal, for the owner's review (§1, "Why Go merges").
-- D8. After a merge, if the armed target still has open, unblocked leaves and no live armed session, Watchman starts the next session on it — this spec's proposal, for the owner's review (§4).
+- D7. The merge is done by Go code in the daemon, not by the agent: the agent's own `gh pr merge` keeps parking — approved with the spec, ask #2002 (§1, "Why Go merges").
+- D8. After a merge, if the armed target still has open, unblocked leaves and no live armed session, Watchman starts the next session on it — approved with the spec, ask #2002, with the cap of 10 starts per target per day (§4).
 
 ## Non-goals
 
@@ -116,7 +116,7 @@ Tests: `TestRelevance_ClosesOnlyWithCommitEvidence`, `TestRelevance_LeafMovedMea
 
 After a merge (§1) or a session that finished without one (an umbrella task merged locally), Watchman looks at the armed target: if it has open, unblocked leaves (after §3) and no live armed session bound to it, it starts one with the first prompt `Work on group #<target>` through the existing handover start (`next session starting`, up to 3 tries, kept while the target's arming row lives). When no open leaf is left and the last merge landed in main, the target is done and Watchman journals `Target #N finished: <PRs>`; it is the only end-of-target notification the owner gets.
 
-Limits: one live armed session per target at a time (so the machine never runs more than one Watchman-started session per target); at most **10** automatic session starts per target per day, counting §4, §1's fix sessions and §5's restarts together. This is a loop guard against a target that keeps failing, not a budget: a normal plan uses one start per task. The cap is checked before any start. When a start would pass it, Watchman parks **once per target**: one card `the target keeps restarting — last cause: <the reason this start was for>` (a fix request's reason, a stall, or the next task). Whatever asked for the start (a fix-request merge item, a stall row) is closed `superseded` by that card, so the owner never gets a second card for the same cause. The per-PR park (`the PR could not be fixed`) fires only while the daily cap is not reached. Test: `TestDrive_CapHitParksOnceWithCause`. **The number is the owner's to confirm in this review** (focus point 2); the spec carries 10 until he says otherwise. Each start uses the session's usual model and harness, so tokens are what a session the owner started would cost.
+Limits: one live armed session per target at a time (so the machine never runs more than one Watchman-started session per target); at most **10** automatic session starts per target per day, counting §4, §1's fix sessions and §5's restarts together. This is a loop guard against a target that keeps failing, not a budget: a normal plan uses one start per task. The cap is checked before any start. When a start would pass it, Watchman parks **once per target**: one card `the target keeps restarting — last cause: <the reason this start was for>` (a fix request's reason, a stall, or the next task). Whatever asked for the start (a fix-request merge item, a stall row) is closed `superseded` by that card, so the owner never gets a second card for the same cause. The per-PR park (`the PR could not be fixed`) fires only while the daily cap is not reached. Test: `TestDrive_CapHitParksOnceWithCause`. The number is confirmed with the spec (ask #2002). Each start uses the session's usual model and harness, so tokens are what a session the owner started would cost.
 
 Tests: `TestDrive_StartsNextSessionAfterMerge`, `TestDrive_NoStartWhileASessionLives`, `TestDrive_DailyStartCapParks`, `TestDrive_TargetFinishedJournals`.
 
