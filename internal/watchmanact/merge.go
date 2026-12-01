@@ -1,13 +1,11 @@
 package watchmanact
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -447,21 +445,20 @@ func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
 	return in, ghErr(err)
 }
 
-// tipIsApproved fetches the branch (unattended, exact refspec) and reports
-// whether origin/<branch> is the approved head and, when the branch exists
-// locally, its local tip too. A branch not on origin cannot be opened: the
-// error counts as a failed open.
+// tipIsApproved reports whether the branch on GitHub (read through gh's
+// authentication, in the repository the PR is opened against — no fetch,
+// whose unattended form has no credentials for a private repository) is the
+// approved head and, when the branch exists locally, its local tip too. A
+// branch GitHub does not have cannot be opened: that error counts as a
+// failed open; a read that did not reach GitHub is a GitHub failure.
 func (j *job) tipIsApproved(ctx context.Context, p mergePlace) (bool, error) {
 	run := j.t.d.Run
-	if err := j.t.d.Fetch(ctx, p.dir, p.branch); err != nil {
-		return false, fmt.Errorf("%w: %w", errPROpen, err)
-	}
-	remote, ok, err := optionalRef(ctx, run, p.dir, "refs/remotes/origin/"+p.branch)
+	remote, ok, err := RemoteBranchHead(ctx, run, p.dir, p.branch)
 	if err != nil {
 		return false, ghErr(err)
 	}
 	if !ok {
-		return false, fmt.Errorf("%w: %s is not on origin", errPROpen, p.branch)
+		return false, fmt.Errorf("%w: %s is not on GitHub", errPROpen, p.branch)
 	}
 	if remote != p.head {
 		return false, nil
@@ -523,7 +520,13 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 			return
 		}
-		n, err := CreatePR(ctx, run, p.dir, p.branch, p.def)
+		msg, err := CommitMessage(ctx, run, p.dir, p.head)
+		if err != nil {
+			j.fail(ctx, ghErr(err))
+			return
+		}
+		title, body := PRText(msg, p.branch)
+		n, err := CreatePR(ctx, run, p.dir, p.branch, p.def, title, body)
 		if err != nil {
 			j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
 			return
@@ -641,8 +644,10 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 
 // mergeFailed settles a gh pr merge that failed: the PR is read again — it
 // merged after all (MERGED on the approved head) → merged; its head moved →
-// superseded (a new review); otherwise GitHub refused it and the item parks
-// with GitHub's message.
+// superseded (a new review); still OPEN after GitHub's explicit refusal →
+// parked with GitHub's message, the mark cleared; still OPEN after any other
+// failure → the mark kept and the PR reconciled by its number on later
+// passes; CLOSED → parked, the mark kept.
 func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr error) {
 	again, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
 	if err != nil {
@@ -658,6 +663,13 @@ func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr err
 	case again.HeadOID != p.head:
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 		return
+	case again.State == "OPEN" && !mergeRefused(mergeErr):
+		// Not an explicit refusal (a transport error, a cut call): GitHub
+		// may still merge it. The mark stays and PR n is reconciled by its
+		// number, never merged again.
+		log.Printf("watchman twin: item %d: gh pr merge %d failed: %s", j.it.ID, n, ghMessage(mergeErr))
+		j.deferFor(ciDefer)
+		return
 	case again.State == "OPEN":
 		// GitHub refused and nothing merged: the mark goes, so a later hand
 		// merge by the owner stays his decision (WATCHMAN-03).
@@ -666,10 +678,43 @@ func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr err
 	j.park(ctx, mergeRefusedPrefix+ghMessage(mergeErr))
 }
 
+// refusalMarks are what gh pr merge prints when GitHub explicitly refuses a
+// merge (lower case): the PR is not mergeable, a rule or protection forbids
+// it, checks or reviews are missing, or the head moved under
+// --match-head-commit.
+var refusalMarks = []string{
+	"not mergeable",
+	"merge conflict",
+	"required status check",
+	"approving review",
+	"review required",
+	"changes requested",
+	"protected branch",
+	"branch protection",
+	"repository rule",
+	"base branch policy",
+	"merge commits are not allowed",
+	"head branch was modified",
+}
+
+// mergeRefused reports a gh pr merge failure that is GitHub's explicit
+// refusal; anything else (a network error, a timeout, an unknown message)
+// leaves open whether the merge happened.
+func mergeRefused(err error) bool {
+	out := strings.ToLower(commandOutput(err))
+	for _, m := range refusalMarks {
+		if strings.Contains(out, m) {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcileCalled settles an item whose merge was already called on PR n:
 // that PR is read by its number (a replacement PR on the branch is never
 // taken for it). MERGED on the approved head → merged, Watchman's; another
-// head → superseded; CLOSED → parked; still OPEN on the head → waits (a
+// head → superseded; CLOSED → parked; OPEN on the head but into another
+// base → parked at once; still OPEN on the head into its base → waits (a
 // merge queue, or a call cut short) up to mergeWaitMax after the call, never
 // calling the merge again.
 func (j *job) reconcileCalled(ctx context.Context, p mergePlace, n int) {
@@ -685,6 +730,9 @@ func (j *job) reconcileCalled(ctx context.Context, p mergePlace, n int) {
 		j.finishMerged(ctx, p, pr, mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number))
 	case pr.State == "CLOSED":
 		j.park(ctx, reasonPRClosed)
+	case pr.BaseRef != p.def:
+		// Retargeted after the call: never waited on into another base.
+		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
 	default:
 		called, ok := mergeMarkTime(j.it.Error)
 		if !ok || j.now().Sub(called) >= mergeWaitMax {
@@ -1024,11 +1072,6 @@ func mergeCommit(ctx context.Context, run RunFunc, dir string, n int) string {
 // ghMessage is the first line of what gh said on err: its stderr when it
 // exited non-zero, else the error's text.
 func ghMessage(err error) string {
-	msg := err.Error()
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && len(bytes.TrimSpace(ee.Stderr)) > 0 {
-		msg = string(ee.Stderr)
-	}
-	line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
+	line, _, _ := strings.Cut(strings.TrimSpace(commandOutput(err)), "\n")
 	return watchman.Clip(strings.TrimSpace(line), errorTextLimit)
 }

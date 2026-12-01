@@ -41,7 +41,10 @@ type fakeGH struct {
 	inUmb     bool   // the approved head is in origin/<umbrella>
 	local     string // refs/heads/<branch>
 	tree      string // <head>^{tree}; "" = t1
-	remote    string // refs/remotes/origin/<branch>; "" = local
+	remote    string // the branch's head on GitHub; "" = local
+	noRemote  bool   // GitHub has no such branch (HTTP 404)
+	refErr    error  // reading the branch on GitHub fails
+	commitMsg string // the approved head's message on GitHub; "" = prMsg
 	noLocal   bool   // the branch is not in the local repository
 	// byNumber answers gh pr view <n> (nil entry: pr).
 	byNumber map[int]*prRaw
@@ -56,6 +59,13 @@ type fakeGH struct {
 	// onList runs on each PR read (a hook for races).
 	onList func()
 }
+
+// prMsg is the approved head's commit message; createCall is the PR Watchman
+// opens for task/export from it.
+const (
+	prMsg      = "Add export\n\nExports the board."
+	createCall = "gh pr create --head task/export --base main --title=Add export --body=Exports the board."
+)
 
 func green() []rollupEntry {
 	return []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "COMPLETED", Conclusion: "SUCCESS",
@@ -109,6 +119,21 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case strings.HasPrefix(cmd, "gh api repos/{owner}/{repo}/git/ref/heads/"):
+		switch {
+		case f.refErr != nil:
+			return nil, f.refErr
+		case f.noRemote:
+			return nil, errors.New("gh: Not Found (HTTP 404)")
+		case f.remote != "":
+			return []byte(f.remote + "\n"), nil
+		}
+		return []byte(f.local + "\n"), nil
+	case strings.HasPrefix(cmd, "gh api repos/{owner}/{repo}/git/commits/"):
+		if f.commitMsg != "" {
+			return []byte(f.commitMsg + "\n"), nil
+		}
+		return []byte(prMsg + "\n"), nil
 	case strings.HasPrefix(cmd, "gh api repos/{owner}/{repo}"):
 		return []byte(f.def + "\n"), nil
 	case strings.HasPrefix(cmd, "gh pr list"):
@@ -177,11 +202,6 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 			return []byte("t1\n"), nil
 		}
 		return []byte(f.tree + "\n"), nil
-	case strings.HasPrefix(cmd, "git rev-parse") && strings.Contains(cmd, "refs/remotes/"):
-		if f.remote != "" {
-			return []byte(f.remote + "\n"), nil
-		}
-		return []byte(f.local + "\n"), nil
 	case strings.HasPrefix(cmd, "git rev-parse") && f.noLocal:
 		return nil, exitCode(1)
 	case strings.HasPrefix(cmd, "git rev-parse"):
@@ -596,7 +616,7 @@ func TestReviewApprove_NoPRNoUmbrellaOpensPR(t *testing.T) {
 		advance(mergeDefer)
 	}
 	e.run()
-	if gh.called("gh pr create --head task/export --base main --fill") != 1 {
+	if gh.called(createCall) != 1 {
 		t.Fatalf("calls = %q", gh.calls)
 	}
 	advance(ciDefer)
@@ -827,7 +847,7 @@ func TestMerge_NoUmbrellaCreatesPRAfterDeferrals(t *testing.T) {
 		t.Fatal("opened the PR before the agent's time ran out")
 	}
 	e.run()
-	if e.gh.called("gh pr create --head task/export --base main --fill") != 1 {
+	if e.gh.called(createCall) != 1 {
 		t.Fatalf("calls = %q", e.gh.calls)
 	}
 	e.wantQueued(e.itemID, ciDefer)
@@ -1387,7 +1407,7 @@ func TestMerge_TargetItemOpensPR(t *testing.T) {
 	e.gh.pr = nil
 	e.advance(mergeGrace)
 	e.run()
-	if e.gh.called("gh pr create --head feature/x --base main --fill") != 1 {
+	if e.gh.called("gh pr create --head feature/x --base main --title=Add export --body=Exports the board.") != 1 {
 		t.Fatalf("calls = %q", e.gh.calls)
 	}
 	e.advance(ciDefer)
@@ -1558,7 +1578,8 @@ func TestMerge_CreateChecksTheRemoteTip(t *testing.T) {
 		e.advance(mergeGrace)
 		e.run()
 		wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
-		if e.gh.called("gh pr create") != 0 || e.gh.called("git fetch origin +refs/heads/task/export:refs/remotes/origin/task/export") != 1 {
+		if e.gh.called("gh pr create") != 0 || e.gh.called("gh api repos/{owner}/{repo}/git/ref/heads/task/export --jq .object.sha") != 1 ||
+			e.gh.called("git fetch") != 0 {
 			t.Fatalf("calls = %q", e.gh.calls)
 		}
 	})
@@ -1567,7 +1588,7 @@ func TestMerge_CreateChecksTheRemoteTip(t *testing.T) {
 		e.gh.pr, e.gh.noLocal = nil, true
 		e.advance(mergeGrace)
 		e.run()
-		if e.gh.called("gh pr create --head task/export --base main --fill") != 1 {
+		if e.gh.called(createCall) != 1 {
 			t.Fatalf("calls = %q", e.gh.calls)
 		}
 	})
@@ -1635,4 +1656,131 @@ func TestFetchError(t *testing.T) {
 	if err := fetchError(workbenchgit.FetchResult{Error: "could not resolve host"}); err == nil || errors.Is(err, errRefGone) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// --- fix round 4 --------------------------------------------------------
+
+// Before Watchman opens the PR it reads the branch on GitHub through gh (no
+// fetch, which has no credentials for a private repository): the local tip
+// must match too; a branch GitHub does not have is a failed open; a read
+// that does not reach GitHub is GitHub being down.
+func TestMerge_CreateReadsTheBranchOnGitHub(t *testing.T) {
+	t.Run("local branch differs", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.gh.pr, e.gh.remote, e.gh.local = nil, "h1", "h2"
+		e.advance(mergeGrace)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+		if e.gh.called("gh pr create") != 0 {
+			t.Fatalf("calls = %q", e.gh.calls)
+		}
+	})
+	for name, c := range map[string]struct {
+		set  func(*fakeGH)
+		park string
+	}{
+		"not on GitHub":      {func(f *fakeGH) { f.noRemote = true }, reasonPROpenFailed},
+		"GitHub unreachable": {func(f *fakeGH) { f.refErr = errors.New("error connecting to api.github.com") }, reasonGitHubDown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.gh.pr = nil
+			c.set(e.gh)
+			e.advance(mergeGrace)
+			for i := 1; i < MaxAttempts; i++ {
+				e.run()
+				if it := e.full(e.itemID); it.State != "queued" || it.Attempts != i {
+					t.Fatalf("attempt %d: item %s attempts %d", i, it.State, it.Attempts)
+				}
+				e.advance(mergeRetry)
+			}
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != c.park || e.gh.called("gh pr create") != 0 || e.gh.called("git fetch") != 0 {
+				t.Fatalf("park %q, calls %q", it.ParkReason, e.gh.calls)
+			}
+		})
+	}
+	t.Run("title from the commit", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.gh.pr, e.gh.noLocal, e.gh.commitMsg = nil, true, "--fill"
+		e.advance(mergeGrace)
+		e.run()
+		if e.gh.called("gh pr create --head task/export --base main --title=--fill --body=") != 1 ||
+			e.gh.called("gh api repos/{owner}/{repo}/git/commits/h1 --jq .message") != 1 {
+			t.Fatalf("calls = %q", e.gh.calls)
+		}
+	})
+}
+
+// A merge call that failed without GitHub's explicit refusal (a transport
+// error) keeps the mark: the PR is reconciled by its number and never
+// merged again, and its merge stays Watchman's (WATCHMAN-03).
+func TestMerge_UnknownMergeFailureKeepsTheMark(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.mergeErr = errors.New("HTTP 502: Bad Gateway")
+	e.run()
+	e.wantQueued(e.itemID, ciDefer)
+	if it := e.full(e.itemID); !isMergeMark(it.Error) {
+		t.Fatalf("error = %q, want the mark kept", it.Error)
+	}
+	home, err := e.db.HomeFolderID(context.Background(), e.wb)
+	e.must(err)
+	got, err := e.db.WatchmanMergedPRNumbers(context.Background(), e.wb, home)
+	e.must(err)
+	if !got[7] {
+		t.Fatal("PR #7, whose merge may still land, is not hidden from the learning source")
+	}
+	e.advance(ciDefer)
+	e.run()
+	e.wantQueued(e.itemID, ciDefer)
+	e.gh.mu.Lock()
+	e.gh.pr.State = "MERGED"
+	e.gh.mu.Unlock()
+	e.advance(ciDefer)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Rationale != "mc1" || len(e.gh.mergeCalls()) != 1 {
+		t.Fatalf("item %+v, merges %q", it, e.gh.mergeCalls())
+	}
+}
+
+// An item whose merge was called is settled by its PR's number alone.
+func TestMerge_ReconcileCalled(t *testing.T) {
+	marked := func(t *testing.T, set func(*prRaw)) *mergeEnv {
+		t.Helper()
+		e := newMergeEnv(t)
+		set(e.gh.pr)
+		_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), e.itemID)
+		e.must(err)
+		e.run()
+		e.wantNoMerge()
+		return e
+	}
+	t.Run("merged on the head", func(t *testing.T) {
+		e := marked(t, func(pr *prRaw) { pr.State = "MERGED" })
+		it := e.item(e.itemID)
+		wantOutcome(t, it, OutcomeMerged)
+		if it.Rationale != "mc1" {
+			t.Fatalf("rationale = %q, want Watchman's merge commit", it.Rationale)
+		}
+	})
+	t.Run("open within a day", func(t *testing.T) {
+		e := marked(t, func(*prRaw) {})
+		e.wantQueued(e.itemID, ciDefer)
+	})
+	t.Run("another head", func(t *testing.T) {
+		e := marked(t, func(pr *prRaw) { pr.HeadOID = "h2" })
+		wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	})
+	t.Run("open into another base", func(t *testing.T) {
+		e := marked(t, func(pr *prRaw) { pr.BaseRef = "develop" })
+		it := e.item(e.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != wrongBaseReason("develop", "main") {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+	})
 }

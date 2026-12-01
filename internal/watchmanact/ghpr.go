@@ -1,10 +1,13 @@
 package watchmanact
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -223,9 +226,11 @@ func MergePR(ctx context.Context, run RunFunc, dir string, number int, head stri
 	return nil
 }
 
-// CreatePR opens a PR from head into base and returns its number.
-func CreatePR(ctx context.Context, run RunFunc, dir, head, base string) (int, error) {
-	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--fill")
+// CreatePR opens a PR from head into base with an explicit title and body
+// (never --fill: that reads local history under head's name, which an
+// origin-only branch does not have) and returns its number.
+func CreatePR(ctx context.Context, run RunFunc, dir, head, base, title, body string) (int, error) {
+	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body="+body)
 	if err != nil {
 		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
 	}
@@ -237,6 +242,60 @@ func CreatePR(ctx context.Context, run RunFunc, dir, head, base string) (int, er
 		return 0, errors.New("gh pr create printed no PR URL")
 	}
 	return n, nil
+}
+
+// RemoteBranchHead reads the commit branch points at on GitHub, in the
+// repository gh resolves for dir (the one a PR is opened against), through
+// gh's own authentication. ok is false when GitHub has no such branch (HTTP
+// 404); any other failure is an error.
+func RemoteBranchHead(ctx context.Context, run RunFunc, dir, branch string) (sha string, ok bool, err error) {
+	segs := strings.Split(branch, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	out, err := run(ctx, dir, "gh", "api", "repos/{owner}/{repo}/git/ref/heads/"+strings.Join(segs, "/"), "--jq", ".object.sha")
+	if err != nil {
+		if strings.Contains(commandOutput(err), "HTTP 404") {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading %s on GitHub: %w", branch, err)
+	}
+	sha = strings.TrimSpace(string(out))
+	if sha == "" || strings.ContainsAny(sha, " \n") {
+		return "", false, fmt.Errorf("gh answered no commit for %s", branch)
+	}
+	return sha, true, nil
+}
+
+// CommitMessage reads commit sha's message on GitHub (the commit need not be
+// in the local repository).
+func CommitMessage(ctx context.Context, run RunFunc, dir, sha string) (string, error) {
+	out, err := run(ctx, dir, "gh", "api", "repos/{owner}/{repo}/git/commits/"+url.PathEscape(sha), "--jq", ".message")
+	if err != nil {
+		return "", fmt.Errorf("reading the message of %s: %w", sha, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// PRText is the title and body of a PR opened for commit message msg: its
+// subject and the rest, the branch name when the subject is empty.
+func PRText(msg, branch string) (title, body string) {
+	title, body, _ = strings.Cut(strings.TrimSpace(msg), "\n")
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = branch
+	}
+	return title, strings.TrimSpace(body)
+}
+
+// commandOutput is what a failed command said: its stderr when it exited
+// non-zero with some, else the error's text.
+func commandOutput(err error) string {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && len(bytes.TrimSpace(ee.Stderr)) > 0 {
+		return string(ee.Stderr)
+	}
+	return err.Error()
 }
 
 // ReadyPR takes a PR out of draft.
