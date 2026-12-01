@@ -473,7 +473,7 @@ func TestTwin_HardLimitParksBeforeModel(t *testing.T) {
 	e := newTwinEnv(t)
 	askID, itemID := e.question("Push feature/x to main now?")
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 	if e.decideCalls() != 0 {
 		t.Fatal("Decide ran on a hard limit")
 	}
@@ -525,7 +525,7 @@ func TestTwin_ChoiceParkedAfterModel(t *testing.T) {
 		return decision("Push to main"), nil
 	}
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 	if e.decideCalls() != 1 {
 		t.Fatalf("Decide ran %d times, want 1 (the option did not park before the model)", e.decideCalls())
 	}
@@ -1166,7 +1166,7 @@ func TestTwin_ParkWhoseAnswerKeepsFailingEndsParked(t *testing.T) {
 	}
 	it := e.item(itemID)
 	wantOutcome(t, it, OutcomeParked)
-	if it.ParkReason != "a merge, push or rebase onto main" {
+	if it.ParkReason != "a push or rebase onto main" {
 		t.Fatalf("park reason = %q", it.ParkReason)
 	}
 	if status, _ := e.askAnswer(askID); status != "open" {
@@ -1201,7 +1201,7 @@ func TestTwin_SummaryHardLimitParks(t *testing.T) {
 	e.must(err)
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Yes"), nil }
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 }
 
 // continueEnv is an armed env whose handover the twin continues, with a

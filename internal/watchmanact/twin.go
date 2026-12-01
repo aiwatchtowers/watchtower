@@ -503,7 +503,7 @@ func sessionInstructions(target, session string) string {
 
 // watchmanMergesFact tells the twin, on every armed session's item, that a
 // merge is not the agent's to ask about: autofinish merges the PR itself.
-const watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge."
+const watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
 
 // labelParkReason is the park reason when the label call finds a hard limit.
 const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release, a message outside the workbench or an inventory contract)"

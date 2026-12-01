@@ -47,7 +47,7 @@ func decidePayload(t *testing.T, user string) map[string]json.RawMessage {
 }
 
 // mergeFact is the line LiveDecide closes every armed session's block with.
-const mergeFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge."
+const mergeFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
 
 const sqliteReply = `{"choice":"SQLite","rationale":"r","precedent_ids":[],"confidence":"low","category":"design","importance":"low","handoff":"none"}`
 
