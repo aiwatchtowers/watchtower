@@ -6,9 +6,11 @@ import WatchtowerCore
 /// connections (`jira_accounts` table, migration 00049) grouped by company
 /// (company screens spec §4.2) under the retired-shared-app banner (§7),
 /// the §6.4 empty state with no site and no company — and, once a site is
-/// connected, its boards, Confluence spaces, features, user mapping and
-/// sync (the Boards tab until #899). A board's profile and the features
-/// detail open in place, with a way back.
+/// connected, pages (connections screens spec §1, `AppState.connectionPage`):
+/// **Accounts** (sites and their Confluence spaces), **Boards**, **People**
+/// (user mapping) and **Sync** (sync info and Jira Features). A board's
+/// profile opens in place inside Boards and the features detail inside
+/// Sync (`AppState.jiraDrillIn`), with the page's name to go back.
 ///
 /// A new site signs in through a company's Atlassian app or with an API
 /// token (§6, `AtlassianTokenSheet`): the shared app is retired (D15
@@ -27,37 +29,19 @@ struct JiraConnectionDetail: View {
     private var sourceBlocked: Bool { !appState.managedPolicy.policy.sourceAllowed("jira") }
     @State private var jiraAccountPendingRemoval: JiraAccount?
     @State private var accountBeingRenamed: AccountRenameTarget?
-    @State private var drillIn: JiraDetailItem?
 
-    private var hasSites: Bool { appState.jiraAccountsViewModel?.accounts.isEmpty == false }
+    private var page: ConnectionPage { appState.connectionPage(.jira) ?? .accounts }
 
     var body: some View {
-        if let drillIn {
-            drillInContent(drillIn)
-        } else {
-            settingsForm
-        }
-    }
-
-    private var settingsForm: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.large) {
-                jiraAccountsSections
-                if hasSites {
-                    JiraBoardsSettingsView { board in withAnimation(Motion.panel) { drillIn = .board(board) } }
-                }
-                confluenceSections
-                if hasSites {
-                    JiraFeaturesSettingsView { withAnimation(Motion.panel) { drillIn = .features } }
-                    JiraUserMappingSettingsView()
-                    JiraSyncInfoView()
-                }
+        // A drill-in shows only on its own page; the sheets and dialogs hang
+        // on the whole pane, whatever the page.
+        Group {
+            if let item = appState.jiraDrillIn, item.page == page {
+                drillInContent(item)
+            } else {
+                pageContent
             }
-            .controlSize(.small)
-            .padding(Spacing.page)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .detailBackground()
         .sheet(isPresented: Binding(
             get: { appState.atlassianToken.isPresented },
             set: { if !$0 { appState.atlassianToken.close() } }
@@ -93,13 +77,40 @@ struct JiraConnectionDetail: View {
         }
     }
 
+    private var pageContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.large) {
+                switch page {
+                case .boards:
+                    JiraBoardsSettingsView { board in open(.board(board)) }
+                case .people:
+                    JiraUserMappingSettingsView()
+                case .sync:
+                    JiraSyncInfoView()
+                    JiraFeaturesSettingsView { open(.features) }
+                default:
+                    jiraAccountsSections
+                    confluenceSections
+                }
+            }
+            .controlSize(.small)
+            .padding(Spacing.page)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .detailBackground()
+    }
+
+    private func open(_ item: JiraDetailItem?) {
+        withAnimation(Motion.panel) { appState.jiraDrillIn = item }
+    }
+
     private func drillInContent(_ item: JiraDetailItem) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Spacing.regular) {
                 Button {
-                    withAnimation(Motion.panel) { drillIn = nil }
+                    open(nil)
                 } label: {
-                    Label("Jira", systemImage: "chevron.left")
+                    Label(item.page.title, systemImage: "chevron.left")
                 }
                 .buttonStyle(.kitQuiet)
                 Text(item.title)
@@ -267,10 +278,18 @@ struct JiraConnectionDetail: View {
     }
 }
 
-/// What opens in place of the Jira detail: a board's profile or the features detail.
+/// What opens in place of a Jira page: a board's profile or the features detail.
 enum JiraDetailItem: Hashable {
     case board(JiraBoard)
     case features
+
+    /// The page it opens inside, and goes back to.
+    var page: ConnectionPage {
+        switch self {
+        case .board: .boards
+        case .features: .sync
+        }
+    }
 
     var title: String {
         switch self {

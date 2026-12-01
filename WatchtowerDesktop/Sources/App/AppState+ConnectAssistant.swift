@@ -198,7 +198,7 @@ extension AppState {
         // onboarding's Connect step mount that sheet, so its Cancel is shown
         // there. App quit closes runs through `closeAll`, never here.
         if service == ConnectionService.slack.rawValue, slackConnectFlow?.showsSheet == true, !needsOnboarding {
-            openConnections(.slack)
+            openConnections(.slack, page: .workspaces)
         }
     }
 
@@ -220,7 +220,7 @@ extension AppState {
             ownGoogleProject.open()
         default:
             guard let known = ConnectionService(rawValue: service) else { return }
-            openConnections(known)
+            openConnectionAccounts(known)
             if known.hasAddSheet { connectionAddRequest = known }
         }
     }
@@ -250,7 +250,7 @@ extension AppState {
         switch service {
         case Self.companyConnectService: openCompanySetup()
         case Self.ownGoogleProjectConnectService: openConnections(.google)
-        default: openConnections(ConnectionService(rawValue: service))
+        default: openConnectionAccounts(ConnectionService(rawValue: service))
         }
     }
 

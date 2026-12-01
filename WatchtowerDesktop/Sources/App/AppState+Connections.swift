@@ -5,10 +5,44 @@ import WatchtowerCore
 
 extension AppState {
     /// Opens the Connections tab: `service`'s detail, or the overview for nil.
-    /// A caller outside the main window (Settings) brings that window forward itself.
-    func openConnections(_ service: ConnectionService? = nil) {
+    /// `page` selects that page (and closes a Jira drill-in); without one the
+    /// service keeps the page it had. A caller outside the main window
+    /// (Settings) brings that window forward itself.
+    func openConnections(_ service: ConnectionService? = nil, page: ConnectionPage? = nil) {
         selectedConnection = service
+        if let service, let page { selectConnectionPage(page, of: service) }
         selectedDestination = .connections
+    }
+
+    /// Connections → Jira on Boards: Choose Jira boards, Home's Jira card, a
+    /// day plan's Jira item, an agent action's board link.
+    func openJiraBoards() {
+        openConnections(.jira, page: .boards)
+    }
+
+    /// A purge, reconnect or connect route: the service's accounts page
+    /// (Jira's Accounts, Slack's Workspaces), or its only page.
+    func openConnectionAccounts(_ service: ConnectionService?) {
+        openConnections(service, page: service.flatMap(ConnectionPage.accountsPage(for:)))
+    }
+
+    /// Whether Jira has a site, so its Boards, People and Sync pages exist.
+    var hasJiraSite: Bool { jiraAccountsViewModel?.accounts.isEmpty == false }
+
+    /// The service's pages; the picker shows with more than one.
+    func availablePages(_ service: ConnectionService) -> [ConnectionPage] {
+        ConnectionPage.pages(for: service, hasJiraSite: hasJiraSite)
+    }
+
+    /// The page the service's detail shows; nil for a one-page service.
+    func connectionPage(_ service: ConnectionService) -> ConnectionPage? {
+        ConnectionPage.resolved(connectionPages[service], in: availablePages(service))
+    }
+
+    /// Picks a page (the picker, a deep link); a Jira drill-in closes with it.
+    func selectConnectionPage(_ page: ConnectionPage, of service: ConnectionService) {
+        connectionPages[service] = page
+        if service == .jira { jiraDrillIn = nil }
     }
 
     /// **Set up for my company** (company screens spec §2.1): the wizard's
@@ -114,7 +148,7 @@ extension AppState {
         case .cancelled: return .cancelled
         case let .failed(reason): return .failed(reason.isEmpty ? "Slack did not start the sign-in." : reason)
         case .handedOff:
-            openConnections(.slack)
+            openConnections(.slack, page: .workspaces)
             bringMainWindowForward()
             return .handedOff
         }

@@ -47,6 +47,6 @@ extension AppState {
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate
     ) {
         bringMainWindowForward(windows: windows, activate: activate)
-        openConnections(ConnectionService(rawValue: source))
+        openConnectionAccounts(ConnectionService(rawValue: source))
     }
 }

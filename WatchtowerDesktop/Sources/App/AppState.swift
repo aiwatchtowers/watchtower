@@ -91,11 +91,11 @@ final class AppState {
     /// With the owner unknown, the source still to report it (`OwnerQueries.pendingIdentitySource`).
     private(set) var ownerPendingSource: String?
 
-    /// The Settings window's selected tab: an in-app link opens Settings on it.
-    var settingsTab: SettingsTab = .general
-    /// A section the tab scrolls to once it shows (the tab clears it).
-    var settingsAnchor: SettingsAnchor?
+    var settingsTab: SettingsTab = .general // the Settings window's selected tab: an in-app link opens Settings on it
+    var settingsAnchor: SettingsAnchor? // a section the tab scrolls to once it shows (the tab clears it)
     var selectedConnection: ConnectionService? // the Connections tab's open service (nil: the overview)
+    var connectionPages: [ConnectionService: ConnectionPage] = [:] // each service's page, in memory only (`connectionPage(_:)`)
+    var jiraDrillIn: JiraDetailItem? // in place of Jira's page: a board's profile (Boards) or the features detail (Sync)
     @ObservationIgnored lazy var connectAssistant = ConnectAssistantWiring(app: self) // #2133: the panel, sessions, drivers
     @ObservationIgnored private(set) lazy var slackAuthFlow = SlackAuthFlowState() // a connect survives leaving the tab
     @ObservationIgnored private(set) lazy var slackAppSetup = SlackAppSetupModel { Self.slackLineStream() } // #1709 S3; no process under XCTest

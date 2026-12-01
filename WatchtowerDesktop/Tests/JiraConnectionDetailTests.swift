@@ -225,4 +225,44 @@ final class JiraConnectionDetailTests: XCTestCase {
         await vm.refreshAsync()
         XCTAssertFalse(FileManager.default.fileExists(atPath: cli.log.path))
     }
+
+    /// Review Focus 5: a deep link into Jira while a board's profile is open
+    /// lands on the asked page with the profile closed. The profile opens
+    /// only inside Boards, the features detail only inside Sync.
+    func testDeepLinkClosesDrillIn() async throws {
+        let (appState, _) = LinearConnectionDetailTests.wired()
+        let pool = try pool()
+        try await pool.write { db in
+            try db.execute(sql: "INSERT INTO jira_accounts (id, site_url, status) VALUES (1, 'https://acme.atlassian.net', 'ok')")
+        }
+        let vm = JiraAccountsViewModel(dbPool: pool, daemon: FakeDaemonRestarter()) { nil }
+        appState.jiraAccountsViewModel = vm
+        await vm.refreshAsync()
+        let board = PersonalConnectDriverTests.board(1, 7, selected: true)
+
+        appState.openJiraBoards()
+        appState.jiraDrillIn = .board(board)
+        let drilled = try JiraConnectionDetail().environment(appState).inspect()
+        XCTAssertNoThrow(try drilled.find(JiraBoardProfileView.self))
+        XCTAssertNoThrow(try drilled.find(button: ConnectionPage.boards.title), "the way back names the page")
+        XCTAssertEqual(JiraDetailItem.board(board).page, .boards)
+        XCTAssertEqual(JiraDetailItem.features.page, .sync)
+
+        appState.openJiraBoards()
+        XCTAssertNil(appState.jiraDrillIn)
+        XCTAssertEqual(appState.connectionPage(.jira), .boards)
+        let landed = try JiraConnectionDetail().environment(appState).inspect()
+        XCTAssertThrowsError(try landed.find(JiraBoardProfileView.self))
+        XCTAssertNoThrow(try landed.find(JiraBoardsSettingsView.self))
+
+        // Any asked page closes it; the picker's own switch does too.
+        appState.jiraDrillIn = .board(board)
+        appState.openAccountConnection(source: "jira", windows: []) {}
+        XCTAssertNil(appState.jiraDrillIn)
+        XCTAssertEqual(appState.connectionPage(.jira), .accounts)
+        appState.selectConnectionPage(.sync, of: .jira)
+        appState.jiraDrillIn = .features
+        appState.selectConnectionPage(.people, of: .jira)
+        XCTAssertNil(appState.jiraDrillIn)
+    }
 }
