@@ -841,6 +841,31 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertNil(open.skill)
     }
 
+    /// A file being removed is out of the kept draft at once: a chat left (and opened again) before the engine's
+    /// discard answers never sends it.
+    func testAFileBeingRemovedIsNotInTheKeptDraft() async {
+        let file = ChatComposerAttachment(id: 31, name: "plan.pdf")
+        composer.absorb(ChatComposerDraft(text: "Ship it", attachments: [file]))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.none)
+        }
+        let removal = Task { await composer.removeAttachment(31) }
+        await until(composer.removing.contains(31), "removing")
+        let kept = composer.keptDraft
+        XCTAssertTrue(kept.attachments.isEmpty, "the file is on its way out")
+        XCTAssertEqual(kept.text, "Ship it")
+        composer.leave()
+        let reopened = ChatComposerModel(conversation: conversation)
+        reopened.absorb(kept)
+        await gate.release()
+        await removal.value
+        client.respond { _ in Self.started(6) }
+        await reopened.send()
+        XCTAssertEqual(turnRequests().last?.attachmentIDs ?? [], [])
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")

@@ -534,10 +534,12 @@ public final class ChatComposerModel {
         absorb(returned)
     }
 
-    /// The field, whole: what a shell keeps as the chat's draft while another chat is on screen.
+    /// The field, whole: what a shell keeps as the chat's draft while another chat is on screen. A file being removed
+    /// is already out: the engine discards it whatever the answer, so a draft opened again never sends it.
     public var keptDraft: ChatComposerDraft {
         let content = currentContent()
-        return ChatComposerDraft(text: draft, quotes: quotes, attachments: attachments, mentions: mentions, skill: skill,
+        let files = attachments.filter { !removing.contains($0.id) }
+        return ChatComposerDraft(text: draft, quotes: quotes, attachments: files, mentions: mentions, skill: skill,
                                  hasShellFiles: hasShellAttachments,
                                  clientKey: unanswered?.content == content ? unanswered?.key : nil)
     }
