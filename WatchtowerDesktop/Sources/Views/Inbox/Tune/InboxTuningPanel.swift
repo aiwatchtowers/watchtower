@@ -13,15 +13,15 @@ import WatchtowerCore
 /// `ActionStripViewModel.approve` pinned to the args the card drew, Decline
 /// is `reject`, a failed row's Retry is `retry` where the tool may run again
 /// and Dismiss is `dismiss` for a NoRetry route. A pending `save_automation`
-/// is never approved here (STRIP-01/03): Accept and Edit… do what the
-/// Inbox's Open Draft does (`AppState.openSaveProposalDraft`), the recipe is
+/// is never approved here (STRIP-01/03): its one press, Open Draft, is the
+/// Inbox's Open Draft (`AppState.openSaveProposalDraft`), the recipe is
 /// read and saved in the automation editor. The same rows wait in Needs
 /// approval.
 struct InboxTuningPanel: View {
     let chat: InboxTuningChat
     let vm: ActionStripViewModel
     let onClose: () -> Void
-    /// A save proposal's **Accept** and **Edit…**: the Inbox's Open Draft
+    /// A save proposal's **Open Draft**: the Inbox's own
     /// (`AppState.openSaveProposalDraft`).
     var onOpenSaveDraft: (SaveAutomationCardModel) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
@@ -32,10 +32,6 @@ struct InboxTuningPanel: View {
     private var engine: EmbeddedChatEngine { chat.engine }
     private var toolsState: TuningToolsState { .of(toolsAvailable: chat.toolsAvailable, catalog: catalog) }
     private var isEmpty: Bool { engine.messages.isEmpty && !engine.isQueued }
-
-    /// Whether Accept on a proposal of `tool` opens its draft instead of
-    /// approving: a save is read and saved in the automation editor.
-    static func acceptOpensDraft(_ tool: String) -> Bool { tool == SaveAutomationCardModel.tool }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -128,7 +124,7 @@ struct InboxTuningPanel: View {
 
     private func press(_ action: AgentAction, _ press: InboxTuningCard.Press) {
         switch press {
-        case .accept where Self.acceptOpensDraft(action.tool), .edit:
+        case .openDraft:
             onOpenSaveDraft(SaveAutomationCardModel(action: action))
         case .accept:
             decide { await vm.approve(action.id, shownArgs: action.argsJSON) }

@@ -10,7 +10,7 @@ import WatchtowerCore
 /// args are the ones Go pinned at propose time, never re-derived.
 struct InboxTuningCard: Identifiable {
     enum Press: Equatable {
-        case accept, edit, decline, retry, dismiss
+        case accept, openDraft, decline, retry, dismiss
     }
 
     /// Where the row stands, as the card says it.
@@ -63,7 +63,10 @@ struct InboxTuningCard: Identifiable {
             // The folder and the move in the shared card's words, each title quoted.
             let summary = MacAgentActionCard.summaryLines(for: action)
             kindLine = summary.first ?? ""
-            lines = Array(summary.dropFirst().prefix(1))
+            // Zero past cards says so outright: only the automation moves.
+            lines = route.pastCards == 0
+                ? [InboxTuningTexts.moveWithoutPastCards(automation: route.automation)]
+                : Array(summary.dropFirst().prefix(1))
             applied = InboxTuningTexts.moved(automation: route.automation, path: route.path)
         } else {
             kindLine = MacAgentActionCard.title(for: action)
@@ -85,7 +88,9 @@ struct InboxTuningCard: Identifiable {
         }
         var note: String?
         switch state {
-        case .open: presses = isSave ? [.accept, .edit, .decline] : [.accept, .decline]
+        // A pending save is read and saved in the editor (STRIP-01/03): Open
+        // Draft, as the Inbox's own save pane and the phone offer.
+        case .open: presses = isSave ? [.openDraft, .decline] : [.accept, .decline]
         case .failed:
             switch ChatUI.AgentActionCard.settledOffer(for: action) {
             case .retry: presses = [.retry]
@@ -132,6 +137,7 @@ struct InboxTuningCard: Identifiable {
     private struct RouteArgs {
         let automation: String
         let path: [String]
+        let pastCards: Int
 
         init?(_ json: String) {
             guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
@@ -139,6 +145,7 @@ struct InboxTuningCard: Identifiable {
             automation = object["automation_name"] as? String ?? ""
             let path = object["folder_path"] as? [String] ?? []
             self.path = path.isEmpty ? [folder] : path
+            pastCards = (object["past_cards"] as? NSNumber)?.intValue ?? 0
         }
     }
 }
@@ -240,8 +247,9 @@ struct InboxTuningProposalCard: View {
             // Secondary, as the Analytics panel's Accept (its D17): several
             // cards share the panel, and a screen has one prominent action.
             Button(InboxTuningTexts.accept) { onPress(.accept) }.buttonStyle(.kitSecondary)
-        case .edit:
-            Button(InboxTuningTexts.edit) { onPress(.edit) }.buttonStyle(.kitSecondary)
+        case .openDraft:
+            // The save's one way forward, as on the Inbox's save pane.
+            Button(InboxTuningTexts.openDraft) { onPress(.openDraft) }.buttonStyle(.kitPrimary)
         case .decline:
             Button(InboxTuningTexts.decline) { onPress(.decline) }.buttonStyle(.kitSecondary)
         case .retry:

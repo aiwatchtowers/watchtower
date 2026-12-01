@@ -137,23 +137,45 @@ enum InboxTuningChatSurface {
         )
     }
 
-    /// The decisions on the conversation's proposals at or after `after`
-    /// (`AgentToolsContract.actionsSinceLastTurnBlock`); nil before the first
-    /// owner message, with none, or when the read fails (the turn goes on
-    /// without the block).
+    /// What happened to the conversation's proposals at or after `after`:
+    /// decided, applied or — unlike the shared block (`fetchDecidedAfter`,
+    /// pinned with Go's chatstore port) — dismissed, a failed route's only
+    /// end here. In `AgentToolsContract.actionsSinceLastTurnBlock`'s words,
+    /// a dismissed failure said as `dismissed`. Nil before the first owner
+    /// message, with none, or when the read fails (the turn goes on without
+    /// the block).
     @MainActor static func outcomesBlock(dbPool: DatabasePool, conversationID: Int64, after: Date?) -> String? {
         guard let after else { return nil }
         let floor = AgentActionFeed.timestampString(after)
         do {
-            let decided = try dbPool.read { db in
-                try AgentActionQueries.fetchDecidedAfter(db, conversationID: conversationID, after: floor)
+            let settled = try dbPool.read { db in
+                try AgentAction.fetchAll(db, sql: """
+                    SELECT * FROM agent_actions
+                    WHERE conversation_id = ? AND (decided_at >= ? OR applied_at >= ? OR dismissed_at >= ?)
+                    ORDER BY created_at ASC, id ASC
+                    """, arguments: [conversationID, floor, floor, floor])
             }
-            return AgentToolsContract.actionsSinceLastTurnBlock(decided)
+            return outcomesText(settled)
         } catch {
             inboxTuningLog.error(
                 "reading Tune outcomes of \(conversationID): \(error.localizedDescription, privacy: .private)")
             return nil
         }
+    }
+
+    static func outcomesText(_ rows: [AgentAction]) -> String? {
+        guard !rows.isEmpty else { return nil }
+        let lines = rows.map { row -> String in
+            let dismissed = row.status == "failed" && !row.dismissedAt.isEmpty
+            var line = "- #\(row.id) \(row.tool): \(dismissed ? "dismissed" : row.status)"
+            if row.status == "applied", !row.resultJSON.isEmpty {
+                line += " — \(row.resultJSON)"
+            } else if !row.error.isEmpty {
+                line += " — \(row.error)"
+            }
+            return line
+        }
+        return "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n" + lines.joined(separator: "\n")
     }
 
     // MARK: - Prompt
@@ -194,7 +216,7 @@ enum InboxTuningTexts {
     static let placeholder = "Tell me what to change in the Inbox…"
     static let noToolsDetail = "Without them the chat can talk, but it cannot read the Inbox or propose a change."
     static let accept = "Accept"
-    static let edit = "Edit…"
+    static let openDraft = "Open Draft"
     static let decline = "Decline"
     static let dismiss = "Dismiss"
     static let retry = "Retry"
@@ -260,6 +282,11 @@ enum InboxTuningTexts {
     /// A route's folder path, each title quoted (`ActionSummaryLines`'s
     /// route lines): “Work” / “Release”.
     static func quotedPath(_ path: [String]) -> String { path.map { "“\($0)”" }.joined(separator: " / ") }
+
+    /// A route whose automation has no open past cards.
+    static func moveWithoutPastCards(automation: String) -> String {
+        "Move “\(automation)” here; no past cards move"
+    }
 
     static func moved(automation: String, path: [String]) -> String {
         "Moved “\(automation)” to \(quotedPath(path))"

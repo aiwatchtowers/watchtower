@@ -53,6 +53,12 @@ final class InboxTuningChat: TuningTurnPanel {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let feedRevision: (@MainActor () -> Int)?
     @ObservationIgnored private var closed = false
+    /// Counts the reads started: a read that lands after a newer one began
+    /// is dropped, so reads overlapping on feeds never go back in time.
+    @ObservationIgnored private var reads = 0
+    /// Test seam: awaited between a read and its result being taken, so a
+    /// test can land a feed while a read is in flight.
+    @ObservationIgnored var readLanded: (@MainActor () async -> Void)?
     @ObservationIgnored private var catalogObserver: NSObjectProtocol?
 
     init(
@@ -139,12 +145,16 @@ final class InboxTuningChat: TuningTurnPanel {
     func refreshCards() async {
         let conversationID = self.conversationID
         let now = self.now()
+        reads += 1
+        let read = reads
         do {
             let (rows, recent, figures) = try await dbPool.read { db in
                 (try AgentActionQueries.fetchByConversation(db, conversationID: conversationID),
                  try InboxTuningChatSurface.recent(db),
                  try InboxTuningChatSurface.figures(db, now: now))
             }
+            await readLanded?()
+            guard read == reads else { return }
             self.recent = recent
             self.figures = figures
             // A switch meanwhile: the rows read belong to another conversation.
@@ -231,7 +241,9 @@ final class InboxTuningChat: TuningTurnPanel {
 
     /// Re-reads the cards on every new Inbox feed while open: a decision or
     /// a delete made on the phone, in Needs approval or by the CLI reaches
-    /// the feed, and so this panel, with no click here.
+    /// the feed, and so this panel, with no click here. The next watch is
+    /// armed before the read awaits, so a feed landing meanwhile starts its
+    /// own read (the older one's result is then dropped).
     private func watchFeed() {
         guard let feedRevision, !closed else { return }
         withObservationTracking {
@@ -239,8 +251,8 @@ final class InboxTuningChat: TuningTurnPanel {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.closed else { return }
-                await self.refreshCards()
                 self.watchFeed()
+                await self.refreshCards()
             }
         }
     }
