@@ -235,7 +235,9 @@ func TestStart_CrashBeforeFinalCardWritesItNextPass(t *testing.T) {
 	}
 	assert.False(t, e.start(e.req(item)))
 	assert.Zero(t, e.calls)
-	require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
+	cards := e.driveCards(db.WatchmanCardStartFailed)
+	require.Len(t, cards, 1)
+	assert.Equal(t, "starting the next session: "+unconfirmedStart, cards[0].ParkReason)
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 	assert.False(t, e.start(e.req(item)))
 	assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1, "once")
@@ -393,4 +395,47 @@ func TestStart_SuccessMarksTheStartMade(t *testing.T) {
 	assert.Equal(t, 1, ok)
 	require.Len(t, e.started, 1)
 	assert.Equal(t, e.started[0], sid, "the session StartSession made is recorded")
+}
+
+// A disarm between canStart's arming read and the recovery's transaction
+// writes no card and leaves the item as it was (card path and FailPark path).
+func TestStart_DisarmBeforeRecoveryWritesNothing(t *testing.T) {
+	for _, failPark := range []string{"", "the PR could not be fixed: lint"} {
+		e := newStartEnv(t)
+		item := e.mergeItem(1)
+		for i := 0; i < MaxAttempts; i++ {
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(),
+				db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive, ItemID: item, StartedAt: e.now.Add(-time.Hour)},
+				MaxStartsPerDay, e.now.Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+		}
+		e.beforeLive = func() {
+			_, err := e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
+		}
+		r := e.req(item)
+		r.FailPark = failPark
+		assert.False(t, e.start(r))
+		assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed), "failPark %q", failPark)
+		assert.Equal(t, "", e.item(item).Outcome, "the item is untouched (failPark %q)", failPark)
+	}
+}
+
+func TestStart_FailParkRecoveryUsesUnconfirmedWording(t *testing.T) {
+	e := newStartEnv(t)
+	item := e.mergeItem(1)
+	for i := 0; i < MaxAttempts; i++ {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(),
+			db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix, ItemID: item, StartedAt: e.now.Add(-time.Hour)},
+			MaxStartsPerDay, e.now.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	r := e.req(item)
+	r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
+	assert.False(t, e.start(r))
+	got := e.item(item)
+	assert.Equal(t, "parked", got.Outcome)
+	assert.Equal(t, "the PR could not be fixed: lint ("+unconfirmedStart+")", got.ParkReason)
 }

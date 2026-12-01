@@ -76,7 +76,7 @@ func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
 	if failed >= MaxAttempts {
 		// The final failure's card may be missing (the daemon died between the
 		// failed claim and the card): write it, once, without starting.
-		return false, t.giveUp(ctx, r, lastID, "no session started (the start was interrupted)", now)
+		return false, t.giveUp(ctx, r, lastID, unconfirmedStart, now)
 	}
 	if failed > 0 && now.Before(last.Add(StartRetryAfter)) {
 		return false, nil
@@ -118,10 +118,13 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 		return false, err
 	}
 	switch res {
+	case db.WatchmanClaimMade:
 	case db.WatchmanClaimDisarmed: // taken back since canStart: nothing starts, no card
 		return false, nil
 	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
 		return false, t.parkCap(ctx, r, now)
+	default: // an outcome this path does not know never launches
+		return false, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
 	}
 	sid, err := t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)
 	if err != nil {
@@ -147,12 +150,22 @@ func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr e
 	return t.giveUp(ctx, r, id, watchman.Clip(startErr.Error(), errorTextLimit), now)
 }
 
+// unconfirmedStart is the reason of a request settled from claims alone: the
+// daemon may have died after StartSession succeeded and before the claim was
+// marked, so a claim without ok does not prove no session started.
+const unconfirmedStart = "a session may have started; Watchman could not confirm it"
+
 // giveUp ends a request whose starts are spent: with r.FailPark and an item,
 // the item parked; else the start-failure card on the failing start lastID.
-// Idempotent: the card has one row per start, a done item is left alone.
+// Idempotent: the card has one row per start, a done item is left alone. A
+// target taken back since the caller's arming read gets nothing written.
 func (t *Twin) giveUp(ctx context.Context, r StartReq, lastID int64, text string, now time.Time) error {
 	if r.FailPark != "" && r.ItemID != 0 {
-		_, err := t.d.DB.ParkWatchmanItemOpen(ctx, r.ItemID, r.FailPark+" (the session did not start: "+text+")", now)
+		reason := r.FailPark + " (the session did not start: " + text + ")"
+		if text == unconfirmedStart {
+			reason = r.FailPark + " (" + text + ")"
+		}
+		_, err := t.d.DB.ParkWatchmanItemOpen(ctx, r.ItemID, r.TargetID, reason, now)
 		return err
 	}
 	return t.d.DB.ParkWatchmanStartCard(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RefID: lastID,

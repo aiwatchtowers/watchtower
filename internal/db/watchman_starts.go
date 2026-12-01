@@ -109,13 +109,18 @@ func supersedeWatchmanItemTx(ctx context.Context, tx *sql.Tx, id int64, now time
 
 // ParkWatchmanStartCard writes the card (once per ref: a card already there
 // is kept) and, in the same transaction, finishes the requesting item
-// superseded when still open.
+// superseded when still open — unless the target is no longer armed (the
+// arming is re-read in the transaction): then nothing is written and the item
+// is left as it is.
 func (db *DB) ParkWatchmanStartCard(ctx context.Context, c WatchmanStartCard, now time.Time) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("parking watchman start card on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if armed, err := watchmanTargetArmedTx(ctx, tx, c.TargetID); err != nil || !armed {
+		return err
+	}
 	if err := insertWatchmanStartCardTx(ctx, tx, c, now); err != nil {
 		return err
 	}
@@ -170,14 +175,26 @@ func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, since, n
 }
 
 // ParkWatchmanItemOpen finishes an open item parked with reason, whatever
-// lease it holds (the start path owns the item's end when a start gives up);
-// false when it was already done.
-func (db *DB) ParkWatchmanItemOpen(ctx context.Context, id int64, reason string, now time.Time) (bool, error) {
-	res, err := db.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, lease_until = NULL, decided_at = ?
+// lease it holds (the start path owns the item's end when a start gives up),
+// while targetID is still armed (re-read in the same transaction); false when
+// it was already done or the target was taken back (the item is untouched).
+func (db *DB) ParkWatchmanItemOpen(ctx context.Context, id, targetID int64, reason string, now time.Time) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("parking watchman item %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if armed, err := watchmanTargetArmedTx(ctx, tx, targetID); err != nil || !armed {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, lease_until = NULL, decided_at = ?
 		WHERE id = ? AND state != 'done'`, reason, wmTime(now), id)
 	if err != nil {
 		return false, fmt.Errorf("parking watchman item %d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
 }
