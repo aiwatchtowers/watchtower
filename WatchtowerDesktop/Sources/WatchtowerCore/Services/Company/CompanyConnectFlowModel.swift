@@ -221,19 +221,23 @@ package final class CompanyConnectFlowModel {
     }
 
     /// **Connect all** on the organization's company card: the MDM confirm.
-    package func connectAll(slug: String) async {
-        guard !isRunning else { return reshow() }
-        if let error = await open(wire: nil, slug: slug, variant: .mdm, linkFlow: nil) { show(.problem(error)) }
+    /// `unticked` as in `connectRest`.
+    package func connectAll(slug: String, unticked: [CompanyVendor] = []) async {
+        await openStored(slug: slug, variant: .mdm, unticked: unticked)
     }
 
     /// **Connect the rest**: the confirm's same-bundle variant (A4) — the
     /// connected services listed with their chip, the rest ticked.
-    /// `unticked` is the card's `connectRestUnticked`: its Re-login vendors and the ones that
+    /// `unticked` is the card's `connectUnticked`: its Re-login vendors and the ones that
     /// refused the client the bundle still carries. They start unticked here, so accepting the
     /// defaults never starts a sign-in the card offers another way out of.
     package func connectRest(slug: String, unticked: [CompanyVendor] = []) async {
+        await openStored(slug: slug, variant: .again, unticked: unticked)
+    }
+
+    private func openStored(slug: String, variant: Variant, unticked: [CompanyVendor]) async {
         guard !isRunning else { return reshow() }
-        if let error = await open(wire: nil, slug: slug, variant: .again, linkFlow: nil) {
+        if let error = await open(wire: nil, slug: slug, variant: variant, linkFlow: nil) {
             show(.problem(error))
         } else {
             for index in rows.indices where unticked.contains(rows[index].vendor) { rows[index].ticked = false }

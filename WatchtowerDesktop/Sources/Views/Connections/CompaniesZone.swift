@@ -8,8 +8,8 @@ struct CompaniesZoneActions {
     var setUpForCompany: () -> Void = {}
     var continueSetup: () -> Void = {}
     var tryAgain: () -> Void = {}
-    var connectAll: (String) -> Void = { _ in }
-    /// The slug and the vendors the card offers a Re-login for (not ticked in the confirm).
+    /// Connect all and Connect the rest: the slug and the card's `connectUnticked` (not ticked in the confirm).
+    var connectAll: (String, [CompanyVendor]) -> Void = { _, _ in }
     var connectRest: (String, [CompanyVendor]) -> Void = { _, _ in }
     var relogin: (String, [CompanyVendor]) -> Void = { _, _ in }
     /// **Invite colleagues**: the company's Invite page.
@@ -122,8 +122,8 @@ struct CompaniesZone: View {
         let slug = card.slug
         let button = Button(action.title) {
             switch action {
-            case .connectAll: actions.connectAll(slug)
-            case .connectRest: actions.connectRest(slug, card.connectRestUnticked)
+            case .connectAll: actions.connectAll(slug, card.connectUnticked)
+            case .connectRest: actions.connectRest(slug, card.connectUnticked)
             case .relogin(let vendors): actions.relogin(slug, vendors)
             case .invite: actions.invite(slug)
             }

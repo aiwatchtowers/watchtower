@@ -79,7 +79,8 @@ extension AppState {
     /// no purge is scheduled yet — then the purge line takes over (§6.3, A17).
     func companyRowStatus(_ account: AccountRef) -> RowStatus? {
         CompanyConnectionsPresentation.rowStatus(account, purgeLease: companyPurgeLease(account), companies: companyRefs,
-                                                 stoppedByPolicy: companyRowStoppedByPolicy(account))
+                                                 stoppedByPolicy: companyRowStoppedByPolicy(account),
+                                                 ownGoogleProject: isOwnGoogleProject(account))
     }
 
     private func companyPurgeLease(_ account: AccountRef) -> Date? {
@@ -111,7 +112,9 @@ extension AppState {
             setUpForCompany: { [weak self] in self?.openCompanySetup() },
             continueSetup: { [weak self] in self?.openCompanySetup() },
             tryAgain: { [weak self] in self?.reloadCompanies() },
-            connectAll: { [weak self] slug in self?.runCompanyFlow { await $0.connectAll(slug: slug) } },
+            connectAll: { [weak self] slug, unticked in
+                self?.runCompanyFlow { await $0.connectAll(slug: slug, unticked: unticked) }
+            },
             connectRest: { [weak self] slug, unticked in
                 self?.runCompanyFlow { await $0.connectRest(slug: slug, unticked: unticked) }
             },

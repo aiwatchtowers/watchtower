@@ -505,6 +505,17 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(text: "Not connected: Gmail and Calendar, Linear"))
         try view.inspect().find(button: "Connect the rest").tap()
         XCTAssertEqual(rest, [[.google]])
+
+        // The managed card's Connect all hands over the same list.
+        let managed = CompanyRef(slug: "acme", name: "Acme", forced: true,
+                                 vendors: [.slack: "", .google: "example.com"], clients: [.google: "g-new.apps"])
+        let managedState = CompanyConnectionsPresentation.zone(
+            companies: [managed], errors: [], draft: nil, accounts: [refused], portBusy: false, loading: false)
+        var all: [[CompanyVendor]] = []
+        actions.connectAll = { _, unticked in all.append(unticked) }
+        let managedView = CompaniesZone(state: managedState, model: CompaniesZoneModel { nil }, actions: actions)
+        try managedView.inspect().find(button: "Connect all").tap()
+        XCTAssertEqual(all, [[.google]])
     }
 
     /// The zone's states through the view: loading, read failed with Try
@@ -518,7 +529,7 @@ final class ConnectionsTabTests: XCTestCase {
         actions.tryAgain = { pressed.append("tryAgain") }
         actions.setUpForCompany = { pressed.append("setUp") }
         actions.continueSetup = { pressed.append("continue") }
-        actions.connectAll = { pressed.append("all:\($0)") }
+        actions.connectAll = { slug, _ in pressed.append("all:\(slug)") }
         actions.stopChain = { pressed.append("stop") }
         func zone(_ state: CompaniesZoneState, connecting: (slug: String, vendor: CompanyVendor)? = nil) -> CompaniesZone {
             CompaniesZone(state: state, model: model, connecting: connecting, actions: actions)

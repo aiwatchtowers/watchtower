@@ -154,9 +154,10 @@ package struct CompanyCard: Equatable, Sendable, Identifiable {
     /// In `Tone.error`: the vendors a Replace asks to log in again.
     package let problemLine: String?
     package let actions: [Action]
-    /// The vendors **Connect the rest** opens unticked: the Re-login ones (their own button) and the
-    /// ones that refused the client the bundle still carries (the same sign-in would be refused again).
-    package let connectRestUnticked: [CompanyVendor]
+    /// The vendors **Connect the rest** and **Connect all** open unticked: the Re-login ones (their own
+    /// button) and the ones that refused the client the bundle still carries (the same sign-in would be
+    /// refused again). When only such vendors are missing, the card offers neither button.
+    package let connectUnticked: [CompanyVendor]
 }
 
 /// The Companies zone of the Connections overview (§4.1).
@@ -486,6 +487,8 @@ package enum CompanyConnectionsPresentation {
         // A vendor that refused the client the bundle still carries (ask #1987) stays Not connected, but
         // Connect the rest would only start the same refused sign-in: its row offers the new link instead.
         let refused = missing.filter { v in tied.contains { $0.vendor == v && refusesBundleClient($0, company) } }
+        // Connect all / Connect the rest only when it has something to start ticked.
+        let startable = missing.filter { !refused.contains($0) }
         let nothingYet = company.forced && connected.isEmpty
 
         let line = nothingYet ? "Set up by your organization · nothing connected yet"
@@ -496,11 +499,11 @@ package enum CompanyConnectionsPresentation {
             : "\(changed.map(vendorName).joined(separator: ", ")): \(reloginChanged(company.name))"
         var actions: [CompanyCard.Action] = []
         if !changed.isEmpty { actions.append(.relogin(changed)) }
-        if !missing.isEmpty { actions.append(nothingYet ? .connectAll : .connectRest) }
+        if !startable.isEmpty { actions.append(nothingYet ? .connectAll : .connectRest) }
         actions.append(.invite)
         return CompanyCard(slug: company.slug, name: company.name, managed: company.forced, line: line,
                            missingLine: missingLine, problemLine: problemLine, actions: actions,
-                           connectRestUnticked: changed + refused)
+                           connectUnticked: changed + refused)
     }
 
     /// The managed company first, then by name.
@@ -636,12 +639,15 @@ package enum CompanyConnectionsPresentation {
     /// The row's §4.3 status, or nil for today's line. `purgeLease` is the
     /// day PURGE-01's lease would delete the account, set only while it
     /// counts (purge on, nothing scheduled yet); `stoppedByPolicy` is the
-    /// row of a locked group (`AccountGroup.Kind.lockKey`).
+    /// row of a locked group (`AccountGroup.Kind.lockKey`), and wins over
+    /// everything else; `ownGoogleProject` is `isOwnGoogleProject` for the row
+    /// (an untied row on a legacy credentials file is known only to the caller).
     package static func rowStatus(
         _ a: AccountRef,
         purgeLease: Date?,
         companies: [CompanyRef],
         stoppedByPolicy: Bool = false,
+        ownGoogleProject: Bool = false,
         zone: TimeZone = .current
     ) -> RowStatus? {
         // A removed or purged row keeps today's line: its data is not kept.
@@ -652,13 +658,15 @@ package enum CompanyConnectionsPresentation {
             return RowStatus(text: pdrScopeMissing, tone: .secondary, action: .relogin)
         }
         guard a.status == "error" else { return nil }
+        let company = companies.first { !a.companySlug.isEmpty && $0.slug == a.companySlug }
+        // The person's own Google project (a personal bundle, or untied on a legacy credentials file, which a
+        // refusal marks unknown_client): no company link can fix it, its own page signs in again.
+        let ownProject = a.vendor == .google && (company?.personal == true || (a.companySlug.isEmpty && ownGoogleProject))
+        if ownProject, [codeChangedApp, codeInvalidClient, codeUnknownClient].contains(a.error) {
+            return RowStatus(text: reloginOwnProject, tone: .error, action: .useOwnGoogle)
+        }
         switch a.error {
         case codeChangedApp, codeInvalidClient:
-            let company = companies.first { !a.companySlug.isEmpty && $0.slug == a.companySlug }
-            // The person's own Google project: no company link can fix it, its own page signs in again.
-            if company?.personal == true {
-                return RowStatus(text: reloginOwnProject, tone: .error, action: .useOwnGoogle)
-            }
             if let company, reloginThroughBundle(a, company) {
                 return RowStatus(text: reloginChanged(company.name), tone: .error, action: .relogin)
             }
@@ -673,17 +681,17 @@ package enum CompanyConnectionsPresentation {
         }
     }
 
+    /// A tied row in error whose vendor refused the client the stored bundle still carries (or one Watchtower
+    /// cannot compare): Re-login, Connect the rest and Connect all would only start the same refused sign-in.
+    static func refusesBundleClient(_ a: AccountRef, _ company: CompanyRef) -> Bool {
+        a.status == "error" && a.error == codeInvalidClient && !reloginThroughBundle(a, company)
+    }
+
     /// The row's and the card's one Re-login rule: a tied row in error signs in again through its company's
     /// stored bundle when the bundle still has the vendor and either the app changed (a Replace) or the vendor
     /// refused a client the bundle visibly no longer carries. A refused client the bundle may still carry would
     /// only be refused again, so the new link is the way (ask #1987): a row or bundle with no client to compare
     /// (Atlassian, Linear and Microsoft rows keep none) is not a new client.
-    /// A tied row in error whose vendor refused the client the stored bundle still carries (or one Watchtower
-    /// cannot compare): Re-login and Connect the rest would only start the same refused sign-in.
-    static func refusesBundleClient(_ a: AccountRef, _ company: CompanyRef) -> Bool {
-        a.status == "error" && a.error == codeInvalidClient && !reloginThroughBundle(a, company)
-    }
-
     static func reloginThroughBundle(_ a: AccountRef, _ company: CompanyRef) -> Bool {
         guard a.status == "error", company.vendors[a.vendor] != nil else { return false }
         switch a.error {

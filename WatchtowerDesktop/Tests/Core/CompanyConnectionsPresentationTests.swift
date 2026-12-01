@@ -258,7 +258,42 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         let card = zone(companies: [company], accounts: [slackOld, googleSame]).body.cards[0]
         XCTAssertEqual(card.actions, [.relogin([.slack]), .connectRest, .invite])
         XCTAssertEqual(card.missingLine, "Not connected: Gmail and Calendar, Linear")
-        XCTAssertEqual(card.connectRestUnticked, [.slack, .google])
+        XCTAssertEqual(card.connectUnticked, [.slack, .google])
+    }
+
+    /// The managed card with nothing connected: Connect all follows the same untick rule, and is not
+    /// offered when the only missing vendors refused the client the bundle still carries.
+    func testConnectAllUnticksRefusedVendorsAndHidesWhenNothingStarts() {
+        let googleSame = AccountRef(vendor: .google, accountID: 2, label: "y", companySlug: "acme", status: "error",
+                                    error: "invalid_client", clientID: "g-new.apps")
+        let both = CompanyRef(slug: "acme", name: "Acme", forced: true, vendors: [.slack: "", .google: "example.com"],
+                              clients: [.google: "g-new.apps"])
+        let card = zone(companies: [both], accounts: [googleSame]).body.cards[0]
+        XCTAssertEqual(card.line, "Set up by your organization · nothing connected yet")
+        XCTAssertEqual(card.actions, [.connectAll, .invite])
+        XCTAssertEqual(card.connectUnticked, [.google])
+
+        let googleOnly = CompanyRef(slug: "acme", name: "Acme", forced: true, vendors: [.google: "example.com"],
+                                    clients: [.google: "g-new.apps"])
+        XCTAssertEqual(zone(companies: [googleOnly], accounts: [googleSame]).body.cards[0].actions, [.invite])
+    }
+
+    /// An untied Google row on a legacy own-project credentials file (Go's `own_project`) that Google
+    /// refused offers the own project too; the policy lock still wins.
+    func testUntiedOwnProjectRowOffersTheOwnProject() {
+        let row = AccountRef(vendor: .google, accountID: 4, label: "me@example.com", companySlug: "", status: "error",
+                             error: "invalid_client", clientID: "g-own.apps")
+        XCTAssertEqual(Pres.rowStatus(row, purgeLease: nil, companies: [], ownGoogleProject: true)?.action, .useOwnGoogle)
+        XCTAssertEqual(Pres.rowStatus(row, purgeLease: nil, companies: [])?.action, .pasteCode,
+                       "an untied row that is not an own project keeps the company link")
+        // An untied row's refusal is recorded as unknown_client (MarkAccountClientRejected): the same rule.
+        let unknown = AccountRef(vendor: .google, accountID: 4, label: "me@example.com", companySlug: "",
+                                 status: "error", error: "unknown_client", clientID: "g-own.apps")
+        XCTAssertEqual(Pres.rowStatus(unknown, purgeLease: nil, companies: [], ownGoogleProject: true),
+                       RowStatus(text: Pres.reloginOwnProject, tone: .error, action: .useOwnGoogle))
+        XCTAssertEqual(Pres.rowStatus(unknown, purgeLease: nil, companies: [])?.action, .pasteCode)
+        XCTAssertEqual(Pres.rowStatus(row, purgeLease: nil, companies: [], stoppedByPolicy: true, ownGoogleProject: true),
+                       RowStatus(text: Pres.stoppedByPolicyLine, tone: .gray, action: nil))
     }
 
     func testCardCountsAnInvalidClientRowAsReloginLikeTheRow() {
@@ -292,9 +327,9 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         let sameCard = zone(companies: [company], accounts: [ok, same]).body.cards[0]
         XCTAssertNil(sameCard.problemLine)
         XCTAssertEqual(sameCard.missingLine, "Not connected: Gmail and Calendar")
-        XCTAssertEqual(sameCard.actions, [.connectRest, .invite])
+        XCTAssertEqual(sameCard.actions, [.invite], "only a refused vendor is missing: nothing to start ticked")
         // Counted as not connected, but Connect the rest leaves it unticked: the same login is refused again.
-        XCTAssertEqual(sameCard.connectRestUnticked, [.google])
+        XCTAssertEqual(sameCard.connectUnticked, [.google])
 
         // A new client in the stored bundle: Re-login through it, on the row and the card.
         let old = refused(.google, client: "g-old.apps")
@@ -304,7 +339,7 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertEqual(newCard.problemLine, "Google: Re-login needed — Acme changed its app")
         XCTAssertNil(newCard.missingLine)
         XCTAssertEqual(newCard.actions, [.relogin([.google]), .invite])
-        XCTAssertEqual(newCard.connectRestUnticked, [.google])
+        XCTAssertEqual(newCard.connectUnticked, [.google])
 
         // Slack's row records its client too: the same rule.
         let slackSame = refused(.slack, client: "000.new")
@@ -323,8 +358,8 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         let atlCard = zone(companies: [atl], accounts: [atlRow]).body.cards[0]
         XCTAssertNil(atlCard.problemLine)
         XCTAssertEqual(atlCard.missingLine, "Not connected: Jira and Confluence")
-        XCTAssertEqual(atlCard.actions, [.connectRest, .invite])
-        XCTAssertEqual(atlCard.connectRestUnticked, [.atlassian])
+        XCTAssertEqual(atlCard.actions, [.invite])
+        XCTAssertEqual(atlCard.connectUnticked, [.atlassian])
         let noClients = CompanyRef(slug: "acme", name: "Acme", vendors: company.vendors)
         XCTAssertEqual(Pres.rowStatus(old, purgeLease: nil, companies: [noClients])?.action, .pasteCode)
 

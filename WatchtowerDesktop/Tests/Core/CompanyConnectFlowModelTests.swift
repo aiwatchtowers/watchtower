@@ -655,6 +655,15 @@ final class CompanyConnectFlowModelTests: XCTestCase {
         XCTAssertEqual(rig.sent, [#"{"cmd":"company_connect","flow":"chain-1","slug":"acme","vendors":["slack"]}"#])
     }
 
+    /// Connect all follows the same rule: a vendor the card hands over as unticked does not start.
+    func testConnectAllLeavesUntickedVendorsUnticked() async {
+        let rig = await makeRig()
+        rig.fake.enqueue(inspect(state: "same", vendors: ["slack", "google"], connected: [], forced: true))
+        await rig.model.connectAll(slug: "acme", unticked: [.google])
+        XCTAssertEqual(rig.model.variant, .mdm)
+        XCTAssertEqual(rig.model.rows.filter(\.ticked).map(\.vendor), [.slack])
+    }
+
     /// A4: Connect the rest opens the confirm's same-bundle variant.
     func testConnectRestOpensTheSameBundleConfirm() async {
         let rig = await makeRig()
