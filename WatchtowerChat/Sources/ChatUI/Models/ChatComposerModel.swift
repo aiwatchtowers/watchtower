@@ -444,6 +444,9 @@ public final class ChatComposerModel {
         // Unanswered (or the screen stopped before an answer): the engine may have taken it, so it keeps its key.
         if echo == nil || Self.isUnreachable(echo) {
             unsent.clientKey = clientKey
+        } else if case .refused? = echo {
+            // Refused for its own reason: the engine did not take it, so a Send of it is a new message.
+            unsent.clientKey = nil
         }
         if hasLeft {
             // Left meanwhile: nothing more goes from here; an unsent message goes to the shell's kept draft.
@@ -470,7 +473,7 @@ public final class ChatComposerModel {
             notice = ChatConversationModel.refusalLine(code: code, message: message)
         case let .refused(code, message)?:
             returnQueueToField()
-            restore([head])
+            restore([unsent])
             notice = ChatConversationModel.refusalLine(code: code, message: message)
         case nil:
             returnQueueToField()

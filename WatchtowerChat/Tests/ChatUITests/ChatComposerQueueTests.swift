@@ -508,6 +508,25 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(turnRequests().map(\.text), ["A"])
     }
 
+    /// A keyed queued message that the engine then refuses for its own reason was not taken: it comes back without
+    /// its old key, so the next Send is a new message.
+    func testARefusedKeyedQueuedSendDropsItsKey() async {
+        startTurn()
+        await queue("Only")
+        client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
+        endTurn()
+        await until(turnRequests().count == 1 && composer.queued.first?.isSending == false, "unanswered")
+        client.respond { _ in .refused(code: "invalid", message: "No.") }
+        endTurn()
+        await until(composer.draft == "Only", "refused: back in the field")
+        client.respond { _ in Self.started(6) }
+        await composer.send()
+        let keys = turnRequests().map(\.clientKey)
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(keys[0], keys[1], "the retry repeated the key")
+        XCTAssertNotEqual(keys[2], keys[0], "after a refusal the Send is a new message")
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {
