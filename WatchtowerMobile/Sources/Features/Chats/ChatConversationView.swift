@@ -97,7 +97,12 @@ struct ChatConversationView: View {
             if let new { env.navigation.screenAppeared(new) }
         }
         .onAppear { if let alertScreen { env.navigation.screenAppeared(alertScreen) } }
-        .onDisappear { if let alertScreen { env.navigation.screenDisappeared(alertScreen) } }
+        .onDisappear {
+            if let alertScreen { env.navigation.screenDisappeared(alertScreen) }
+            // Messages queued behind a running answer go back into the kept draft when the screen goes away.
+            composer.returnQueueToField()
+            keepDraft()
+        }
     }
 
     private var title: String {

@@ -19,6 +19,10 @@ struct HelpChatPanel: View {
                 ChatStateLineView(content: line) { chatVM.conversation.performStateAction() }
                     .padding(.horizontal, Spacing.medium)
             }
+            if !chatVM.composer.queued.isEmpty {
+                QueuedMessagesView(messages: chatVM.composer.queued, onEdit: { chatVM.composer.editQueued($0) },
+                                   onRemove: { chatVM.composer.removeQueued($0) })
+            }
             ChatComposerBar(input: ChatComposerField(
                 text: Binding(get: { chatVM.composer.draft }, set: { chatVM.composer.draft = $0 }),
                 isStreaming: chatVM.isBusy,
@@ -26,7 +30,9 @@ struct HelpChatPanel: View {
                     placeholder: "Ask how Watchtower works…",
                     maxHeight: 120,
                     autoFocus: true,
-                    sendBlocked: chatVM.conversation.reachability != .connected || chatVM.conversation.isGone
+                    // Sent while the assistant answers, a message queues behind the turn (`ChatComposerModel`).
+                    sendBlocked: !chatVM.composer.canSend,
+                    sendWhileStreaming: true
                 ),
                 onSend: send,
                 onStop: chatVM.conversation.canStop ? { chatVM.stop() } : nil,

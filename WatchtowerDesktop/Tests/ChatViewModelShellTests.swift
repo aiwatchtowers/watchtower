@@ -182,6 +182,27 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.composer.draft, "for four")
     }
 
+    /// A message sent while the answer runs queues (nothing goes to the engine); leaving the chat puts it back into
+    /// that chat's kept draft, never into the next chat.
+    func testAQueuedMessageGoesBackToItsChatsDraftWhenTheChatIsLeft() async {
+        vm.select(conversationID: 4)
+        vm.conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
+            messages: []
+        )))
+        vm.composer.draft = "and then?"
+        await vm.sendDraft()
+        XCTAssertTrue(client.turns.isEmpty, "queued, not sent")
+        XCTAssertEqual(vm.composer.queued.map(\.preview), ["and then?"])
+        vm.composer.draft = "typed"
+        vm.select(conversationID: 5)
+        XCTAssertEqual(vm.composer.draft, "")
+        XCTAssertTrue(vm.composer.queued.isEmpty)
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and then?\n\ntyped")
+        XCTAssertTrue(client.turns.isEmpty)
+    }
+
     /// The feed caps a reply's text at 40 000 characters; the Mac shows the whole stored answer.
     func testACutReplyShowsItsWholeText() async throws {
         let whole = String(repeating: "x", count: 41_000)

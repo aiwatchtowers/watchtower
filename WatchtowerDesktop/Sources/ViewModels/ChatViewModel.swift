@@ -724,6 +724,8 @@ final class ChatViewModel {
 
     /// Puts `id` (nil: the landing) on screen with its own models; the left chat's draft is kept for it.
     private func show(_ id: Int64?) {
+        // Messages queued behind the left chat's running turn go back into its kept draft, never into this chat.
+        composer.returnQueueToField()
         if let old = conversationID {
             drafts[old] = composer.draft
         } else {
