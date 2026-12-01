@@ -70,6 +70,19 @@ const (
 	CodeWorkDirUnsafe = "workdir_unsafe"
 )
 
+// Reasons a composed Tune turn (`ai query --persist --compose
+// inbox_tuning`) gives on CodeInternal before it starts, writing nothing.
+// No new code: a client reads them as it reads quota_exhausted on
+// rate_limit.
+const (
+	// ReasonConversationBusy: another process's turn holds the
+	// conversation's turn lock (chat_turns/<conversation>.lock); retryable.
+	ReasonConversationBusy = "conversation_busy"
+	// ReasonTurnExists: a row with the turn's id is already in the
+	// conversation (a replacement hub's second child for one client key).
+	ReasonTurnExists = "turn_exists"
+)
+
 // Commands read from stdin.
 const (
 	CommandTurn   = "turn"

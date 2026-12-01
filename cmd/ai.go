@@ -201,6 +201,8 @@ func init() {
 		"run, like --read-folder, in the folder diff review round N was taken from; exit 2 if it is no such round")
 	aiQueryCmd.Flags().BoolVar(&aiFlagPersist, "persist", false,
 		"save the turn's rows here (an embedded chat): needs --events v2, --conversation and --turn; owner_text rides --prompt-stdin")
+	aiQueryCmd.Flags().StringVar(&aiFlagCompose, "compose", "",
+		"build the turn's prompts from the database (inbox_tuning only, with --persist): stdin's prompt is the owner's text, and no system_prompt")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
 		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, tuning.chat, inbox_tune.chat); exit 2 on any other value")
 }
@@ -341,9 +343,17 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, err.Error())
 		return nil
 	}
+	if err := checkQueryCompose(); err != nil {
+		emitError(enc, err.Error())
+		return nil
+	}
 	prompt, systemPrompt, err := queryInput(args, os.Stdin)
 	if err != nil {
 		emitError(enc, err.Error())
+		return nil
+	}
+	if aiFlagCompose != "" && systemPrompt != "" {
+		emitError(enc, "--compose builds the system prompt: send none")
 		return nil
 	}
 
@@ -388,7 +398,20 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if aiFlagOwnerInstructions && systemPrompt != "" {
+	// A composed turn's prompts are Go's, and compose appends the owner's
+	// instructions itself (once). Its turn lock is held to the process's
+	// end, after the persisted turn's final write (defers run in reverse).
+	if aiFlagCompose != "" {
+		composed, err := beginCompose(dbPath, prompt)
+		if err != nil {
+			emitComposeError(enc, err)
+			return nil
+		}
+		defer composed.release()
+		systemPrompt, prompt = composed.system, composed.prompt
+	}
+
+	if aiFlagOwnerInstructions && systemPrompt != "" && aiFlagCompose == "" {
 		database, err := db.Open(dbPath)
 		if err != nil {
 			emitError(enc, fmt.Sprintf("--owner-instructions: opening the database: %v", err))

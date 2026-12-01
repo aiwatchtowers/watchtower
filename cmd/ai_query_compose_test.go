@@ -1,0 +1,616 @@
+package cmd
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/inboxtune"
+	"watchtower/internal/instructions"
+	"watchtower/internal/policy/policytest"
+)
+
+// composeLockWaitEnv sets a CLI subprocess's composeLockWait (TestMain).
+const composeLockWaitEnv = "WATCHTOWER_TEST_COMPOSE_LOCK_WAIT"
+
+// composeEnv is a workspace with one Inbox Tune chat (folder 3) and a
+// claude stub that saves the system prompt and the prompt it got
+// (capture/system.txt, capture/prompt.txt). With a release FIFO the stub
+// waits for one line on it before it answers.
+type composeEnv struct {
+	dir, dbPath, cfg, capture string
+	d                         *db.DB
+	conv                      int64
+	release                   *os.File // the FIFO's test end; nil = the stub answers at once
+}
+
+func newComposeEnv(t *testing.T, blocking bool) *composeEnv {
+	t.Helper()
+	policytest.Set(t, nil)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(composeLockWaitEnv, "0s")
+	e := &composeEnv{dir: t.TempDir()}
+	e.dbPath = filepath.Join(e.dir, "wt.db")
+	e.capture = filepath.Join(e.dir, "capture")
+	require.NoError(t, os.MkdirAll(e.capture, 0o700))
+	d, err := db.Open(e.dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	e.d = d
+	e.conv = e.newChat(t, "inbox_tuning", "3")
+	fifo := ""
+	if blocking {
+		fifo = filepath.Join(e.dir, "release")
+		require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+		// O_RDWR never blocks on a FIFO, and the open end keeps a written
+		// line until the stub reads it.
+		e.release, err = os.OpenFile(fifo, os.O_RDWR, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = e.release.Close() })
+	}
+	e.cfg = filepath.Join(e.dir, "config.yaml")
+	require.NoError(t, os.WriteFile(e.cfg, fmt.Appendf(nil, `active_workspace: test-ws
+workspaces:
+  test-ws:
+    slack_token: "xoxp-test-token"
+claude_path: %q
+ai:
+  provider: claude
+`, composeClaudeStub(t, e.capture, fifo)), 0o600))
+	return e
+}
+
+// composeClaudeStub is v2ClaudeStub's answer, after it saved what it got.
+func composeClaudeStub(t *testing.T, capture, fifo string) string {
+	t.Helper()
+	jsonl := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		`{"type":"assistant","message":{"model":"claude-x","content":[{"type":"text","text":"Found it."}]}}`,
+		`{"type":"result","subtype":"success","result":"Found it.","session_id":"s","usage":{"input_tokens":40,"output_tokens":7}}`,
+	}, "\n")
+	wait := ""
+	if fifo != "" {
+		wait = fmt.Sprintf("read _go < %q\n", fifo)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--system-prompt-file" ]; then cat "$2" > %[1]q/system.txt; fi
+  shift
+done
+cat > %[1]q/prompt.txt
+%[2]scat <<'__EOF__'
+%[3]s
+__EOF__
+`, capture, wait, jsonl)
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	return path
+}
+
+func (e *composeEnv) newChat(t *testing.T, contextType, contextID string) int64 {
+	t.Helper()
+	res, err := e.d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, ?, 1, 1)`, contextType, contextID)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+func (e *composeEnv) args(conv int64, turn string, extra ...string) []string {
+	return append([]string{"ai", "query", "--config", e.cfg, "--db-path", e.dbPath, "--events", "v2", "--prompt-stdin",
+		"--persist", "--conversation", fmt.Sprint(conv), "--turn", turn, "--compose", "inbox_tuning"}, extra...)
+}
+
+func (e *composeEnv) captured(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(e.capture, name))
+	require.NoError(t, err)
+	return string(b)
+}
+
+// query is the --prompt-stdin object; ownerText nil = a Retry.
+func query(t *testing.T, prompt string, ownerText *string, systemPrompt string) []byte {
+	t.Helper()
+	q := map[string]any{"prompt": prompt}
+	if ownerText != nil {
+		q["owner_text"] = *ownerText
+	}
+	if systemPrompt != "" {
+		q["system_prompt"] = systemPrompt
+	}
+	b, err := json.Marshal(q)
+	require.NoError(t, err)
+	return b
+}
+
+// runQuery runs `ai query` to its end and returns its events.
+func runQuery(t *testing.T, stdin []byte, args ...string) []chat.Event {
+	t.Helper()
+	p := startCLI(t, args...)
+	_, err := p.stdin.Write(stdin)
+	require.NoError(t, err)
+	require.NoError(t, p.stdin.Close())
+	var evs []chat.Event
+	for line := range p.lines {
+		var e chat.Event
+		require.NoError(t, json.Unmarshal([]byte(line), &e), line)
+		evs = append(evs, e)
+	}
+	_ = p.wait()
+	return evs
+}
+
+func eventTypes(evs []chat.Event) []string {
+	var out []string
+	for _, e := range evs {
+		out = append(out, e.Type)
+	}
+	return out
+}
+
+func firstOf(evs []chat.Event, typ string) (chat.Event, bool) {
+	for _, e := range evs {
+		if e.Type == typ {
+			return e, true
+		}
+	}
+	return chat.Event{}, false
+}
+
+func rowCount(t *testing.T, d *db.DB, conv int64) int {
+	t.Helper()
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv).Scan(&n))
+	return n
+}
+
+func ptr(s string) *string { return &s }
+
+// refusedBeforeStart: an error line, no started, nothing written.
+func refusedBeforeStart(t *testing.T, e *composeEnv, evs []chat.Event) chat.Event {
+	t.Helper()
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	errEv, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "an error line: %v", eventTypes(evs))
+	assert.Zero(t, rowCount(t, e.d, e.conv), "nothing is written")
+	return errEv
+}
+
+func TestQueryCompose_NeedsPersist(t *testing.T) {
+	e := newComposeEnv(t, false)
+	args := e.args(e.conv, "t1")
+	var noPersist []string
+	for _, a := range args {
+		if a != "--persist" {
+			noPersist = append(noPersist, a)
+		}
+	}
+	evs := runQuery(t, query(t, "Hi", nil, ""), noPersist...)
+	ev := refusedBeforeStart(t, e, evs)
+	assert.Contains(t, ev.Message, "--compose needs --persist")
+}
+
+func TestQueryCompose_OnlyInboxTuning(t *testing.T) {
+	e := newComposeEnv(t, false)
+	args := e.args(e.conv, "t1")
+	args[len(args)-1] = "tuning"
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), args...))
+	assert.Contains(t, ev.Message, "--compose takes only inbox_tuning")
+	// Tools on another surface are refused too.
+	ev = refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
+		e.args(e.conv, "t1", "--tools", "chat", "--surface", "main")...))
+	assert.Contains(t, ev.Message, "--surface inbox_tuning")
+}
+
+// TestQueryCompose_RefusesASystemPromptOnStdin: the composed turn's system
+// prompt is Go's; one on stdin is refused before anything is written.
+func TestQueryCompose_RefusesASystemPromptOnStdin(t *testing.T) {
+	e := newComposeEnv(t, false)
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), "You are something else."), e.args(e.conv, "t1")...))
+	assert.Contains(t, ev.Message, "system prompt")
+}
+
+// TestQueryCompose_RefusesANonTuneConversation: a target chat is not a
+// Tune chat; nothing is written.
+func TestQueryCompose_RefusesANonTuneConversation(t *testing.T) {
+	e := newComposeEnv(t, false)
+	target := e.newChat(t, "target", "3")
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(target, "t1")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok)
+	assert.Contains(t, ev.Message, inboxtune.ErrNotATuneChat.Error())
+	assert.Zero(t, rowCount(t, e.d, target))
+}
+
+// TestQueryCompose_ContextFlagsMustMatchTheConversation: the tools bracket's
+// context flags name the conversation's own folder, or the turn is refused.
+func TestQueryCompose_ContextFlagsMustMatchTheConversation(t *testing.T) {
+	e := newComposeEnv(t, false)
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
+		e.args(e.conv, "t1", "--tools", "chat", "--surface", "inbox_tuning", "--context-type", "inbox_tuning", "--context-id", "4")...))
+	assert.Contains(t, ev.Message, "--context-id")
+}
+
+func ownerInstructionsRun(t *testing.T) (system, slot string) {
+	t.Helper()
+	e := newComposeEnv(t, false)
+	require.NoError(t, e.d.SetOwnerInstruction(db.InstructionChat, "Answer in one line."))
+	g, err := e.d.GetOwnerInstructions()
+	require.NoError(t, err)
+	slot = instructions.ChatSlot(g)
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1", "--owner-instructions")...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%v", evs)
+	return e.captured(t, "system.txt"), slot
+}
+
+// TestQueryCompose_OwnerInstructionsReachTheSystemPrompt: compose applies
+// --owner-instructions itself (workbench.md, ask #522): the generic step
+// runs only for a stdin system prompt, which compose forbids.
+func TestQueryCompose_OwnerInstructionsReachTheSystemPrompt(t *testing.T) {
+	system, slot := ownerInstructionsRun(t)
+	assert.True(t, strings.HasPrefix(system, inboxtune.SystemPrompt(false)), "the draft-only Tune prompt (no --tools)")
+	assert.Contains(t, system, slot)
+}
+
+// TestQueryCompose_OwnerInstructionsAppearOnce: the generic step is skipped
+// under --compose, so the slot is appended once.
+func TestQueryCompose_OwnerInstructionsAppearOnce(t *testing.T) {
+	system, slot := ownerInstructionsRun(t)
+	assert.Equal(t, 1, strings.Count(system, "Answer in one line."), system)
+	assert.Equal(t, inboxtune.SystemPrompt(false)+"\n\n"+slot, system)
+}
+
+// TestQueryCompose_RetryWritesNoOwnerRow: a Retry (no owner_text) writes
+// only its reply; the retried message is the turn's text, not replayed.
+func TestQueryCompose_RetryWritesNoOwnerRow(t *testing.T) {
+	e := newComposeEnv(t, false)
+	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status)
+		VALUES (?, 'user', 'Hi', 1, 't0', 'complete'), (?, 'assistant', 'Hello', 2, 't0', 'complete'),
+		       (?, 'user', 'Quieter?', 3, 't1', 'complete'), (?, 'assistant', '', 4, 't1', 'error')`, e.conv, e.conv, e.conv, e.conv)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "Quieter?", nil, ""), e.args(e.conv, "t2")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%v", evs)
+	assert.Zero(t, started.OwnerMessageID)
+	rows := persistedRows(t, e.d, e.conv)
+	require.Len(t, rows, 5)
+	assert.Equal(t, []string{"assistant", "t2", "complete"}, []string{rows[4].Role, rows[4].TurnID, rows[4].Status})
+	prompt := e.captured(t, "prompt.txt")
+	assert.True(t, strings.HasSuffix(strings.TrimSpace(prompt), "Quieter?"), prompt)
+	assert.Contains(t, prompt, "Owner: Hi")
+	assert.NotContains(t, prompt, "Owner: Quieter?")
+	assert.Contains(t, prompt, "=== INBOX ===\nOpen folder: 3")
+}
+
+// TestQueryCompose_ExistingTurnIdWritesNothing: a row with the turn's id
+// already in the conversation (a replacement hub's second child for one
+// key) → an error line with reason turn_exists, nothing written.
+func TestQueryCompose_ExistingTurnIdWritesNothing(t *testing.T) {
+	e := newComposeEnv(t, false)
+	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'Hi', 1, 'hub-k')`, e.conv)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "hub-k")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok)
+	assert.Equal(t, chat.CodeInternal, ev.Code)
+	assert.Equal(t, chat.ReasonTurnExists, ev.Reason)
+	assert.Equal(t, 1, rowCount(t, e.d, e.conv), "nothing written")
+}
+
+// TestQueryCompose_RememberWritesTheLineOnce: the composed child runs the
+// remember line in-process, once, and records its outcome with the line.
+func TestQueryCompose_RememberWritesTheLineOnce(t *testing.T) {
+	e := newComposeEnv(t, false)
+	text := "remember: Keep cards short"
+	evs := runQuery(t, query(t, text, ptr(text), ""), e.args(e.conv, "t1")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%v", evs)
+	g, err := e.d.GetOwnerInstructions()
+	require.NoError(t, err)
+	assert.Equal(t, "Keep cards short", g.Chat)
+	var lineID int64
+	var n int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*), MAX(id) FROM instruction_chat_lines WHERE message_id = ?`, started.OwnerMessageID).Scan(&n, &lineID))
+	assert.Equal(t, 1, n)
+	outcome, recorded := readOutcome(t, e.d, started.OwnerMessageID)
+	assert.Equal(t, "added", outcome)
+	assert.Equal(t, lineID, recorded)
+}
+
+func readOutcome(t *testing.T, d *db.DB, messageID int64) (string, int64) {
+	t.Helper()
+	var outcome string
+	var line sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT outcome, line_id FROM instruction_chat_outcomes WHERE message_id = ?`, messageID).Scan(&outcome, &line))
+	return outcome, line.Int64
+}
+
+// ownerRow writes an owner row of conv.
+func ownerRow(t *testing.T, d *db.DB, conv int64, text string) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, 1, 'tx')`, conv, text)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// TestQueryCompose_RememberRecordsEveryOutcome: added with its line id,
+// already_present, too_long with a full store, and empty are each recorded
+// by owner message; a message without the prefix records nothing.
+func TestQueryCompose_RememberRecordsEveryOutcome(t *testing.T) {
+	d := db.OpenTestDB(t)
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	store := chatstore.New(d, db.ChatLeaseDesktop, "")
+
+	added := ownerRow(t, d, conv, "remember: Keep cards short")
+	rememberComposed(store, d, conv, added, "remember: Keep cards short")
+	outcome, line := readOutcome(t, d, added)
+	assert.Equal(t, "added", outcome)
+	assert.NotZero(t, line)
+
+	again := ownerRow(t, d, conv, "remember: Keep cards short")
+	rememberComposed(store, d, conv, again, "remember: Keep cards short")
+	outcome, line = readOutcome(t, d, again)
+	assert.Equal(t, "already_present", outcome)
+	assert.Zero(t, line)
+
+	require.NoError(t, d.SetOwnerInstruction(db.InstructionChat, strings.Repeat("x", instructions.MaxRunes)))
+	full := ownerRow(t, d, conv, "remember: One more")
+	rememberComposed(store, d, conv, full, "remember: One more")
+	outcome, _ = readOutcome(t, d, full)
+	assert.Equal(t, "too_long", outcome)
+
+	empty := ownerRow(t, d, conv, "remember:")
+	rememberComposed(store, d, conv, empty, "remember:")
+	outcome, _ = readOutcome(t, d, empty)
+	assert.Equal(t, "empty", outcome)
+
+	plain := ownerRow(t, d, conv, "Make it quieter")
+	rememberComposed(store, d, conv, plain, "Make it quieter")
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM instruction_chat_outcomes WHERE message_id = ?`, plain).Scan(&n))
+	assert.Zero(t, n, "no prefix, no outcome")
+}
+
+// TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat: in a Tune chat
+// marked Live Slack the owner's own words are still remembered verbatim
+// (LiveSlackOwnerLineOK; its negative case is TestLIVE01_LiveSlackOwnerLineOK).
+func TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat(t *testing.T) {
+	d := db.OpenTestDB(t)
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	_, err := d.Exec(`UPDATE chat_conversations SET live_slack_since = 1 WHERE id = ?`, conv)
+	require.NoError(t, err)
+	text := "remember:   Use   bullet points"
+	id := ownerRow(t, d, conv, text)
+	rememberComposed(chatstore.New(d, db.ChatLeaseDesktop, ""), d, conv, id, text)
+	outcome, line := readOutcome(t, d, id)
+	assert.Equal(t, "added", outcome)
+	assert.NotZero(t, line)
+}
+
+// startedProbe is a writer that, at the started line, reads the owner
+// message's recorded remember outcome.
+type startedProbe struct {
+	t       *testing.T
+	d       *db.DB
+	outcome string
+	seen    bool
+	buf     bytes.Buffer
+}
+
+func (p *startedProbe) Write(b []byte) (int, error) {
+	p.buf.Write(b)
+	var ev chat.Event
+	if json.Unmarshal(bytes.TrimSpace(b), &ev) == nil && ev.Type == chat.EventStarted {
+		p.seen = true
+		_ = p.d.QueryRow(`SELECT outcome FROM instruction_chat_outcomes WHERE message_id = ?`, ev.OwnerMessageID).Scan(&p.outcome)
+	}
+	return len(b), nil
+}
+
+// TestQueryCompose_RememberOutcomeBeforeStarted: the outcome is on disk
+// when started is written, so a client reading it at started finds it.
+func TestQueryCompose_RememberOutcomeBeforeStarted(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wt.db")
+	d, err := db.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	text := "remember: Keep cards short"
+	saved := []any{aiFlagConversation, aiFlagTurn, aiQueryOwnerText, aiFlagCompose}
+	t.Cleanup(func() {
+		aiFlagConversation, aiFlagTurn = saved[0].(int64), saved[1].(string)
+		aiQueryOwnerText, aiFlagCompose = saved[2].(*string), saved[3].(string)
+	})
+	aiFlagConversation, aiFlagTurn, aiQueryOwnerText, aiFlagCompose = conv, "t1", &text, inboxtune.ContextType
+	probe := &startedProbe{t: t, d: d}
+	q, err := beginQueryPersist(context.Background(), &config.Config{}, dbPath, probe)
+	require.NoError(t, err)
+	q.close()
+	require.True(t, probe.seen, probe.buf.String())
+	assert.Equal(t, "added", probe.outcome, "recorded before started")
+}
+
+// holdTurnLock takes conv's turn lock in this process, as another turn
+// would.
+func holdTurnLock(t *testing.T, e *composeEnv, conv int64) {
+	t.Helper()
+	path := chatstore.TurnLockPath(e.dir, conv)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	unlock, err := fsutil.LockFile(context.Background(), path)
+	require.NoError(t, err)
+	t.Cleanup(unlock)
+}
+
+// TestQueryCompose_SecondTurnInOneConversationIsBusy: with the turn lock
+// held (and no wait), the turn answers reason conversation_busy on code
+// internal, retryable, before started, and writes nothing.
+func TestQueryCompose_SecondTurnInOneConversationIsBusy(t *testing.T) {
+	e := newComposeEnv(t, false)
+	holdTurnLock(t, e, e.conv)
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1")...))
+	assert.Equal(t, chat.CodeInternal, ev.Code)
+	assert.Equal(t, chat.ReasonConversationBusy, ev.Reason)
+	assert.True(t, ev.Retryable)
+}
+
+// TestQueryCompose_OtherConversationsDoNotWait: one Tune chat's held lock
+// does not hold another's turn.
+func TestQueryCompose_OtherConversationsDoNotWait(t *testing.T) {
+	e := newComposeEnv(t, false)
+	holdTurnLock(t, e, e.conv)
+	other := e.newChat(t, "inbox_tuning", "4")
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(other, "t1")...)
+	assert.Contains(t, eventTypes(evs), chat.EventStarted)
+	done, ok := firstOf(evs, chat.EventTurnDone)
+	require.True(t, ok, "%v", eventTypes(evs))
+	assert.Equal(t, chat.StatusComplete, done.Status)
+}
+
+// rawCLI is a CLI subprocess whose stdout read end the test can close.
+type rawCLI struct {
+	cmd    *exec.Cmd
+	stdout *os.File
+	lines  *bufio.Scanner
+	stderr bytes.Buffer
+}
+
+func startRawCLI(t *testing.T, stdin []byte, args ...string) *rawCLI {
+	t.Helper()
+	c := exec.Command(os.Args[0], args...)
+	c.Env = append(os.Environ(), runCLIEnv+"=1", "GORACE=atexit_sleep_ms=0")
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Stdin = bytes.NewReader(stdin)
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	p := &rawCLI{cmd: c, stdout: r}
+	c.Stdout = w
+	c.Stderr = &p.stderr
+	require.NoError(t, c.Start())
+	_ = w.Close()
+	p.lines = bufio.NewScanner(r)
+	t.Cleanup(func() {
+		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) // the whole group, the stub included
+		_ = r.Close()
+		_ = c.Wait()
+	})
+	return p
+}
+
+// untilStarted reads lines until started and returns it.
+func (p *rawCLI) untilStarted(t *testing.T) chat.Event {
+	t.Helper()
+	for p.lines.Scan() {
+		var ev chat.Event
+		require.NoError(t, json.Unmarshal(p.lines.Bytes(), &ev))
+		if ev.Type == chat.EventStarted {
+			return ev
+		}
+		require.NotEqual(t, chat.EventError, ev.Type, "%+v", ev)
+	}
+	t.Fatalf("no started line; stderr: %s", p.stderr.String())
+	return chat.Event{}
+}
+
+func (e *composeEnv) releaseStub(t *testing.T) {
+	t.Helper()
+	_, err := e.release.WriteString("go\n")
+	require.NoError(t, err)
+}
+
+func replyStatus(t *testing.T, d *db.DB, id int64) string {
+	t.Helper()
+	var status string
+	require.NoError(t, d.QueryRow(`SELECT status FROM chat_messages WHERE id = ?`, id).Scan(&status))
+	return status
+}
+
+// TestQueryCompose_LockFreedWhenTheProcessDies: a composed child holds the
+// lock while it runs; killed with SIGKILL, the kernel frees it.
+func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
+	e := newComposeEnv(t, true)
+	p := startRawCLI(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1")...)
+	p.untilStarted(t)
+	lock := chatstore.TurnLockPath(e.dir, e.conv)
+	held, err := fsutil.ProbeLockFile(lock)
+	require.NoError(t, err)
+	assert.True(t, held, "running while the child lives")
+	require.NoError(t, syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL))
+	_ = p.cmd.Wait()
+	held, err = fsutil.ProbeLockFile(lock)
+	require.NoError(t, err)
+	assert.False(t, held, "freed by the child's death")
+}
+
+// TestQueryCompose_ClosedStdoutStillFinalizes: the reader gone under a live
+// composed child (the hub died), the child ignores SIGPIPE, streams to its
+// end, writes its final rows and exits; the lock frees.
+func TestQueryCompose_ClosedStdoutStillFinalizes(t *testing.T) {
+	e := newComposeEnv(t, true)
+	p := startRawCLI(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1")...)
+	started := p.untilStarted(t)
+	require.NoError(t, p.stdout.Close())
+	e.releaseStub(t)
+	require.NoError(t, p.cmd.Wait(), p.stderr.String())
+	assert.Equal(t, "complete", replyStatus(t, e.d, started.AssistantMessageID))
+	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(e.dir, e.conv))
+	require.NoError(t, err)
+	assert.False(t, held)
+}
+
+// TestQueryPersist_NonComposeTakesNoLock: another embedded surface's
+// --persist turn takes no turn lock (no chat_turns folder, no wait on one
+// held), and still dies on a closed stdout.
+func TestQueryPersist_NonComposeTakesNoLock(t *testing.T) {
+	e := newComposeEnv(t, true)
+	track := e.newChat(t, "track", "7")
+	args := e.args(track, "t1")
+	args = args[:len(args)-2] // no --compose
+	p := startRawCLI(t, query(t, "Hi", ptr("Hi"), ""), args...)
+	started := p.untilStarted(t)
+	assert.NoDirExists(t, filepath.Join(e.dir, chatstore.TurnLocksDirName), "no lock folder")
+	require.NoError(t, p.stdout.Close())
+	e.releaseStub(t)
+	err := p.cmd.Wait()
+	var exit *exec.ExitError
+	require.True(t, errors.As(err, &exit), "the child dies on its closed stdout: %v", err)
+	ws, ok := exit.Sys().(syscall.WaitStatus)
+	require.True(t, ok)
+	assert.True(t, ws.Signaled() && ws.Signal() == syscall.SIGPIPE, "killed by SIGPIPE: %v", ws)
+	assert.Equal(t, "partial", replyStatus(t, e.d, started.AssistantMessageID), "its end was never written")
+
+	// A held lock file of the same id is no reason to wait.
+	holdTurnLock(t, e, track)
+	e.releaseStub(t)
+	again := e.args(track, "t2")
+	evs := runQuery(t, query(t, "Again", ptr("Again"), ""), again[:len(again)-2]...)
+	done, ok := firstOf(evs, chat.EventTurnDone)
+	require.True(t, ok, "%v", eventTypes(evs))
+	assert.Equal(t, chat.StatusComplete, done.Status)
+}

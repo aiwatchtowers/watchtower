@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/db"
 )
 
 // EmbeddedTurn is one turn of an embedded chat (target, track, idea,
@@ -23,6 +26,10 @@ type EmbeddedTurn struct {
 	OwnerID   int64 // 0 = a hidden prompt wrote no owner row
 	MessageID int64 // the reply's row
 	turnID    string
+	// TitleIfEmpty (a composed Tune turn, `ai query --compose`): a complete
+	// end also titles an untitled conversation from its first owner line,
+	// in the same transaction (TuningChatSurface.setTitleIfEmpty's rule).
+	TitleIfEmpty bool
 
 	text      strings.Builder
 	steps     []string // tool ids in start order: a step's seq is its place
@@ -178,8 +185,13 @@ func (et *EmbeddedTurn) Finalize(status string, f *Failure) error {
 		if status != StatusComplete {
 			return nil
 		}
-		_, err = tx.Exec(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`, now, et.conv)
-		return err
+		if _, err := tx.Exec(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`, now, et.conv); err != nil {
+			return err
+		}
+		if et.TitleIfEmpty {
+			return setTitleIfEmptyTx(tx, et.conv)
+		}
+		return nil
 	})
 	if err == nil || errors.Is(err, ErrConversationGone) {
 		et.done = true
@@ -193,4 +205,70 @@ func (et *EmbeddedTurn) write(fn func(*sql.Tx) error) error {
 		return ErrConversationGone
 	}
 	return err
+}
+
+// embeddedTitleLimit is TuningChatSurface.titleLimit, in runes.
+const embeddedTitleLimit = 60
+
+// setTitleIfEmptyTx is TuningChatSurface.setTitleIfEmpty: an untitled
+// conversation gets its first owner message's text, its lines joined with a
+// space and cut to embeddedTitleLimit; a blank one titles nothing. It reads
+// the first owner row only, for the title.
+func setTitleIfEmptyTx(tx *sql.Tx, conv int64) error {
+	var text string
+	err := tx.QueryRow(`SELECT text FROM chat_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id LIMIT 1`, conv).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the first owner message: %w", err)
+	}
+	line := strings.TrimSpace(strings.Join(strings.FieldsFunc(text, isNewline), " "))
+	if r := []rune(line); len(r) > embeddedTitleLimit {
+		line = strings.TrimSpace(string(r[:embeddedTitleLimit]))
+	}
+	if line == "" {
+		return nil
+	}
+	_, err = tx.Exec(`UPDATE chat_conversations SET title = ? WHERE id = ? AND title = ''`, line, conv)
+	return err
+}
+
+// isNewline is Swift's Character.isNewline for one scalar.
+func isNewline(r rune) bool {
+	switch r {
+	case '\n', '\r', '\v', '\f', 0x85, 0x2028, 0x2029:
+		return true
+	}
+	return false
+}
+
+// EmbeddedTurnExists reports whether a row of turn turnID, the owner's or
+// the reply's, is already in conversation conv: a composed turn's child
+// checks it under the turn lock, before it writes anything, so a second
+// child for one turn id writes nothing (chat.ReasonTurnExists). It reads
+// ids only.
+func EmbeddedTurnExists(ctx context.Context, d *db.DB, conv int64, turnID string) (bool, error) {
+	var one int
+	err := d.QueryRowContext(ctx, `SELECT 1 FROM chat_messages WHERE conversation_id = ? AND turn_id = ? LIMIT 1`, conv, turnID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("looking up turn %s: %w", turnID, err)
+	}
+	return true, nil
+}
+
+// TurnLocksDirName is the folder of the Tune chats' turn locks, beside the
+// database.
+const TurnLocksDirName = "chat_turns"
+
+// TurnLockPath is an Inbox Tune conversation's turn lock file,
+// <dbDir>/chat_turns/<conv>.lock: a composed turn's `ai query` child holds
+// its flock until it exits, and fsutil.ProbeLockFile (Swift's
+// ChatTurnLockProbe) reads it as running. The file is kept; chat.delete of
+// the chat removes it after its commit.
+func TurnLockPath(dbDir string, conv int64) string {
+	return filepath.Join(dbDir, TurnLocksDirName, strconv.FormatInt(conv, 10)+".lock")
 }

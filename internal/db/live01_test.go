@@ -197,6 +197,12 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:Apply":         "writes the turn's own reply text and steps",
 	"chatstore/embedded.go:saveActual":    "routing columns of the turn's own reply",
 	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
+	// A composed Tune turn (`ai query --compose inbox_tuning`, Inbox
+	// redesign "Phone Tune over the hub"): the same process, its own turn.
+	"chatstore/embedded.go:setTitleIfEmptyTx":  "a composed Tune turn's complete end reads its chat's first owner line only to title the untitled chat (TuningChatSurface.setTitleIfEmpty's rule); no model or store sees it",
+	"chatstore/embedded.go:EmbeddedTurnExists": "an existence probe of a turn id in the conversation (turn_exists); no text",
+	"inboxtune/compose.go:tuneHistory":         "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
+	"inboxtune/compose.go:Folder":              "reads a Tune chat's context_type and context_id (its folder); no text",
 	// The phone's chat actions (iPhone chat §4.5): conversation rows the
 	// Mac's Chats panel writes too, and the attachment intake's row.
 	"chatstore/conversations.go:NewConversation":    "inserts an empty conversation row",

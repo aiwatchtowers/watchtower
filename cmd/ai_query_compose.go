@@ -1,0 +1,173 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/inboxtune"
+	"watchtower/internal/tools"
+)
+
+// `ai query --persist --compose inbox_tuning` (Inbox redesign spec, "Phone
+// Tune over the hub", ask #1997): a Tune chat turn whose prompts Go builds
+// from the database (inboxtune.Compose) — the Mac's panel and the hub send
+// the owner's text only. Only a composed child takes the conversation's
+// turn lock (chat_turns/<conversation>.lock, held until it exits), ignores
+// SIGPIPE, runs the remember line in-process and titles an untitled chat;
+// every other embedded surface's --persist turn is unchanged.
+
+// aiFlagCompose names the chat whose prompts Go composes; only
+// inboxtune.ContextType.
+var aiFlagCompose string
+
+// composeLockWait is how long a composed turn waits for its conversation's
+// turn lock before it answers conversation_busy: a probe holds the lock for
+// microseconds. Tests set it through composeLockWaitEnv.
+var composeLockWait = 2 * time.Second
+
+// composeBusyMessage is the conversation_busy line's message.
+const composeBusyMessage = "A reply is already running in this chat. Wait for it or stop it."
+
+// checkQueryCompose validates --compose before stdin is read: the Tune
+// chat only, a --persist turn, and its tools only on its own surface.
+func checkQueryCompose() error {
+	if aiFlagCompose == "" {
+		return nil
+	}
+	switch {
+	case aiFlagCompose != inboxtune.ContextType:
+		return fmt.Errorf("--compose takes only %s, got %q", inboxtune.ContextType, aiFlagCompose)
+	case !aiFlagPersist:
+		return errors.New("--compose needs --persist")
+	case aiFlagTools != "" && (aiFlagTools != "chat" || aiFlagSurface != tools.SurfaceInboxTuning):
+		return fmt.Errorf("--compose %s mounts only --tools chat --surface %s", inboxtune.ContextType, tools.SurfaceInboxTuning)
+	case aiFlagContextType != "" && aiFlagContextType != inboxtune.ContextType:
+		return fmt.Errorf("--compose %s needs --context-type %s, got %q", inboxtune.ContextType, inboxtune.ContextType, aiFlagContextType)
+	}
+	return nil
+}
+
+// composedTurn is a composed turn that holds its conversation's turn lock.
+type composedTurn struct {
+	system, prompt string
+	unlock         func()
+}
+
+// composeRefusal is a composed start refused before anything was written:
+// the error line it answers.
+type composeRefusal struct{ event chat.Event }
+
+func (r *composeRefusal) Error() string { return r.event.Message }
+
+// beginCompose takes the turn lock of the conversation (waiting at most
+// composeLockWait), checks the turn id is new, and composes the turn's
+// prompts from the database. It writes nothing; the caller's BeginEmbedded
+// runs under the lock, which the returned turn holds until release.
+func beginCompose(dbPath, text string) (*composedTurn, error) {
+	// The hub's death must not kill the turn before its end is on disk:
+	// Emit writes stdout before the rows are saved, so a write to the
+	// closed pipe returns EPIPE instead (the callers ignore it).
+	signal.Ignore(syscall.SIGPIPE)
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("--compose: opening the database: %w", err)
+	}
+	defer func() { _ = database.Close() }()
+	lockPath := chatstore.TurnLockPath(filepath.Dir(dbPath), aiFlagConversation)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return nil, fmt.Errorf("--compose: creating the turn lock folder: %w", err)
+	}
+	lockCtx, cancel := context.WithTimeout(context.Background(), composeLockWait)
+	defer cancel()
+	unlock, err := fsutil.LockFile(lockCtx, lockPath)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonConversationBusy, Message: composeBusyMessage, Retryable: true}}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
+	}
+	turn, err := composeLocked(database, text)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	turn.unlock = unlock
+	return turn, nil
+}
+
+// composeLocked is beginCompose's work under the lock.
+func composeLocked(database *db.DB, text string) (*composedTurn, error) {
+	ctx := context.Background()
+	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
+	if err != nil {
+		return nil, fmt.Errorf("--compose: %w", err)
+	}
+	if exists {
+		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonTurnExists, Message: "This turn is already in the conversation."}}
+	}
+	if aiFlagContextID != "" {
+		folder, err := inboxtune.Folder(ctx, database, aiFlagConversation)
+		if err != nil {
+			return nil, fmt.Errorf("--compose: %w", err)
+		}
+		if folder != aiFlagContextID {
+			return nil, fmt.Errorf("--compose: --context-id %q is not the conversation's folder", aiFlagContextID)
+		}
+	}
+	system, prompt, err := inboxtune.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
+		aiQueryOwnerText != nil, aiFlagTools == "chat", aiFlagOwnerInstructions)
+	if err != nil {
+		return nil, fmt.Errorf("--compose: %w", err)
+	}
+	return &composedTurn{system: system, prompt: prompt}, nil
+}
+
+// release lets go of the turn lock; the process is about to exit.
+func (c *composedTurn) release() {
+	if c != nil && c.unlock != nil {
+		c.unlock()
+	}
+}
+
+// emitComposeError answers a refused composed start: its own line for a
+// composeRefusal, emitError's otherwise.
+func emitComposeError(enc *json.Encoder, err error) {
+	var refusal *composeRefusal
+	if errors.As(err, &refusal) {
+		_ = enc.Encode(refusal.event)
+		return
+	}
+	emitError(enc, err.Error())
+}
+
+// rememberComposed runs the remember line of a composed turn's owner row
+// in-process (chatstore's runPrefixes, remember half; no knowledge prefix)
+// and records its real outcome by owner message id
+// (instruction_chat_outcomes). Best effort: a failure never undoes the
+// turn; it is recorded as failed and logged with ids only.
+func rememberComposed(store *chatstore.Store, d *db.DB, conv, ownerID int64, text string) {
+	outcome, lineID, ok, err := store.RememberOwnerLine(conv, ownerID, text)
+	if !ok {
+		return
+	}
+	if err != nil {
+		stderrLogf("ai query: conversation %d: the remember line of message %d was not stored", conv, ownerID)
+		outcome, lineID = chatstore.RememberFailed, 0
+	}
+	if err := d.RecordRememberOutcome(ownerID, conv, outcome, lineID, time.Now()); err != nil {
+		stderrLogf("ai query: conversation %d: the remember outcome of message %d was not recorded", conv, ownerID)
+	}
+}

@@ -297,6 +297,9 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 	if rerr := RemoveConversationFiles(filesRoot(ctx, c.DB), q.ConversationID); rerr != nil {
 		log.Printf("chat.delete: chat %d deleted, its attachment folder was not removed", q.ConversationID)
 	}
+	if q.ContextType == tuneContextType {
+		removeTurnLock(ctx, c.DB, q.ConversationID)
+	}
 	return out, nil
 }
 
@@ -456,11 +459,38 @@ func emptyCodeQuestionsTx(tx *sql.Tx, prefix string, before float64) ([]int64, e
 // filesRoot is <workspace>/chat_files, the folder beside the database file
 // (ChatAttachmentStore.defaultRootDir); "" for a database with no file.
 func filesRoot(ctx context.Context, d *db.DB) string {
+	dir := dbDir(ctx, d)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, FilesDirName)
+}
+
+// dbDir is the folder of d's main database file; "" for an in-memory one.
+func dbDir(ctx context.Context, d *db.DB) string {
 	var file string
 	if err := d.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil || file == "" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(file), FilesDirName)
+	return filepath.Dir(file)
+}
+
+// tuneContextType is inboxtune.ContextType: only an Inbox Tune chat has a
+// turn lock file (chatstore cannot import inboxtune).
+const tuneContextType = "inbox_tuning"
+
+// removeTurnLock removes a deleted Tune chat's turn lock file, after the
+// delete committed: a composed turn started later is refused by
+// BeginEmbedded (the conversation is gone), so no holder can be left on the
+// unlinked file. A missing file is already the end state.
+func removeTurnLock(ctx context.Context, d *db.DB, conv int64) {
+	dir := dbDir(ctx, d)
+	if dir == "" {
+		return
+	}
+	if err := os.Remove(TurnLockPath(dir, conv)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("chat.delete: chat %d deleted, its turn lock file was not removed (%v)", conv, errors.Unwrap(err))
+	}
 }
 
 // removeStoredFile removes a stored attachment after its rows are gone; a

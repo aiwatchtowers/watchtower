@@ -1,0 +1,310 @@
+{
+  "cases" : [
+    {
+      "cap" : 24000,
+      "history_tools" : false,
+      "name" : "first turn: nothing before it",
+      "prompt" : "Hi",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Hi",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "partial",
+          "text" : "",
+          "turn_id" : "t1"
+        }
+      ],
+      "turn_id" : "t1"
+    },
+    {
+      "cap" : 24000,
+      "history_tools" : false,
+      "name" : "send: the earlier turn replayed, the current turn's rows left out",
+      "prompt" : "Next?",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Hi",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "Hello",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Next?",
+          "turn_id" : "t2"
+        },
+        {
+          "role" : "assistant",
+          "status" : "partial",
+          "text" : "",
+          "turn_id" : "t2"
+        }
+      ],
+      "turn_id" : "t2",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\nOwner: Hi\nAssistant: Hello\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 24000,
+      "history_tools" : false,
+      "name" : "retry: the trailing unanswered owner message holding the prompt is left out",
+      "prompt" : "Q1",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Hi",
+          "turn_id" : "t0"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "Hello",
+          "turn_id" : "t0"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Q1",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "error",
+          "text" : "boom",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "partial",
+          "text" : "",
+          "turn_id" : "t2"
+        }
+      ],
+      "turn_id" : "t2",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\nOwner: Hi\nAssistant: Hello\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 24000,
+      "history_tools" : false,
+      "name" : "new message after a failed reply: the unanswered question stays",
+      "prompt" : "Q2",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Q1",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "error",
+          "text" : "boom",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Q2",
+          "turn_id" : "t2"
+        },
+        {
+          "role" : "assistant",
+          "status" : "partial",
+          "text" : "",
+          "turn_id" : "t2"
+        }
+      ],
+      "turn_id" : "t2",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\nOwner: Q1\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 24000,
+      "history_tools" : false,
+      "name" : "system rows, error replies and empty replies are skipped; a stopped reply says so",
+      "prompt" : "Go",
+      "rows" : [
+        {
+          "role" : "system",
+          "status" : "complete",
+          "text" : "Moved the brief to Work",
+          "turn_id" : ""
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "  Make it quieter  ",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "partial",
+          "text" : "Half an answer",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Again",
+          "turn_id" : "t2"
+        },
+        {
+          "role" : "assistant",
+          "status" : "error",
+          "text" : "provider down",
+          "turn_id" : "t2"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Once more",
+          "turn_id" : "t3"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "   ",
+          "turn_id" : "t3"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "Done.",
+          "turn_id" : "t4"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "Go",
+          "turn_id" : "t9"
+        }
+      ],
+      "turn_id" : "t9",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\nOwner: Make it quieter\nAssistant (stopped early): Half an answer\nOwner: Again\nOwner: Once more\nAssistant: Done.\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 40,
+      "history_tools" : true,
+      "name" : "cap: the oldest dropped and counted, with the history tools hint",
+      "prompt" : "Now",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "first message here",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "first reply here",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "second",
+          "turn_id" : "t2"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "second reply",
+          "turn_id" : "t2"
+        }
+      ],
+      "turn_id" : "t9",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\n[2 earlier messages omitted — get_chat_history reads them, list_chat_artifacts lists the artifacts]\nOwner: second\nAssistant: second reply\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 40,
+      "history_tools" : false,
+      "name" : "cap: the bare count without the history tools",
+      "prompt" : "Now",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "first message here",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "first reply here",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "second",
+          "turn_id" : "t2"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "second reply",
+          "turn_id" : "t2"
+        }
+      ],
+      "turn_id" : "t9",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\n[2 earlier messages omitted]\nOwner: second\nAssistant: second reply\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 20,
+      "history_tools" : false,
+      "name" : "cap: the newest alone over the cap is cut, not dropped",
+      "prompt" : "Now",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "old",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "a very long reply that is over the cap",
+          "turn_id" : "t1"
+        }
+      ],
+      "turn_id" : "t9",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\n[1 earlier messages omitted]\nAssistant: a very l\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 26,
+      "history_tools" : true,
+      "name" : "cap: exactly at the cap is kept whole",
+      "prompt" : "Now",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "abc",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "xyz",
+          "turn_id" : "t1"
+        }
+      ],
+      "turn_id" : "t9",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\nOwner: abc\nAssistant: xyz\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    }
+  ],
+  "comment" : "Generated once from WatchtowerCore's EmbeddedChatReplay.block (Inbox redesign Task 20a); read by Go's TestEmbeddedReplay_MatchesTheSwiftCases and Swift's EmbeddedChatReplayFixtureTests. A case without want has no block (nil)."
+}
