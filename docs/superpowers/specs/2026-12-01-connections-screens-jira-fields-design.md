@@ -100,7 +100,7 @@ Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceV
 - **`names` missing from a response:** fall back to `jira_custom_fields.name`, then the id. Test.
 - **Writers of `custom_fields_json`:** the syncer (normal pass and refetch, one at a time per account under the daemon's Jira phase) and the PDR erase (`atlassian_people.go`, compare-and-swap on the old value). A refetch rewrite racing an erase: the erase's CAS misses and retries on its next run, which then sees the new value with the same `_people` and erases it. Sync wins over a concurrent refetch by construction (same goroutine, sequential). Test: erase after refetch removes picker people stored under a field name.
 - **Account removed mid-refetch:** rows are updated, not inserted, so a purge that already deleted them leaves nothing to update; `jira_sync_state` rows cascade away with the account.
-- **PDR erase and `raw_json`:** *(amended in the final review: found through `custom_fields_json`, `raw_json` has no custom fields)* unchanged lookup — `raw_json` keeps custom fields, so an issue whose person is only in a picker field is still found. Test: a picker-only person is found and erased from `custom_fields_json` after the change.
+- **PDR erase and `raw_json`:** *(amended in the final review)* `raw_json` holds the standard fields only; the lookup also matches `custom_fields_json`, so an issue whose person is only in a picker field is still found. Test: a picker-only person is found and erased from `custom_fields_json` after the change.
 - **Page picker state:** in memory only; a relaunch opens the first page. No persistence, no migration.
 
 ## Guard tests and existing tests
