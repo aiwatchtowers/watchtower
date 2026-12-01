@@ -343,8 +343,8 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		at := e.stalledAfterThreePings()
 		e.disarmAll()
 		e.decide(at)
-		if len(e.stops) != 0 || len(e.starts) != 0 || len(e.stallItems()) != 0 {
-			t.Fatalf("an unarmed stall acted: %d stops, %d starts, %d items", len(e.stops), len(e.starts), len(e.stallItems()))
+		if len(e.stopped()) != 0 || len(e.placed()) != 0 || len(e.stallItems()) != 0 {
+			t.Fatalf("an unarmed stall acted: %d stops, %d starts, %d items", len(e.stopped()), len(e.placed()), len(e.stallItems()))
 		}
 	})
 	// The control: the same stopped session, armed, is pinged.

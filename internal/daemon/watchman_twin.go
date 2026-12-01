@@ -39,6 +39,7 @@ const watchmanStallTick = 60 * time.Second
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64) error,
+	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) {
 	d.watchmanTwin = watchmanact.NewTwin(watchmanact.TwinDeps{
 		DB:       d.db,
@@ -51,9 +52,17 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 			labeler := watchman.NewLLMLabeler(d.watchmanTwinGenerator(ctx), prompts.New(d.db, nil))
 			return watchmanact.LabelParked(labeler)(ctx, text)
 		},
-		StartSession: start,
-		StopSession:  stop,
-		Feed:         feed,
+		StartSession:   start,
+		StopSession:    stop,
+		StartSessionIn: startIn,
+		AIAllowed: func() bool {
+			read := d.consent
+			if read == nil {
+				read = aiconsent.Current
+			}
+			return read().Allowed()
+		},
+		Feed: feed,
 		LiveForTarget: func(ctx context.Context, targetID, except int64) (int64, bool, error) {
 			return liveArmedOnTarget(ctx, d.db, live, targetID, except)
 		},

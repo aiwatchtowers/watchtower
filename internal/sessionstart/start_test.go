@@ -315,6 +315,30 @@ func TestSessionStartOwnWorktreeWhenAnAgentWorksInTheFolder(t *testing.T) {
 	assert.Equal(t, w.folder, w.row(folder.SessionID).folder, "folder is honoured even with an agent there")
 }
 
+// A start given a Dir (a stall restart) runs in that directory as it is, even
+// with a live agent in the workbench folder: no worktree is made, the row
+// follows the directory, and a Dir that is not there is refused with no row.
+func TestSessionStartInAGivenDirMakesNoWorktree(t *testing.T) {
+	w := newWorld(t)
+	first, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "first"})
+	require.NoError(t, err)
+	w.launched(first.SessionID)
+	dir := t.TempDir()
+	res, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "again", Dir: dir})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	r := w.row(res.SessionID)
+	assert.Equal(t, dir, r.folder)
+	assert.Empty(t, r.branch, "no worktree was made")
+	assert.Equal(t, realPath(t, dir), w.stubFile("cwd", res.SessionID))
+	assert.Empty(t, w.integrated)
+
+	_, err = Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Dir: filepath.Join(dir, "gone")})
+	require.Error(t, err)
+	_, err = Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Dir: "relative"})
+	require.Error(t, err)
+}
+
 // Review Focus 5: a launch the host refuses leaves Starting… as a failed
 // waiting with the reason in agent_error; nothing is removed.
 func TestSessionStartLaunchFailureMarksTheRow(t *testing.T) {

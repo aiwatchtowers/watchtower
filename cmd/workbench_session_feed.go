@@ -419,7 +419,7 @@ func watchmanSessionFeed(database *db.DB) func(ctx context.Context, sessionID in
 		if err != nil {
 			return nil, err
 		}
-		feed, _, err := sessionfeed.BuildTail(convs, nil, nil, "", n)
+		feed, err := sessionfeed.Build(convs, nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("reading the feed of session %d: %w", sessionID, err)
 		}
@@ -433,6 +433,9 @@ func watchmanSessionFeed(database *db.DB) func(ctx context.Context, sessionID in
 				continue
 			}
 			lines = append(lines, string(e.Kind)+": "+watchman.Clip(text, 300))
+		}
+		if len(lines) > n {
+			lines = lines[len(lines)-n:]
 		}
 		return lines, nil
 	}

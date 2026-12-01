@@ -25,6 +25,7 @@ type stallPort struct {
 	deliverErr error
 	lines      []string
 	holds      []bool // each request's HoldIfPromptText
+	run        uint64 // the live runs' id (0 = 1)
 }
 
 func (p *stallPort) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
@@ -36,7 +37,7 @@ func (p *stallPort) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, 
 	if !p.live[id] {
 		return askanswer.LiveRun{}, false, nil
 	}
-	return askanswer.LiveRun{SessionID: id, Run: 1, Agent: "claude", StartedAt: p.startedAt}, true, nil
+	return askanswer.LiveRun{SessionID: id, Run: max(p.run, 1), Agent: "claude", StartedAt: p.startedAt}, true, nil
 }
 
 func (p *stallPort) Deliver(_ context.Context, r askanswer.DeliverRequest) (askanswer.DeliverResult, error) {

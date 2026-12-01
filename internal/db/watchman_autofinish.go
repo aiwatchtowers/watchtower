@@ -232,6 +232,16 @@ func (db *DB) MarkWatchmanStartOK(id, sessionID int64) error {
 	return nil
 }
 
+// SetWatchmanStartSession links the claimed start id to the session its
+// launch created, before anything else is written: a launch that failed
+// after its row existed, or a mark that then fails, still leaves the link.
+func (db *DB) SetWatchmanStartSession(id, sessionID int64) error {
+	if _, err := db.Exec(`UPDATE watchman_starts SET session_id = ? WHERE id = ?`, sessionID, id); err != nil {
+		return fmt.Errorf("linking watchman start %d to session %d: %w", id, sessionID, err)
+	}
+	return nil
+}
+
 // CountWatchmanStarts counts the starts claimed on targetID at or after since
 // (made or not: a failed start still spends the cap).
 func (db *DB) CountWatchmanStarts(targetID int64, since time.Time) (int, error) {

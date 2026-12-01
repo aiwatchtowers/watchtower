@@ -159,11 +159,13 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 		return
 	}
 	memo.hostFailing = false
-	if !ok || live.Exited {
-		t.resumeRestart(ctx, s) // a restart the daemon left half done
+	now := t.d.Clock()
+	if t.reconcileRestart(ctx, s, live, ok, now) { // a restart the daemon left half done
 		return
 	}
-	now := t.d.Clock()
+	if !ok || live.Exited {
+		return
+	}
 
 	// 1. Progress and Mark done.
 	st, err := t.d.DB.WatchmanStall(id)
@@ -250,7 +252,7 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	st.StoppedAt = stoppedAt
 	if st.LastPingAt == nil || stoppedAt.After(*st.LastPingAt) { // a stop after the last ping
 		if st.Pings >= StallMaxPings {
-			t.restartOrPark(ctx, s, st, now)
+			t.restartOrPark(ctx, s, st, live, now)
 			return
 		}
 		if t.offerPing(ctx, s, st, stop, head, asks, now) {

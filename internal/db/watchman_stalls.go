@@ -108,18 +108,35 @@ func upsertWatchmanStall(ex sqlExecer, row WatchmanStallRow) error {
 // restarted again, whatever its stall row says.
 func (db *DB) WatchmanStartedByRestart(sessionID int64) (bool, error) {
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE cause = 'restart' AND ok = 1 AND session_id = ?`,
+	if err := db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE cause = 'restart' AND session_id = ?`,
 		sessionID).Scan(&n); err != nil {
 		return false, fmt.Errorf("reading whether session %d was started by a restart: %w", sessionID, err)
 	}
 	return n > 0, nil
 }
 
-// WatchmanLastRestartSession is the session the newest confirmed 'restart'
-// start of targetID started; 0 when there is none.
+// WatchmanRestartClaimSince is the newest 'restart' claim on targetID made at
+// or after since (to the second): found says there is one, sessionID the
+// session it launched (0 = none recorded: the launch may or may not have
+// happened).
+func (db *DB) WatchmanRestartClaimSince(targetID int64, since time.Time) (sessionID int64, found bool, err error) {
+	var sid int64
+	err = db.QueryRow(`SELECT session_id FROM watchman_starts WHERE target_id = ? AND cause = 'restart' AND started_at >= ?
+		ORDER BY id DESC LIMIT 1`, targetID, wmTime(since.Truncate(time.Second))).Scan(&sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("reading the restart claims of target %d: %w", targetID, err)
+	}
+	return sid, true, nil
+}
+
+// WatchmanLastRestartSession is the session the newest 'restart' start of
+// targetID launched; 0 when there is none.
 func (db *DB) WatchmanLastRestartSession(targetID int64) (int64, error) {
 	var id sql.NullInt64
-	if err := db.QueryRow(`SELECT session_id FROM watchman_starts WHERE target_id = ? AND cause = 'restart' AND ok = 1
+	if err := db.QueryRow(`SELECT session_id FROM watchman_starts WHERE target_id = ? AND cause = 'restart'
 		AND session_id <> 0 ORDER BY id DESC LIMIT 1`, targetID).Scan(&id); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the last restart of target %d: %w", targetID, err)
 	}

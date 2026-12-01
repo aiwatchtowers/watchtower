@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"watchtower/internal/db"
@@ -36,6 +37,10 @@ type StartReq struct {
 	// Replacing is the session a restart replaces: it does not count as the
 	// target's live session.
 	Replacing int64
+	// Dir, when set, is the existing directory the session starts in (the
+	// replaced session's worktree), Agent the agent kind it runs; both go
+	// through TwinDeps.StartSessionIn.
+	Dir, Agent string
 }
 
 // canStart reports whether a start for r may be made now, without making it:
@@ -44,44 +49,51 @@ type StartReq struct {
 // cap gets its cap card here (once a day), so a caller that stops short on a
 // false answer leaves the owner one card.
 func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
+	ok, _, err = t.canStartCarded(ctx, r)
+	return ok, err
+}
+
+// canStartCarded is canStart that also says whether a refusal left (or
+// already had) a card for the owner: the cap card, or the spent retries'.
+func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool, err error) {
 	switch r.Cause {
 	case db.WatchmanStartDrive, db.WatchmanStartFix, db.WatchmanStartRestart:
 	default:
-		return false, fmt.Errorf("watchman start on target %d: unknown cause %q", r.TargetID, r.Cause)
+		return false, false, fmt.Errorf("watchman start on target %d: unknown cause %q", r.TargetID, r.Cause)
 	}
 	armed, err := t.d.DB.WatchmanStartArmed(0, r.TargetID)
 	if err != nil || !armed {
-		return false, err
+		return false, false, err
 	}
 	if t.d.LiveForTarget != nil {
 		if _, live, err := t.d.LiveForTarget(ctx, r.TargetID, r.Replacing); err != nil {
-			return false, fmt.Errorf("watchman start on target %d: reading its live session: %w", r.TargetID, err)
+			return false, false, fmt.Errorf("watchman start on target %d: reading its live session: %w", r.TargetID, err)
 		} else if live {
-			return false, nil
+			return false, false, nil
 		}
 	}
 	now := t.d.Clock()
 	since := now.Add(-startWindow)
 	n, err := t.d.DB.CountWatchmanStarts(r.TargetID, since)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if n >= MaxStartsPerDay {
-		return false, t.parkCap(ctx, r, now)
+		return false, true, t.parkCap(ctx, r, now)
 	}
 	failed, last, lastID, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, since)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if failed >= MaxAttempts {
 		// The final failure's card may be missing (the daemon died between the
 		// failed claim and the card): write it, once, without starting.
-		return false, t.giveUp(ctx, r, lastID, unconfirmedStart, now)
+		return false, true, t.giveUp(ctx, r, lastID, unconfirmedStart, now)
 	}
 	if failed > 0 && now.Before(last.Add(StartRetryAfter)) {
-		return false, nil
+		return false, false, nil
 	}
-	return true, nil
+	return true, false, nil
 }
 
 // parkCap settles a cap hit (db.ParkWatchmanCap): one cap card a day, the
@@ -104,6 +116,9 @@ func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) error {
 // caller whose own finish of that item then reports a stale lease treats it
 // as already finished.
 func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, err error) {
+	if r.Dir != "" && t.d.StartSessionIn == nil {
+		return false, fmt.Errorf("watchman start on target %d: no placed start is wired", r.TargetID)
+	}
 	if _, busy := t.targetStarts.LoadOrStore(r.TargetID, true); busy {
 		return false, nil // a start for this target is under way in this process
 	}
@@ -126,7 +141,17 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 	default: // an outcome this path does not know never launches
 		return false, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
 	}
-	sid, err := t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)
+	var sid int64
+	if r.Dir != "" {
+		sid, err = t.d.StartSessionIn(ctx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent})
+	} else {
+		sid, err = t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)
+	}
+	if sid != 0 { // the link first: a failed launch or mark still leaves it
+		if lerr := t.d.DB.SetWatchmanStartSession(id, sid); lerr != nil {
+			log.Printf("watchman start on target %d: %v", r.TargetID, lerr)
+		}
+	}
 	if err != nil {
 		return false, t.startFailed(ctx, r, id, err)
 	}

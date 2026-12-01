@@ -70,6 +70,13 @@ type TwinDeps struct {
 	Clock func() time.Time
 	// StopSession stops a session's run (the stall restart); nil = none.
 	StopSession func(ctx context.Context, sessionID int64) error
+	// StartSessionIn is StartSession in an existing directory with a given
+	// agent (a stall restart keeps the stalled session's worktree and kind);
+	// nil = no restart is made.
+	StartSessionIn func(ctx context.Context, p StartPlace) (sessionID int64, err error)
+	// AIAllowed is the background-AI consent gate (BGAI-01) the stall restart
+	// waits on; nil = allowed.
+	AIAllowed func() bool
 	// Feed reads the last n lines of a session's chat feed for a restart's
 	// brief; nil or an error leaves the brief without them.
 	Feed func(ctx context.Context, sessionID int64, n int) ([]string, error)
@@ -84,6 +91,13 @@ type TwinDeps struct {
 	// After runs f once d has passed (nil = time.AfterFunc): the wake of an
 	// item put back until later.
 	After func(d time.Duration, f func())
+}
+
+// StartPlace is one placed start: the session starts in Dir (an existing
+// worktree) and runs Agent ("" = the default).
+type StartPlace struct {
+	WorkbenchID, TargetID int64
+	Brief, Dir, Agent     string
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the
