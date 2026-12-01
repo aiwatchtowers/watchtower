@@ -828,11 +828,23 @@ func TestCompanyChainServe_HiddenRowOfAnotherUser(t *testing.T) {
 // sign-in opens, with the wait named; Google still connects. Once the purge
 // is done, Try again (a one-vendor company_connect) re-binds the row.
 func TestCompanyChainServe_PurgeRunningRefusesThenRetry(t *testing.T) {
+	// A visible row, and a hidden (removed) one the list no longer shows: the
+	// refusal comes before the sign-in for both (F6).
+	for _, status := range []string{"", "removed"} {
+		t.Run("status="+status, func(t *testing.T) { companyChainPurgeRunningRefusesThenRetry(t, status) })
+	}
+}
+
+func companyChainPurgeRunningRefusesThenRetry(t *testing.T, status string) {
 	env := newConnectEnv(t)
 	id := env.seedAccount(t, connTeam, connRetiredID)
 	// Access last proven before the purge started: its finish purges the row.
 	_, err := env.db.Exec(`UPDATE slack_accounts SET access_ok_at = '2026-01-01T00:00:00Z' WHERE id = ?`, id)
 	require.NoError(t, err)
+	if status != "" {
+		_, err = env.db.Exec(`UPDATE slack_accounts SET status = ? WHERE id = ?`, status, id)
+		require.NoError(t, err)
+	}
 	startRunningPurge(t, env.db, "slack", id)
 	c := &calls{}
 	h := startChainServe(t, env, okLogins(c))

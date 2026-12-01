@@ -389,14 +389,8 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 		return "", err
 	}
 	// A running purge refuses the write anyway: say so before a sign-in.
-	row, err := slackConnectRow(s.database, t)
-	if err != nil {
+	if err := refuseSlackTeamDuringPurge(s.database, t.TeamID); err != nil {
 		return "", err
-	}
-	if row != 0 {
-		if err := refuseSlackConnectDuringPurge(s.database, row); err != nil {
-			return "", err
-		}
 	}
 	id, err := s.reg.Begin(t, false)
 	if errors.Is(err, slackconnect.ErrFlowRunning) {
@@ -423,6 +417,30 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 		s.reg.Cancel(id)
 		return "", ctx.Err()
 	}
+}
+
+// refuseSlackTeamDuringPurge refuses a connect of team while a purge runs on
+// any of the team's rows. Before the sign-in the grant's Slack user is not
+// known, so a hidden row (removed or purged, #2509) the connect may re-bind
+// counts as much as the visible one slackConnectRow would pick.
+func refuseSlackTeamDuringPurge(database *db.DB, team string) error {
+	accounts, err := database.ListSlackAccounts()
+	if err != nil {
+		return err
+	}
+	for _, a := range accounts {
+		home, err := database.SlackAccountHomeTeam(a)
+		if err != nil {
+			return err
+		}
+		if home.ID != team {
+			continue
+		}
+		if err := refuseSlackConnectDuringPurge(database, a.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // chainStepError is a chain step's failure that the chain sheet shows as
