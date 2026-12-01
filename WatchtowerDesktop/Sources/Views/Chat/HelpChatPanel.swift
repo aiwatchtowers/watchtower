@@ -23,7 +23,8 @@ struct HelpChatPanel: View {
                 QueuedMessagesView(messages: chatVM.composer.queued, caption: chatVM.composer.queueCaption, onEdit: { chatVM.composer.editQueued($0) },
                                    onRemove: { chatVM.composer.removeQueued($0) })
             }
-            ChatComposerBar(input: ChatComposerField(
+            // Refusals and the queue's lines, as the main chat's composer shows them.
+            ChatComposerBar(status: chatVM.composer.statusNotice.map(ChatComposerStatus.error), input: ChatComposerField(
                 text: Binding(get: { chatVM.composer.draft }, set: { chatVM.composer.draft = $0 }),
                 isStreaming: chatVM.isBusy,
                 config: ChatComposerFieldConfig(

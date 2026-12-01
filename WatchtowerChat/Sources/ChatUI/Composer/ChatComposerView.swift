@@ -127,8 +127,7 @@ public struct ChatComposerView: View {
     /// the field; the phone shows its line under.
     private var status: ChatComposerStatus? {
         guard ComposerMetrics.noticeAsStatus else { return nil }
-        if !model.fits { return .error(ChatComposerModel.overLimitLine) }
-        return (model.notice ?? conversation.notice).map(ChatComposerStatus.error)
+        return model.statusNotice.map(ChatComposerStatus.error)
     }
 
     private var input: ChatComposerField {

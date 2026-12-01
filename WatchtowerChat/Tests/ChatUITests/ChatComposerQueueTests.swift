@@ -460,6 +460,18 @@ final class ChatComposerQueueTests: XCTestCase {
         }
     }
 
+    /// The Mac shows the composer's notice as the status line's error over the field (the main chat and the ⌘/
+    /// panel alike): the queue's lines reach it.
+    func testTheStatusNoticeCarriesTheQueuesLines() async {
+        startTurn()
+        await queue("Next")
+        XCTAssertNil(composer.statusNotice)
+        endTurn(status: ChatMessageStatus.error)
+        XCTAssertEqual(composer.statusNotice, ChatComposerModel.queueReturnedLine)
+        composer.draft = String(repeating: "x", count: 40_000)
+        XCTAssertEqual(composer.statusNotice, ChatComposerModel.overLimitLine)
+    }
+
     func testRefusedQueuedSendPutsTheQueueBackWithTheReason() async {
         startTurn()
         await queue("First")

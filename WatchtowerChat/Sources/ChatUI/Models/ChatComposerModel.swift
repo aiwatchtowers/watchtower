@@ -215,6 +215,12 @@ public final class ChatComposerModel {
     /// The state line above the field: unreachable, stopped, gone.
     public var stateLine: ChatStateLine.Content? { conversation.stateLine }
 
+    /// The Mac's status line over the field (`ChatComposerStatus.error`): why Send is off over the length cap, else
+    /// the composer's or the conversation's notice (a refusal, the queue coming back).
+    public var statusNotice: String? {
+        fits ? notice ?? conversation.notice : Self.overLimitLine
+    }
+
     /// The line under the field: a refusal, else the edit mode.
     public var line: String? {
         if let hold { return hold }
