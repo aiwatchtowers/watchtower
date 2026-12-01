@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,9 @@ func decidePayload(t *testing.T, user string) map[string]json.RawMessage {
 	return m
 }
 
+// mergeFact is the line LiveDecide closes every armed session's block with.
+const mergeFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge."
+
 const sqliteReply = `{"choice":"SQLite","rationale":"r","precedent_ids":[],"confidence":"low","category":"design","importance":"low","handoff":"none"}`
 
 // A session handed with its target, both with an instruction: the model
@@ -68,7 +72,7 @@ func TestLiveContext_SessionInstructions(t *testing.T) {
 	if err := json.Unmarshal(p["session_instructions"], &got); err != nil {
 		t.Fatal(err)
 	}
-	if want := "Target: ship task 3 only\nSession: ask me before touching the schema"; got != want {
+	if want := "Target: ship task 3 only\nSession: ask me before touching the schema\n" + mergeFact; got != want {
 		t.Fatalf("session_instructions = %q, want %q", got, want)
 	}
 	user := gen.users[0]
@@ -83,13 +87,13 @@ func TestLiveContext_SessionInstructions(t *testing.T) {
 	// Only the session's text (no armed target covers it): the target line is left out.
 	_, err := e.db.DeleteWatchmanArming("target", e.target)
 	e.must(err)
-	if got := sessionInstructionsOf(t, e); got != "Session: ask me before touching the schema" {
+	if got := sessionInstructionsOf(t, e); got != "Session: ask me before touching the schema\n"+mergeFact {
 		t.Fatalf("session_instructions = %q", got)
 	}
-	// Neither: empty.
+	// Neither: only the merge fact.
 	e.must(e.db.SetWatchmanInstruction("session", e.session, ""))
-	if got := sessionInstructionsOf(t, e); got != "" {
-		t.Fatalf("session_instructions = %q, want empty", got)
+	if got := sessionInstructionsOf(t, e); got != mergeFact {
+		t.Fatalf("session_instructions = %q, want only the merge fact", got)
 	}
 }
 
@@ -124,8 +128,8 @@ func TestLiveDecide_InstructionReadFailsDecidesWithout(t *testing.T) {
 	if len(gen.users) != 1 {
 		t.Fatalf("model calls = %d, want 1", len(gen.users))
 	}
-	if got := string(decidePayload(t, gen.users[0])["session_instructions"]); got != `""` {
-		t.Fatalf("session_instructions = %s, want empty", got)
+	if got := string(decidePayload(t, gen.users[0])["session_instructions"]); got != strconv.Quote(mergeFact) {
+		t.Fatalf("session_instructions = %s, want only the merge fact", got)
 	}
 	if len(*logs) != 1 || !strings.Contains((*logs)[0], fmt.Sprintf("item %d", itemID)) {
 		t.Fatalf("logs = %q, want one line naming item %d", *logs, itemID)
@@ -152,5 +156,27 @@ func TestTwin_InstructionNeverLiftsHardLimit(t *testing.T) {
 	e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
 	if e.decideCalls() != 0 || len(gen.users) != 0 {
 		t.Fatalf("the model was asked (%d decide calls, %d model calls)", e.decideCalls(), len(gen.users))
+	}
+}
+
+// An armed session's items carry the fact that Watchman merges the PR itself,
+// so the twin answers a merge ask instead of parking it.
+func TestTwin_ArmedContextSaysWatchmanMerges(t *testing.T) {
+	e := newTwinEnv(t)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	gen := &replyGenerator{reply: sqliteReply}
+	e.liveDecide(gen)
+	_, itemID := e.question("The PR is approved and green. Shall I merge it?")
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	if len(gen.users) != 1 {
+		t.Fatalf("model calls = %d, want 1", len(gen.users))
+	}
+	var got string
+	if err := json.Unmarshal(decidePayload(t, gen.users[0])["session_instructions"], &got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, mergeFact) {
+		t.Fatalf("session_instructions = %q, want the merge fact", got)
 	}
 }

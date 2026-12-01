@@ -83,7 +83,7 @@ func TestWatchmanLabelPromptRegistered(t *testing.T) {
 	assert.Equal(t, "watchman.label", id)
 	assert.NotEmpty(t, Defaults[id])
 	assert.True(t, contains(AllIDs, id))
-	assert.Equal(t, 2, DefaultVersions[id])
+	assert.Equal(t, 3, DefaultVersions[id])
 	assert.NotEmpty(t, Descriptions[id])
 	assert.NotContains(t, Defaults[id], "%")
 	for _, want := range []string{`"design"`, `"scope"`, `"ux_text"`, `"tests"`, `"review_code"`, `"review_doc"`, `"permission"`, `"finish"`,
