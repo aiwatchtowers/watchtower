@@ -10,7 +10,7 @@ An agent session's terminal belongs to the agent. To look at its worktree yourse
 
 A terminal opens where the work is. The top **New Terminal** entry and ⇧⌘T use the session in focus (else the first one on screen) and open in the folder it works in, its own worktree included. With no session on screen, the terminal opens in the root of the bench folder ⌘T would use. If the session's worktree is gone, it opens in the bench folder's root.
 
-A terminal opened in a worktree works in that worktree: ⌘-click a file path it prints and the file opens from the worktree, not from the bench folder's main checkout.
+A terminal opened in a worktree works in that worktree: ⌘-click a file path it prints and the file opens from the worktree, not from the bench folder's main checkout. Paths resolve against the folder the terminal started in, not a folder you `cd` into later.
 
 It is named after your shell and the folder, such as **zsh — acme**. It is a shell, not an agent: it has no target, no AI title, no Workchat, no **Report** and no **Review**. Its caption reads only **Running** or **Not running**, and ⌃` does nothing in it.
 
