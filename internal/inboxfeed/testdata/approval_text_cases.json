@@ -1028,5 +1028,117 @@
         }
       ]
     }
+  },
+  {
+    "name": "propose_inbox_route_existing_folder",
+    "tool": "propose_inbox_route",
+    "args": "{\"automation_id\": 4, \"folder_id\": 7, \"reason\": \"Its cards are release noise\", \"expect_revision\": 3, \"past_cards\": 6, \"automation_name\": \"PR watch\", \"folder_title\": \"Release\", \"folder_path\": [\"Release\"]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "Folder · “Release”",
+        "Move “PR watch” here, with its 6 past cards",
+        "Why: Its cards are release noise"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "propose_inbox_route_new_folder_one_card",
+    "tool": "propose_inbox_route",
+    "args": "{\"automation_id\": 4, \"new_folder_title\": \"Digests\", \"reason\": \"\", \"expect_revision\": 3, \"past_cards\": 1, \"automation_name\": \"Standup digest\", \"folder_title\": \"Digests\", \"folder_path\": [\"Digests\"]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "New folder · “Digests”",
+        "Move “Standup digest” here, with its 1 past card"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "propose_inbox_route_no_past_cards",
+    "tool": "propose_inbox_route",
+    "args": "{\"automation_id\": 4, \"folder_id\": 7, \"reason\": \"Quieter\", \"expect_revision\": 3, \"past_cards\": 0, \"automation_name\": \"PR watch\", \"folder_title\": \"Release\", \"folder_path\": [\"Release\"]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "Folder · “Release”",
+        "Move “PR watch” here",
+        "Why: Quieter"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "propose_inbox_route_nested_path",
+    "tool": "propose_inbox_route",
+    "args": "{\"automation_id\": 4, \"folder_id\": 9, \"reason\": \"Release work\", \"expect_revision\": 5, \"past_cards\": 2, \"automation_name\": \"PR watch\", \"folder_title\": \"Release\", \"folder_path\": [\"Work\", \"Release\"]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "Folder · “Work” / “Release”",
+        "Move “PR watch” here, with its 2 past cards",
+        "Why: Release work"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "propose_inbox_route_failed_no_path",
+    "tool": "propose_inbox_route",
+    "status": "failed",
+    "args": "{\"automation_id\": 4, \"folder_id\": 7, \"reason\": \"\", \"expect_revision\": 3, \"past_cards\": 3, \"automation_name\": \"PR watch\", \"folder_title\": \"Release\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "Folder · “Release”",
+        "Move “PR watch” here, with its 3 past cards"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "propose_inbox_route_title_with_slash",
+    "tool": "propose_inbox_route",
+    "args": "{\"automation_id\": 4, \"folder_id\": 11, \"reason\": \"\", \"expect_revision\": 5, \"past_cards\": 0, \"automation_name\": \"PR watch\", \"folder_title\": \"Q3 / Q4\", \"folder_path\": [\"Work\", \"Q3 / Q4\"]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "Folder · “Work” / “Q3 / Q4”",
+        "Move “PR watch” here"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
   }
 ]
