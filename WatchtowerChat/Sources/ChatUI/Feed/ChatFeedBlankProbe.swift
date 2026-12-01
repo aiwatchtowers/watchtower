@@ -56,8 +56,8 @@ struct ChatFeedBlankProbe: ViewModifier {
 
     static let delay: Duration = .milliseconds(1500)
 
-    /// The conversation: the follow's id when the feed has one (Workchat's window moves its first message on every
-    /// append), else the first message's id.
+    /// The conversation: the follow's id or the context's when the feed has one (Workchat's window and the phone's
+    /// snapshots move their first message on every append), else the first message's id.
     let conversation: Int64?
     let messageCount: Int
     let follows: Bool
@@ -99,7 +99,8 @@ struct ChatFeedBlankProbe: ViewModifier {
     }
 
     private func check(_ event: Event) {
-        guard box.messageCount > 0, box.viewport.height > 0 else { return }
+        // A viewport too small to hold content (collapsed, or still animating in) is not checked.
+        guard box.messageCount > 0, box.viewport.width > 0, box.viewport.height >= 4 else { return }
         let report = Report(event: event, messageCount: box.messageCount, follows: follows,
                             anchorsBottom: anchorsBottom, compact: compact, viewport: box.viewport, items: box.items)
         (hooks?.sink ?? ChatFeedBlankLog.write)(report)

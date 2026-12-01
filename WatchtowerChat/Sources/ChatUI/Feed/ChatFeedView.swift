@@ -91,6 +91,9 @@ public struct ChatFeedContext {
     /// (Workchat, spec 2026-11-24-workchat-polish §2, spec 2026-11-26-chat-text-highlights); nil keeps the agent's
     /// text plain (the AI chat, the phone).
     public var agentTextHighlighting: AgentTextHighlighting?
+    /// The conversation shown, for a feed without `follow` (the blank probe, #2543: a snapshot that slides past its
+    /// oldest message is not a switch); nil falls back to the first message's id.
+    public var conversationID: Int64?
 
     public init(
         provider: String? = nil,
@@ -166,7 +169,8 @@ public struct ChatFeedView: View {
             }
         }
         .modifier(ChatFeedBlankProbe(
-            conversation: context.follow.map(\.conversationID) ?? messages.first?.id, messageCount: messages.count,
+            conversation: context.follow.map(\.conversationID) ?? context.conversationID ?? messages.first?.id,
+            messageCount: messages.count,
             follows: context.follow != nil, anchorsBottom: context.follow?.anchorsBottom ?? true,
             compact: context.compact
         ))

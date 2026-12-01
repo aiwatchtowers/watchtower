@@ -81,6 +81,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
                 var follow = ChatFeedFollow(conversationID: feed.conversationID)
                 follow.anchorsBottom = true
                 context.follow = follow
+            } else {
+                context.conversationID = feed.conversationID
             }
             if let footer = feed.footer {
                 context.footer = AnyView(Text(footer).frame(height: 900))
@@ -161,15 +163,17 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     }
 
     func testAWindowThatSlidesIsNotASwitch() {
-        var reports: [ChatFeedBlankProbe.Report] = []
-        let feed = Feed()
-        feed.messages = Self.messages(40)
-        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
-        drain(view) { reports.count == 1 }
-        // Workchat's window drops its first entry as a new one arrives; the conversation stays.
-        feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
-        drain(view, passes: 40)
-        XCTAssertEqual(reports.map(\.event), [.appear])
+        for follows in [true, false] {
+            var reports: [ChatFeedBlankProbe.Report] = []
+            let feed = Feed()
+            feed.messages = Self.messages(40)
+            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
+            drain(view) { reports.count == 1 }
+            // Workchat's window and the phone's snapshot drop their first entry as a new one arrives.
+            feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
+            drain(view, passes: 40)
+            XCTAssertEqual(reports.map(\.event), [.appear], "follows=\(follows)")
+        }
     }
 
     func testComingBackToTheAppIsChecked() {
