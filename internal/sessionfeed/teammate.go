@@ -7,37 +7,98 @@ import (
 
 // Claude Code delivers a message from another session (an agent-team
 // teammate) as one or more <teammate-message> blocks between a lead line and a
-// trailing caution paragraph. Both are harness text, not the teammate's.
+// caution paragraph. Both are harness text, not the teammate's.
 const (
-	peerEnvelopeLead   = "Another Claude session sent a message:"
-	peerEnvelopeFooter = "This came from another Claude session"
+	mateEnvelopeLead    = "Another Claude session sent a message:"
+	mateEnvelopeCaution = "This came from another Claude session"
 )
 
-// unwrapPeerEnvelope drops the lead line and the trailing caution of a
-// teammate delivery from one text block, so the block starts (or ends) with
-// the teammate message itself. The lead is dropped only when a teammate
-// message follows it, the caution only when it follows a close tag; any
-// other text is returned unchanged.
-func unwrapPeerEnvelope(text string) string {
-	trimmed := strings.TrimSpace(text)
-	if rest, ok := strings.CutPrefix(trimmed, peerEnvelopeLead); ok {
-		if rest = strings.TrimSpace(rest); strings.HasPrefix(rest, mateOpen) {
-			text, trimmed = rest, rest
+// unwrapMateEnvelope returns the content with the envelope's lead line and
+// caution paragraph dropped, so the teammate messages read as notices. System
+// reminders are dropped first (an envelope inside a reminder goes with it).
+// Only a real envelope is unwrapped: the first non-empty text starts with the
+// lead and a teammate message follows it; the caution is dropped only where it
+// follows a close tag, and only its own paragraph — text after it stays. Any
+// other content, or a reminder crossing a block boundary, is returned as is.
+func unwrapMateEnvelope(c userContent) userContent {
+	joined := strings.Join(c.texts, "\n")
+	if !strings.Contains(joined, mateEnvelopeLead) {
+		return c
+	}
+	texts := make([]string, len(c.texts))
+	for i, t := range c.texts {
+		texts[i] = reminderRe.ReplaceAllString(t, "")
+	}
+	if strings.Join(texts, "\n") != reminderRe.ReplaceAllString(joined, "") {
+		return c
+	}
+	first := -1
+	for i, t := range texts {
+		if strings.TrimSpace(t) != "" {
+			first = i
+			break
 		}
 	}
-	if i := strings.LastIndex(trimmed, mateClose); i >= 0 {
-		tail := strings.TrimSpace(trimmed[i+len(mateClose):])
-		if strings.HasPrefix(tail, peerEnvelopeFooter) {
-			text = trimmed[:i+len(mateClose)]
+	if first < 0 {
+		return c
+	}
+	rest, ok := strings.CutPrefix(strings.TrimSpace(texts[first]), mateEnvelopeLead)
+	if !ok {
+		return c
+	}
+	texts[first] = strings.TrimSpace(rest)
+	if !strings.HasPrefix(strings.TrimSpace(strings.Join(texts[first:], "\n")), mateOpen) {
+		return c
+	}
+	for i := len(texts) - 1; i >= first; i-- {
+		if cut, ok := dropCaution(texts[i], i > first && endsWithClose(texts[first:i])); ok {
+			texts[i] = cut
+			break
 		}
 	}
-	return text
+	out := c
+	out.texts = texts
+	return out
+}
+
+// endsWithClose reports whether the last non-empty text ends with a close tag.
+func endsWithClose(texts []string) bool {
+	for i := len(texts) - 1; i >= 0; i-- {
+		if t := strings.TrimSpace(texts[i]); t != "" {
+			return strings.HasSuffix(t, mateClose)
+		}
+	}
+	return false
+}
+
+// dropCaution removes the caution paragraph (up to the next blank line or the
+// end) from text when it follows a close tag in text, or starts text and
+// afterClose says the previous block ended with one. The text before and after
+// the paragraph is kept.
+func dropCaution(text string, afterClose bool) (string, bool) {
+	for from := 0; ; {
+		i := strings.Index(text[from:], mateEnvelopeCaution)
+		if i < 0 {
+			return text, false
+		}
+		i += from
+		before := strings.TrimSpace(text[:i])
+		if (before == "" && afterClose) || strings.HasSuffix(before, mateClose) {
+			after := ""
+			if j := strings.Index(text[i:], "\n\n"); j >= 0 {
+				after = text[i+j:]
+			}
+			return strings.TrimSpace(before + after), true
+		}
+		from = i + len(mateEnvelopeCaution)
+	}
 }
 
 // splitMates splits a trimmed text made of several sibling teammate messages
 // (only whitespace between them) into one text per message. A close tag ends
-// a message only where the rest is empty or opens the next message, so a close
-// tag quoted inside a body stays text. Anything else is the text alone.
+// a message only where the rest is empty or opens the next message, so a lone
+// close tag quoted inside a body stays text (one quoted right before a quoted
+// open tag splits it). Anything else is the text alone.
 func splitMates(text string) []string {
 	var out []string
 	rest := text
@@ -77,19 +138,18 @@ type mateJSON struct {
 	FailureReason string `json:"failureReason"`
 	Result        string `json:"result"`
 	Message       string `json:"message"`
-	Content       string `json:"content"`
 	Reason        string `json:"reason"`
 }
 
-// readMateJSON turns a structured teammate body into a title and readable
-// text. ok is false when the body is not such an object, which leaves it as
-// prose.
+// readMateJSON turns the body of a known team event into a title and readable
+// text. ok is false for any other body — prose, other JSON, an unknown type —
+// which then shows as written.
 func readMateJSON(body, teammateID string) (title, text string, ok bool) {
 	if !strings.HasPrefix(body, "{") {
 		return "", "", false
 	}
 	var m mateJSON
-	if json.Unmarshal([]byte(body), &m) != nil || m.Type == "" {
+	if json.Unmarshal([]byte(body), &m) != nil {
 		return "", "", false
 	}
 	who := m.From
@@ -99,19 +159,29 @@ func readMateJSON(body, teammateID string) (title, text string, ok bool) {
 	if who == "" {
 		who = "Teammate"
 	}
-	if m.Type == "idle_notification" {
+	switch m.Type {
+	case "idle_notification":
 		if m.IdleReason == "failed" {
-			return who + " stopped", m.FailureReason, true
+			if m.FailureReason != "" {
+				return who + " stopped", m.FailureReason, true
+			}
+			return who + " stopped", m.Result, true
 		}
 		if m.Result == "sent" { // the turn ended with a message already delivered
 			return who + " is idle", "", true
 		}
 		return who + " is idle", m.Result, true
-	}
-	for _, s := range []string{m.Message, m.Result, m.Content, m.Reason} {
-		if s != "" {
-			return "", s, true // titled by its first line
+	case "teammate_terminated":
+		if m.Message == "" {
+			return who + " has shut down", "", true
 		}
+		return m.Message, "", true
+	case "shutdown_request":
+		return "Shutdown requested by " + who, m.Reason, true
+	case "shutdown_approved":
+		return who + " is shutting down", m.Reason, true
+	case "shutdown_rejected":
+		return who + " declined to shut down", m.Reason, true
 	}
-	return who + ": " + strings.ReplaceAll(m.Type, "_", " "), "", true
+	return "", "", false
 }
