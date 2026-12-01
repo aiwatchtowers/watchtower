@@ -1,0 +1,190 @@
+package watchmanact
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
+type RunFunc = func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
+
+// PRInfo is the part of a pull request the merge step reads.
+type PRInfo struct {
+	Number    int
+	State     string // OPEN, MERGED, CLOSED
+	IsDraft   bool
+	BaseRef   string
+	HeadOID   string
+	Mergeable string // MERGEABLE, CONFLICTING, UNKNOWN
+	URL       string
+	Checks    []Check
+}
+
+// Check is one entry of a PR's status rollup. A StatusContext carries its
+// state in Conclusion with Status COMPLETED.
+type Check struct {
+	Name, Status, Conclusion, URL string
+}
+
+// CIState is the verdict over a PR's checks.
+type CIState int
+
+const (
+	CIGreen CIState = iota
+	CIPending
+	CIRed
+	CINone
+)
+
+type rollupEntry struct {
+	TypeName   string `json:"__typename"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	DetailsURL string `json:"detailsUrl"`
+	Context    string `json:"context"`
+	State      string `json:"state"`
+	TargetURL  string `json:"targetUrl"`
+}
+
+// ReadPR reads branch's PR in dir; a branch with no PR is nil, nil.
+func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, error) {
+	out, err := run(ctx, dir, "gh", "pr", "view", branch, "--json",
+		"number,state,isDraft,baseRefName,headRefOid,mergeable,url,statusCheckRollup")
+	if err != nil {
+		if noPullRequest(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading the PR of %s: %w", branch, err)
+	}
+	var raw struct {
+		Number    int           `json:"number"`
+		State     string        `json:"state"`
+		IsDraft   bool          `json:"isDraft"`
+		BaseRef   string        `json:"baseRefName"`
+		HeadOID   string        `json:"headRefOid"`
+		Mergeable string        `json:"mergeable"`
+		URL       string        `json:"url"`
+		Rollup    []rollupEntry `json:"statusCheckRollup"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, fmt.Errorf("decoding the PR of %s: %w", branch, err)
+	}
+	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
+		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL}
+	for _, e := range raw.Rollup {
+		if e.TypeName == "StatusContext" {
+			pr.Checks = append(pr.Checks, Check{Name: e.Context, Status: "COMPLETED", Conclusion: e.State, URL: e.TargetURL})
+			continue
+		}
+		pr.Checks = append(pr.Checks, Check{Name: e.Name, Status: e.Status, Conclusion: e.Conclusion, URL: e.DetailsURL})
+	}
+	return pr, nil
+}
+
+// ClassifyChecks folds checks into one state and returns the failed ones.
+// Green: every check COMPLETED with SUCCESS/SKIPPED/NEUTRAL. Red: any
+// FAILURE/CANCELLED/TIMED_OUT/ACTION_REQUIRED/ERROR (it beats pending).
+// Anything else is pending. No checks at all is CINone.
+func ClassifyChecks(cs []Check) (CIState, []Check) {
+	if len(cs) == 0 {
+		return CINone, nil
+	}
+	var failed []Check
+	pending := false
+	for _, c := range cs {
+		if !strings.EqualFold(c.Status, "COMPLETED") {
+			pending = true
+			continue
+		}
+		switch strings.ToUpper(c.Conclusion) {
+		case "SUCCESS", "SKIPPED", "NEUTRAL":
+		case "FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR":
+			failed = append(failed, c)
+		default:
+			pending = true
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		return CIRed, failed
+	case pending:
+		return CIPending, nil
+	}
+	return CIGreen, nil
+}
+
+// MergePR merges the PR with a merge commit, only if its head is still head.
+func MergePR(ctx context.Context, run RunFunc, dir string, number int, head string) error {
+	if _, err := run(ctx, dir, "gh", "pr", "merge", strconv.Itoa(number), "--merge", "--match-head-commit", head); err != nil {
+		return fmt.Errorf("merging PR %d: %w", number, err)
+	}
+	return nil
+}
+
+var prURLNumber = regexp.MustCompile(`/pull/(\d+)`)
+
+// CreatePR opens a PR from head into base and returns its number.
+func CreatePR(ctx context.Context, run RunFunc, dir, head, base string) (int, error) {
+	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--fill")
+	if err != nil {
+		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
+	}
+	m := prURLNumber.FindStringSubmatch(string(out))
+	if m == nil {
+		return 0, errors.New("gh pr create printed no PR URL")
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, fmt.Errorf("reading the PR number: %w", err)
+	}
+	return n, nil
+}
+
+// ReadyPR takes a PR out of draft.
+func ReadyPR(ctx context.Context, run RunFunc, dir string, number int) error {
+	if _, err := run(ctx, dir, "gh", "pr", "ready", strconv.Itoa(number)); err != nil {
+		return fmt.Errorf("marking PR %d ready: %w", number, err)
+	}
+	return nil
+}
+
+// FetchRef fetches branch from origin.
+func FetchRef(ctx context.Context, run RunFunc, dir, branch string) error {
+	if _, err := run(ctx, dir, "git", "fetch", "origin", branch); err != nil {
+		return fmt.Errorf("fetching %s: %w", branch, err)
+	}
+	return nil
+}
+
+// IsAncestor reports whether commit is an ancestor of ref (exit 1 is false,
+// any other failure an error).
+func IsAncestor(ctx context.Context, run RunFunc, dir, commit, ref string) (bool, error) {
+	_, err := run(ctx, dir, "git", "merge-base", "--is-ancestor", commit, ref)
+	if err == nil {
+		return true, nil
+	}
+	var ec interface{ ExitCode() int }
+	if errors.As(err, &ec) && ec.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("checking %s against %s: %w", commit, ref, err)
+}
+
+// DefaultBranch reads the repository's default branch.
+func DefaultBranch(ctx context.Context, run RunFunc, dir string) (string, error) {
+	out, err := run(ctx, dir, "gh", "api", "repos/{owner}/{repo}", "--jq", ".default_branch")
+	if err != nil {
+		return "", fmt.Errorf("reading the default branch: %w", err)
+	}
+	def := strings.TrimSpace(string(out))
+	if def == "" || strings.ContainsAny(def, " \n") {
+		return "", errors.New("gh answered something that is not a branch name")
+	}
+	return def, nil
+}
