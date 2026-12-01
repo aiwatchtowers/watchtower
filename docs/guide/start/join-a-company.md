@@ -27,7 +27,7 @@ Press **Invite colleagues** on a company's card in **Connections**. It opens the
 - **Connect link** and **Connect code**, each with **Copy**.
 - **Configuration profile for IT** with **Save…**, for an admin who rolls the company out through Macs' profiles.
 
-The invitation carries the company's app credentials, including the Google and Atlassian client secrets, but never anyone's sign-in. Send it only to colleagues. A company set by your organization's profile has the button too.
+The invitation carries the company's app credentials, and, if the company set them up, the Google and Atlassian client secrets, but never anyone's sign-in. Send it only to colleagues. A company set by your organization's profile has the button too.
 
 ## Related
 

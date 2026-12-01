@@ -68,7 +68,7 @@ since: 0.29.0
 action: nav:connections
 -->
 
-1. Open Watchtower first, then click the link on your company's Slack app About page. Or press **Connect with a company code** under **Companies** (also at the end of the **Connect…** menu) and paste the code.
+1. Open Watchtower first, then click the link on your company's Slack app About page. Or press **Connect with a company code** under **Companies** (also at the end of the **Connect…** menu) and paste the code. Not sure where the code is? See [where to find the code](join-a-company.md).
 2. Watchtower asks **Connect <company>?** with a box per service. Nothing is stored before you press **Connect**, so a web page cannot wire your accounts.
 3. Each ticked service opens its sign-in in your browser, one after another. **Skip this service** moves on; **Stop** ends the chain. You can close the window: Connections shows where the chain is.
 
@@ -97,6 +97,7 @@ The top of **Connections** lists each stored company as a card: how many of its 
 
 ## Related
 
+- [Join your company's Watchtower and invite colleagues](join-a-company.md): where the code is and how to invite colleagues.
 - [Sources and accounts](../concepts/sources-and-accounts.md): Watchtower's shared apps and what they still connect.
 - [Slack Full](../features/slack-full.md): the Slack app the link lives on.
 - [Organization policy for admins](../reference/organization-policy.md): `CompanyBundle` and the profile.
