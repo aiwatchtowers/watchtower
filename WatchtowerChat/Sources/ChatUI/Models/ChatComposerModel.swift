@@ -261,7 +261,7 @@ public final class ChatComposerModel {
         let importRefusal = await waitForImports()
         let sentDraft = draft
         let sentQuotes = quotes
-        let sentAttachments = attachments
+        let sentAttachments = sendableAttachments
         let content = currentContent()
         let clientKey = unanswered?.content == content ? unanswered?.key ?? UUID().uuidString : UUID().uuidString
         let text = sendText ?? ""
@@ -324,10 +324,11 @@ public final class ChatComposerModel {
         let text = sendText ?? ""
         let shellFiles = hasShellAttachments ? shellFileHooks?.freeze() : nil
         if shellFiles != nil { hasShellAttachments = false }
-        let names = attachments.map(\.name) + (shellFiles?.names ?? [])
+        let files = sendableAttachments
+        let names = files.map(\.name) + (shellFiles?.names ?? [])
         let preview = text.isEmpty ? names.joined(separator: ", ") : text
         queued.append(ChatQueuedMessage(
-            preview: preview.isEmpty ? Self.queuedFilesPreview : preview, content: content, attachments: attachments,
+            preview: preview.isEmpty ? Self.queuedFilesPreview : preview, content: content, attachments: files,
             text: text, routing: routing, screenContext: screenContext,
             clientKey: unanswered?.content == content ? unanswered?.key : nil, shellFiles: shellFiles
         ))
@@ -570,8 +571,7 @@ public final class ChatComposerModel {
     /// is already out: the engine discards it whatever the answer, so a draft opened again never sends it.
     public var keptDraft: ChatComposerDraft {
         let content = currentContent()
-        let files = attachments.filter { !removing.contains($0.id) }
-        return ChatComposerDraft(text: draft, quotes: quotes, attachments: files, mentions: mentions, skill: skill,
+        return ChatComposerDraft(text: draft, quotes: quotes, attachments: sendableAttachments, mentions: mentions, skill: skill,
                                  hasShellFiles: hasShellAttachments,
                                  clientKey: unanswered?.content == content ? unanswered?.key : nil)
     }
@@ -600,9 +600,14 @@ public final class ChatComposerModel {
         if let key = merged.clientKey { unanswered = (key, currentContent()) }
     }
 
+    /// The field's files that go with a message: not the ones being removed (the engine discards them).
+    private var sendableAttachments: [ChatComposerAttachment] {
+        attachments.filter { !removing.contains($0.id) }
+    }
+
     /// What the field would send now.
     private func currentContent() -> SentContent {
-        SentContent(draft: draft, quotes: quotes, attachmentIDs: attachments.map(\.id),
+        SentContent(draft: draft, quotes: quotes, attachmentIDs: sendableAttachments.map(\.id),
                     mentions: ComposerPickerModel.liveMentions(text: draft, mentions: mentions), skill: skill,
                     editing: editing)
     }

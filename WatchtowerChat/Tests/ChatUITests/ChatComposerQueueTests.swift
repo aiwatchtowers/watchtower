@@ -906,6 +906,28 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertTrue(turnRequests().isEmpty)
     }
 
+    /// A message queued while one of its files is being removed never carries that file.
+    func testAQueuedMessageLeavesOutAFileBeingRemoved() async {
+        composer.absorb(ChatComposerDraft(text: "Ship it", attachments: [
+            ChatComposerAttachment(id: 31, name: "plan.pdf"), ChatComposerAttachment(id: 32, name: "b.txt")
+        ]))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.none)
+        }
+        let removal = Task { await composer.removeAttachment(31) }
+        await until(composer.removing.contains(31), "removing")
+        startTurn()
+        await queue("Ship it")
+        await gate.release()
+        await removal.value
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await until(composer.queued.isEmpty, "sent")
+        XCTAssertEqual(turnRequests().last?.attachmentIDs, [32])
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")
