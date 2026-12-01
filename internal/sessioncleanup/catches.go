@@ -259,13 +259,21 @@ func procLabel(p Proc) string {
 // deleted — the planned one included, in a Clean Up screen plan or a
 // headless --session N — keeps W6 as before.
 func catchSessionInIt(_ context.Context, b *builder, w worktree) (string, string, error) {
+	reason, detail := b.sessionWorkingIn(func(a SessionActivity) bool { return pathWithin(a.AgentCwd, w.Root) })
+	return reason, detail, nil
+}
+
+// sessionWorkingIn is W6's rule over the sessions with an agent cwd that
+// inside says is in the place judged: catchSessionInIt's for a worktree,
+// sessionInLeftover's (by identity) for a leftover.
+func (b *builder) sessionWorkingIn(inside func(a SessionActivity) bool) (string, string) {
 	reason, detail := "", ""
 	for _, a := range b.activity {
-		if !pathWithin(a.AgentCwd, w.Root) {
+		if a.AgentCwd == "" || !inside(a) {
 			continue
 		}
 		if b.req.CallerSessionID != 0 && a.ID == b.req.CallerSessionID {
-			return ReasonYouAreInIt, "", nil
+			return ReasonYouAreInIt, ""
 		}
 		if a.DeleteRequested && !b.live[a.ID] {
 			continue
@@ -274,7 +282,7 @@ func catchSessionInIt(_ context.Context, b *builder, w worktree) (string, string
 			reason, detail = ReasonSessionInIt, a.Title
 		}
 	}
-	return reason, detail, nil
+	return reason, detail
 }
 
 // catchUnpushed is W7: HEAD in neither the default branch nor a remote ref.
@@ -344,6 +352,12 @@ func (b *builder) branchCatches() []branchCatch {
 	own := catchOwnBranch
 	if b.req.Sweep {
 		own = catchBranchRecentOwner
+	}
+	if b.req.Sweep && len(b.req.pendingBranches) > 0 {
+		// The pending phase (pending.go): the entry's identity first, the
+		// merge evidence last.
+		return []branchCatch{catchPendingIdentity, catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed,
+			catchPendingEvidence}
 	}
 	return []branchCatch{catchDefaultBranch, catchCheckedOut, own, catchBranchUnpushed}
 }

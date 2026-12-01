@@ -61,6 +61,70 @@ final class CompanyEntryPointsTests: XCTestCase {
         XCTAssertTrue(appState.companiesZone.codeFieldOpen)
     }
 
+    // MARK: Invite colleagues (#2184)
+
+    /// A card's **Invite colleagues** opens the company's Invite page in the
+    /// Connections detail area and reads that company's invitation.
+    func testInviteOpensTheInvitePage() async {
+        let (appState, _) = LinearConnectionDetailTests.wired()
+        let fake = FakeCLILineStream(replies: [.init(lines: [], exitCode: 1, stderr: "no company \"acme\"")])
+        appState.companyInvite = CompanyInviteModel { fake }
+        appState.companiesZoneActions.invite("acme")
+        XCTAssertEqual(appState.companyInvite.state, .loading, "the loading line at once")
+        XCTAssertEqual(appState.companyInvite.slug, "acme")
+        XCTAssertEqual(appState.selectedDestination, .connections)
+        XCTAssertEqual(appState.selectedConnection, .companyInvite)
+        await fake.signal.until { !fake.invocations.isEmpty }
+        XCTAssertEqual(fake.invocations.map(\.args), [["company", "share", "--slug", "acme", "--json"]])
+        XCTAssertFalse(appState.connectionSummaries.contains { $0.service == .companyInvite }, "a page: no card, no badge")
+    }
+
+    /// Invite only reads, so a running connect flow leaves it enabled.
+    func testCardInviteStaysEnabledWhileAFlowRuns() throws {
+        var invited: [String] = []
+        let acme = CompanyRef(slug: "acme", name: "Acme", vendors: [.linear: ""])
+        let state = Pres.zone(companies: [acme], errors: [], draft: nil, accounts: [], portBusy: false, loading: false)
+        var actions = CompaniesZoneActions()
+        actions.invite = { invited.append($0) }
+        let zone = CompaniesZone(state: state, model: CompaniesZoneModel { nil }, flowBusy: true, actions: actions)
+        XCTAssertTrue(try zone.inspect().find(button: CompanyCard.Action.connectRest.title).isDisabled())
+        let invite = try zone.inspect().find(button: CompanyCard.Action.invite.title)
+        XCTAssertFalse(try invite.isDisabled())
+        try invite.tap()
+        XCTAssertEqual(invited, ["acme"])
+    }
+
+    /// The page: a failed read shows the CLI's line and **Try again** reads
+    /// again; a ready one shows the invitation and its values.
+    func testInvitePageStates() async throws {
+        let fake = FakeCLILineStream(replies: [.init(lines: [], exitCode: 1, stderr: "no company \"acme\"")])
+        let model = CompanyInviteModel { fake }
+        await model.load(slug: "acme")
+        let failed = CompanyInvitePage(model: model)
+        XCTAssertNoThrow(try failed.inspect().find(text: "no company \"acme\""))
+        fake.enqueue(.init(lines: [#"{"slug":"acme","company":"Acme","link":"http://127.0.0.1:18551/c","code":"eyJ2","#
+            + #""invitation":"Connect Watchtower to Acme:","slack_app_link":""}"#]))
+        try failed.inspect().find(button: CompanySetupWizardModel.tryAgainTitle).tap()
+        await fake.signal.until { fake.invocations.count == 2 }
+
+        let ready = CompanyInvitePage(model: .preview(.ready(CompanyShare(
+            slug: "acme", company: "Acme", link: "http://127.0.0.1:18551/c", code: "eyJ2",
+            invitation: "Connect Watchtower to Acme:"))))
+        XCTAssertNoThrow(try ready.inspect().find(text: "Invite colleagues to Acme"))
+        XCTAssertNoThrow(try ready.inspect().find(text: "Connect Watchtower to Acme:"))
+        XCTAssertNoThrow(try ready.inspect().find(button: CompanyInviteModel.copyInvitation))
+        XCTAssertNoThrow(try ready.inspect().find(text: "http://127.0.0.1:18551/c"))
+        XCTAssertNoThrow(try ready.inspect().find(text: "eyJ2"))
+        XCTAssertNoThrow(try ready.inspect().find(text: "Acme-Watchtower.mobileconfig"))
+    }
+
+    /// A page no card opened says so, with no Try again that could only fail again.
+    func testUnopenedInvitePageSaysSo() throws {
+        let page = CompanyInvitePage(model: CompanyInviteModel { nil })
+        XCTAssertNoThrow(try page.inspect().find(text: CompanyInviteModel.noCompanyLine))
+        XCTAssertThrowsError(try page.inspect().find(button: CompanySetupWizardModel.tryAgainTitle))
+    }
+
     // MARK: Jira empty state
 
     func testJiraEmptyStateOpensTheWizard() async throws {

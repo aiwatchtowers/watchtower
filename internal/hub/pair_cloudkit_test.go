@@ -234,25 +234,32 @@ func pairRelayCode(t *testing.T, r *deskRig, ck *acctCK, c *ControlClient) {
 	}
 }
 
-// F7: with CloudKit active and iCloud unusable (gone, or reported
-// unavailable), a Mac with a relay answers like a relay hub: a relay code
-// over a pairing slot, and the public link never opens.
+// F7: with CloudKit active and an iCloud account that refuses linking, a Mac
+// with a relay answers like a relay hub: a relay code over a pairing slot,
+// and the public link never opens. An account reported only for now
+// unavailable keeps its retryable refusal, relay or not.
 func TestPairOnACloudKitDesktopWithoutICloudFallsBackToARelayCode(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		account transport.Account
-	}{
-		{ErrClassNoICloud, transport.AccountNoAccount},
-		{ErrClassICloudUnreachable, transport.AccountTemporarilyUnavailable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bubble(t, func(t *testing.T) {
-				r, ck, c := startPairDesk(t, transport.KindCloudKit)
-				ck.acct.Store(tc.account)
-				pairRelayCode(t, r, ck, c)
-			})
-		})
-	}
+	bubble(t, func(t *testing.T) {
+		r, ck, c := startPairDesk(t, transport.KindCloudKit)
+		ck.acct.Store(transport.AccountNoAccount)
+		pairRelayCode(t, r, ck, c)
+	})
+}
+
+func TestPairOnACloudKitDesktopWithICloudBrieflyUnavailableKeepsItsRefusalWithARelay(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r, ck, c := startPairDesk(t, transport.KindCloudKit)
+		ck.acct.Store(transport.AccountTemporarilyUnavailable)
+		if a := pairRefusal(t, c); a != ErrClassICloudUnreachable {
+			t.Fatalf("answer %s, want %s", a, ErrClassICloudUnreachable)
+		}
+		if n := codesStored(t, r.dir); n != 0 {
+			t.Fatalf("%d codes stored", n)
+		}
+		if n := ck.count("set_public_link:open"); n != 0 {
+			t.Fatalf("the public link opened %d times", n)
+		}
+	})
 }
 
 // A relay code that replaces a CloudKit code refuses the phone waiting
@@ -424,38 +431,30 @@ type idleBridge struct{}
 func (idleBridge) Run(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 func (idleBridge) Running() bool                 { return false }
 func (idleBridge) Launches() uint64              { return 0 }
-func (idleBridge) LastLaunch() time.Time         { return time.Time{} }
 
-// An unreadable iCloud account, or the Mac's iCloud user not read, past the
-// bridge's startup grace is unusable: a Mac with a connected relay issues a
-// relay code — whether its bridge runs (the rig's, launched long ago) or
-// never launched at all.
-func TestPairWithAnUnreadableAccountPastTheBridgeGraceFallsBackToARelayCode(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		op   string
-		edit []func(*Options)
-	}{
-		{"running", "account_status", nil},
-		{"never launched", "account_status", []func(*Options){func(o *Options) {
+// An unreadable iCloud account keeps its refusal (try again) with a
+// connected relay however long the bridge has been down — a bridge that
+// never launched, past the 30 s the hub once waited for it: a relay code
+// would link only a phone with a Relay subscription, and nothing is issued.
+func TestPairWithAnUnreadableAccountKeepsItsRefusalPastTheOldBridgeGrace(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r, ck, c := startPairDesk(t, transport.KindCloudKit, func(o *Options) {
 			o.Desktop.supervise = func(cloudkit.Config) bridgeRunner { return idleBridge{} }
-		}}},
-		{"owner unread", "owner_user", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bubble(t, func(t *testing.T) {
-				r, ck, c := startPairDesk(t, transport.KindCloudKit, tc.edit...)
-				time.Sleep(bridgeStartGrace)
-				ck.failNext(tc.op, 1000)
-				pairRelayCode(t, r, ck, c)
-			})
 		})
-	}
+		time.Sleep(time.Minute) // the bubble's clock, past the old 30 s grace
+		ck.failNext("account_status", 1000)
+		if a := pairRefusal(t, c); a != ErrClassICloudUnreachable {
+			t.Fatalf("answer %s, want %s", a, ErrClassICloudUnreachable)
+		}
+		if n := codesStored(t, r.dir); n != 0 {
+			t.Fatalf("%d codes stored", n)
+		}
+	})
 }
 
 // An iCloud account the bridge reports only for now unavailable refuses the
 // pair as retryable, with nothing issued, on a Mac without a relay.
-func TestPairOnACloudKitDesktopWithICloudBriefyUnavailableIsRetryable(t *testing.T) {
+func TestPairOnACloudKitDesktopWithICloudBrieflyUnavailableIsRetryable(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		r, ck, c := startPairDesk(t, transport.KindCloudKit, noRelay)
 		ck.acct.Store(transport.AccountTemporarilyUnavailable)
@@ -468,10 +467,9 @@ func TestPairOnACloudKitDesktopWithICloudBriefyUnavailableIsRetryable(t *testing
 	})
 }
 
-// iCloud that is only not read yet — the account unreadable inside the
-// bridge's startup grace (just after the hub started), or the Mac's user not
-// read — keeps the retryable refusal on a Mac with a relay: "try again in a
-// moment", not a move to Relay.
+// iCloud that is only not read yet — the account unreadable, or the Mac's
+// user not read — keeps the retryable refusal on a Mac with a relay: "try
+// again in a moment", not a move to Relay.
 func TestPairOnACloudKitDesktopWithICloudNotReadYetIsRetryable(t *testing.T) {
 	for _, op := range []string{"account_status", "owner_user"} {
 		t.Run(op, func(t *testing.T) {
@@ -542,24 +540,11 @@ func TestPairOnACloudKitDesktopWithoutICloudAndTheRelayDownIsRefused(t *testing.
 	}
 }
 
-// clockBridge is a bridge whose state the test sets.
-type clockBridge struct {
-	running bool
-	last    time.Time
-}
-
-func (b clockBridge) Run(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
-func (b clockBridge) Running() bool                 { return b.running }
-func (clockBridge) Launches() uint64                { return 0 }
-func (b clockBridge) LastLaunch() time.Time         { return b.last }
-
-// Only an iCloud refusal that is not transient moves a pair to a relay code,
-// and only with a relay that is connected now: icloud_changed, failed and
-// the not-read-yet causes keep their refusal; an unreadable account counts
-// as unusable once the bridge is past its startup grace.
-func TestRelayCodeFallbackOnlyForUnusableICloud(t *testing.T) {
-	start := time.Unix(1_800_000_000, 0)
-	past := start.Add(time.Hour)
+// Only an iCloud account that refuses linking moves a pair to a relay code,
+// and only with a relay that is connected now: an unreadable account, an
+// unknown owner, a temporarily unavailable account, icloud_changed and
+// failed keep their refusal.
+func TestRelayCodeFallbackOnlyForNoICloud(t *testing.T) {
 	relay := memfake.New(transport.KindRelay, nil)
 	var connected, dropped atomic.Bool
 	connected.Store(true)
@@ -569,41 +554,24 @@ func TestRelayCodeFallbackOnlyForUnusableICloud(t *testing.T) {
 		name    string
 		rel     transport.Transport
 		relDown bool
-		bridge  bridgeRunner
-		now     time.Time
 		err     error
 		want    bool
 	}{
-		{"no account", relay, false, nil, start, acct(transport.AccountNoAccount), true},
-		{"restricted", relay, false, nil, start, acct(transport.AccountRestricted), true},
-		{"no entitlement", relay, false, nil, start, acct(transport.AccountNoEntitlement), true},
-		{"temporarily unavailable", relay, false, nil, start, acct(transport.AccountTemporarilyUnavailable), true},
-		{"unreadable just after the start", relay, false, clockBridge{running: true}, start.Add(bridgeStartGrace - time.Second), unreadable, false},
-		{"unreadable, a process launched just now", relay, false,
-			clockBridge{running: true, last: past.Add(-time.Second)}, past, unreadable, false},
-		{"unreadable, the process past its grace", relay, false,
-			clockBridge{running: true, last: past.Add(-bridgeStartGrace)}, past, unreadable, true},
-		{"unreadable, waiting to restart", relay, false,
-			clockBridge{last: past.Add(-time.Second)}, past, unreadable, true},
-		{"unreadable, never launched", relay, false, clockBridge{}, past, unreadable, true},
-		{"unreadable, the clock stepped back behind the launch", relay, false,
-			clockBridge{running: true, last: past.Add(10 * time.Minute)}, past, unreadable, true},
-		{"unreadable, the clock stepped back behind the start", relay, false, nil,
-			start.Add(-time.Hour), unreadable, true},
-		{"unreadable, no bridge", relay, false, nil, past, unreadable, true},
-		{"owner unknown just after the start", relay, false, nil, start.Add(bridgeStartGrace - time.Second),
-			link.ErrOwnerUnknown, false},
-		{"owner unknown past the grace", relay, false, nil, past, link.ErrOwnerUnknown, true},
-		{"account changed", relay, false, nil, past, fmt.Errorf("w: %w", link.ErrAccountChanged), false},
-		{"failed", relay, false, nil, past, errors.New("link: storing the code: disk full"), false},
-		{"no relay", nil, false, nil, past, acct(transport.AccountNoAccount), false},
-		{"relay never connected", relay, true, nil, past, acct(transport.AccountNoAccount), false},
-		{"relay connected now", liveRelay{relay, &connected}, false, nil, past, acct(transport.AccountNoAccount), true},
-		{"relay dropped after a connect", liveRelay{relay, &dropped}, false, nil, past, acct(transport.AccountNoAccount), false},
+		{"no account", relay, false, acct(transport.AccountNoAccount), true},
+		{"restricted", relay, false, acct(transport.AccountRestricted), true},
+		{"no entitlement", relay, false, acct(transport.AccountNoEntitlement), true},
+		{"temporarily unavailable", relay, false, acct(transport.AccountTemporarilyUnavailable), false},
+		{"unreadable", relay, false, unreadable, false},
+		{"owner unknown", relay, false, link.ErrOwnerUnknown, false},
+		{"account changed", relay, false, fmt.Errorf("w: %w", link.ErrAccountChanged), false},
+		{"failed", relay, false, errors.New("link: storing the code: disk full"), false},
+		{"no relay", nil, false, acct(transport.AccountNoAccount), false},
+		{"relay never connected", relay, true, acct(transport.AccountNoAccount), false},
+		{"relay connected now", liveRelay{relay, &connected}, false, acct(transport.AccountNoAccount), true},
+		{"relay dropped after a connect", liveRelay{relay, &dropped}, false, acct(transport.AccountNoAccount), false},
+		{"unreadable, relay connected now", liveRelay{relay, &connected}, false, unreadable, false},
 	} {
-		now := tc.now
-		h := &hubRuntime{rel: tc.rel, bridge: tc.bridge, startedAt: start,
-			sup: &supervisor{o: Options{Clock: func() time.Time { return now }}}}
+		h := &hubRuntime{rel: tc.rel}
 		h.relDown.Store(tc.relDown)
 		if got := h.relayCodeFallback(tc.err); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)

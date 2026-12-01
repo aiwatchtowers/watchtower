@@ -66,6 +66,20 @@ enum LinkFailure: Equatable {
         }
     }
 
+    /// The failure screen's hint: with Subscribe on it, a refusal a subscription lifts says how to link (#2488); a
+    /// dark build keeps `hint`, as it has no Subscribe.
+    func hint(offersSubscribe: Bool) -> String? {
+        guard offersSubscribe else { return hint }
+        switch self {
+        case .needsRelay: return Self.needsRelaySubscribeHint
+        case .macOnRelay: return Self.macOnRelaySubscribeHint
+        default: return hint
+        }
+    }
+
+    static let needsRelaySubscribeHint = "Subscribe to Relay on this iPhone to link it, or turn on iCloud on the tower"
+    static let macOnRelaySubscribeHint = "Subscribe to Relay on this iPhone to link it, or link it when the tower is back on iCloud."
+
     /// One line, "title — hint", for any reader other than the failure
     /// screen; signIn, updateApp and updateMac keep their earlier text.
     var message: String {
@@ -89,6 +103,25 @@ enum LinkFailure: Equatable {
     var retryTitle: String? {
         if case .macNotOnRelay = self { return "Try Again" }
         return nil
+    }
+
+    /// A refusal a Relay subscription lifts (#2488): its screen can lead with **Subscribe**
+    /// (`LinkingViewModel.offersSubscribe`).
+    var liftedBySubscribing: Bool {
+        switch self {
+        case .needsRelay, .macOnRelay: true
+        default: false
+        }
+    }
+
+    static let subscribeTitle = "Subscribe"
+
+    /// Whether a failure keeps the scanned code for a second open: Try Again, or the open after Subscribe.
+    var keepsCode: Bool {
+        switch self {
+        case .macNotOnRelay, .needsRelay, .macOnRelay: true
+        default: false
+        }
     }
 
     /// Scanning another code can help (it cannot while iCloud is signed

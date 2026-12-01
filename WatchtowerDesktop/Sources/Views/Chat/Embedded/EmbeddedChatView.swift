@@ -114,7 +114,7 @@ struct EmbeddedChatFeed<Accessory: View> {
     let density: ChatDensity
     let accessory: (ChatThreadItem) -> Accessory
     let openArtifact: (ChatArtifactContent) -> Void
-    /// The hint and starter prompts of an empty chat; off for a surface with its own (the tuning chat).
+    /// The hint and starter prompts of an empty chat; off for a surface with its own (the Inbox Tune chat).
     var showsEmptyState = true
 
     static var queuedCaption: String { "Queued" }

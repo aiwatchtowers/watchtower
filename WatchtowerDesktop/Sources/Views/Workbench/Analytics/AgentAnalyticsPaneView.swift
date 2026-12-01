@@ -3,9 +3,9 @@ import WatchtowerCore
 
 /// The Analytics pane (#298, spec 2026-10-16-agent-analytics-history Part
 /// C): the workbench's agent report from `AgentAnalyticsCenter`, its
-/// overview or one session's detail, and the tuning side panel (**Tune**,
-/// #1517, spec 2026-11-03 §3) beside it. While on screen the center keeps
-/// the overview fresh; the lifecycle hooks sit on a stable ZStack so moving
+/// overview or one session's detail, and the tuning side panel (**Tune**:
+/// the workbench's tuning session, spec 2026-11-28 §2.3) beside it. While
+/// on screen the center keeps the overview fresh; the lifecycle hooks sit on a stable ZStack so moving
 /// between the overview and a detail neither hides the center nor reruns
 /// the overview.
 struct AgentAnalyticsPaneView: View {
@@ -14,28 +14,31 @@ struct AgentAnalyticsPaneView: View {
 
     @Bindable var vm: WorkbenchesViewModel
     let project: Workbench
-    /// Builds the tuning panel's chat; nil = `AppState.makeTuningChat`.
-    var makeTuningChat: TuningPanelHost.MakeChat?
-    /// Optional: a pane hosted without the app (tests) has none.
-    @Environment(AppState.self) private var appState: AppState?
+    /// Whether an ask drawer fits beside the pane, as last measured.
+    @State private var drawerFits = false
 
     var body: some View {
-        PanelSplit(isPanelShown: tuningShown, width: Self.tuningWidth) {
-            content
-        } panel: {
-            TuningPanelHost(
-                workbenchID: project.id,
-                makeChat: makeTuningChat ?? appStateMakeChat,
-                coach: vm.coach,
-                inputs: tuningInputs,
-                actions: coachActions,
-                onClose: closeTuning,
-                onOpenSettings: openSettings
-            ) { _ in
-                vm.showAnalyticsSection(CoachSectionsView.acceptedID, projectID: project.id)
+        // The tuning session's ask drawer opens here when neither its
+        // terminal nor its Workchat pane is on screen to host it.
+        OwnerAskDrawerHost(vm: vm, ask: tuningShown ? vm.tuningDrawerAsk(projectID: project.id) : nil) {
+            PanelSplit(isPanelShown: tuningShown, width: Self.tuningWidth) {
+                content
+            } panel: {
+                TuningPanelHost(vm: vm, projectID: project.id)
+                    .panelBackground()
+                    .onExitCommand(perform: closeTuning)
             }
-            .panelBackground()
-            .onExitCommand(perform: closeTuning)
+        }
+        // The room for the tuning session's drawer, so a new ask of it opens
+        // by itself as beside a session pane (`openNewAsk`).
+        .onGeometryChange(for: Bool.self, of: {
+            OwnerAskDrawerLayout.fitsBeside(total: $0.size.width)
+        }, action: { fits in
+            drawerFits = fits
+            vm.tuningPaneMeasured(projectID: project.id, fits: fits)
+        })
+        .onChange(of: vm.visibleTuningSessionID(projectID: project.id)) { _, _ in
+            vm.tuningPaneMeasured(projectID: project.id, fits: drawerFits)
         }
     }
 
@@ -93,20 +96,22 @@ struct AgentAnalyticsPaneView: View {
     /// The report says analytics is off: the panel is not offered (§4.4).
     private var analyticsOff: Bool { vm.agentAnalytics?.overviews[project.id]?.value?.enabled == false }
 
-    /// Only while the report says analytics is on: no chat is built (nor a
-    /// conversation created) for a workbench whose report has not answered.
+    /// Only while the report says analytics is on: no session is shown for a
+    /// workbench whose report has not answered.
     private var tuningShown: Bool { vm.tuningOpen.contains(project.id) && analyticsOn }
 
     private func closeTuning() { vm.tuningOpen.remove(project.id) }
 
+    /// Tune: closes the panel, or opens it on the workbench's tuning session
+    /// (started or resumed when needed). A press while that start runs is
+    /// ignored: the panel stays open on it.
     private func toggleTuning() {
-        if vm.tuningOpen.contains(project.id) { closeTuning() } else { vm.tuningOpen.insert(project.id) }
-    }
-
-    private var openSettings: () -> Void {
-        { [appState] in
-            appState?.settingsTab = .system
-            appState?.openSettingsWindow?()
+        guard !vm.startingTuning.contains(project.id) else { return }
+        if vm.tuningOpen.contains(project.id) {
+            closeTuning()
+        } else {
+            let id = project.id
+            Task { await vm.tuneSession(projectID: id) }
         }
     }
 
@@ -116,28 +121,6 @@ struct AgentAnalyticsPaneView: View {
         } else {
             vm.coach?.hide(workbench: project.id)
         }
-    }
-
-    /// The chat reads the pane's period at each turn, so every panel of the
-    /// workbench follows the same Analytics period.
-    private var appStateMakeChat: TuningPanelHost.MakeChat {
-        { [appState, vm] workbenchID in
-            try await appState?.makeTuningChat(workbenchID: workbenchID) { vm.analyticsPeriod[workbenchID] ?? .week }
-        }
-    }
-
-    private var tuningInputs: TuningPanelInputs {
-        .make(overview: vm.agentAnalytics?.overviews[project.id]?.value,
-              status: vm.coach?.status[project.id]?.value,
-              query: query)
-    }
-
-    private var coachActions: CoachActions {
-        CoachActions(
-            openAsk: { id in Task { await vm.showAsk(id, projectID: project.id) } },
-            openTerminalSession: { id in Task { await vm.showSession(id: id) } },
-            scrollToStatistics: { vm.showAnalyticsSection(AgentAnalyticsOverviewView.statisticsID, projectID: project.id) }
-        )
     }
 
     private var scrollRequest: Binding<String?> {

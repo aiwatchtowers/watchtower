@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -17,6 +19,7 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/tools"
 )
@@ -307,53 +310,35 @@ func TestMCP_SurfaceFlagAcceptsAutomationEditor(t *testing.T) {
 }
 
 // Any surface value other than main, target, automation (the P6 agent()
-// server, routed to mcpAutomationOptions), automation_editor, tuning and
-// inbox_tuning is refused before a server starts.
+// server, routed to mcpAutomationOptions), automation_editor and
+// inbox_tuning is refused before a server starts; the retired Analytics
+// tuning chat (#1135) is one of the refused.
 func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
 	database := openMCPTestDB(t)
 	mcpFlagChat = true
-	for _, surface := range []string{"x", "automation_edit", "nope", "tuning_chat"} {
+	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, tuning, inbox_tuning (or automation for an automation run's agent)", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning (or automation for an automation run's agent)", surface)
 	}
 }
 
-// The tuning chat (spec 2026-11-03 §4.1) is bound to its own conversation
-// and context and applies directly: its proposal tools only file a card.
-func TestMCPChatOptions_TuningBindsDirectApply(t *testing.T) {
-	resetMCPFlags(t)
-	resetMCPChatBindingFlags(t)
-	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceTuning, 7
-	mcpFlagContextType, mcpFlagContextID = "analytics_tuning", "3"
-	b, err := mcpChatBinding("t1", nil)
-	require.NoError(t, err)
-	assert.Equal(t, tools.Binding{Surface: "tuning", ConversationID: 7, TurnID: "t1", DirectApply: true,
-		ContextType: "analytics_tuning", ContextID: "3"}, b)
-	_, err = mcpChatOptions(&config.Config{ActiveWorkspace: "test-ws"}, openMCPTestDB(t), "t1", nil)
-	require.NoError(t, err)
-
-	mcpFlagSurface = "main"
-	b, err = mcpChatBinding("t1", nil)
-	require.NoError(t, err)
-	assert.False(t, b.DirectApply, "only the tuning chat applies directly")
-}
-
-func TestMCPChatOptions_TuningNeedsConversation(t *testing.T) {
-	resetMCPFlags(t)
-	resetMCPChatBindingFlags(t)
-	database := openMCPTestDB(t)
-	mcpFlagChat, mcpFlagSurface = true, tools.SurfaceTuning
-	mcpFlagConversation, mcpFlagContextType, mcpFlagContextID = 0, "analytics_tuning", ""
-	_, err := mcpChatOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-	require.ErrorContains(t, err, "--surface tuning needs --conversation")
-
-	for _, ctxType := range []string{"", "target"} {
-		mcpFlagConversation, mcpFlagContextType = 7, ctxType
-		_, err = mcpChatOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--context-type analytics_tuning", ctxType)
+// No chat surface applies directly: DirectApply belongs to the workbench
+// server (DEV-06), so a chat's write tools always wait for the owner's card.
+func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
+	for _, surface := range tools.ChatSurfaces() {
+		resetMCPFlags(t)
+		resetMCPChatBindingFlags(t)
+		mcpFlagChat, mcpFlagSurface = true, surface
+		if surface == tools.SurfaceInboxTuning {
+			// The inbox Tune chat must name its conversation and context type.
+			mcpFlagConversation, mcpFlagContextType = 7, inboxtune.ContextType
+		}
+		b, err := mcpChatBinding("t1", nil)
+		require.NoError(t, err, surface)
+		assert.False(t, b.DirectApply, surface)
 	}
 }
 
@@ -499,4 +484,64 @@ func TestMCPConnect_EmptyServiceRefused(t *testing.T) {
 		_, statErr := os.Stat(dbPath)
 		assert.ErrorIs(t, statErr, os.ErrNotExist, "no database is opened")
 	}
+}
+
+// The workbench binding's TerminalSessionID is the Desktop terminal session of
+// the environment, only when it is a row of the bound workbench; unset, blank,
+// non-numeric, unknown or another workbench's session is 0.
+func TestMCPWorkbenchOptions_TerminalSessionID(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	defer database.Close()
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	other, err := database.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	mine, err := database.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: wb, Kind: "codex", Title: "t", FolderPath: "/x"})
+	require.NoError(t, err)
+	foreign, err := database.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: other, Kind: "codex", Title: "t", FolderPath: "/x"})
+	require.NoError(t, err)
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == terminalSessionEnv {
+				return v
+			}
+			return ""
+		}
+	}
+	id := strconv.FormatInt(mine, 10)
+	got := func(v string) int64 {
+		t.Helper()
+		n, err := terminalSessionID(database, wb, env(v))
+		require.NoError(t, err)
+		return n
+	}
+	assert.Equal(t, mine, got(id))
+	assert.Equal(t, mine, got(" "+id+" "))
+	assert.Zero(t, got(""))
+	assert.Zero(t, got("abc"))
+	assert.Zero(t, got("-3"))
+	assert.Zero(t, got("9999"), "unknown id")
+	assert.Zero(t, got(strconv.FormatInt(foreign, 10)), "session of another workbench")
+
+	// A failed read is 0 and one diagnostic line: the server still starts,
+	// so the session keeps its tools; only the evidence ref is lost.
+	t.Setenv(terminalSessionEnv, id)
+	_, err = database.Exec(`ALTER TABLE terminal_sessions RENAME TO terminal_sessions_gone`)
+	require.NoError(t, err)
+	n, err := terminalSessionID(database, wb, env(id))
+	require.Error(t, err)
+	assert.Zero(t, n)
+	var stderr bytes.Buffer
+	orig := mcpStderr
+	mcpStderr = &stderr
+	t.Cleanup(func() { mcpStderr = orig })
+	assert.Zero(t, mcpWorkbenchBinding(database, wb, "", env(id)).TerminalSessionID)
+	assert.Contains(t, stderr.String(), "watchtower: reading terminal session "+id+": ")
+	assert.Contains(t, stderr.String(), "; proposals will not cite the session\n")
+	stderr.Reset()
+	opts, err := mcpWorkbenchOptions(&config.Config{}, database, wb)
+	require.NoError(t, err, "a failed terminal session read never stops the server start")
+	assert.NotEmpty(t, opts)
+	assert.Contains(t, stderr.String(), "proposals will not cite the session")
 }

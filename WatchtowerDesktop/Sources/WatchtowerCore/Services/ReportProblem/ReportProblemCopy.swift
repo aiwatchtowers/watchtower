@@ -25,11 +25,9 @@ package enum ReportProblemCopy {
     package static let title = "Report a Problem"
     package static let intro = "Tell us what went wrong. Watchtower sends nothing itself: "
         + "you review everything below and submit it on GitHub yourself."
-    package static let corpIntro = "This is your organization's build. Save the diagnostics to a file to share them."
 
     package static let fieldLabel = "What happened?"
     package static let fieldPlaceholder = "What you did, what you expected, what you saw instead."
-    package static let corpFieldPlaceholder = "Steps to reproduce, what you expected, and what happened instead."
     package static let fieldRequired = "Describe the problem to continue."
 
     package static let blockTitle = "Diagnostics that will be included"

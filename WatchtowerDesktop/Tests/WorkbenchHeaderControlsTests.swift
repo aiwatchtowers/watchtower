@@ -3,7 +3,7 @@ import GRDB
 import SwiftUI
 import ViewInspector
 @testable import WatchtowerDesktop
-import WatchtowerCore
+@testable import WatchtowerCore
 import WatchtowerTestSupport
 
 /// The workbench row's `[Session | Board | Files] … ⚡ ▥ ◫ ⋯` (spec
@@ -293,6 +293,281 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         await untilObserved { panes() == [terminal, .board] }
         try toggle("Board", controls(vm, s.project)).tap()
         XCTAssertEqual(panes(), [terminal])
+    }
+
+    // MARK: - A shell session (spec 2026-11-27-workbench-shell-session rule 6)
+
+    /// A shell row of `project`.
+    private func insertShell(_ project: Workbench, title: String = "zsh") async throws -> TerminalSession {
+        let dir = folder.path
+        let shell = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(projectID: project.id, kind: .shell, title: title, folderPath: dir))
+        }
+        return shell
+    }
+
+    /// A shell and an agent side by side: Session and Changes act on the agent.
+    func testSessionViewTargetSkipsAShownShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        await vm.loadSessions(projectID: s.project.id)
+        vm.setLayout(Self.split(.session(shell.id), .session(s.second.id)), projectID: s.project.id)
+        XCTAssertEqual(vm.sessionViewTarget(projectID: s.project.id), s.second.id)
+    }
+
+    /// Only a shell on screen: the first agent of the panel's list.
+    func testSessionViewTargetFallsBackToAnAgentPastAShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        await vm.loadSessions(projectID: s.project.id)
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(shell.id), .board), projectID: p)
+        let firstAgent = vm.orderedSessions(projectID: p).first { $0.kind.isAgent }?.id
+        XCTAssertNotNil(firstAgent)
+        XCTAssertEqual(vm.sessionViewTarget(projectID: p), firstAgent)
+    }
+
+    /// A workbench of shells only: no session to report on or review.
+    func testSessionViewTargetIsNilWithOnlyShells() async throws {
+        let dir = folder.appendingPathComponent("shells", isDirectory: true).path
+        let project = try await pool.write { d in
+            let p = try TestDatabase.insertWorkbench(d, name: "shells", folder: dir)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [p]))
+        }
+        let one = try await insertShell(project, title: "one")
+        _ = try await insertShell(project, title: "two")
+        let vm = makeVM()
+        await vm.loadSessions(projectID: project.id)
+        var layout = WorkspaceLayout.default
+        layout.show(.session(one.id))
+        vm.setLayout(layout, projectID: project.id)
+        XCTAssertNil(vm.sessionViewTarget(projectID: project.id))
+    }
+
+    /// A listed row of workbench `p`, of `kind`, never started.
+    private static func row(_ id: Int64, _ kind: TerminalSession.Kind, projectID p: Int64) -> TerminalSession {
+        TerminalSession(
+            id: id, projectID: p, kind: kind, title: "row \(id)", titleSource: .auto, targetID: nil,
+            folderPath: FileManager.default.temporaryDirectory.path, claudeSessionID: nil,
+            createdAt: "2026-11-08T10:00:00Z", lastActiveAt: "2026-11-08T10:00:00Z"
+        )
+    }
+
+    /// Step 3 is the spec's "first agent in the panel" (rule 6): a kind
+    /// this build does not know is no agent, even listed first.
+    func testSessionViewTargetFallsBackPastAnUnsupportedRowToTheAgent() async throws {
+        let vm = makeVM()
+        let p: Int64 = 7
+        vm.terminalSessions[p] = [Self.row(12, .unsupported("gemini"), projectID: p), Self.row(11, .claude, projectID: p)]
+        vm.setLayout(.default, projectID: p)
+        XCTAssertEqual(vm.orderedSessions(projectID: p).map(\.id), [12, 11], "the unsupported row is listed first")
+        XCTAssertEqual(vm.sessionViewTarget(projectID: p), 11)
+
+        vm.terminalSessions[p] = [Self.row(12, .unsupported("gemini"), projectID: p)]
+        XCTAssertNil(vm.sessionViewTarget(projectID: p), "no agent: nothing to report on or review")
+    }
+
+    /// [shell | Board] with the Board expanded: the Session tab brings an
+    /// agent's terminal back, never the shell's (spec rule 6: the header's
+    /// Session button skips shell rows).
+    func testTheSessionTabRevealsTheAgentNotAShellInASlot() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        var layout = Self.split(.session(shell.id), .board)
+        layout.expanded = .board
+        vm.setLayout(layout, projectID: p)
+        let agent = try XCTUnwrap(vm.sessionViewTarget(projectID: p))
+        XCTAssertNotEqual(agent, shell.id)
+        XCTAssertFalse(vm.layout(projectID: p).pane(forSession: agent).isWorkchat, "the agent's terminal mode")
+
+        await vm.showSessionTab(project: s.project)
+
+        let visible = vm.layout(projectID: p).visiblePanes
+        XCTAssertTrue(visible.contains(.session(agent)), "\(visible)")
+        XCTAssertFalse(visible.contains(.session(shell.id)), "\(visible)")
+    }
+
+    /// With no agent on the bench the Session tab still shows the shell.
+    func testTheSessionTabShowsTheShellWithNoAgent() async throws {
+        let dir = folder.appendingPathComponent("shells", isDirectory: true).path
+        let project = try await pool.write { d in
+            let p = try TestDatabase.insertWorkbench(d, name: "shells", folder: dir)
+            return try XCTUnwrap(try Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [p]))
+        }
+        let shell = try await insertShell(project)
+        let vm = makeVM()
+        vm.selectedWorkbenchID = project.id
+        await vm.loadSessions(projectID: project.id)
+        var layout = Self.split(.session(shell.id), .board)
+        layout.expanded = .board
+        vm.setLayout(layout, projectID: project.id)
+
+        await vm.showSessionTab(project: project)
+
+        XCTAssertTrue(vm.layout(projectID: project.id).visiblePanes.contains(.session(shell.id)))
+    }
+
+    /// No terminal in a slot and no agent active (after a restart): the
+    /// Session tab opens the listed agent, never the shell `openMostRecentSession`
+    /// would pick by its newer `last_active_at` (spec rule 6).
+    private func assertTheSessionTabOpensTheAgentNotTheNewerShell(
+        from layout: WorkspaceLayout, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE terminal_sessions SET last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?",
+                          arguments: [shell.id])
+        }
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        vm.setLayout(layout, projectID: p)
+        XCTAssertEqual(vm.terminalSessions[p]?.first?.id, shell.id, "the shell is the most recent row", file: file, line: line)
+        XCTAssertNil(vm.activeSessionID(projectID: p), file: file, line: line)
+        let agent = try XCTUnwrap(vm.sessionViewTarget(projectID: p), file: file, line: line)
+        XCTAssertNotEqual(agent, shell.id, file: file, line: line)
+
+        await vm.showSessionTab(project: s.project)
+
+        let visible = vm.layout(projectID: p).visiblePanes
+        XCTAssertTrue(visible.contains(.session(agent)), "\(visible)", file: file, line: line)
+        XCTAssertFalse(visible.contains(.session(shell.id)), "\(visible)", file: file, line: line)
+        XCTAssertNil(center.process(for: shell.id), "the shell is not opened", file: file, line: line)
+    }
+
+    func testTheSessionTabOverTheBoardAloneOpensTheAgentNotTheNewerShell() async throws {
+        var layout = WorkspaceLayout.default
+        layout.show(.board)
+        try await assertTheSessionTabOpensTheAgentNotTheNewerShell(from: layout)
+    }
+
+    func testTheSessionTabOverBoardAndFilesOpensTheAgentNotTheNewerShell() async throws {
+        try await assertTheSessionTabOpensTheAgentNotTheNewerShell(from: Self.split(.board, .files))
+    }
+
+    /// ⌃` over a shell: no Workchat to switch to, the layout stays.
+    func testToggleWorkchatOverAShellChangesNothing() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        vm.selectedWorkbenchID = s.project.id
+        await vm.loadSessions(projectID: s.project.id)
+        var layout = WorkspaceLayout.default
+        layout.show(.session(shell.id))
+        vm.setLayout(layout, projectID: s.project.id)
+        let before = vm.layout(projectID: s.project.id)
+
+        XCTAssertNil(vm.workchatToggleSession(projectID: s.project.id))
+        vm.toggleWorkchat(projectID: s.project.id)
+        XCTAssertEqual(vm.layout(projectID: s.project.id), before)
+    }
+
+    /// ⌃` in a split with a shell follows the focused pane (spec rule 6:
+    /// it does nothing while a shell pane is focused): [shell (focused) |
+    /// agent] → nothing; [agent (focused) | shell] → the agent.
+    func testToggleWorkchatBesideAShellFollowsTheFocusedPane() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+
+        vm.setLayout(Self.split(.session(shell.id), .session(s.first.id)), projectID: p)
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatToggleSession(projectID: p), "a focused shell: no toggle, not the agent beside it")
+
+        vm.setLayout(Self.split(.session(s.first.id), .session(shell.id)), projectID: p)
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.first.id, "a focused agent beside a shell toggles")
+        let before = vm.layout(projectID: p)
+        vm.toggleWorkchat(projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionChat(s.first.id), .session(shell.id)])
+        XCTAssertNotEqual(vm.layout(projectID: p), before)
+    }
+
+    /// [agent's Workchat | shell]: a click into the shell, then into the
+    /// Workchat — the Workchat has the keyboard, so ⌃` toggles the agent
+    /// back to its terminal (spec rule 6: only a focused shell toggles
+    /// nothing).
+    func testToggleWorkchatFollowsTheWorkchatFocusedAfterAShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        vm.setLayout(Self.split(.sessionChat(s.first.id), .session(shell.id)), projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionChat(s.first.id), .session(shell.id)])
+
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatToggleSession(projectID: p), "the shell has the keyboard")
+        vm.workchatFocused(sessionID: s.first.id)
+
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.first.id)
+        vm.toggleWorkchat(projectID: p)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(s.first.id), .session(shell.id)])
+    }
+
+    /// The View menu's item is titled by the pane ⌃` swaps out: beside a
+    /// shell that is the focused agent's, never the shell's.
+    func testTheTogglePaneIsTheFocusedAgentsBesideAShell() async throws {
+        let s = try await seed()
+        let shell = try await insertShell(s.project)
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+
+        vm.setLayout(Self.split(.sessionChat(s.first.id), .session(shell.id)), projectID: p)
+        vm.workchatFocused(sessionID: s.first.id)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .sessionChat(s.first.id), "reads Show Terminal")
+
+        vm.setLayout(Self.split(.session(s.first.id), .session(shell.id)), projectID: p)
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .session(s.first.id), "reads Show Workchat")
+
+        center.focus(shell.id)
+        XCTAssertNil(vm.workchatTogglePane(projectID: p), "a focused shell: the item is off")
+    }
+
+    /// Two agents side by side: the second pane, in the mode it shows.
+    func testTheTogglePaneOverTwoAgentsIsTheSecond() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+
+        vm.setLayout(Self.split(.session(s.first.id), .sessionChat(s.second.id)), projectID: p)
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .sessionChat(s.second.id))
+        vm.setLayout(Self.split(.sessionChat(s.first.id), .session(s.second.id)), projectID: p)
+        XCTAssertEqual(vm.workchatTogglePane(projectID: p), .session(s.second.id))
+    }
+
+    /// Two agents side by side keep #711's pick (the second pane), whatever
+    /// the focus.
+    func testToggleWorkchatOverTwoAgentsKeepsTheSecondPane() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        let p = s.project.id
+        vm.selectedWorkbenchID = p
+        await vm.loadSessions(projectID: p)
+        vm.setLayout(Self.split(.session(s.first.id), .session(s.second.id)), projectID: p)
+
+        center.focus(s.first.id)
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.second.id)
+        center.focus(s.second.id)
+        XCTAssertEqual(vm.workchatToggleSession(projectID: p), s.second.id)
     }
 
     // MARK: - Split

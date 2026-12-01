@@ -30,6 +30,11 @@
     "not_attempted",
     "worktree_kept",
     "bundle_exists",
-    "bundle_unreadable"
+    "bundle_unreadable",
+    "leftover",
+    "leftover_symlink",
+    "leftover_git_data",
+    "leftover_recent",
+    "leftover_special"
   ]
 }

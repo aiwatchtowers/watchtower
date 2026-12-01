@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/proctest"
 )
 
 // socketPath returns a short socket path; t.TempDir paths can exceed the
@@ -53,8 +55,9 @@ func startHost(t *testing.T, opts Options) (string, *Server) {
 }
 
 type client struct {
-	t  *testing.T
-	nc net.Conn
+	t    *testing.T
+	nc   net.Conn
+	path string // the host's socket
 }
 
 func dialRaw(t *testing.T, path string) *client {
@@ -64,7 +67,7 @@ func dialRaw(t *testing.T, path string) *client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = nc.Close() })
-	return &client{t: t, nc: nc}
+	return &client{t: t, nc: nc, path: path}
 }
 
 // dial connects and completes Hello.
@@ -173,18 +176,38 @@ func (c *client) launchAgent(row int64, agent, script string, env ...string) Ses
 		c.t.Fatal(err)
 	}
 	if info.Pid > 0 {
-		c.t.Cleanup(func() { reap(c.t, info.Pid) })
+		c.t.Cleanup(func() { reap(c.t, c.path, info) })
 	} else {
 		c.t.Fatalf("launched pid = %d", info.Pid)
 	}
 	return info
 }
 
-// reap kills pid's process group and waits until the host reaped the child.
-func reap(t *testing.T, pid int) {
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	for syscall.Kill(pid, 0) == nil {
-		time.Sleep(10 * time.Millisecond)
+// reap kills info's process group and waits until the host on path reaped
+// the child: the Exit an attach gets, which the host sends only after
+// wait(2) returned. A host that never reaps hangs the run into go test
+// -timeout. The attach takes the session over from a bound client.
+func reap(t *testing.T, path string, info SessionInfo) {
+	t.Helper()
+	_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
+	cl, err := Dial(context.Background(), path)
+	if err != nil {
+		// The host stopped serving; its in-process watch still reaps the
+		// child, but no frame reports it any more.
+		proctest.WaitProcessExit(t, info.Pid)
+		return
+	}
+	defer func() { _ = cl.Close() }()
+	if err := WriteFrame(cl.nc, Attach, encode(AttachReq{Row: info.Row, Run: info.Run})); err != nil {
+		t.Errorf("reap row %d: attach: %v", info.Row, err)
+		return
+	}
+	// "no session": forgotten, which the host allows only once the exit
+	// was recorded. Any other Error (TakenOver included) is a failure.
+	var he *HostError
+	if _, _, err := cl.readUntil(Exit); err != nil &&
+		(!errors.As(err, &he) || !strings.HasPrefix(he.Message, "attach: no session ")) {
+		t.Errorf("reap row %d: %v", info.Row, err)
 	}
 }
 
@@ -233,7 +256,7 @@ func TestServer_ScopeRoundTrips(t *testing.T) {
 	if launched.Pid <= 0 {
 		t.Fatalf("launched pid = %d", launched.Pid)
 	}
-	t.Cleanup(func() { reap(t, launched.Pid) })
+	t.Cleanup(func() { reap(t, path, launched) })
 	if launched.Scope != "ws-a" {
 		t.Fatalf("launched scope = %q, want ws-a", launched.Scope)
 	}

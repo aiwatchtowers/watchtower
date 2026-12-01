@@ -113,6 +113,7 @@ Settings → System → **Update** does the same: **Check for Updates** checks o
 - **"Install & Restart" is greyed out.** A recording or transcription is in progress. Finish it, then install.
 - **No update shows.** Your build may have no update channel ("distributed out of band"), or you are already on the latest. Press **Check for Updates** to see.
 - **"Update error".** The message under it says why (a failed download or a checksum mismatch). **Retry** checks again.
+- **Watchtower did not reopen after the update.** It retries for a few seconds after quitting. If it stays closed, launch it from Applications; the update is installed.
 - **The Software Update window keeps coming back and will not close.** The update is required. Press **Update Now**; if a recording is running, finish it first, then **Install & Restart**.
 - **Window closed but you wanted Watchtower gone.** Use **Quit Watchtower**, not the red button.
 

@@ -117,7 +117,7 @@ func TestClientLaunchInputStopForget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { reap(t, info.Pid) })
+	t.Cleanup(func() { reap(t, path, info) })
 	if info.Launch != 1 || info.Agent != "codex" || info.Scope != "ws-a" {
 		t.Fatalf("launched = %+v", info)
 	}

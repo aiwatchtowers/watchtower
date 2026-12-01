@@ -1,45 +1,35 @@
 import Foundation
 
-/// Every visible string of the tuning chat panel (spec 2026-11-03 §3, §4.4),
-/// in one place and tested in `TuningChatTextsTests`. Views read text from here.
+/// Every visible string of the Analytics pane's tuning panel (spec
+/// 2026-11-28 §2.3) and the coach's repository-edit lines, in one place and
+/// tested in `TuningChatTextsTests`. Views read text from here.
 package enum TuningChatTexts {
     // MARK: Panel
 
     package static let title = "Tuning"
-    package static let newChat = "New tuning chat"
-    package static let newButton = "New"
-    package static let closeHelp = "Close (Esc)"
     package static let tune = "Tune"
     package static let tuneIcon = "slider.horizontal.3"
-    package static let tuneHelp = "Tune prompts, skills and agent instructions in a chat"
-    package static let placeholder = "Ask about cost, prompts, skills or instructions…"
-    package static let loading = "Reading this workbench's analytics…"
-    package static let noTools = "Tuning tools need Claude or Codex — pick one in Settings → System → AI"
-    package static let noToolsDetail = "Without them the chat can talk, but it cannot read the report, prompts or skills, or propose an edit."
-    package static let openSettings = "Open Settings"
-    package static let accepted = "Accepted · measuring for 14 days"
-    package static let showAccepted = "Show in Accepted edits"
+    package static let tuneHelp = "Tune prompts, skills and agent instructions in a workbench session"
+    package static let openInTerminal = "Open in Terminal"
+    package static let newSession = "New Tuning Session"
+    package static let starting = "Starting a tuning session in this workbench folder…"
+    /// The header's status line while a start runs.
+    package static let startingStatus = "Starting…"
+    package static let tryAgain = "Try Again"
+    package static let resume = "Resume"
 
-    // MARK: Load errors
-
-    /// The panel could not open the workbench's tuning chat.
-    package static func openFailed(_ reason: String) -> String { "Couldn't open the tuning chat: \(reason)" }
-
-    /// The panel has no database to open the chat on yet.
-    package static let notReady = "The tuning chat opens once the database is ready."
-
-    /// The panel's open error offers it again.
-    package static let retry = "Retry"
-
-    /// **New** could not create the conversation.
-    package static func newChatFailed(_ reason: String) -> String { "Couldn't start a new tuning chat: \(reason)" }
-
-    /// The recent chats or the shown chat's proposal cards could not be read.
-    package static func cardsReadFailed(_ reason: String) -> String {
-        "Couldn't read the tuning chat's proposals: \(reason)"
+    /// The header's status line: the agent and whether its process runs.
+    package static func status(agent: String, running: Bool) -> String {
+        "\(agent) · \(running ? "running" : "not running")"
     }
 
-    // MARK: Figures and starters
+    /// The header's status line of a session that ended with `finish_session`.
+    package static func finishedStatus(agent: String) -> String { "\(agent) · finished" }
+
+    /// A start that failed with an error of no reported line of its own.
+    package static func startFailed(_ message: String) -> String { "Couldn't start the session: \(message)" }
+
+    // MARK: Figures
 
     package struct Figures: Equatable, Sendable {
         package var days: Int
@@ -76,82 +66,8 @@ package enum TuningChatTexts {
         return parts.joined(separator: " · ")
     }
 
-    package struct StarterInputs: Sendable {
-        package var costPerTaskGrew: Bool
-        package var topHintFinding: String?
-
-        package init(costPerTaskGrew: Bool, topHintFinding: String? = nil) {
-            self.costPerTaskGrew = costPerTaskGrew
-            self.topHintFinding = topHintFinding
-        }
-    }
-
-    package static func starters(_ s: StarterInputs) -> [ChatStarterPrompt] {
-        var out: [ChatStarterPrompt] = []
-        if s.costPerTaskGrew {
-            out.append(starter("Why did cost per task grow?"))
-        }
-        if let finding = s.topHintFinding, !finding.isEmpty {
-            out.append(ChatStarterPrompt(title: finding, text: "How do I fix this? \(finding)", sendsImmediately: true))
-        }
-        out.append(starter("Which prompt costs the most?"))
-        out.append(ChatStarterPrompt(title: "Tune a skill", text: "Which of my skills should I tune first, and how?",
-                                     sendsImmediately: true))
-        return Array(out.prefix(4))
-    }
-
-    private static func starter(_ text: String) -> ChatStarterPrompt {
-        ChatStarterPrompt(title: text, text: text, sendsImmediately: true)
-    }
-
-    // MARK: Tool lines
-
-    /// The quiet line of a tuning tool step, nil for any other tool.
-    package static func toolLine(name: String, args: String) -> String? {
-        let object = (try? JSONSerialization.jsonObject(with: Data(args.utf8))) as? [String: Any]
-        func string(_ key: String) -> String? {
-            guard let value = object?[key] as? String, !value.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-            return value
-        }
-        let days = (object?["days"] as? NSNumber).flatMap { Int(exactly: $0.doubleValue) }.flatMap { $0 > 0 ? $0 : nil }
-        switch name {
-        case "get_agent_report": return days.map { "Read the \($0)-day report" } ?? "Read the agent report"
-        case "list_agent_sessions": return "Listed sessions"
-        case "get_agent_session": return "Read a session"
-        case "get_llm_usage": return days.map { "Read the \($0)-day LLM usage" } ?? "Read the LLM usage"
-        case "list_prompts": return "Listed prompts"
-        case "get_prompt": return string("prompt_id").map { "Read prompt \($0)" } ?? "Read a prompt"
-        case "list_skills": return "Listed skills"
-        case "get_skill": return string("name").map { "Read skill \($0)" } ?? "Read a skill"
-        case "get_agent_instructions": return "Read your agent instructions"
-        case "list_coach_proposals": return "Read the coach's proposals"
-        case "propose_tuning_edit":
-            return (string("skill") ?? string("prompt_id")).map { "Proposed an edit to \($0)" } ?? "Proposed an edit"
-        default: return nil
-        }
-    }
-
-    /// The folded line of a settled proposal card, nil while it is open.
-    package static func foldedProposal(status: String, title: String) -> String? {
-        switch status {
-        case "accepted": accepted
-        case "declined": "Declined · \(title)"
-        case "superseded": "Withdrawn · \(title)"
-        case "rolled_back": "Rolled back · \(title)"
-        default: nil
-        }
-    }
-
     // MARK: Workbench repository files (spec §4.3a, D66–D68)
 
-    /// The folded line of an accepted repository edit until its commit is seen.
-    package static func acceptedRepoFile(path: String, branch: String) -> String {
-        let on = onBranch(branch).map { " \($0)" } ?? ""
-        return "Accepted · wrote \(path)\(on) — commit it yourself"
-    }
-
-    /// The folded line once the daemon saw the edit committed (`measure_from`).
-    package static let committedRepoFile = "Accepted · committed · measuring for 14 days"
     /// The Accepted edits row of a repository edit not committed yet.
     package static let awaitingCommit = "Accepted · waiting for your commit"
     /// The Accepted edits row of a repository edit not committed 30 days after Accept.
@@ -170,40 +86,6 @@ package enum TuningChatTexts {
     /// The card's error line for CLI code `not_git` (Go `coach.RepoNotGitLine`).
     package static let repoNotGit = "This workbench folder is not a git repository: "
         + "Watchtower changes files here only where you can review and commit the change."
-
-    /// The folded line of a settled chat proposal, nil while it is open. A
-    /// repository edit names the file and branch it wrote (`written`, from
-    /// the accept result, else derived from the proposal); a pull-request
-    /// edit waits for its merge (spec 2026-11-19 §4.6).
-    package static func folded(_ proposal: CoachProposal, written: CoachWrittenFile? = nil) -> String? {
-        if proposal.status == "accepted", prURL(proposal, written: written) != nil {
-            if proposal.measureFrom != nil { return CoachPRTexts.foldedMerged }
-            // sync-prs ends a PR not merged in 30 days with a final verdict while measure_from stays empty.
-            return proposal.verdict == "too_little_data" ? CoachPRTexts.foldedNotMerged : CoachPRTexts.foldedWaiting
-        }
-        if proposal.status == "accepted",
-           let path = written?.path ?? proposal.repoRelativePath {
-            if proposal.measureFrom != nil { return committedRepoFile }
-            return acceptedRepoFile(path: path, branch: written?.branch ?? proposal.writtenBranch)
-        }
-        return foldedProposal(status: proposal.status, title: proposal.title)
-    }
-
-    /// The pull request an accepted repository edit opened: the list's
-    /// `pr_url`, else the accept result's until the list reloads; nil for a
-    /// working-copy edit.
-    package static func prURL(_ proposal: CoachProposal, written: CoachWrittenFile?) -> String? {
-        let url = proposal.prURL.isEmpty ? (written?.prURL ?? "") : proposal.prURL
-        return url.isEmpty ? nil : url
-    }
-
-    /// "on main"; "on a detached HEAD (abc1234)" for the CLI's
-    /// `detached:<short sha>`; nil for "".
-    private static func onBranch(_ branch: String) -> String? {
-        if branch.isEmpty { return nil }
-        if branch.hasPrefix("detached:") { return "on a detached HEAD (\(branch.dropFirst("detached:".count)))" }
-        return "on \(branch)"
-    }
 
     // MARK: Helpers
 

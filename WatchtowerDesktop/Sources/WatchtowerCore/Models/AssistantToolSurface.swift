@@ -9,7 +9,7 @@ package enum AssistantToolSurface {
 
     /// `tools.ChatSurfaces()`: the surfaces a chat's tool mode binds to, in
     /// the order pinned by `internal/tools/testdata/chat_surfaces.txt`.
-    package static let chatSurfaces = ["main", "target", "automation_editor", "tuning", "inbox_tuning"]
+    package static let chatSurfaces = ["main", "target", "automation_editor", "inbox_tuning"]
 
     package static func label(for surface: String) -> String {
         switch surface {
@@ -19,7 +19,6 @@ package enum AssistantToolSurface {
         case "project": "Workbench" // tools.WorkbenchSurface keeps the pre-rename id
         case "automation": "Automations" // tools.AutomationSurface
         case "automation_editor": "Automation editor" // tools.AutomationEditorSurface
-        case "tuning": "Tuning chat" // tools.SurfaceTuning
         case "inbox_tuning": "Inbox Tune" // tools.SurfaceInboxTuning
         default: surface
         }

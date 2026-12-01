@@ -1,0 +1,13 @@
+--- without the Slack line ---
+Connect Watchtower to Acme:
+1. No Watchtower yet? Download it: https://github.com/aiwatchtowers/watchtower/releases/latest
+2. Open Watchtower, then open this link: http://127.0.0.1:18551/company/connect?b=eyJ2IjoxfQ
+3. If the link does not open: in Watchtower, Connections → Connect with a company code, paste:
+eyJ2IjoxfQ
+--- with the Slack line ---
+Connect Watchtower to Acme:
+1. No Watchtower yet? Download it: https://github.com/aiwatchtowers/watchtower/releases/latest
+2. Open Watchtower, then open this link: http://127.0.0.1:18551/company/connect?b=eyJ2IjoxfQ
+3. If the link does not open: in Watchtower, Connections → Connect with a company code, paste:
+eyJ2IjoxfQ
+Watchtower's app in Slack: slack://app?team=T0ACME&id=A0ACME&tab=about

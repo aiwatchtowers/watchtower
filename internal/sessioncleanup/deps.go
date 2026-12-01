@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
 )
@@ -92,16 +94,15 @@ func (SystemGit) RunGitInput(ctx context.Context, dir, bin string, stdin []byte,
 func gitArgv(ctx context.Context, dir, bin string, args []string) ([]string, error) {
 	gitDir, on := backgroundWrites(ctx)
 	if !ownerWrite(args) {
-		argv, err := gitbin.ReadArgsIn(ctx, bin, dir, args...)
-		if err != nil || !on || gitDir == "" || !repositoryWideRead(args) {
-			return argv, err //nolint:wrapcheck // the caller names the command
+		if on && gitDir != "" && repositoryWideRead(args) {
+			// The repository pass decides its deletes on these: they read
+			// the repository whose lock is held, never one found from dir
+			// (#2402 fix rounds 3–4, R3-1, R4-2) — under the same read
+			// guard, the filter drivers blanked for a diff listed from that
+			// same git dir (#2414 item 10).
+			return gitbin.ReadArgsInGitDir(ctx, bin, dir, gitDir, args...) //nolint:wrapcheck // the caller names the command
 		}
-		// The repository pass decides its deletes on these: they read the
-		// repository whose lock is held, never one found from dir (#2402
-		// fix rounds 3–4, R3-1, R4-2) — under the same read guard, the
-		// filter drivers blanked for a diff included.
-		guard := argv[:len(argv)-len(args)]
-		return slices.Concat(guard, []string{"--git-dir=" + gitDir}, args), nil
+		return gitbin.ReadArgsIn(ctx, bin, dir, args...) //nolint:wrapcheck // the caller names the command
 	}
 	if !on {
 		return gitbin.OwnerArgs(args...), nil
@@ -272,6 +273,10 @@ type Store interface {
 	// SessionWorktreeOwners maps each root any session of any workbench
 	// recorded to those sessions: the repository pass's owners (#2402).
 	SessionWorktreeOwners(ctx context.Context) (map[string][]int64, error)
+	// SessionWorktreeOwnersOf are the sessions that recorded any of roots
+	// (spelled as stored): the repository pass's fresh lookup right before
+	// each destructive step (#2414).
+	SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error)
 	// AllSessionActivity is every terminal session of every workbench (and
 	// standalone ones): an agent of another workbench over the same
 	// repository can work inside a worktree too (W6).
@@ -353,6 +358,15 @@ type Deps struct {
 	// rechecking, when set (tests), runs at the start of every re-check
 	// (applier.fresh): the phase right after the batch's selection.
 	rechecking func()
+	// leftoverRenaming, when set (tests), runs right before a ticked
+	// leftover's rename to its trash name, after its last re-check.
+	leftoverRenaming func(path string)
+	// leftoverDeleting, when set (tests), runs right before a moved
+	// leftover folder is opened for its delete.
+	leftoverDeleting func(trash string)
+	// leftoverMounted, when set (tests), says which child directories of a
+	// leftover's delete are mounted volumes, in place of the device check.
+	leftoverMounted func(rel string, st unix.Stat_t, parentDev uint64) bool
 }
 
 // OrphansIn splits the processes inside one of roots into orphans and

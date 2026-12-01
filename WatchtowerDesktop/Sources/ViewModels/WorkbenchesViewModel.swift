@@ -155,6 +155,26 @@ final class WorkbenchesViewModel {
     /// The workbenches whose Analytics pane shows the tuning side panel
     /// (**Tune**, #1517); closed when analytics goes off or the workbench goes.
     var tuningOpen: Set<Int64> = []
+    /// What each workbench's tuning panel shows (`tuneSession`); kept while
+    /// the panel is closed, so Tune shows the same session again.
+    var tuningState: [Int64: TuningPanelState] = [:]
+    /// The workbenches whose tuning session is being started or resumed: a
+    /// second Tune meanwhile is ignored.
+    var startingTuning: Set<Int64> = []
+    /// What Try Again runs once more after a failed start, per workbench.
+    @ObservationIgnored var tuningRetry: [Int64: TuningRetry] = [:]
+    /// Bumped when a workbench goes: a start or resume begun before applies
+    /// nothing after it.
+    @ObservationIgnored var tuningGeneration: [Int64: Int] = [:]
+    /// The finished `propose_tuning_edit` steps already seen in a tuning
+    /// session's Workchat: each new one reloads the coach's proposals once.
+    @ObservationIgnored var tuningProposalSteps: Set<String> = []
+    /// Whether each tuning session's last live snapshot was inside a turn:
+    /// its end reloads the coach's proposals once (`tuningFeedChanged`).
+    @ObservationIgnored var tuningTurnActive: [Int64: Bool] = [:]
+    /// Runs after `tuneSession`'s read of the remembered session returns; a
+    /// test's suspension point for a delete landing mid-read, nil otherwise.
+    @ObservationIgnored var tuningReadReturned: (@MainActor () async -> Void)?
     /// A section of the Analytics overview to scroll to once per workbench
     /// (`CoachSectionsView.acceptedID` from the panel's Show in Accepted
     /// edits); the overview clears it after scrolling.

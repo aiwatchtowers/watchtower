@@ -116,6 +116,137 @@ func TestGoogleAddClientID_MovesSameAddressRow(t *testing.T) {
 	assert.Contains(t, out.String(), "now signs in through bob-example-org")
 }
 
+// ownGoogleAccountCmd is ownGoogleAddCmd with --account id and --json.
+func ownGoogleAccountCmd(t *testing.T, id int64) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	c, out := cmdWithFlags(t, googleAddCmd, map[string]string{
+		"client-id": ownClientID, "client-secret-stdin": "true", "gmail": "true", "calendar": "true",
+		"json": "true", "account": strconv.FormatInt(id, 10),
+	})
+	c.SetIn(strings.NewReader("own-secret\n"))
+	return c, out
+}
+
+// lastJSONLine decodes the last stdout line of a `--json` run.
+func lastJSONLine(t *testing.T, out *bytes.Buffer) companyCheckResult {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	var res companyCheckResult
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &res), out.String())
+	return res
+}
+
+// A Calendar-only row has no address on record (#2519): --account names it,
+// so moving it onto the own project keeps one row, re-tied, and records the
+// signed-in address.
+func TestGoogleAddClientID_AccountMovesCalendarOnlyRow(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	c, out := ownGoogleAccountCmd(t, id)
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	res := lastJSONLine(t, out)
+	assert.Equal(t, checkOK, res.Result)
+	assert.Equal(t, id, res.AccountID)
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1, "no new row")
+	assert.Equal(t, id, accounts[0].ID)
+	assert.Equal(t, "bob-example-org", accounts[0].CompanySlug)
+	assert.Equal(t, "bob@example.org", accounts[0].Email)
+	tok, err := calendar.NewAccountTokenStore(ws, id).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "company-refresh", tok.RefreshToken)
+}
+
+// --account belongs to --client-id: alone it is a usage error before any
+// secret read or browser.
+func TestGoogleAddAccount_NeedsClientID(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	c, _ := cmdWithFlags(t, googleAddCmd, map[string]string{"gmail": "true", "account": "1"})
+
+	err := runGoogleAdd(c, nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--account is for --client-id")
+	assert.Zero(t, h.loginCalls)
+}
+
+// A row of another address on record is refused after the consent: a
+// rejected result line, the row untouched, no bundle stored.
+func TestGoogleAddClientID_AccountOfAnotherLoginRefused(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "carol@example.org", GmailEnabled: true, CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	c, out := ownGoogleAccountCmd(t, id)
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	res := lastJSONLine(t, out)
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "other_login", res.Code)
+	a, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, "carol@example.org", a.Email)
+	assert.Empty(t, a.CompanySlug)
+	tok, err := calendar.NewAccountTokenStore(ws, id).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "shared-refresh", tok.RefreshToken)
+	entries, _, err := company.NewStore(ws).LoadAll("")
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+// A sign-in whose address another row holds is refused for --account: it
+// would make two rows of one login.
+func TestGoogleAddClientID_AccountAddressHeldElsewhereRefused(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	_, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "Bob@example.org", GmailEnabled: true})
+	require.NoError(t, err)
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	c, out := ownGoogleAccountCmd(t, id)
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	res := lastJSONLine(t, out)
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "account_exists", res.Code)
+	a, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.Empty(t, a.Email)
+	assert.Empty(t, a.CompanySlug)
+}
+
+// A missing --account fails before the browser and stores nothing.
+func TestGoogleAddClientID_MissingAccountRefused(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	c, _ := ownGoogleAccountCmd(t, 42)
+
+	err := runGoogleAdd(c, nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "google account 42 not found")
+	assert.Zero(t, h.loginCalls)
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	assert.Empty(t, accounts)
+	entries, _, err := company.NewStore(h.cfg.WorkspaceDir()).LoadAll("")
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
 // TestGoogleAddClientID_PolicyRefuses: AllowOwnGoogleProject = false refuses
 // the own project before the secret is read: no browser, no row, no file.
 func TestGoogleAddClientID_PolicyRefuses(t *testing.T) {

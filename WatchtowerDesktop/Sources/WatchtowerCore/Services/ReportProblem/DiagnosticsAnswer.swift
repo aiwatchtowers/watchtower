@@ -9,6 +9,7 @@ package struct DiagnosticsAnswer: Decodable, Equatable, Sendable {
     package let macos: String
     package let chip: String
     package let provider: String
+    /// Decoded, never read: kept only because DIAG-01 pins the `flavor` JSON key.
     package let flavor: String
     package let sources: [String]
     package let partial: Bool

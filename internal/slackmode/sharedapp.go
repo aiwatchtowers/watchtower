@@ -25,8 +25,8 @@ const (
 // setup, an MDM or link id, a company app a build bakes) is a company app.
 // An empty retiredID means nothing is shared. An account tied to a company
 // bundle (company_slug) is that company's app even on the retired id: the
-// corp build's baked app is the retired public one, and the company bridge
-// ties its accounts before the public build runs (ask #1644).
+// corp build's baked app is the retired public one, and the corp 0.29.0
+// company bridge (removed since, #2498) tied its accounts (ask #1644).
 func SharedApp(a db.SlackAccount, retiredID string) bool {
 	return retiredID != "" && a.ClientID == retiredID && a.CompanySlug == ""
 }

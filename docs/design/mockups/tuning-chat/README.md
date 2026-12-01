@@ -1,5 +1,7 @@
 # Tuning chat mockups
 
+**Superseded** by [`../tuning-session/`](../tuning-session/index.html) (board #2425): Tune now opens a workbench session, and the chat panel, its shots and the views named below are gone. Kept as the record of the first drawing.
+
 Mockups for the tuning chat beside the workbench Analytics pane (board #1517),
 spec `docs/superpowers/specs/2026-11-03-tuning-chat-design.md` §3, §4.3a and §4.4.
 Each state has a light and a dark PNG.

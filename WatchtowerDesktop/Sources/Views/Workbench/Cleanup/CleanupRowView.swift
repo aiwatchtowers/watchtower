@@ -68,7 +68,8 @@ struct CleanupColumnHeader: View {
 }
 
 /// One row: a worktree with its branch (and its bundles' entries), a branch
-/// with no worktree, or a stale LaunchServices entry (spec §4.1–§4.2). A
+/// with no worktree, a stale LaunchServices entry (spec §4.1–§4.2), or a
+/// leftover (its tag as the subtitle, "Changed …" as the date). A
 /// row that can be chosen has the system checkbox; one still being checked
 /// an empty dashed box; a kept one none. Clicking the row or its box ticks
 /// it; `onClick` gets whether ⇧ was held.
@@ -94,6 +95,9 @@ struct CleanupRowView: View {
             Text(row.state == .checking ? "—" : row.lastCommitText)
                 .font(.caption)
                 .foregroundStyle(row.state == .checking ? .tertiary : .secondary)
+                // A leftover's "Changed 3 weeks ago" stays on one line.
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(width: CleanupColumns.lastCommit, alignment: .leading)
             stateCell.frame(width: CleanupColumns.state, alignment: .leading)
         }
@@ -171,10 +175,13 @@ struct CleanupRowView: View {
             Chip(text: "Pushed", color: Tone.status("blue"))
         case .staleEntry:
             Chip(text: "Stale entry", color: Tone.status("gray"))
+        case .leftover:
+            Text("—").font(.caption).foregroundStyle(.tertiary)
         case let .kept(reason):
             Chip(text: reason, color: Tone.status("gray"))
         case let .changedSinceCheck(reason):
-            Chip(text: reason, color: Tone.warning)
+            // Go's own words may be long: one line, the whole on hover.
+            Chip(text: reason, color: Tone.warning).lineLimit(1).help(reason)
         case .removing:
             ProgressView().controlSize(.mini).help("Removing…")
         case let .failed(error):

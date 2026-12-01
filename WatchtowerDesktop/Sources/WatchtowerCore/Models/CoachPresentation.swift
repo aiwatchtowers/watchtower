@@ -49,13 +49,6 @@ extension CoachProposal {
         return (open, accepted)
     }
 
-    /// The tuning chat's own proposals: origin `chat`, that conversation,
-    /// oldest first (the order they were proposed in the chat).
-    package static func forChat(_ all: [CoachProposal], conversationID: Int64) -> [CoachProposal] {
-        all.filter { $0.origin == "chat" && $0.conversationID == conversationID }
-            .sorted { $0.id < $1.id }
-    }
-
     /// The Accepted edits row's state. A repository file (§4.3a) is measured
     /// from its commit (`measure_from`): until then it waits for the commit,
     /// and 30 days without one end it unmeasured. `writtenPath` is the
@@ -249,11 +242,6 @@ package enum CoachPRTexts {
     package static let notMerged = "Not merged in 30 days — not measured"
     /// The row of a PR closed without merge (by hand or by Roll Back).
     package static let closed = "Rolled back · PR closed"
-    /// The tuning panel's folded card until the PR is merged (the link sits beside it).
-    package static let foldedWaiting = "Accepted · waiting for the PR to merge"
-    /// The folded card of a PR not merged in 30 days.
-    package static let foldedNotMerged = "Accepted · not merged in 30 days — not measured"
-    package static let foldedMerged = "Accepted · merged · measuring for 14 days"
     /// Over Accepted edits when `coach sync-prs` read no state for some
     /// PRs for any reason but the two below; they are read again next time.
     package static let syncFailed =

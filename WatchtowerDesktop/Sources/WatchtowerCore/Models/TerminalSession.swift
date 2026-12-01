@@ -54,6 +54,12 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
         /// Whether this is a coding-agent session (Claude Code or Codex) rather than a shell.
         package var isAgent: Bool { agent != nil }
 
+        /// Whether the session strip offers this session's Terminal/Workchat,
+        /// Report and Review, ⌃` swaps its modes, and the header's Session and
+        /// Changes may open on it: every kind but a shell, which has no
+        /// Workchat, no report and no branch of its own.
+        package var showsSessionModes: Bool { self != .shell }
+
         /// A kind this build does not know: the row is shown, never started.
         package var isUnsupported: Bool { unsupportedMessage != nil }
 

@@ -147,6 +147,33 @@ func TestSessionWorktreeOwners_EveryWorkbench(t *testing.T) {
 	}
 }
 
+// TestSessionWorktreeOwnersOf_ScopedToTheRoots (#2414): the owners of the
+// named roots only, each session once, of any workbench.
+func TestSessionWorktreeOwnersOf_ScopedToTheRoots(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	a := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", agentStateUUID)
+	b := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", "1b6c1f7e-3c2a-4d5e-9f10-2a3b4c5d6e7f")
+	for _, r := range []struct {
+		id           int64
+		root, branch string
+	}{{a, "/tmp/example/wt", "feat/x"}, {a, "/tmp/example/wt/", "feat/y"}, {b, "/tmp/example/other", ""}} {
+		if _, err := d.RecordSessionWorktree(ctx, nil, r.id, r.root, r.branch, ledgerAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := d.SessionWorktreeOwnersOf(ctx, []string{"/tmp/example/wt", "/tmp/example/wt/"})
+	if err != nil || len(got) != 1 || got[0] != a {
+		t.Fatalf("owners = %v, %v, want [%d]", got, err, a)
+	}
+	if got, err := d.SessionWorktreeOwnersOf(ctx, []string{"/tmp/example/none"}); err != nil || got != nil {
+		t.Fatalf("none: %v, %v", got, err)
+	}
+	if got, err := d.SessionWorktreeOwnersOf(ctx, nil); err != nil || got != nil {
+		t.Fatalf("no roots: %v, %v", got, err)
+	}
+}
+
 func TestSaveCleanupResult_WritesOnlyItsRow(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)
@@ -623,5 +650,39 @@ func TestEndedSessionsForCleanup_WholeSecondAgentState(t *testing.T) {
 	}
 	if _, ok := ParseActivityStamp("garbage"); ok {
 		t.Fatal("garbage parsed")
+	}
+}
+
+// TestEndedSessionsForCleanup_PrefilterKeepsEveryCandidate: the SQL prefilter
+// (first 19 characters against since) never drops a row Go would list, over
+// mixed stamp layouts and rows at the boundary; it drops the rows whose
+// every stamp is older than since.
+func TestEndedSessionsForCleanup_PrefilterKeepsEveryCandidate(t *testing.T) {
+	f := newEndedFixture(t)
+	since := f.now.Add(-14 * 24 * time.Hour)
+	quietBefore := f.now.Add(-24 * time.Hour)
+	whole := func(d time.Duration) string { return since.Add(d).Format(time.RFC3339) }
+	ms := func(d time.Duration) string { return AgentStateStamp(since.Add(d)) }
+	// since sits on a whole second; sub-second offsets probe the boundary.
+	want := map[int64]bool{}
+	keep := func(sql string, args ...any) { want[f.row(sql, args...)] = true }
+	keep(`last_active_at = ?`, whole(0))                                     // exactly since, whole seconds
+	keep(`last_active_at = ?, agent_state_at = ?`, whole(-time.Hour), ms(0)) // newest in milliseconds
+	keep(`last_active_at = ?, closed_at = ?`, whole(-time.Hour), whole(time.Second))
+	keep(`last_active_at = ?`, whole(time.Hour))
+	f.row(`last_active_at = ?`, whole(-time.Second)) // just before since
+	f.row(`last_active_at = ?, agent_state_at = ?`, whole(-time.Hour), ms(-time.Millisecond))
+	f.row(`last_active_at = ?, closed_at = ?`, whole(-48*time.Hour), whole(-time.Hour))
+	got, err := f.d.EndedSessionsForCleanup(context.Background(), since, quietBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d rows, want %d: %+v", len(got), len(want), got)
+	}
+	for _, g := range got {
+		if !want[g.SessionID] {
+			t.Fatalf("unexpected row %+v", g)
+		}
 	}
 }

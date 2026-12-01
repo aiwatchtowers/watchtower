@@ -570,6 +570,9 @@ CREATE INDEX idx_targets_updated ON targets(updated_at DESC)
 index	idx_terminal_session_targets_target
 CREATE INDEX idx_terminal_session_targets_target ON terminal_session_targets(target_id)
 
+index	idx_terminal_session_worktrees_root
+CREATE INDEX idx_terminal_session_worktrees_root ON terminal_session_worktrees(root)
+
 index	idx_terminal_sessions_parent
 CREATE INDEX idx_terminal_sessions_parent ON terminal_sessions(parent_session_id)
 
