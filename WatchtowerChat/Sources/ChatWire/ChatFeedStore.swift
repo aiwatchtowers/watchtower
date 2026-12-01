@@ -16,6 +16,8 @@ public final class ChatFeedStore {
     public private(set) var isGone = false
     /// Called after every update is applied (the conversation model tells a running turn's end from it).
     @ObservationIgnored public var onApply: (@MainActor () -> Void)?
+    /// The last update was a snapshot: the whole feed from one read, so its lease and its messages agree.
+    @ObservationIgnored public private(set) var lastWasSnapshot = false
 
     public init(feed: ChatFeed? = nil) {
         self.feed = feed
@@ -23,6 +25,7 @@ public final class ChatFeedStore {
 
     public func apply(_ update: ChatFeedUpdate) {
         defer { onApply?() }
+        if case .snapshot = update { lastWasSnapshot = true } else { lastWasSnapshot = false }
         switch update {
         case .snapshot(let snapshot):
             feed = snapshot

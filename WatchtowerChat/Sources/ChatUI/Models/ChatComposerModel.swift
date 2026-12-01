@@ -136,6 +136,8 @@ public final class ChatComposerModel {
     public private(set) var queued: [ChatQueuedMessage] = []
     /// The reply the queue's head waits for: the turn running when the queue formed, then each queued turn's own.
     @ObservationIgnored private var awaited: ReplyWait?
+    /// The newest reply seen while a lease was up: a `partial` reply at or before it was seen running.
+    @ObservationIgnored private var leasedReply: Int64?
     /// Counts the owner's Stops: a queued send that waited for its files across one stays in the field.
     @ObservationIgnored private var stops = 0
     /// The shell left this chat (`leave()`): the field is its kept draft, and nothing more is queued or sent.
@@ -397,6 +399,10 @@ public final class ChatComposerModel {
     /// the queued send in flight settles). The head goes once no turn runs and the reply it waits for is complete;
     /// a failed or stopped reply, or a gone chat, puts the queue back in the field.
     private func checkQueue() {
+        if conversation.feed?.conversation.lease != nil,
+           let newest = conversation.messages.last(where: { $0.role == "assistant" })?.id {
+            leasedReply = max(leasedReply ?? 0, newest)
+        }
         guard !hasLeft, let head = queued.first, !head.isSending else { return }
         if conversation.isGone { return returnQueue(line: Self.queueGoneLine) }
         // Out of reach, another device's new turn, the shell's hold, a send of this composer on its way: wait — each
@@ -405,9 +411,19 @@ public final class ChatComposerModel {
               conversation.conversationID != nil else { return }
         if let awaited {
             // With the lease gone the reply's status is final: the engine writes it and releases the lease in one
-            // transaction and sends the reply's upsert before the lease-clearing update. `partial` is a stop.
+            // transaction, and sends the reply's upsert before the lease-clearing update (and a turn's lease before
+            // its live reply). `partial` is a stop, but only for a reply seen running or read whole with the feed: a
+            // live reply that arrives ahead of its lease (an engine from before that order) is not an end.
             guard let reply = awaited.reply(in: conversation.messages) else { return }
-            guard reply.status == ChatMessageStatus.complete else { return returnQueue(line: Self.queueReturnedLine) }
+            switch reply.status {
+            case ChatMessageStatus.complete:
+                break
+            case ChatMessageStatus.error:
+                return returnQueue(line: Self.queueReturnedLine)
+            default:
+                guard reply.id <= leasedReply ?? 0 || conversation.store.lastWasSnapshot else { return }
+                return returnQueue(line: Self.queueReturnedLine)
+            }
         }
         queued[0].isSending = true
         Task { await sendHead() }

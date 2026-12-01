@@ -272,19 +272,28 @@ func (s *Subscription) update() (overflow bool, err error) {
 		s.remember(f)
 		return !s.send(Event{Type: EventSnapshot, Conversation: s.t.Conversation, Snapshot: &f}), nil
 	}
-	// The messages go before the conversation: a turn's final status and its
-	// lease release are one transaction (chatstore.Turn.finalize), so a client
-	// that sees the lease gone has already read the reply's final status.
-	var events []Event
+	// Every state a client passes through matches one read: a turn's lease
+	// and its `partial` reply are written in one transaction, and so are its
+	// final status and the lease release (chatstore.Turn.finalize). Under a
+	// lease the conversation goes first, so a live reply is never seen without
+	// it; without one the messages go first, so a client that sees the lease
+	// gone has already read the reply's final status.
+	var upserts []Event
 	for i := range f.Messages {
 		m := f.Messages[i]
 		if b, _ := json.Marshal(m); !bytes.Equal(b, s.msgJSON[m.ID]) {
-			events = append(events, Event{Type: EventMessageUpsert, Conversation: s.t.Conversation, Message: &m})
+			upserts = append(upserts, Event{Type: EventMessageUpsert, Conversation: s.t.Conversation, Message: &m})
 		}
 	}
+	events := upserts
 	if conv, _ := json.Marshal(f.Conversation); !bytes.Equal(conv, s.convJSON) {
 		c := f.Conversation
-		events = append(events, Event{Type: EventConversationUpdate, Conversation: s.t.Conversation, ConversationUpdate: &c})
+		update := Event{Type: EventConversationUpdate, Conversation: s.t.Conversation, ConversationUpdate: &c}
+		if c.Lease != nil {
+			events = append([]Event{update}, upserts...)
+		} else {
+			events = append(upserts, update)
+		}
 	}
 	s.remember(f)
 	for _, ev := range events {

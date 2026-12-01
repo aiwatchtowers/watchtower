@@ -226,6 +226,35 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
     }
 
+    /// The head's turn starts while more wait, its lease and live reply arriving as separate events in either order
+    /// (the engine's: the lease first; an engine from before: the reply first): a live reply never seen under a lease
+    /// is not an end, so the rest stays queued and goes after the head's turn ends.
+    func testTheHeadsTurnStartingInEitherOrderKeepsTheRestQueued() async {
+        for leaseFirst in [true, false] {
+            try? await setUp()
+            startTurn()
+            await queue("A")
+            await queue("B")
+            client.respond { _ in Self.started(6) }
+            endTurnByEvents()
+            await until(composer.queued.count == 1, "A applied (lease first: \(leaseFirst))")
+            let leased = ChatUIFixtures.feed(messages: [], lease: ChatFeed.Lease(owner: "desktop", turnID: "t6")).conversation
+            let started = [ChatUIFixtures.message(5, role: "user", text: "A"),
+                           ChatUIFixtures.message(6, status: ChatMessageStatus.partial)]
+            if leaseFirst { conversation.store.apply(.conversation(leased)) }
+            for message in started { conversation.store.apply(.messageUpsert(message)) }
+            if !leaseFirst { conversation.store.apply(.conversation(leased)) }
+            await settle()
+            XCTAssertEqual(composer.queued.map(\.preview), ["B"], "lease first: \(leaseFirst)")
+            XCTAssertEqual(composer.draft, "")
+            XCTAssertNil(composer.notice)
+            client.respond { _ in Self.started(8) }
+            endTurnByEvents(6)
+            await until(composer.queued.isEmpty, "B sent (lease first: \(leaseFirst))")
+            XCTAssertEqual(turnRequests().map(\.text), ["A", "B"])
+        }
+    }
+
     func testTheQueueFormsBehindTheLivePartialReply() async {
         startTurn()
         await queue("Next")
