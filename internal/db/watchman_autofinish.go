@@ -152,6 +152,8 @@ type WatchmanStart struct {
 	Cause     string
 	ItemID    int64
 	StartedAt time.Time
+	// Replaces is the stalled session a restart replaces (0 = none).
+	Replaces int64
 }
 
 // ClaimWatchmanStart records a start before it is made, so a crash between
@@ -210,8 +212,8 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 	if n >= limit {
 		return 0, WatchmanClaimCapped, nil
 	}
-	r, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at) VALUES (?, ?, ?, ?)`,
-		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt))
+	r, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at, replaces_session_id) VALUES (?, ?, ?, ?, ?)`,
+		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt), s.Replaces)
 	if err != nil {
 		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}

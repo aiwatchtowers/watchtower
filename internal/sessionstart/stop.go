@@ -37,13 +37,28 @@ func Stop(ctx context.Context, d Deps, sessionID int64) error {
 }
 
 func stopOn(ctx context.Context, c *sessionhost.Client, scope string, sessionID int64) error {
+	return stopLaunchOn(ctx, c, scope, sessionID, 0)
+}
+
+// ErrRunChanged is StopLaunch's answer for a session whose live run is not
+// the launch the caller observed (relaunched since): nothing is stopped.
+var ErrRunChanged = errors.New("the session's run changed since it was observed")
+
+// stopLaunchOn is stopOn that, with launch != 0, stops only that launch.
+func stopLaunchOn(ctx context.Context, c *sessionhost.Client, scope string, sessionID int64, launch uint64) error {
 	list, err := c.List(ctx)
 	if err != nil {
 		return fmt.Errorf("listing the session host: %w", err)
 	}
 	info, ok := findRun(list, scope, sessionID)
 	if !ok || info.Exited {
+		if launch != 0 {
+			return ErrRunChanged
+		}
 		return nil
+	}
+	if launch != 0 && info.Launch != launch {
+		return ErrRunChanged
 	}
 	if _, err := c.Stop(ctx, sessionhost.StopReq{Row: info.Row, Run: info.Run, Launch: info.Launch}); err != nil {
 		return fmt.Errorf("stopping session %d: %w", sessionID, err)

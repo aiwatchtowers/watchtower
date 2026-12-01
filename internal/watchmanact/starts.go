@@ -41,6 +41,9 @@ type StartReq struct {
 	// replaced session's worktree), Agent the agent kind it runs; both go
 	// through TwinDeps.StartSessionIn.
 	Dir, Agent string
+	// FolderID is the workbench folder the replaced session was started for
+	// (0 = the home folder).
+	FolderID int64
 }
 
 // canStart reports whether a start for r may be made now, without making it:
@@ -79,7 +82,8 @@ func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool,
 		return false, false, err
 	}
 	if n >= MaxStartsPerDay {
-		return false, true, t.parkCap(ctx, r, now)
+		carded, err = t.parkCap(ctx, r, now)
+		return false, carded, err
 	}
 	failed, last, lastID, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, since)
 	if err != nil {
@@ -88,7 +92,8 @@ func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool,
 	if failed >= MaxAttempts {
 		// The final failure's card may be missing (the daemon died between the
 		// failed claim and the card): write it, once, without starting.
-		return false, true, t.giveUp(ctx, r, lastID, unconfirmedStart, now)
+		carded, err = t.giveUp(ctx, r, lastID, unconfirmedStart, now)
+		return false, carded, err
 	}
 	if failed > 0 && now.Before(last.Add(StartRetryAfter)) {
 		return false, false, nil
@@ -98,7 +103,7 @@ func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool,
 
 // parkCap settles a cap hit (db.ParkWatchmanCap): one cap card a day, the
 // requesting item superseded, nothing when the target was disarmed meanwhile.
-func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) error {
+func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded bool, err error) {
 	return t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, ItemID: r.ItemID,
 		ParkReason: "the target keeps restarting — last cause: " + r.CapCause}, now.Add(-startWindow), now)
 }
@@ -127,7 +132,7 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 		return false, err
 	}
 	now := t.d.Clock()
-	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now},
+	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replaces: r.Replacing},
 		MaxStartsPerDay, now.Add(-startWindow))
 	if err != nil {
 		return false, err
@@ -137,13 +142,14 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 	case db.WatchmanClaimDisarmed: // taken back since canStart: nothing starts, no card
 		return false, nil
 	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
-		return false, t.parkCap(ctx, r, now)
+		_, err := t.parkCap(ctx, r, now)
+		return false, err
 	default: // an outcome this path does not know never launches
 		return false, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
 	}
 	var sid int64
 	if r.Dir != "" {
-		sid, err = t.d.StartSessionIn(ctx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent})
+		sid, err = t.d.StartSessionIn(ctx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent, FolderID: r.FolderID})
 	} else {
 		sid, err = t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)
 	}
@@ -172,7 +178,8 @@ func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr e
 	if failed < MaxAttempts {
 		return fmt.Errorf("watchman start on target %d failed (try %d of %d): %w", r.TargetID, failed, MaxAttempts, startErr)
 	}
-	return t.giveUp(ctx, r, id, watchman.Clip(startErr.Error(), errorTextLimit), now)
+	_, err = t.giveUp(ctx, r, id, watchman.Clip(startErr.Error(), errorTextLimit), now)
+	return err
 }
 
 // unconfirmedStart is the reason of a request settled from claims alone: the
@@ -184,14 +191,14 @@ const unconfirmedStart = "a session may have started; Watchman could not confirm
 // the item parked; else the start-failure card on the failing start lastID.
 // Idempotent: the card has one row per start, a done item is left alone. A
 // target taken back since the caller's arming read gets nothing written.
-func (t *Twin) giveUp(ctx context.Context, r StartReq, lastID int64, text string, now time.Time) error {
+func (t *Twin) giveUp(ctx context.Context, r StartReq, lastID int64, text string, now time.Time) (carded bool, err error) {
 	if r.FailPark != "" && r.ItemID != 0 {
 		reason := r.FailPark + " (the session did not start: " + text + ")"
 		if text == unconfirmedStart {
 			reason = r.FailPark + " (" + text + ")"
 		}
-		_, err := t.d.DB.ParkWatchmanItemOpen(ctx, r.ItemID, r.TargetID, reason, now)
-		return err
+		parked, err := t.d.DB.ParkWatchmanItemOpen(ctx, r.ItemID, r.TargetID, reason, now)
+		return parked, err
 	}
 	return t.d.DB.ParkWatchmanStartCard(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RefID: lastID,
 		Category: db.WatchmanCardStartFailed, ParkReason: startFailedPrefix + text, ItemID: r.ItemID}, now)

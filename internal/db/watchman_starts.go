@@ -112,25 +112,25 @@ func supersedeWatchmanItemTx(ctx context.Context, tx *sql.Tx, id int64, now time
 // superseded when still open — unless the target is no longer armed (the
 // arming is re-read in the transaction): then nothing is written and the item
 // is left as it is.
-func (db *DB) ParkWatchmanStartCard(ctx context.Context, c WatchmanStartCard, now time.Time) error {
+func (db *DB) ParkWatchmanStartCard(ctx context.Context, c WatchmanStartCard, now time.Time) (carded bool, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("parking watchman start card on target %d: %w", c.TargetID, err)
+		return false, fmt.Errorf("parking watchman start card on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	if armed, err := watchmanTargetArmedTx(ctx, tx, c.TargetID); err != nil || !armed {
-		return err
+		return false, err
 	}
 	if err := insertWatchmanStartCardTx(ctx, tx, c, now); err != nil {
-		return err
+		return false, err
 	}
 	if err := supersedeWatchmanItemTx(ctx, tx, c.ItemID, now); err != nil {
-		return err
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("parking watchman start card on target %d: %w", c.TargetID, err)
+		return false, fmt.Errorf("parking watchman start card on target %d: %w", c.TargetID, err)
 	}
-	return nil
+	return true, nil
 }
 
 // ParkWatchmanCap settles a cap hit in one write transaction: unless the
@@ -139,39 +139,39 @@ func (db *DB) ParkWatchmanStartCard(ctx context.Context, c WatchmanStartCard, no
 // -newest start id), read in the same transaction) and finishes the
 // requesting item superseded. Concurrent cap hits yield exactly one card and
 // every requester is settled.
-func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, since, now time.Time) error {
+func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, since, now time.Time) (carded bool, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
+		return false, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	armed, err := watchmanTargetArmedTx(ctx, tx, c.TargetID)
 	if err != nil || !armed {
-		return err
+		return false, err
 	}
 	var cards int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_items
 		WHERE kind = 'drive' AND outcome = 'parked' AND category = ? AND target_id = ? AND created_at >= ?`,
 		WatchmanCardCap, c.TargetID, wmTime(since)).Scan(&cards); err != nil {
-		return fmt.Errorf("reading watchman cap cards of target %d: %w", c.TargetID, err)
+		return false, fmt.Errorf("reading watchman cap cards of target %d: %w", c.TargetID, err)
 	}
 	if cards == 0 {
 		var latest int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM watchman_starts WHERE target_id = ?`, c.TargetID).Scan(&latest); err != nil {
-			return fmt.Errorf("reading the newest watchman start of target %d: %w", c.TargetID, err)
+			return false, fmt.Errorf("reading the newest watchman start of target %d: %w", c.TargetID, err)
 		}
 		c.RefID, c.Category = -latest, WatchmanCardCap
 		if err := insertWatchmanStartCardTx(ctx, tx, c, now); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := supersedeWatchmanItemTx(ctx, tx, c.ItemID, now); err != nil {
-		return err
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
+		return false, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
-	return nil
+	return true, nil
 }
 
 // ParkWatchmanItemOpen finishes an open item parked with reason, whatever

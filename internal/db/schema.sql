@@ -4175,7 +4175,8 @@ CREATE TABLE IF NOT EXISTS watchman_starts (
     item_id    INTEGER NOT NULL DEFAULT 0,
     session_id INTEGER NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,
-    ok         INTEGER NOT NULL DEFAULT 0
+    ok         INTEGER NOT NULL DEFAULT 0,
+    replaces_session_id INTEGER NOT NULL DEFAULT 0 -- a restart: the stalled session it replaces
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_id, started_at);
 

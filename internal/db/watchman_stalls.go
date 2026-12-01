@@ -115,32 +115,111 @@ func (db *DB) WatchmanStartedByRestart(sessionID int64) (bool, error) {
 	return n > 0, nil
 }
 
-// WatchmanRestartClaimSince is the newest 'restart' claim on targetID made at
-// or after since (to the second): found says there is one, sessionID the
-// session it launched (0 = none recorded: the launch may or may not have
-// happened).
-func (db *DB) WatchmanRestartClaimSince(targetID int64, since time.Time) (sessionID int64, found bool, err error) {
-	var sid int64
-	err = db.QueryRow(`SELECT session_id FROM watchman_starts WHERE target_id = ? AND cause = 'restart' AND started_at >= ?
-		ORDER BY id DESC LIMIT 1`, targetID, wmTime(since.Truncate(time.Second))).Scan(&sid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("reading the restart claims of target %d: %w", targetID, err)
-	}
-	return sid, true, nil
+// WatchmanRestartClaim is the newest 'restart' claim that replaces a stalled
+// session: SessionID the session its launch created (0 = none recorded: the
+// launch may or may not have happened), OK whether the start was confirmed.
+type WatchmanRestartClaim struct {
+	ID, SessionID int64
+	OK            bool
 }
 
-// WatchmanLastRestartSession is the session the newest 'restart' start of
-// targetID launched; 0 when there is none.
-func (db *DB) WatchmanLastRestartSession(targetID int64) (int64, error) {
-	var id sql.NullInt64
-	if err := db.QueryRow(`SELECT session_id FROM watchman_starts WHERE target_id = ? AND cause = 'restart'
-		AND session_id <> 0 ORDER BY id DESC LIMIT 1`, targetID).Scan(&id); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("reading the last restart of target %d: %w", targetID, err)
+// WatchmanRestartClaimFor is the newest restart claim replacing oldSession;
+// nil when there is none. Only a claim made for that session counts, never
+// one found by time or by what runs on the target.
+func (db *DB) WatchmanRestartClaimFor(oldSession int64) (*WatchmanRestartClaim, error) {
+	var c WatchmanRestartClaim
+	var ok int
+	err := db.QueryRow(`SELECT id, session_id, ok FROM watchman_starts WHERE cause = 'restart' AND replaces_session_id = ?
+		ORDER BY id DESC LIMIT 1`, oldSession).Scan(&c.ID, &c.SessionID, &ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	return id.Int64, nil
+	if err != nil {
+		return nil, fmt.Errorf("reading the restart claim replacing session %d: %w", oldSession, err)
+	}
+	c.OK = ok != 0
+	return &c, nil
+}
+
+// WatchmanReplacementState reads a restart's replacement: whether its row
+// still exists (not deleted) and whether its launch failed (a launch error
+// recorded on it).
+func (db *DB) WatchmanReplacementState(sessionID int64) (exists, failed bool, err error) {
+	var f int
+	err = db.QueryRow(`SELECT agent_failed_at IS NOT NULL OR COALESCE(agent_error, '') <> '' FROM terminal_sessions
+		WHERE id = ? AND `+NotDeletingSQL, sessionID).Scan(&f)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("reading the replacement session %d: %w", sessionID, err)
+	}
+	return true, f != 0, nil
+}
+
+// CompleteWatchmanRestart settles a restart in one transaction: when the
+// replacement newID still exists its stall row names oldID (restarted_from)
+// and it takes over oldID's worktree (the placed worktree_branch and the
+// ledger of the worktrees oldID's agents used, so the cleanup of the ended
+// session leaves it alone); oldID is finished with summary at `at` (it leaves
+// the armed list, its handovers settled) and its owed-restart marker
+// cleared. A replacement the owner deleted meanwhile is not recreated: the
+// old session is only ended. A failure rolls everything back, the marker
+// staying so the next tick retries.
+func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at time.Time) error {
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var one int
+		err := tx.QueryRow(`SELECT 1 FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, newID).Scan(&one)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return err //nolint:wrapcheck // wrapped below
+		default:
+			if _, err := tx.Exec(`INSERT INTO watchman_stalls (session_id, stopped_at, pings, head, asks_seen, last_delivery, restarted_from)
+				VALUES (?, ?, 0, '', 0, '', ?)
+				ON CONFLICT(session_id) DO UPDATE SET restarted_from = excluded.restarted_from`,
+				newID, wmStallTime(at), oldID); err != nil {
+				return err //nolint:wrapcheck // wrapped below
+			}
+			if _, err := tx.Exec(`UPDATE terminal_sessions SET
+					worktree_branch = (SELECT worktree_branch FROM terminal_sessions WHERE id = ?),
+					worktree_base = (SELECT worktree_base FROM terminal_sessions WHERE id = ?)
+				WHERE id = ? AND worktree_branch IS NULL AND (SELECT worktree_branch FROM terminal_sessions WHERE id = ?) IS NOT NULL`,
+				oldID, oldID, newID, oldID); err != nil {
+				return err //nolint:wrapcheck // wrapped below
+			}
+			if _, err := tx.Exec(`UPDATE terminal_sessions SET worktree_branch = NULL, worktree_base = NULL
+				WHERE id = ? AND (SELECT worktree_branch FROM terminal_sessions WHERE id = ?) IS NOT NULL`, oldID, newID); err != nil {
+				return err //nolint:wrapcheck // wrapped below
+			}
+			if _, err := tx.Exec(`UPDATE OR IGNORE terminal_session_worktrees SET session_id = ? WHERE session_id = ?`, newID, oldID); err != nil {
+				return err //nolint:wrapcheck // wrapped below
+			}
+			if _, err := tx.Exec(`DELETE FROM terminal_session_worktrees WHERE session_id = ?`, oldID); err != nil {
+				return err //nolint:wrapcheck // wrapped below
+			}
+		}
+		res, err := tx.Exec(`UPDATE terminal_sessions SET finished_at = ?, finish_summary = ? WHERE id = ?`,
+			at.UTC().Format(agentStateAtLayout), summary, oldID)
+		if err != nil {
+			return err //nolint:wrapcheck // wrapped below
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			if err != nil {
+				return err //nolint:wrapcheck // wrapped below
+			}
+			return ErrTerminalSessionNotFound
+		}
+		if _, err := db.SettleWatchmanHandoversTx(tx, oldID, 0, at); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE watchman_stalls SET last_delivery = '' WHERE session_id = ? AND last_delivery = 'restarting'`, oldID)
+		return err //nolint:wrapcheck // wrapped below
+	})
+	if err != nil {
+		return fmt.Errorf("completing the watchman restart of session %d: %w", oldID, err)
+	}
+	return nil
 }
 
 // DeleteWatchmanStall removes sessionID's stall row (none is fine).
