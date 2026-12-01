@@ -64,8 +64,17 @@ final class InboxTuningChat: TuningTurnPanel {
     @ObservationIgnored private(set) var readsDone = 0
     /// The reads started; an awaited ask waits for the one after it.
     @ObservationIgnored private var readsStarted = 0
-    /// Awaited asks: each resumes once `readsDone` reaches its read.
+    /// Awaited asks: each resumes once a read at or after its own publishes.
     @ObservationIgnored private var waiters: [(read: Int, resume: CheckedContinuation<Void, Never>)] = []
+    /// Test-only reading: the awaited asks not released yet.
+    var waitingAsks: Int { waiters.count }
+    /// Failures in a row whose error was held back for a newer read, and the
+    /// conversation they were for: the `maxDeferredFailures`-th publishes it.
+    @ObservationIgnored private var deferredFailures: (conversationID: Int64, count: Int)?
+    /// After this many failed reads in a row for one conversation, the error
+    /// is published even with a newer read pending: a database that keeps
+    /// failing under a steady stream of feeds still releases the asks.
+    static let maxDeferredFailures = 3
     /// Test-only hook: awaited between a read and its result being taken, so
     /// a test can land a feed (or fail the read) while a read is in flight.
     /// Production never sets it.
@@ -210,25 +219,36 @@ final class InboxTuningChat: TuningTurnPanel {
                  try InboxTuningChatSurface.figures(db, now: now))
             }
             try await readLanded?()
+            // A switch meanwhile: the rows read belong to another
+            // conversation. Nothing is published; the loop reads again for
+            // the one now shown.
+            guard conversationID == self.conversationID else { return false }
             self.recent = recent
             self.figures = figures
-            // A switch meanwhile: the rows read belong to another conversation.
-            if conversationID == self.conversationID {
-                let ids = Set(rows.map(\.id))
-                let vanished = (actions + gone).filter { !ids.contains($0.id) }
-                gone = vanished.reduce(into: [AgentAction]()) { kept, row in
-                    if !kept.contains(where: { $0.id == row.id }) { kept.append(row) }
-                }
-                actions = rows
+            let ids = Set(rows.map(\.id))
+            let vanished = (actions + gone).filter { !ids.contains($0.id) }
+            gone = vanished.reduce(into: [AgentAction]()) { kept, row in
+                if !kept.contains(where: { $0.id == row.id }) { kept.append(row) }
             }
+            actions = rows
             loadError = nil
+            deferredFailures = nil
             return true
         } catch {
-            // A newer read follows (asked for meanwhile) or the conversation
-            // changed: this failure is not the panel's state, never shown
-            // over the cards the next read brings.
-            guard !rereadPending, conversationID == self.conversationID else { return false }
+            // The conversation changed: this failure is not the shown one's.
+            guard conversationID == self.conversationID else { return false }
+            // A newer read follows (asked for meanwhile): the error is held
+            // back for it, never shown over the cards it brings — up to
+            // `maxDeferredFailures` in a row, then shown anyway.
+            if rereadPending {
+                let count = (deferredFailures?.conversationID == conversationID ? deferredFailures?.count ?? 0 : 0) + 1
+                if count < Self.maxDeferredFailures {
+                    deferredFailures = (conversationID, count)
+                    return false
+                }
+            }
             loadError = InboxTuningTexts.cardsReadFailed(error.localizedDescription)
+            deferredFailures = nil
             return true
         }
     }

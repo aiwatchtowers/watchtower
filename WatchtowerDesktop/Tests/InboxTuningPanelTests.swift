@@ -577,6 +577,7 @@ final class InboxTuningPanelTests: XCTestCase {
             }
         }
         defer { chat.readLanded = nil }
+        let start = chat.readsDone
         var returned = false
         let ask = Task {
             await chat.refreshCards()
@@ -591,6 +592,8 @@ final class InboxTuningPanelTests: XCTestCase {
         let secondRunning = await eventually { secondHeld != nil }
         XCTAssertTrue(secondRunning)
         XCTAssertFalse(returned, "the failed, superseded read released nothing")
+        XCTAssertEqual(chat.waitingAsks, 1, "the ask still waits (checked on the loop itself)")
+        XCTAssertEqual(chat.readsDone, start, "no read published")
         XCTAssertNil(chat.loadError)
         XCTAssertEqual(chat.actions.first?.status, "pending", "no cards published yet")
         secondHeld?.resume()
@@ -598,6 +601,87 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertTrue(returned)
         XCTAssertEqual(chat.actions.first?.status, "rejected", "returned with the second read's cards")
         XCTAssertNil(chat.loadError)
+    }
+
+    /// A read that lands after the shown conversation changed publishes
+    /// nothing: the ask made before the switch waits for the read of the
+    /// conversation now shown.
+    func testAReadForASwitchedAwayConversationPublishesNothing() async throws {
+        let chat = try await chat()
+        let other = try await pool.write { db -> Int64 in
+            try db.execute(sql: """
+                INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+                VALUES ('Other', 'inbox_tuning', '1', 1, 1)
+                """)
+            return db.lastInsertedRowID
+        }
+        _ = try await propose(chat)
+        var firstHeld: CheckedContinuation<Void, Never>?
+        var secondHeld: CheckedContinuation<Void, Never>?
+        var calls = 0
+        chat.readLanded = {
+            calls += 1
+            if calls == 1 {
+                await withCheckedContinuation { firstHeld = $0 }
+            } else if calls == 2 {
+                await withCheckedContinuation { secondHeld = $0 }
+            }
+        }
+        defer { chat.readLanded = nil }
+        let start = chat.readsDone
+        let ask = Task { await chat.refreshCards() }
+        let inFlight = await eventually { firstHeld != nil }
+        XCTAssertTrue(inFlight)
+        chat.switchTo(other)
+        let asked = await eventually { chat.rereadPending }
+        XCTAssertTrue(asked, "the switch asked for a read of the shown conversation")
+        firstHeld?.resume()
+        let secondRunning = await eventually { secondHeld != nil }
+        XCTAssertTrue(secondRunning)
+        XCTAssertEqual(chat.readsDone, start, "the old conversation's read published nothing")
+        XCTAssertGreaterThanOrEqual(chat.waitingAsks, 1, "the ask made before the switch still waits")
+        XCTAssertTrue(chat.actions.isEmpty, "the old conversation's cards were not put back")
+        secondHeld?.resume()
+        await ask.value
+        XCTAssertEqual(chat.readsDone, start + 1)
+        XCTAssertEqual(chat.conversationID, other)
+        XCTAssertTrue(chat.actions.isEmpty, "the shown conversation has no proposals")
+    }
+
+    /// A database that keeps failing under a steady stream of feeds: after
+    /// `maxDeferredFailures` failed reads in a row the error is published
+    /// anyway, and the waiting ask is released.
+    func testPersistentFailureIsPublishedAfterThreeDeferrals() async throws {
+        struct Locked: LocalizedError { var errorDescription: String? { "database is locked" } }
+        let vm = inbox()
+        let chat = try await chat(feed: vm)
+        var fourthHeld: CheckedContinuation<Void, Never>?
+        var calls = 0
+        chat.readLanded = { [weak chat] in
+            calls += 1
+            if calls == 4 {
+                await withCheckedContinuation { fourthHeld = $0 }
+            } else {
+                // A feed during every read: a newer read is always pending.
+                vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+                _ = await eventually { chat?.rereadPending == true }
+            }
+            throw Locked()
+        }
+        defer { chat.readLanded = nil }
+        let start = chat.readsDone
+        let ask = Task { await chat.refreshCards() }
+        let fourth = await eventually { fourthHeld != nil }
+        XCTAssertTrue(fourth)
+        XCTAssertEqual(InboxTuningChat.maxDeferredFailures, 3)
+        XCTAssertEqual(chat.loadError, InboxTuningTexts.cardsReadFailed("database is locked"),
+                       "the third failure in a row was published")
+        XCTAssertEqual(chat.readsDone, start + 1)
+        XCTAssertEqual(chat.waitingAsks, 0, "the ask was released by it")
+        await ask.value
+        let reading = try XCTUnwrap(chat.pendingRead)
+        fourthHeld?.resume()
+        await reading.value
     }
 
     /// `close()` lets go of the test hook.
