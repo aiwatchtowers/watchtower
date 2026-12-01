@@ -232,7 +232,7 @@ func (s *Syncer) sync(ctx context.Context) (int, error) {
 	// it never delays it; only a lost account fails the sync.
 	if err := s.refetchFields(ctx); err != nil {
 		if accountLost(err) {
-			s.logger.Printf("account lost (grant revoked or client rejected) during field refetch, aborting sync: %v", err)
+			s.logger.Printf("account lost (grant revoked or client rejected) during field refetch, aborting sync: %s", refetchLogText(err))
 			return total, err
 		}
 		s.logger.Printf("field refetch stopped for this pass (resumes from its cursor): %s", refetchLogText(err))

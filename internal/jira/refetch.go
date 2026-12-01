@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
@@ -75,7 +74,7 @@ func (s *Syncer) refetchFields(ctx context.Context) error {
 		s.logger.Printf("field refetch: giving up on project %s (its issues keep their stored fields): %s",
 			p.ProjectKey, refetchLogText(err))
 		if err := s.db.FinishJiraFieldRefetch(s.accountID, p.ProjectKey); err != nil {
-			return err
+			return &refetchWriteError{err}
 		}
 	}
 	return nil
@@ -83,40 +82,81 @@ func (s *Syncer) refetchFields(ctx context.Context) error {
 
 // refetchGiveUp marks a refetch failure the project itself causes, which a
 // later pass would hit again: refetchFields stops walking that project.
-type refetchGiveUp struct{ err error }
+// local is true for an error the refetch built itself from ids alone, whose
+// text a log line may carry whole.
+type refetchGiveUp struct {
+	err   error
+	local bool
+}
 
 func (e *refetchGiveUp) Error() string { return e.err.Error() }
 func (e *refetchGiveUp) Unwrap() error { return e.err }
 
+// refetchWriteError marks a failed database write of the refetch: it stops
+// the pass, cursor and pending kept.
+type refetchWriteError struct{ err error }
+
+func (e *refetchWriteError) Error() string { return e.err.Error() }
+func (e *refetchWriteError) Unwrap() error { return e.err }
+
 // searchFailureIsPermanent reports whether a failed refetch search would fail
 // the same way on the next pass: Jira refused the request (a 4xx other than
-// 429, a 401 that is not a lost account included) or answered 200 with a body
-// that does not decode.
+// 408 and 429, a 401 that is neither a lost account nor an API token replaced
+// mid-request included) or answered 200 with a body that does not decode.
+// Anything else — a 408/429/5xx, a response cut off, no response — may pass
+// later.
 func searchFailureIsPermanent(err error) bool {
-	if accountLost(err) {
+	if accountLost(err) || errors.Is(err, errAPITokenChanged) {
 		return false
 	}
 	var rs *responseStatusError
 	if errors.As(err, &rs) {
-		return rs.status == http.StatusOK || (rs.status >= 400 && rs.status < 500 && rs.status != http.StatusTooManyRequests)
+		return rs.status == http.StatusOK || refusedForGood(rs.status)
 	}
 	var hs *HTTPStatusError
 	if errors.As(err, &hs) {
-		return hs.Status >= 400 && hs.Status < 500 && hs.Status != http.StatusTooManyRequests
+		return refusedForGood(hs.Status)
 	}
 	return false
 }
 
-// refetchLogText is err for a log line (FILES-01): get's response bodies
-// already show as fingerprints, and an HTTPStatusError's body, which its
-// Error() prints whole, is replaced by its fingerprint here.
+// refusedForGood is a 4xx status other than 408 and 429.
+func refusedForGood(status int) bool {
+	return status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+}
+
+// refetchLogText is err for a refetch log line (FILES-01). An error may carry
+// a response or token-endpoint body anywhere in its text, so only its class
+// (status, account lost, cancelled, database write, …) is spelled out and the
+// whole text shows as a fingerprint — except a give-up the refetch built
+// from ids alone, logged whole. logredact.Full(err) keeps the text for the
+// places that store it.
 func refetchLogText(err error) string {
-	text := err.Error()
-	var hs *HTTPStatusError
-	if errors.As(err, &hs) && hs.Body != "" {
-		text = strings.ReplaceAll(text, hs.Body, "["+logredact.Body([]byte(hs.Body))+"]")
+	var gu *refetchGiveUp
+	if errors.As(err, &gu) && gu.local {
+		return err.Error()
 	}
-	return text
+	class := "request failed"
+	var rs *responseStatusError
+	var hs *HTTPStatusError
+	var we *refetchWriteError
+	switch {
+	case accountLost(err):
+		class = "account lost"
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		class = "cancelled"
+	case errors.As(err, &we):
+		class = "database write failed"
+	case errors.Is(err, errAPITokenChanged):
+		class = "API token changed mid-request"
+	case errors.As(err, &rs) && rs.status == http.StatusOK:
+		class = "undecodable response"
+	case errors.As(err, &rs):
+		class = fmt.Sprintf("status %d", rs.status)
+	case errors.As(err, &hs):
+		class = fmt.Sprintf("status %d", hs.Status)
+	}
+	return class + " [" + logredact.Body([]byte(err.Error())) + "]"
 }
 
 // refetchProject walks one project from p.AfterID for at most budget pages
@@ -131,24 +171,27 @@ func (s *Syncer) refetchProject(ctx context.Context, p db.JiraFieldRefetch, mapp
 		if err != nil {
 			err = fmt.Errorf("searching issues after id %d: %w", after, err)
 			if searchFailureIsPermanent(err) {
-				return used, &refetchGiveUp{err}
+				return used, &refetchGiveUp{err: err}
 			}
 			return used, err
 		}
 		if len(result.Issues) == 0 {
-			return used, s.db.FinishJiraFieldRefetch(s.accountID, p.ProjectKey)
+			if err := s.db.FinishJiraFieldRefetch(s.accountID, p.ProjectKey); err != nil {
+				return used, &refetchWriteError{err}
+			}
+			return used, nil
 		}
 		rows := make([]db.JiraIssueFieldsUpdate, 0, len(result.Issues))
 		last := after
 		for _, issue := range result.Issues {
 			id, err := strconv.ParseInt(issue.ID, 10, 64)
 			if err != nil {
-				return used, &refetchGiveUp{fmt.Errorf("issue %s has a non-numeric id", issue.Key)}
+				return used, &refetchGiveUp{err: fmt.Errorf("issue %s has a non-numeric id", issue.Key), local: true}
 			}
 			last = max(last, id)
 			raw, err := json.Marshal(issue)
 			if err != nil {
-				return used, &refetchGiveUp{fmt.Errorf("encoding issue %s: %w", issue.Key, err)}
+				return used, &refetchGiveUp{err: fmt.Errorf("encoding issue %s: %w", issue.Key, err), local: true}
 			}
 			rows = append(rows, db.JiraIssueFieldsUpdate{
 				Key:              issue.Key,
@@ -158,13 +201,13 @@ func (s *Syncer) refetchProject(ctx context.Context, p db.JiraFieldRefetch, mapp
 		}
 		if last <= after {
 			// The search ignored the cursor: asking again would loop.
-			return used, &refetchGiveUp{fmt.Errorf("page after id %d did not move past it", after)}
+			return used, &refetchGiveUp{err: fmt.Errorf("page after id %d did not move past it", after), local: true}
 		}
 		if _, err := s.db.UpdateJiraIssueCustomFields(s.accountID, rows); err != nil {
-			return used, err
+			return used, &refetchWriteError{err}
 		}
 		if err := s.db.SetJiraFieldRefetchCursor(s.accountID, p.ProjectKey, last); err != nil {
-			return used, err
+			return used, &refetchWriteError{err}
 		}
 		after = last
 	}

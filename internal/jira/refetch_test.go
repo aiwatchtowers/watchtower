@@ -298,8 +298,8 @@ func TestRefetch_DBWriteErrorKeepsCursor(t *testing.T) {
 	assert.True(t, st.FieldsRefetchPending)
 	assert.Equal(t, int64(10002), st.FieldsRefetchAfterID, "the failed page is not passed")
 	assert.Equal(t, []int64{0, 10002}, fs.refetchAfters(), "the pass stops at the failed page")
-	assert.Regexp(t, `field refetch stopped for this pass \(resumes from its cursor\): .*disk on fire`, logs.String(),
-		"the refetch's own line logs the write error")
+	assert.Regexp(t, `field refetch stopped for this pass \(resumes from its cursor\): database write failed \[`, logs.String(),
+		"the refetch's own line logs the write error by class")
 }
 
 // pickerIssue is ACME-1 whose Reviewers picker names acme-p1 (Pat).
@@ -555,4 +555,84 @@ func TestRefetch_StopLineCarriesNoBody(t *testing.T) {
 	assert.Contains(t, sink.String(), "status 429")
 	sink.AssertClean(t)
 	assert.True(t, refetchState(t, database, "ACME").FieldsRefetchPending, "a rate limit is not a give-up")
+}
+
+// TestRefetch_TransientFailuresKeepPending: a failure that may pass later
+// stops the pass with the project pending and its cursor kept — a 408, a 200
+// cut off mid-transfer (not "undecodable"), a 401 for an API token replaced
+// while the request was out, a token refresh the endpoint fails — and the
+// refetch's stop line carries no body text, the token endpoint's included
+// (FILES-01).
+func TestRefetch_TransientFailuresKeepPending(t *testing.T) {
+	oauth := func(t *testing.T, url string) *Client { return makeTestClient(t, url) }
+	for _, tc := range []struct {
+		name      string
+		client    func(t *testing.T, url string) *Client
+		intercept func(t *testing.T, w http.ResponseWriter, store **TokenStore)
+		tokenBody string // a failing token endpoint's body, when set
+		class     string
+	}{
+		{name: "408", client: oauth, class: "status 408", intercept: func(_ *testing.T, w http.ResponseWriter, _ **TokenStore) {
+			w.WriteHeader(http.StatusRequestTimeout)
+			_, _ = w.Write([]byte("timeout " + logcanary.Text("refetch.408")))
+		}},
+		{name: "200 cut off", client: oauth, class: "request failed", intercept: func(_ *testing.T, w http.ResponseWriter, _ **TokenStore) {
+			w.Header().Set("Content-Length", "100000")
+			_, _ = w.Write([]byte(`{"issues":[{"id":"10001","key":"ACME-1"`))
+		}},
+		{name: "token refresh fails", client: oauth, class: "request failed",
+			tokenBody: `{"error":"server_error","detail":"` + logcanary.Text("refetch.token") + `"}`,
+			intercept: func(_ *testing.T, w http.ResponseWriter, _ **TokenStore) {
+				w.WriteHeader(http.StatusUnauthorized)
+			}},
+		{name: "API token changed", class: "API token changed mid-request",
+			intercept: func(t *testing.T, w http.ResponseWriter, store **TokenStore) {
+				next := testCreds(false)
+				next.Token = "ATATT-replaced-token" // leak-check:allow
+				require.NoError(t, (*store).SaveAPIToken(next))
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte("bad token " + logcanary.Text("refetch.apitoken")))
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := openTestDB(t)
+			seedRefetchAccount(t, database, threeAcmeKeys)
+			var store *TokenStore
+			var hits atomic.Int32
+			fs := newRefetchServer(t, threeAcmeIssues, acmeFieldNames, 2, func(w http.ResponseWriter, _ *http.Request, _ int64) bool {
+				if hits.Add(1) == 1 {
+					tc.intercept(t, w, &store)
+					return true
+				}
+				return false
+			})
+			if tc.tokenBody != "" {
+				tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(tc.tokenBody))
+				}))
+				t.Cleanup(tokenSrv.Close)
+				prev := jiraTokenEndpoint
+				jiraTokenEndpoint = tokenSrv.URL
+				t.Cleanup(func() { jiraTokenEndpoint = prev })
+			}
+			var client *Client
+			if tc.client != nil {
+				client = tc.client(t, fs.srv.URL)
+			} else {
+				client, store = newTestAPITokenClient(t, "http://gateway.invalid", fs.srv.URL, testCreds(false))
+			}
+			sink := logcanary.Capture(t)
+			s := NewSyncer(client, database, nil, nil, 1)
+			s.SetLogger(sink.Logger())
+
+			_, err := s.Sync(context.Background())
+			require.NoError(t, err)
+			st := refetchState(t, database, "ACME")
+			assert.True(t, st.FieldsRefetchPending, "a transient failure is not a give-up")
+			assert.Zero(t, st.FieldsRefetchAfterID)
+			assert.Contains(t, sink.String(), "field refetch stopped for this pass (resumes from its cursor): "+tc.class+" [")
+			sink.AssertClean(t)
+		})
+	}
 }

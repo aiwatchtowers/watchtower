@@ -414,7 +414,12 @@ func (c *Client) get(ctx context.Context, path string, result any) error {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		// A response cut off mid-transfer says nothing about the request:
+		// not a status, and its partial body is not "undecodable".
+		return fmt.Errorf("reading GET %s: %w", path, err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &responseStatusError{
 			status: resp.StatusCode,
