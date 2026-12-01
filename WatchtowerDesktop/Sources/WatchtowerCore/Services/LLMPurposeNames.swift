@@ -113,6 +113,7 @@ package enum LLMPurposeNames {
             ("review.spec", "Spec reviews"),
             ("spec_review.discuss", "Spec review — Discuss"),
             ("tuning.chat", "Tuning chat"),
+            ("inbox_tune.chat", "Inbox Tune chat"),
             ("review.reviewer", "Branch review — Reviewer"),
             ("terminal.title", "Session titles")
         ]),

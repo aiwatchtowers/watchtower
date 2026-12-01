@@ -23,7 +23,7 @@ private let tuningChatLog = Logger(subsystem: Constants.bundleID, category: "tun
 /// through `CoachCenter` and are not gated on the provider.
 @MainActor
 @Observable
-final class TuningChat {
+final class TuningChat: TuningTurnPanel {
     let workbenchID: Int64
     private(set) var engine: EmbeddedChatEngine
     private(set) var conversationID: Int64
@@ -158,7 +158,7 @@ final class TuningChat {
     }
 
     /// Whether this panel is open on `conversationID`.
-    fileprivate func isShowing(_ conversationID: Int64) -> Bool {
+    func isShowing(_ conversationID: Int64) -> Bool {
         !closed && conversationID == self.conversationID
     }
 
@@ -203,16 +203,30 @@ final class TuningChat {
 
     /// A turn of `conversationID` ended (its title is already written):
     /// the cards follow when it is the conversation on show.
-    fileprivate func turnFinished(conversationID: Int64) async {
+    func turnFinished(conversationID: Int64) async {
         guard !closed, conversationID == self.conversationID else { return }
         await refreshCards()
     }
 }
 
-/// One per tuning engine: titles the conversation after each turn — whether
-/// or not a panel is still open — then tells every live panel on it.
+/// A panel `TuningTurnFanOut` tells about its engine's turns: Analytics'
+/// tuning panel and the Inbox's Tune panel.
 @MainActor
-private final class TuningTurnFanOut {
+protocol TuningTurnPanel: AnyObject {
+    /// Open on `conversationID`.
+    func isShowing(_ conversationID: Int64) -> Bool
+    /// Decides the tool access again before a turn (AGENT-04).
+    func refreshToolAccess()
+    /// A turn of `conversationID` ended (its title is already written).
+    func turnFinished(conversationID: Int64) async
+}
+
+/// One per tuning engine: titles the conversation after each turn — whether
+/// or not a panel is still open — then tells every live panel on it. Two
+/// panels may share a conversation's engine (it lives in the center), so
+/// neither sets the engine's one `onTurnFinished` for itself.
+@MainActor
+final class TuningTurnFanOut {
     private static let byEngine = NSMapTable<EmbeddedChatEngine, TuningTurnFanOut>.weakToStrongObjects()
 
     private let dbPool: DatabasePool
@@ -221,7 +235,7 @@ private final class TuningTurnFanOut {
     private var panels: [WeakPanel] = []
 
     private struct WeakPanel {
-        weak var chat: TuningChat?
+        weak var chat: (any TuningTurnPanel)?
     }
 
     private init(dbPool: DatabasePool, writes: ChatWrites, conversationID: Int64) {
@@ -253,7 +267,7 @@ private final class TuningTurnFanOut {
         }
     }
 
-    func add(_ chat: TuningChat) {
+    func add(_ chat: any TuningTurnPanel) {
         panels.removeAll { $0.chat == nil || $0.chat === chat }
         panels.append(WeakPanel(chat: chat))
     }

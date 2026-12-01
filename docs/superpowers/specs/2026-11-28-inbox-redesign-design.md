@@ -121,6 +121,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
   - The list panel is 340 pt by default (`inbox.listPanelWidth`, 280–480, the same range as the workbench sessions panel).
   - The card pane is today's `InboxReadingPane`.
   - Tune is a second `PanelSplit` that takes the card pane's place while it is open (`inbox.tunePanelWidth` for its width when the window is wide; it uses the Analytics values).
+    - *Amended (Task 19, controller ruling):* Tune replaces the card pane outright (mockup §4), so it has no `PanelSplit` and no `inbox.tunePanelWidth` width key; it fills the pane's place, and closing it shows the selected card again.
 - **Panel toggles** (D14).
   - The app sidebar's toggle is in the sidebar's top-left corner, as it is today.
   - The list's toggle is at the **left of the card pane's header**, before the card's title, as the Workbench puts its sessions-panel toggle at the left of the session header. It hides or shows the list; the state is remembered (`inbox.listPanelHidden`).

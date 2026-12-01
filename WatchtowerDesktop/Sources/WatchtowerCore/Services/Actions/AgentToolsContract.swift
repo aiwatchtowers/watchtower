@@ -223,10 +223,15 @@ package enum AgentToolsContract {
 
     /// Outcomes to prepend to the owner's next message, nil when there are
     /// none — the target chat's context re-injection precedent. Not persisted.
-    package static func actionsSinceLastTurnBlock(_ rows: [AgentAction]) -> String? {
+    /// `status` is the word each row's line says (its stored status unless a
+    /// surface says it otherwise: the Inbox Tune chat's dismissed failure).
+    package static func actionsSinceLastTurnBlock(
+        _ rows: [AgentAction],
+        status: (AgentAction) -> String = { $0.status }
+    ) -> String? {
         guard !rows.isEmpty else { return nil }
         let lines = rows.map { row -> String in
-            var line = "- #\(row.id) \(row.tool): \(row.status)"
+            var line = "- #\(row.id) \(row.tool): \(status(row))"
             if row.status == "applied", !row.resultJSON.isEmpty {
                 line += " — \(row.resultJSON)"
             } else if !row.error.isEmpty {

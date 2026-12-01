@@ -15,13 +15,15 @@ struct InboxCardPane<Content: View>: View {
     let showsStatusBar: Bool
     /// Segments and ⋯ in the header (off under an opened aux pane).
     var showsCardControls = true
+    /// The Tune icon's state and toggle; nil draws none.
+    var tune: (isOpen: Bool, toggle: () -> Void)?
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
     var statusExtra: AnyView?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(spacing: 0) {
-            InboxCardHeader(vm: vm, title: title, showsCardControls: showsCardControls)
+            InboxCardHeader(vm: vm, title: title, tune: tune, showsCardControls: showsCardControls)
             Divider()
             if showsStatusBar {
                 InboxCardStatusBar(vm: vm, onCardAction: onCardAction, trailingExtra: statusExtra)
