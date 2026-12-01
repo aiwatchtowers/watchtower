@@ -73,46 +73,9 @@ struct TuningPanelView: View {
     // MARK: - Title row
 
     private var titleRow: some View {
-        HStack(spacing: Spacing.regular) {
-            Text(TuningChatTexts.title).font(.headline)
-            Menu {
-                ForEach(chat.recent) { conversation in
-                    Button(Self.title(of: conversation)) { chat.switchTo(conversation.id) }
-                }
-            } label: {
-                MenuLabel(text: currentTitle, systemImage: "bubble.left.and.bubble.right", color: .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            // A button-style menu draws the chip as built (capsule and
-            // chevron); a borderless one keeps only its text and icon.
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            // A long title truncates; New and Close keep their room.
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Spacing.regular)
-            Button(TuningChatTexts.newButton) { Task { await chat.startNew() } }
-                .buttonStyle(.kitQuiet)
-                .fixedSize()
-            Button(action: onClose) { Image(systemName: "xmark") }
-                .buttonStyle(.kitIcon(isOn: false))
-                .fixedSize()
-                .help(TuningChatTexts.closeHelp)
-                .accessibilityLabel(TuningChatTexts.closeHelp)
-        }
-        .controlSize(.small)
-        .padding(.horizontal, Spacing.medium)
-        .padding(.vertical, Spacing.regular)
-    }
-
-    private var currentTitle: String {
-        chat.recent.first { $0.id == chat.conversationID }.map(Self.title(of:)) ?? TuningChatTexts.newChat
-    }
-
-    private static func title(of conversation: ChatConversation) -> String {
-        let title = conversation.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? TuningChatTexts.newChat : title
+        TuningTitleRow(title: TuningChatTexts.title, newChatTitle: TuningChatTexts.newChat, recent: chat.recent,
+                       conversationID: chat.conversationID, onSwitch: { chat.switchTo($0) },
+                       onNew: { Task { await chat.startNew() } }, onClose: onClose)
     }
 
     // MARK: - Feed
@@ -150,7 +113,8 @@ struct TuningPanelView: View {
     /// Before the rows: the empty state, or the figures line when the chat cannot read them itself.
     @ViewBuilder private var header: some View {
         if isEmpty {
-            TuningEmptyState(figures: figures, starters: toolsState == .on ? starters : [], loading: loading) {
+            TuningEmptyState(figures: figures.map(TuningChatTexts.figures), starters: toolsState == .on ? starters : [],
+                             loading: loading) {
                 chat.send(starter: $0)
             }
             if toolsState == .off {
@@ -159,7 +123,7 @@ struct TuningPanelView: View {
             }
         } else if toolsState == .off, let figures {
             // Without tools the figures stay in view: the chat cannot read them.
-            TuningFiguresLine(figures: figures)
+            TuningFiguresLine(text: TuningChatTexts.figures(figures))
         }
     }
 
@@ -216,12 +180,91 @@ struct TuningPanelView: View {
 
 }
 
+// MARK: - Title row
+
+/// The tuning panel's title row (the Analytics and the Inbox Tune panels):
+/// the title, the conversation picker over the recent conversations, New
+/// and Close, after the host's own leading control.
+struct TuningTitleRow<Leading: View>: View {
+    let title: String
+    /// An untitled conversation's name.
+    let newChatTitle: String
+    let recent: [ChatConversation]
+    let conversationID: Int64
+    let onSwitch: (Int64) -> Void
+    let onNew: () -> Void
+    let onClose: () -> Void
+    /// Before the title: the Inbox panel's list toggle; nothing in Analytics.
+    let leading: Leading
+
+    var body: some View {
+        HStack(spacing: Spacing.regular) {
+            leading
+            Text(title).font(.headline)
+            Menu {
+                ForEach(recent) { conversation in
+                    Button(name(of: conversation)) { onSwitch(conversation.id) }
+                }
+            } label: {
+                MenuLabel(text: currentTitle, systemImage: "bubble.left.and.bubble.right", color: .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            // A button-style menu draws the chip as built (capsule and
+            // chevron); a borderless one keeps only its text and icon.
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            // A long title truncates; New and Close keep their room.
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: Spacing.regular)
+            Button(TuningChatTexts.newButton, action: onNew)
+                .buttonStyle(.kitQuiet)
+                .fixedSize()
+            Button(action: onClose) { Image(systemName: "xmark") }
+                .buttonStyle(.kitIcon(isOn: false))
+                .fixedSize()
+                .help(TuningChatTexts.closeHelp)
+                .accessibilityLabel(TuningChatTexts.closeHelp)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.regular)
+    }
+
+    private var currentTitle: String {
+        recent.first { $0.id == conversationID }.map(name(of:)) ?? newChatTitle
+    }
+
+    private func name(of conversation: ChatConversation) -> String {
+        let title = conversation.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? newChatTitle : title
+    }
+}
+
+extension TuningTitleRow where Leading == EmptyView {
+    init(
+        title: String,
+        newChatTitle: String,
+        recent: [ChatConversation],
+        conversationID: Int64,
+        onSwitch: @escaping (Int64) -> Void,
+        onNew: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.init(title: title, newChatTitle: newChatTitle, recent: recent, conversationID: conversationID,
+                  onSwitch: onSwitch, onNew: onNew, onClose: onClose, leading: EmptyView())
+    }
+}
+
 // MARK: - Empty state
 
-/// A new conversation: the period's figures and the starters, or the
-/// loading line while the pane's report is read.
+/// A new conversation: the figures line and the starters, or the loading
+/// line while the pane's report is read (the Analytics and the Inbox Tune
+/// panels).
 struct TuningEmptyState: View {
-    let figures: TuningChatTexts.Figures?
+    /// The figures line's text; nil draws none.
+    let figures: String?
     let starters: [ChatStarterPrompt]
     let loading: Bool
     let onStarter: (ChatStarterPrompt) -> Void
@@ -234,7 +277,7 @@ struct TuningEmptyState: View {
                     Text(TuningChatTexts.loading).font(.callout).foregroundStyle(.secondary)
                 }
             } else {
-                if let figures { TuningFiguresLine(figures: figures) }
+                if let figures { TuningFiguresLine(text: figures) }
                 if !starters.isEmpty {
                     VStack(alignment: .leading, spacing: Spacing.compact) {
                         ForEach(starters) { starter in
@@ -262,12 +305,13 @@ struct TuningEmptyState: View {
     }
 }
 
-/// "7 days · 23 sessions · 7 tasks · $41.20 · …"
+/// "7 days · 23 sessions · 7 tasks · $41.20 · …", or the Inbox's "Last 7
+/// days: 42 cards, …".
 struct TuningFiguresLine: View {
-    let figures: TuningChatTexts.Figures
+    let text: String
 
     var body: some View {
-        Text(TuningChatTexts.figures(figures))
+        Text(text)
             .font(.caption)
             .foregroundStyle(.secondary)
             .monospacedDigit()
@@ -280,6 +324,8 @@ struct TuningFiguresLine: View {
 /// read or propose; Open Settings goes to Settings → System → AI.
 struct TuningNoToolsCard: View {
     let headline: String
+    /// What the chat cannot do without them.
+    var detail = TuningChatTexts.noToolsDetail
     let onOpenSettings: () -> Void
 
     var body: some View {
@@ -287,7 +333,7 @@ struct TuningNoToolsCard: View {
             Label(headline, systemImage: "wrench.and.screwdriver")
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(TuningChatTexts.noToolsDetail)
+            Text(detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
