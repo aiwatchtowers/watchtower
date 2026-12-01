@@ -49,7 +49,19 @@ enum SessionStartText {
         if let message = row.errorMessage, !message.isEmpty, message != ActionOutbox.noMessageFallback {
             return message
         }
-        return row.reason == .outcomeUnknown ? outcomeUnknown : fallback
+        return row.reason.flatMap(reasonText) ?? fallback
+    }
+
+    /// What a refusal without a message says, for the reasons a start can end on.
+    static func reasonText(_ reason: ActionReason) -> String? {
+        switch reason {
+        case .outcomeUnknown: outcomeUnknown
+        case .expired: "Your tower did not pick this up within 24 hours — send it again"
+        case .unsupportedInPOC: "Your tower's Watchtower cannot do this yet — update it"
+        case .wrongHub: "This was sent to a different tower"
+        case .deviceNotLinked: "This phone is no longer linked to that tower"
+        default: nil
+        }
     }
 }
 

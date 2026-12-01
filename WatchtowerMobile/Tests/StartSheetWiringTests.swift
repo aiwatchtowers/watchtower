@@ -720,6 +720,72 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertNil(fixture.starter.attempt(.untargeted(workbenchID: DemoSeed.acmeID)))
     }
 
+    /// #2550: Try again of a refused start gates on the grants, not on the draft's task
+    /// (the task editor is hidden on that screen and the row resends its own params).
+    func testTryAgainOfARefusedUntargetedStartNeedsNoDraftTask() async throws {
+        let fixture = try await makeFixture()
+        let sentParams = SessionStartParams(
+            workbenchID: DemoSeed.acmeID, mode: .new, planFirst: true, bringForward: false, brief: "Add a dark mode toggle"
+        )
+        let started = try await fixture.starter.startUntargeted(params: sentParams)
+        XCTAssertTrue(started)
+        try await echo(fixture, .failed, reason: .expired)
+
+        func model(typing: Bool) throws -> StartSessionFormModel {
+            let replica = try snapshot(fixture.store, grant: grant(typing: typing, start: true))
+            return try XCTUnwrap(StartSessionFormModel(
+                workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "", snapshot: replica,
+                grant: replica.grant(for: DemoSeed.device.deviceID),
+                attempt: fixture.starter.attempt(.untargeted(workbenchID: DemoSeed.acmeID)),
+                inFlight: fixture.starter.inFlight, now: now
+            ))
+        }
+        let typing = try model(typing: true)
+        XCTAssertNotNil(typing.progress?.failedRow)
+        XCTAssertFalse(typing.canStart, "the empty draft cannot start a new one")
+        XCTAssertTrue(typing.canRetry)
+        XCTAssertFalse(try model(typing: false).canRetry, "the hub refuses an untargeted start without typing")
+        let retried = try await fixture.starter.retry(try XCTUnwrap(typing.progress?.failedRow))
+        XCTAssertTrue(retried, "the refused row's own params go again")
+    }
+
+    /// #2550: a refused target start retries with no draft edits and no typing grant.
+    func testTryAgainOfARefusedTargetStartIsOnWithoutTyping() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        try await echo(fixture, .failed, reason: .claudeNotFound)
+        let replica = try snapshot(fixture.store, grant: grant(typing: false, start: true))
+        XCTAssertTrue(try form(400, replica, fixture.starter).canRetry)
+        let off = try snapshot(fixture.store, grant: grant(typing: true, start: false))
+        XCTAssertFalse(try form(400, off, fixture.starter).canRetry, "starts are off on the Mac")
+    }
+
+    /// #2550: a refusal without a message names its reason.
+    func testARefusalWithoutAMessageNamesItsReason() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        try await echo(fixture, .failed, reason: .expired)
+        let row = try XCTUnwrap(fixture.store.pendingActions().first)
+        XCTAssertEqual(SessionStartText.failure(row, fallback: SessionStartText.startFailed), SessionStartText.reasonText(.expired))
+        XCTAssertNotEqual(SessionStartText.reasonText(.expired), SessionStartText.startFailed)
+        for reason in [ActionReason.unsupportedInPOC, .wrongHub, .deviceNotLinked, .outcomeUnknown] {
+            XCTAssertNotNil(SessionStartText.reasonText(reason), "\(reason)")
+        }
+        XCTAssertNil(SessionStartText.reasonText(.writeFailed), "an unnamed reason falls back")
+    }
+
+    /// The hub's message wins over the reason; no reason is the fallback.
+    func testAMessageWinsOverTheReasonAndNoReasonFallsBack() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        try await echo(fixture, .failed, reason: .unsupportedInPOC, message: "Update Watchtower on the tower")
+        let withMessage = try XCTUnwrap(fixture.store.pendingActions().first)
+        XCTAssertEqual(SessionStartText.failure(withMessage, fallback: "fb"), "Update Watchtower on the tower")
+        try await echo(fixture, .failed, reason: nil)
+        let bare = try XCTUnwrap(fixture.store.pendingActions().first)
+        XCTAssertEqual(SessionStartText.failure(bare, fallback: "fb"), "fb")
+    }
+
     /// Picking a target after "No target" fills the brief from its work-on
     /// prompt; "No target" again starts an empty task.
     func testPickingBetweenATargetAndNoTarget() throws {

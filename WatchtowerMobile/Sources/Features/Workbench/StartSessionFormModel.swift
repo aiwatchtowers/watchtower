@@ -118,6 +118,10 @@ struct StartSessionFormModel {
     let progress: StartProgressModel?
     /// Start (and Open it, Start a new one) can send.
     let canStart: Bool
+    /// Try again (and Start a new one) can send: the refused row carries its own params, so
+    /// neither the task text nor a picked target gates it. A start without a target needs the
+    /// typing grant, as the hub refuses it otherwise (#2550).
+    let canRetry: Bool
     /// Why starting is off: the phone's own toggle, then the Mac's grant,
     /// then a missing target (or task); nil when it is on.
     let startCaption: String?
@@ -171,6 +175,7 @@ struct StartSessionFormModel {
         let hasTask = untargetedTask.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
         let ready = isUntargeted ? hasTask : target.map { !$0.archived } == true
         canStart = ready && startsTurnedOn && grant.startSessionsAllowed && !sending
+        canRetry = startsTurnedOn && grant.startSessionsAllowed && !sending && (!isUntargeted || grant.typingAllowed)
         bringForwardTitle = host.bringForwardTitle
         startCaption = if !startsTurnedOn {
             SessionStartText.turnedOff
