@@ -9,7 +9,7 @@ import GRDB
 /// of its own (`TerminalSessionQueries.fetchAgentCwds`), so a database
 /// without the columns still loads every session. A workbench `shell` row
 /// has no hook: its cwd is the folder the app started it in (`folder_path`,
-/// board #1189), marked `isShell`.
+/// board #1189), marked `isShell` — a Desktop-only reading; Go has no twin.
 package struct SessionAgentCwd: Decodable, FetchableRecord, Equatable, Sendable {
     package var sessionID: Int64
     /// Absolute; nil = unknown.
@@ -67,7 +67,9 @@ package enum SessionPlace: Equatable, Sendable {
     /// Fail closed where Go would not block: a live row without a readable
     /// run start or cwd stamp is not trusted. A row that is not live keeps
     /// its last recorded cwd. A shell's start folder is trusted as is: no
-    /// hook reports it and no run judges it (board #1189).
+    /// hook reports it and no run judges it (board #1189). The shell case is
+    /// Desktop-only: Go never reads a shell row's cwd, and agent rows keep
+    /// the stamp rule above.
     package static func trustedCwd(row: SessionAgentCwd?, live: Bool) -> String? {
         guard let row, let path = row.path, !path.isEmpty else { return nil }
         guard live, !row.isShell else { return path }
