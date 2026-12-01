@@ -368,11 +368,11 @@ final class HomeWaitingInboxTests: XCTestCase {
     func testSecondPressWhileASupersedingReadRunsSendsNothing() async throws {
         let feed = InboxListFeeds.feed(cards: [try InboxListFeeds.reminder("r1")])
         let tower = try FeedCaseTransport.serving(feed, pool: try pool())
-        var held: [CheckedContinuation<Void, Never>] = []
+        let gate = ReadGate()
         var holding = false
         let center = HomeInboxCenter(
             readFeed: {
-                if holding { await withCheckedContinuation { held.append($0) } }
+                if holding { await gate.wait() }
                 return feed
             },
             readRecords: { _ in [:] },
@@ -381,16 +381,16 @@ final class HomeWaitingInboxTests: XCTestCase {
         let row = try XCTUnwrap(center.state(now: InboxListFeeds.now).waiting?.rows.first)
         holding = true
         let press = Task { await center.press(row) }
-        for _ in 0..<5000 where held.isEmpty { await Task.yield() }
+        await gate.waitForHeldReads(1)
         XCTAssertEqual(tower.acts.count, 1)
         let minute = Task { await center.refresh() }
-        for _ in 0..<5000 where held.count < 2 { await Task.yield() }
-        held[0].resume() // the press's own read lands, superseded
+        await gate.waitForHeldReads(2)
+        await gate.releaseNext() // the press's own read lands, superseded
         await press.value
         XCTAssertTrue(center.busy.contains(row.id), "a superseded read does not release the row")
         await center.press(row)
         XCTAssertEqual(tower.acts.count, 1, "the second press sends nothing")
-        held[1].resume() // the minute read publishes
+        await gate.releaseNext() // the minute read publishes
         await minute.value
         XCTAssertFalse(center.busy.contains(row.id))
     }
@@ -450,13 +450,14 @@ final class HomeWaitingInboxTests: XCTestCase {
         let gate = ReadGate()
         tower.feedGate = { await gate.wait() }
         loader.reload() // the older read, on its way
-        await gate.waitForAHeldRead()
+        await gate.waitForHeldReads(1)
         let open = Task { await vm.openFromHome(cardID: "o1", replyTo: 1) }
-        for _ in 0..<10_000 where vm.pendingReply == nil { await Task.yield() }
+        // The open has recorded its request (it sets `pendingReply` before its reload).
+        await untilObserved { vm.pendingReply != nil }
         tower.feedOverride = empty // the older read answers a feed without the card
         await gate.releaseNext()
         // The open's own read, on its way.
-        await gate.waitForAHeldRead()
+        await gate.waitForHeldReads(1)
         let heldReads = await gate.waiting
         XCTAssertEqual(heldReads, 1, "the open's reload is read after the older one")
         await vm.refresh()
@@ -663,16 +664,25 @@ private actor ReadGate {
     var waiting: Int { held.count }
 
     func wait() async {
-        await withCheckedContinuation { held.append($0) }
+        await withCheckedContinuation {
+            held.append($0)
+            wakeWaiters()
+        }
     }
 
-    /// Yields until a read is held (bounded: a test never hangs on it).
-    func waitForAHeldRead() async {
-        var spins = 0
-        while held.isEmpty, spins < 10_000 {
-            spins += 1
-            await Task.yield()
-        }
+    private var waiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    /// Returns once `count` reads are held: at once when they already are,
+    /// else when `wait()` holds the one that makes `count`. No clock.
+    func waitForHeldReads(_ count: Int) async {
+        guard held.count < count else { return }
+        await withCheckedContinuation { waiters.append((count, $0)) }
+    }
+
+    private func wakeWaiters() {
+        let ready = waiters.filter { held.count >= $0.count }
+        waiters.removeAll { held.count >= $0.count }
+        ready.forEach { $0.continuation.resume() }
     }
 
     func releaseNext() {

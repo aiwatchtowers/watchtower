@@ -3,6 +3,7 @@ import os
 import WatchtowerInterface
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 /// A tower that answers `tower.hello` with this build's version and
 /// `inbox.feed` with `nextFeed` (or `nextRefusal`), optionally holding each
@@ -211,7 +212,7 @@ final class InboxFeedLoaderTests: XCTestCase {
         loader.open()
         await transport.until { $0.heldReads == 1 && $0.openWatches == 1 }
         transport.changed()
-        for _ in 0..<10_000 where loader.requested < 2 { await Task.yield() }
+        await untilObserved { loader.requested >= 2 }
         XCTAssertEqual(loader.requested, 2, "the change asked for a read")
         loader.close()
         transport.holdReads(false)

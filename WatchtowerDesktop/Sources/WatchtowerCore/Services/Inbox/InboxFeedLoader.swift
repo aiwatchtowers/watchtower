@@ -26,8 +26,9 @@ package final class InboxFeedLoader {
     /// higher number. `answeredRequest` is the number of the read whose
     /// answer the feed is, so a feed answers a request made after a moment
     /// only when it is above that moment's `requested` (a failed read, or
-    /// one already on its way at that moment, never is).
-    @ObservationIgnored package private(set) var requested = 0
+    /// one already on its way at that moment, never is). Observed, so a
+    /// test can await a reload a watch's change asked for; no view reads it.
+    package private(set) var requested = 0
     @ObservationIgnored package private(set) var answeredRequest = 0
     /// The clock `answeredAt` is read from.
     @ObservationIgnored package var clock: () -> Date = Date.init
