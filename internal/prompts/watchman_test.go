@@ -184,5 +184,6 @@ func TestWatchmanDecidePrompt_V6MergeIsNotOwnerOnly(t *testing.T) {
 	assert.NotContains(t, d, "every pull request merge")
 	assert.NotContains(t, d, "only ever the owner's: a merge")
 	assert.Contains(t, d, "a push or a rebase onto main")
-	assert.Contains(t, d, "Merging this session's pull request is not one of them")
+	assert.Contains(t, d, "When the session's instructions state that Watchman merges this session's PR, merging that PR is not one of them")
+	assert.NotContains(t, d, "Watchman does that itself")
 }
