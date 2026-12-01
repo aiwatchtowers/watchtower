@@ -1231,7 +1231,7 @@ extension WorkbenchesViewModel {
         if case let .failed(reason) = outcome, reason.hasPrefix(GoSessionStartContract.moveFailedPrefix) {
             throw await failedMove(row, message: notice ?? reason, ticket: ticket, start: start)
         }
-        setStartNotice(StartFolder.joined(placing.folder.notice, notice), projectID: projectID, start: start)
+        setStartNotice(placing.folder.notice, notice, projectID: projectID, start: start)
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[id] = nil }

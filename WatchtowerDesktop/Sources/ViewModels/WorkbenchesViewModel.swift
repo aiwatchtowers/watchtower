@@ -442,6 +442,8 @@ final class WorkbenchesViewModel {
     /// Per workbench, the ticket of the start that began last
     /// (`beginStart`): only that start still writes `startNotice` (#1190).
     @ObservationIgnored var latestStart: [Int64: Int] = [:]
+    /// Per workbench, the lines `startNotice` was joined from (`setStartNotice`).
+    @ObservationIgnored var startNoticeLines: [Int64: [String]] = [:]
     /// Per workbench, the ticket of the session switch the owner asked for
     /// last (`beginSwitch`); only that switch may still move the layout.
     @ObservationIgnored var latestSwitch: [Int64: Int] = [:]

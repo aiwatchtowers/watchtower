@@ -586,6 +586,33 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.startNotice[projectID], leftTheBench)
     }
 
+    /// Two starts of the workbench: the earlier (superseded) one's ticket and the later (latest) one's.
+    private func twoStarts() -> (superseded: Int, latest: Int) {
+        let superseded = vm.beginStart(projectID: projectID, ticket: vm.beginSwitch(projectID: projectID))
+        let latest = vm.beginStart(projectID: projectID, ticket: vm.beginSwitch(projectID: projectID))
+        return (superseded, latest)
+    }
+
+    func testASupersededLineInsideALongerShownLineIsStillAdded() {
+        let starts = twoStarts()
+        vm.setStartNotice("Started in the folder: unborn repository.", projectID: projectID, start: starts.latest)
+
+        vm.setStartNotice("Started in the folder: unborn", projectID: projectID, start: starts.superseded)
+
+        XCTAssertEqual(vm.startNotice[projectID],
+                       "Started in the folder: unborn repository. Started in the folder: unborn",
+                       "only a whole line already shown is left out")
+    }
+
+    func testASupersededCompositeNoticeAddsOnlyItsLinesNotShown() {
+        let starts = twoStarts()
+        vm.setStartNotice(leftTheBench, projectID: projectID, start: starts.latest)
+
+        vm.setStartNotice(leftTheBench, "Started in the folder: unborn", projectID: projectID, start: starts.superseded)
+
+        XCTAssertEqual(vm.startNotice[projectID], "\(leftTheBench) Started in the folder: unborn")
+    }
+
     func testOfTwoOverlappingAgentStartsTheLaterOnesNoticeShows() async throws {
         try goListsEveryStart(notices: ["Started in the folder: the first start", "Started in the folder: the second start"])
         let held = try holdSessionReads(2)
