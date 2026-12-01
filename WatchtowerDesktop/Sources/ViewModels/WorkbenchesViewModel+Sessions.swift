@@ -1091,8 +1091,7 @@ extension WorkbenchesViewModel {
             // The setup runs only on a placed row's first launch; a resume never runs it.
             let line = "The worktree setup command did not run — run it in the terminal: "
                 + setup.trimmingCharacters(in: .whitespacesAndNewlines)
-            let notice = [startNotice[projectID], line].compactMap { $0 }.joined(separator: " ")
-            setStartNotice(notice, projectID: projectID, start: start)
+            setStartNotice(line, projectID: projectID, start: start, appending: true)
         }
         if checkLaunch { try launchCheck(row) }
         return row

@@ -39,11 +39,21 @@ extension WorkbenchesViewModel {
         return start
     }
 
-    /// A start's line on `startNotice` — set, or cleared when it has nothing
-    /// to say — written only while no later start of the workbench began, so
-    /// a slow start never erases or replaces a later start's notice (#1190).
-    func setStartNotice(_ notice: String?, projectID: Int64, start: Int) {
-        guard latestStart[projectID] == start else { return }
+    /// A start's line on `startNotice` (#1190). The latest start of the
+    /// workbench sets it, or clears it when it has nothing to say;
+    /// `appending` adds `notice` to what is shown instead. A start that a
+    /// later one superseded never erases or replaces what is shown: its line
+    /// is added after it (once — a line already shown is not repeated), so a
+    /// session that started somewhere other than asked is never silent; with
+    /// nothing to say it changes nothing. Background starts follow the same
+    /// rule, so an unattended start never silences the owner's start.
+    func setStartNotice(_ notice: String?, projectID: Int64, start: Int, appending: Bool = false) {
+        let shown = startNotice[projectID]
+        guard !appending, latestStart[projectID] == start else {
+            guard let notice, !notice.isEmpty, shown?.contains(notice) != true else { return }
+            startNotice[projectID] = StartFolder.joined(shown, notice)
+            return
+        }
         startNotice[projectID] = notice
     }
 
