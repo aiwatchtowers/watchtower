@@ -45,6 +45,10 @@ final class ChatFeedBlankProbeTests: XCTestCase {
                                                                         activations: 0)), .switched)
         XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: Trigger(conversation: 7, hasMessages: true,
                                                                         activations: 1)), .active)
+        // A new chat adopting its id while still empty is not a switch.
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: nil, hasMessages: false, activations: 0),
+                                                to: Trigger(conversation: 9, hasMessages: false, activations: 0)),
+                       .loaded)
         // A switch to a conversation still loading: its messages arriving are still the switch.
         let emptyB = Trigger(conversation: 8, hasMessages: false, activations: 0)
         XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: emptyB), .switched)
@@ -74,6 +78,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         @Published var messages: [ChatFeed.Message] = []
         @Published var conversationID: Int64 = 7
         @Published var footer: String?
+        /// Draws every message as a zero-height system row: a populated feed with nothing to see.
+        @Published var invisibleRows = false
     }
 
     struct Harness: View {
@@ -89,6 +95,9 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
                 context.follow = follow
             } else {
                 context.conversationID = feed.conversationID
+            }
+            if feed.invisibleRows {
+                context.systemRow = { _ in AnyView(Color.clear.frame(height: 0)) }
             }
             if let footer = feed.footer {
                 context.footer = AnyView(Text(footer).frame(height: 900))
@@ -205,6 +214,23 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         drain(view) { reports.count == 2 }
         XCTAssertEqual(reports.map(\.event), [.appear, .active])
+    }
+
+    func testAPopulatedFeedWithNothingOnScreenIsReportedBlank() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(20)
+        let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
+        drain(view) { reports.count == 1 }
+        feed.invisibleRows = true
+        feed.conversationID = 8
+        feed.messages = Self.messages(20, from: 300).map {
+            ChatUIFixtures.message($0.id, role: ChatMessageRow.systemRole, text: $0.text)
+        }
+        drain(view) { reports.count == 2 }
+        XCTAssertFalse(reports.first?.isBlank ?? true)
+        XCTAssertEqual(reports.last?.event, .switched)
+        XCTAssertTrue(reports.last?.isBlank ?? false, reports.last?.line ?? "no report")
     }
 
     func testAFooterOnScreenIsContent() {

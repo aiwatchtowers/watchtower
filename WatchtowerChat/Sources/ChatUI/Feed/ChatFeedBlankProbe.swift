@@ -58,6 +58,7 @@ struct ChatFeedBlankProbe: ViewModifier {
     }
 
     static let delay: Duration = .milliseconds(1500)
+    static let minimumViewport: CGFloat = 60
 
     /// The conversation: the follow's id or the context's when the feed has one (Workchat's window and the phone's
     /// snapshots move their first message on every append), else the first message's id.
@@ -100,12 +101,15 @@ struct ChatFeedBlankProbe: ViewModifier {
         // key is its first message id only gets one once messages arrive).
         if !last.hasMessages, trigger.hasMessages { return lastEvent == .appear ? .loaded : lastEvent }
         // A plain feed also lands here when "Load earlier" prepends; only the label is off (the reader is scrolling).
-        return last.conversation != trigger.conversation ? .switched : .loaded
+        // Only a change between two known conversations is a switch (a new chat adopts its id while still empty).
+        return last.conversation != nil && last.conversation != trigger.conversation ? .switched : .loaded
     }
 
     private func check(_ event: Event) {
-        // A viewport too small to hold content (collapsed, or still animating in) is not checked.
-        guard box.messageCount > 0, box.viewport.width > 0, box.viewport.height >= 4 else { return }
+        // A pane too small to hold a row past the feed's margins (collapsed, or still animating in) is not checked.
+        guard box.messageCount > 0, box.viewport.width > 0, box.viewport.height >= Self.minimumViewport else {
+            return
+        }
         let report = Report(event: event, messageCount: box.messageCount, follows: follows,
                             anchorsBottom: anchorsBottom, compact: compact, viewport: box.viewport, items: box.items)
         (hooks?.sink ?? ChatFeedBlankLog.write)(report)
