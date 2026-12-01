@@ -280,7 +280,7 @@ public final class ChatComposerModel {
         case .applied?:
             if hasLeft {
                 onLateApplied?(ChatComposerDraft(text: sentDraft, quotes: sentQuotes, attachments: sentAttachments,
-                                                 clientKey: clientKey))
+                                                 mentions: content.mentions, skill: content.skill, clientKey: clientKey))
             }
             unanswered = nil
             notice = importRefusal
@@ -543,6 +543,8 @@ public final class ChatComposerModel {
         draft = rest.text
         quotes = rest.quotes
         attachments = rest.attachments
+        mentions = rest.mentions
+        skill = rest.skill
         if let key = sent.clientKey, unanswered?.key == key { unanswered = nil }
     }
 

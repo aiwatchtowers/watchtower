@@ -294,9 +294,13 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.select(conversationID: 4)
         vm.conversation.store.apply(.snapshot(feed(4, messages: [])))
         vm.composer.absorb(ChatComposerDraft(text: "Ship it", attachments: [ChatComposerAttachment(id: 31, name: "plan.pdf")]))
+        let anna = ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")
+        vm.composer.draft = "Ship it @Anna"
+        vm.composer.mentions = [anna]
+        vm.composer.skill = "plan"
         let send = Task { await vm.sendDraft() }
         await client.sent(1) { if case .turn = $0 { true } else { false } }
-        vm.composer.draft = "Ship it\n\nand more"
+        vm.composer.draft = "Ship it @Anna\n\nand more"
         vm.select(conversationID: 5)
         release.continuation.yield()
         release.continuation.finish()
@@ -304,6 +308,8 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.select(conversationID: 4)
         XCTAssertEqual(vm.composer.draft, "and more")
         XCTAssertTrue(vm.composer.attachments.isEmpty, "the sent file is the engine's now")
+        XCTAssertTrue(vm.composer.mentions.isEmpty, "the sent mention went with it")
+        XCTAssertNil(vm.composer.skill, "the sent skill went with it")
         XCTAssertEqual(client.turns.count, 1)
     }
 

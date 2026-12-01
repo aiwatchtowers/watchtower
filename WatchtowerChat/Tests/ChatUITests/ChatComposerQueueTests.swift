@@ -792,6 +792,43 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(applied.count, 1, "nothing handed back for a Send on screen")
     }
 
+    /// A late-applied Send hands back its skill and live mentions too: the kept draft loses exactly those, and a
+    /// newer pick survives.
+    func testASendAppliedAfterLeavingHandsBackItsSkillAndMentions() async {
+        let anna = ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")
+        let bob = ChatCompose.Mention(kind: "person", id: "U2", label: "Bob")
+        composer.draft = "Ask @Anna"
+        composer.mentions = [anna]
+        composer.skill = "plan"
+        var applied: [ChatComposerDraft] = []
+        composer.onLateApplied = { applied.append($0) }
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started(6)
+        }
+        let send = Task { await composer.send() }
+        await until(turnRequests().count == 1, "sent")
+        composer.leave()
+        await gate.release()
+        await send.value
+        let sent = applied.first ?? ChatComposerDraft()
+        XCTAssertEqual(sent.mentions, [anna])
+        XCTAssertEqual(sent.skill, "plan")
+        let kept = ChatComposerDraft(text: "Ask @Anna\n\nand @Bob", mentions: [anna, bob], skill: "plan")
+        let rest = kept.removing(sent)
+        XCTAssertEqual(rest.mentions, [bob])
+        XCTAssertNil(rest.skill)
+        XCTAssertEqual(ChatComposerDraft(skill: "review").removing(sent).skill, "review", "a newer skill stays")
+
+        let open = ChatComposerModel(conversation: conversation)
+        open.absorb(kept)
+        open.dropApplied(sent)
+        XCTAssertEqual(open.draft, "and @Bob")
+        XCTAssertEqual(open.mentions, [bob])
+        XCTAssertNil(open.skill)
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")
