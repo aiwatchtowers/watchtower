@@ -250,6 +250,12 @@ enum DesignShotCatalog {
             DesignShot(name: "connections-overview", size: NSSize(width: 900, height: 620)) {
                 AnyView(HomeShotFixtures.connectionsOverview().shotFrame().detailBackground())
             },
+            DesignShot(name: "connections-jira-pages", prepare: {
+                AnyView(try await ConnectionPagesShotFixtures.jira().shotFrame().detailBackground())
+            }, size: NSSize(width: 900, height: 620)),
+            DesignShot(name: "connections-slack-pages", size: NSSize(width: 900, height: 420)) {
+                AnyView(ConnectionPagesShotFixtures.slack().shotFrame().detailBackground())
+            },
             DesignShot(name: "automation-list", size: NSSize(width: 1280, height: 760)) {
                 AutomationShotFixtures.list()
             },

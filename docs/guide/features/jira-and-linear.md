@@ -82,7 +82,7 @@ done_when: jira.connected
 <!-- learn
 id: jira-boards
 title: Change which boards sync
-text: In **Connections → Jira**, press **Refresh Boards** and flip a board's switch to start or stop syncing it.
+text: In **Connections → Jira → Boards**, press **Refresh Boards** and flip a board's switch to start or stop syncing it.
 area: tasks
 level: next
 kind: tip
@@ -93,7 +93,7 @@ requires: source:jira
 <!-- learn
 id: jira-user-mapping
 title: Match Jira people to Slack
-text: People missing from **Workload**? Expand **User Mapping** in **Connections → Jira** and press **Resolve**.
+text: People missing from **Workload**? Expand **User Mapping** in **Connections → Jira → People** and press **Resolve**.
 area: tasks
 level: power
 kind: tip
@@ -104,7 +104,7 @@ requires: source:jira
 <!-- learn
 id: jira-features
 title: Pick Jira signals for your role
-text: In **Connections → Jira → Jira Features**, pick a role to choose which Jira signals the briefing and people cards show.
+text: In **Connections → Jira → Sync**, under **Jira Features**, pick a role to choose which Jira signals the briefing and people cards show.
 area: tasks
 level: power
 kind: tip
@@ -114,11 +114,11 @@ requires: source:jira
 -->
 
 1. Open **Connections** → **Jira**, press **Connect with <company>'s Atlassian app** and approve in the browser. The button appears once your [company's link or code](../start/company-setup.md) is connected; without one, press **Paste a company code** or connect with an API token (below). Watchtower's own Atlassian app is retired; **Set up for my company** makes yours. In Setup's Jira sheet you type nothing: if your account reaches several sites, pick one under **Choose a Site** and press **Continue**. Until you press **Continue**, **Cancel** stops the connect and nothing is added; after it, the site is added even if the sheet closes. Add a second site the same way. **Also connect Confluence** (ticked by default) makes the same sign-in cover Confluence for [knowledge search](search-and-knowledge.md); untick it for Jira only. If Atlassian refuses Confluence, a second sign-in tab connects Jira alone and the next step says so. If Atlassian shows an error page instead, press **Cancel**: the box unticks itself, so **Connect** again signs in to Jira only.
-2. After the approval the sheet turns into **Choose Boards**: tick the boards to sync and press **Done**. Only ticked boards sync. With Confluence, a line names the spaces it picked. To change them later, open **Connections** → **Jira**, press **Refresh Boards** in its **Boards** section (**Fetch Boards** when the list is empty) and flip a board's switch. Search matches name or key; **Selected** keeps what was ticked when the list opened or a filter changed.
-3. Wait for the first sync. **Last sync** and **Issues synced** at the bottom of **Connections** → **Jira** show progress.
-4. Open **Workload**. If people are missing, expand **User Mapping** in **Connections** → **Jira** and press **Resolve**, or use **Assign Slack user** on an unmatched row.
-5. A board's row opens its profile in place; **Jira** at the top goes back. **Re-analyze** rebuilds the profile (workflow stages, estimation field) after the board's setup changed.
-6. To change which Jira signals the briefing and people cards include, open **Jira Features** and pick a role, or flip single switches. **Reset to Role Defaults** undoes your changes.
+2. After the approval the sheet turns into **Choose Boards**: tick the boards to sync and press **Done**. Only ticked boards sync. With Confluence, a line names the spaces it picked. To change them later, open **Connections** → **Jira** → **Boards**, press **Refresh Boards** (**Fetch Boards** when the list is empty) and flip a board's switch. Search matches name or key; **Selected** keeps what was ticked when the list opened or a filter changed.
+3. Wait for the first sync. **Last sync** and **Issues synced** in **Connections** → **Jira** → **Sync** show progress.
+4. Open **Workload**. If people are missing, expand **User Mapping** in **Connections** → **Jira** → **People** and press **Resolve**, or use **Assign Slack user** on an unmatched row.
+5. A board's row opens its profile in place; **Boards** at the top goes back. **Re-analyze** rebuilds the profile (workflow stages, estimation field) after the board's setup changed.
+6. To change which Jira signals the briefing and people cards include, open **Jira Features** on **Sync** and pick a role, or flip single switches. **Reset to Role Defaults** undoes your changes.
 
 An issue or epic key on any tab opens in Jira.
 
@@ -141,7 +141,7 @@ When a token expires or is revoked, its row says "The API token stopped working 
 ## When it's empty or wrong
 
 - **A tab says Jira isn't connected.** The tab says "Connect Jira to get this". Press **Connect Jira**; it opens **Connections** → **Jira**.
-- **A tab says "Choose Jira boards to get this".** Jira is connected but no board is picked, so nothing syncs. Press **Choose Jira boards**; it opens **Connections** → **Jira**, where you switch boards on.
+- **A tab says "Choose Jira boards to get this".** Jira is connected but no board is picked, so nothing syncs. Press **Choose Jira boards**; it opens **Connections** → **Jira** → **Boards**.
 - **A tab says "No blockers yet", "No workload yet" or similar.** Jira is connected but no data has arrived. Check that a board is switched on in **Connections** → **Jira** and wait for a sync.
 - **Workload is empty though Jira has issues.** No Jira user is matched to a Slack user. Connect Slack, then press **Resolve** in **User Mapping**.
 - **A comment or issue deleted in Jira is still shown.** A comment disappears the next time that issue is synced; an issue within about a day.

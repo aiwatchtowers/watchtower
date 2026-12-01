@@ -54,7 +54,7 @@ extension AppState {
     func showPendingSlackConnect() -> Bool {
         guard !needsOnboarding else { return false }
         if slackConnectFlow?.showsSheet == true {
-            openConnections(.slack)
+            openConnections(.slack, page: .workspaces)
             return true
         }
         guard companyConnect?.showsSheet == true else { return false }
@@ -90,7 +90,7 @@ extension AppState {
         let flow = SlackConnectFlowModel(host: host)
         flow.onLink = { [weak self] in
             // Onboarding's Connect step shows the confirm in its Slack sheet.
-            if self?.needsOnboarding == false { self?.openConnections(.slack) }
+            if self?.needsOnboarding == false { self?.openConnections(.slack, page: .workspaces) }
             self?.bringMainWindowForward()
         }
         flow.onConnected = { [weak self] _ in

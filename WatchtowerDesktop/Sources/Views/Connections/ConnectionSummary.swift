@@ -193,3 +193,21 @@ extension ConnectionService {
         }
     }
 }
+
+extension ConnectionPage {
+    /// A service's pages (connections screens spec §1): Jira's four once a
+    /// site is connected, else Accounts alone; Slack's two; none elsewhere.
+    static func pages(for service: ConnectionService, hasJiraSite: Bool) -> [ConnectionPage] {
+        switch service {
+        case .jira: hasJiraSite ? [.accounts, .boards, .people, .sync] : [.accounts]
+        case .slack: [.workspaces, .reactionCommands]
+        case .google, .email, .calendar, .linear, .quickConnections, .companySetup: []
+        }
+    }
+
+    /// Where a purge, reconnect or connect lands: the service's first page
+    /// (Jira's Accounts, Slack's Workspaces); nil for a one-page service.
+    static func accountsPage(for service: ConnectionService) -> ConnectionPage? {
+        pages(for: service, hasJiraSite: true).first
+    }
+}

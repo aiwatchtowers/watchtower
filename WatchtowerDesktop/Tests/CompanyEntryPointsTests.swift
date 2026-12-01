@@ -180,4 +180,21 @@ final class CompanyEntryPointsTests: XCTestCase {
         await untilObserved { appState.selectedConnection == .google }
         XCTAssertTrue(appState.ownGoogleProject.isOpen)
     }
+
+    /// Purge and reconnect links open a service's accounts page: Jira's
+    /// Accounts, Slack's Workspaces (where the connect flow lives), even
+    /// when another page was open.
+    func testReconnectOpensAccountsPage() {
+        let appState = AppState.isolated()
+        appState.selectConnectionPage(.boards, of: .jira)
+        appState.selectConnectionPage(.reactionCommands, of: .slack)
+        appState.openAccountConnection(source: "jira", windows: []) {}
+        XCTAssertEqual(appState.selectedConnection, .jira)
+        XCTAssertEqual(appState.connectionPages[.jira], .accounts)
+        appState.openAccountConnection(source: "slack", windows: []) {}
+        XCTAssertEqual(appState.connectionPages[.slack], .workspaces)
+
+        appState.openAccountConnection(source: "google", windows: []) {}
+        XCTAssertNil(appState.connectionPages[.google], "a one-page service stores no page")
+    }
 }
