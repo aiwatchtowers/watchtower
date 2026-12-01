@@ -40,7 +40,7 @@ If the guard let the agent run `gh pr merge`, the gate (D2) would have to be che
 
 ### Flow
 
-A new wait-point kind `merge` (`watchman_items.kind`, ref `('session', S)`):
+A new wait-point kind `merge` (`watchman_items.kind`, ref `('round', R)` = the approved round, so each Approve gets its own item; the umbrella's final merge is ref `('target', T)`):
 
 1. **Queued** by the twin's `review_code` Approve, in the Approve transaction (one transaction with the round's approval and the item's finish), for every armed session, whether or not a PR exists yet; the item stores the approved head and the session's branch. Today's `MainMergeReason` park is removed: a PR into the default branch is approved like any other (Go parks for protected changes still run first — D3).
    - **Where the branch goes.** The umbrella is the armed target's `branch` when it differs from the default branch. Three cases, by the session's branch:
@@ -126,7 +126,7 @@ At `StallMaxPings` without progress, instead of parking, Watchman ends the stuck
 
 ## Data
 
-Migration `00214_watchman_autofinish.sql`: `watchman_items.kind` CHECK gains `merge` and `relevance` (table rebuild per CLAUDE.md, one `BEGIN IMMEDIATE` block, after `00212`'s pattern); `outcome` gains `merged`, `deferred_to_end` and `overridden` (a relevance close the agent or owner overrode); `state` gains `waiting_fix` (§1's fix request); new table `watchman_relevance`; `watchman_stalls.restarted_from`. Mirrored into `schema.sql`, `TestAllTablesExist`, the golden snapshot and the Swift test schema.
+Migration `00214_watchman_autofinish.sql`: `watchman_items.kind` CHECK gains `merge`, `relevance` (ref `('target', leaf)`) and `drive` (ref `('target', T)`: the "Target #N finished" entry and the start-cap park), `ref_kind` gains `target`, new columns `approved_head`, `fix_reason`, `fix_head`, `fix_requests` (table rebuild per CLAUDE.md, one `BEGIN IMMEDIATE` block, after `00212`'s pattern); `outcome` gains `merged`, `deferred_to_end` and `overridden` (a relevance close the agent or owner overrode); `state` gains `waiting_fix` (§1's fix request); new tables `watchman_relevance` and `watchman_starts` (one row per automatic start: target, cause, item, started_at, ok — the daily cap and the restart-safe claim); `watchman_stalls.restarted_from`. (Implementation details added at plan time, 2026-12-01; behaviour unchanged.) Mirrored into `schema.sql`, `TestAllTablesExist`, the golden snapshot and the Swift test schema.
 
 ## Contracts (inventory) and guard tests
 
@@ -143,13 +143,13 @@ Grepped 2026-12-01 for guards reading the touched files and functions:
 | `TestAskParkedBy` merge rows | `internal/watchman/asklimit_test.go` | changes: merge rows removed (the twin decides such asks, §2); push/rebase rows stay parks |
 | `TestPrePush_RefusesMainFromNestedScript` | `internal/watchmanact/githooks_test.go:93` | stays green (non-goal) |
 | `TestWatchmanGuard_HookBypassesToMainDenied` | `cmd/workbench_watchman_guard_test.go:411` | stays green |
-| devpack skill text tests | `internal/devpack/workbench_flow_skill_test.go`, `workbench_test.go`, `testdata/watchtower-workbench-v22.md` | change with the new skill text (pack v23, flow v14) |
+| devpack skill text tests | `internal/devpack/workbench_flow_skill_test.go`, `workbench_test.go`, `testdata/watchtower-workbench-v22.md` | change with the new skill text (core pack v24, flow v14; the current core v23 is frozen as a fixture first) |
 
 **WATCHMAN-01 amendment** (owner approval: ask #1998 for the boundary; this spec's review for the wording): "every PR merge parks" becomes "every PR merge **the agent** runs parks; Watchman's merge step merges a PR of an armed session only after its own Approve, green CI by job conclusion and an unmoved head (§1)". The ask-text `main_ref` rows for a merge are removed; such asks go to the twin (§2). New guard: `TestWATCHMAN01_MergeOnlyThroughGate` — no merge without Approve, with red/pending CI, with a moved head, for an unarmed session, or with a protected change.
 
 ## Skills and docs
 
-- `watchtower-flow` (v14) and the core skill (v23): "a Watchman Approve counts for merging into a non-main branch" becomes "in a session handed to Watchman, do not merge the PR yourself: finish the session; Watchman merges after its Approve and green CI". Both the repo copies (`.claude/skills/…`) and the devpack copies.
+- `watchtower-flow` (v14) and the core skill (v24): "a Watchman Approve counts for merging into a non-main branch" becomes "in a session handed to Watchman, do not merge the PR yourself: finish the session; Watchman merges after its Approve and green CI". Both the repo copies (`.claude/skills/…`) and the devpack copies.
 - `docs/features/watchman.md`: new sections for §1–§5, v1 limits updated (the "Every `gh pr merge` the twin sees parks" bullet rewritten, the "merged into feature/x, PR #" line removed).
 - `docs/features/README.md` summary line, `docs/inventory/watchman.md` WATCHMAN-01 + changelog entry.
 - User guide page for Watchman (`docs/guide/`): what Watchman now does by itself and what it still leaves to the owner.
