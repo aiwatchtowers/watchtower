@@ -60,7 +60,7 @@ final class InboxTuningChat: TuningTurnPanel {
     /// asked for while `reading` ran; it reads once more when done, however
     /// many asks came meanwhile.
     @ObservationIgnored private(set) var rereadPending = false
-    /// Test-only reading: the reads that finished.
+    /// Test-only reading: the reads that published (cards or the error).
     @ObservationIgnored private(set) var readsDone = 0
     /// The reads started; an awaited ask waits for the one after it.
     @ObservationIgnored private var readsStarted = 0
@@ -177,21 +177,30 @@ final class InboxTuningChat: TuningTurnPanel {
     /// Test-only reading: the read loop on its way, if any.
     var pendingRead: Task<Void, Never>? { reading }
 
+    /// Reads until no ask is left. Only a read that published (cards, or the
+    /// panel's error) counts and releases the asks waiting on it: a failure
+    /// superseded by a newer ask publishes nothing, so its waiters stay for
+    /// the read after it. The loop always ends on a read that published —
+    /// an unpublished one always reads again.
     private func readUntilClean() async {
         repeat {
             rereadPending = false
             readsStarted += 1
-            await readOnce()
-            readsDone += 1
-            let done = readsDone
-            let ready = waiters.filter { $0.read <= done }
-            waiters.removeAll { $0.read <= done }
-            ready.forEach { $0.resume.resume() }
+            let read = readsStarted
+            if await readOnce() {
+                readsDone += 1
+                let ready = waiters.filter { $0.read <= read }
+                waiters.removeAll { $0.read <= read }
+                ready.forEach { $0.resume.resume() }
+            } else {
+                rereadPending = true
+            }
         } while rereadPending
         reading = nil
     }
 
-    private func readOnce() async {
+    /// One read; whether it published its cards or the panel's error.
+    private func readOnce() async -> Bool {
         let conversationID = self.conversationID
         let now = self.now()
         do {
@@ -213,12 +222,14 @@ final class InboxTuningChat: TuningTurnPanel {
                 actions = rows
             }
             loadError = nil
+            return true
         } catch {
             // A newer read follows (asked for meanwhile) or the conversation
             // changed: this failure is not the panel's state, never shown
             // over the cards the next read brings.
-            guard !rereadPending, conversationID == self.conversationID else { return }
+            guard !rereadPending, conversationID == self.conversationID else { return false }
             loadError = InboxTuningTexts.cardsReadFailed(error.localizedDescription)
+            return true
         }
     }
 

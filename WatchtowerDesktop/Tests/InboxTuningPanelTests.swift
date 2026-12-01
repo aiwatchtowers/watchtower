@@ -555,6 +555,51 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertEqual(chat.loadError, InboxTuningTexts.cardsReadFailed("database is locked"))
     }
 
+    /// An awaited ask whose read fails while a newer read is pending is not
+    /// released by that failure (it published nothing): it returns only after
+    /// the next read publishes its cards.
+    func testASupersededFailedReadDoesNotReleaseTheAwaitedAsk() async throws {
+        struct Locked: LocalizedError { var errorDescription: String? { "database is locked" } }
+        let vm = inbox()
+        let chat = try await chat(feed: vm)
+        let id = try await propose(chat)
+        try await setStatus(id, "rejected")
+        var firstHeld: CheckedContinuation<Void, Never>?
+        var secondHeld: CheckedContinuation<Void, Never>?
+        var calls = 0
+        chat.readLanded = {
+            calls += 1
+            if calls == 1 {
+                await withCheckedContinuation { firstHeld = $0 }
+                throw Locked()
+            } else if calls == 2 {
+                await withCheckedContinuation { secondHeld = $0 }
+            }
+        }
+        defer { chat.readLanded = nil }
+        var returned = false
+        let ask = Task {
+            await chat.refreshCards()
+            returned = true
+        }
+        let inFlight = await eventually { firstHeld != nil }
+        XCTAssertTrue(inFlight, "the ask's read is held")
+        vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+        let asked = await eventually { chat.rereadPending }
+        XCTAssertTrue(asked, "a newer read is pending")
+        firstHeld?.resume()
+        let secondRunning = await eventually { secondHeld != nil }
+        XCTAssertTrue(secondRunning)
+        XCTAssertFalse(returned, "the failed, superseded read released nothing")
+        XCTAssertNil(chat.loadError)
+        XCTAssertEqual(chat.actions.first?.status, "pending", "no cards published yet")
+        secondHeld?.resume()
+        await ask.value
+        XCTAssertTrue(returned)
+        XCTAssertEqual(chat.actions.first?.status, "rejected", "returned with the second read's cards")
+        XCTAssertNil(chat.loadError)
+    }
+
     /// `close()` lets go of the test hook.
     func testCloseClearsTheReadHook() async throws {
         let chat = try await chat()
