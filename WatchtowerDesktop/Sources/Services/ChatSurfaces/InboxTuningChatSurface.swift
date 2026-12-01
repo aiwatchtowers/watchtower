@@ -166,13 +166,9 @@ enum InboxTuningChatSurface {
     /// The shared block (`AgentToolsContract.actionsSinceLastTurnBlock`)
     /// with each dismissed failure said as `dismissed`.
     static func outcomesText(_ rows: [AgentAction]) -> String? {
-        guard var block = AgentToolsContract.actionsSinceLastTurnBlock(rows) else { return nil }
-        for row in rows where row.status == "failed" && !row.dismissedAt.isEmpty {
-            // The id and tool end in a space or ":", so "#12" never matches "#123".
-            block = block.replacingOccurrences(of: "- #\(row.id) \(row.tool): failed",
-                                               with: "- #\(row.id) \(row.tool): dismissed")
+        AgentToolsContract.actionsSinceLastTurnBlock(rows) { row in
+            row.status == "failed" && !row.dismissedAt.isEmpty ? "dismissed" : row.status
         }
-        return block
     }
 
     // MARK: - Prompt

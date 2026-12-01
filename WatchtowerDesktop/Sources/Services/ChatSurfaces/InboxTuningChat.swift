@@ -56,11 +56,16 @@ final class InboxTuningChat: TuningTurnPanel {
     /// The read on its way (the `InboxFeedLoader.readUntilClean` shape):
     /// one at a time, so a read never lands over a newer one.
     @ObservationIgnored private var reading: Task<Void, Never>?
-    /// A re-read was asked for while `reading` ran: it reads once more when
-    /// done, however many asks came meanwhile.
+    /// Test-only reading (production reads it internally): a re-read was
+    /// asked for while `reading` ran; it reads once more when done, however
+    /// many asks came meanwhile.
     @ObservationIgnored private(set) var rereadPending = false
-    /// The reads that finished (tests count them).
+    /// Test-only reading: the reads that finished.
     @ObservationIgnored private(set) var readsDone = 0
+    /// The reads started; an awaited ask waits for the one after it.
+    @ObservationIgnored private var readsStarted = 0
+    /// Awaited asks: each resumes once `readsDone` reaches its read.
+    @ObservationIgnored private var waiters: [(read: Int, resume: CheckedContinuation<Void, Never>)] = []
     /// Test-only hook: awaited between a read and its result being taken, so
     /// a test can land a feed (or fail the read) while a read is in flight.
     /// Production never sets it.
@@ -108,6 +113,7 @@ final class InboxTuningChat: TuningTurnPanel {
         closed = true
         if let catalogObserver { NotificationCenter.default.removeObserver(catalogObserver) }
         catalogObserver = nil
+        readLanded = nil
         center.markHidden(engine.spec.key)
     }
 
@@ -148,28 +154,39 @@ final class InboxTuningChat: TuningTurnPanel {
 
     /// Re-reads the recent list, the figures and the shown conversation's
     /// proposals; a proposal drawn before and missing now is kept as gone.
-    /// Asked for while a read runs, it reads once more after that one and
-    /// returns when the cards are as new as the ask (feeds, turn ends and
-    /// decisions all coalesce here).
+    /// Returns once a read that started after this ask has landed — never
+    /// later, however many feeds keep the loop reading (`scheduleRefresh`).
     func refreshCards() async {
-        if let reading {
-            rereadPending = true
-            await reading.value
-            return
-        }
-        let task = Task { await readUntilClean() }
-        reading = task
-        await task.value
+        let read = readsStarted + 1
+        scheduleRefresh()
+        guard readsDone < read else { return }
+        await withCheckedContinuation { waiters.append((read, $0)) }
     }
 
-    /// The read on its way, if any (tests await it).
+    /// Asks for a read without waiting for it: one read at a time (the
+    /// `InboxFeedLoader.readUntilClean` shape); an ask while one runs makes
+    /// the loop read once more, however many asks came.
+    func scheduleRefresh() {
+        if reading != nil {
+            rereadPending = true
+            return
+        }
+        reading = Task { await readUntilClean() }
+    }
+
+    /// Test-only reading: the read loop on its way, if any.
     var pendingRead: Task<Void, Never>? { reading }
 
     private func readUntilClean() async {
         repeat {
             rereadPending = false
+            readsStarted += 1
             await readOnce()
             readsDone += 1
+            let done = readsDone
+            let ready = waiters.filter { $0.read <= done }
+            waiters.removeAll { $0.read <= done }
+            ready.forEach { $0.resume.resume() }
         } while rereadPending
         reading = nil
     }
@@ -276,7 +293,7 @@ final class InboxTuningChat: TuningTurnPanel {
     /// a delete made on the phone, in Needs approval or by the CLI reaches
     /// the feed, and so this panel, with no click here. The next watch is
     /// armed before the read awaits, so a feed landing meanwhile asks for one
-    /// more read (`refreshCards` coalesces them).
+    /// more read without waiting for it (`scheduleRefresh` coalesces them).
     private func watchFeed() {
         guard let feedRevision, !closed else { return }
         withObservationTracking {
@@ -285,7 +302,7 @@ final class InboxTuningChat: TuningTurnPanel {
             Task { @MainActor in
                 guard let self, !self.closed else { return }
                 self.watchFeed()
-                await self.refreshCards()
+                self.scheduleRefresh()
             }
         }
     }
