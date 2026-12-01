@@ -344,11 +344,12 @@ Owner decision (ask #1997): the phone's Tune chat runs on the **same embedded pa
 
 **Contracts:** none changed. Extended (each gets a changelog line in Task 21, no guard relaxed):
 - **AGENT-04**: `inbox_tuning` and a second tool-mode caller, the hub.
+- **PROJ-22(b)** (`docs/inventory/workbench.md`, ask #522): a second ledger, `instruction_chat_outcomes`, records each `remember:` outcome by owner message, so a client never has to guess the outcome from the text. The (b) rule itself (who writes the line, verbatim, the mark with Undo and Open in Settings on the Mac) is unchanged.
 - **CHAT-01**, in two places:
   - the embedded-writer wording: the composed child also takes the turn lock, runs the remember line in-process and writes the title-if-empty, all in its own process;
   - chat.md:36/45 ("a refused or failed send writes nothing and the text stays"; `conversation_busy` as the phone's refusal) now also covers a Tune send refused because the Mac's or the phone's turn holds the conversation.
 
-Unchanged and pinned: PROJ-22 (the owner-instructions amendment in `docs/inventory/workbench.md`, ask #522, (a) and (b)), `docs/inventory/chat.md:468` (the embedded replay's omitted-line rule), BGAI-02, CHAT-04, LIVE-01, FOLDER-02, APPROVAL-01, COACH-01. There are no new v2 error codes: busy travels as the reason `conversation_busy` on the existing code `internal`.
+Unchanged and pinned: PROJ-22(a) (the owner-instructions amendment in `docs/inventory/workbench.md`, ask #522), `docs/inventory/chat.md:468` (the embedded replay's omitted-line rule), BGAI-02, CHAT-04, LIVE-01, FOLDER-02, APPROVAL-01, COACH-01. There are no new v2 error codes: busy travels as the reason `conversation_busy` on the existing code `internal`.
 
 ### Where the prompt lives: one Go copy
 
@@ -405,12 +406,16 @@ All four kinds live in their own `tuneKinds()` map, apart from `chatKinds()`, so
   - It spawns the child and waits for its `started` line (the handlers' deadline) before it answers.
   - At most **2** hub Tune children run at once. A third answers `conversation_busy` with "Your Mac is answering two Tune chats — try again in a moment".
   - **The turn id is checked under the lock.** A replacement hub can spawn a second child for the same key before the first child (an orphan of the old hub) commits. The flock serializes the two, but it does not dedupe them. So the composed child, once it holds the lock and before `BeginEmbedded`, looks for an owner or reply row with its `turn_id` in the conversation. If one exists, it writes nothing and emits `error` (code `internal`, reason `turn_exists`). The hub then answers `applied` with `already: true` from its own lookup (`TestQueryCompose_ExistingTurnIdWritesNothing`, `TestTuneTurn_RestartBeforeTheFirstCommitAnswersTheFirstTurn`).
+  - **Busy, then re-check.** A replacement hub's child can wait out its 2 s on an orphan that has already committed the owner row for the same `turn_id`. So on a `conversation_busy` start the hub looks the `turn_id` up again before it answers. If the row is there, the answer is `applied` with `already: true`, never `conversation_busy` (`TestTuneTurn_BusyOnAnOrphanThatCommittedIsApplied`).
   - **An ambiguous start.** `beginQueryPersist` commits the owner and reply rows *before* it writes `started`, so a child can die in between. On any start that ends without `started`, the hub first looks up `turn_id = hub-<client_key>`. If the owner row exists, the turn did start: the answer is `applied` with that row (and `already: false`), and its reply stays `partial`, shown Stopped. Only with no row is it `write_failed`. So a resend never duplicates (`TestTuneTurn_StartCommittedThenChildDiedIsApplied`).
 - **`tune_cancel`** sends SIGTERM to the hub's own child. `ai query` treats SIGTERM as the owner's Stop: the reply ends `partial`.
 - **Record `tune_feed-<conversation>`** (new `SliceKind` `tune_feed`).
   - **When it is published:** it is nudged and near-live like `chat_feed`, and published only while an open or prefetch watch holds (5 min / 2 min; the phone repeats open every 60 s) and only to a device with the `chat` grant.
   - **Payload** `TuneFeed{feed, running, stoppable, proposals, notice, more}`:
-    - `feed`: the `chat_feed` conversation and message shape, with flat fields and no parts (ChatWire builds parts for embedded chats, unified-chat D22), from the conversation's linear rows and steps;
+    - `feed`: the `chat_feed` conversation and message shape **with full parts** on every message, from the conversation's linear rows and steps.
+      - The parts are built by `chatengine.BuildParts` (text, attachments, steps, sources, published links, error).
+      - Its text-parsed `remember_mark` and `knowledge_mark` are then replaced by the **recorded** remember outcome's mark (below), and a Tune chat has no knowledge mark.
+      - ChatWire uses `parts ?? flatFieldParts` per message (`FlatFieldsParts.swift:7-8`), so sending only a mark would drop the text. Full parts never do (`TestTuneFeed_OwnerMessageKeepsItsTextBesideTheMark`).
     - `running`: the conversation's turn lock is held (below);
     - `stoppable`: the running turn is the hub's own;
     - `proposals`: `[{action_id, tool, status, message_id}]`, the conversation's `agent_actions` rows;
@@ -425,9 +430,8 @@ All four kinds live in their own `tuneKinds()` map, apart from `chatKinds()`, so
   - **Re-reads.** The source re-reads:
     - on each hub-child stdout event, at most once a second;
     - at a child's exit;
-    - on a proposal change: the existing `agent_actions` entry of `sources.ChangeTables` (`internal/hub/slices/sources/registry.go:149`) gains `KindTuneFeed`. No `chat_*` key is added: `TestChatSources_NoChatTablesInChangeWatch` (`chat_sources_test.go:930`) forbids them, and it stays unchanged;
-    - on a **turn the Mac runs**, through the chat timer: every tick (`chatTickEvery`, 5 s), for each watched Tune conversation, its signature carries a fingerprint (the newest message id, the reply's status and text length, the newest `chat_turn_steps` id) and the lock state. A change publishes `KindTuneFeed`.
-    So a Mac turn reaches a watched sheet within 5 s, and a decision on the Mac at once (`TestTuneFeed_MacTurnAndDecisionRepublish`). The fingerprint is read only while a sheet watches.
+    - on **any other process's commit**: the existing `agent_actions` entry of `sources.ChangeTables` (`internal/hub/slices/sources/registry.go:149`) gains `KindTuneFeed`, which makes `tune_feed` a database-backed kind. The hub's `ChangeWatch` marks *every* database-backed kind dirty when `data_version` moves (`internal/hub/slices/change.go:24-26,97`). So a Mac turn's rows and steps, and a decision on the Mac, all republish a watched sheet (`TestTuneFeed_MacTurnAndDecisionRepublish`). No `chat_*` key is added: `TestChatSources_NoChatTablesInChangeWatch` (`chat_sources_test.go:930`) forbids them, and it stays unchanged;
+    - on a **lock transition** with no commit (a child killed with `kill -9`): the chat timer's signature carries each watched Tune conversation's lock state (below). There is no row fingerprint.
   - **Cleanup.** `KindTuneFeed` joins the hub's chat slice kinds (`chatKinds` in `internal/hub/chat_wiring.go:27`). The chat timer's `check` then drops and republishes it, as it does the chat records, on a grant change or a watch lapse (`TestTuneFeed_DroppedOnGrantRevoke`).
   - **Chat turning off.** The timer publishes only `KindHeartbeat` on a capability change (`chat_wiring.go:162-163`). So for Tune it also publishes `KindTuneFeed` there, and the `tune_feed` source returns no items while chat is unavailable (`TestTuneFeed_NoItemsWhileChatIsOff`, separate from the revoke test).
   - **Per-device revocation reuses the main chat's behaviour (v1 limit, shared).** Verified:
@@ -435,8 +439,8 @@ All four kinds live in their own `tuneKinds()` map, apart from `chatKinds()`, so
     - data records are sealed with the hub's one data key, not per device.
     So revoking `chat` on one of two phones does not stop records reaching its replica, for `chat_feed` today and for `tune_feed` alike. What stops it:
     - every action is gated per requesting device (`chatGate` reads that device's `ChatAllowed`), so the revoked phone cannot start, send, stop or watch;
-    - the phone app hides chats from its own `device_grant` (`ChatsGateModel.notAllowed`, `chatAllowed`), and the Tune button uses the same check.
-    Tune adds no gating of its own. Per-device record gating would be a change to the main chat as well, and is out of scope (`TestTuneStart_RevokedDeviceIsRefusedWhileAnotherPhoneHoldsChat`).
+    - the phone app hides chats from its own `device_grant` (`ChatsGateModel`). Tune is stricter: `ChatsGateModel.notAllowed(grant: nil, refusal: nil)` is `false`, so the Tune button **and** the sheet's content are shown only when `grant?.chatAllowed == true`. A missing grant record hides Tune. A revoke while the sheet is open replaces its content with the not-allowed state (`InboxTuneSheetTests.testHiddenWithoutAGrantRecord`, `testRevokeWhileOpenHidesTheContent`).
+    Tune adds no gating of its own. Per-device record gating would be a change to the main chat as well, and is out of scope (`TestTuneStart_RevokedDeviceIsRefusedWhileAnotherPhoneHoldsChat`). Task 21 writes this shared v1 limit into `docs/features/iphone-chat.md` (one data key for every phone; records publish while any phone holds `chat`).
   - **Sealing.** `tune_feed` is added to `secure.Sealer`'s `dataKinds` (`internal/hub/secure/record.go:134`). Without it `Sealer.Data` refuses the kind (`ErrUnknownKind`, `:204`) and the record is never delivered (`TestTuneFeed_PublishedThroughTheRealSealer`).
   - **`running`.** The timer's signature also carries each watched Tune conversation's lock state, so `running` follows the lock whoever holds it. A Mac child killed with `kill -9` frees the lock, and the next tick republishes `running: false` (`TestTuneFeed_RunningFollowsTheLock`).
 - **Heartbeat.** `capabilities.inbox_tune = "on"` (a string, as every capability is: `wire.HeartbeatCapabilities`, `internal/hub/wire/payloads.go:197`; Swift `HeartbeatPayload`). It is set only from a hub that serves these kinds while chat is on, and absent otherwise. The phone shows Tune only with `"on"`. An older Mac answers the kinds as unknown (`TestPhoneRefusal_UnknownKindIsAnHonestRefusal`).
@@ -448,7 +452,7 @@ All four kinds live in their own `tuneKinds()` map, apart from `chatKinds()`, so
 | `chat_conversations` (create) | the tower's `chat.new`: the Mac over its socket; the hub with origin `hub` under the `chat` grant |
 | `chat_conversations.title` | the composed `ai query` child, inside its end transaction on a `complete` reply: `UPDATE … SET title = <first owner line, 60 chars> WHERE id = ? AND title = ''`, the rule of `TuningChatSurface.setTitleIfEmpty`. The Mac's Tune panel stops calling `chat.set_title` for Tune. Extends CHAT-01's embedded-writer wording; no new process writes |
 | owner row, reply row, `chat_turn_steps`, usage, the reply's end | that turn's own `ai query --persist` child, as today (`chatstore.BeginEmbedded`/`EmbeddedTurn`). The hub never calls `chat.reply.finish` or `chat.message.append`: both stay Mac-only (`TestEmbeddedWrites_RefusedForTheHubAndForTheMainChat`) |
-| `instruction_chat_lines` (`remember:`) | the **composed child, in-process**, right after `BeginEmbedded` commits: the remember half of `chatstore`'s `runPrefixes` (`internal/chatstore/prefix.go:22-46`, the code the main-chat engine runs and the code `instructions remember` runs: `ParseRemember`, `LiveSlackOwnerLineOK`, `db.RememberChatLine`). No knowledge prefix: the Tune chat saves none. A failure never undoes the turn, and the outcome is logged with ids only. The Mac's Tune spec stops its own `onOwnerMessageStored` remember for Tune, so a line is written once. PROJ-22(b) is **unchanged** (see "Inventory entries"). Guards: `TestQueryCompose_RememberWritesTheLineOnce`, `TestQueryCompose_RememberRefusedInALiveSlackChat` |
+| `instruction_chat_lines` and `instruction_chat_outcomes` (`remember:`) | the **composed child, in-process**, after `BeginEmbedded` commits and **before it writes `started`**. It runs the remember half of `chatstore`'s `runPrefixes` (`internal/chatstore/prefix.go:22-46`, the code the main-chat engine runs and `instructions remember` runs: `ParseRemember`, `LiveSlackOwnerLineOK`, `db.RememberChatLine`). It then records the **real outcome** in the new table `instruction_chat_outcomes`, keyed by owner message id:<br>`(message_id INTEGER PRIMARY KEY, conversation_id INTEGER, outcome TEXT CHECK (outcome IN ('added','already_present','too_long','empty','not_owner_text','failed')), line_id INTEGER NULL, added_at TEXT)`<br>Like `instruction_chat_lines`, it has no foreign key. One goose migration, mirrored into `schema.sql` with the regenerated goldens.<br>No knowledge prefix: the Tune chat saves none. A failure never undoes the turn; it is recorded as `failed` (best effort) and logged with ids only. The Mac's Tune spec stops its own `onOwnerMessageStored` remember call, so a line is written once.<br>**Readers:**<ul><li>the `tune_feed` builder: the mark below;</li><li>the Mac panel: below.</li></ul>A missing outcome row with a ledger line for the message reads as `added` with that line id; this covers a crash between the two writes.<br>Guards: `TestQueryCompose_RememberWritesTheLineOnce`, `TestQueryCompose_RememberRecordsEveryOutcome` (added with line id, `already_present`, `too_long` with a full store, `empty`), `TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat` (`LiveSlackOwnerLineOK` accepts the owner's own words verbatim, as `TestLIVE01_LiveSlackOwnerLineOK` pins; the negative case, mismatched text, is that helper's, unchanged) |
 | `agent_actions` proposals | the provider's `watchtower mcp --chat --surface inbox_tuning` child (`Registry.Propose`), unchanged |
 | decisions on proposals | `inbox.act` (the Mac panel, Needs approval, the phone's card through the hub); Go's claim lets the first decider win |
 | `<db dir>/chat_turns/<conv>.lock` | the composed `ai query` child (flock); created with `MkdirAll` 0700 |
@@ -477,10 +481,15 @@ All four kinds live in their own `tuneKinds()` map, apart from `chatKinds()`, so
   - A probe holds the lock for microseconds; that is why a child waits up to 2 s before it answers busy.
 - **The Mac sees a phone turn without a new poll.** The Mac's Inbox already holds `inbox.watch`.
   - The daemon's data_version poll (250 ms, only while a watch is open) publishes another process's commits as table-less changes, and a table-less change meets every watch (`internal/tower/watch.go:15-31,79-84`). Each one re-reads the feed, and `receiveTowerFeed` bumps `feedRevision` (`ActionStripViewModel.swift:335`), which `InboxTuningChat.watchFeed` already follows.
-  - On each bump the panel also probes the lock. While another process holds the turn, it calls `EmbeddedChatEngine.refresh()` unconditionally on every bump (no row fingerprint, so tool steps are never missed), and once more after the lock frees.
+  - On **every** bump the panel calls `EmbeddedChatEngine.refresh()` (skipped only while its own turn streams) and probes the lock. A phone turn can start and finish between two watch events, so a free → free bump still refreshes; tool steps are never missed (`testCoalescedForeignTurnStillRefreshes`).
   - A slow backstop tick (15 s, injected clock) runs **only** while "Answering from your iPhone…" shows. It covers a foreign child killed with `kill -9`, whose death commits nothing.
   - While the lock is held by a turn that is not its own, the panel shows the streaming reply with "Answering from your iPhone…". It offers neither Retry nor its stored-reply Retry (`offerRetryOfStoredReply` is skipped while the lock is held), so a still-streaming row is never called "stopped early".
   - After a foreign turn, `refresh()` recomputes `canRetry` and `lastRequest` from the newest stored reply: an older Mac failure's Retry never resends its old text over a newer phone turn (`EmbeddedChatEngineTests.testRefreshAfterAForeignTurnDropsTheOldRetry`).
+  - **Remember marks on the Mac.** `RememberCenter` gains `loadOutcomes(messageIDs:)`, which reads `instruction_chat_outcomes` (falling back to the ledger line) into its existing marks:
+    - `added` → `.remembered(lineID:)`, with Undo;
+    - `already_present`, `too_long` → `.full`, `empty`, `not_owner_text` and `failed` → `.failed(sentence)`.
+    The panel calls it after `started` (the owner id is known, and the child wrote the outcome before `started`) and after every refresh. So a Mac send shows Undo at once, and a phone turn's mark shows too (`testRememberUndoAfterAMacSend`, `testRememberFullStoreLabel`, `testPhoneTurnRememberMarkShows`).
+  - **The busy reason survives the pre-start path.** `StreamCursor.started()` today turns a `.failure(ChatSessionError)` into `ChatWriteError(sentence:)`, dropping `reason` (`EmbeddedChatEngine.swift:1077-1089`), and the start-failure handler calls `report`, not the classifier. Task 20b keeps the structured `ChatSessionError` through `started()` and classifies it there: reason `conversation_busy` gives the busy sentence and the text back; any other failure is unchanged (`testBusyReasonOnTheStartPathIsClassified`, `testOtherStartFailureIsUnchanged`).
   - Tests: `testPhoneTurnShowsWhileStreaming` (writes through an independent connection and delivers a table-less watch event), `testNoRetryWhileAnotherProcessHoldsTheTurn`, `testBackstopOnlyWhileAForeignTurnShows`.
 - **Why a flock and not `chat_turn_leases`** (`internal/db/chat_lease.go`, the main chat's turn lease):
   1. The table is scheduled to go. It is kept "for one release of compatibility" and "the next release drops the table" (unified-chat.md, "Legacy lease, one release"). New work would pin it.
@@ -549,14 +558,14 @@ Starting, sending, stopping and watching need the device's **`chat` grant**, thr
 | Path | Failure | Behaviour | Test |
 |---|---|---|---|
 | Hub turn | the hub stops mid-turn | children get SIGTERM, replies end `partial`, the feed shows Stopped after restart | `TestTuneRunner_StopEndsChildrenAsPartial` |
-| Hub turn | the hub dies mid-turn | the child ignores SIGPIPE, finishes and writes its end; the lock frees; the next hub shows the finished reply | `TestQueryPersist_ClosedStdoutStillFinalizes`, `TestTuneRunner_OrphanedChildFinishesItsTurn`, `TestTuneFeed_RunningFollowsTheLock` |
+| Hub turn | the hub dies mid-turn | the child ignores SIGPIPE, finishes and writes its end; the lock frees; the next hub shows the finished reply | `TestQueryCompose_ClosedStdoutStillFinalizes`, `TestTuneRunner_OrphanedChildFinishesItsTurn`, `TestTuneFeed_RunningFollowsTheLock` |
 | Hub turn | the child dies after committing its rows but before `started` | the hub finds the owner row by turn id and answers `applied`; no duplicate on resend; the reply shows Stopped | `TestTuneTurn_StartCommittedThenChildDiedIsApplied` |
 | Phone | disconnects or relay offline mid-stream | the turn ends on the Mac; the newest record arrives on reconnect; Send held, text kept | `InboxTuneSheetTests.testOfflineHoldsSendAndKeepsTheText`, `testReconnectShowsTheFinishedReply` |
 | Phone | the sheet closes mid-stream | the turn goes on; reopening shows the result | `InboxTuneSheetTests.testSheetClosedMidStreamReopensOnTheResult` |
 | Same conversation | the Mac and the phone send at once | the first composed child to take the lock wins; the other writes nothing and keeps its text with the busy sentence | `TestQueryCompose_SecondTurnInOneConversationIsBusy`, `TestTuneTurn_BusyWhenTheMacHoldsTheTurn`, `InboxTuningPanelTests.testBusySendKeepsTheText`, `InboxTuneSheetTests.testBusyKeepsTheTextAndSaysWhy` |
 | Same conversation | a phone turn streams while the Mac panel is open | the Mac shows it streaming, "Answering from your iPhone…", no Retry | `InboxTuningPanelTests.testPhoneTurnShowsWhileStreaming`, `testNoRetryWhileAnotherProcessHoldsTheTurn` |
 | Proposal | decided on the Mac while the phone shows it | the change republishes `tune_feed` and the Inbox records, and the phone's card shows the outcome; a racing phone press gets `inbox.act`'s `already`/changed result (first decider wins) | `TestTuneFeed_MacTurnAndDecisionRepublish`, `InboxTuneSheetTests.testDecidedOnTheMacShowsTheOutcome`, existing `TestInboxActIdempotencyMatchesTheContract` |
-| `ai query` | fails before `started` (error event, exit 0) | nothing written; classified by the event's code; the phone keeps the text | `TestTuneTurn_FailedStartWritesNothing` (both exit 0 and exit 1 stubs), `InboxTuneSheetTests.testFailedStartKeepsTheText` |
+| `ai query` | fails before `started` (error event, exit 0) | nothing written; classified by the event's reason; the phone keeps the text | `TestTuneTurn_FailedStartWritesNothing` (both exit 0 and exit 1 stubs), `InboxTuneSheetTests.testFailedStartKeepsTheText` |
 | `ai query` | fails after `started` (non-zero exit) | it wrote the error end itself (text and code); the feed shows the error row; a `save_error` line is the record's `notice` | `TestTuneTurn_ErrorAfterStartShowsInTheFeed` |
 | Resend | the same `client_key` again (lost echo) | answered with the first turn, `already: true` | `TestTuneTurn_ResendWithTheSameKeyIsAnsweredWithTheFirstTurn` |
 | Phone | asks for a chat that is not a Tune chat | `not_found`; nothing published | `TestTuneFeed_RefusesANonTuneConversation` |
@@ -564,6 +573,9 @@ Starting, sending, stopping and watching need the device's **`chat` grant**, thr
 | Old Mac | no `inbox_tune` capability | no Tune button on the phone | `InboxTuneSheetTests.testOlderMacHidesTune` |
 | Hub restart | a replacement hub spawns a second child for the same key before the first commits | the second child finds the `turn_id` under the lock, writes nothing (`turn_exists`), and the hub answers the first turn | `TestQueryCompose_ExistingTurnIdWritesNothing`, `TestTuneTurn_RestartBeforeTheFirstCommitAnswersTheFirstTurn` |
 | Chat off | chat turns off (policy, engine down) while a sheet watches | `tune_feed` publishes no items; the sheet shows the chat-off state | `TestTuneFeed_NoItemsWhileChatIsOff` |
+| Hub restart | the replacement hub's child times out busy on an orphan that already committed the turn | the hub re-checks the `turn_id` and answers `applied`, `already: true` | `TestTuneTurn_BusyOnAnOrphanThatCommittedIsApplied` |
+| Remember | the store is full (or the line is already there, or empty) | nothing added; both clients show the recorded outcome's label, never "Remembering" | `TestQueryCompose_RememberRecordsEveryOutcome`, `TestTuneFeed_RefusedRememberShowsItsLabel`, `InboxTuningPanelTests.testRememberFullStoreLabel` |
+| Grant | no `device_grant` record yet on the phone | Tune hidden | `InboxTuneSheetTests.testHiddenWithoutAGrantRecord` |
 | Grant | `chat` revoked on one of two phones | that phone's actions are refused; its app hides Tune; records still reach its replica (the main chat's v1 behaviour) | `TestTuneStart_RevokedDeviceIsRefusedWhileAnotherPhoneHoldsChat` |
 | Provider | runtime B (Ollama) | the turn runs draft-only, no `--tools` | `TestTuneTurn_DraftOnlyOnARuntimeBProvider` |
 
@@ -572,7 +584,7 @@ Starting, sending, stopping and watching need the device's **`chat` grant**, thr
 | Entry | Verdict |
 |---|---|
 | `docs/inventory/workbench.md`, owner-instructions amendment (ask #522) (a): embedded chats get the slot through `ai query --owner-instructions` | **unchanged**: compose applies `withOwnerInstructions`; the Mac and the hub pass the flag |
-| same, (b) (PROJ-22(b)): `remember:` appends the owner's words verbatim to the chat text, shown in the chat as a mark with **Undo** and **Open in Settings** | **unchanged**. The composed child runs the same Go code `instructions remember` runs, in-process, as the main-chat engine already does (`chatstore.runPrefixes`). On the Mac the Tune panel shows the mark with Undo as today. The phone gets the mark through `tune_feed`: the builder adds the owner message's `remember_mark` part (`chatengine.ownerMarks`'s remember half). **Verified:** ChatUI's `RememberMarkPartView` on the phone has no Undo today, for the main chat too (no relay verb for `forget`), so the phone shows the mark the way the main chat's phone mark shows, and Undo stays on the Mac. This keeps the phone where the main chat already is; it is not a new exception |
+| same, (b) (PROJ-22(b)): `remember:` appends the owner's words verbatim to the chat text, shown in the chat as a mark with **Undo** and **Open in Settings** | **extended, not changed.** The composed child runs the same Go code `instructions remember` runs, in-process, as the main-chat engine already does (`chatstore.runPrefixes`), and records the real outcome in the new `instruction_chat_outcomes` ledger. On the Mac the Tune panel shows the mark with Undo (or the refusal label) from that record. The phone gets the same mark in `tune_feed`, from the record, never from the text. `ChatRememberPayload` gains an optional `outcome` (absent = added, so the main chat is unchanged), and `RememberMarkPartView` shows the refusal sentence for any other outcome. **Verified:** the phone has no Undo for any remember mark today, the main chat included (`RememberMarkPartView`, no relay verb for `forget`). So the phone shows the mark without Undo, and Undo stays on the Mac. Task 21 documents this for both chats |
 | `docs/inventory/chat.md:468`: the embedded replay names the history reads only on a chat that mounts them | **unchanged**: the Go port is pinned to the Swift cases by a shared fixture |
 | CHAT-01 amendment (embedded rows written by their own `ai query --persist` turn and the `chat.*` commands) | **extended**: the composed child also takes the turn lock, runs the remember line in-process and writes the title-if-empty in its own end transaction; same process, no new writer |
 | CHAT-01, chat.md:36/45 (a refused send writes nothing and the text stays; `conversation_busy` is the phone's refusal) | **extended** to a Tune send refused by the turn lock, on both devices; carried as reason `conversation_busy` on code `internal` |
@@ -589,6 +601,7 @@ Starting, sending, stopping and watching need the device's **`chat` grant**, thr
 |---|---|---|
 | CHAT-01: `TestQueryPersist_EmbeddedChatTurnWritesItsRows`, `TestQueryPersist_MainChatIsRefusedAndWritesNothing` | `cmd/ai_query_persist.go` (SIGPIPE ignore and lock both compose-only) | pass unchanged |
 | `TestChatSources_NoChatTablesInChangeWatch` | `ChangeTables` | unchanged and passing: no `chat_*` key is added; `KindTuneFeed` rides on `agent_actions` |
+| `TestAllTablesExist`, `TestSchemaGolden`, `TestDesktopTestSchema` | the schema | extended with `instruction_chat_outcomes` (regenerated with `-update`, the add-migration skill) |
 | `secure` sealer kind tests | `dataKinds` | `tune_feed` added with the Kit's `SliceKind` in the same change (the list's own rule) |
 | CHAT-01: `TestEmbeddedTurn_*` | `chatstore/embedded.go` (title-if-empty added to the end transaction, only when the turn was composed) | pass; `TestEmbeddedTurn_OnlyACompletedReplyTouchesTheConversation` holds: the title is written only on `complete` |
 | CHAT-01: `TestEmbeddedWrites_RefusedForTheHubAndForTheMainChat`, `chat_writes.json` | `chatstore/commands.go` (`chat.delete` removes a Tune chat's lock file after commit) | pass; the hub calls neither `chat.reply.finish` nor `chat.message.append` |
@@ -615,47 +628,61 @@ Starting, sending, stopping and watching need the device's **`chat` grant**, thr
 ### Review resolution
 
 Round 1 (eca9921a8):
-- **F1 (SIGPIPE).** A `--compose` child ignores SIGPIPE and finishes an orphaned turn (line 520); narrowed to `--compose` in round 2 (N1).
-- **F2 (owner instructions).** Compose applies `withOwnerInstructions`; the Mac and the hub pass `--owner-instructions` (line 376, argv line 504). `remember:`: see N4.
-- **F3 (Retry).** The text is stdin `prompt`; `owner_text` only decides the owner row; the floor is defined (line 367).
-- **F4 (replay).** `chat.BuildEmbeddedReplay` port, pinned by a shared fixture (line 360).
-- **F5 (lock scope).** `--compose` only (line 458).
-- **F6 (flock vs lease).** Flock, for the reasons recorded at line 485.
-- **F7 (Mac running signal).** "Answering from your iPhone…", no Retry while foreign (line 478).
-- **F8 (cleanup).** `KindTuneFeed` in `chatKinds` (line 431).
-- **F9 (stale `running`).** The lock state is in the timer's signature (line 441).
-- **F10 (capability).** The string `"on"` (line 442).
-- **F11 (exit status).** Judged by events, never the exit status (line 468). The code question is settled in round 2 (N2).
-- **F12 (title).** Set by the composed child (line 446).
-- **F13 (lock path).** One path, 0700, removed by `chat.delete` after commit (line 490).
+- **F1 (SIGPIPE).** A `--compose` child ignores SIGPIPE and finishes an orphaned turn (line 529).
+- **F2 (owner instructions).** Applied by compose, appended once (line 377; argv line 513).
+- **F3 (Retry).** The text is stdin `prompt`; `owner_text` only decides the owner row; the floor is defined (line 368).
+- **F4 (replay).** A Go port pinned by a shared fixture (line 361).
+- **F5 (lock scope).** `--compose` only (line 468).
+- **F6 (flock vs lease).** Flock, with the reasons at line 494.
+- **F7 (Mac running signal).** line 482.
+- **F8 (cleanup).** line 435.
+- **F9 (stale `running`).** line 445.
+- **F10 (capability).** line 446.
+- **F11 (exit status).** Judged by events, never the exit status (line 472).
+- **F12 (title).** line 453.
+- **F13 (lock path).** line 499.
 - **F14 (timing test).** Stays in 20b; the lock does not touch a non-compose start.
-- **F15 (Swift `.inboxTuning` block).** Kept (line 387).
-- **P1-1, P1-2 (round-1 numbering: binding check, workspace).** line 504.
-- **P1-3 (context check).** line 400.
-- **P1-4 (cross-process on the Mac).** Superseded by N3 (line 478).
-- **P2-5 (ambiguous start).** line 408.
-- **P2-6 (round 1).** Superseded by round-2 P2-6.
-- **P2-7 (round 1, budget).** line 419.
-- **P2-8 (fixture order).** line 532.
-- **P2-9 (Xcode project).** line 545.
+- **F15 (Swift `.inboxTuning` block).** line 388.
+- **P1-1, P1-2 (binding check, workspace).** line 513.
+- **P1-3 (context check).** line 401.
+- **P1-4 (Mac cross-process).** line 482.
+- **P2-5 (ambiguous start).** line 410.
+- **P2-7 (budget).** line 424.
+- **P2-8 (fixture order).** line 541.
+- **P2-9 (Xcode project).** line 554.
 
 Round 2 (534d4646c):
-- **N1.** SIGPIPE is ignored only under `--compose`; the non-compose test asserts the old death (line 520).
-- **N2.** No new v2 code: reason `conversation_busy` on code `internal` (line 458). The CHAT-01 extension is in the Contracts list and the inventory table; Task 21 gets the line.
-- **N3.** No 2 s poll: the existing `inbox.watch` → `feedRevision` hook, plus a 15 s backstop only while a foreign turn shows (line 478).
-- **N4.** `remember:` runs in-process in the composed child; the mark reaches the phone through `tune_feed`. PROJ-22(b) unchanged (line 451; inventory table). Undo on the phone does not exist for the main chat either (verified), so Undo stays on the Mac.
-- **N5.** One non-creating probe rule for Go and Swift (line 472).
-- **N6.** No push after the sheet closes is a v1 limit (line 525).
-- **P1-1 (sealer).** `tune_feed` is in `dataKinds`, tested through the real sealer (line 440).
-- **P1-2 (per-device revoke).** Verified the main chat's behaviour (`AnyChatPhone` and one data key; per-device action gate; the app hides chats from its own grant). Tune reuses it as is, a shared v1 limit (line 433).
-- **P1-3 (remember CLI flags).** Moot: no CLI is spawned (line 451).
-- **P1-4.** = N4.
-- **P1-5 (restart before the first commit).** The `turn_id` is checked under the lock (line 407).
-- **P2-6 (no `chat_*` keys).** Via `agent_actions` and the timer fingerprint (line 425).
-- **P2-7 (owner instructions twice).** The generic step is skipped under `--compose`; the slot appears once (line 376).
-- **P2-8 (replay current prompt).** `currentText` parameter; the current turn is excluded; the fixture covers retry and different-text-after-failure (line 360).
-- **P2-9.** = N5.
-- **P2-10 (budget steps).** Falls back to `fitFeed`'s shrink and `clearSteps` (line 419).
-- **P2-11 (steps in the Mac refresh).** An unconditional refresh on every bump while a foreign turn runs (line 478).
-- **P2-12 (stale Retry).** `refresh()` recomputes `canRetry`/`lastRequest` (line 483).
-- **P2-13 (chat off).** Publish on the capability change; no items while off; separate test (line 432).
+- **N1.** SIGPIPE is ignored only under `--compose` (line 529).
+- **N2.** Reason `conversation_busy` on code `internal`; no new code (line 468). The CHAT-01 extension is in the Contracts list (line 345) and in Task 21.
+- **N3.** No new poll: `inbox.watch` → `feedRevision`, plus a backstop only while a foreign turn shows (line 482).
+- **N4.** In-process remember, recorded and shown on both clients (see round 3, B1/B2).
+- **N5.** One non-creating probe rule (line 476).
+- **N6.** No push after the sheet closes is a v1 limit (line 534).
+- **Codex P1-1 (sealer).** line 444.
+- **Codex P1-2 (per-device revoke).** The main chat's behaviour, reused and documented (line 437).
+- **Codex P1-3.** Moot: no CLI is spawned.
+- **Codex P1-5 (restart before the first commit).** line 408.
+- **Codex P2-6 (no `chat_*` keys).** line 430.
+- **Codex P2-7 (instructions once).** line 377.
+- **Codex P2-8 (replay current text).** line 361.
+- **Codex P2-10 (budget steps).** line 424.
+- **Codex P2-11 (steps in the Mac refresh).** line 484.
+- **Codex P2-12 (stale Retry).** line 487.
+- **Codex P2-13 (chat off).** line 436.
+
+Round 3 (bcb2e94fb):
+- **B1 (text dropped beside the mark).** `tune_feed` sends full parts on every message, and the remember mark comes from the recorded outcome (line 415).
+- **B2 (no Undo on the Mac).** The child records the real outcome before `started`. `RememberCenter.loadOutcomes` runs after `started` and on every refresh, giving Undo for an insert and a label for a refusal (line 455, line 488).
+- **Codex plan:788 (outcome lost).** The same record; the phone never infers success from the text (line 455, line 587).
+- **Codex P1 (busy on a committed orphan).** The `turn_id` is re-checked on busy → `applied`, `already: true` (line 409).
+- **Codex P2 (coalesced watch event).** The panel refreshes on every bump (line 484).
+- **Codex P2 (busy reason dropped before `started`).** The structured error is kept and classified (line 492).
+- **Codex P2 (Live Slack test).** Replaced by an own-words-accepted case; the negative stays in `TestLIVE01_LiveSlackOwnerLineOK` (line 455).
+- **Codex P2 (nil grant).** Tune requires `grant?.chatAllowed == true`, on the button and the sheet's content (line 442).
+- **Codex P3 (fingerprint).** Dropped: `ChangeWatch` dirties every database-backed kind; the timer keeps only the lock state (line 430).
+- **Prosecutor nits.**
+  - No text-parsing helper is needed: marks come from the record.
+  - The test names in the failure table now match the SIGPIPE bullet.
+  - "Classified by the event's reason."
+  - The N2 reference is fixed.
+  - Task 21 gains "no Undo on the phone (main chat and Tune)" and the `AnyChatPhone` shared-key v1 limit (line 437).
