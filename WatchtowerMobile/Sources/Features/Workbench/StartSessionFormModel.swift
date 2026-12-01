@@ -116,7 +116,7 @@ struct StartSessionFormModel {
     let briefCaption: String?
     let existing: ExistingSession?
     let progress: StartProgressModel?
-    /// Start (and Open it, Start a new one) can send.
+    /// Start (and Open it) can send; a start without a target needs its task and the typing grant.
     let canStart: Bool
     /// Try again can send. The refused row carries its own params, so the task text never gates it;
     /// a target's start needs the live target, a start without one the typing grant (the hub
@@ -176,7 +176,7 @@ struct StartSessionFormModel {
         progress = subject.flatMap { StartProgressModel.of($0, attempt: attempt, snapshot: snapshot, now: now) }
         let sending = subject.map { inFlight.contains(SessionStarter.startKey($0)) } ?? false
         let hasTask = untargetedTask.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
-        let ready = isUntargeted ? hasTask : target.map { !$0.archived } == true
+        let ready = isUntargeted ? hasTask && grant.typingAllowed : target.map { !$0.archived } == true
         canStart = ready && startsTurnedOn && grant.startSessionsAllowed && !sending
         let mayStart = startsTurnedOn && grant.startSessionsAllowed && !sending
         canRetry = mayStart && (isUntargeted ? grant.typingAllowed : ready)

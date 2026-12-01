@@ -802,11 +802,18 @@ final class StartSheetWiringTests: XCTestCase {
         let rows = try fixture.store.pendingActions().count
         try fixture.starter.clear(subject)
         XCTAssertNil(try model(replica).progress)
-        XCTAssertLessThanOrEqual(try fixture.store.pendingActions().count, rows, "clearing sends nothing")
+        XCTAssertEqual(try fixture.store.pendingActions().count, rows, "clearing sends nothing")
 
         var noTyping = replica
         noTyping.grants = [grant(typing: false, start: true)]
         XCTAssertFalse(try model(noTyping).canStartAnother)
+        let typedNoTyping = try XCTUnwrap(StartSessionFormModel(
+            workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "Add a dark mode toggle", snapshot: noTyping,
+            grant: noTyping.grant(for: DemoSeed.device.deviceID),
+            attempt: fixture.starter.attempt(subject), inFlight: fixture.starter.inFlight, now: now
+        ))
+        XCTAssertFalse(typedNoTyping.canStart, "a typed task without the typing grant is refused by the hub")
+        XCTAssertFalse(typedNoTyping.canStartAnother)
     }
 
     /// #2550: only the start sheet names a refusal's reason; stop keeps its own wording.
