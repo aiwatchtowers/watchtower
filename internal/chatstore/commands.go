@@ -468,11 +468,20 @@ func filesRoot(ctx context.Context, d *db.DB) string {
 
 // dbDir is the folder of d's main database file; "" for an in-memory one.
 func dbDir(ctx context.Context, d *db.DB) string {
-	var file string
-	if err := d.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil || file == "" {
+	file := dbFile(ctx, d)
+	if file == "" {
 		return ""
 	}
 	return filepath.Dir(file)
+}
+
+// dbFile is d's main database file; "" for an in-memory one.
+func dbFile(ctx context.Context, d *db.DB) string {
+	var file string
+	if err := d.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return ""
+	}
+	return file
 }
 
 // tuneContextType is inboxtune.ContextType: only an Inbox Tune chat has a
@@ -484,11 +493,15 @@ const tuneContextType = "inbox_tuning"
 // BeginEmbedded (the conversation is gone), so no holder can be left on the
 // unlinked file. A missing file is already the end state.
 func removeTurnLock(ctx context.Context, d *db.DB, conv int64) {
-	dir := dbDir(ctx, d)
-	if dir == "" {
+	file := dbFile(ctx, d)
+	if file == "" {
 		return
 	}
-	if err := os.Remove(TurnLockPath(dir, conv)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	path, err := TurnLockPathFor(file, conv)
+	if err == nil {
+		err = os.Remove(path)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("chat.delete: chat %d deleted, its turn lock file was not removed (%v)", conv, errors.Unwrap(err))
 	}
 }

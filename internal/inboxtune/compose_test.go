@@ -2,6 +2,7 @@ package inboxtune
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,7 +60,7 @@ func proposal(t *testing.T, d *db.DB, conv int64, status, failure, decidedAt, di
 
 func compose(t *testing.T, d *db.DB, conv int64, turn, text string, ownerRow bool) (string, string) {
 	t.Helper()
-	system, prompt, err := Compose(context.Background(), d, conv, turn, text, ownerRow, true)
+	system, prompt, err := Compose(context.Background(), d, conv, turn, text, ownerRow, true, nil)
 	require.NoError(t, err)
 	return system, prompt
 }
@@ -76,7 +77,7 @@ func TestInboxTuneCompose_RefusesANonTuneConversation(t *testing.T) {
 	require.NoError(t, err)
 	main, _ := res.LastInsertId()
 	for _, conv := range []int64{target, main, 999} {
-		_, _, err := Compose(context.Background(), d, conv, "t1", "Hi", true, true)
+		_, _, err := Compose(context.Background(), d, conv, "t1", "Hi", true, true, nil)
 		assert.ErrorIs(t, err, ErrNotATuneChat, "conversation %d", conv)
 	}
 }
@@ -88,7 +89,7 @@ func TestInboxTuneCompose_TurnBlockFromTheConversation(t *testing.T) {
 	conv := composeChat(t, d)
 	_, prompt := compose(t, d, conv, "t1", "Hi", true)
 	assert.Equal(t, TurnBlock("3", true)+"\n\nHi", prompt, "the first turn: the turn block and the text")
-	_, draft, err := Compose(context.Background(), d, conv, "t1", "Hi", true, false)
+	_, draft, err := Compose(context.Background(), d, conv, "t1", "Hi", true, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, TurnBlock("3", false)+"\n\nHi", draft)
 }
@@ -193,16 +194,24 @@ func TestInboxTuneCompose_OrderOutcomesTurnReplayText(t *testing.T) {
 }
 
 // TestInboxTuneCompose_OutcomesReadFailureSendsWithoutTheBlock: a failed
-// outcomes read is logged and the turn goes on without the block, as the
-// Mac's outcomesBlock returned nil; the conversation reads stay required.
+// outcomes read is logged with the conversation id and the error class only
+// (FILES-01), and the turn goes on without the block, as the Mac's
+// outcomesBlock returned nil; the conversation reads stay required.
 func TestInboxTuneCompose_OutcomesReadFailureSendsWithoutTheBlock(t *testing.T) {
 	d := db.OpenTestDB(t)
 	conv := composeChat(t, d)
 	row(t, d, conv, "user", "complete", "Hi", "t1", at("2026-10-07T09:00:00Z"))
 	_, err := d.Exec(`DROP TABLE agent_actions`)
 	require.NoError(t, err)
-	_, prompt := compose(t, d, conv, "t2", "Next", true)
+	var logged []string
+	logf := func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	_, prompt, err := Compose(context.Background(), d, conv, "t2", "Next", true, true, logf)
+	require.NoError(t, err)
 	assert.NotContains(t, prompt, "ACTIONS SINCE")
 	assert.True(t, strings.HasPrefix(prompt, TurnBlock("3", true)), prompt)
 	assert.True(t, strings.HasSuffix(prompt, "Next"))
+	require.Len(t, logged, 1)
+	assert.Contains(t, logged[0], "conversation "+strconv.FormatInt(conv, 10))
+	assert.Contains(t, logged[0], "(other)", "the error class")
+	assert.NotContains(t, logged[0], "agent_actions", "never the error's text")
 }

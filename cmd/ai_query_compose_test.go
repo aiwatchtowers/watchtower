@@ -39,7 +39,8 @@ type composeEnv struct {
 	dir, dbPath, cfg, capture string
 	d                         *db.DB
 	conv                      int64
-	release                   *os.File // the FIFO's test end; nil = the stub answers at once
+	release                   *os.File      // the FIFO's test end; nil = the stub answers at once
+	ready                     *bufio.Reader // the stub's "ready" line: it runs (exec'd) and waits on release
 }
 
 func newComposeEnv(t *testing.T, blocking bool) *composeEnv {
@@ -65,6 +66,11 @@ func newComposeEnv(t *testing.T, blocking bool) *composeEnv {
 		e.release, err = os.OpenFile(fifo, os.O_RDWR, 0)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = e.release.Close() })
+		require.NoError(t, syscall.Mkfifo(fifo+"-ready", 0o600))
+		readyEnd, err := os.OpenFile(fifo+"-ready", os.O_RDWR, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = readyEnd.Close() })
+		e.ready = bufio.NewReader(readyEnd)
 	}
 	e.cfg = filepath.Join(e.dir, "config.yaml")
 	require.NoError(t, os.WriteFile(e.cfg, fmt.Appendf(nil, `active_workspace: test-ws
@@ -88,7 +94,7 @@ func composeClaudeStub(t *testing.T, capture, fifo string) string {
 	}, "\n")
 	wait := ""
 	if fifo != "" {
-		wait = fmt.Sprintf("read _go < %q\n", fifo)
+		wait = fmt.Sprintf("echo ready > %q\nread _go < %q\n", fifo+"-ready", fifo)
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 while [ $# -gt 0 ]; do
@@ -504,6 +510,94 @@ func TestQueryCompose_RememberRecordsNotOwnerTextAndFailed(t *testing.T) {
 	assert.Empty(t, g.Chat, "the append rolled back with the ledger row")
 }
 
+// TestQueryCompose_SymlinkedDBFileSharesTheLock: a child handed a symlink
+// to the database file (in another folder) takes the lock beside the real
+// file, so it is busy while that lock is held.
+func TestQueryCompose_SymlinkedDBFileSharesTheLock(t *testing.T) {
+	e := newComposeEnv(t, false)
+	holdTurnLock(t, e, e.conv)
+	link := filepath.Join(t.TempDir(), "wt.db")
+	require.NoError(t, os.Symlink(e.dbPath, link))
+	args := e.args(e.conv, "t1")
+	for i, a := range args {
+		if a == e.dbPath {
+			args[i] = link
+		}
+	}
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), args...))
+	assert.Equal(t, chat.ReasonConversationBusy, ev.Reason)
+	assert.NoDirExists(t, filepath.Join(filepath.Dir(link), chatstore.TurnLocksDirName), "no lock beside the symlink")
+}
+
+// composeGlobals sets the flags a composed turn reads, for an in-process
+// call, and restores them.
+func composeGlobals(t *testing.T, conv int64, turn string, ownerText *string) {
+	t.Helper()
+	saved := []any{aiFlagConversation, aiFlagTurn, aiQueryOwnerText, aiFlagCompose, aiFlagTools, aiFlagContextID}
+	t.Cleanup(func() {
+		aiFlagConversation, aiFlagTurn = saved[0].(int64), saved[1].(string)
+		aiQueryOwnerText, aiFlagCompose = saved[2].(*string), saved[3].(string)
+		aiFlagTools, aiFlagContextID = saved[4].(string), saved[5].(string)
+	})
+	aiFlagConversation, aiFlagTurn, aiQueryOwnerText, aiFlagCompose = conv, turn, ownerText, inboxtune.ContextType
+	aiFlagTools, aiFlagContextID = "", ""
+}
+
+func requireNotFound(t *testing.T, err error) {
+	t.Helper()
+	var refusal *composeRefusal
+	require.ErrorAs(t, err, &refusal, "%v", err)
+	assert.Equal(t, chat.CodeInternal, refusal.event.Code)
+	assert.Equal(t, chat.ReasonNotFound, refusal.event.Reason)
+}
+
+// TestQueryCompose_DeletedWhileWaitingForTheLockIsNotFound: the chat
+// deleted after the pre-lock check, while the child waits for the lock, is
+// reason not_found too, and the lock is let go.
+func TestQueryCompose_DeletedWhileWaitingForTheLockIsNotFound(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wt.db")
+	d, err := db.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	composeGlobals(t, conv, "t1", ptr("Hi"))
+	composeWaitHook = func() {
+		_, err := d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { composeWaitHook = nil })
+	turn, err := beginCompose(dbPath, "Hi")
+	require.Nil(t, turn)
+	requireNotFound(t, err)
+	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(dir, conv))
+	require.NoError(t, err)
+	assert.False(t, held, "the lock is let go")
+}
+
+// TestQueryCompose_DeletedBeforeTheStartIsNotFound: the chat deleted after
+// compose, before the start commit (BeginEmbedded's ErrConversationGone),
+// is reason not_found, and nothing is written.
+func TestQueryCompose_DeletedBeforeTheStartIsNotFound(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wt.db")
+	d, err := db.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	composeGlobals(t, conv, "t1", ptr("Hi"))
+	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
+	require.NoError(t, err)
+	var out bytes.Buffer
+	_, err = beginQueryPersist(context.Background(), &config.Config{}, dbPath, &out)
+	require.Error(t, err)
+	requireNotFound(t, composeNotFound(err))
+	assert.Empty(t, out.String(), "no started")
+	assert.Zero(t, rowCount(t, d, conv))
+}
+
 // startedProbe is a writer that, at the started line, reads the owner
 // message's recorded remember outcome.
 type startedProbe struct {
@@ -655,6 +749,11 @@ func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
 	e := newComposeEnv(t, true)
 	p := startRawCLI(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1")...)
 	p.untilStarted(t)
+	// The provider child runs in its own process group: wait until it has
+	// exec'd (its copy of the lock fd closed on exec), or the group kill
+	// below can leave a just-forked copy holding the lock for a moment.
+	_, err := e.ready.ReadString('\n')
+	require.NoError(t, err)
 	lock := e.lockPath(t, e.conv)
 	held, err := fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)

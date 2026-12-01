@@ -95,22 +95,22 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	folder, err := inboxtune.Folder(ctx, database, aiFlagConversation)
-	if errors.Is(err, inboxtune.ErrNotATuneChat) {
-		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
-			Reason: chat.ReasonNotFound, Message: "--compose: " + err.Error()}}
-	}
 	if err != nil {
-		return nil, fmt.Errorf("--compose: %w", err)
+		return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
 	}
 	// The tools read the folder they are bound to: it is the conversation's.
 	if (aiFlagTools == "chat" || aiFlagContextID != "") && folder != aiFlagContextID {
 		return nil, fmt.Errorf("--compose: --context-id %q is not the conversation's folder", aiFlagContextID)
 	}
-	// Any spelling of the database's folder (relative, through a symlink)
-	// names the same lock file inode, so the flock and the probes agree.
-	lockPath := chatstore.TurnLockPath(filepath.Dir(dbPath), aiFlagConversation)
+	lockPath, err := chatstore.TurnLockPathFor(dbPath, aiFlagConversation)
+	if err != nil {
+		return nil, fmt.Errorf("--compose: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("--compose: creating the turn lock folder: %w", err)
+	}
+	if composeWaitHook != nil {
+		composeWaitHook()
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, composeLockWait)
 	defer cancel()
@@ -125,7 +125,8 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	turn, err := composeLocked(ctx, database, text)
 	if err != nil {
 		unlock()
-		return nil, err
+		// The chat can be deleted while this child waited for the lock.
+		return nil, composeNotFound(err)
 	}
 	turn.unlock = unlock
 	return turn, nil
@@ -143,11 +144,28 @@ func composeLocked(ctx context.Context, database *db.DB, text string) (*composed
 			Reason: chat.ReasonTurnExists, Message: "This turn is already in the conversation."}}
 	}
 	system, prompt, err := inboxtune.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
-		aiQueryOwnerText != nil, aiFlagTools == "chat")
+		aiQueryOwnerText != nil, aiFlagTools == "chat", stderrLogf)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
 	}
 	return &composedTurn{system: system, prompt: prompt}, nil
+}
+
+// composeWaitHook runs just before a composed turn waits for its lock;
+// nil in the shipped CLI. Tests delete the chat there, as a delete that
+// lands while the child waits.
+var composeWaitHook func()
+
+// composeNotFound turns a gone or non-Tune conversation, found anywhere
+// before started (the pre-lock check, the reads under the lock,
+// BeginEmbedded), into the not_found refusal; any other error is returned
+// as it is.
+func composeNotFound(err error) error {
+	if errors.Is(err, inboxtune.ErrNotATuneChat) || errors.Is(err, chatstore.ErrConversationGone) {
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonNotFound, Message: err.Error()}}
+	}
+	return err
 }
 
 // release lets go of the turn lock; the process is about to exit.

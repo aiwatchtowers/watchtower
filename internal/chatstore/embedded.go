@@ -271,3 +271,16 @@ const TurnLocksDirName = "chat_turns"
 func TurnLockPath(dbDir string, conv int64) string {
 	return filepath.Join(dbDir, TurnLocksDirName, strconv.FormatInt(conv, 10)+".lock")
 }
+
+// TurnLockPathFor is the turn lock file of conversation conv of the
+// database file dbFile (as any process was handed it): the file's symlinks
+// are resolved first, so a database reached through a symlinked file or
+// folder names the lock beside the real file. The composed `ai query`
+// child and chat.delete use it, and so do the probes.
+func TurnLockPathFor(dbFile string, conv int64) (string, error) {
+	resolved, err := filepath.EvalSymlinks(dbFile)
+	if err != nil {
+		return "", fmt.Errorf("resolving the database file: %w", err)
+	}
+	return TurnLockPath(filepath.Dir(resolved), conv), nil
+}

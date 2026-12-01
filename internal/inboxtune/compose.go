@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
+	"watchtower/internal/diagnostics"
 )
 
 // ErrNotATuneChat says the conversation is gone, or it is not an Inbox Tune
@@ -26,9 +26,10 @@ var ErrNotATuneChat = errors.New("this conversation is not an Inbox Tune chat")
 // writes an owner row: the outcomes floor is the newest owner row before
 // the turn's own, which on a Retry (no owner row) is the owner row before
 // the retried one. The rows of turnID are left out wherever they are.
-// ErrNotATuneChat for any other conversation. It reads the conversation's
+// A failed outcomes read is reported to logf (nil = none) and the turn
+// goes on without the block. ErrNotATuneChat for any other conversation. It reads the conversation's
 // own rows only, for its next answer (LIVE-01's ActiveChatPath reason).
-func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool) (system, prompt string, err error) {
+func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool, logf func(string, ...any)) (system, prompt string, err error) {
 	folder, rows, owners, err := tuneHistory(ctx, d, conv, turnID)
 	if err != nil {
 		return "", "", err
@@ -47,8 +48,10 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, own
 		// A failed read sends the turn without the block, as the Mac's
 		// outcomesBlock did; the conversation reads above stay required.
 		outcomes, err := OutcomesBlock(ctx, d, conv, owners[floorAt])
-		if err != nil {
-			log.Printf("inboxtune: conversation %d: the outcomes of its proposals were not read; the turn goes without them (%v)", conv, err)
+		if err != nil && logf != nil {
+			// Ids and the error class only (FILES-01).
+			logf("ai query: conversation %d: the Tune outcomes were not read (%s); the turn goes without them",
+				conv, diagnostics.ErrorClass(err.Error()))
 		}
 		if outcomes != "" {
 			head = append(head, outcomes)

@@ -139,3 +139,22 @@ func TestChatDelete_RemovesTheTuneLockFileAfterCommit(t *testing.T) {
 	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
 	assert.FileExists(t, target, "only a Tune chat has a turn lock")
 }
+
+// TestTurnLockPathFor_ResolvesASymlinkedFile: a database reached through a
+// symlinked file (or folder) names the lock beside the real file.
+func TestTurnLockPathFor_ResolvesASymlinkedFile(t *testing.T) {
+	realDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	file := filepath.Join(realDir, "wt.db")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	link := filepath.Join(t.TempDir(), "wt.db")
+	require.NoError(t, os.Symlink(file, link))
+	want := TurnLockPath(realDir, 7)
+	for _, p := range []string{file, link} {
+		got, err := TurnLockPathFor(p, 7)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, p)
+	}
+	_, err = TurnLockPathFor(filepath.Join(realDir, "missing.db"), 7)
+	assert.Error(t, err)
+}

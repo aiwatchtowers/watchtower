@@ -454,6 +454,11 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		// The owner's row and the reply's placeholder are on disk before the
 		// provider runs; a failed write sends nothing.
 		if persisted, err = beginQueryPersist(ctx, cfg, dbPath, os.Stdout); err != nil {
+			if aiFlagCompose != "" {
+				// Deleted between compose and the start commit: not_found.
+				emitComposeError(enc, composeNotFound(err))
+				return nil
+			}
 			emitError(enc, err.Error())
 			return nil
 		}
