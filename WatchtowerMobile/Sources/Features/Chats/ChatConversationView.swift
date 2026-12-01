@@ -92,12 +92,15 @@ struct ChatConversationView: View {
         }
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
+        // A new chat saved by its first turn: its late returns now come under the conversation's id.
+        .onChange(of: conversation.conversationID) { _, id in if let id { center.register(composer, for: id) } }
         .onChange(of: alertScreen) { old, new in
             if let old { env.navigation.screenDisappeared(old) }
             if let new { env.navigation.screenAppeared(new) }
         }
         .onAppear {
             if let alertScreen { env.navigation.screenAppeared(alertScreen) }
+            center.register(composer, for: conversation.conversationID ?? route.id)
             composer.rejoin()
         }
         .onDisappear {

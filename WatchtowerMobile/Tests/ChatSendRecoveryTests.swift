@@ -162,6 +162,7 @@ final class ChatSendRecoveryTests: XCTestCase {
     private func queuedSendGoing(_ center: ChatsCenter, text: String) async throws -> ChatComposerModel {
         center.setGate(ChatsGateModel(ChatFixture.inputs()))
         let (conversation, composer) = center.conversation(ChatRoute(id: 7))
+        center.register(composer, for: 7)
         let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "partial", createdAt: ChatFixture.now)
         conversation.store.apply(.snapshot(ChatFeed(
             conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
@@ -212,12 +213,33 @@ final class ChatSendRecoveryTests: XCTestCase {
         left.leave()
         center.keepDraft(7, text: left.draft, quotes: left.quotes, clientKey: left.keptDraft.clientKey)
         let (_, reopened) = center.conversation(ChatRoute(id: 7))
+        center.register(reopened, for: 7)
+        // A rebuild of the open screen builds models SwiftUI throws away: they never take a late return.
+        let (_, discarded) = center.conversation(ChatRoute(id: 7))
         try await loseTheQueuedSend()
         try await poll({ reopened.draft == "Later" }, "the open composer has it")
+        XCTAssertEqual(discarded.draft, "")
         center.keepDraft(7, text: reopened.draft, quotes: reopened.quotes, clientKey: reopened.keptDraft.clientKey)
         XCTAssertEqual(center.drafts.draft(7).text, "Later")
         let key = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first?.clientKey)
         XCTAssertEqual(reopened.keptDraft.clientKey, key)
+    }
+
+    /// Opened again and left again before the send comes back unanswered: the second composer has left too, so the
+    /// late return goes to the kept draft with its key, not into a field nobody keeps.
+    func testAQueuedSendLostAfterTheReopenedChatLeftToo() async throws {
+        let center = center()
+        let left = try await queuedSendGoing(center, text: "Later")
+        left.leave()
+        center.keepDraft(7, text: left.draft, quotes: left.quotes, clientKey: left.keptDraft.clientKey)
+        let (_, reopened) = center.conversation(ChatRoute(id: 7))
+        center.register(reopened, for: 7)
+        reopened.leave()
+        center.keepDraft(7, text: reopened.draft, quotes: reopened.quotes, clientKey: reopened.keptDraft.clientKey)
+        try await loseTheQueuedSend()
+        try await poll({ center.drafts.draft(7).text == "Later" }, "the kept draft holds it")
+        let key = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first?.clientKey)
+        XCTAssertEqual(center.drafts.draft(7).clientKey, key)
     }
 
     func testALateEchoTheOutboxCannotTakeBackIsHonoured() async throws {

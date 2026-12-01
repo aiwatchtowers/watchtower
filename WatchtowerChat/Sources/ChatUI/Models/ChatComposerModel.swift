@@ -138,7 +138,7 @@ public final class ChatComposerModel {
     /// Counts the owner's Stops: a queued send that waited for its files across one stays in the field.
     @ObservationIgnored private var stops = 0
     /// The shell left this chat (`leave()`): the field is its kept draft, and nothing more is queued or sent.
-    @ObservationIgnored private(set) var hasLeft = false
+    @ObservationIgnored public private(set) var hasLeft = false
     /// A queued send on its way when the shell left the chat came back unsent (refused, unanswered, the screen
     /// stopped): the shell keeps it as that chat's draft. The left composer's field gets it too.
     @ObservationIgnored public var onLateReturn: ((ChatComposerDraft) -> Void)?

@@ -226,8 +226,8 @@ final class ChatsCenter {
     @ObservationIgnored private var chatList: ChatListModel?
     /// The open screens' routing pills (held weakly), so every list update reaches their catalog.
     @ObservationIgnored private var routings: [WeakRouting] = []
-    /// The newest composer built for each conversation (0 is a new chat): a late-returned queued message goes into it
-    /// while it lives.
+    /// The composer each conversation's screen keeps (0 is a new chat), registered when the screen shows
+    /// (`register`): a late-returned queued message goes into it while it lives and has not left.
     @ObservationIgnored private var composers: [Int64: WeakComposer] = [:]
     @ObservationIgnored private var reachability: (@MainActor () -> Bool)?
     /// The copy's writes, one after another: an older snapshot never overwrites a newer one.
@@ -309,15 +309,20 @@ final class ChatsCenter {
         composer.onLateReturn = { [weak self, weak conversation, weak composer] returned in
             self?.keepLateReturn(returned, conversation: conversation?.conversationID ?? 0, from: composer)
         }
-        composers[route.id] = WeakComposer(model: composer)
         return (conversation, composer)
+    }
+
+    /// The screen shows `composer` (its `onAppear`): a late return of the chat goes into it. Not at build time: a
+    /// SwiftUI rebuild of the screen builds models it throws away (only the first `@State` value is kept).
+    func register(_ composer: ChatComposerModel, for conversation: Int64) {
+        composers[conversation] = WeakComposer(model: composer)
     }
 
     /// A queued message of `conversation` that came back after its screen was left (`ChatComposerModel.leave()`):
     /// into the chat's composer when a newer one is open, so its next keepDraft keeps it; else ahead of the kept text
     /// and quotes, with its key while it is the whole draft, for the composer built when the chat opens again.
     func keepLateReturn(_ returned: ChatComposerDraft, conversation: Int64, from left: ChatComposerModel?) {
-        if let open = composers[conversation]?.model, open !== left {
+        if let open = composers[conversation]?.model, open !== left, !open.hasLeft {
             open.absorb(returned)
             return
         }
