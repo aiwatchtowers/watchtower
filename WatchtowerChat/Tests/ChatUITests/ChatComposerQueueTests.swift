@@ -657,6 +657,28 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, 1)
     }
 
+    /// An unanswered direct send queued under its key and then refused for its own reason: the engine did not take
+    /// it, so the next Send of it uses a fresh key (the unanswered one is dropped too). A quote with no typed text:
+    /// clearing the field leaves the typed text as it was, so only the refusal can drop the key.
+    func testAQueuedUnansweredSendRefusedForItsOwnReasonDropsTheKey() async {
+        client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
+        composer.quotes = [ChatQuoteDraft(quote: "the plan", comment: "")]
+        await composer.send()
+        startTurn()
+        await composer.send()
+        XCTAssertEqual(composer.queued.count, 1)
+        client.respond { _ in .refused(code: "invalid", message: "Not that.") }
+        endTurn()
+        await until(composer.queued.isEmpty && composer.quotes.count == 1, "refused, back in the field")
+        XCTAssertNil(composer.keptDraft.clientKey)
+        client.respond { _ in Self.started(6) }
+        await composer.send()
+        let keys = turnRequests().map(\.clientKey)
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(keys[0], keys[1], "queued under the unanswered key")
+        XCTAssertNotEqual(keys[2], keys[0], "a fresh key after the refusal")
+    }
+
     /// A keyed message that comes back into the field alone keeps its key for the owner's Send.
     func testKeyedMessageBackInTheFieldAloneKeepsItsKey() async {
         startTurn()

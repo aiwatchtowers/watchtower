@@ -479,6 +479,8 @@ public final class ChatComposerModel {
             queued.insert(unsent, at: 0)
             notice = ChatConversationModel.refusalLine(code: code, message: message)
         case let .refused(code, message)?:
+            // The engine did not take it: the unanswered send it repeated is no longer one either.
+            if unanswered?.key == clientKey { unanswered = nil }
             returnQueueToField()
             restore([unsent])
             notice = ChatConversationModel.refusalLine(code: code, message: message)
