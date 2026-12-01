@@ -282,5 +282,8 @@ func TurnLockPathFor(dbFile string, conv int64) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving the database file: %w", err)
 	}
+	if resolved, err = filepath.Abs(resolved); err != nil {
+		return "", fmt.Errorf("resolving the database file: %w", err)
+	}
 	return TurnLockPath(filepath.Dir(resolved), conv), nil
 }

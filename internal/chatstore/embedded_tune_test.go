@@ -1,8 +1,10 @@
 package chatstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,4 +159,31 @@ func TestTurnLockPathFor_ResolvesASymlinkedFile(t *testing.T) {
 	}
 	_, err = TurnLockPathFor(filepath.Join(realDir, "missing.db"), 7)
 	assert.Error(t, err)
+}
+
+// TestChatDelete_LockRemovalFailureLogsNoPath: a lock file that cannot be
+// removed is logged with the chat id and an error class, never the
+// workspace path the error names (FILES-01).
+func TestChatDelete_LockRemovalFailureLogsNoPath(t *testing.T) {
+	tw, d, _ := chatTower(t)
+	_, err := d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+		VALUES (3, '', 'inbox_tuning', '1', 1, 1)`)
+	require.NoError(t, err)
+	var file string
+	require.NoError(t, d.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file))
+	lock, err := TurnLockPathFor(file, 3)
+	require.NoError(t, err)
+	// A non-empty folder where the lock file goes: os.Remove fails.
+	require.NoError(t, os.MkdirAll(filepath.Join(lock, "x"), 0o700))
+	var logged bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+
+	resp := callChat(t, tw, "chat.delete", "d1", json.RawMessage(`{"conversation_id":3,"context_type":"inbox_tuning"}`), "socket")
+	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
+	out := logged.String()
+	assert.Contains(t, out, "chat 3 deleted, its turn lock file was not removed (other)")
+	assert.NotContains(t, out, filepath.Dir(file), "no workspace path")
+	assert.NotContains(t, out, "chat_turns")
 }

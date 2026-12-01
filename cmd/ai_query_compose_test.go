@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -30,6 +31,10 @@ import (
 
 // composeLockWaitEnv sets a CLI subprocess's composeLockWait (TestMain).
 const composeLockWaitEnv = "WATCHTOWER_TEST_COMPOSE_LOCK_WAIT"
+
+// composeDeleteBeforeStartEnv makes a CLI subprocess delete its chat after
+// compose, before the start commit (TestMain).
+const composeDeleteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_DELETE_BEFORE_START"
 
 // composeEnv is a workspace with one Inbox Tune chat (folder 3) and a
 // claude stub that saves the system prompt and the prompt it got
@@ -576,26 +581,40 @@ func TestQueryCompose_DeletedWhileWaitingForTheLockIsNotFound(t *testing.T) {
 	assert.False(t, held, "the lock is let go")
 }
 
-// TestQueryCompose_DeletedBeforeTheStartIsNotFound: the chat deleted after
-// compose, before the start commit (BeginEmbedded's ErrConversationGone),
-// is reason not_found, and nothing is written.
+// TestQueryCompose_DeletedBeforeTheStartIsNotFound: the chat deleted
+// after compose, before the start commit (BeginEmbedded's
+// ErrConversationGone), answers an error line with reason not_found and no
+// started, through the real CLI; nothing is written.
 func TestQueryCompose_DeletedBeforeTheStartIsNotFound(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "wt.db")
-	d, err := db.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { d.Close() })
-	e := &composeEnv{d: d}
-	conv := e.newChat(t, "inbox_tuning", "3")
-	composeGlobals(t, conv, "t1", ptr("Hi"))
-	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
-	require.NoError(t, err)
-	var out bytes.Buffer
-	_, err = beginQueryPersist(context.Background(), &config.Config{}, dbPath, &out)
-	require.Error(t, err)
-	requireNotFound(t, composeNotFound(err))
-	assert.Empty(t, out.String(), "no started")
-	assert.Zero(t, rowCount(t, d, conv))
+	e := newComposeEnv(t, false)
+	t.Setenv(composeDeleteBeforeStartEnv, "1")
+	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%v", eventTypes(evs))
+	assert.Equal(t, chat.CodeInternal, ev.Code)
+	assert.Equal(t, chat.ReasonNotFound, ev.Reason, ev.Message)
+	assert.Zero(t, rowCount(t, e.d, e.conv))
+}
+
+// TestQueryCompose_DeletedWhileBusyIsNotFound: a waiter that times out on
+// the lock of a chat deleted meanwhile (its delete unlinked the lock file
+// another holder still has) answers not_found, not conversation_busy.
+func TestQueryCompose_DeletedWhileBusyIsNotFound(t *testing.T) {
+	e := newComposeEnv(t, false)
+	holdTurnLock(t, e, e.conv)
+	composeGlobals(t, e.conv, "t1", ptr("Hi"))
+	saved := composeLockWait
+	composeLockWait = 0
+	composeWaitHook = func() {
+		_, err := e.d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, e.conv)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { composeWaitHook, composeLockWait = nil, saved })
+	turn, err := beginCompose(e.dbPath, "Hi")
+	require.Nil(t, turn)
+	requireNotFound(t, err)
+	assert.False(t, signal.Ignored(syscall.SIGPIPE), "the CLI path ignores SIGPIPE, never beginCompose in this test binary")
 }
 
 // startedProbe is a writer that, at the started line, reads the owner
@@ -690,7 +709,16 @@ type rawCLI struct {
 	cmd    *exec.Cmd
 	stdout *os.File
 	lines  *bufio.Scanner
-	stderr bytes.Buffer
+	stderr bytes.Buffer // read it only after exited
+	// exited closes once the process was reaped; waitErr is its result.
+	exited  chan struct{}
+	waitErr error
+}
+
+// wait waits for the process's exit and returns its result.
+func (p *rawCLI) wait() error {
+	<-p.exited
+	return p.waitErr
 }
 
 func startRawCLI(t *testing.T, stdin []byte, args ...string) *rawCLI {
@@ -701,16 +729,20 @@ func startRawCLI(t *testing.T, stdin []byte, args ...string) *rawCLI {
 	c.Stdin = bytes.NewReader(stdin)
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
-	p := &rawCLI{cmd: c, stdout: r}
+	p := &rawCLI{cmd: c, stdout: r, exited: make(chan struct{})}
 	c.Stdout = w
 	c.Stderr = &p.stderr
 	require.NoError(t, c.Start())
 	_ = w.Close()
 	p.lines = bufio.NewScanner(r)
+	go func() {
+		p.waitErr = c.Wait()
+		close(p.exited)
+	}()
 	t.Cleanup(func() {
-		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) // the whole group, the stub included
+		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) // the CLI's group
 		_ = r.Close()
-		_ = c.Wait()
+		<-p.exited
 	})
 	return p
 }
@@ -728,6 +760,24 @@ func (p *rawCLI) untilStarted(t *testing.T) chat.Event {
 	}
 	t.Fatalf("no started line; stderr: %s", p.stderr.String())
 	return chat.Event{}
+}
+
+// awaitStubReady waits for the provider stub's ready line, or fails the
+// test if the CLI exits first (the provider never launched): no deadline,
+// the process's own end bounds the wait.
+func (e *composeEnv) awaitStubReady(t *testing.T, p *rawCLI) {
+	t.Helper()
+	got := make(chan error, 1)
+	go func() {
+		_, err := e.ready.ReadString('\n')
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		require.NoError(t, err)
+	case <-p.exited:
+		t.Fatalf("the CLI exited before the provider stub ran (%v): %s", p.waitErr, p.stderr.String())
+	}
 }
 
 func (e *composeEnv) releaseStub(t *testing.T) {
@@ -752,14 +802,13 @@ func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
 	// The provider child runs in its own process group: wait until it has
 	// exec'd (its copy of the lock fd closed on exec), or the group kill
 	// below can leave a just-forked copy holding the lock for a moment.
-	_, err := e.ready.ReadString('\n')
-	require.NoError(t, err)
+	e.awaitStubReady(t, p)
 	lock := e.lockPath(t, e.conv)
 	held, err := fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.True(t, held, "running while the child lives")
 	require.NoError(t, syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL))
-	_ = p.cmd.Wait()
+	_ = p.wait()
 	held, err = fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.False(t, held, "freed by the child's death")
@@ -774,7 +823,8 @@ func TestQueryCompose_ClosedStdoutStillFinalizes(t *testing.T) {
 	started := p.untilStarted(t)
 	require.NoError(t, p.stdout.Close())
 	e.releaseStub(t)
-	require.NoError(t, p.cmd.Wait(), p.stderr.String())
+	err := p.wait()
+	require.NoError(t, err, p.stderr.String())
 	assert.Equal(t, "complete", replyStatus(t, e.d, started.AssistantMessageID))
 	held, err := fsutil.ProbeLockFile(e.lockPath(t, e.conv))
 	require.NoError(t, err)
@@ -794,7 +844,7 @@ func TestQueryPersist_NonComposeTakesNoLock(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(e.dir, chatstore.TurnLocksDirName), "no lock folder")
 	require.NoError(t, p.stdout.Close())
 	e.releaseStub(t)
-	err := p.cmd.Wait()
+	err := p.wait()
 	var exit *exec.ExitError
 	require.True(t, errors.As(err, &exit), "the child dies on its closed stdout: %v", err)
 	ws, ok := exit.Sys().(syscall.WaitStatus)

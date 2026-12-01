@@ -403,6 +403,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// chat. Its turn lock is held to the process's end, after the persisted
 	// turn's final write (defers run in reverse).
 	if aiFlagCompose != "" {
+		ignoreSIGPIPE()
 		composed, err := beginCompose(dbPath, prompt)
 		if err != nil {
 			emitComposeError(enc, err)
@@ -410,6 +411,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		}
 		defer composed.release()
 		systemPrompt, prompt = composed.system, composed.prompt
+		if composeBeforeStartHook != nil {
+			composeBeforeStartHook()
+		}
 	}
 
 	if aiFlagOwnerInstructions && systemPrompt != "" {

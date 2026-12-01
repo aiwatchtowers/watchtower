@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"watchtower/internal/db"
+	"watchtower/internal/diagnostics"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
 )
@@ -502,7 +503,8 @@ func removeTurnLock(ctx context.Context, d *db.DB, conv int64) {
 		err = os.Remove(path)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("chat.delete: chat %d deleted, its turn lock file was not removed (%v)", conv, errors.Unwrap(err))
+		// The error names the workspace path: its class only (FILES-01).
+		log.Printf("chat.delete: chat %d deleted, its turn lock file was not removed (%s)", conv, diagnostics.ErrorClass(err.Error()))
 	}
 }
 

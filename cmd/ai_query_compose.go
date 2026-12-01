@@ -84,10 +84,6 @@ func (r *composeRefusal) Error() string { return r.event.Message }
 // file for any other chat); the caller's BeginEmbedded runs under the lock,
 // which the returned turn holds until release.
 func beginCompose(dbPath, text string) (*composedTurn, error) {
-	// The hub's death must not kill the turn before its end is on disk:
-	// Emit writes stdout before the rows are saved, so a write to the
-	// closed pipe returns EPIPE instead (the callers ignore it).
-	signal.Ignore(syscall.SIGPIPE)
 	database, err := db.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: opening the database: %w", err)
@@ -116,6 +112,11 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	defer cancel()
 	unlock, err := fsutil.LockFile(lockCtx, lockPath)
 	if errors.Is(err, context.DeadlineExceeded) {
+		// A chat deleted while this child waited is gone, not busy: its
+		// delete removed the lock file another holder still has.
+		if _, gone := inboxtune.Folder(ctx, database, aiFlagConversation); errors.Is(gone, inboxtune.ErrNotATuneChat) {
+			return nil, composeNotFound(fmt.Errorf("--compose: %w", gone))
+		}
 		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonConversationBusy, Message: composeBusyMessage, Retryable: true}}
 	}
@@ -150,6 +151,17 @@ func composeLocked(ctx context.Context, database *db.DB, text string) (*composed
 	}
 	return &composedTurn{system: system, prompt: prompt}, nil
 }
+
+// ignoreSIGPIPE keeps a composed child alive when its reader is gone (the
+// hub died): Emit writes stdout before the rows are saved, so a write to
+// the closed pipe returns EPIPE instead (the callers ignore it). Called on
+// the CLI path only, never by an in-process test.
+func ignoreSIGPIPE() { signal.Ignore(syscall.SIGPIPE) }
+
+// composeBeforeStartHook runs after a composed turn's prompts are built and
+// before its start commit; nil in the shipped CLI. A test deletes the chat
+// there (composeDeleteBeforeStartEnv in TestMain).
+var composeBeforeStartHook func()
 
 // composeWaitHook runs just before a composed turn waits for its lock;
 // nil in the shipped CLI. Tests delete the chat there, as a delete that

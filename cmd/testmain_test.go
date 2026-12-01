@@ -112,6 +112,21 @@ func TestMain(m *testing.M) {
 			}
 			composeLockWait = wait
 		}
+		// The chat deleted after compose, before the start commit.
+		if os.Getenv(composeDeleteBeforeStartEnv) == "1" {
+			composeBeforeStartHook = func() {
+				d, err := db.Open(aiFlagDBPath)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+				defer d.Close()
+				if _, err := d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
 		os.Exit(Execute())
 	}
 	// The test binary as a stdio MCP server, a Quick Connection's command
