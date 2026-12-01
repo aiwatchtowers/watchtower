@@ -128,7 +128,7 @@ kind: tip
 since: 0.28.3
 -->
 
-From a target, the sheet shows its intent and a ready brief: press **Start session**. Editing the brief needs typing allowed. If the tower refuses it, **Try again** resends the same task; **Dismiss** returns to the form.
+From a target, the sheet shows its intent and a ready brief: press **Start session**. Editing the brief needs typing allowed. After a refusal, **Try again** resends it.
 
 ### Read your timings
 <!-- learn: none -->
@@ -167,8 +167,8 @@ On the Mac, **Remove…** next to a phone unlinks it. On the phone, that Mac's h
 - **Another Apple ID won't link.** "This tower can't share with another Apple ID right now" means the Mac's share failed.
 - **"<tower> hasn't synced for a day".** No heartbeat for a day. If the Mac changed iCloud account, link again.
 - **"<tower> removed this phone".** Its data stays readable, nothing new arrives; **Forget** deletes it and clears the row.
-- **"Your Mac has not allowed this phone to start sessions"** under **Start session**. Allow it on the Mac as above.
-- **"<hub> works over Relay only".** Relay isn't in the current version of Watchtower for iPhone. That hub (a Linux box or a Mac without the Watchtower app) links only over Relay.
+- **"Your Mac has not allowed this phone to start sessions"** under **Start session**. Allow it on the Mac as above (a server tower names its `watchtower hub allow` commands).
+- **"<hub> works over Relay only".** Relay isn't in the current version of Watchtower for iPhone. That hub (a Linux box or a Mac without the Watchtower app) links only over Relay. Link it from its Mac app, if it has one.
 - **Nothing updates.** Mobile stops when you quit Watchtower, not when you close its window.
 
 Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-syncing.md).
