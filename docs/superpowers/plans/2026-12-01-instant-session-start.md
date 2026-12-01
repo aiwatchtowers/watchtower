@@ -59,6 +59,7 @@
   - `TestSPARE03_NoReadySpareMeansNoClaim`: no spare → `(_, false)`; built but not marked → `(_, false)` and the spare untouched.
   - `TestSPARE04_BrokenSpareIsRepairedNotClaimed`: unlocked spare → `FindSpare` = `SpareBroken`; `RepairSpare` removes dir and branch. `TestSPARE04_DirtySpareIsNotClaimedOrRemoved`: write a file in a ready spare → `ClaimSpare` false (checkout of a dirty tree refused → spare re-locked), `RepairSpare` returns `ErrSpareDirty`, dir still there.
   - `TestSPARE07_SpareSlugNeverHandedOut`: `CreateWorktree(Slug: "spare-1")` → `Refused == RefusedInvalidName`; `WorktreeOrigin(top, top+"/.claude/worktrees/spare-3", "wt/spare-3") == OriginSpare`.
+  - `TestSPARE13_ClaimFailingAtOrAfterMove`: through the runner seam fail (a) `worktree move` → `(res, true)` with `Created == false`, `Error` set, the spare dir still at `spare-<id>` on `wt/<slug>`, unlocked — the next `RepairSpare(held=[])` removes it and deletes `wt/<slug>`; (b) `branch -D wt/spare-<id>` → `Created == true`, `Warning` names the leftover branch, worktree at `<slug>` usable; (c) `includeInto` warning → `Created == true`, `IncludeWarnings` set (as `CreateWorktree`).
   - Every test asserts no git argv contains `--force` (wrap `Options.Run` / the package's runner seam to record argv).
 - [ ] **Step 2:** `go test ./internal/workbenchgit -run 'SPARE'` → FAIL (undefined).
 - [ ] **Step 3: Implement** `spare.go`. `BuildSpare` reuses `CreateWorktree`'s internals (extract the body after `freeSlug` into an unexported `addWorktree(ctx, r, p, st, base, prefix, slug)`; `CreateWorktree` keeps its behaviour). `ClaimSpare` order exactly as Global Constraints; if `checkout -B` fails, re-lock with the ready reason and return false. `FindSpare` parses `worktree <path>` / `locked <reason>` porcelain lines.
@@ -71,24 +72,46 @@
 
 **Depends on:** none
 
+**Contracts touched:** none locked. PROJ-02 ("every placed session's local MCP
+entry is unregistered" on a workbench delete) is **kept as is**: the delete
+path is not changed, and a delete also removes the home folder's install
+(`removeEveryFolderInstall`), so no registration with a dead id is left. Only
+`workbench worktree forget` (a session's cleanup while the workbench lives —
+the path that removed the main folder's registration on 2026-12-01) stops
+unregistering from a linked worktree. Its guard
+`TestWorkbenchDelete_KeepsAWorktreeThePlanDoesNotList` runs unchanged.
+
+**Owner decision asked in this review:** the install reads `~/.claude.json`
+read-only to tell whether the main checkout is already registered. It is
+Claude Code's private file; the alternative, `claude mcp get`, costs ~1.9 s
+— the very cost being removed. Any read error or unexpected shape falls back
+to today's `claude mcp add`, so a format change costs time, never a broken
+registration.
+
 **Files:**
-- Modify: `internal/devpack/workbench.go` (`registerWorkbenchMCP`, `UnregisterWorkbenchMCP`)
-- Create: `internal/devpack/mcp_linked.go`, `internal/devpack/mcp_linked_test.go`
+- Modify: `internal/devpack/workbench.go` (`registerWorkbenchMCP`)
+- Modify: `cmd/workbench_worktree.go` (`runWorkbenchWorktreeForget`: skip `UnregisterWorkbenchMCP` in a linked worktree, result says `"mcp": "kept: the registration is the main checkout's"`)
+- Create: `internal/devpack/mcp_linked.go`, `internal/devpack/mcp_linked_test.go`, a case in `cmd/workbench_worktree_test.go`
 
 **Interfaces:**
 - Produces:
-  - `func mainCheckout(ctx context.Context, folder string, run Runner) (main string, linked bool)` — `git rev-parse --git-dir --git-common-dir` in folder; linked when they differ; main = parent of the common dir.
-  - `func mcpRegisteredInConfig(configPath, project string, want []string) (registered bool, ok bool)` — reads `~/.claude.json` (`projects[project].mcpServers["watchtower-workbench"]`: `command` + `args` equal to `want`); ok=false on any read/shape error. Path seam: `var claudeConfigPath = func() string { … ~/.claude.json }`.
-  - `UnregisterWorkbenchMCP` result unchanged in signature; in a linked worktree returns nil without running `claude`.
+  - `func MainCheckout(ctx context.Context, folder string, run Runner) (main string, linked bool)` (exported for cmd) — `git rev-parse --git-dir --git-common-dir` in folder; linked when they differ; main = parent of the common dir.
+  - `func mcpRegisteredInConfig(configPath, project string) (args []string, command string, found bool, ok bool)` — reads `projects[project].mcpServers["watchtower-workbench"]`; ok=false on any read/shape error. Path seam: `var claudeConfigPath = func() string { … ~/.claude.json }`.
 - Consumes: none.
 
+Register rule in a linked worktree (main = its main checkout):
+- main registered with this install's command and args → no `claude` process;
+- not registered (or config unreadable, `ok` false) → one `claude mcp add` with cwd = main (today's effect);
+- registered with **another workbench's** args (two workbenches in one repository — root and a subfolder) → no `claude` process, nothing overwritten, the install returns a warning `the repository's MCP registration belongs to workbench N` that reaches the start notice. Today's code overwrites the neighbour's registration (last add wins); that is the pre-existing conflict of two workbenches in one repository, not made worse here.
+
 - [ ] **Step 1: Failing tests** (fake `claude` via the existing `o.Run` seam, keyed like the real one: a linked worktree's registration is stored under its main checkout):
-  - `TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration`: main registered; `UnregisterWorkbenchMCP` with `Folder` = a linked worktree → no `claude` call, main still registered.
-  - `TestSPARE09_LinkedWorktreeInstallSkipsAddWhenRegistered`: config file says main registered with the same command/args → `InstallWorkbench(NewFolder, linked worktree)` runs no `claude`; config missing / different args / unreadable → one `claude mcp add` with cwd = main checkout.
-  - `TestInstallWorkbenchNewFolderRegistersWithOneAdd` (plain folder) unchanged — run it.
-- [ ] **Step 2:** `go test ./internal/devpack -run 'SPARE|NewFolderRegisters'` → FAIL.
-- [ ] **Step 3: Implement**: in `registerWorkbenchMCP`, before the `NewFolder` fast path, `if main, linked := mainCheckout(...); linked { if reg, ok := mcpRegisteredInConfig(claudeConfigPath(), main, wantArgs); ok && reg { return true, false, nil }; o.Folder = main }`. In `UnregisterWorkbenchMCP`, `if _, linked := mainCheckout(...); linked { return nil }`.
-- [ ] **Step 4:** `go test ./internal/devpack` and `go test ./cmd -run 'Worktree|WorkbenchDelete'` → PASS. `make lint-diff`.
+  - `TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration` (cmd): main registered; `workbench worktree forget --path <linked worktree>` → no `claude mcp remove`, main still registered.
+  - `TestSPARE09_LinkedWorktreeInstallSkipsAddWhenRegistered`: config says main registered with the same command/args → `InstallWorkbench(NewFolder, linked worktree)` runs no `claude`; missing / unreadable → one `claude mcp add` with cwd = main checkout.
+  - `TestSPARE12_LinkedWorktreeNeverOverwritesANeighbourWorkbench`: config has main registered with `--workbench 7`, install for workbench 9 in a linked worktree → no `claude`, warning names workbench 7, config unchanged.
+  - Run unchanged: `TestInstallWorkbenchNewFolderRegistersWithOneAdd`, `TestWorkbenchDelete_KeepsAWorktreeThePlanDoesNotList`, `TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes`.
+- [ ] **Step 2:** `go test ./internal/devpack -run 'SPARE|NewFolderRegisters'`; `go test ./cmd -run 'SPARE08'` → FAIL.
+- [ ] **Step 3: Implement** the register rule above in `registerWorkbenchMCP` before the `NewFolder` fast path; the forget skip in cmd.
+- [ ] **Step 4:** `go test ./internal/devpack` and `go test ./cmd -run 'Worktree|WorkbenchDelete|SPARE'` → PASS. `make lint-diff`.
 - [ ] **Step 5: Commit** `fix(devpack): a linked worktree's MCP registration is its main checkout's (#2544)`
 
 ---
@@ -114,11 +137,12 @@
 - [ ] **Step 1: Failing tests** (`internal/sessionstart/spare_test.go`, fake host as the existing `start_test.go` does; count processes through the recording runner/`CLIPath` stub):
   - `TestSPARE01_StartWithReadySpareRunsNoCheckoutAndNoClaude`: occupied folder, ready spare → recorded argv has no `worktree add`, no `claude`, no `codex`; row placed at `wt/<slug>`; `Integrate` not called, `InstallFiles` called once; `PrepareSpare` called once with the workbench id after the run is listed.
   - `TestSPARE03_NoReadySpareCreatesAsToday`: no spare → `worktree add` once, `Integrate` once, `PrepareSpare` once.
+  - `TestSPARE14_ClaimErrorStartsInTheFolder`: `ClaimSpare` returns `Created == false` with `Error` → the row stays in the folder with notice `Started in the folder: …` (today's create failure), `wt/<slug>` not held by the row.
   - `TestSPARE10_TwoStartsOneClaim`: two concurrent `Start`s on one workbench with a shared `DBPath` (placement lock file) and one ready spare → exactly one result `Claimed`, the other `worktree add`.
   - `cmd/workbench_worktree_spare_test.go`: `TestSPARE11_NonGitFolderPreparesNothing` (exit 0, no git worktree), `TestSpareCommandBuildsMarksAndIsIdempotent` (run twice → one spare, ready; second run runs no `worktree add`), `TestSpareCommandSecondBuilderExits` (flock held → exits 0 at once), `TestSpareCommandDeletedWorkbenchRemovesItsBuild` (delete the row between build and mark via the seam → no spare left). `spareStartDelay` set to 0.
 - [ ] **Step 2:** `go test ./internal/sessionstart -run SPARE` and `go test ./cmd -run 'Spare|SPARE'` → FAIL.
 - [ ] **Step 3: Implement** as Interfaces says. In `start.go`'s placement turn: when `prep.Claimed`, call `s.d.InstallFiles` (error → notice as today's `Integrate` error); else `Integrate` as today. `PrepareSpare` is called at the end of `Start` only for a git workbench agent start whose launch check passed (folder or worktree).
-- [ ] **Step 4:** `go test ./internal/sessionstart ./internal/workbenchgit ./internal/devpack` and `go test ./cmd -run 'Worktree|Session|Spare|SPARE'` → PASS. Guard suites named in CLAUDE.md for cmd changes: `go test ./cmd -run 'TestProj|LIVE01'`. `make lint-diff`. Measure on a copy of a large repository (not the live install): `time watchtower workbench worktree spare` then a start's claim (log line `sessionstart: session N: spare claimed in <ms>` at debug) — record the number in `docs/features/workbench.md`.
+- [ ] **Step 4:** `go test ./internal/sessionstart ./internal/workbenchgit ./internal/devpack` and `go test ./cmd -run 'Worktree|Session|Spare|SPARE'` → PASS. Guard suites named in CLAUDE.md for cmd changes: `go test ./cmd -run 'TestProj|LIVE01'`. `make lint-diff`. **Acceptance measurement (manual, not a test — tests never time):** on a scratch clone of this repository with ≥ 10 000 tracked files (never the live install), time `ClaimSpare` through a start (log line `sessionstart: session N: spare claimed in <ms>`). Pass: the claim takes **≤ 1 s** with the folder `HEAD` ≤ 20 commits ahead of the spare, against 12–13 s measured today for `worktree create`. Record both numbers in `docs/features/workbench.md`; a claim over 1 s blocks the task.
 - [ ] **Step 5: Commit** `feat(sessionstart): claim the workbench's spare worktree; build the next one in the background (#2544)`
 
 ---
@@ -126,6 +150,17 @@
 ### Task 4: Cleanup, delete and the Clean Up label
 
 **Depends on:** Task 1
+
+**Contract amendment (PROJ-02), owner approval asked in this review:**
+PROJ-02 says "a workbench delete runs no sweep of the repository (only the
+placed sessions' own cleanup below)". The delete now also removes **the
+workbench's own spare** (`spare-<id>` on `wt/spare-<id>`, made by Watchtower
+for that workbench, never a session's work): without it a deleted
+workbench's spare stays locked forever (cleanup keeps a commitless locked
+tree) and carries a dead workbench's install. It is still no sweep — no other
+worktree is looked at. A dirty spare is kept and listed in `kept_worktrees`.
+The inventory text of PROJ-02 gains that sentence (this task), and every
+PROJ-02 guard runs unchanged; `TestSPARE06` is added to its guard list.
 
 **Files:**
 - Modify: `cmd/workbench.go` (`cleanPlacedWorktrees`' caller: also remove the workbench's spare via `RepairSpare` after unlocking — a delete removes a ready spare too)
@@ -144,5 +179,5 @@
   - Existing `TestProj18_*`, `TestWorkbenchDelete_*` run unchanged.
 - [ ] **Step 2:** `go test ./internal/sessioncleanup ./cmd -run 'SPARE|WorkbenchDelete|Proj18'`; `make test-swift FILTER=CleanupScreenModelTests` → FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4:** same commands → PASS; `make lint-diff`; `make lint-swift`. Docs: add the Clean Up row to `docs/guide/features/workbench/worktrees-and-cleanup.md` ("What cleanup removes"), `go test ./docs/guide`.
+- [ ] **Step 4:** same commands → PASS; `make lint-diff`; `make lint-swift`. Docs: add the Clean Up row to `docs/guide/features/workbench/worktrees-and-cleanup.md` ("What cleanup removes") and the spare sentence to "What a delete cleans up"; amend PROJ-02 in `docs/inventory/workbench.md` as above (dated, "owner approved in ask #2026"); `go test ./docs/guide`.
 - [ ] **Step 5: Commit** `feat(cleanup): the spare worktree in Clean Up and workbench delete (#2544)`
