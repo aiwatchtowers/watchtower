@@ -232,6 +232,17 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// pings (tuning spec §4b): parked to the owner, never a decision.
     package var isStall: Bool { kind == "stall" }
 
+    /// What Watchman did on its own after a review: a merge, a task check
+    /// (it closed a task) or a target's entry. Not a question it answered:
+    /// no OK or Correct….
+    package var isAutofinish: Bool { kind == "merge" || kind == "relevance" || kind == "drive" }
+
+    /// Undo is offered on a task Watchman closed and the owner has not reopened
+    /// (nor the agent: `overridden`).
+    package var canUndo: Bool {
+        kind == "relevance" && state == "done" && outcome != "overridden" && ownerDoneAt == nil && !choice.isEmpty
+    }
+
     /// A check Watchman passed on that nobody has run since.
     package var isCheckNobodyRan: Bool {
         kind == "check" && state == "done" && checkDoneAt == nil

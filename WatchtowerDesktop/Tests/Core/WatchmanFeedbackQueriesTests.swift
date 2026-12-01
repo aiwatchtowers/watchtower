@@ -80,6 +80,41 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: approved) })
     }
 
+    /// Undo on a relevance close reopens the leaf as the owner and keeps it open.
+    func testUndoRelevanceReopensTargetAsOwner() throws {
+        let queue = try TestDatabase.create()
+        let (id, leaf) = try queue.write { db -> (Int64, Int64) in
+            let workbench = try TestDatabase.insertWorkbench(db)
+            let leaf = try TestDatabase.insertWorkbenchTarget(db, projectID: workbench, status: "todo")
+            try db.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'system' WHERE id = ?", arguments: [leaf])
+            try db.execute(sql: """
+                INSERT INTO watchman_relevance (target_id, main_head, verdict, closed_status, checked_at)
+                VALUES (?, 'abc', 'done_already', 'done', '2026-11-17T02:00:00Z')
+                """, arguments: [leaf])
+            try db.execute(sql: """
+                INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, question,
+                    choice, unsure, created_at)
+                VALUES (?, ?, 'relevance', 'target', ?, 'done', 'answered', 'Task done already', 'todo', 1,
+                    '2026-11-17T02:14:00Z')
+                """, arguments: [workbench, leaf, leaf])
+            return (db.lastInsertedRowID, leaf)
+        }
+        XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id, now: first) })
+        try queue.read { db in
+            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT status FROM targets WHERE id = ?", arguments: [leaf]), "todo")
+            XCTAssertEqual(try String.fetchOne(db, sql: """
+                SELECT actor FROM target_status_history WHERE target_id = ? ORDER BY id DESC LIMIT 1
+                """, arguments: [leaf]), "owner")
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT owner_kept FROM watchman_relevance WHERE target_id = ?",
+                                            arguments: [leaf]), 1)
+            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT owner_done_at FROM watchman_items WHERE id = ?",
+                                               arguments: [id]), "2026-11-17T08:00:00Z")
+        }
+        // Once only; and a leaf moved meanwhile is left alone.
+        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id, now: second) })
+        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id + 99) })
+    }
+
     /// Check done stamps the check once, and it leaves Checks nobody ran.
     func testCheckDoneLeavesChecksList() throws {
         let queue = try TestDatabase.create()

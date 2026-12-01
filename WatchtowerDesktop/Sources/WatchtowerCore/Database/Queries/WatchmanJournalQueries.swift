@@ -154,13 +154,13 @@ package enum WatchmanJournalQueries {
 
     /// The WHERE of Go's `WatchmanWaitingForLearning` over `watchman_items`
     /// joined to its `watchman_workbenches` row `w`, but the workbench: a
-    /// queued item of a kind that waits (not permission, not stall), its
-    /// workbench still learning (`db.WatchmanLearningSQL`), its wait point
+    /// queued item of a kind that waits (not permission, stall, merge,
+    /// relevance or drive), its workbench still learning (`db.WatchmanLearningSQL`), its wait point
     /// still waiting (an ask-bound item's ask open, or a handover whose ask
     /// the twin answered), its session armed (`watchmanItemArmedSQL`).
     private static let waitingForLearningSQL = """
         watchman_items.state = 'queued'
-          AND watchman_items.kind NOT IN ('permission', 'stall')
+          AND watchman_items.kind NOT IN ('permission', 'stall', 'merge', 'relevance', 'drive')
           AND (w.learned_through IS NULL OR EXISTS (SELECT 1 FROM watchman_precedents p
                WHERE p.workbench_id = w.workbench_id AND p.flags_at IS NULL AND p.source IN ('ask','turn','permission')))
           AND (watchman_items.ref_kind <> 'ask' OR EXISTS (SELECT 1 FROM owner_asks a

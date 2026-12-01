@@ -153,7 +153,7 @@ Grepped 2026-12-01 for guards reading the touched files and functions:
 - `docs/features/watchman.md`: new sections for §1–§5, v1 limits updated (the "Every `gh pr merge` the twin sees parks" bullet rewritten, the "merged into feature/x, PR #" line removed).
 - `docs/features/README.md` summary line, `docs/inventory/watchman.md` WATCHMAN-01 + changelog entry.
 - User guide page for Watchman (`docs/guide/`): what Watchman now does by itself and what it still leaves to the owner.
-- Desktop: the morning journal shows `merge` (PR #, base, commit) and `relevance` (with **Undo**) items; the "Parked: merging to main is yours" copy and its Swift tests go.
+- Desktop: the morning journal shows `merge` (PR #, base, commit) and `relevance` (with **Undo**) items; the "Parked: merging to main is yours" copy and its Swift tests go. Mockups (light/dark, sample data): `docs/design/mockups/watchman-autofinish/` (`watchman-journal-merge`, `-relevance` with Undo, `-drive-park`).
 
 ## Tasks (for the plan)
 

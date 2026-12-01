@@ -63,6 +63,8 @@ final class WatchmanJournalViewModel {
         var canOpen = false
         /// Mark done is offered (a waiting item the owner can clear).
         var canMarkDone = false
+        /// Undo is offered: a task Watchman closed the owner can reopen.
+        var canUndo = false
     }
 
     /// A one-line decision (sure) or a check nobody ran.
@@ -324,6 +326,7 @@ final class WatchmanJournalViewModel {
     var correctTitle: String { WatchmanJournalCopy.correct }
     var openSessionTitle: String { WatchmanJournalCopy.openSession }
     var markDoneTitle: String { WatchmanJournalCopy.markDone }
+    var undoTitle: String { WatchmanJournalCopy.undo }
     var sheetTitle: String { WatchmanJournalCopy.correctTitle }
     var sheetQuestion: String { WatchmanJournalCopy.correctQuestion }
     var cancelTitle: String { WatchmanJournalCopy.cancel }
@@ -363,8 +366,10 @@ final class WatchmanJournalViewModel {
     var page: Page? {
         guard let night = shownNight else { return nil }
         let live = isLive(night)
-        let unsure = night.decided.filter(\.unsure)
-        let sure = night.decided.filter { !$0.unsure }
+        // Merges, task checks and target entries are always cards: what
+        // Watchman did, not a question it answered.
+        let unsure = night.decided.filter { $0.unsure || $0.isAutofinish }
+        let sure = night.decided.filter { !$0.unsure && !$0.isAutofinish }
         let deciding = snapshot.deciding.filter { scope == nil || $0.workbenchID == scope }
         return Page(
             title: nightTitle(night),
@@ -398,6 +403,11 @@ final class WatchmanJournalViewModel {
         // is cleared with owner_done_at; only a check takes check_done_at.
         let waiting = item(itemID).map { $0.isWaitingKind || $0.hasFailedStep } == true
         await save(waiting ? .ownerDone(itemID) : .checkDone(itemID))
+    }
+
+    /// Undo: reopens a task Watchman closed (`undoRelevance`).
+    func undo(_ itemID: Int64) async {
+        await save(.undoRelevance(itemID))
     }
 
     /// Opens the Correct… sheet on a decision.
@@ -653,21 +663,23 @@ final class WatchmanJournalViewModel {
 
     private func decidedCard(_ item: WatchmanItem) -> Card {
         Card(id: item.id, place: WatchmanJournalCopy.place(item, calendar: calendar),
-             question: WatchmanJournalCopy.question(item), badge: WatchmanJournalCopy.unsureBadge, reason: nil,
-             choice: item.choice.isEmpty ? nil : item.choice,
+             question: WatchmanJournalCopy.question(item), badge: item.unsure ? WatchmanJournalCopy.unsureBadge : nil, reason: nil,
+             choice: item.choice.isEmpty || item.isAutofinish ? nil : item.choice,
              rationale: item.rationale.isEmpty ? nil : item.rationale,
              precedents: item.precedentIDs.compactMap { snapshot.precedents[$0] },
              meta: WatchmanJournalCopy.meta(item), outcome: WatchmanJournalCopy.outcome(item), handed: false,
-             canJudge: item.feedback.isEmpty, feedbackLine: feedbackLine(item), sendLine: sendLine(item),
+             canJudge: item.feedback.isEmpty && !item.isAutofinish, feedbackLine: feedbackLine(item), sendLine: sendLine(item),
              sendFailed: sendState(item).map { if case .failed = $0 { true } else { false } } ?? false,
-             canOpen: startedSessions[item.id] != nil || (item.sessionID > 0 && item.sessionExists))
+             canOpen: startedSessions[item.id] != nil || (item.sessionID > 0 && item.sessionExists),
+             canUndo: item.canUndo)
     }
 
     private func feedbackLine(_ item: WatchmanItem) -> String? {
+        if item.kind == "relevance", item.ownerDoneAt != nil { return WatchmanJournalCopy.undone }
         switch item.feedback {
-        case "ok": WatchmanJournalCopy.okGiven
-        case "corrected": WatchmanJournalCopy.corrected(item.feedbackText)
-        default: nil
+        case "ok": return WatchmanJournalCopy.okGiven
+        case "corrected": return WatchmanJournalCopy.corrected(item.feedbackText)
+        default: return nil
         }
     }
 

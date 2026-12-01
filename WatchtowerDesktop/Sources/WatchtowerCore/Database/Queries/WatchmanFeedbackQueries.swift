@@ -73,6 +73,40 @@ package enum WatchmanFeedbackQueries {
             """, arguments: [AutomationDates.format(now), itemID])
         return db.changesCount > 0
     }
+
+    /// Undo on a relevance close: the leaf Watchman closed (`done` or
+    /// `dismissed`) goes back to the status it had (the item's `choice`) as
+    /// the owner's own write, and Watchman never closes it again
+    /// (`watchman_relevance.owner_kept`). One transaction; false (nothing
+    /// written) when the item is not a relevance close, was undone or
+    /// overridden already, or the leaf is no longer in the closed state (the
+    /// owner or the agent moved it since: they win). The item is marked with
+    /// `owner_done_at`, not `feedback`: its CHECK takes only ok/corrected
+    /// and learning reads feedback as a precedent.
+    @discardableResult
+    package static func undoRelevance(_ db: Database, itemID: Int64, now: Date = Date()) throws -> Bool {
+        var wrote = false
+        try db.inSavepoint {
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT ref_id, choice FROM watchman_items
+                WHERE id = ? AND kind = 'relevance' AND ref_kind = 'target' AND state = 'done'
+                  AND outcome != 'overridden' AND owner_done_at IS NULL AND choice != ''
+                """, arguments: [itemID]) else { return .commit }
+            let leaf: Int64 = row["ref_id"]
+            let previous: String = row["choice"]
+            try db.execute(sql: """
+                UPDATE targets SET status = ?, status_actor = 'owner'
+                WHERE id = ? AND status IN ('done', 'dismissed')
+                """, arguments: [previous, leaf])
+            guard db.changesCount > 0 else { return .commit }
+            try db.execute(sql: "UPDATE watchman_relevance SET owner_kept = 1 WHERE target_id = ?", arguments: [leaf])
+            try db.execute(sql: "UPDATE watchman_items SET owner_done_at = ? WHERE id = ?",
+                           arguments: [AutomationDates.format(now), itemID])
+            wrote = true
+            return .commit
+        }
+        return wrote
+    }
 }
 
 package enum WatchmanFeedbackError: Error, Equatable {
@@ -87,6 +121,7 @@ package enum WatchmanFeedbackWrite: Equatable, Sendable {
     case checkDone(Int64)
     case ownerDone(Int64)
     case correctionSent(Int64)
+    case undoRelevance(Int64)
 
     /// Runs it; whether it wrote.
     package func apply(_ db: Database, now: Date = Date()) throws -> Bool {
@@ -96,6 +131,7 @@ package enum WatchmanFeedbackWrite: Equatable, Sendable {
         case let .checkDone(id): try WatchmanFeedbackQueries.checkDone(db, itemID: id, now: now)
         case let .ownerDone(id): try WatchmanFeedbackQueries.ownerDone(db, itemID: id, now: now)
         case let .correctionSent(id): try WatchmanFeedbackQueries.correctionSent(db, itemID: id, now: now)
+        case let .undoRelevance(id): try WatchmanFeedbackQueries.undoRelevance(db, itemID: id, now: now)
         }
     }
 }
