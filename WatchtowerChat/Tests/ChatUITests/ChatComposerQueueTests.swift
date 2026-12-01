@@ -974,6 +974,18 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(turnRequests().last?.text, "Next")
     }
 
+    /// A keyed message merged with a draft whose skill differs is a new message: the key goes. The same skill, or
+    /// none picked beside it, keeps it.
+    func testAKeyedDraftMergedWithAnotherSkillDropsItsKey() {
+        let keyed = ChatComposerDraft(text: "Ship it", skill: "plan", clientKey: "K")
+        XCTAssertNil(keyed.followed(by: ChatComposerDraft(skill: "review")).clientKey)
+        XCTAssertEqual(keyed.followed(by: ChatComposerDraft(skill: "plan")).clientKey, "K")
+        XCTAssertEqual(keyed.followed(by: ChatComposerDraft()).clientKey, "K")
+        let plain = ChatComposerDraft(text: "Ship it", clientKey: "K")
+        XCTAssertNil(ChatComposerDraft(skill: "review").followed(by: plain).clientKey, "the merge picks up a skill")
+        XCTAssertEqual(ChatComposerDraft().followed(by: plain).clientKey, "K")
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")

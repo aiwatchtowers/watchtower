@@ -40,19 +40,22 @@ public struct ChatComposerDraft: Equatable {
     }
 
     /// This draft ahead of `later`: texts joined by a blank line (empty ones left out), quotes, files and mentions in
-    /// order (a mention once), either one's shell files, and `later`'s skill when it has one; the key of the one that is not empty.
+    /// order (a mention once), either one's shell files, and `later`'s skill when it has one; the key of the one that is
+    /// not empty, while the merged skill is still its own (another skill makes it a new message).
     public func followed(by later: Self) -> Self {
         let texts = [text, later.text].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var seen = Set<String>()
+        let mergedSkill = later.skill ?? skill
+        // A key belongs to one message: it survives only beside an empty draft that adds no other skill.
+        let keyed: Self? = later.isEmpty ? self : isEmpty ? later : nil
         return Self(
             text: texts.joined(separator: "\n\n"),
             quotes: quotes + later.quotes,
             attachments: attachments + later.attachments,
             mentions: (mentions + later.mentions).filter { seen.insert("\($0.kind):\($0.id)").inserted },
-            skill: later.skill ?? skill,
+            skill: mergedSkill,
             hasShellFiles: hasShellFiles || later.hasShellFiles,
-            // A key belongs to one message: it survives only beside an empty draft.
-            clientKey: later.isEmpty ? clientKey : isEmpty ? later.clientKey : nil
+            clientKey: keyed.flatMap { $0.skill == mergedSkill ? $0.clientKey : nil }
         )
     }
 
