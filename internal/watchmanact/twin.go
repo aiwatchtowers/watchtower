@@ -66,7 +66,11 @@ type TwinDeps struct {
 	Live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
 	// Head reads the HEAD commit of a session's worktree folder for the
 	// stall watch's progress check; nil = GitHead over Run.
-	Head  func(ctx context.Context, folder string) (string, error)
+	Head func(ctx context.Context, folder string) (string, error)
+	// Fetch fetches origin in folder for the merge step, unattended (no
+	// prompts, no credential helpers, no repository hooks); nil =
+	// UnattendedFetch.
+	Fetch func(ctx context.Context, folder string) error
 	Clock func() time.Time
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item
@@ -105,6 +109,9 @@ func NewTwin(d TwinDeps) *Twin {
 	}
 	if d.Head == nil {
 		d.Head = GitHead(d.Run)
+	}
+	if d.Fetch == nil {
+		d.Fetch = UnattendedFetch
 	}
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
@@ -437,6 +444,11 @@ func (j *job) fail(ctx context.Context, err error) {
 		j.park(ctx, failedReason(text))
 	case j.it.Kind == "merge":
 		// GitHub (or the network) failed: try again later, the attempt spent.
+		// A merge already called keeps its mark (the error is logged).
+		if j.it.Error == mergeCalledMark {
+			log.Printf("watchman twin: item %d: %s", j.it.ID, text)
+			text = mergeCalledMark
+		}
 		j.requeue(j.now().Add(mergeRetry), text)
 	default:
 		j.requeue(j.now(), text)

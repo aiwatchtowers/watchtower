@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchgit"
 )
 
 // The merge step (spec 2026-12-01-watchman-autofinish §1, D7): after the
@@ -48,8 +49,12 @@ const (
 	mergeGrace = 30 * time.Minute
 	// fixWaitMax is how long a fix request waits for the head to move.
 	fixWaitMax = 6 * time.Hour
-	// maxFixRequests is how many fixes one merge item asks for before it parks.
+	// maxFixRequests is how many fixes are asked for on one branch (across
+	// its merge items, since it last merged) before the next one parks.
 	maxFixRequests = 3
+	// mergeWaitMax bounds every open-ended wait of an item (CI pending, a
+	// draft, a merge GitHub queued), from its created_at.
+	mergeWaitMax = 24 * time.Hour
 )
 
 // Park copy (spec, exact).
@@ -60,11 +65,18 @@ const (
 	reasonGitHubDown   = "GitHub could not be reached"
 	fixParkPrefix      = "the PR could not be fixed: "
 	// mergedBySomeoneElse is the rationale of a PR found merged that this
-	// pass did not merge.
-	mergedBySomeoneElse = "merged by someone else"
+	// item did not merge.
+	mergedBySomeoneElse = db.WatchmanMergedBySomeoneElse
 	// mergeRefusedPrefix leads the park of a merge GitHub refused.
 	mergeRefusedPrefix = "GitHub refused the merge: "
+	// reasonMergeStuck: GitHub took the merge call but the PR stayed open.
+	reasonMergeStuck = mergeRefusedPrefix + "the PR is still open a day after the merge call"
 )
+
+// wrongBaseReason parks a PR whose base is not the one it should merge into.
+func wrongBaseReason(base, want string) string {
+	return fmt.Sprintf("the PR targets %s, not %s", base, want)
+}
 
 // The board columns a merged leaf lands in: merged into the umbrella, then
 // into main.
@@ -187,12 +199,12 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 		j.mergeIntoUmbrella(ctx, p)
 		return
 	case caseUmbrella:
-		open, err := t.d.DB.WatchmanOpenLeaves(p.umbrellaTarget)
+		open, err := j.unfinishedBesidesMine(ctx, p)
 		if err != nil {
 			j.fail(ctx, err)
 			return
 		}
-		if len(open) > 0 {
+		if open > 0 {
 			// The umbrella goes into main only once the whole target is
 			// done; the drive step queues its final merge then.
 			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
@@ -203,9 +215,41 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 	j.mergePR(ctx, p)
 }
 
+// unfinishedBesidesMine counts the umbrella target's leaves not done or
+// dismissed, other than the ones this item's merge closes itself (the
+// session's in-progress and in-review leaves): any other leaf — another
+// lane's in review, a blocked one, one waiting on an ask — keeps the
+// umbrella out of main.
+func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, error) {
+	leaves, err := j.t.d.DB.WatchmanUnfinishedLeaves(p.umbrellaTarget)
+	if err != nil {
+		return 0, err
+	}
+	mine := map[int]bool{}
+	if j.it.SessionID != 0 {
+		own, err := j.t.d.DB.WatchmanSessionLeaves(ctx, j.it.SessionID, p.branch)
+		if err != nil {
+			return 0, err
+		}
+		for _, l := range own {
+			if l.Status == "in_progress" || l.Status == "in_review" {
+				mine[l.ID] = true
+			}
+		}
+	}
+	n := 0
+	for _, l := range leaves {
+		if !mine[l.ID] {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // mergeOwed reports whether the item is still Watchman's to merge: its
 // session or target is armed and, for a round's item, that round is still
-// the session's last sent one and approved (a newer round supersedes it).
+// the session's newest round in any state, sent and approved (a newer
+// round, even one the owner opened and has not sent, supersedes it).
 func (j *job) mergeOwed() (bool, error) {
 	armed, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
 	if err != nil || !armed {
@@ -214,11 +258,12 @@ func (j *job) mergeOwed() (bool, error) {
 	if j.it.RefKind != "round" {
 		return true, nil
 	}
-	last, err := j.t.d.DB.LastSentReviewRound(j.it.WorkbenchID, j.it.SessionID)
+	last, err := j.t.d.DB.WatchmanLatestRound(j.it.WorkbenchID, j.it.SessionID)
 	if err != nil {
 		return false, err
 	}
-	return last != nil && last.ID == j.it.RefID && last.Outcome == db.ReviewOutcomeApproved, nil
+	return last != nil && last.ID == j.it.RefID && (last.Status == "sent" || last.Status == "delivered") &&
+		last.Outcome == db.ReviewOutcomeApproved, nil
 }
 
 // mergePlaceOf reads where the item merges: the round's folder and the
@@ -331,13 +376,19 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 		j.finishMerge(ctx, p, o, intoUmbrella)
 		return
 	}
-	if j.now().Sub(j.it.CreatedAt) < mergeGrace {
-		j.deferFor(mergeDefer)
-		return
-	}
 	head, err := localHead(ctx, j.t.d.Run, p.dir, p.branch)
 	if err != nil {
 		j.fail(ctx, err)
+		return
+	}
+	if head != p.head {
+		// Commits after the Approve: they go through a new review first,
+		// never into the umbrella on this item's say-so.
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	if j.now().Sub(j.it.CreatedAt) < mergeGrace {
+		j.deferFor(mergeDefer)
 		return
 	}
 	j.t.requestFix(ctx, j, p.branch, notInUmbrellaLine(p.umbrella), head)
@@ -345,7 +396,7 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 
 // inUmbrella fetches the umbrella and reports whether the approved head is in it.
 func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
-	if err := FetchRef(ctx, j.t.d.Run, p.dir, p.umbrella); err != nil {
+	if err := j.t.d.Fetch(ctx, p.dir); err != nil {
 		return false, ghErr(err)
 	}
 	in, err := IsAncestor(ctx, j.t.d.Run, p.dir, p.head, "origin/"+p.umbrella)
@@ -361,8 +412,10 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.fail(ctx, ghErr(err))
 		return
 	}
+	pr = currentPR(pr, p.head)
+	age := j.now().Sub(j.it.CreatedAt)
 	if pr == nil {
-		if j.now().Sub(j.it.CreatedAt) < mergeGrace {
+		if age < mergeGrace {
 			j.deferFor(mergeDefer) // the agent's time to open it
 			return
 		}
@@ -375,26 +428,47 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.deferFor(ciDefer) // CI starts on the new PR
 		return
 	}
-	switch {
-	case pr.State == "MERGED":
+	switch pr.State {
+	case "MERGED":
 		j.finishMerged(ctx, p, pr, j.foundMergedRationale(ctx, p, pr))
 		return
-	case pr.State == "CLOSED":
+	case "CLOSED":
 		j.park(ctx, reasonPRClosed)
-		return
-	case pr.IsDraft && p.mergeCase() == caseUmbrella:
-		if err := ReadyPR(ctx, run, p.dir, pr.Number); err != nil {
-			j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
-			return
-		}
-		pr.IsDraft = false
-	case pr.IsDraft:
-		j.deferFor(mergeDefer)
 		return
 	}
 	if pr.HeadOID != p.head {
 		// New commits after the Approve go through a new review.
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	if pr.BaseRef != p.def {
+		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
+		return
+	}
+	if pr.IsDraft {
+		switch {
+		case p.mergeCase() == caseUmbrella:
+			if err := ReadyPR(ctx, run, p.dir, pr.Number); err != nil {
+				j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
+				return
+			}
+			// CI is read again on a fresh pass, never from the draft's rollup.
+			j.deferFor(ciDefer)
+		case age >= mergeWaitMax:
+			j.park(ctx, reasonPROpenFailed)
+		default:
+			j.deferFor(mergeDefer)
+		}
+		return
+	}
+	if j.it.Error == mergeCalledMark {
+		// The merge was called on this head and GitHub keeps the PR open (a
+		// merge queue, or a call cut short): wait for it, never call again.
+		if age >= mergeWaitMax {
+			j.park(ctx, reasonMergeStuck)
+			return
+		}
+		j.deferFor(ciDefer)
 		return
 	}
 	if pr.Mergeable == "CONFLICTING" {
@@ -403,10 +477,14 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	switch state, failed := ClassifyChecks(pr.Checks); state {
 	case CIPending:
+		if age >= mergeWaitMax {
+			j.park(ctx, reasonNoCI)
+			return
+		}
 		j.deferFor(ciDefer)
 		return
 	case CINone:
-		if j.now().Sub(j.it.CreatedAt) >= mergeGrace {
+		if age >= mergeGrace {
 			j.park(ctx, reasonNoCI)
 			return
 		}
@@ -439,12 +517,13 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		log.Printf("watchman twin: item %d: marking the merge: %v", j.it.ID, err)
 		return
 	}
+	j.it.Error = mergeCalledMark
 	if err := MergePR(ctx, run, p.dir, pr.Number, p.head); err != nil {
 		if j.parent.Err() != nil {
 			j.release()
 			return
 		}
-		j.park(ctx, mergeRefusedPrefix+ghMessage(err))
+		j.mergeFailed(ctx, p, err)
 		return
 	}
 	after, err := ReadPR(ctx, run, p.dir, p.branch)
@@ -458,6 +537,34 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	j.finishMerged(ctx, p, after, mergeCommit(ctx, run, p.dir, after.Number))
+}
+
+// mergeFailed settles a gh pr merge that failed: the PR is read again — it
+// merged after all (MERGED on the approved head) → merged; its head moved →
+// superseded (a new review); otherwise GitHub refused it and the item parks
+// with GitHub's message.
+func (j *job) mergeFailed(ctx context.Context, p mergePlace, mergeErr error) {
+	again, err := ReadPR(ctx, j.t.d.Run, p.dir, p.branch)
+	if err == nil {
+		switch again = currentPR(again, p.head); {
+		case again != nil && again.State == "MERGED":
+			j.finishMerged(ctx, p, again, j.foundMergedRationale(ctx, p, again))
+			return
+		case again != nil && again.HeadOID != p.head:
+			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+			return
+		}
+	}
+	j.park(ctx, mergeRefusedPrefix+ghMessage(mergeErr))
+}
+
+// currentPR is pr unless it is history: a merged or closed PR whose head is
+// not head (an older PR of a reused branch) is not this item's, nil then.
+func currentPR(pr *PRInfo, head string) *PRInfo {
+	if pr != nil && pr.State != "OPEN" && pr.HeadOID != head {
+		return nil
+	}
+	return pr
 }
 
 // finishMerged finishes the item merged with the PR it reads as MERGED;
@@ -507,8 +614,8 @@ func ciFailedReason(n int, failed []Check) string {
 
 // waitFix is a pass over an item waiting for the agent's fix: the head moved
 // → superseded (the fix goes through a new review); the work landed
-// meanwhile → merged; past fixWaitMax or maxFixRequests → parked; else it
-// waits on.
+// meanwhile → merged; past fixWaitMax → parked; else it waits on. (The fix
+// request cap is checked when a fix is asked for, across the branch's items.)
 func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	run := j.t.d.Run
 	if p.mergeCase() == caseTaskUnderUmbrella {
@@ -538,7 +645,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			j.fail(ctx, ghErr(err))
 			return
 		}
-		switch {
+		switch pr = currentPR(pr, j.it.FixHead); {
 		case pr == nil:
 		case pr.State == "MERGED":
 			j.finishMerged(ctx, p, pr, j.foundMergedRationale(ctx, p, pr))
@@ -555,7 +662,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	if j.it.FixRequestedAt != nil {
 		asked = *j.it.FixRequestedAt
 	}
-	if j.now().Sub(asked) >= fixWaitMax || j.it.FixRequests >= maxFixRequests {
+	if j.now().Sub(asked) >= fixWaitMax {
 		j.park(ctx, fixParkPrefix+j.it.FixReason)
 		return
 	}
@@ -573,16 +680,23 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 
 // requestFix asks the agent to fix the PR (or the umbrella merge) at head:
 // the line goes into the live session and the item waits for the head to
-// move. With no live session, or maxFixRequests already asked, it parks
-// "the PR could not be fixed: <reason>". (Starting a fix session is the
-// drive step's.)
+// move. With maxFixRequests already asked on the branch since it last
+// merged (counted across its merge items), no live session, or a line the
+// session cannot take, it parks "the PR could not be fixed: <reason>".
+// (Starting a fix session is the drive step's.)
 func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head string) {
-	if j.it.FixRequests >= maxFixRequests || j.it.SessionID == 0 {
+	asked, err := t.d.DB.WatchmanBranchFixRequests(j.it.WorkbenchID, branch)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if asked >= maxFixRequests || j.it.SessionID == 0 {
 		j.park(ctx, fixParkPrefix+reason)
 		return
 	}
-	delivery := t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(branch))
-	if delivery == askanswer.DeliveryNoSession {
+	switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(branch)) {
+	case askanswer.DeliverySubmitted, askanswer.DeliveryTyped, askanswer.DeliveryHeld:
+	default: // no live session, or one this host cannot type into
 		j.park(ctx, fixParkPrefix+reason)
 		return
 	}
@@ -633,9 +747,10 @@ func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcom
 	if into != "" {
 		var err error
 		if moves, err = j.t.mergeLeafMoves(ctx, j.it, p, into); err != nil {
-			// The merge is recorded whatever the board says.
-			log.Printf("watchman twin: item %d: reading the leaves to close: %v", j.it.ID, err)
-			moves = nil
+			// Never the outcome without its board moves: the item is tried
+			// again, and the next pass (the PR already MERGED) writes both.
+			j.fail(ctx, fmt.Errorf("reading the leaves to close: %w", err))
+			return
 		}
 	}
 	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
@@ -710,6 +825,22 @@ func doneColumn(cols db.BoardColumns, name string) string {
 // a wake.
 func (t *Twin) afterMerge(_ context.Context, _ db.WatchmanItem, _ string) {
 	t.wake()
+}
+
+// UnattendedFetch is TwinDeps.Fetch through workbenchgit.Fetch with
+// unattended set: the daemon's fetch runs no prompt, credential helper,
+// askpass or repository hook. A fetch that did not happen is an error.
+func UnattendedFetch(ctx context.Context, folder string) error {
+	res := workbenchgit.Fetch(ctx, workbenchgit.Options{Folder: folder}, true)
+	switch {
+	case res.Fetched:
+		return nil
+	case res.NoRemote:
+		return errors.New("fetching origin: the repository has no origin remote")
+	case res.Refused != "":
+		return fmt.Errorf("fetching origin: refused (%s) %s", res.Refused, res.RefusedDetail)
+	}
+	return fmt.Errorf("fetching origin: %s", strings.TrimSpace(res.Error))
 }
 
 // localHead is the commit branch points at in dir's repository.

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -172,6 +173,43 @@ func TestGitSource_MergedPRs(t *testing.T) {
 	want := time.Date(2026, 10, 2, 9, 30, 0, 0, time.UTC)
 	if p.Category != "finish" || p.Choice != "merged" || p.SourceKey != "merge:pr:12" || p.Situation != "PR #12: Add parser" || !p.DecidedAt.Equal(want) {
 		t.Errorf("precedent = %+v", p)
+	}
+}
+
+// TestWATCHMAN03_GitSourceSkipsWatchmanMerges: a PR Watchman's merge step
+// merged is the twin's decision, never an owner "merged" precedent; a PR the
+// owner merged by hand (the merge item found it merged) still is.
+func TestWATCHMAN03_GitSourceSkipsWatchmanMerges(t *testing.T) {
+	r := newTestRepo(t)
+	r.commit(day(0), "initial", "a.go")
+	d := openWatchmanDB(t)
+	wb := addWorkbench(t, d, r.dir)
+	for _, n := range []int64{21, 22, 23} {
+		if err := upsertHomePRState(d, db.PRState{WorkbenchID: wb, Ref: "pr:" + strconv.FormatInt(n, 10), State: "merged",
+			PRNumber: sql.NullInt64{Int64: n, Valid: true}, Title: "PR", MergedAt: "2026-10-02T09:30:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, it := range []struct{ choice, rationale string }{
+		{"PR #21 into main", "abc123"},                       // Watchman merged it
+		{"PR #22 into main", db.WatchmanMergedBySomeoneElse}, // the owner merged it first
+	} {
+		if _, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, created_at)
+			VALUES (?, 'merge', 'round', ?, 'done', 'merged', ?, ?, '2026-10-02T09:00:00Z')`, wb, i+1, it.choice, it.rationale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ps, _, _, err := GitSource(ExecGit).Next(context.Background(), d, wb, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range ps {
+		got = append(got, p.SourceKey)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != "merge:pr:22,merge:pr:23" {
+		t.Fatalf("precedents = %q, want the owner's merges only", got)
 	}
 }
 

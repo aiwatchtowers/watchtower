@@ -386,6 +386,76 @@ func (db *DB) WatchmanDoneLeavesInColumn(targetID int64, column string) ([]Targe
 	return scanTargetRows(rows)
 }
 
+// WatchmanUnfinishedLeaves are the leaves of targetID's subtree not done or
+// dismissed (todo, blocked, in progress, in review, snoozed — with or
+// without an open ask): while any is left, the umbrella does not go into main.
+func (db *DB) WatchmanUnfinishedLeaves(targetID int64) ([]Target, error) {
+	var project sql.NullInt64
+	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, targetID).Scan(&project); err != nil {
+		return nil, fmt.Errorf("reading target %d for its unfinished leaves: %w", targetID, err)
+	}
+	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
+		AND status NOT IN ('done', 'dismissed') AND `+watchmanLeafSQL+` ORDER BY id`, targetID, project.Int64)
+	if err != nil {
+		return nil, fmt.Errorf("reading the unfinished leaves of target %d: %w", targetID, err)
+	}
+	return scanTargetRows(rows)
+}
+
+// WatchmanBranchFixRequests counts the fixes Watchman asked for on branch in
+// workbenchID since the branch last merged: the sum over its merge items
+// (one per Approve) after the newest one that finished merged, so the cap
+// holds across request → push → new review → new item cycles.
+func (db *DB) WatchmanBranchFixRequests(workbenchID int64, branch string) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COALESCE(SUM(fix_requests), 0) FROM watchman_items
+		WHERE kind = 'merge' AND workbench_id = ?1 AND question = ?2
+		  AND id > COALESCE((SELECT MAX(id) FROM watchman_items
+			WHERE kind = 'merge' AND workbench_id = ?1 AND question = ?2 AND outcome = 'merged'), 0)`,
+		workbenchID, branch).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting the fix requests on %s: %w", branch, err)
+	}
+	return n, nil
+}
+
+// WatchmanMergedBySomeoneElse is the rationale of a merge item that found its
+// PR merged by someone else (the owner by hand): that merge is the owner's.
+const WatchmanMergedBySomeoneElse = "merged by someone else"
+
+// WatchmanMergedPRNumbers are the PRs Watchman itself merged on workbenchID
+// (merge items finished merged with a "PR #<n> into <base>" choice, not
+// found merged by someone else): the git learning source leaves them out
+// (WATCHMAN-03).
+func (db *DB) WatchmanMergedPRNumbers(workbenchID int64) (map[int64]bool, error) {
+	rows, err := db.Query(`SELECT choice FROM watchman_items
+		WHERE kind = 'merge' AND workbench_id = ? AND state = 'done' AND outcome = 'merged' AND rationale != ?`,
+		workbenchID, WatchmanMergedBySomeoneElse)
+	if err != nil {
+		return nil, fmt.Errorf("reading Watchman's merges on workbench %d: %w", workbenchID, err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var choice string
+		if err := rows.Scan(&choice); err != nil {
+			return nil, err
+		}
+		var n int64
+		if _, err := fmt.Sscanf(choice, "PR #%d into", &n); err == nil && n > 0 {
+			out[n] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// WatchmanLatestRound is the session's newest review round in any state (an
+// open one the owner started included); nil when it has none.
+func (db *DB) WatchmanLatestRound(projectID, sessionID int64) (*ReviewRound, error) {
+	return db.oneReviewRound(`SELECT `+reviewRoundCols+` FROM review_rounds
+		WHERE project_id = ? AND session_id = ? ORDER BY id DESC LIMIT 1`, projectID, sessionID)
+}
+
 func scanTargetRows(rows *sql.Rows) ([]Target, error) {
 	defer rows.Close()
 	var out []Target

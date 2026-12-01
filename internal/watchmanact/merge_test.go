@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 )
@@ -37,8 +38,13 @@ type fakeGH struct {
 	fetchErr  error
 	inUmb     bool   // the approved head is in origin/<umbrella>
 	local     string // refs/heads/<branch>
+	tree      string // <head>^{tree}; "" = t1
 	// queued: a merge GitHub only queues (the PR stays OPEN).
 	queued bool
+	// mergeThenErr: the merge happens (or the head moves to movedTo) and gh
+	// still exits non-zero.
+	mergeThenErr error
+	movedTo      string
 	// onList runs on each PR read (a hook for races).
 	onList func()
 }
@@ -77,6 +83,12 @@ func (f *fakeGH) called(prefix string) int {
 	return n
 }
 
+// fetch is TwinDeps.Fetch: recorded as a git fetch.
+func (f *fakeGH) fetch(ctx context.Context, dir string) error {
+	_, err := f.run(ctx, dir, "git", "fetch", "origin")
+	return err
+}
+
 func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
@@ -104,6 +116,14 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 		if f.mergeErr != nil {
 			return nil, f.mergeErr
 		}
+		if f.mergeThenErr != nil {
+			if f.movedTo != "" {
+				f.pr.HeadOID = f.movedTo
+			} else {
+				f.pr.State = "MERGED"
+			}
+			return nil, f.mergeThenErr
+		}
 		if !f.queued {
 			f.pr.State = "MERGED"
 		}
@@ -129,6 +149,11 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 			return nil, nil
 		}
 		return nil, exitCode(1)
+	case strings.HasPrefix(cmd, "git rev-parse") && strings.HasSuffix(cmd, "^{tree}"):
+		if f.tree == "" {
+			return []byte("t1\n"), nil
+		}
+		return []byte(f.tree + "\n"), nil
 	case strings.HasPrefix(cmd, "git rev-parse"):
 		return []byte(f.local + "\n"), nil
 	}
@@ -153,7 +178,7 @@ func newMergeEnv(t *testing.T) *mergeEnv {
 		// the real now (whole seconds, as stored) and only moves forward.
 		clock: time.Now().UTC().Truncate(time.Second)}
 	e.twin.d.Clock = e.now
-	e.twin.d.Run = e.gh.run
+	e.twin.d.Run, e.twin.d.Fetch = e.gh.run, e.gh.fetch
 	e.round = e.approvedRound(e.session, "h1")
 	e.itemID = e.queueMerge(e.session, e.target, e.round, "task/export", "h1")
 	return e
@@ -438,14 +463,21 @@ func TestMerge_MarksItemBeforeMergeCall(t *testing.T) {
 	if it := e.full(e.itemID); it.Error != mergeCalledMark {
 		t.Fatalf("error = %q, want the merge mark", it.Error)
 	}
-	// A head other than the approved one merged after the mark: not ours.
+	// Still queued on the same head: no second merge call.
+	e.advance(ciDefer)
+	e.run()
+	e.wantQueued(e.itemID, ciDefer)
+	if c := e.gh.mergeCalls(); len(c) != 1 {
+		t.Fatalf("merge calls = %q, want the one", c)
+	}
+	// GitHub's queue merges it: recorded as Watchman's merge.
 	e.gh.mu.Lock()
-	e.gh.pr.State, e.gh.pr.HeadOID = "MERGED", "h2"
+	e.gh.pr.State = "MERGED"
 	e.gh.mu.Unlock()
 	e.advance(ciDefer)
 	e.run()
-	if it := e.item(e.itemID); it.Rationale != mergedBySomeoneElse {
-		t.Fatalf("rationale = %q", it.Rationale)
+	if it := e.item(e.itemID); it.Outcome != OutcomeMerged || it.Rationale != "mc1" {
+		t.Fatalf("item = %+v", it)
 	}
 }
 
@@ -481,7 +513,7 @@ func noPRReview(t *testing.T) (*reviewEnv, *fakeGH, func(time.Duration)) {
 	e := newReviewEnv(t)
 	e.base = ""
 	gh := &fakeGH{def: "main", local: "h1"}
-	e.twin.d.Run = gh.run
+	e.twin.d.Run, e.twin.d.Fetch = gh.run, gh.fetch
 	var mu sync.Mutex
 	now := time.Now().UTC().Truncate(time.Second)
 	e.twin.d.Clock = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
@@ -730,6 +762,11 @@ func TestMerge_UmbrellaFinalOpensAndReadiesPR(t *testing.T) {
 	_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, other)
 	e.must(err)
 	e.gh.pr.IsDraft = true
+	e.run()
+	// Readied, then CI is read on a fresh pass before any merge.
+	e.wantQueued(e.itemID, ciDefer)
+	e.wantNoMerge()
+	e.advance(ciDefer)
 	e.run()
 	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
 	if e.gh.called("gh pr ready 7") != 1 || len(e.gh.mergeCalls()) != 1 {
@@ -1027,10 +1064,24 @@ func TestWATCHMAN01_MergeOnlyThroughGate(t *testing.T) {
 			}
 		})
 	}
+	t.Run("uncommitted changes in the reviewed tree", func(t *testing.T) {
+		e := newReviewEnv(t)
+		gh := &fakeGH{def: "main", pr: openPR("h1"), local: "h1", tree: "t-committed"}
+		e.twin.d.Run, e.twin.d.Fetch = gh.run, gh.fetch
+		itemID := e.queueReview()
+		e.run()
+		e.wantParkedReview(itemID, reasonUncommitted)
+		e.run()
+		var n int
+		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
+		if n != 0 || len(gh.mergeCalls()) != 0 {
+			t.Fatalf("%d merge items, merge calls %q", n, gh.mergeCalls())
+		}
+	})
 	t.Run("protected change", func(t *testing.T) {
 		e := newReviewEnv(t)
 		gh := &fakeGH{def: "main", pr: openPR("h1"), local: "h1"}
-		e.twin.d.Run = gh.run
+		e.twin.d.Run, e.twin.d.Fetch = gh.run, gh.fetch
 		e.place.Paths = []string{"docs/inventory/watchman.md"}
 		e.place.Diff = "diff --git a/docs/inventory/watchman.md b/docs/inventory/watchman.md\n@@ -1 +1 @@\n-a\n+b\n"
 		itemID := e.queueReview()
@@ -1053,4 +1104,285 @@ func (e *mergeEnv) lines() []string {
 		out = append(out, l.Text)
 	}
 	return out
+}
+
+// --- fix round 1 --------------------------------------------------------
+
+// An older PR of a reused branch, merged or closed at another head, is not
+// this item's: it is treated as no PR (wait, then open one).
+func TestMerge_HistoricalPRIsNotThisItems(t *testing.T) {
+	for _, state := range []string{"MERGED", "CLOSED"} {
+		t.Run(state, func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.board()
+			_, err := e.db.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, e.target)
+			e.must(err)
+			e.gh.pr.State, e.gh.pr.HeadOID = state, "h0"
+			e.run()
+			e.wantQueued(e.itemID, mergeDefer)
+			if s := e.targetStatus(e.target); s != "in_progress" {
+				t.Fatalf("leaf = %s, want untouched", s)
+			}
+			e.wantNoMerge()
+		})
+	}
+}
+
+// The umbrella goes into main only when no other leaf of the target is
+// left: one in review in another lane, a blocked one, or one waiting on an
+// ask each hold it.
+func TestMerge_UmbrellaWaitsForEveryLeaf(t *testing.T) {
+	for name, set := range map[string]func(e *mergeEnv, other int64){
+		"in review": func(e *mergeEnv, other int64) {
+			_, err := e.db.Exec(`UPDATE targets SET status = 'in_review', branch = 'task/other' WHERE id = ?`, other)
+			e.must(err)
+		},
+		"blocked": func(e *mergeEnv, other int64) {
+			_, err := e.db.Exec(`UPDATE targets SET status = 'blocked' WHERE id = ?`, other)
+			e.must(err)
+		},
+		"todo with an open ask": func(e *mergeEnv, other int64) {
+			e.must(e.db.WithTx(func(tx *sql.Tx) error {
+				_, _, err := e.db.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: e.wb, TargetID: sql.NullInt64{Int64: other, Valid: true},
+					Kind: "question", Title: "Which?", Payload: oneQuestion})
+				return err
+			}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			_, _, other := e.umbrellaSession()
+			set(e, other)
+			e.run()
+			wantOutcome(t, e.item(e.itemID), OutcomeDeferredToEnd)
+			if e.gh.called("gh pr") != 0 {
+				t.Fatalf("gh pr called: %q", e.gh.calls)
+			}
+		})
+	}
+}
+
+// Three fixes asked across three Approves of one branch (request → push →
+// superseded → new review → new item): the fourth parks.
+func TestMerge_FixCapAcrossItems(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	item := e.itemID
+	for i := 1; i <= maxFixRequests; i++ {
+		e.run()
+		if it := e.full(item); it.State != "waiting_fix" {
+			t.Fatalf("cycle %d: item = %s, want a fix request", i, it.State)
+		}
+		head := fmt.Sprintf("h%d", i+1)
+		e.gh.mu.Lock()
+		e.gh.pr.HeadOID = head // the agent pushes a fix that still conflicts
+		e.gh.mu.Unlock()
+		e.advance(mergeDefer)
+		e.run()
+		wantOutcome(t, e.item(item), OutcomeSuperseded)
+		e.round = e.approvedRound(e.session, head) // the new review approves it
+		item = e.queueMerge(e.session, e.target, e.round, "task/export", head)
+	}
+	e.run()
+	it := e.item(item)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != fixParkPrefix+conflictLine("main") || len(e.lines()) != maxFixRequests {
+		t.Fatalf("park = %q, %d lines", it.ParkReason, len(e.lines()))
+	}
+}
+
+func TestMerge_RetargetedPRParks(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.BaseRef = "feature/y"
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != "the PR targets feature/y, not main" {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	e.wantNoMerge()
+}
+
+// A moved head is checked before anything else: a draft is neither readied
+// nor waited on.
+func TestMerge_DraftWithMovedHeadSuperseded(t *testing.T) {
+	for _, umbrella := range []bool{false, true} {
+		e := newMergeEnv(t)
+		if umbrella {
+			_, _, other := e.umbrellaSession()
+			_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, other)
+			e.must(err)
+		}
+		e.gh.pr.IsDraft, e.gh.pr.HeadOID = true, "h2"
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+		if e.gh.called("gh pr ready") != 0 {
+			t.Fatalf("umbrella=%v: readied a PR whose head moved", umbrella)
+		}
+	}
+}
+
+// Commits after the Approve on a task branch: a new review, never a request
+// to merge unreviewed commits into the umbrella.
+func TestMerge_TaskBranchNewerTipSupersedes(t *testing.T) {
+	e := newMergeEnv(t)
+	e.umbrella()
+	e.gh.local = "h2"
+	e.advance(mergeGrace)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	if l := e.lines(); len(l) != 0 {
+		t.Fatalf("lines = %q", l)
+	}
+}
+
+func TestMerge_FixRequestCannotTypeParks(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.port.mu.Lock()
+	e.port.outcome = askanswer.DeliverNoPasteMode
+	e.port.mu.Unlock()
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != fixParkPrefix+conflictLine("main") {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+}
+
+// The leaves cannot be read after the merge: nothing is written, the item
+// is tried again and the next pass writes the outcome and the moves together.
+func TestMerge_LeafReadErrorRetriesWithMoves(t *testing.T) {
+	e := newMergeEnv(t)
+	_, err := e.db.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, e.target)
+	e.must(err)
+	_, err = e.db.Exec(`ALTER TABLE workbench_board_columns RENAME TO wbc_gone`)
+	e.must(err)
+	e.run()
+	if it := e.full(e.itemID); it.State != "queued" || it.Attempts != 1 {
+		t.Fatalf("item = %s attempts %d, want queued for another try", it.State, it.Attempts)
+	}
+	if s := e.targetStatus(e.target); s != "in_progress" {
+		t.Fatalf("leaf = %s", s)
+	}
+	_, err = e.db.Exec(`ALTER TABLE wbc_gone RENAME TO workbench_board_columns`)
+	e.must(err)
+	e.advance(mergeRetry)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Rationale != "mc1" || e.targetStatus(e.target) != "done" || len(e.gh.mergeCalls()) != 1 {
+		t.Fatalf("item %+v, leaf %s, merges %q", it, e.targetStatus(e.target), e.gh.mergeCalls())
+	}
+}
+
+// gh pr merge exits non-zero: the PR is read again before parking.
+func TestMerge_MergeErrorReadsThePRAgain(t *testing.T) {
+	t.Run("merged after all", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.gh.mergeThenErr = errors.New("timeout")
+		e.run()
+		it := e.item(e.itemID)
+		wantOutcome(t, it, OutcomeMerged)
+		if it.Rationale != "mc1" {
+			t.Fatalf("rationale = %q", it.Rationale)
+		}
+	})
+	t.Run("head moved", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.gh.mergeThenErr, e.gh.movedTo = errors.New("head branch was modified"), "h2"
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	})
+}
+
+func TestMerge_LongWaitsAreCapped(t *testing.T) {
+	for name, c := range map[string]struct {
+		set    func(e *mergeEnv)
+		reason string
+	}{
+		"pending CI": {func(e *mergeEnv) {
+			e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "IN_PROGRESS"}}
+		}, reasonNoCI},
+		"draft": {func(e *mergeEnv) { e.gh.pr.IsDraft = true }, reasonPROpenFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			c.set(e)
+			e.run()
+			e.advance(mergeWaitMax)
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != c.reason {
+				t.Fatalf("park reason = %q", it.ParkReason)
+			}
+			e.wantNoMerge()
+		})
+	}
+}
+
+// A round the owner opened on the session after the Approve, even unsent,
+// supersedes the merge.
+func TestMerge_OwnerNewerOpenRoundSupersedes(t *testing.T) {
+	e := newMergeEnv(t)
+	_, err := e.db.CreateReviewRound(db.ReviewRound{ProjectID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
+		Source: db.ReviewSourceFolder, FolderRoot: "/tmp/acme", BaseSHA: "b1", BaseLabel: "main", TreeSHA: "t1", HeadSHA: "h1"})
+	e.must(err)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	e.wantNoMerge()
+}
+
+// The umbrella's final item (ref target, queued by the drive step) opens the
+// umbrella's PR into the default branch and merges it.
+func TestMerge_TargetItemOpensPR(t *testing.T) {
+	e := newMergeEnv(t)
+	_, err := e.db.Exec(`DELETE FROM watchman_items WHERE id = ?`, e.itemID)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE targets SET branch = 'feature/x' WHERE id = ?`, e.target)
+	e.must(err)
+	child := db.SeedTestWorkbenchTarget(e.t, e.db, e.wb, sql.NullInt64{Int64: e.target, Valid: true}, "done one")
+	_, err = e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, child)
+	e.must(err)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	var id int64
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		id, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target,
+			RefKind: "target", RefID: e.target, ApprovedHead: "h1", CreatedAt: e.now()})
+		return err
+	}))
+	e.gh.pr = nil
+	e.advance(mergeGrace)
+	e.run()
+	if e.gh.called("gh pr create --head feature/x --base main --fill") != 1 {
+		t.Fatalf("calls = %q", e.gh.calls)
+	}
+	e.advance(ciDefer)
+	e.run()
+	it := e.item(id)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Choice != "PR #7 into main" {
+		t.Fatalf("choice = %q", it.Choice)
+	}
+}
+
+func TestTwin_ReviewCodeUncommittedParks(t *testing.T) {
+	e := newReviewEnv(t)
+	run := e.twin.d.Run
+	e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		if name == "git" && strings.HasSuffix(args[len(args)-1], "^{tree}") {
+			return []byte("t-committed\n"), nil // the work tree has more than the head
+		}
+		return run(ctx, dir, name, args...)
+	}
+	itemID := e.queueReview()
+	e.run()
+	e.wantParkedReview(itemID, reasonUncommitted)
+	var n int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
+	if n != 0 {
+		t.Fatalf("%d merge items queued", n)
+	}
 }

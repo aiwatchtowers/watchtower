@@ -72,6 +72,7 @@ const reviewWait = time.Minute
 // Copy: reasonNoHead is the plan's; the rest is the builder's.
 const (
 	reasonNoHead           = "the review round has no head — the owner merges it"
+	reasonUncommitted      = "the reviewed tree has uncommitted changes — the owner merges it"
 	reasonPRBaseUnknown    = "the PR base could not be read — the owner decides the merge target"
 	reasonDiffUnchecked    = "the diff is too large to check for protected changes — the owner reviews it"
 	reasonRoundCap         = "Watchman sent 3 review rounds on this session without an approval"
@@ -479,7 +480,8 @@ func reviewSituation(summary string, place ReviewPlace) string {
 
 // approveRound approves the round unless Go parks it: a change to a
 // behavior contract or a guard test, a diff too large to check, a PR whose
-// base is unknown, or a round with no head (nothing to merge against). Every
+// base is unknown, a round with no head (nothing to merge against), or a
+// head whose tree is not the reviewed one (uncommitted changes). Every
 // park and the Approve itself wait until the place is checked again
 // (placeStill): a tree that moved is reviewed again, never parked on what it
 // no longer is. The Approve queues the round's merge item in its own
@@ -496,6 +498,18 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 	}
 	if park == "" && strings.TrimSpace(round.HeadSHA) == "" {
 		park, why = reasonNoHead, reasonNoHead
+	}
+	if park == "" {
+		// The merge step merges the head, so the head must be what was
+		// reviewed: a tree with uncommitted changes is not its head's.
+		same, err := j.headIsTree(ctx, round)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if !same {
+			park, why = reasonUncommitted, reasonUncommitted
+		}
 	}
 	if park != "" {
 		log.Printf("watchman twin: item %d: %s", j.it.ID, why)
@@ -526,6 +540,16 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		return j.finishTx(tx, o)
 	})
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
+}
+
+// headIsTree reports whether round's head commit has exactly the tree the
+// round reviewed (git, in the round's folder).
+func (j *job) headIsTree(ctx context.Context, round *db.ReviewRound) (bool, error) {
+	out, err := j.t.d.Run(ctx, round.FolderRoot, "git", "rev-parse", "--verify", "--quiet", round.HeadSHA+"^{tree}")
+	if err != nil {
+		return false, fmt.Errorf("reading the tree of %s: %w", round.HeadSHA, err)
+	}
+	return strings.TrimSpace(string(out)) == round.TreeSHA, nil
 }
 
 // parkReview parks a review decided on round at place, on what the twin

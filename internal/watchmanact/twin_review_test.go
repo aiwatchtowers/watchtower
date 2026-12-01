@@ -61,8 +61,14 @@ func newReviewEnv(t *testing.T) *reviewEnv {
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
 		return reviewDecision(ReviewApprove), nil
 	}
-	// An Approve queues a merge item: its gh and git never run for real here.
+	// The head's tree is the reviewed tree; anything else (an Approve's merge
+	// item's gh and git) never runs for real here.
 	e.twin.d.Run = func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+		if name == "git" && len(args) > 0 && args[0] == "rev-parse" && strings.HasSuffix(args[len(args)-1], "^{tree}") {
+			e.baseMu.Lock()
+			defer e.baseMu.Unlock()
+			return []byte(e.place.Round.TreeSHA + "\n"), nil
+		}
 		return nil, fmt.Errorf("no %s %v in review tests", name, args)
 	}
 	return e

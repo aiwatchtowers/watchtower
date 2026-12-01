@@ -354,7 +354,8 @@ func isTestPath(p string) bool {
 
 // gitMerges turns the cached merged PRs of the workbench's home folder (the
 // repository the git source reads) into finish precedents; a branch ref whose
-// PR is also cached under its number counts once.
+// PR is also cached under its number counts once. A PR Watchman's merge step
+// merged itself is not the owner's decision and is left out (WATCHMAN-03).
 func gitMerges(ctx context.Context, d *db.DB, workbenchID int64) ([]gitItem, error) {
 	home, err := d.HomeFolderID(ctx, workbenchID)
 	if errors.Is(err, db.ErrWorkbenchNotFound) {
@@ -367,10 +368,14 @@ func gitMerges(ctx context.Context, d *db.DB, workbenchID int64) ([]gitItem, err
 	if err != nil {
 		return nil, fmt.Errorf("watchman git source: %w", err)
 	}
+	byWatchman, err := d.WatchmanMergedPRNumbers(workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("watchman git source: %w", err)
+	}
 	seen := map[string]bool{}
 	var items []gitItem
 	for ref, st := range states {
-		if st.MergedAt == "" {
+		if st.MergedAt == "" || (st.PRNumber.Valid && byWatchman[st.PRNumber.Int64]) {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339, st.MergedAt)

@@ -145,3 +145,76 @@ func TestWatchmanDoneLeavesInColumn(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, int(a), got[0].ID)
 }
+
+func TestWatchmanUnfinishedLeaves(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "root")
+	ids := map[string]int64{}
+	for _, st := range []string{"todo", "blocked", "in_review", "done", "dismissed"} {
+		ids[st] = SeedTestWorkbenchTarget(t, d, wb, nullInt(root), st)
+		setTargetStatusRaw(t, d, ids[st], st)
+	}
+	got, err := d.WatchmanUnfinishedLeaves(root)
+	require.NoError(t, err)
+	var gotIDs []int64
+	for _, l := range got {
+		gotIDs = append(gotIDs, int64(l.ID))
+	}
+	assert.ElementsMatch(t, []int64{ids["todo"], ids["blocked"], ids["in_review"]}, gotIDs)
+}
+
+func TestWatchmanBranchFixRequests_SinceLastMerge(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	add := func(ref int64, branch, outcome string, fixes int) {
+		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, question, fix_requests, created_at)
+			VALUES (?, 'merge', 'round', ?, 'done', ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, ref, outcome, branch, fixes)
+		require.NoError(t, err)
+	}
+	add(1, "task/a", "superseded", 2)
+	add(2, "task/a", "merged", 0) // the branch merged: older requests no longer count
+	add(3, "task/a", "superseded", 1)
+	add(4, "task/a", "superseded", 1)
+	add(5, "task/b", "superseded", 2)
+	n, err := d.WatchmanBranchFixRequests(wb, "task/a")
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+}
+
+func TestWatchmanMergedPRNumbers_OnlyWatchmansOwn(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	for i, row := range []struct{ outcome, choice, rationale string }{
+		{"merged", "PR #5 into main", "abc"},
+		{"merged", "PR #6 into main", WatchmanMergedBySomeoneElse},
+		{"merged", "task/a into feature/x", ""},
+		{"parked", "", ""},
+	} {
+		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, created_at)
+			VALUES (?, 'merge', 'round', ?, 'done', ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, i+1, row.outcome, row.choice, row.rationale)
+		require.NoError(t, err)
+	}
+	got, err := d.WatchmanMergedPRNumbers(wb)
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]bool{5: true}, got)
+}
+
+func TestWatchmanLatestRound_AnyState(t *testing.T) {
+	d := openTestDB(t)
+	pid, sid := seedReviewSession(t, d)
+	got, err := d.WatchmanLatestRound(pid, sid)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+	sent, err := d.CreateReviewRound(ReviewRound{ProjectID: pid, SessionID: nullInt(sid), FolderRoot: "/tmp/acme", TreeSHA: "t1"})
+	require.NoError(t, err)
+	ok, err := d.ApproveReviewRound(pid, sent, false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	open, err := d.CreateReviewRound(ReviewRound{ProjectID: pid, SessionID: nullInt(sid), FolderRoot: "/tmp/acme", TreeSHA: "t2"})
+	require.NoError(t, err)
+	got, err = d.WatchmanLatestRound(pid, sid)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, open, got.ID)
+}
