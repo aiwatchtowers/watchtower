@@ -165,6 +165,8 @@ public struct ChatFeedView: View {
                 plainScroll(rows)
             }
         }
+        .modifier(ChatFeedBlankProbe(conversationID: context.follow?.conversationID, firstMessageID: messages.first?.id,
+                                     messageCount: messages.count, follows: context.follow != nil))
         .modifier(ChatFeedQuoteSupport(onQuote: context.rowActions.quote))
         .accessibilityIdentifier("chat.feed")
     }
@@ -252,7 +254,7 @@ public struct ChatFeedRows: View {
             if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
                 heading
             }
-            rowView(row).id(row.id)
+            rowView(row).id(row.id).chatFeedRowFrame()
             if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
                let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
                 ApproveAllRow(turnID: turn, approveAll: approveAll)
