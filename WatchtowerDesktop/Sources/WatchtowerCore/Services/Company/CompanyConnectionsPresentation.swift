@@ -111,12 +111,15 @@ package struct CompanyCard: Equatable, Sendable, Identifiable {
         case connectRest, connectAll
         /// Runs the changed vendors' logins in a chain (§3.2).
         case relogin([CompanyVendor])
+        /// Opens the company's Invite page (#2184): on every stored card, last.
+        case invite
 
         package var title: String {
             switch self {
             case .connectRest: "Connect the rest"
             case .connectAll: "Connect all"
             case .relogin: RowStatus.Action.relogin.title
+            case .invite: "Invite colleagues"
             }
         }
 
@@ -462,6 +465,7 @@ package enum CompanyConnectionsPresentation {
         var actions: [CompanyCard.Action] = []
         if !changed.isEmpty { actions.append(.relogin(changed)) }
         if !missing.isEmpty { actions.append(nothingYet ? .connectAll : .connectRest) }
+        actions.append(.invite)
         return CompanyCard(slug: company.slug, name: company.name, managed: company.forced, line: line,
                            missingLine: missingLine, problemLine: problemLine, actions: actions)
     }

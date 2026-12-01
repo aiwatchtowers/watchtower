@@ -79,7 +79,7 @@ struct OnboardingConnectStepView: View {
         case .google: .google
         case .jira: .jira
         case .linear: .linear
-        case .email, .calendar, .quickConnections, .companySetup: nil
+        case .email, .calendar, .quickConnections, .companySetup, .companyInvite: nil
         }
     }
 
