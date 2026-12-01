@@ -80,7 +80,7 @@ const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,crea
 // nil, nil.
 func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, error) {
 	for _, state := range []string{"open", "all"} {
-		out, err := run(ctx, dir, "gh", "pr", "list", "--head", branch, "--state", state, "--limit", "10", "--json", prFields)
+		out, err := run(ctx, dir, "gh", "pr", "list", "--head", branch, "--state", state, "--limit", "100", "--json", prFields)
 		if err != nil {
 			return nil, fmt.Errorf("reading the PR of %s: %w", branch, err)
 		}
@@ -94,7 +94,8 @@ func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, erro
 			if c.IsCrossRepository {
 				continue
 			}
-			if raw == nil || c.CreatedAt > raw.CreatedAt {
+			if raw == nil || (c.State == "OPEN" && raw.State != "OPEN") ||
+				((c.State == "OPEN") == (raw.State == "OPEN") && c.CreatedAt > raw.CreatedAt) {
 				raw = c
 			}
 		}
@@ -131,9 +132,9 @@ func latestChecks(rollup []rollupEntry) []Check {
 			continue
 		}
 		key := e.WorkflowName + "\x00" + e.Name
-		ts := e.StartedAt
+		ts := zeroTime(e.StartedAt)
 		if ts == "" {
-			ts = e.CompletedAt
+			ts = zeroTime(e.CompletedAt)
 		}
 		i, ok := seen[key]
 		if !ok {
@@ -246,4 +247,12 @@ func DefaultBranch(ctx context.Context, run RunFunc, dir string) (string, error)
 		return "", errors.New("gh answered something that is not a branch name")
 	}
 	return def, nil
+}
+
+// zeroTime maps gh's serialised unset timestamp to "".
+func zeroTime(ts string) string {
+	if strings.HasPrefix(ts, "0001-01-01") {
+		return ""
+	}
+	return ts
 }
