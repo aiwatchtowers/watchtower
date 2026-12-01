@@ -162,7 +162,7 @@ final class ChatSendRecoveryTests: XCTestCase {
     private func queuedSendGoing(_ center: ChatsCenter, text: String) async throws -> ChatComposerModel {
         center.setGate(ChatsGateModel(ChatFixture.inputs()))
         let (conversation, composer) = center.conversation(ChatRoute(id: 7))
-        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "pending", createdAt: ChatFixture.now)
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "partial", createdAt: ChatFixture.now)
         conversation.store.apply(.snapshot(ChatFeed(
             conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
             messages: [pending]

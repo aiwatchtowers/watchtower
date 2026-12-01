@@ -29,7 +29,7 @@ final class ChatComposerQueueTests: XCTestCase {
     /// A turn runs (started by `owner`'s device: the lease names it).
     private func startTurn(_ reply: Int64 = 4, owner: String = "desktop") {
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(
-            messages: [Self.owner, ChatUIFixtures.message(reply, status: ChatMessageStatus.pending)],
+            messages: [Self.owner, ChatUIFixtures.message(reply, status: ChatMessageStatus.partial)],
             lease: ChatFeed.Lease(owner: owner, turnID: "t\(reply)")
         )))
         XCTAssertTrue(conversation.isTurnRunning)
@@ -43,18 +43,11 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertFalse(conversation.isTurnRunning)
     }
 
-    /// The running turn ends through the events a live feed sends: the reply's final upsert and the lease-clearing
-    /// conversation update, in either order.
-    private func endTurnByEvents(_ reply: Int64 = 4, status: String = ChatMessageStatus.complete, leaseFirst: Bool) {
-        let unleased = ChatUIFixtures.feed(messages: []).conversation
-        let final = ChatUIFixtures.message(reply, text: "Done.", status: status)
-        if leaseFirst {
-            conversation.store.apply(.conversation(unleased))
-            conversation.store.apply(.messageUpsert(final))
-        } else {
-            conversation.store.apply(.messageUpsert(final))
-            conversation.store.apply(.conversation(unleased))
-        }
+    /// The running turn ends through the events a live feed sends, in the engine's order (`chatengine`
+    /// `Subscription.update`): the reply's final upsert, then the lease-clearing conversation update.
+    private func endTurnByEvents(_ reply: Int64 = 4, status: String = ChatMessageStatus.complete) {
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(reply, text: "Done.", status: status)))
+        conversation.store.apply(.conversation(ChatUIFixtures.feed(messages: []).conversation))
         XCTAssertFalse(conversation.isTurnRunning)
     }
 
@@ -205,24 +198,35 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(request?.text, quoted)
     }
 
+    // MARK: - The engine's statuses (a live reply is `partial` under the lease)
+
+    func testTheQueueFormsBehindTheLivePartialReply() async {
+        startTurn()
+        await queue("Next")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(4, text: "Streaming", status: ChatMessageStatus.partial)))
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty)
+        client.respond { _ in Self.started(6) }
+        endTurnByEvents()
+        await until(composer.queued.isEmpty, "sent after the live reply completed")
+        XCTAssertEqual(turnRequests().map(\.text), ["Next"])
+    }
+
     // MARK: - The turn's end, however the feed shows it
 
-    func testTurnEndThroughLiveEventsInEitherOrderSendsTheQueue() async {
-        for leaseFirst in [true, false] {
-            try? await setUp()
-            startTurn()
-            await queue("Next")
-            client.respond { _ in Self.started(6) }
-            endTurnByEvents(leaseFirst: leaseFirst)
-            await until(composer.queued.isEmpty, "lease first: \(leaseFirst)")
-            XCTAssertEqual(turnRequests().map(\.text), ["Next"])
-        }
+    func testTurnEndThroughLiveEventsSendsTheQueue() async {
+        startTurn()
+        await queue("Next")
+        client.respond { _ in Self.started(6) }
+        endTurnByEvents()
+        await until(composer.queued.isEmpty, "sent")
+        XCTAssertEqual(turnRequests().map(\.text), ["Next"])
     }
 
     func testFailedTurnThroughLiveEventsPutsTheQueueBack() async {
         startTurn()
         await queue("Next")
-        endTurnByEvents(status: ChatMessageStatus.error, leaseFirst: false)
+        endTurnByEvents(status: ChatMessageStatus.error)
         await settle()
         XCTAssertTrue(turnRequests().isEmpty)
         XCTAssertEqual(composer.draft, "Next")
@@ -232,7 +236,7 @@ final class ChatComposerQueueTests: XCTestCase {
     func testAStreamingUpsertSendsNothing() async {
         startTurn()
         await queue("Next")
-        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(4, text: "Half an answer", status: ChatMessageStatus.pending)))
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(4, text: "Half an answer", status: ChatMessageStatus.partial)))
         await settle()
         XCTAssertTrue(client.ops.isEmpty)
         XCTAssertEqual(composer.queued.count, 1)
@@ -269,7 +273,7 @@ final class ChatComposerQueueTests: XCTestCase {
         client.respond { _ in Self.started(8) }
         endTurn()
         await until(composer.queued.count == 1, "first applied")
-        endTurnByEvents(6, leaseFirst: true)
+        endTurnByEvents(6)
         await until(composer.queued.isEmpty, "second sent")
         XCTAssertEqual(turnRequests().map(\.text), ["First", "Second"])
     }
@@ -469,7 +473,7 @@ final class ChatComposerQueueTests: XCTestCase {
         composer.hold = "Waiting for your Mac"
         endTurn()
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
-            Self.owner, ChatUIFixtures.message(4, text: "Done."), ChatUIFixtures.message(6, status: ChatMessageStatus.pending)
+            Self.owner, ChatUIFixtures.message(4, text: "Done."), ChatUIFixtures.message(6, status: ChatMessageStatus.partial)
         ], lease: ChatFeed.Lease(owner: "phone", turnID: "t6"))))
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
             Self.owner, ChatUIFixtures.message(4, text: "Done."), ChatUIFixtures.message(6, status: ChatMessageStatus.error)

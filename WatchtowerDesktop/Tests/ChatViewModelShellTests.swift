@@ -238,7 +238,7 @@ final class ChatViewModelShellTests: XCTestCase {
             return nil
         }
         vm.select(conversationID: 4)
-        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "pending", createdAt: Date())
+        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "partial", createdAt: Date())
         vm.conversation.store.apply(.snapshot(ChatFeed(
             conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
             messages: [reply]
@@ -260,7 +260,7 @@ final class ChatViewModelShellTests: XCTestCase {
     /// kept draft under its key, so Send there is answered with the first turn if the engine took it.
     func testAnUnansweredQueuedSendKeepsItsKeyInTheLeftChatsDraft() async {
         vm.select(conversationID: 4)
-        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "pending", createdAt: Date())
+        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "partial", createdAt: Date())
         vm.conversation.store.apply(.snapshot(ChatFeed(
             conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
             messages: [reply]

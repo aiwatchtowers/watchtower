@@ -181,7 +181,7 @@ final class ChatSendTests: XCTestCase {
         var uploaded: [ChatAttachmentUploadPayload] = []
         let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
         let (conversation, composer) = screen(center, ChatRoute(id: 7))
-        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "pending", createdAt: ChatFixture.now)
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "partial", createdAt: ChatFixture.now)
         conversation.store.apply(.snapshot(ChatFeed(
             conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
             messages: [pending]
@@ -218,7 +218,7 @@ final class ChatSendTests: XCTestCase {
     func testAFilesOnlyQueuedMessageCarriesItsFilesAndRemovingItDropsThem() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let (conversation, composer) = screen(center, ChatRoute(id: 7))
-        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "pending", createdAt: ChatFixture.now)
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "partial", createdAt: ChatFixture.now)
         conversation.store.apply(.snapshot(ChatFeed(
             conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
             messages: [pending]

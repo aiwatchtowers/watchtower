@@ -321,10 +321,15 @@ public final class ChatComposerModel {
         checkQueue()
     }
 
-    /// The reply of the turn running now: the pending one, else the next reply after the newest one in the feed.
+    /// The reply of the turn running now. The engine writes a running turn's reply as `partial` in the transaction
+    /// that takes the lease, so under the lease the newest reply that is not final is the live one; else the next
+    /// reply after the newest one in the feed.
     private func runningReply() -> ReplyWait {
         let last = conversation.messages.last { $0.role == "assistant" }
-        if let last, last.status == ChatMessageStatus.pending { return ReplyWait(replyID: last.id, after: 0) }
+        if let last, last.status != ChatMessageStatus.complete, last.status != ChatMessageStatus.error,
+           conversation.feed?.conversation.lease != nil || last.status == ChatMessageStatus.pending {
+            return ReplyWait(replyID: last.id, after: 0)
+        }
         return ReplyWait(replyID: nil, after: last?.id ?? 0)
     }
 
