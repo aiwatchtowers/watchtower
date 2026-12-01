@@ -297,9 +297,26 @@ final class JiraConnectionDetailTests: XCTestCase {
         await appState.validateJiraDrillIn()
         XCTAssertNil(appState.jiraDrillIn, "a purged board's profile is not restored")
 
+        // A purge keeps the account id: its status turns "purged" and its boards go.
         try await manager.dbPool.write { db in
             try db.execute(sql: "INSERT INTO jira_boards (account_id, id, name) VALUES (1, 7, 'Board 7')")
         }
+        appState.jiraDrillIn = .board(board)
+        let keyBefore = appState.jiraDrillInCheckKey
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "UPDATE jira_accounts SET status = 'purged' WHERE id = 1")
+            try db.execute(sql: "DELETE FROM jira_boards")
+        }
+        await vm.refreshAsync()
+        XCTAssertNotEqual(appState.jiraDrillInCheckKey, keyBefore, "a purge re-runs the check")
+        await appState.validateJiraDrillIn()
+        XCTAssertNil(appState.jiraDrillIn, "a purged site's board profile closes")
+
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "UPDATE jira_accounts SET status = 'ok' WHERE id = 1")
+            try db.execute(sql: "INSERT INTO jira_boards (account_id, id, name) VALUES (1, 7, 'Board 7')")
+        }
+        await vm.refreshAsync()
         appState.jiraDrillIn = .board(board)
         try await manager.dbPool.write { db in try db.execute(sql: "DELETE FROM jira_accounts") }
         await vm.refreshAsync()

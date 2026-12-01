@@ -51,7 +51,7 @@ struct JiraConnectionDetail: View {
         }
         .detailBackground()
         // A profile restored here, or kept while the sites change, must still exist.
-        .task(id: appState.jiraAccountsViewModel?.accounts.map(\.id)) { await appState.validateJiraDrillIn() }
+        .task(id: appState.jiraDrillInCheckKey) { await appState.validateJiraDrillIn() }
         .sheet(isPresented: Binding(
             get: { appState.atlassianToken.isPresented },
             set: { if !$0 { appState.atlassianToken.close() } }

@@ -34,13 +34,20 @@ extension AppState {
         }
     }
 
+    /// When the Jira detail re-runs `validateJiraDrillIn`: a site added or
+    /// removed, or one whose status changes — a purge keeps the id, turns
+    /// the status to "purged" and deletes its boards.
+    var jiraDrillInCheckKey: [String] {
+        jiraAccountsViewModel?.accounts.map { "\($0.id):\($0.status)" } ?? []
+    }
+
     /// A board profile restored on Jira's detail (the tab shown again) or
     /// kept while the sites change: closed when its site is gone or its row
     /// is no longer in the database. A failed read keeps it (unknown is not
     /// gone); the profile reads its own row.
     func validateJiraDrillIn() async {
         guard case .board(let board) = jiraDrillIn else { return }
-        var present = jiraAccountsViewModel?.accounts.contains { Int64($0.id) == board.accountID } ?? false
+        var present = jiraAccountsViewModel?.accounts.contains { Int64($0.id) == board.accountID && !$0.isGone } ?? false
         if present, let pool = databaseManager?.dbPool {
             let query = JiraBoard.filter(Column("account_id") == board.accountID && Column("id") == board.id)
             present = (try? await pool.read { db in try query.fetchCount(db) > 0 }) ?? true
