@@ -7,7 +7,9 @@ import GRDB
 /// `agent_turns`' `since`, read as Go's `db.TerminalAgentCwd` reads it. Go's
 /// workbench hooks write all three; the Desktop only reads them, in a query
 /// of its own (`TerminalSessionQueries.fetchAgentCwds`), so a database
-/// without the columns still loads every session.
+/// without the columns still loads every session. A workbench `shell` row
+/// has no hook: its cwd is the folder the app started it in (`folder_path`,
+/// board #1189), marked `isShell`.
 package struct SessionAgentCwd: Decodable, FetchableRecord, Equatable, Sendable {
     package var sessionID: Int64
     /// Absolute; nil = unknown.
@@ -17,12 +19,15 @@ package struct SessionAgentCwd: Decodable, FetchableRecord, Equatable, Sendable 
     /// The run mark's stamp (`agent_turns.since`, same layout); nil when the
     /// row has no run mark or `agent_turns` is not JSON.
     package var runStart: String?
+    /// A workbench shell's start folder rather than a hook's report.
+    package var isShell: Bool
 
-    package init(sessionID: Int64, path: String?, at: String?, runStart: String? = nil) {
+    package init(sessionID: Int64, path: String?, at: String?, runStart: String? = nil, isShell: Bool = false) {
         self.sessionID = sessionID
         self.path = path
         self.at = at
         self.runStart = runStart
+        self.isShell = isShell
     }
 
     package enum CodingKeys: String, CodingKey {
@@ -30,6 +35,7 @@ package struct SessionAgentCwd: Decodable, FetchableRecord, Equatable, Sendable 
         case path = "agent_cwd"
         case at = "agent_cwd_at"
         case runStart = "run_start"
+        case isShell = "is_shell"
     }
 }
 
@@ -60,10 +66,11 @@ package enum SessionPlace: Equatable, Sendable {
     /// boundary: a cwd stamped at the run start or later belongs to the run.
     /// Fail closed where Go would not block: a live row without a readable
     /// run start or cwd stamp is not trusted. A row that is not live keeps
-    /// its last recorded cwd.
+    /// its last recorded cwd. A shell's start folder is trusted as is: no
+    /// hook reports it and no run judges it (board #1189).
     package static func trustedCwd(row: SessionAgentCwd?, live: Bool) -> String? {
         guard let row, let path = row.path, !path.isEmpty else { return nil }
-        guard live else { return path }
+        guard live, !row.isShell else { return path }
         guard let runStart = row.runStart.flatMap(SessionAgentStatus.parseStamp),
               let at = row.at.flatMap(SessionAgentStatus.parseStamp), at >= runStart else {
             return nil

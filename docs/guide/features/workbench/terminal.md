@@ -10,6 +10,8 @@ An agent session's terminal belongs to the agent. To look at its worktree yourse
 
 A terminal opens where the work is. The top **New Terminal** entry and ⇧⌘T use the session in focus (else the first one on screen) and open in the folder it works in, its own worktree included. With no session on screen, the terminal opens in the root of the bench folder ⌘T would use. If the session's worktree is gone, it opens in the bench folder's root.
 
+A terminal opened in a worktree works in that worktree: ⌘-click a file path it prints and the file opens from the worktree, not from the bench folder's main checkout.
+
 It is named after your shell and the folder, such as **zsh — acme**. It is a shell, not an agent: it has no target, no AI title, no Workchat, no **Report** and no **Review**. Its caption reads only **Running** or **Not running**, and ⌃` does nothing in it.
 
 It lives as long as a session does. Updating Watchtower or **Keep Sessions and Quit** leaves it running. The iPhone does not list terminals.
@@ -44,7 +46,6 @@ action: nav:projects
 - **It opened in the home folder and the panel says the folder left the bench.** The **in <folder>** entry named a folder removed from the bench since.
 - **It does not start and its pane reads "The folder <path> no longer exists."** The bench folder itself was removed or moved, so there is nowhere to open it. Put the folder back or delete the terminal.
 - **A terminal's strip has no Report or Review.** A terminal has no Workchat, report or branch of its own; reports and Branch review are for agent sessions. With no agent on the bench, the title row's **Session** tab shows the terminal.
-- **Known limit: in a terminal opened in an agent's worktree, ⌘-clicked file paths open in the bench folder's main checkout.** The file there may differ from the worktree's. Open it from the agent's own pane instead.
 
 ## Related
 

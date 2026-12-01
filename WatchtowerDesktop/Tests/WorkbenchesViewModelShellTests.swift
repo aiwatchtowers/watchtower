@@ -22,6 +22,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
     private var transports: [FakeSessionHostTransport] = []
     private var center: TerminalCenter!
     private var runner: ScriptedSessionStartRunner!
+    private var folderStatus: FolderStatusRunner!
     private var vm: WorkbenchesViewModel!
     private var projectID: Int64 = 0
     private var home: Int64 = 0
@@ -62,7 +63,8 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
                 """, arguments: [bench, sitePath])
             return (bench, home, db.lastInsertedRowID)
         }
-        runner = ScriptedSessionStartRunner(pool: pool)
+        folderStatus = FolderStatusRunner(workbenchID: projectID)
+        runner = ScriptedSessionStartRunner(pool: pool, base: folderStatus)
         vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults, terminalCenter: center)
         vm.now = { Date(timeIntervalSince1970: 1_760_000_000) }
         vm.goSessionStart = GoSessionStartWait(poll: .milliseconds(1), deadline: .seconds(5)) { [weak self] _ in
@@ -360,6 +362,96 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let third = try XCTUnwrap(all.last)
         XCTAssertEqual(third.folderPath, sitePath, "the focused second shell, not the first on screen")
         XCTAssertEqual(third.workbenchFolderID, site)
+    }
+
+    // MARK: - The shell's place (board #1189)
+
+    /// Answers `workbench git status --folder F` as Go does for a linked
+    /// worktree under `.claude/worktrees/`; every other call reads empty,
+    /// as with no base runner.
+    final class FolderStatusRunner: CLIRunnerProtocol, @unchecked Sendable {
+        private let lock = NSLock()
+        private var folders: [String] = []
+        let workbenchID: Int64
+
+        init(workbenchID: Int64) { self.workbenchID = workbenchID }
+
+        /// The folders `--folder` reads asked for, in order.
+        var folderReads: [String] { lock.withLock { folders } }
+
+        func run(args: [String]) async throws -> Data {
+            guard let folder = args.firstIndex(of: "--folder").map({ args[$0 + 1] }) else { return Data() }
+            lock.withLock { folders.append(folder) }
+            let worktree = folder.contains("/.claude/worktrees/")
+            let name = worktree ? (folder as NSString).lastPathComponent : ""
+            return Data(#"""
+                {"workbench_id":\#(workbenchID),"git":true,"branch":"wt/\#(name)","status_ok":true,
+                 "folder_requested":"\#(folder)","folder_scope":"\#(worktree ? "worktree" : "main")",
+                 "folder_root":"\#(worktree ? folder : "")","worktree_name":"\#(name)"}
+                """#.utf8)
+        }
+    }
+
+    /// The page follows the workbench's places (its git watch does), with
+    /// the workbench listed for ⌘-click.
+    private func followPlaces() async {
+        _ = await vm.reload()
+        vm.selectedWorkbenchID = projectID
+        await vm.sessionPlaces.followWorkbench(projectID, folder: acme).value
+    }
+
+    func testAShellInTheContextAgentsWorktreeIsPlacedThereForCodeNavigation() async throws {
+        let worktree = root.appendingPathComponent("acme/.claude/worktrees/export", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        _ = try await contextSession(folderPath: worktree.path, folderID: nil)
+        await followPlaces()
+
+        await vm.newShell(projectID: projectID)
+        await vm.sessionPlaces.readsSettled()
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, worktree.path)
+        guard case let .worktree(name, placeRoot, _) = vm.sessionPlaces.currentPlace(sessionID: shell.id) else {
+            return XCTFail("the shell has the worktree's place, got \(vm.sessionPlaces.currentPlace(sessionID: shell.id))")
+        }
+        XCTAssertEqual(name, "export")
+        XCTAssertEqual(placeRoot.path, worktree.path)
+        XCTAssertFalse(vm.sessionPlaces.isPlaceStale(sessionID: shell.id))
+        XCTAssertEqual(vm.terminalLinkFolder(workbenchID: projectID, sessionID: shell.id), worktree.path,
+                       "⌘-clicked paths resolve in the worktree, not the main checkout")
+        let project = try XCTUnwrap(vm.summaries.first { $0.id == projectID }?.project)
+        XCTAssertFalse(vm.codeRoot(sessionID: shell.id, project: project).isMain)
+        XCTAssertEqual(folderStatus.folderReads, [worktree.path])
+    }
+
+    func testAShellInTheBenchFolderStaysOnTheMainCheckout() async throws {
+        await followPlaces()
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
+        await vm.sessionPlaces.readsSettled()
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, acme)
+        XCTAssertEqual(vm.sessionPlaces.currentPlace(sessionID: shell.id), .main)
+        XCTAssertFalse(vm.sessionPlaces.isPlaceStale(sessionID: shell.id))
+        XCTAssertEqual(vm.terminalLinkFolder(workbenchID: projectID, sessionID: shell.id), acme)
+        XCTAssertEqual(folderStatus.folderReads, [], "the bench folder itself needs no git read")
+    }
+
+    func testAShellWhoseContextWorktreeIsGoneKeepsNoStalePlace() async throws {
+        let gone = root.appendingPathComponent("acme/.claude/worktrees/export", isDirectory: true)
+        _ = try await contextSession(folderPath: gone.path, folderID: nil)
+        await followPlaces()
+
+        await vm.newShell(projectID: projectID)
+        await vm.sessionPlaces.readsSettled()
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, acme, "the bench root")
+        XCTAssertEqual(vm.sessionPlaces.currentPlace(sessionID: shell.id), .main, "not the gone worktree's place")
+        XCTAssertFalse(vm.sessionPlaces.isPlaceStale(sessionID: shell.id))
+        XCTAssertEqual(vm.terminalLinkFolder(workbenchID: projectID, sessionID: shell.id), acme)
+        XCTAssertEqual(folderStatus.folderReads, [])
     }
 
     // MARK: - Start notices

@@ -312,17 +312,22 @@ package enum TerminalSessionQueries {
     /// database the daemon migrates while the app runs gets its cwds on the
     /// next read. The writer connection (`write`) or a `DatabaseQueue` does
     /// not notice another process's migration and would keep answering
-    /// `[:]` until the app restarts.
+    /// `[:]` until the app restarts. A workbench shell row comes with its
+    /// `folder_path` as its cwd (`isShell`, board #1189): it has no hook, and
+    /// the folder it was started in places it (an agent's worktree included).
     package static func fetchAgentCwds(_ db: Database, projectID: Int64) throws -> [Int64: SessionAgentCwd] {
         guard try hasAgentCwd(db) else { return [:] }
         let rows = try SessionAgentCwd.fetchAll(
             db,
             sql: """
-                SELECT id, agent_cwd, agent_cwd_at,
-                       CASE WHEN json_valid(agent_turns) AND json_type(agent_turns, '$.since') = 'text'
-                            THEN json_extract(agent_turns, '$.since') END AS run_start
+                SELECT id, CASE WHEN kind = 'shell' THEN folder_path ELSE agent_cwd END AS agent_cwd,
+                       CASE WHEN kind = 'shell' THEN NULL ELSE agent_cwd_at END AS agent_cwd_at,
+                       CASE WHEN kind = 'shell' THEN NULL
+                            WHEN json_valid(agent_turns) AND json_type(agent_turns, '$.since') = 'text'
+                            THEN json_extract(agent_turns, '$.since') END AS run_start,
+                       kind = 'shell' AS is_shell
                 FROM terminal_sessions
-                WHERE project_id = ? AND agent_cwd IS NOT NULL AND delete_requested_at IS NULL
+                WHERE project_id = ? AND (agent_cwd IS NOT NULL OR kind = 'shell') AND delete_requested_at IS NULL
                 """,
             arguments: [projectID]
         )
