@@ -289,6 +289,83 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(turnRequests().map(\.text), ["First", "Second"])
     }
 
+    // MARK: - Files still attaching when Send queues
+
+    /// Sends with a file still attaching (its `attach` waits behind `gate`); returns the send's task.
+    private func queueWhileAttaching(_ text: String, gate: Gate) async -> Task<Void, Never> {
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.attachment(id: 51))
+        }
+        let attach = Task { await composer.attach(.path("/tmp/plan.txt")) }
+        _ = await client.nextOp()
+        composer.draft = text
+        let send = Task { await composer.send() }
+        await until(composer.isWaitingForAttachments, "the queued send waits for the file")
+        return Task {
+            await attach.value
+            _ = await send.value
+        }
+    }
+
+    func testStopDuringTheFileWaitKeepsTheMessageInTheField() async {
+        startTurn()
+        let gate = Gate()
+        let done = await queueWhileAttaching("With the plan", gate: gate)
+        await conversation.cancelTurn()
+        await gate.release()
+        await done.value
+        endTurn(status: ChatMessageStatus.partial)
+        await settle()
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertEqual(composer.draft, "With the plan")
+        XCTAssertEqual(composer.attachments.map(\.id), [51])
+        XCTAssertNil(composer.notice)
+        XCTAssertTrue(turnRequests().isEmpty)
+    }
+
+    func testFailureDuringTheFileWaitPutsTheMessageBackWithTheLine() async {
+        startTurn()
+        let gate = Gate()
+        let done = await queueWhileAttaching("With the plan", gate: gate)
+        endTurn(status: ChatMessageStatus.error)
+        await gate.release()
+        await done.value
+        await settle()
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertEqual(composer.draft, "With the plan")
+        XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
+        XCTAssertTrue(turnRequests().isEmpty)
+    }
+
+    func testLeavingDuringTheFileWaitQueuesAndSendsNothing() async {
+        startTurn()
+        let gate = Gate()
+        let done = await queueWhileAttaching("With the plan", gate: gate)
+        composer.leave()
+        endTurn()
+        await gate.release()
+        await done.value
+        await settle()
+        XCTAssertTrue(composer.queued.isEmpty, "the left chat's draft already holds it")
+        XCTAssertEqual(composer.draft, "With the plan")
+        XCTAssertTrue(turnRequests().isEmpty)
+    }
+
+    func testTurnCompletingDuringTheFileWaitSendsItExactlyOnce() async {
+        startTurn()
+        let gate = Gate()
+        let done = await queueWhileAttaching("With the plan", gate: gate)
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await gate.release()
+        await done.value
+        await until(composer.queued.isEmpty, "sent")
+        await settle()
+        XCTAssertEqual(turnRequests().map(\.text), ["With the plan"])
+        XCTAssertEqual(turnRequests().first?.attachmentIDs, [51])
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {

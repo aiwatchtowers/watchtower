@@ -115,6 +115,10 @@ public final class ChatComposerModel {
     public private(set) var queued: [ChatQueuedMessage] = []
     /// The reply the queue's head waits for: the turn running when the queue formed, then each queued turn's own.
     @ObservationIgnored private var awaited: ReplyWait?
+    /// Counts the owner's Stops: a queued send that waited for its files across one stays in the field.
+    @ObservationIgnored private var stops = 0
+    /// The shell left this chat (`leave()`): the field is its kept draft, and nothing more is queued or sent.
+    @ObservationIgnored private(set) var hasLeft = false
 
     /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the first reply
     /// newer than `after` (a turn whose reply row is not in the feed yet).
@@ -249,7 +253,15 @@ public final class ChatComposerModel {
     /// Puts the field's message in the queue and clears the field. Files still being attached go with it.
     private func enqueue(screenContext: String?) async {
         if queued.isEmpty { awaited = runningReply() }
+        let stopsBefore = stops
         let importRefusal = await waitForImports()
+        // While the files attached: the shell left the chat (the field is already its kept draft), or the owner
+        // pressed Stop (the message stays in the field, as a queued one would have come back). A failed or
+        // complete end is read by `checkQueue` once the message is queued.
+        guard !hasLeft, stops == stopsBefore else {
+            notice = importRefusal
+            return
+        }
         let content = currentContent()
         let text = sendText ?? ""
         let preview = text.isEmpty ? attachments.map(\.name).joined(separator: ", ") : text
@@ -298,11 +310,19 @@ public final class ChatComposerModel {
         restore(waiting)
     }
 
+    /// The shell leaves this chat (another chat, or the screen goes): the queue goes back into the field, which the
+    /// shell keeps as the chat's draft, and nothing more is queued or sent from this composer.
+    public func leave() {
+        hasLeft = true
+        returnQueueToField()
+    }
+
     private func queueSignal(_ signal: ChatConversationModel.QueueSignal) {
         switch signal {
         case .feedChanged:
             checkQueue()
         case .ownerStopped:
+            stops += 1
             returnQueueToField()
         case .interrupted:
             interruptQueue()
@@ -319,7 +339,7 @@ public final class ChatComposerModel {
     /// the queued send in flight settles). The head goes once no turn runs and the reply it waits for is complete;
     /// a failed or stopped reply, or a gone chat, puts the queue back in the field.
     private func checkQueue() {
-        guard let head = queued.first, !head.isSending else { return }
+        guard !hasLeft, let head = queued.first, !head.isSending else { return }
         if conversation.isGone { return interruptQueue() }
         guard !conversation.isTurnRunning else { return }
         if let awaited {
