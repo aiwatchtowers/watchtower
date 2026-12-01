@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // refetchPagesPerPass bounds the one-time field refetch: at most this many
@@ -27,11 +29,17 @@ const refetchPageSize = 100
 // and its stored issues get custom_fields_json and raw_json rewritten. Nothing
 // else is written: no insert, no watermark, no updated_at, so no automation
 // event and no backfill. The cursor is stored after every page and an empty
-// page finishes the project. A failed page leaves the cursor where it was: a
-// 429/5xx (after the client's own retries), a network failure or a cancelled
-// context stops the pass, and the error is returned for the caller to log —
-// or to abort the account on, when it is accountLost; any other failure (a
-// 4xx, a bad id, a write error) is logged and the next project runs.
+// page finishes the project.
+//
+// A failed page leaves the cursor where it was. A failure the project itself
+// causes (refetchGiveUp: a 4xx other than 429, a response that does not
+// decode, a bad issue id, a page that does not move the cursor) would repeat
+// on every pass, so it is logged and the project's refetch is given up: its
+// issues keep their old keys until they change in Jira. Anything else — a
+// 429/5xx after the client's own retries, a network failure, a cancelled
+// context, a database write — stops the pass and is returned for the caller
+// to log, or to abort the account on when it is accountLost; the next pass
+// resumes from the cursor.
 func (s *Syncer) refetchFields(ctx context.Context) error {
 	pending, err := s.db.JiraFieldRefetchPending(s.accountID)
 	if err != nil {
@@ -60,44 +68,56 @@ func (s *Syncer) refetchFields(ctx context.Context) error {
 		if err == nil {
 			continue
 		}
-		err = fmt.Errorf("refetching fields of project %s: %w", p.ProjectKey, err)
-		if refetchStopsPass(ctx, err) {
+		var giveUp *refetchGiveUp
+		if !errors.As(err, &giveUp) || accountLost(err) {
+			return fmt.Errorf("refetching fields of project %s: %w", p.ProjectKey, err)
+		}
+		s.logger.Printf("field refetch: giving up on project %s (its issues keep their stored fields): %s",
+			p.ProjectKey, refetchLogText(err))
+		if err := s.db.FinishJiraFieldRefetch(s.accountID, p.ProjectKey); err != nil {
 			return err
 		}
-		// A project that keeps failing the same way (a 400/403, a bad id, a
-		// write it cannot make) must not hold up the projects after it on
-		// every pass: it stays pending with its cursor, the next one runs.
-		s.logger.Printf("field refetch: skipping project %s this pass: %v", p.ProjectKey, err)
 	}
 	return nil
 }
 
-// refetchStopsPass reports whether a project's refetch error ends the whole
-// pass rather than only that project's turn: a lost account (the caller
-// aborts the sync), a cancelled pass, a rate limit, a 5xx or a request that
-// got no answer — all of which the next project would hit too.
-func refetchStopsPass(ctx context.Context, err error) bool {
-	if accountLost(err) || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
+// refetchGiveUp marks a refetch failure the project itself causes, which a
+// later pass would hit again: refetchFields stops walking that project.
+type refetchGiveUp struct{ err error }
+
+func (e *refetchGiveUp) Error() string { return e.err.Error() }
+func (e *refetchGiveUp) Unwrap() error { return e.err }
+
+// searchFailureIsPermanent reports whether a failed refetch search would fail
+// the same way on the next pass: Jira refused the request (a 4xx other than
+// 429, a 401 that is not a lost account included) or answered 200 with a body
+// that does not decode.
+func searchFailureIsPermanent(err error) bool {
+	if accountLost(err) {
+		return false
 	}
 	var rs *responseStatusError
 	if errors.As(err, &rs) {
-		return rs.status >= 500
+		return rs.status == http.StatusOK || (rs.status >= 400 && rs.status < 500 && rs.status != http.StatusTooManyRequests)
 	}
 	var hs *HTTPStatusError
-	if errors.As(err, &hs) { // the client's rate-limit retries ran out
-		return hs.Status == http.StatusTooManyRequests || hs.Status >= 500
+	if errors.As(err, &hs) {
+		return hs.Status >= 400 && hs.Status < 500 && hs.Status != http.StatusTooManyRequests
 	}
-	var fe *refetchFetchError
-	return errors.As(err, &fe) // no response at all (network)
+	return false
 }
 
-// refetchFetchError marks an error of the refetch's search request, as
-// opposed to one of handling its page.
-type refetchFetchError struct{ err error }
-
-func (e *refetchFetchError) Error() string { return e.err.Error() }
-func (e *refetchFetchError) Unwrap() error { return e.err }
+// refetchLogText is err for a log line (FILES-01): get's response bodies
+// already show as fingerprints, and an HTTPStatusError's body, which its
+// Error() prints whole, is replaced by its fingerprint here.
+func refetchLogText(err error) string {
+	text := err.Error()
+	var hs *HTTPStatusError
+	if errors.As(err, &hs) && hs.Body != "" {
+		text = strings.ReplaceAll(text, hs.Body, "["+logredact.Body([]byte(hs.Body))+"]")
+	}
+	return text
+}
 
 // refetchProject walks one project from p.AfterID for at most budget pages
 // and returns how many it requested.
@@ -109,7 +129,11 @@ func (s *Syncer) refetchProject(ctx context.Context, p db.JiraFieldRefetch, mapp
 		used++
 		result, err := s.client.searchIssues(ctx, jql, refetchPageSize, "", mapped...)
 		if err != nil {
-			return used, &refetchFetchError{fmt.Errorf("searching issues after id %d: %w", after, err)}
+			err = fmt.Errorf("searching issues after id %d: %w", after, err)
+			if searchFailureIsPermanent(err) {
+				return used, &refetchGiveUp{err}
+			}
+			return used, err
 		}
 		if len(result.Issues) == 0 {
 			return used, s.db.FinishJiraFieldRefetch(s.accountID, p.ProjectKey)
@@ -119,12 +143,12 @@ func (s *Syncer) refetchProject(ctx context.Context, p db.JiraFieldRefetch, mapp
 		for _, issue := range result.Issues {
 			id, err := strconv.ParseInt(issue.ID, 10, 64)
 			if err != nil {
-				return used, fmt.Errorf("issue %s has a non-numeric id %q", issue.Key, issue.ID)
+				return used, &refetchGiveUp{fmt.Errorf("issue %s has a non-numeric id", issue.Key)}
 			}
 			last = max(last, id)
 			raw, err := json.Marshal(issue)
 			if err != nil {
-				return used, fmt.Errorf("encoding issue %s: %w", issue.Key, err)
+				return used, &refetchGiveUp{fmt.Errorf("encoding issue %s: %w", issue.Key, err)}
 			}
 			rows = append(rows, db.JiraIssueFieldsUpdate{
 				Key:              issue.Key,
@@ -134,7 +158,7 @@ func (s *Syncer) refetchProject(ctx context.Context, p db.JiraFieldRefetch, mapp
 		}
 		if last <= after {
 			// The search ignored the cursor: asking again would loop.
-			return used, fmt.Errorf("page after id %d did not move past it", after)
+			return used, &refetchGiveUp{fmt.Errorf("page after id %d did not move past it", after)}
 		}
 		if _, err := s.db.UpdateJiraIssueCustomFields(s.accountID, rows); err != nil {
 			return used, err

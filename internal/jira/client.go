@@ -423,14 +423,15 @@ func (c *Client) get(ctx context.Context, path string, result any) error {
 	}
 
 	if err := json.Unmarshal(body, result); err != nil {
-		return fmt.Errorf("decoding GET %s: %w", path, err)
+		return &responseStatusError{status: resp.StatusCode, err: fmt.Errorf("decoding GET %s: %w", path, err)}
 	}
 	return nil
 }
 
-// responseStatusError is get's error for a non-200 response: err's message
-// unchanged, plus the status, so a caller can tell a request Jira refuses
-// (4xx) from one worth retrying later (the field refetch).
+// responseStatusError is get's error once Jira answered: a non-200 status, or
+// a 200 (status 200) whose body did not decode. err's message is unchanged;
+// the status lets a caller tell a request Jira refuses or answers unreadably
+// (repeats on retry) from one worth retrying later (the field refetch).
 type responseStatusError struct {
 	status int
 	err    error

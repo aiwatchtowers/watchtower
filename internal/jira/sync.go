@@ -235,7 +235,7 @@ func (s *Syncer) sync(ctx context.Context) (int, error) {
 			s.logger.Printf("account lost (grant revoked or client rejected) during field refetch, aborting sync: %v", err)
 			return total, err
 		}
-		s.logger.Printf("field refetch stopped for this pass (resumes from its cursor): %v", err)
+		s.logger.Printf("field refetch stopped for this pass (resumes from its cursor): %s", refetchLogText(err))
 	}
 
 	// Check if board configs changed since last analysis and optionally auto-refresh.

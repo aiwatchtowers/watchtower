@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logcanary"
 )
 
 // refetchJQLRe matches the field refetch's search and captures its cursor.
@@ -277,8 +278,9 @@ func TestRefetch_5xxKeepsCursor(t *testing.T) {
 }
 
 // TestRefetch_DBWriteErrorKeepsCursor: a page whose rewrite fails (a trigger
-// aborts the update of ACME-3) leaves the cursor at the last written page,
-// logs the error and does not fail the sync.
+// aborts the update of ACME-3) stops the pass like a 5xx: the cursor stays at
+// the last written page, the project stays pending, the error is logged and
+// the sync does not fail.
 func TestRefetch_DBWriteErrorKeepsCursor(t *testing.T) {
 	database := openTestDB(t)
 	seedRefetchAccount(t, database, threeAcmeKeys)
@@ -296,7 +298,8 @@ func TestRefetch_DBWriteErrorKeepsCursor(t *testing.T) {
 	assert.True(t, st.FieldsRefetchPending)
 	assert.Equal(t, int64(10002), st.FieldsRefetchAfterID, "the failed page is not passed")
 	assert.Equal(t, []int64{0, 10002}, fs.refetchAfters(), "the pass stops at the failed page")
-	assert.Contains(t, logs.String(), "disk on fire")
+	assert.Regexp(t, `field refetch stopped for this pass \(resumes from its cursor\): .*disk on fire`, logs.String(),
+		"the refetch's own line logs the write error")
 }
 
 // pickerIssue is ACME-1 whose Reviewers picker names acme-p1 (Pat).
@@ -458,39 +461,98 @@ func TestRefetch_401IsAccountLost(t *testing.T) {
 	assert.Zero(t, st.FieldsRefetchAfterID)
 }
 
-// TestRefetch_PermanentErrorSkipsToNextProject: a project whose search keeps
-// failing permanently (400) is logged and left pending with its cursor; the
-// next pending project is still rewritten and finished in the same pass.
-func TestRefetch_PermanentErrorSkipsToNextProject(t *testing.T) {
-	database := openTestDB(t)
-	seedRefetchAccount(t, database, threeAcmeKeys)
+// seedZedProject adds pending project ZED (board 43) with stored ZED-1.
+func seedZedProject(t *testing.T, database *db.DB) {
+	t.Helper()
 	require.NoError(t, database.UpsertJiraBoard(db.JiraBoard{AccountID: 1, ID: 43, Name: "Zed", ProjectKey: "ZED", BoardType: "scrum", IsSelected: true}))
 	require.NoError(t, database.UpsertJiraIssue(db.JiraIssue{
 		AccountID: 1, Key: "ZED-1", ID: "20001", ProjectKey: "ZED", BoardID: 43, Summary: "s",
 		Status: "Open", StatusCategory: "todo", UpdatedAt: refetchStoredUpdated, CustomFieldsJSON: `{"team":"Core"}`,
 	}))
 	markRefetchPending(t, database, "ZED")
-	issues := append(append([]refetchIssue(nil), threeAcmeIssues...),
-		refetchIssue{id: 20001, key: "ZED-1", custom: map[string]any{"customfield_301": "zed note"}})
-	fs := newRefetchServer(t, issues, acmeFieldNames, 2, func(w http.ResponseWriter, r *http.Request, _ int64) bool {
-		if strings.HasPrefix(r.URL.Query().Get("jql"), "project = ACME ") {
-			w.WriteHeader(http.StatusBadRequest)
-			return true
+}
+
+// acmeAnswers makes every ACME refetch search answer status with body; ZED
+// is served normally.
+func acmeAnswers(status int, body string) func(http.ResponseWriter, *http.Request, int64) bool {
+	return func(w http.ResponseWriter, r *http.Request, _ int64) bool {
+		if !strings.HasPrefix(r.URL.Query().Get("jql"), "project = ACME ") {
+			return false
 		}
-		return false
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+		return true
+	}
+}
+
+// TestRefetch_PermanentErrorSkipsToNextProject: a project whose search Jira
+// refuses for good (400, 403, a scope 401 that is not a lost account, or a
+// 200 that does not decode) is given up — logged without the response body
+// (FILES-01) and no longer pending — and the next pending project is still
+// rewritten and finished in the same pass. A later pass never asks for the
+// given-up project again.
+func TestRefetch_PermanentErrorSkipsToNextProject(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"400", http.StatusBadRequest, `{"errorMessages":["Field ` + logcanary.Text("refetch.400") + ` does not exist"]}`},
+		{"403", http.StatusForbidden, "no access " + logcanary.Text("refetch.403")},
+		{"401 scope", http.StatusUnauthorized, "Unauthorized; scope does not match " + logcanary.Text("refetch.401")},
+		{"200 undecodable", http.StatusOK, "<html>" + logcanary.Text("refetch.200") + "</html>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := openTestDB(t)
+			seedRefetchAccount(t, database, threeAcmeKeys)
+			seedZedProject(t, database)
+			issues := append(append([]refetchIssue(nil), threeAcmeIssues...),
+				refetchIssue{id: 20001, key: "ZED-1", custom: map[string]any{"customfield_301": "zed note"}})
+			fs := newRefetchServer(t, issues, acmeFieldNames, 2, acmeAnswers(tc.status, tc.body))
+			sink := logcanary.Capture(t)
+			s := quietSyncer(t, database, fs.srv.URL)
+			s.SetLogger(sink.Logger())
+
+			_, err := s.Sync(context.Background())
+			require.NoError(t, err)
+
+			acme := refetchState(t, database, "ACME")
+			assert.False(t, acme.FieldsRefetchPending, "the failing project is given up")
+			assert.Zero(t, acme.FieldsRefetchAfterID)
+			assert.JSONEq(t, `{"team":"Core"}`, storedIssue(t, database, "ACME-1").CustomFieldsJSON, "its issues keep their stored fields")
+			assert.False(t, refetchState(t, database, "ZED").FieldsRefetchPending, "the next project is walked in the same pass")
+			assert.JSONEq(t, `{"Notes":"zed note"}`, storedIssue(t, database, "ZED-1").CustomFieldsJSON)
+			assert.Contains(t, sink.String(), "field refetch: giving up on project ACME")
+			sink.AssertClean(t)
+
+			before := len(fs.refetchAfters())
+			_, err = s.Sync(context.Background())
+			require.NoError(t, err)
+			assert.Len(t, fs.refetchAfters(), before, "a later pass does not ask for the given-up project again")
+		})
+	}
+}
+
+// TestRefetch_StopLineCarriesNoBody: a rate limit that outlasts the client's
+// retries stops the pass, and the refetch's log line names it without the
+// response body (FILES-01).
+func TestRefetch_StopLineCarriesNoBody(t *testing.T) {
+	database := openTestDB(t)
+	seedRefetchAccount(t, database, threeAcmeKeys)
+	fs := newRefetchServer(t, threeAcmeIssues, acmeFieldNames, 2, func(w http.ResponseWriter, _ *http.Request, _ int64) bool {
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte("slow down " + logcanary.Text("refetch.429")))
+		return true
 	})
+	sink := logcanary.Capture(t)
 	s := quietSyncer(t, database, fs.srv.URL)
-	var logs bytes.Buffer
-	s.SetLogger(log.New(&logs, "", 0))
+	s.SetLogger(sink.Logger())
 
 	_, err := s.Sync(context.Background())
 	require.NoError(t, err)
-
-	acme := refetchState(t, database, "ACME")
-	assert.True(t, acme.FieldsRefetchPending, "the failing project stays pending")
-	assert.Zero(t, acme.FieldsRefetchAfterID)
-	assert.JSONEq(t, `{"team":"Core"}`, storedIssue(t, database, "ACME-1").CustomFieldsJSON)
-	assert.False(t, refetchState(t, database, "ZED").FieldsRefetchPending, "the next project is walked in the same pass")
-	assert.JSONEq(t, `{"Notes":"zed note"}`, storedIssue(t, database, "ZED-1").CustomFieldsJSON)
-	assert.Contains(t, logs.String(), "ACME")
+	assert.Contains(t, sink.String(), "field refetch stopped for this pass (resumes from its cursor)")
+	assert.Contains(t, sink.String(), "status 429")
+	sink.AssertClean(t)
+	assert.True(t, refetchState(t, database, "ACME").FieldsRefetchPending, "a rate limit is not a give-up")
 }
