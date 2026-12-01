@@ -43,7 +43,8 @@ struct JiraConnectionDetail: View {
         // across page switches; the sheets and dialogs hang on the whole pane.
         ZStack(alignment: .topLeading) {
             ForEach(appState.availablePages(.jira), id: \.self) { slotPage in
-                JiraPageSlot(page: slotPage, visible: drillIn == nil && slotPage == page, content: pageScroll(slotPage))
+                let visible = drillIn == nil && slotPage == page
+                JiraPageSlot(page: slotPage, visible: visible, content: pageScroll(slotPage, visible: visible))
             }
             if let drillIn {
                 drillInContent(drillIn)
@@ -87,7 +88,11 @@ struct JiraConnectionDetail: View {
         }
     }
 
-    private func pageScroll(_ slotPage: ConnectionPage) -> AnyView {
+    /// A page's content. `visible` reaches the pages that re-read when shown
+    /// again: a kept-alive page fires no `onAppear` on a page switch or when a
+    /// drill-in closes, so Boards re-pins and Jira Features reloads its count
+    /// on the change instead.
+    private func pageScroll(_ slotPage: ConnectionPage, visible: Bool) -> AnyView {
         AnyView(ScrollView {
             VStack(alignment: .leading, spacing: Spacing.large) {
                 switch slotPage {
@@ -95,12 +100,12 @@ struct JiraConnectionDetail: View {
                     jiraAccountsSections
                     confluenceSections
                 case .boards:
-                    JiraBoardsSettingsView { board in open(.board(board)) }
+                    JiraBoardsSettingsView(pageVisible: visible) { board in open(.board(board)) }
                 case .people:
                     JiraUserMappingSettingsView()
                 case .sync:
                     JiraSyncInfoView()
-                    JiraFeaturesSettingsView { open(.features) }
+                    JiraFeaturesSettingsView(pageVisible: visible) { open(.features) }
                 case .workspaces, .reactionCommands:
                     EmptyView() // Slack's pages, never Jira's
                 }
