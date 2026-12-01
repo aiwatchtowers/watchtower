@@ -157,6 +157,9 @@ public final class ChatComposerModel {
         /// `replyID` is the reply of this composer's own queued turn, named by its applied echo: it started, so a
         /// `partial` end of it is a stop even when its lease was never seen (started and stopped in one feed batch).
         var own = false
+        /// The reply was in the feed once: gone again with no turn running (another branch selected, the turn
+        /// deleted), it will not end here.
+        var seen = false
 
         /// The reply that decides: the newest one at or after the awaited reply, so a turn another device ran
         /// after it (or a page that dropped it) is judged by its own end.
@@ -415,6 +418,7 @@ public final class ChatComposerModel {
            let newest = conversation.messages.last(where: { $0.role == "assistant" })?.id {
             leasedReply = max(leasedReply ?? 0, newest)
         }
+        if awaited?.reply(in: conversation.messages) != nil { awaited?.seen = true }
         guard !hasLeft, let head = queued.first, !head.isSending else { return }
         if conversation.isGone { return returnQueue(line: Self.queueGoneLine) }
         // Out of reach, another device's new turn, the shell's hold, a send of this composer on its way: wait — each
@@ -427,7 +431,11 @@ public final class ChatComposerModel {
             // its live reply). `partial` is a stop for a reply seen running (under a lease, or named by this
             // composer's applied echo) or read whole with the feed; another device's reply whose start and stop came
             // in one batch is never seen running, and the queue waits (a v1 limit).
-            guard let reply = awaited.reply(in: conversation.messages) else { return }
+            guard let reply = awaited.reply(in: conversation.messages) else {
+                // Not in the feed yet (its echo came first): wait. Gone after it was here: it will not end here.
+                if awaited.seen { returnQueue(line: Self.queueReturnedLine) }
+                return
+            }
             switch reply.status {
             case ChatMessageStatus.complete:
                 break

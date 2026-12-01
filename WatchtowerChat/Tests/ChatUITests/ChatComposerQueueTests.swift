@@ -866,6 +866,30 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(turnRequests().last?.attachmentIDs ?? [], [])
     }
 
+    /// The awaited reply leaves the feed with no turn running (another device selected an older branch): it will
+    /// not end here, so the queue comes back instead of waiting forever. A reply not in the feed yet still waits.
+    func testTheAwaitedReplyLeavingTheFeedPutsTheQueueBack() async {
+        startTurn()
+        await queue("Next")
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [ChatUIFixtures.message(2, text: "Hi.")])))
+        await until(composer.draft == "Next", "back in the field")
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
+        XCTAssertTrue(turnRequests().isEmpty)
+    }
+
+    func testAQueuedTurnsReplyNotInTheFeedYetIsWaitedFor() async {
+        startTurn()
+        await queue("A")
+        await queue("B")
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await until(composer.queued.count == 1, "A applied")
+        await settle()
+        XCTAssertEqual(composer.queued.map(\.preview), ["B"], "its reply is not in the feed yet: B waits")
+        XCTAssertEqual(composer.draft, "")
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")
