@@ -278,6 +278,38 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertEqual(zone(companies: [googleOnly], accounts: [googleSame]).body.cards[0].actions, [.invite])
     }
 
+    /// A vendor the organization's policy forbids (`AllowedSources`) cannot start in the connect sheet
+    /// ("Blocked by your organization"): the card counts it as missing but offers no Connect for it.
+    func testPolicyBlockedVendorIsNotStartable() {
+        let googleSame = AccountRef(vendor: .google, accountID: 2, label: "y", companySlug: "acme", status: "error",
+                                    error: "invalid_client", clientID: "g-new.apps")
+        let both = CompanyRef(slug: "acme", name: "Acme", forced: true, vendors: [.slack: "", .google: "example.com"],
+                              clients: [.google: "g-new.apps"])
+        let googleOnlyAllowed = ManagedPolicy.normalize(["AllowedSources": ["google"]])
+        let state = Pres.zone(companies: [both], errors: [], draft: nil, accounts: [googleSame], portBusy: false,
+                              loading: false, policy: googleOnlyAllowed)
+        let card = state.body.cards[0]
+        // Slack is blocked, Google refused the client the bundle still carries: nothing to start.
+        XCTAssertEqual(card.actions, [.invite])
+        XCTAssertEqual(card.connectUnticked, [.google], "the sheet unticks a blocked row itself")
+
+        // Connect the rest: a blocked vendor beside a startable one keeps the button.
+        let company = CompanyRef(slug: "acme", name: "Acme",
+                                 vendors: [.slack: "", .atlassian: "https://acme.atlassian.net", .microsoft: "0000-acme"])
+        let slack = account(.slack, 1, "x", slug: "acme")
+        let slackOnly = ManagedPolicy.normalize(["AllowedSources": ["slack"]])
+        let rest = { (policy: ManagedPolicy) in
+            let state = Pres.zone(companies: [company], errors: [], draft: nil, accounts: [slack], portBusy: false,
+                                  loading: false, policy: policy)
+            return state.body.cards[0].actions
+        }
+        XCTAssertEqual(rest(.none), [.connectRest, .invite])
+        // Atlassian is the jira source, Microsoft the imap one (Go's companyVendorPolicySource).
+        XCTAssertEqual(rest(slackOnly), [.invite])
+        XCTAssertEqual(rest(ManagedPolicy.normalize(["AllowedSources": ["slack", "jira"]])), [.connectRest, .invite])
+        XCTAssertEqual(rest(ManagedPolicy.normalize(["AllowedSources": ["slack", "imap"]])), [.connectRest, .invite])
+    }
+
     /// An untied Google row on a legacy own-project credentials file (Go's `own_project`) that Google
     /// refused offers the own project too; the policy lock still wins.
     func testUntiedOwnProjectRowOffersTheOwnProject() {
