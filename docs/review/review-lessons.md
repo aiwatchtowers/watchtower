@@ -3438,3 +3438,14 @@ Entry format:
 - rule-gap (candidate, dim 6/8): *a path that brings back a hidden/removed row copies the write order and error handling of the existing restore twin (state flip + enable under the same lock, errors returned), not of a plain re-login; a best-effort `ok` write is wrong once `ok` is what cancels a purge.*
 - rule-gap (candidate, dim 6): *a lookup keyed on a column of a shared-keyspace row (`calendar_calendars`, first-owner-wins `account_id`) checks that every column it reads has the same owner semantics as `account_id`.*
 - outcome: TBD
+
+## 2026-12-01 — fix/chat-feed-blank-on-open (#2543: `ChatFeedBlankProbe` logs a feed that shows none of its rows 1.5 s after appear/switch/activation; per-row `.global` frames via `ChatFeedRowFramesKey`; 6 files +309/−1; panel: prosecutor (11) + codex (5); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: F3/C4, always-on per-row frame publishing. Kept always-on (scoped to `ChatFeedView`) rather than "measure only while a check is pending": toggling the measurement re-renders every row at the trigger and could cure the very blank the probe hunts. The reverse risk (the added per-row `GeometryReader` background itself shifts lazy layout and hides the bug) cannot be settled by reading and went to Needs human. [5/9]
+- contested: F5 vs C2. Codex's version is the decisive one: `SessionFeedWindow.range` slides its lower bound on every append past 120 while following, so `firstMessageID` in the task id restarts the check on each append and a Workchat with appends < 1.5 s apart never logs at all. A diagnostic probe whose trigger is reset by the traffic it observes is silent exactly where it is needed. [6]
+- false-positive: none dismissed outright; F10/C5 (stale `messageCount`) cut to a nit. [7]
+- miss: only codex traced the trigger through `SessionFeedWindow` (C2) and the covered-pane path (C3); the prosecutor saw the mislabel but not the lost checks. [6]
+- weak-dimension: 7. The wiring test orders a window on screen (rule 2 of Tests) and spins on wall clock; no case drives `.active` or a real blank.
+- rule-gap (candidate, dim 6/9): *a diagnostic probe keyed on a view's data (a `.task(id:)` over a first/last id) is checked against every producer that changes that key without the user event it means to catch (paging windows, trims, streaming appends); its key is the user event, not a derived value.*
+- rule-gap (candidate, Swift/Desktop): *app-activation triggers in ChatUI use `onAppActivation` (macOS `didBecomeActiveNotification`), never `@Environment(\.scenePhase)`, which on macOS does not change on an app switch.*
+- outcome: TBD
