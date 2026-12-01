@@ -462,6 +462,25 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 1)
     }
 
+    /// Another device's turn that starts after the queue formed and fails: the queue judges by the newest turn.
+    func testAnotherDevicesLaterTurnFailingPutsTheQueueBack() async {
+        startTurn()
+        await queue("Next")
+        composer.hold = "Waiting for your Mac"
+        endTurn()
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            Self.owner, ChatUIFixtures.message(4, text: "Done."), ChatUIFixtures.message(6, status: ChatMessageStatus.pending)
+        ], lease: ChatFeed.Lease(owner: "phone", turnID: "t6"))))
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            Self.owner, ChatUIFixtures.message(4, text: "Done."), ChatUIFixtures.message(6, status: ChatMessageStatus.error)
+        ])))
+        composer.hold = nil
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty)
+        XCTAssertEqual(composer.draft, "Next")
+        XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {

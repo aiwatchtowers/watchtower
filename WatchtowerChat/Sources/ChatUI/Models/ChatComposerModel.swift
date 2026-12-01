@@ -149,10 +149,11 @@ public final class ChatComposerModel {
         let replyID: Int64?
         let after: Int64
 
-        /// The awaited reply; one no longer loaded (a page that dropped it) reads as the newest reply after it.
+        /// The reply that decides: the newest one at or after the awaited reply, so a turn another device ran
+        /// after it (or a page that dropped it) is judged by its own end.
         func reply(in messages: [ChatFeed.Message]) -> ChatFeed.Message? {
-            if let replyID, let reply = messages.first(where: { $0.id == replyID }) { return reply }
-            return messages.last { $0.role == "assistant" && $0.id > (replyID ?? after) }
+            if let replyID { return messages.last { $0.role == "assistant" && $0.id >= replyID } }
+            return messages.last { $0.role == "assistant" && $0.id > after }
         }
     }
 
