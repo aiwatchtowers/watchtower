@@ -374,7 +374,7 @@ func (s *slackConnectServer) callback(ev slackconnect.Event) error {
 	default:
 		return s.failed(ev.Flow, string(res.Outcome), res.Message)
 	}
-	accountID, rebound, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, res.Opened, s.logger.Writer())
+	accountID, rebound, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, connectSince("", res.Opened), s.logger.Writer())
 	ev.Reply <- err
 	if err != nil {
 		s.logger.Printf("storing the Slack connection of flow %s: %v", ev.Flow, err)

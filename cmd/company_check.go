@@ -440,6 +440,11 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		g.Domain = domain
 		p.next.Google = &g
 	}
+	// Stopped since (a SIGTERM during a lookup that still answered): end
+	// before the first write, as a cancel.
+	if err := cmd.Context().Err(); err != nil {
+		return classifySignInError(cmd.Context(), err), nil
+	}
 	if err := storeCompanyCheck(store, database, p); err != nil {
 		return companyCheckResult{}, err
 	}

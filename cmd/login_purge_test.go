@@ -17,6 +17,7 @@ import (
 
 	"watchtower/internal/auth"
 	"watchtower/internal/calendar"
+	"watchtower/internal/company"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/jira"
@@ -671,13 +672,13 @@ func TestWriteConnectedAccount_PurgeDoneSinceSignInOpenedRefused(t *testing.T) {
 	tgt := connTarget(connNewID)
 	tgt.AccountID = id
 
-	_, _, err := writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), opened, io.Discard)
+	_, _, err := writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), connectSince("", opened), io.Discard)
 	require.ErrorIs(t, err, errLoginDuringPurge)
 	assert.False(t, env.store(id).Exists(), "nothing written after the purge's delete")
 	assert.Equal(t, "purged", env.account(t, id).Status)
 
 	// A sign-in opened after that purge is a Re-login after it: written.
-	_, _, err = writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), time.Now(), io.Discard)
+	_, _, err = writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), connectSince("", time.Now()), io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "ok", env.account(t, id).Status)
 }
@@ -774,4 +775,81 @@ func TestGoogleAddClientIDJSON_SIGTERMIsCancelledResult(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, checkCancelled, res.Result)
+}
+
+// connectSince takes the earlier of the preflight check and the sign-in's
+// opening, so `slack connect --account` / the connect Re-login hold a purge
+// that started after the preflight — before the browser — against the
+// write too (#2521).
+func TestConnectSince_EarlierOfPreflightAndOpened(t *testing.T) {
+	opened := time.Date(2026, 6, 1, 10, 0, 5, 0, time.UTC)
+	assert.Equal(t, "2026-06-01T10:00:00Z", connectSince("2026-06-01T10:00:00Z", opened))
+	assert.Equal(t, "2026-06-01T10:00:05Z", connectSince("2026-06-01T10:00:09Z", opened))
+	assert.Equal(t, "2026-06-01T10:00:05Z", connectSince("", opened))
+	assert.Equal(t, "2026-06-01T10:00:00Z", connectSince("2026-06-01T10:00:00Z", time.Time{}))
+
+	// A purge that started between the preflight and the opening and ran to
+	// its end while the consent was open refuses the write.
+	env := newConnectEnv(t)
+	id := env.seedAccount(t, connTeam, connRetiredID)
+	stubSlackIdentity(t, connUser, connTeam)
+	startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+	backdatePurge(t, env.db, "slack", id) // started 2026-01-01T00:00:00Z
+	tgt := connTarget(connNewID)
+	tgt.AccountID = id
+	since := connectSince(earlierCheck, time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC))
+	_, _, err := writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), since, io.Discard)
+	require.ErrorIs(t, err, errLoginDuringPurge)
+	assert.Equal(t, "purged", env.account(t, id).Status)
+}
+
+// A stop that lands while the Google grant's row lookup still answers ends
+// before the first write: `google add --client-id --json` and `company check
+// google` give the cancelled result line and store nothing.
+func TestGoogleGrantStoppedAfterLookup_CancelledBeforeWrites(t *testing.T) {
+	setup := func(t *testing.T) (*googleAddHarness, context.Context) {
+		h := newGoogleAddHarness(t, "a@example.com")
+		policytest.Set(t, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		login := googleOAuthLogin
+		googleOAuthLogin = func(c context.Context, cfg calendar.GoogleOAuthConfig, w io.Writer, o ...calendar.LoginOptions) (*calendar.OAuthToken, error) {
+			tok, err := login(c, cfg, w, o...)
+			cancel() // the stop lands once the consent is back
+			return tok, err
+		}
+		return h, ctx
+	}
+	stored := func(t *testing.T, h *googleAddHarness) {
+		t.Helper()
+		entries, _, err := company.NewStore(h.cfg.WorkspaceDir()).LoadAll("")
+		require.NoError(t, err)
+		assert.Empty(t, entries, "no bundle stored")
+		accounts, err := h.database.ListGoogleAccounts()
+		require.NoError(t, err)
+		assert.Empty(t, accounts, "no row")
+	}
+	t.Run("own project json", func(t *testing.T) {
+		h, ctx := setup(t)
+		c, out := cmdWithFlags(t, googleAddCmd, map[string]string{
+			"client-id": ownClientID, "client-secret-stdin": "true", "gmail": "true", "calendar": "true", "json": "true",
+		})
+		c.SetIn(strings.NewReader("own-secret\n"))
+		c.SetContext(ctx)
+		require.NoError(t, runGoogleAdd(c, nil), out.String())
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		var res companyCheckResult
+		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &res), out.String())
+		assert.Equal(t, checkCancelled, res.Result)
+		stored(t, h)
+	})
+	t.Run("company check", func(t *testing.T) {
+		h, ctx := setup(t)
+		cmd, _ := cmdWithFlags(t, companyCheckCmd, nil)
+		cmd.SetContext(ctx)
+		res, err := signInCheckCompany(cmd, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+		require.NoError(t, err)
+		assert.Equal(t, checkCancelled, res.Result)
+		stored(t, h)
+	})
 }

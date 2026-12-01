@@ -312,6 +312,14 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if !policy.Current().OwnGoogleProjectAllowed() {
 		return errOwnGoogleProjectForbidden
 	}
+	// Stopped since (a SIGTERM during a lookup that still answered): end
+	// before the first write, as a cancel.
+	if err := cmd.Context().Err(); err != nil {
+		if asJSON {
+			return writeCompanyResult(cmd, classifySignInError(cmd.Context(), err), nil)
+		}
+		return err
+	}
 	slug, err := company.SavePersonal(company.NewStore(cfg.WorkspaceDir()), companyForcedBundle(), grant.result.email, *g)
 	if err != nil {
 		return fmt.Errorf("saving your own Google project: %w", err)

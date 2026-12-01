@@ -469,7 +469,7 @@ func (s *slackConnectServer) chainCallback(ev slackconnect.Event, done chan slac
 	var r slackChainResult
 	switch res.Outcome {
 	case slackconnect.OutcomeConnected:
-		_, _, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, res.Opened, s.logger.Writer())
+		_, _, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, connectSince("", res.Opened), s.logger.Writer())
 		ev.Reply <- err
 		if err != nil {
 			s.logger.Printf("storing the Slack connection of chain flow %s: %v", ev.Flow, err)
@@ -765,7 +765,7 @@ func companySlackOnce(ctx context.Context, cfg *config.Config, database *db.DB, 
 	if err != nil {
 		return "", err
 	}
-	_, res, _, err := connectSlackOnce(ctx, cfg, database, deps, t, false, errOut)
+	_, res, _, err := connectSlackOnce(ctx, cfg, database, deps, t, "", false, errOut)
 	var f *slackConnectFailure
 	if errors.As(err, &f) && f.reason == string(slackconnect.OutcomeDenied) {
 		return "", errConsentDenied

@@ -91,7 +91,7 @@ func (e connectEnv) account(t *testing.T, id int64) db.SlackAccount {
 }
 
 func (e connectEnv) write(t slackconnect.Target, g slackconnect.Grant) (int64, string, error) {
-	return writeConnectedAccount(context.Background(), e.cfg, e.db, t, g, time.Time{}, io.Discard)
+	return writeConnectedAccount(context.Background(), e.cfg, e.db, t, g, "", io.Discard)
 }
 
 // tableCounts is the row count of every table.
