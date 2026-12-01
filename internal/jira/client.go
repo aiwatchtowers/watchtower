@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -437,17 +436,24 @@ func (c *Client) getWithQuery(ctx context.Context, path string, params url.Value
 // SearchIssues executes a JQL search query with cursor-based pagination.
 // Pass empty nextPageToken for the first page.
 func (c *Client) SearchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string) (*SearchResult, error) {
-	return c.searchIssues(ctx, jql, maxResults, nextPageToken, nil)
+	return c.searchIssues(ctx, jql, maxResults, nextPageToken)
 }
 
-// searchIssues is SearchIssues that also requests extraFields (custom field
-// ids) on top of searchFields; they come back in Issue.CustomFields.
-func (c *Client) searchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string, extraFields []string) (*SearchResult, error) {
-	fields := append(slices.Clone(searchFields), extraFields...)
+// syncSearchFields is the issue sync's fields parameter: every navigable
+// field (custom fields included, in Issue.CustomFields) except comments
+// (getIssueComments fetches them), worklogs and attachments, the heaviest
+// parts of a payload the sync does not read.
+const syncSearchFields = "*navigable,-comment,-worklog,-attachment"
+
+// searchIssues runs one page of the enhanced search with syncSearchFields
+// and expand=names, so the page's SearchResult.Names maps each returned
+// field id to its name.
+func (c *Client) searchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string) (*SearchResult, error) {
 	params := url.Values{
 		"jql":        {jql},
 		"maxResults": {fmt.Sprintf("%d", maxResults)},
-		"fields":     {strings.Join(fields, ",")},
+		"fields":     {syncSearchFields},
+		"expand":     {"names"},
 	}
 	if nextPageToken != "" {
 		params.Set("nextPageToken", nextPageToken)
@@ -535,7 +541,8 @@ func (c *Client) issueCurrentKey(ctx context.Context, key string) (string, error
 	return out.Key, nil
 }
 
-// searchFields lists the issue fields to request from the Jira API.
+// searchFields lists the standard issue fields GetIssue requests (the issue
+// sync asks for syncSearchFields instead, custom fields included).
 var searchFields = []string{
 	"summary", "description", "issuetype", "status", "assignee", "reporter",
 	"priority", "created", "updated", "duedate", "labels", "components",

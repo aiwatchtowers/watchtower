@@ -986,7 +986,8 @@ CREATE TABLE IF NOT EXISTS jira_issues (
     labels TEXT NOT NULL DEFAULT '[]', components TEXT NOT NULL DEFAULT '[]',
     fix_versions TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT '',
-    raw_json TEXT NOT NULL DEFAULT '', custom_fields_json TEXT NOT NULL DEFAULT '',
+    raw_json TEXT NOT NULL DEFAULT '',
+    custom_fields_json TEXT NOT NULL DEFAULT '', -- custom field name → readable value; "_people" holds picker account ids
     synced_at TEXT NOT NULL, is_deleted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, key)
 );

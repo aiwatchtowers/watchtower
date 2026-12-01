@@ -34,9 +34,34 @@ type Issue struct {
 
 	// CustomFields holds the issue's customfield_* values as the API returned
 	// them (IssueFields decodes only the standard fields). Filled by
-	// UnmarshalJSON; never re-encoded, so jira_issues.raw_json does not
-	// carry them.
+	// UnmarshalJSON and written back into "fields" by MarshalJSON, so
+	// jira_issues.raw_json carries them (the Personal Data Reporting lookup
+	// finds a person named only in a picker field there).
 	CustomFields map[string]json.RawMessage `json:"-"`
+}
+
+// MarshalJSON encodes the issue with its CustomFields back among "fields".
+func (i Issue) MarshalJSON() ([]byte, error) {
+	type plain Issue // no methods: avoids recursing into MarshalJSON
+	if len(i.CustomFields) == 0 {
+		return json.Marshal(plain(i))
+	}
+	std, err := json.Marshal(i.Fields)
+	if err != nil {
+		return nil, err
+	}
+	fields := make(map[string]json.RawMessage, len(i.CustomFields)+32)
+	if err := json.Unmarshal(std, &fields); err != nil {
+		return nil, err
+	}
+	for k, v := range i.CustomFields {
+		fields[k] = v
+	}
+	return json.Marshal(struct {
+		ID     string                     `json:"id"`
+		Key    string                     `json:"key"`
+		Fields map[string]json.RawMessage `json:"fields"`
+	}{i.ID, i.Key, fields})
 }
 
 // UnmarshalJSON decodes the standard fields and keeps every customfield_*
@@ -200,6 +225,9 @@ type SearchResult struct {
 	IsLast        bool    `json:"isLast"`
 	NextPageToken string  `json:"nextPageToken"`
 	Issues        []Issue `json:"issues"`
+	// Names maps each returned field id to its display name; present when
+	// the request asked for expand=names (the issue sync does), nil otherwise.
+	Names map[string]string `json:"names"`
 }
 
 // SprintList is a paginated response from the Jira sprints API.

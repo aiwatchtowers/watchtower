@@ -1,5 +1,17 @@
 # Feature: Jira Custom Fields Discovery & Mapping
 
+## Every field stored
+
+The issue sync stores **every** non-empty custom field of an issue, not only the fields a board maps to a role (spec: `docs/superpowers/specs/2026-12-01-connections-screens-jira-fields-design.md` §3).
+
+- **Request.** `searchIssues` asks for `fields=*navigable,-comment,-worklog,-attachment` (comments come through `getIssueComments`) and `expand=names`; `SearchResult.Names` carries the page's field id → name map. The exported `SearchIssues` (the create tool's landed-issue check) shares this request; `GetIssue` (the write tools' mirror refresh) keeps the standard `searchFields`.
+- **Store.** `buildCustomFields` (`internal/jira/customfields.go`) builds `jira_issues.custom_fields_json`: field name → readable value. It skips `null`, `""`, `[]`, `{}` and an ADF doc with no text; flattens ADF (`extractADFText`); reads everything else through `extractDisplayValue`; caps a value at 2,000 characters (rune boundary, then `…`). The name comes from the page's `names`, then `jira_custom_fields.name` (`Syncer.storedFieldNames`, read once per issue search next to the field map), then the field id — never an empty key. Two fields with the same name on one issue are taken in id order (numeric part as a number): the first keeps the name, later ones get `Name (customfield_N)`; a field named `_people` is suffixed the same way.
+- **People.** A user picker's people with an account id go under `_people`, keyed by the same field key: `{"QA": "Quinn", "_people": {"QA": [{"id": "<account id>", "name": "Quinn"}]}}`; the value is their names joined by ", ". A picker whose users all lack an account id (deactivated) keeps the display names and no `_people` entry. Personal Data Reporting erases by key, so name keys work like the old role keys did.
+- **Roles on top.** The board field map still drives `story_points` (the column) and `planned_end` (an empty due date). Role-only keys (`qa_assignee`, …) are no longer written; rows synced before keep them until rewritten.
+- **raw_json.** `Issue.MarshalJSON` writes `CustomFields` back into `fields`, so `raw_json` carries every `customfield_*` member; the PDR lookup `instr(raw_json, <account id>)` finds a person named only in a picker field.
+
+The sections below are the original design; where they say "role" for `custom_fields_json` keys, read "field name".
+
 ## Problem
 Jira boards use custom fields extensively — story points, T-shirt sizes, QA assignee, environments, severity, etc. Currently Watchtower ignores ALL custom fields during issue sync. The `story_points` column in `jira_issues` is always NULL. Board profile analysis reports "no estimation field" for every board.
 
