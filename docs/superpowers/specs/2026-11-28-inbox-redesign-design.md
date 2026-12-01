@@ -246,7 +246,7 @@ All changes are **additive** to `api.Card`. `FeedVersion` does not bump (`api/in
 
 ## Calls I made (the owner can overturn any)
 
-- **C1. Tune on the phone is phase 6, after the Mac Tune.** It is not cut: the owner wants the phone equal to the Mac. It comes last because it needs the unified chat engine wiring on the phone.
+- **C1. Tune on the phone is phase 6, after the Mac Tune.** It is not cut: the owner wants the phone equal to the Mac. It comes last because the phone needs its own path to the Tune chat: the hub runs the Mac's embedded `ai query --persist` turn, with the prompts in Go (see "Phone Tune over the hub (ask #1997)" below; the main-chat engine is not used).
 - **C2. A missed brief goes quietly into History.** Past unread brief days leave the root and every count. The only signal is the History list's unread dots. A brief older than a day is stale, and it was the source of the flood.
 - **C3. Home's waiting block shows only what waits in the Inbox.** Calendar NOW and targets due move into Brief of the day. The old hover Done/Hide on `inbox_items` rows goes, because those rows are not in the Inbox feed any more (attention detection feeds Catch Up only since the demolition).
 - **C4. Links and Learn become one quiet line under the tiles,** instead of their own zones.
@@ -337,3 +337,148 @@ Phase 1 comes first. Phases 2, 3 and 4 depend only on 1 and may run in parallel 
 - The status line's exact wording per kind (the mockup's are the defaults).
 - Exact glyph/tint per built-in and the fallback for owner automations, which get their own icon from the recipe or else `bolt`, with a hue from a stable hash of the automation id over the six tints.
 - Copy, in the guide's voice (`docs/guide/WRITING.md`).
+
+## Phone Tune over the hub (ask #1997)
+
+Owner decision (ask #1997): the phone's Tune chat runs on the **same embedded path the Mac's Tune panel uses**. Each turn is one `watchtower ai query --events v2 --persist` child, so no chat contract changes. The main-chat engine (`internal/chatengine`, `chat.sock`) is **not** used: it serves the main chat only, by design (unified-chat.md: "Embedded chats ... keep their own engines"; the hub's `chat_*` kinds answer only a main chat, `chat_action_answer.go`). This section replaces the plan's old Task 20 with Tasks 20a–20e.
+
+### Where the prompt lives: one Go copy
+
+- The Tune chat's system prompt (the tools and no-tools rules, `chat.ActionsContract`'s `inbox_tuning` block, `chat.QuestionsContract()`), its per-turn block ("=== INBOX === Open folder: …") and its outcomes block (decisions on the conversation's proposals since the previous owner message, a dismissed failure said as `dismissed`) move from Task 19's Swift (`InboxTuningChatSurface.systemPrompt`, `turnContext`, `outcomesBlock`) to Go: `internal/inboxtune/prompt.go`. The text is copied exactly as Task 19 merges it. It is pinned by goldens in `internal/inboxtune/testdata/` and by the three Swift outcome tests moved to Go with the same assertions.
+- `ai query` gains **`--compose inbox_tuning`**. It is valid only with `--persist`, and it refuses a non-empty `system_prompt` on stdin. With it, the CLI builds the whole turn from the database:
+  - the system prompt for the tool mode it was given (`--tools chat --surface inbox_tuning`, or none = draft-only);
+  - the prompt: outcomes block, then turn block (the folder is the conversation's `context_id`), then the replay of the conversation's earlier rows (`chat.BuildReplay`, linear rows of this conversation, excluding this turn), then the owner's text (stdin `owner_text`).
+  So the replay footer ("the owner's new message follows") is followed by the text. On the Mac the blocks used to sit after the replay; the order change is prompt wording, not a contract. Any other `--compose` value is refused.
+- **The Mac switches** (Task 20b, on Task 19's files once merged):
+  - `InboxTuningChatSurface.spec` sends no system prompt and the owner's text as the prompt;
+  - `ChatRunOptions` gains `compose` (`buildArgs` adds `--compose inbox_tuning`);
+  - `ChatSurfaceSpec` gains `historyInPrompt: Bool` (default `true`; Tune sets `false`), so `EmbeddedChatEngine` sends no `EmbeddedChatReplay` block (the CLI builds it);
+  - the Swift `systemPrompt`/`toolsRules`/`noToolsRules`/`turnContext`/`outcomesBlock` are deleted;
+  - every other embedded surface is unchanged.
+
+### Hub actions (relay kinds) and the record
+
+All four kinds are separate from `chatKinds()` (a `tuneKinds()` map), so `relay_ops.json` and the engine's op lists do not change. Params are snake_case. Answers are the applied echo's `result`. Refusals use the existing chat reasons and sentences.
+
+| Kind | Params | Applied result | Refusals |
+|---|---|---|---|
+| `tune_start` | `{folder_id int64, new bool, client_key string}` | `{conversation_id}` | `not_supported` (chat off), `device_not_allowed`, `write_failed` |
+| `tune_turn` | `{conversation_id int64, text string, client_key string}` | `{conversation_id, turn_id, owner_message_id, already bool}` | `conversation_busy`, `not_found` (gone or not an `inbox_tuning` chat), `invalid_params` (empty or over 32 000 runes), `not_supported`, `device_not_allowed`, `write_failed` (the child failed before `started`) |
+| `tune_cancel` | `{conversation_id, turn_id}` | `{already bool}` | `not_permitted` "This reply runs on the Mac — stop it there" (a turn the hub did not start) |
+| `tune_feed_request` | `{conversation_id, purpose: open\|prefetch}` | `{}` | as `tune_start` |
+
+- `tune_start` with `new = false` answers the newest `inbox_tuning` conversation of any folder (the Mac panel's rule). With none, or with `new = true`, it creates one through the tower's **`chat.new`** (`Context{Type: "inbox_tuning", ID: <folder_id>}`, origin `hub`, grant `chat`; `chat.new` is not one of the Mac-only embedded writes). A repeated `client_key` within the hub's life answers the first id.
+- `tune_turn`:
+  - The turn id is `hub-<client_key>`. A resend with the same key finds that owner row (`turn_id`) and answers it with `already: true`; no second turn starts.
+  - The hub serializes `tune_turn` per conversation in-process, so a resend waits for the first turn's `started`.
+  - It spawns the child, waits for its `started` line (the handlers' deadline), and answers.
+  - At most **2** hub Tune children run at once; a third answers `conversation_busy` "Your Mac is answering two Tune chats — try again in a moment".
+- `tune_cancel` sends SIGTERM to the hub's own child. `ai query` treats SIGTERM as the owner's Stop: the reply ends `partial`.
+- **Record `tune_feed-<conversation>`** (new `SliceKind` `tune_feed`, nudged like `chat_feed`, near-live, published only while an open/prefetch watch holds — 5 min / 2 min, the phone repeats open every 60 s — and only to a device with the `chat` grant). The payload `TuneFeed{feed, running, stoppable, proposals, notice}` carries:
+  - `feed`: the `chat_feed` conversation and message shape with flat fields and no parts (ChatWire builds parts for embedded chats, unified-chat D22): the conversation's linear rows and steps, cut by the existing 600 000-byte record budget;
+  - `running`: the conversation's turn lock is held (below);
+  - `stoppable`: the running turn is the hub's own;
+  - `proposals`: `[{action_id, tool, status, message_id}]`, the conversation's `agent_actions` rows;
+  - `notice`: the hub child's last `save_error` line while the hub lives.
+  The source re-reads on each child stdout event, throttled to once a second, and at the child's exit.
+- **Heartbeat** `capabilities.inbox_tune = true` from a hub that serves these kinds. The phone shows Tune only then (an older Mac answers the kinds as unknown, `TestPhoneRefusal_UnknownKindIsAnHonestRefusal`).
+
+### Who writes which rows
+
+| Rows | Writer |
+|---|---|
+| `chat_conversations` (the Tune chat) | the tower's `chat.new` (Mac over its socket; hub with origin `hub` under the `chat` grant); title by `chat.set_title` after a turn (the Mac's `setTitleIfEmpty`; the hub runs the same rule, ported as `inboxtune.TitleIfEmpty`) |
+| owner row, reply row, `chat_turn_steps`, usage, the reply's end | that turn's own `ai query --persist` child, as today (`chatstore.BeginEmbedded`/`EmbeddedTurn`). The hub never calls `chat.reply.finish` or `chat.message.append`: both stay Mac-only (`TestEmbeddedWrites_RefusedForTheHubAndForTheMainChat`). |
+| `agent_actions` proposals | the provider's `watchtower mcp --chat --surface inbox_tuning` child (`Registry.Propose`), unchanged |
+| decisions on proposals | `inbox.act` (Mac panel, Needs approval, the phone's card through the hub); Go's claim lets the first decider win |
+| the turn lock file | the `ai query --persist` child |
+
+### The turn lock (Mac and phone in one conversation)
+
+`ai query --persist` takes an exclusive flock on `<workspace>/chat_turns/<conversation>.lock` (`fsutil.LockFile`, an injectable wait of at most 2 s) **before** `BeginEmbedded`, and holds it until the process exits. The kernel drops it if the process dies.
+
+- **Who wins:** the first child to take the lock. The second writes nothing and exits non-zero after an `error` event with code `conversation_busy`, before `started`. The Mac's engine returns the text to the composer with "A reply is already running in this chat. Wait for it or stop it."; the hub answers `conversation_busy` with the existing `chatBusyMessage`, and the phone keeps the text.
+- **Running or stopped:** the lock is the only liveness signal. The feed's `running` is a 0-wait probe (`fsutil.TryLockFile`, released at once). A reply row left `partial` while the lock is free is a stopped reply ("Stopped"), and nothing rewrites it. The probe can hold the lock for microseconds; that is why a child waits up to 2 s before it answers busy.
+- The Mac's panel observes its conversation's `chat_messages` (read-only GRDB observation) and calls `EmbeddedChatEngine.refresh()` when another process wrote, so a phone turn shows on the Mac after each flush and at its end.
+- v1: neither device stops the other's turn (`tune_cancel` answers `not_permitted` for a Mac turn; the Mac's Stop stops only its own child).
+
+### Grant
+
+Starting, sending, stopping and watching need the device's **`chat` grant**, through the existing `chatGate` (chat on, the organization's policy, the `chat` grant).
+- **Why `chat`:** it is an AI chat that spends the owner's provider quota and reads the Inbox through its tools, the same exposure as the main chat on the phone.
+- **Why not `permissions`:** a Tune turn applies nothing. Its proposals are pending rows.
+- **Deciding** a proposal is `inbox.act` with its own grants: Approve, Retry and Dismiss need `permissions` ("Approve on the Mac" without it); Decline does not.
+- `chatGate` also requires the engine to be up. While it is down, Tune is refused with the chat-off sentence too. This is simpler than a second gate.
+
+Tools in a hub turn follow AGENT-04's rule as on the Mac: `--tools chat --surface inbox_tuning` only for a provider the registry runs as a CLI child (`providers.RunsChild`, never a provider name, LLMTRANSPORT-01), else draft-only. The child's env is `aiconsent.OwnerEnv` (BGAI-02: an owner gesture, hosted by the daemon). Its argv carries ids and flags only; the text goes on stdin (CHAT-04). It runs with `--purpose inbox_tune.chat` (`inboxtune.ChatPurpose`, Task 19). It is not an engine session: CHAT-03's bound of 3 does not count it, as it never counted the Mac's embedded children.
+
+### Cancel, restart, disconnect
+
+- **Stop on the phone:** `tune_cancel`. The hub sends SIGTERM to its child, the reply ends `partial`, and the feed shows Stopped.
+- **The hub stops** (daemon quit, update): the runner sends SIGTERM to every child on the hub's tracked background (`ChatDeps.Spawn`) and waits for them (bounded, as the hub's stop waits for its chat work). Each ends `partial`.
+- **The hub dies mid-turn** (crash, kill -9): the child runs in its own process group and keeps writing its rows. At its next stdout write it gets SIGPIPE and dies. The kernel frees the lock, and the reply stays `partial`: the next hub's feed shows Stopped. A child that ends its turn before its next write finishes normally. Either way the rows are whole, nobody rewrites them, and the next turn starts normally.
+- **The phone disconnects or the relay is offline mid-stream:** the turn runs to its end on the Mac. The newest `tune_feed` record replaces the older one when the phone is back. Send is held with the Chats tab's offline copy ("Waiting for your Mac…"), the text is kept, and nothing is queued twice.
+- **The sheet closes mid-stream:** the turn goes on (as on the Mac). Reopening shows the result. The watch lapses 5 min after the last open request.
+
+### Interface and the relay/Kit client
+
+- **No tower interface change.** `chat.new`, `chat.set_title` and `inbox.act` already exist; nothing in `internal/tower/api` changes, so `make gen-interface` produces no diff and `make gen-interface-check` / `GoldenRoundTripTests` stay green. Tasks 20a and 20c run `make gen-interface-check` to prove it.
+- **The relay/Kit side** (Task 20d):
+  - `ActionKind` gains `tuneStart`, `tuneTurn`, `tuneCancel`, `tuneFeedRequest` (`KitFixtureTests`' count 45 → 49).
+  - `SliceKind` gains `tuneFeed`.
+  - The heartbeat's capabilities decode `inbox_tune`.
+  - The params and `TuneFeed` types live in the phone app beside `ChatWireKitConformances.swift` (ChatWire imports nothing of ours).
+  - The shared fixture `WatchtowerKit/Tests/Fixtures/chat/tune.json` holds one sample of each kind's params, a `TuneFeed` and a refusal; Go's `TestTuneKinds_MatchTheKitFixture` and the Kit's `TuneWireTests` both read it.
+- **The phone's client** (Task 20e): `TuneChatClient`, a `ChatClient` over those kinds.
+  - Supported: new (`tune_start`), send (`tune_turn`), stop (`tune_cancel`), and feed (the `tune_feed` record).
+  - Every other op (regenerate, edit, branches, pickers, attachments, routing, manage) answers `unsupported` without sending, as `RelayChatClient` does for Mac-only ops. So the composer has no paperclip, no routing pill and no `@`/`/` pickers.
+  - The sheet is ChatUI's conversation view and composer with this client.
+  - It draws `proposals` in a strip above the composer, oldest first. Each one uses the phone's existing `InboxApprovalCard` for the Needs approval card with that approval id, read from the `InboxCenter` snapshot, so Approve and Decline are `inbox.act` with today's rules: `save_automation` → the `draftOnMac` note; no `permissions` → "Approve on the Mac".
+  - A proposal not on the phone's Inbox (cut by the 300-card limit) shows its status line only.
+
+### Failure modes (each has its test in Tasks 20a–20e)
+
+| Path | Failure | Behaviour | Test |
+|---|---|---|---|
+| Hub turn | the hub stops mid-turn | children get SIGTERM, replies end `partial`, the feed shows Stopped after restart | `TestTuneRunner_StopEndsChildrenAsPartial` |
+| Hub turn | the hub dies mid-turn | the child dies at its next write (SIGPIPE) or finishes; the lock frees; the reply stays `partial`, shown Stopped; the next turn starts | `TestTuneRunner_OrphanedChildLeavesAStoppedReply`, `TestTuneFeed_RunningFollowsTheLock` |
+| Phone | disconnects or relay offline mid-stream | the turn ends on the Mac; the newest record arrives on reconnect; Send held, text kept | `InboxTuneSheetTests.testOfflineHoldsSendAndKeepsTheText`, `testReconnectShowsTheFinishedReply` |
+| Phone | the sheet closes mid-stream | the turn goes on; reopening shows the result | `InboxTuneSheetTests.testSheetClosedMidStreamReopensOnTheResult` |
+| Same conversation | the Mac and the phone send at once | the first `ai query` to take the turn lock wins; the other writes nothing and keeps its text with the busy sentence | `TestQueryPersist_SecondTurnInOneConversationIsBusy`, `TestTuneTurn_BusyWhenTheMacHoldsTheTurn`, `InboxTuningPanelTests.testBusySendKeepsTheText`, `InboxTuneSheetTests.testBusyKeepsTheTextAndSaysWhy` |
+| Proposal | decided on the Mac while the phone shows it | the Inbox record changes and the phone's card shows the outcome; a racing phone press gets `inbox.act`'s `already`/changed result (first decider wins) | `InboxTuneSheetTests.testDecidedOnTheMacShowsTheOutcome`, existing `TestInboxActIdempotencyMatchesTheContract` |
+| `ai query` | exits non-zero before `started` | nothing written; `tune_turn` fails (`conversation_busy` / `not_found` / `write_failed` "Your Mac couldn't start this reply"); the phone keeps the text | `TestTuneTurn_FailedStartWritesNothing`, `InboxTuneSheetTests.testFailedStartKeepsTheText` |
+| `ai query` | exits non-zero after `started` | it wrote the error end itself (text and code); the feed shows the error row; a `save_error` line is the record's `notice` | `TestTuneTurn_ErrorAfterStartShowsInTheFeed` |
+| Resend | the same `client_key` again (lost echo) | answered with the first turn, `already: true` | `TestTuneTurn_ResendWithTheSameKeyIsAnsweredWithTheFirstTurn` |
+| Old Mac | the hub has no `inbox_tune` capability | no Tune button on the phone | `InboxTuneSheetTests.testOlderMacHidesTune` |
+| Provider | runtime B (Ollama) | the turn runs draft-only, no `--tools` | `TestTuneTurn_DraftOnlyOnARuntimeBProvider` |
+
+### Guard tests the change reads (grep done)
+
+No contract changes. One contract's wording gains a caller (AGENT-04, below). Every other guard passes unchanged or gains entries in an allow-list or count. Nothing is relaxed.
+
+| Guard | Reads | Verdict |
+|---|---|---|
+| CHAT-01: `TestQueryPersist_EmbeddedChatTurnWritesItsRows`, `TestQueryPersist_MainChatIsRefusedAndWritesNothing` (`cmd/ai_query_persist_test.go`) | `cmd/ai_query_persist.go` (the lock is added) | pass unchanged: one turn takes a free lock; the main-chat refusal comes after the lock and still writes nothing |
+| CHAT-01: `TestEmbeddedTurn_*` (`internal/chatstore/embedded_test.go`) | `embedded.go` | untouched, pass |
+| CHAT-01: `TestEmbeddedWrites_RefusedForTheHubAndForTheMainChat`, `chat_writes.json` | `chatstore/commands.go` | untouched; the design never calls `chat.reply.finish`/`chat.message.append` from the hub; pass |
+| CHAT-01: `ChatPersistTimingTests.testEmbeddedPathFirstTextNoWorseThanTwentyMilliseconds` | the `ai query --persist` start | one flock syscall more; expected within budget, run in 20a |
+| CHAT-01/05: `ChatTablesWriteGuardTests` (Swift) | Desktop sources | the Mac adds a read only; pass |
+| CHAT-03: `TestChat03_AdmitNeverExceedsTheBound` | `chatengine` | untouched; Tune children are not engine sessions; pass |
+| CHAT-04: `TestChat04_*` | claude/codex/engine argv | untouched; **added** `TestChat04_TuneTurnArgvCarriesNoContent` |
+| CHAT: `TestChatRelayOps_EveryEngineOpIsRoutedOrListed`, `TestChatRelayOps_TurnParamsReachTheEngine`, `RelayChatClientTests.testRelayOpsContract` | `chatKinds()`, `relay_ops.json` | tune kinds live in `tuneKinds()`; pass unchanged |
+| CHAT: `ChatQuestionsContractFixtureTests`, `internal/chat/actions_contract_pin_test.go`, `AgentToolsContractTests.testInboxTuningMatchesGo` | the contract blocks | Go reuses the pinned blocks; the Swift `.inboxTuning` block stays pinned; pass |
+| LIVE-01: `TestLIVE01_ReaderList` (`internal/db/live01_test.go`) | every Go function naming `chat_messages`/`chat_conversations` | **fails until** the new readers join `displayOnlyReadersAt` with reasons: the compose replay and previous-owner time (`internal/inboxtune/compose.go`; the turn's own history, as `ActiveChatPath`), the hub's newest-Tune and turn-id lookups and the `tune_feed` builder (display only). An allow-list extension, no relaxation |
+| LIVE-01: `LiveSlack01GuardTests.testReaderList` (Swift) | Desktop readers | `InboxTuningChat.swift` gains a `chat_messages` read for refresh → listed under `displayOnly` (extension) |
+| `TestCodeQuestionGuard_NoGoToolReadsChatHistory` | `internal/tools`, `internal/mcp`, `internal/kb`, `db/chat_knowledge.go` | no new reader there; pass |
+| AGENT-04: `TestMCP_SurfaceFlagRejectsUnknown`, `cmd/inbox_tuning_surface_test.go`, `internal/tools/inbox_tuning_surface_test.go` | surfaces | surface list unchanged (Task 17); pass. **Contract wording:** AGENT-04's Observable names the Swift callers that pass a tool mode; the hub becomes a second caller on `inbox_tuning` with the same rule (`providers.RunsChild`). Task 21 adds an amendment line, owner-approved under ask #1997 — an extension; nothing relaxed. Added guard `TestTuneTurn_DraftOnlyOnARuntimeBProvider` |
+| AGENT-01 (`TestAgent01_*`), AGENT-07 | registry, owner verbs | untouched; decisions stay `inbox.act`; pass |
+| BGAI-02: `TestBGAI02_HubAndChatEngineMakeNoInProcessModelCall` | the hub's imports | the runner spawns a CLI and imports no model leaf, and the hub does not import `internal/inboxtune` (composing is in `cmd`); pass. **Added** `TestBGAI02_TuneChildIsOwner` |
+| LLMTRANSPORT-01 | tool decision | by `providers.RunsChild`, never a name; pass |
+| FILES-01 | log lines | the runner logs ids, kinds and exit codes only (no text); pass |
+| Hub: `TestNudgeTableCoversEveryRegisteredKind` | `NudgeTable`, registered kinds | **fails until** the four tune kinds join its `registered` list and `NudgeTable` (`tune_feed`) — extended |
+| Hub: `TestAChangeMarksEveryDatabaseKind`, near-live/urgent lists | `slices/kinds.go` | `tune_feed` follows `chat_feed`'s classification; the test's expected list gains it |
+| Hub: `TestPhoneRefusal_UnknownKindIsAnHonestRefusal`, heartbeat capability tests | handlers, heartbeat | an omitted `inbox_tune` keeps today's payload; pass; added `TestHeartbeat_CarriesInboxTuneCapability` |
+| Kit: `KitFixtureTests` (`ActionKind.allCases.count == 45`), `SliceKindTests`, `RelayPayloadTests`, `Fixtures/link/hub_contract_cases.json` | kind enums | count → 49, `tune_feed` added to the kind lists — enum growth, no assertion weakened |
+| Tower interface: `make gen-interface-check`, `GoldenRoundTripTests` | `internal/tower/api` | untouched; pass |
+| FOLDER-02 (`TestFolder02_*`), APPROVAL-01, COACH-01 | route tool, approval, coach | untouched: the phone decides through `inbox.act` as Needs approval does; pass |
+| Task 19 Swift tests `testOutcomesTextSaysDismissedPerRow`, `testNextTurnCarriesTheOutcomes`, `testNextTurnReportsADismissal` (not inventory guards) | the Swift outcome/turn blocks | moved to Go with the same assertions (`TestInboxTuneCompose_Outcomes*`); the Swift copies go with the Swift code |
