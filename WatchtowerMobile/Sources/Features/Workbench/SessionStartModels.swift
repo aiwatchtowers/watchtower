@@ -49,19 +49,25 @@ enum SessionStartText {
         if let message = row.errorMessage, !message.isEmpty, message != ActionOutbox.noMessageFallback {
             return message
         }
-        return row.reason.flatMap(reasonText) ?? fallback
+        return row.reason == .outcomeUnknown ? outcomeUnknown : fallback
     }
 
-    /// What a refusal without a message says, for the reasons a start can end on.
-    static func reasonText(_ reason: ActionReason) -> String? {
-        switch reason {
-        case .outcomeUnknown: outcomeUnknown
-        case .expired: "Your tower did not pick this up within 24 hours — send it again"
-        case .unsupportedInPOC: "Your tower's Watchtower cannot do this yet — update it"
-        case .wrongHub: "This was sent to a different tower"
-        case .deviceNotLinked: "This phone is no longer linked to that tower"
+    static let startExpired = "Your tower did not pick this start up in time — send it again"
+    static let startUnsupported = "Your tower's Watchtower cannot do this yet — update it"
+    static let startWrongHub = "This start was sent to a different tower"
+    static let startNotLinked = "This phone is no longer linked to that tower"
+
+    /// A start's refusal: the hub's message, else the reason it ended on, else `startFailed`. Only the
+    /// start sheet names reasons: stop, interrupt and permission answers have other windows and rules.
+    static func startFailure(_ row: PendingAction) -> String {
+        let named: String? = switch row.reason {
+        case .expired: startExpired
+        case .unsupportedInPOC: startUnsupported
+        case .wrongHub: startWrongHub
+        case .deviceNotLinked: startNotLinked
         default: nil
         }
+        return failure(row, fallback: named ?? startFailed)
     }
 }
 
@@ -120,7 +126,7 @@ enum StartStage: Equatable {
     private init(_ row: PendingAction) {
         switch row.state {
         case .failed:
-            self = .failed(message: SessionStartText.failure(row, fallback: SessionStartText.startFailed), row: row)
+            self = .failed(message: SessionStartText.startFailure(row), row: row)
         case .pending:
             self = row.echoStatus == nil ? .sent : .pickedUp
         }

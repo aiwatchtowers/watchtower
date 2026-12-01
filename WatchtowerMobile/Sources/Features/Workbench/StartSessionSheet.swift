@@ -319,7 +319,7 @@ struct StartSessionSheet: View {
                         if model.canStart { start(.new, model) }
                     }
                     .buttonStyle(ProminentActionStyle())
-                    .disabled(!model.canRetry)
+                    .disabled(!model.canStartAnother)
                     secondaryButton("Dismiss") { clear(model) }
                 } else {
                     Button(SessionStartText.openSession) {

@@ -111,7 +111,7 @@ since: 0.24.0
 
 Three switches under Settings → **Workbench** on the phone:
 
-- **Start sessions from this phone** lets you start a session from a target, or from the Workbench's **New session** with **No target** and a task you type. It runs the Mac's default agent. The Mac decides: allow typing on its phone row, then **Allow…** on **Starting sessions off**. Until then **Start session** stays off and says why.
+- **Start sessions from this phone** lets you start a session from a target, or from the Workbench's **New session** with **No target** and a task you type. It runs the Mac's default agent. The Mac decides: allow typing on its phone row, then **Allow…**. Until then **Start session** stays off and says why.
 - **Type into sessions from this phone** lets you send a line to a running session. The Mac must also approve: the phone row on the Mac shows **Asks to type into sessions**, and **Allow…** grants it. **Revoke** takes it back.
 - **Answer permission prompts from this phone** answers permission prompts (off by default: approvals wait at the Mac). The Mac's row shows **Asks to answer permission prompts**, with its own **Allow…**.
 
@@ -128,7 +128,7 @@ kind: tip
 since: 0.28.3
 -->
 
-From a target, the sheet shows its intent and a ready brief: press **Start session**. Editing the brief needs typing allowed.
+From a target, the sheet shows its intent and a ready brief: press **Start session**. Editing the brief needs typing allowed. If the tower refuses it, **Try again** resends the same task; **Dismiss** returns to the form.
 
 ### Read your timings
 <!-- learn: none -->
@@ -164,11 +164,11 @@ On the Mac, **Remove…** next to a phone unlinks it. On the phone, that Mac's h
 - **The tower doesn't show up on the phone.** Check that Watchtower is open, **Mobile sync** is on, the Mac is awake, the build is signed and iCloud is on; then the pairing above.
 - **"This code expired" or "This code can't be used".** Press **New code** on the Mac and scan again. A code works for one phone. If it also says "This iPhone is already linked to <tower>", just close the screen.
 - **"Sign in to iCloud on this iPhone to use Watchtower".** The phone and the Mac both need an iCloud account ("Mobile isn't available on this Mac: iCloud is off.").
-- **Another Apple ID won't link.** "This tower can't share with another Apple ID right now" means the Mac's share failed. Show a new code.
+- **Another Apple ID won't link.** "This tower can't share with another Apple ID right now" means the Mac's share failed.
 - **"<tower> hasn't synced for a day".** No heartbeat for a day. If the Mac changed iCloud account, link again.
 - **"<tower> removed this phone".** Its data stays readable, nothing new arrives; **Forget** deletes it and clears the row.
-- **"Your Mac has not allowed this phone to start sessions"** under **Start session**. Allow it on the Mac as above (a server tower names its `watchtower hub allow` commands).
-- **"<hub> works over Relay only".** Relay isn't in the current version of Watchtower for iPhone. That hub (a Linux box or a Mac without the Watchtower app) links only over Relay. Link it from its Mac app, if it has one.
+- **"Your Mac has not allowed this phone to start sessions"** under **Start session**. Allow it on the Mac as above.
+- **"<hub> works over Relay only".** Relay isn't in the current version of Watchtower for iPhone. That hub (a Linux box or a Mac without the Watchtower app) links only over Relay.
 - **Nothing updates.** Mobile stops when you quit Watchtower, not when you close its window.
 
 Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-syncing.md).

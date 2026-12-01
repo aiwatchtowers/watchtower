@@ -118,10 +118,13 @@ struct StartSessionFormModel {
     let progress: StartProgressModel?
     /// Start (and Open it, Start a new one) can send.
     let canStart: Bool
-    /// Try again (and Start a new one) can send: the refused row carries its own params, so
-    /// neither the task text nor a picked target gates it. A start without a target needs the
-    /// typing grant, as the hub refuses it otherwise (#2550).
+    /// Try again can send. The refused row carries its own params, so the task text never gates it;
+    /// a target's start needs the live target, a start without one the typing grant (the hub
+    /// refuses it otherwise) (#2550).
     let canRetry: Bool
+    /// Start a new one is on: it starts when the draft allows, and an untargeted start with no task
+    /// yet returns to the form instead.
+    let canStartAnother: Bool
     /// Why starting is off: the phone's own toggle, then the Mac's grant,
     /// then a missing target (or task); nil when it is on.
     let startCaption: String?
@@ -175,7 +178,9 @@ struct StartSessionFormModel {
         let hasTask = untargetedTask.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
         let ready = isUntargeted ? hasTask : target.map { !$0.archived } == true
         canStart = ready && startsTurnedOn && grant.startSessionsAllowed && !sending
-        canRetry = startsTurnedOn && grant.startSessionsAllowed && !sending && (!isUntargeted || grant.typingAllowed)
+        let mayStart = startsTurnedOn && grant.startSessionsAllowed && !sending
+        canRetry = mayStart && (isUntargeted ? grant.typingAllowed : ready)
+        canStartAnother = canStart || (isUntargeted && canRetry)
         bringForwardTitle = host.bringForwardTitle
         startCaption = if !startsTurnedOn {
             SessionStartText.turnedOff
