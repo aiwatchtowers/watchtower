@@ -154,6 +154,9 @@ public final class ChatComposerModel {
     private struct ReplyWait {
         let replyID: Int64?
         let after: Int64
+        /// `replyID` is the reply of this composer's own queued turn, named by its applied echo: it started, so a
+        /// `partial` end of it is a stop even when its lease was never seen (started and stopped in one feed batch).
+        var own = false
 
         /// The reply that decides: the newest one at or after the awaited reply, so a turn another device ran
         /// after it (or a page that dropped it) is judged by its own end.
@@ -421,8 +424,9 @@ public final class ChatComposerModel {
         if let awaited {
             // With the lease gone the reply's status is final: the engine writes it and releases the lease in one
             // transaction, and sends the reply's upsert before the lease-clearing update (and a turn's lease before
-            // its live reply). `partial` is a stop, but only for a reply seen running or read whole with the feed: a
-            // live reply that arrives ahead of its lease (an engine from before that order) is not an end.
+            // its live reply). `partial` is a stop for a reply seen running (under a lease, or named by this
+            // composer's applied echo) or read whole with the feed; another device's reply whose start and stop came
+            // in one batch is never seen running, and the queue waits (a v1 limit).
             guard let reply = awaited.reply(in: conversation.messages) else { return }
             switch reply.status {
             case ChatMessageStatus.complete:
@@ -430,7 +434,8 @@ public final class ChatComposerModel {
             case ChatMessageStatus.error:
                 return returnQueue(line: Self.queueReturnedLine)
             default:
-                guard reply.id <= leasedReply ?? 0 || conversation.store.lastWasSnapshot else { return }
+                let seenRunning = reply.id <= leasedReply ?? 0 || (awaited.own && reply.id == awaited.replyID)
+                guard seenRunning || conversation.store.lastWasSnapshot else { return }
                 return returnQueue(line: Self.queueReturnedLine)
             }
         }
@@ -496,7 +501,7 @@ public final class ChatComposerModel {
             } else {
                 nil
             }
-            awaited = ReplyWait(replyID: reply, after: after)
+            awaited = ReplyWait(replyID: reply, after: after, own: reply != nil)
             checkQueue()
         case let .refused(code, message)? where code == ChatConversationModel.unreachableCode:
             // Unreachable past the patience: the engine may still have taken it. It stays at the head under its key
