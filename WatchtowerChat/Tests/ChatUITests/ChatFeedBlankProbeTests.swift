@@ -22,6 +22,11 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         XCTAssertTrue(ChatFeedBlankProbe.isBlank(viewport: viewport, items: [sliver]))
     }
 
+    func testAnItemThatOnlyTouchesASideIsStillBlank() {
+        let beside = CGRect(x: 400, y: 100, width: 200, height: 300)
+        XCTAssertTrue(ChatFeedBlankProbe.isBlank(viewport: viewport, items: [beside]))
+    }
+
     func testAnItemOnScreenIsNotBlank() {
         let onScreen = CGRect(x: 0, y: 350, width: 400, height: 200)
         XCTAssertFalse(ChatFeedBlankProbe.isBlank(viewport: viewport, items: [onScreen]))
@@ -32,6 +37,9 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         let open = Trigger(conversation: 7, hasMessages: true, activations: 0)
         XCTAssertEqual(ChatFeedBlankProbe.event(from: nil, to: open), .appear)
         XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: 7, hasMessages: false, activations: 0),
+                                                to: open), .loaded)
+        // A plain feed's key appears with its first messages: still `loaded`, not a switch.
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: nil, hasMessages: false, activations: 0),
                                                 to: open), .loaded)
         XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: Trigger(conversation: 8, hasMessages: true,
                                                                         activations: 0)), .switched)
@@ -139,15 +147,17 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     }
 
     func testMessagesThatArriveAfterOpeningAreChecked() {
-        var reports: [ChatFeedBlankProbe.Report] = []
-        let feed = Feed()
-        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
-        drain(view, passes: 20)
-        XCTAssertEqual(reports, [], "an empty feed is not checked")
-        feed.messages = Self.messages(30)
-        drain(view) { !reports.isEmpty }
-        XCTAssertEqual(reports.map(\.event), [.loaded])
-        XCTAssertEqual(reports.first?.messageCount, 30)
+        for follows in [true, false] {
+            var reports: [ChatFeedBlankProbe.Report] = []
+            let feed = Feed()
+            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
+            drain(view, passes: 20)
+            XCTAssertEqual(reports, [], "an empty feed is not checked, follows=\(follows)")
+            feed.messages = Self.messages(30)
+            drain(view) { !reports.isEmpty }
+            XCTAssertEqual(reports.map(\.event), [.loaded], "follows=\(follows)")
+            XCTAssertEqual(reports.first?.messageCount, 30)
+        }
     }
 
     func testAWindowThatSlidesIsNotASwitch() {

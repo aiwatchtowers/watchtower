@@ -92,8 +92,10 @@ struct ChatFeedBlankProbe: ViewModifier {
     static func event(from last: Trigger?, to trigger: Trigger) -> Event {
         guard let last else { return .appear }
         if last.activations != trigger.activations { return .active }
-        if last.conversation != trigger.conversation { return .switched }
-        return .loaded
+        // A plain feed's key is its first message id, which only exists once messages arrive.
+        if !last.hasMessages, trigger.hasMessages { return .loaded }
+        // A plain feed also lands here when "Load earlier" prepends; only the label is off (the reader is scrolling).
+        return last.conversation != trigger.conversation ? .switched : .loaded
     }
 
     private func check(_ event: Event) {
@@ -107,7 +109,7 @@ struct ChatFeedBlankProbe: ViewModifier {
     static func isBlank(viewport: CGRect, items: [CGRect]) -> Bool {
         !items.contains { item in
             let shared = item.intersection(viewport)
-            return !shared.isNull && shared.height >= 4
+            return !shared.isNull && shared.height >= 4 && shared.width > 0
         }
     }
 }
