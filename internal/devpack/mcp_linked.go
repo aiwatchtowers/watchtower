@@ -28,8 +28,15 @@ func ClaudeUserConfigPath() string {
 	return filepath.Join(home, ".claude.json")
 }
 
-// claudeConfigPath is the seam tests point at a temp file.
-var claudeConfigPath = ClaudeUserConfigPath
+// claudeConfigPath is the seam tests point at a temp file. A relative
+// CLAUDE_CONFIG_DIR is resolved against the claude process's cwd, not ours,
+// so the file cannot be identified and the fast path is skipped.
+var claudeConfigPath = func() string {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" && !filepath.IsAbs(dir) {
+		return ""
+	}
+	return ClaudeUserConfigPath()
+}
 
 // MainCheckout reports whether folder lies in a linked git worktree and, when
 // it does, the same place in the main checkout (the common git dir's parent,
@@ -79,7 +86,11 @@ func pointsBack(adminDir, top string) bool {
 	if err != nil {
 		return false
 	}
-	got, want := filepath.Clean(strings.TrimSpace(string(b))), filepath.Join(top, ".git")
+	got := strings.TrimSpace(string(b))
+	if !filepath.IsAbs(got) { // worktree.useRelativePaths: relative to the admin dir
+		got = filepath.Join(adminDir, got)
+	}
+	got, want := filepath.Clean(got), filepath.Join(top, ".git")
 	if got == want {
 		return true
 	}
@@ -135,16 +146,23 @@ func mcpRegisteredInConfig(configPath, project string) (args []string, command s
 	return srv.Args, srv.Command, has, legacy, true
 }
 
-// mainRegistration reads the main checkout's entry in Claude's config:
-// exact is true when it holds exactly this install's command and args and no
-// pre-rename server (which the install would have to clean up); known is true
-// when an entry named like ours is there at all.
-func (o WorkbenchInstallOptions) mainRegistration(main string) (exact, known bool) {
+// mainRegistrationState is what Claude's config says about the main checkout.
+type mainRegistrationState struct {
+	readable bool // the config was read and had the expected shape
+	entry    bool // a server named like ours is there
+	legacy   bool // the pre-rename server is there
+	exact    bool // our entry has exactly this install's command and args, and no legacy server
+}
+
+func (o WorkbenchInstallOptions) mainRegistration(main string) mainRegistrationState {
 	args, command, found, legacy, ok := mcpRegisteredInConfig(claudeConfigPath(), main)
-	if !ok || !found {
-		return false, false
+	if !ok {
+		return mainRegistrationState{}
 	}
 	want := o.mcpAddArgs() // mcp add --scope local NAME -- <bin> <args...>
 	sep := slices.Index(want, "--")
-	return !legacy && command == want[sep+1] && slices.Equal(args, want[sep+2:]), true
+	return mainRegistrationState{
+		readable: true, entry: found, legacy: legacy,
+		exact: found && !legacy && command == want[sep+1] && slices.Equal(args, want[sep+2:]),
+	}
 }

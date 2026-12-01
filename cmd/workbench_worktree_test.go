@@ -136,6 +136,15 @@ func TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration(t *testing.T) {
 	before := readExclude(t, f.folder)
 	c := f.create(t, "s3")
 	require.True(t, c.Created)
+	f.mu.Lock()
+	f.calls = nil
+	f.mu.Unlock()
+	// Forgetting a session whose directory is still there removes nothing.
+	out, err := runWorktree(t, "forget", "--workbench", f.idArg, "--path", c.Path, "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"forgot": true`)
+	assert.DirExists(t, c.Path, "forget never removes the worktree")
+	assert.Empty(t, f.joinedCalls(), "forget runs no claude call")
 	// The Desktop forgets a session after its directory is removed.
 	bin, ok := gitbin.Locate()
 	require.True(t, ok)
@@ -148,7 +157,7 @@ func TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration(t *testing.T) {
 	f.calls = nil
 	f.mu.Unlock()
 
-	out, err := runWorktree(t, "forget", "--workbench", f.idArg, "--path", c.Path, "--json")
+	out, err = runWorktree(t, "forget", "--workbench", f.idArg, "--path", c.Path, "--json")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, `"forgot": true`)
 	assert.Empty(t, f.joinedCalls(), "forget runs no claude call")

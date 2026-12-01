@@ -594,18 +594,27 @@ func registerWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions, legacy
 	// A folder in a linked worktree shares the main checkout's registration:
 	// every claude call runs in the main checkout, and nothing runs at all
 	// when it already holds exactly this install's entry.
-	known := false
+	// A session worktree's path postdates the Workbench rename, so no
+	// pre-rename registration can be there to remove: a new folder tries the
+	// plain add first.
+	tryAdd := o.NewFolder && !legacyFolder
 	if main, linked := MainCheckout(o.Folder); linked {
-		var exact bool
-		if exact, known = o.mainRegistration(main); exact {
+		st := o.mainRegistration(main)
+		if st.exact {
 			return true, false, nil
+		}
+		switch {
+		case !st.readable: // unknown: today's rule
+		case st.entry || st.legacy:
+			// An entry there makes a plain add pointless (replace it
+			// directly); a legacy server needs its cleanup.
+			tryAdd = false
+		default:
+			tryAdd = true // the config confirms nothing is registered
 		}
 		o.Folder = main
 	}
-	// A session worktree's path postdates the Workbench rename, so no
-	// pre-rename registration can be there to remove. An entry known to be
-	// there makes a plain add pointless: replace it directly.
-	if o.NewFolder && !legacyFolder && !known {
+	if tryAdd {
 		if _, addErr := o.Run(ctx, o.Folder, "claude", o.mcpAddArgs()...); addErr == nil {
 			return true, false, nil
 		}

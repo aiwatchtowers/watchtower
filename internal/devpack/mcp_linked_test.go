@@ -228,3 +228,64 @@ func TestLinkedWorktreeStaleEntryIsReplacedWithoutAWastedAdd(t *testing.T) {
 		t.Fatalf("not replaced: %v", f.registered[main])
 	}
 }
+
+func TestMainCheckoutAcceptsARelativeBacklink(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	admin := filepath.Join(main, ".git", "worktrees", "s1")
+	rel, err := filepath.Rel(admin, filepath.Join(wt, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, linked := MainCheckout(wt); !linked || got != main {
+		t.Fatalf("worktree.useRelativePaths layout: %q %v", got, linked)
+	}
+}
+
+func TestLinkedWorktreeLegacyOnlyEntryTakesTheFullPath(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	f := newFakeClaude()
+	f.legacy[main] = true
+	o := workbenchOpts(wt, f)
+	o.NewFolder = true
+	path := filepath.Join(t.TempDir(), "claude.json")
+	b, _ := json.Marshal(map[string]any{"projects": map[string]any{main: map[string]any{"mcpServers": map[string]any{
+		LegacyMCPServerName: map[string]any{"command": "/old", "args": []string{}},
+	}}}})
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := claudeConfigPath
+	claudeConfigPath = func() string { return path }
+	t.Cleanup(func() { claudeConfigPath = prev })
+	rep, err := InstallWorkbench(context.Background(), o)
+	if err != nil || !rep.MCPRegistered || !rep.LegacyMCPRemoved || f.legacy[main] {
+		t.Fatalf("the old server must go: rep=%+v err=%v legacy=%v", rep, err, f.legacy[main])
+	}
+}
+
+func TestLinkedWorktreeConfirmedEmptyMainTakesOneAddEvenWhenNotNew(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	f := newFakeClaude()
+	o := workbenchOpts(wt, f) // NewFolder false: a repaired existing worktree
+	useClaudeConfig(t, main, nil, `{"projects":{}}`)
+	if _, err := InstallWorkbench(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 1 || f.calls[0][0] != main || f.calls[0][3] != "add" {
+		t.Fatalf("want one add in main, got %v", f.calls)
+	}
+}
+
+func TestRelativeClaudeConfigDirSkipsTheFastPath(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "rel/dir")
+	if got := claudeConfigPath(); got != "" {
+		t.Fatalf("a relative CLAUDE_CONFIG_DIR cannot be identified: %q", got)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/acme-claude")
+	if got := claudeConfigPath(); got != "/tmp/acme-claude/.claude.json" {
+		t.Fatalf("absolute: %q", got)
+	}
+}
