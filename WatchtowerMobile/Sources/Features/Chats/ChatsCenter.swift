@@ -226,6 +226,9 @@ final class ChatsCenter {
     @ObservationIgnored private var chatList: ChatListModel?
     /// The open screens' routing pills (held weakly), so every list update reaches their catalog.
     @ObservationIgnored private var routings: [WeakRouting] = []
+    /// The newest composer built for each conversation (0 is a new chat): a late-returned queued message goes into it
+    /// while it lives.
+    @ObservationIgnored private var composers: [Int64: WeakComposer] = [:]
     @ObservationIgnored private var reachability: (@MainActor () -> Bool)?
     /// The copy's writes, one after another: an older snapshot never overwrites a newer one.
     @ObservationIgnored private var copyWrites: Task<Void, Never>?
@@ -290,8 +293,7 @@ final class ChatsCenter {
             composer.newChatChoices = ChatNewChatChoices(projects: list.projects)
         }
         let draft = drafts.draft(route.id)
-        composer.draft = draft.text
-        composer.quotes = draft.quotes
+        composer.absorb(ChatComposerDraft(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey))
         composer.editing = draft.editing
         composer.routing = draft.routing
         composer.projectID = draft.projectID
@@ -302,15 +304,30 @@ final class ChatsCenter {
             restore: { [weak self] key in self?.drafts.restoreFrozenFiles(key) },
             discard: { [weak self] key in self?.drafts.discardFrozenFiles(key) }
         )
-        // A queued message on its way when the screen was left comes back unsent: into the chat's kept draft.
-        composer.onLateReturn = { [weak self, weak conversation] returned in
-            self?.drafts.update(conversation?.conversationID ?? 0) { draft in
-                let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                draft.text = typed.isEmpty ? returned.text : returned.text + "\n\n" + draft.text
-                draft.quotes = returned.quotes + draft.quotes
-            }
+        // A queued message on its way when the screen was left comes back unsent: into the chat's open composer, or
+        // its kept draft (with its key).
+        composer.onLateReturn = { [weak self, weak conversation, weak composer] returned in
+            self?.keepLateReturn(returned, conversation: conversation?.conversationID ?? 0, from: composer)
         }
+        composers[route.id] = WeakComposer(model: composer)
         return (conversation, composer)
+    }
+
+    /// A queued message of `conversation` that came back after its screen was left (`ChatComposerModel.leave()`):
+    /// into the chat's composer when a newer one is open, so its next keepDraft keeps it; else ahead of the kept text
+    /// and quotes, with its key while it is the whole draft, for the composer built when the chat opens again.
+    func keepLateReturn(_ returned: ChatComposerDraft, conversation: Int64, from left: ChatComposerModel?) {
+        if let open = composers[conversation]?.model, open !== left {
+            open.absorb(returned)
+            return
+        }
+        drafts.update(conversation) { draft in
+            let kept = ChatComposerDraft(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey)
+            let merged = returned.followed(by: kept)
+            draft.text = merged.text
+            draft.quotes = merged.quotes
+            draft.clientKey = merged.clientKey
+        }
     }
 
     /// The routing pill of a conversation screen's composer (the Mac's pill, ask #1418): its catalog is the list's
@@ -324,13 +341,14 @@ final class ChatsCenter {
         return routing
     }
 
-    /// The composer's text and quotes, kept per conversation while the screen is away; the notice a relaunch left goes
-    /// with the next edit.
-    func keepDraft(_ conversation: Int64, text: String, quotes: [ChatQuoteDraft]) {
+    /// The composer's text and quotes (and the key of an unanswered send they are exactly), kept per conversation while
+    /// the screen is away; the notice a relaunch left goes with the next edit.
+    func keepDraft(_ conversation: Int64, text: String, quotes: [ChatQuoteDraft], clientKey: String? = nil) {
         drafts.update(conversation) { draft in
             if draft.text != text || draft.quotes != quotes { draft.notice = nil }
             draft.text = text
             draft.quotes = quotes
+            draft.clientKey = clientKey
         }
     }
 
@@ -509,4 +527,8 @@ private struct SleepClock: ChatUIClock {
 /// A conversation screen's routing pill, held weakly by the center.
 private struct WeakRouting {
     weak var model: ChatRoutingModel?
+}
+
+private struct WeakComposer {
+    weak var model: ChatComposerModel?
 }

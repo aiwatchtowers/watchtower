@@ -21,6 +21,9 @@ struct ChatDraft: Equatable {
     var routing: ChatRouting?
     /// A new chat's project; nil is none.
     var projectID: Int64?
+    /// The `client_key` of a send the engine may have taken, while the text and quotes are exactly that message (a
+    /// queued send that came back unanswered after the screen went): the next composer sends it under that key.
+    var clientKey: String?
 }
 
 /// The drafts of one hub's chats, kept in memory per conversation (0 is a new chat), so leaving a chat and coming

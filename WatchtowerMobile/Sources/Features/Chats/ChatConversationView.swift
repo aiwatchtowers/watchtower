@@ -284,7 +284,8 @@ struct ChatConversationView: View {
     }
 
     private func keepDraft() {
-        center.keepDraft(conversation.conversationID ?? 0, text: composer.draft, quotes: composer.quotes)
+        center.keepDraft(conversation.conversationID ?? 0, text: composer.draft, quotes: composer.quotes,
+                         clientKey: composer.keptDraft.clientKey)
     }
 
     // MARK: - Files
