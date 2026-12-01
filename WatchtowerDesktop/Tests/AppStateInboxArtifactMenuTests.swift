@@ -4,7 +4,7 @@ import WatchtowerCore
 import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
-/// The Inbox's ⋯ menus and **+ New Artifact…** as the app wires them (B
+/// The Inbox's ⋯ menus and **+ New Automation** as the app wires them (B
 /// Task 14): a write that landed reaches its caller as success, not as
 /// "the Inbox menu is not loaded yet".
 @MainActor
@@ -48,7 +48,7 @@ final class AppStateInboxArtifactMenuTests: XCTestCase {
             + #""hidden":false,"automation_ids":[\#(automation)]}}"#).utf8)
     }
 
-    /// A save from **+ New Artifact…** whose route lands: the app's hook
+    /// A save from **+ New Automation** whose route lands: the app's hook
     /// answers nil, so no "Saved. The folder was not created" line.
     func testSavedAutomationRouteThatLandsIsNoFailure() async throws {
         let runner = FakeCLIRunner(stdout: routeJSON())

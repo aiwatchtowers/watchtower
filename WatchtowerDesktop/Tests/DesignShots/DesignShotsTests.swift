@@ -67,8 +67,9 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxBuilderBShotFixtures.shots)
     }
 
-    func testInboxCardPaneShotsRender() throws {
-        try renderShots(InboxCardPaneShotFixtures.shots)
+    /// The Inbox's list, card pane and "Inbox ⌄" menu (#2427, mockup §1–§3, §7).
+    func testInboxListShotsRender() throws {
+        try renderShots(InboxListShotFixtures.shots)
     }
 
     func testReviewerShotsRender() throws {

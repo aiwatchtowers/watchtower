@@ -1,6 +1,6 @@
 import WatchtowerCore
 
-/// The Inbox's ⋯ menus and **+ New Artifact…** (inbox builder B Task 14):
+/// The Inbox's ⋯ menus and **+ New Automation** (inbox builder B Task 14):
 /// they reach the Automations tab's own verbs, editor and run history.
 extension AppState {
     /// "Saved. The folder was not created: …" when the Inbox is not built yet.
@@ -33,7 +33,7 @@ extension AppState {
 
     /// The Automations tab's template panels: an install re-reads the list
     /// and the first copy's card, and its copies go to the Inbox folder of
-    /// the New flow it started from (**+ New Artifact…**).
+    /// the New flow it started from (**+ New Automation**).
     func makeTemplatePanels(vm: AutomationsViewModel, cli: AutomationsCLI) -> AutomationTemplatePanels {
         AutomationTemplatePanels { [weak vm] template, scope in
             AutomationTemplatePanelModel(
@@ -48,7 +48,7 @@ extension AppState {
     }
 
     /// A saved automation's route to the Inbox folder it was made from
-    /// (**+ New Artifact…**) or the editor's folder line names: through the
+    /// (**+ New Automation**) or the editor's folder line names: through the
     /// folder menu at its read revision, after a re-read on **Try Again**.
     /// Nil when it landed.
     func routeSavedAutomation(
@@ -59,7 +59,7 @@ extension AppState {
         return await menu.route(automationID, to: destination)
     }
 
-    /// **+ New Artifact…**: the Automations tab's New flow, the selected
+    /// **+ New Automation**: the Automations tab's New flow, the selected
     /// owner folder carried as the route its save sets.
     func newInboxArtifact() {
         guard let automationsViewModel else { return }
