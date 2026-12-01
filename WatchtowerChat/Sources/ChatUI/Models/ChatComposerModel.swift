@@ -654,7 +654,11 @@ public final class ChatComposerModel {
         guard conversation.reachability == .connected, !conversation.isGone, !isSending, !conversation.isTurnRunning,
               let conversationID = conversation.conversationID else { return }
         isSending = true
-        defer { isSending = false }
+        // A queued head held back by this send looks again when it ends.
+        defer {
+            isSending = false
+            checkQueue()
+        }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: text, clientKey: UUID().uuidString)
         switch await conversation.sendTurn(request) {
         case .applied?:
@@ -674,7 +678,11 @@ public final class ChatComposerModel {
         guard !ids.isEmpty, conversation.reachability == .connected, !conversation.isGone, !isSending,
               !conversation.isTurnRunning, let conversationID = conversation.conversationID else { return false }
         isSending = true
-        defer { isSending = false }
+        // A queued head held back by this send looks again when it ends.
+        defer {
+            isSending = false
+            checkQueue()
+        }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: "", artifactCommentIDs: ids,
                                       clientKey: UUID().uuidString)
         switch await conversation.sendTurn(request) {

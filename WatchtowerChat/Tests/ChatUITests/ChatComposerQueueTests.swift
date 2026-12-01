@@ -928,6 +928,52 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(turnRequests().last?.attachmentIDs, [32])
     }
 
+    /// A fixed reply (a question card's answer) on its way when the head is due holds it; once that send ends,
+    /// refused here, the queue looks again and the head goes.
+    func testAFixedSendEndingLetsTheDueHeadGo() async {
+        startTurn()
+        await queue("Next")
+        composer.hold = "Waiting"
+        endTurn()
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "invalid", message: "No.")
+        }
+        let fixed = Task { await composer.sendFixed("Yes") }
+        await until(composer.isSending, "the fixed send is on its way")
+        composer.hold = nil
+        await settle()
+        XCTAssertEqual(turnRequests().map(\.text), ["Yes"], "the head waits for the fixed send")
+        client.respond { _ in Self.started(8) }
+        await gate.release()
+        await fixed.value
+        await until(composer.queued.isEmpty, "the head went")
+        XCTAssertEqual(turnRequests().map(\.text), ["Yes", "Next"])
+    }
+
+    /// The same for artifact comments sent as the owner's message.
+    func testArtifactCommentsEndingLetTheDueHeadGo() async {
+        startTurn()
+        await queue("Next")
+        composer.hold = "Waiting"
+        endTurn()
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "invalid", message: "No.")
+        }
+        let comments = Task { await composer.sendArtifactComments([1]) }
+        await until(composer.isSending, "the comments are on their way")
+        composer.hold = nil
+        await settle()
+        client.respond { _ in Self.started(8) }
+        await gate.release()
+        _ = await comments.value
+        await until(composer.queued.isEmpty, "the head went")
+        XCTAssertEqual(turnRequests().last?.text, "Next")
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")
