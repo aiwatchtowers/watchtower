@@ -94,6 +94,12 @@ struct CompanyConnectSheet: View {
                             Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    if flow.showsRetry(row) {
+                        Spacer(minLength: Spacing.regular)
+                        Button(CompanyConnectFlowModel.retryTitle) { flow.retry(row.vendor) }
+                            .buttonStyle(.kitSecondary)
+                            .disabled(!flow.canRetry)
+                    }
                 }
             }
             caption
