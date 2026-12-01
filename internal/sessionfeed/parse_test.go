@@ -653,7 +653,7 @@ func TestParse_PeerEnvelopeTeammateIsEvent(t *testing.T) {
 func TestParse_PeerEnvelopeSeveralMessagesInOneBlock(t *testing.T) {
 	text := mateEnvelopeLead + "\n" +
 		"<teammate-message teammate_id=\"system\">\n{\"type\":\"teammate_terminated\",\"message\":\"spec-a has shut down.\"}\n</teammate-message>\n\n" +
-		"<teammate-message teammate_id=\"spec-b\" summary=\"B committed\">\nSpec B is in; it quotes </teammate-message> once.\n</teammate-message>\n\n" +
+		"<teammate-message teammate_id=\"spec-b\" summary=\"B committed\">\nSpec B is in.\n</teammate-message>\n\n" +
 		"<teammate-message teammate_id=\"lane\">\n{\"type\":\"idle_notification\",\"from\":\"lane\",\"idleReason\":\"available\",\"result\":\"sent\"}\n</teammate-message>\n\n" +
 		"<teammate-message teammate_id=\"lane2\">\n{\"type\":\"idle_notification\",\"from\":\"lane2\",\"idleReason\":\"failed\",\"failureReason\":\"limit hit\"}\n</teammate-message>\n\n" +
 		mateCautionSample
@@ -669,7 +669,7 @@ func TestParse_PeerEnvelopeSeveralMessagesInOneBlock(t *testing.T) {
 	assert.Empty(t, res.Entries[0].Text)
 	assert.Equal(t, "p2#0.1", res.Entries[1].ID)
 	assert.Equal(t, "B committed", res.Entries[1].Title)
-	assert.Equal(t, "Spec B is in; it quotes </teammate-message> once.", res.Entries[1].Text)
+	assert.Equal(t, "Spec B is in.", res.Entries[1].Text)
 	assert.Equal(t, "lane is idle", res.Entries[2].Title)
 	assert.Empty(t, res.Entries[2].Text)
 	assert.Equal(t, "lane2 stopped", res.Entries[3].Title)
@@ -715,9 +715,24 @@ func TestParse_MateEnvelopeShapes(t *testing.T) {
 		{"text after a caution in its own block keeps the record as written",
 			userBlocks("e1", textB(mateEnvelopeLead+"\n"+mate("a", "A")), textB(mate("b", "B")), textB(mateCautionSample+"\n\nowner PS")),
 			[]Kind{KindOwner}, []string{mateEnvelopeLead + "\n" + mate("a", "A") + "\n" + mate("b", "B") + "\n" + mateCautionSample + "\n\nowner PS"}},
+		{"a body quoting a tag keeps the record as written",
+			userStr("e1", mateEnvelopeLead+"\n"+mate("a", "quote </teammate-message>\n\n"+mateCautionSample+" (quoted)")+"\n\n"+mateCautionSample),
+			[]Kind{KindOwner}, []string{mateEnvelopeLead + "\n" + mate("a", "quote </teammate-message>\n\n"+mateCautionSample+" (quoted)") + "\n\n" + mateCautionSample}},
 		{"a caution quoted in a body stays, the real one goes",
-			userStr("e1", mateEnvelopeLead+"\n"+mate("a", "quote </teammate-message>\n\n"+mateCautionSample+" (quoted)\n\nreal line")+"\n\n"+mateCautionSample),
-			[]Kind{KindEvent}, []string{"quote </teammate-message>\n\n" + mateCautionSample + " (quoted)\n\nreal line"}},
+			userStr("e1", mateEnvelopeLead+"\n"+mate("a", "see:\n\n"+mateCautionSample+" (quoted)")+"\n\n"+mateCautionSample),
+			[]Kind{KindEvent}, []string{"see:\n\n" + mateCautionSample + " (quoted)"}},
+		{"owner text in a block between the messages keeps the record as written",
+			userBlocks("e1", textB(mateEnvelopeLead+"\n"+mate("a", "A")), textB("owner text"), textB(mate("b", "B")), textB(mateCautionSample)),
+			[]Kind{KindOwner}, []string{mateEnvelopeLead + "\n" + mate("a", "A") + "\nowner text\n" + mate("b", "B") + "\n" + mateCautionSample}},
+		{"owner text between the messages in one block keeps the record as written",
+			userStr("e1", mateEnvelopeLead+"\n"+mate("a", "A")+"\nowner text\n"+mate("b", "B")+"\n\n"+mateCautionSample),
+			[]Kind{KindOwner}, []string{mateEnvelopeLead + "\n" + mate("a", "A") + "\nowner text\n" + mate("b", "B") + "\n\n" + mateCautionSample}},
+		{"a line after the caution keeps the record as written",
+			userStr("e1", mateEnvelopeLead+"\n"+mate("a", "A")+"\n\n"+mateCautionSample+"\nowner PS"),
+			[]Kind{KindOwner}, []string{mateEnvelopeLead + "\n" + mate("a", "A") + "\n\n" + mateCautionSample + "\nowner PS"}},
+		{"a CRLF line after a caution in its own block keeps the record as written",
+			userBlocks("e1", textB(mateEnvelopeLead+"\n"+mate("a", "A")), textB(mateCautionSample+"\r\n \r\nowner PS")),
+			[]Kind{KindOwner}, []string{mateEnvelopeLead + "\n" + mate("a", "A") + "\n" + mateCautionSample + "\r\n \r\nowner PS"}},
 		{"caution without the lead stays",
 			userStr("e1", mate("a", "hi")+"\n\n"+mateCautionSample),
 			[]Kind{KindEvent}, []string{"hi\n</teammate-message>\n\n" + mateCautionSample}},

@@ -17,11 +17,12 @@ const (
 // caution paragraph dropped, so the teammate messages read as notices. System
 // reminders are dropped first (an envelope inside a reminder goes with it).
 // Only a whole envelope is unwrapped: the first non-empty text starts with the
-// lead, a teammate message follows it, and a caution, if any, is the last
-// paragraph and follows the last close tag (in its block, or as the next
-// block). Anything else — text after the caution, a reminder crossing a block
-// boundary — is returned as is, so nothing is dropped or put in a teammate's
-// mouth.
+// lead, then come only whole teammate messages (one open and one close tag
+// each), and a caution, if any, is the last line and follows the last close
+// tag (in its block, or as the next block). Anything else — other text beside
+// the messages or after the caution, a body quoting a tag, a reminder crossing
+// a block boundary — is returned as is, so nothing is dropped or put in a
+// teammate's mouth.
 func unwrapMateEnvelope(c userContent) userContent {
 	joined := strings.Join(c.texts, "\n")
 	if !strings.Contains(joined, mateEnvelopeLead) {
@@ -51,17 +52,33 @@ func unwrapMateEnvelope(c userContent) userContent {
 		return c
 	}
 	texts[first] = strings.TrimSpace(rest)
-	if !strings.HasPrefix(strings.TrimSpace(strings.Join(texts[first:], "\n")), mateOpen) {
-		return c
-	}
 	if cut, ok := dropCaution(texts[last], last > first && endsWithClose(texts[first:last])); ok {
 		texts[last] = cut
-	} else if !endsWithClose(texts[first : last+1]) {
-		return c // a caution not at the end, or other text after the messages
+	}
+	for _, t := range texts[first : last+1] {
+		if !onlyMates(t) {
+			return c // other text beside the messages, or a body quoting a tag
+		}
 	}
 	out := c
 	out.texts = texts
 	return out
+}
+
+// onlyMates reports whether text is empty or nothing but whole teammate
+// messages, each with one open and one close tag.
+func onlyMates(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return true
+	}
+	for _, part := range splitMates(text) {
+		if !strings.HasPrefix(part, mateOpen) || !strings.HasSuffix(part, mateClose) ||
+			strings.Count(part, mateOpen) != 1 || strings.Count(part, mateClose) != 1 {
+			return false
+		}
+	}
+	return true
 }
 
 // endsWithClose reports whether the last non-empty text ends with a close tag.
@@ -76,8 +93,8 @@ func endsWithClose(texts []string) bool {
 
 // dropCaution removes a trailing caution paragraph from text: one that follows
 // the last close tag in text, or starts text when afterClose says the previous
-// block ended with one, and has nothing after it but its own paragraph's text
-// (no blank line, then more).
+// block ended with one, and is a single line (the caution is one sentence
+// line; anything on a later line is someone else's text).
 func dropCaution(text string, afterClose bool) (string, bool) {
 	trimmed := strings.TrimSpace(text)
 	before, tail := "", trimmed
@@ -86,7 +103,7 @@ func dropCaution(text string, afterClose bool) (string, bool) {
 	} else if !afterClose {
 		return text, false
 	}
-	if !strings.HasPrefix(tail, mateEnvelopeCaution) || strings.Contains(tail, "\n\n") {
+	if !strings.HasPrefix(tail, mateEnvelopeCaution) || strings.ContainsAny(tail, "\r\n") {
 		return text, false
 	}
 	return before, true
