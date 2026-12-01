@@ -416,7 +416,10 @@ func (c *Client) get(ctx context.Context, path string, result any) error {
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return logredact.Errorf("GET %s: status %d: %s", path, resp.StatusCode, logredact.Text(body))
+		return &responseStatusError{
+			status: resp.StatusCode,
+			err:    logredact.Errorf("GET %s: status %d: %s", path, resp.StatusCode, logredact.Text(body)),
+		}
 	}
 
 	if err := json.Unmarshal(body, result); err != nil {
@@ -424,6 +427,17 @@ func (c *Client) get(ctx context.Context, path string, result any) error {
 	}
 	return nil
 }
+
+// responseStatusError is get's error for a non-200 response: err's message
+// unchanged, plus the status, so a caller can tell a request Jira refuses
+// (4xx) from one worth retrying later (the field refetch).
+type responseStatusError struct {
+	status int
+	err    error
+}
+
+func (e *responseStatusError) Error() string { return e.err.Error() }
+func (e *responseStatusError) Unwrap() error { return e.err }
 
 // getWithQuery performs a GET request with query parameters and decodes the JSON response.
 func (c *Client) getWithQuery(ctx context.Context, path string, params url.Values, result any) error {

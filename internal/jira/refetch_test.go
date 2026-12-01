@@ -457,3 +457,40 @@ func TestRefetch_401IsAccountLost(t *testing.T) {
 	assert.True(t, st.FieldsRefetchPending)
 	assert.Zero(t, st.FieldsRefetchAfterID)
 }
+
+// TestRefetch_PermanentErrorSkipsToNextProject: a project whose search keeps
+// failing permanently (400) is logged and left pending with its cursor; the
+// next pending project is still rewritten and finished in the same pass.
+func TestRefetch_PermanentErrorSkipsToNextProject(t *testing.T) {
+	database := openTestDB(t)
+	seedRefetchAccount(t, database, threeAcmeKeys)
+	require.NoError(t, database.UpsertJiraBoard(db.JiraBoard{AccountID: 1, ID: 43, Name: "Zed", ProjectKey: "ZED", BoardType: "scrum", IsSelected: true}))
+	require.NoError(t, database.UpsertJiraIssue(db.JiraIssue{
+		AccountID: 1, Key: "ZED-1", ID: "20001", ProjectKey: "ZED", BoardID: 43, Summary: "s",
+		Status: "Open", StatusCategory: "todo", UpdatedAt: refetchStoredUpdated, CustomFieldsJSON: `{"team":"Core"}`,
+	}))
+	markRefetchPending(t, database, "ZED")
+	issues := append(append([]refetchIssue(nil), threeAcmeIssues...),
+		refetchIssue{id: 20001, key: "ZED-1", custom: map[string]any{"customfield_301": "zed note"}})
+	fs := newRefetchServer(t, issues, acmeFieldNames, 2, func(w http.ResponseWriter, r *http.Request, _ int64) bool {
+		if strings.HasPrefix(r.URL.Query().Get("jql"), "project = ACME ") {
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		return false
+	})
+	s := quietSyncer(t, database, fs.srv.URL)
+	var logs bytes.Buffer
+	s.SetLogger(log.New(&logs, "", 0))
+
+	_, err := s.Sync(context.Background())
+	require.NoError(t, err)
+
+	acme := refetchState(t, database, "ACME")
+	assert.True(t, acme.FieldsRefetchPending, "the failing project stays pending")
+	assert.Zero(t, acme.FieldsRefetchAfterID)
+	assert.JSONEq(t, `{"team":"Core"}`, storedIssue(t, database, "ACME-1").CustomFieldsJSON)
+	assert.False(t, refetchState(t, database, "ZED").FieldsRefetchPending, "the next project is walked in the same pass")
+	assert.JSONEq(t, `{"Notes":"zed note"}`, storedIssue(t, database, "ZED-1").CustomFieldsJSON)
+	assert.Contains(t, logs.String(), "ACME")
+}
