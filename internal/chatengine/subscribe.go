@@ -272,16 +272,19 @@ func (s *Subscription) update() (overflow bool, err error) {
 		s.remember(f)
 		return !s.send(Event{Type: EventSnapshot, Conversation: s.t.Conversation, Snapshot: &f}), nil
 	}
+	// The messages go before the conversation: a turn's final status and its
+	// lease release are one transaction (chatstore.Turn.finalize), so a client
+	// that sees the lease gone has already read the reply's final status.
 	var events []Event
-	if conv, _ := json.Marshal(f.Conversation); !bytes.Equal(conv, s.convJSON) {
-		c := f.Conversation
-		events = append(events, Event{Type: EventConversationUpdate, Conversation: s.t.Conversation, ConversationUpdate: &c})
-	}
 	for i := range f.Messages {
 		m := f.Messages[i]
 		if b, _ := json.Marshal(m); !bytes.Equal(b, s.msgJSON[m.ID]) {
 			events = append(events, Event{Type: EventMessageUpsert, Conversation: s.t.Conversation, Message: &m})
 		}
+	}
+	if conv, _ := json.Marshal(f.Conversation); !bytes.Equal(conv, s.convJSON) {
+		c := f.Conversation
+		events = append(events, Event{Type: EventConversationUpdate, Conversation: s.t.Conversation, ConversationUpdate: &c})
 	}
 	s.remember(f)
 	for _, ev := range events {

@@ -200,6 +200,32 @@ final class ChatComposerQueueTests: XCTestCase {
 
     // MARK: - The engine's statuses (a live reply is `partial` under the lease)
 
+    /// The engine's order: the reply's final upsert while the lease still holds sends nothing; the lease-clearing
+    /// update then sends the queue.
+    func testTheEnginesOrderReplyThenLeaseSendsTheQueue() async {
+        startTurn()
+        await queue("Next")
+        client.respond { _ in Self.started(6) }
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(4, text: "Done.")))
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty, "the lease still holds")
+        XCTAssertEqual(composer.queued.count, 1)
+        conversation.store.apply(.conversation(ChatUIFixtures.feed(messages: []).conversation))
+        await until(composer.queued.isEmpty, "sent once the lease cleared")
+        XCTAssertEqual(turnRequests().map(\.text), ["Next"])
+    }
+
+    /// Stopped elsewhere: the lease goes and the reply stays `partial` (a stop may send no final upsert). With the
+    /// lease gone the status is final, so the queue comes back at once.
+    func testAPartialReplyWithTheLeaseGoneIsAStop() async {
+        startTurn()
+        await queue("Next")
+        conversation.store.apply(.conversation(ChatUIFixtures.feed(messages: []).conversation))
+        await until(composer.draft == "Next", "back in the field")
+        XCTAssertTrue(turnRequests().isEmpty)
+        XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
+    }
+
     func testTheQueueFormsBehindTheLivePartialReply() async {
         startTurn()
         await queue("Next")

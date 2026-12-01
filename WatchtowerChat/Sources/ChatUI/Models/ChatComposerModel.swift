@@ -403,8 +403,9 @@ public final class ChatComposerModel {
         guard conversation.reachability == .connected, !conversation.isTurnRunning, hold == nil, !isSending,
               conversation.conversationID != nil else { return }
         if let awaited {
-            guard let reply = awaited.reply(in: conversation.messages),
-                  reply.status != ChatMessageStatus.pending else { return }
+            // With the lease gone the reply's status is final: the engine writes it and releases the lease in one
+            // transaction and sends the reply's upsert before the lease-clearing update. `partial` is a stop.
+            guard let reply = awaited.reply(in: conversation.messages) else { return }
             guard reply.status == ChatMessageStatus.complete else { return returnQueue(line: Self.queueReturnedLine) }
         }
         queued[0].isSending = true
