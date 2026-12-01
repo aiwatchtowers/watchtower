@@ -98,6 +98,7 @@ func TestAddSlackAccount_RestoresRemovedRowAndCancelsPurge(t *testing.T) {
 func TestAddSlackAccount_RestoresPurgedRowOfCompanyApp(t *testing.T) {
 	cfg, database := addEnv(t)
 	hidden := hiddenSlackRow(t, database, "U0OWNER", "purged", "999.company")
+	require.NoError(t, database.SetAccountCompany("slack", hidden, "acme"))
 
 	id, _, restored, err := addSlackAccount(context.Background(), cfg, database,
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, "111.222", "Work", &bytes.Buffer{})
@@ -110,6 +111,28 @@ func TestAddSlackAccount_RestoresPurgedRowOfCompanyApp(t *testing.T) {
 	assert.True(t, acct.Enabled)
 	assert.Equal(t, "111.222", acct.ClientID)
 	assert.Equal(t, "Work", acct.Label, "--label renames the restored row")
+	assert.Empty(t, acct.CompanySlug, "the build's app is not the company's: the tie goes")
+}
+
+// A restore whose `ok` write fails is an error, never a restore: the row
+// stays hidden and disabled, so its scheduled purge is not cancelled behind
+// a success message.
+func TestAddSlackAccount_RestoreOKWriteFailureIsAnError(t *testing.T) {
+	cfg, database := addEnv(t)
+	hidden := hiddenSlackRow(t, database, "U0OWNER", "removed", "")
+	_, err := database.Exec(`CREATE TRIGGER fail_ok BEFORE UPDATE OF status ON slack_accounts
+        WHEN NEW.status = 'ok' BEGIN SELECT RAISE(ABORT, 'ok write refused'); END`)
+	require.NoError(t, err)
+
+	_, _, restored, err := addSlackAccount(context.Background(), cfg, database,
+		&auth.OAuthResult{AccessToken: "xoxp-new"}, "111.222", "", &bytes.Buffer{})
+	require.ErrorContains(t, err, "ok write refused")
+	assert.False(t, restored)
+	acct, err := database.GetSlackAccount(hidden)
+	require.NoError(t, err)
+	assert.Equal(t, "removed", acct.Status)
+	assert.False(t, acct.Enabled)
+	assert.Equal(t, 1, slackAccountCount(t, database))
 }
 
 // A hidden row of another Slack user is never taken over: a new row is added

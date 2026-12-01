@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/slackmode"
 
 	watchtowerslack "watchtower/internal/slack"
+	"watchtower/internal/slackconnect"
 
 	slackgo "github.com/slack-go/slack"
 	"github.com/spf13/cobra"
@@ -197,11 +198,6 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 		if !isNewRow {
 			// A connect flow may have moved the account to a company app since.
 			if err := refuseSlackBuiltinSignIn(database, store, id, clientID); err != nil {
-				return err
-			}
-			// Right before the first write: a purge that started since the
-			// check above would delete what this writes (PURGE-02).
-			if err := refuseLoginDuringPurge(database, "slack", id); err != nil {
 				return err
 			}
 		}
@@ -507,16 +503,18 @@ func runSlackAdd(cmd *cobra.Command, _ []string) error {
 
 // addSlackAccount stores an Add Slack Workspace grant (#2519). The grant's
 // identity is resolved first; a hidden row (removed or purged, slackRowHidden)
-// of the same team signed in as the same Slack user comes back — the rule of
-// the PKCE connect flow (teamRowForConnect, #2508): the id and kept data stay,
-// the row is `ok` and enabled again, and the `ok` write stamps access_ok_at,
+// of the same team signed in as the same Slack user comes back through the
+// PKCE connect flow's writer (teamRowForConnect, writeSlackGrant, #2508): the
+// same-user check, the purge check under the token lock, then the token
+// file, the row and `ok` plus the enable under that lock, every failure
+// returned. The id and kept data stay; the `ok` write stamps access_ok_at,
 // which cancels its scheduled purge on the next pass (PURGE-01, adding it
-// back). label, when set, renames it. Otherwise a new row is created as
-// before (a visible row of the team refuses it, refuseDuplicateSlackTeam;
-// a hidden row of another user is left alone). restored reports the first
-// case. A failure on a restored row leaves it hidden (no rollback: its data
-// is the owner's); a crash after its `ok` write and before the enable leaves
-// it listed but disabled, which Enable fixes.
+// back). The row's company tie goes first: the build's app is not that
+// company's (a failure after it leaves an untied hidden row, which a company
+// connect ties again). label, when set, renames it. restored reports this
+// case. Otherwise a new row is created as before (a visible row of the team
+// refuses it, refuseDuplicateSlackTeam; a hidden row of another user is left
+// alone).
 func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, grant *auth.OAuthResult, clientID, label string, warn io.Writer) (id int64, identity slackIdentity, restored bool, err error) {
 	identity, err = resolveSlackIdentity(ctx, grant.AccessToken)
 	if err != nil {
@@ -526,14 +524,13 @@ func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, g
 	if err != nil {
 		return 0, slackIdentity{}, false, err
 	}
+	var acct db.SlackAccount
 	if row != 0 {
-		acct, err := database.GetSlackAccount(row)
-		if err != nil {
+		if acct, err = database.GetSlackAccount(row); err != nil {
 			return 0, slackIdentity{}, false, err
 		}
-		restored = slackRowHidden(acct.Status)
 	}
-	if !restored {
+	if row == 0 || !slackRowHidden(acct.Status) {
 		// Before the row: a refused add leaves no rolled-back row behind.
 		if err := refuseDuplicateSlackTeam(database, 0, identity); err != nil {
 			return 0, slackIdentity{}, false, err
@@ -547,13 +544,21 @@ func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, g
 		}
 		return id, identity, false, nil
 	}
-	if err := signInSlackAccount(ctx, cfg, database, row, grant, identity, false, clientID, warn); err != nil {
+	// Early, before the lock wait; writeSlackGrant checks again under it.
+	if err := refuseLoginDuringPurge(database, "slack", row); err != nil {
 		return 0, slackIdentity{}, false, err
 	}
-	// The `ok` write keeps a removed row disabled (a purged one it re-enables).
-	if err := database.SetSlackAccountEnabled(row, true); err != nil {
+	if acct.CompanySlug != "" {
+		if err := database.SetAccountCompany("slack", row, ""); err != nil {
+			return 0, slackIdentity{}, false, err
+		}
+	}
+	g := slackconnect.Grant{AccessToken: grant.AccessToken, ExpiresIn: int64(grant.ExpiresIn), ClientID: clientID,
+		TeamID: identity.TeamID, TeamName: identity.TeamName, UserID: identity.UserID, Scope: grant.Scope}
+	if _, err := writeSlackGrant(ctx, cfg, database, row, identity, g, "", warn); err != nil {
 		return 0, slackIdentity{}, false, err
 	}
+	afterSlackConnect(database, identity.TeamID, warn)
 	if label != "" {
 		if err := database.RenameAccount("slack_accounts", row, label); err != nil {
 			fmt.Fprintf(warn, "warning: %v\n", err)

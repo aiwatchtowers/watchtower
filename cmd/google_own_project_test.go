@@ -148,6 +148,30 @@ func TestGoogleAddClientID_MovesCalendarOnlyRowByPrimaryCalendar(t *testing.T) {
 	assert.Empty(t, untouched.CompanySlug)
 }
 
+// Another login's primary calendar that a Calendar-only row synced first
+// keeps that row as its owner while is_primary follows the latest sync: the
+// row then has two primary calendars and is no match, so a grant for that
+// login never lands on it (#2519 review).
+func TestGoogleAddClientID_SharedPrimaryCalendarIsNoMatch(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	alice, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, h.database.UpsertCalendar(alice, db.CalendarCalendar{ID: "alice@example.org", Name: "Alice", IsPrimary: true}))
+	require.NoError(t, h.database.UpsertCalendar(alice, db.CalendarCalendar{ID: "bob@example.org", Name: "Bob"}))
+	bob, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, h.database.UpsertCalendar(bob, db.CalendarCalendar{ID: "bob@example.org", Name: "Bob", IsPrimary: true}))
+	c, out := ownGoogleAddCmd(t, "own-secret")
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	a, err := h.database.GetGoogleAccount(alice)
+	require.NoError(t, err)
+	assert.Empty(t, a.CompanySlug, "Alice's row is not re-tied to Bob's login")
+	assert.Empty(t, a.Email)
+}
+
 // TestGoogleAddClientID_PolicyRefuses: AllowOwnGoogleProject = false refuses
 // the own project before the secret is read: no browser, no row, no file.
 func TestGoogleAddClientID_PolicyRefuses(t *testing.T) {
