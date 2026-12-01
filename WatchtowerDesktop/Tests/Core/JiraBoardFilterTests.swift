@@ -1,3 +1,4 @@
+import GRDB
 import XCTest
 @testable import WatchtowerCore
 
@@ -54,6 +55,47 @@ final class JiraBoardFilterTests: XCTestCase {
         var unticked = boards
         unticked[0].isSelected = false
         XCTAssertEqual(names(filter.apply(unticked, pinned: pinned)), ["A"])
+    }
+
+    // MARK: - JiraBoardList (the Boards page's pin moments)
+
+    private func site(_ id: Int) -> JiraAccount {
+        JiraAccount(row: ["id": id, "site_name": "site\(id)", "enabled": true])
+    }
+
+    func testListRefreshAfterToggleKeepsOrder() {
+        // The first load pins A; the owner ticks C; its sync finishes and the
+        // page refreshes from the database: C stays where it was.
+        var list = JiraBoardList()
+        list.refresh(boards: [board(1, 1, "A", selected: true), board(1, 2, "B"), board(1, 3, "C")], sites: [site(1)])
+        XCTAssertEqual(names(list.shown), ["A", "B", "C"])
+        list.boards[2].isSelected = true // the optimistic toggle
+        list.refresh(boards: [board(1, 1, "A", selected: true), board(1, 2, "B"), board(1, 3, "C", selected: true)],
+                     sites: [site(1)])
+        XCTAssertEqual(names(list.shown), ["A", "B", "C"])
+        // Under Selected an unticked pinned board stays too.
+        list.filter.selectedOnly = true
+        list.refresh(boards: [board(1, 1, "A"), board(1, 2, "B"), board(1, 3, "C", selected: true)], sites: [site(1)])
+        XCTAssertEqual(names(list.shown), ["A"])
+        // Appear or a filter change re-pins.
+        list.repin()
+        XCTAssertEqual(names(list.shown), ["C"])
+    }
+
+    func testListDropsAMissingSiteFilter() {
+        var list = JiraBoardList()
+        list.refresh(boards: [board(1, 1, "A"), board(2, 1, "B")], sites: [site(1), site(2)])
+        list.filter.accountID = 2
+        XCTAssertEqual(names(list.shown), ["B"])
+        list.refresh(boards: [board(1, 1, "A"), board(2, 1, "B")], sites: [site(1)])
+        XCTAssertNil(list.filter.accountID)
+        XCTAssertEqual(names(list.shown), ["A", "B"])
+    }
+
+    func testSiteLookup() {
+        let sites = [site(1), site(2)]
+        XCTAssertEqual(sites.site(id: 2)?.id, 2)
+        XCTAssertNil(sites.site(id: 3))
     }
 
     func testEmptyQueryReturnsAll() {

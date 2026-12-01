@@ -149,8 +149,8 @@ struct JiraBoardChoiceView: View {
                 HStack(spacing: Spacing.compact) {
                     Text(board.projectKey)
                     // Several sites under All sites: say which one.
-                    if JiraBoardsSettingsView.showsSiteColumn(filter: filter, siteCount: sites.count),
-                       let site = sites.first(where: { Int64($0.id) == board.accountID }) {
+                    if JiraBoardFilterBar.showsSiteColumn(filter: filter, siteCount: sites.count),
+                       let site = sites.site(id: board.accountID) {
                         Text(site.displayName)
                     }
                 }
@@ -190,9 +190,7 @@ struct JiraBoardChoiceView: View {
         do {
             let accounts = try await pool.read { db in try JiraAccountQueries.fetchAll(db) }
             sites = JiraBoardPicker.sites(accounts, before: accountIDsBefore)
-            if let id = filter.accountID, !sites.contains(where: { Int64($0.id) == id }) {
-                filter.accountID = nil
-            }
+            filter.dropMissingSite(sites)
             var failures: [String] = []
             for call in JiraAccountFanOut.invocations(for: sites, subcommand: ["boards"]) {
                 if let failure = await JiraBoardsCLI.run(

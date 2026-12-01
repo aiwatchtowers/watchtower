@@ -22,8 +22,8 @@ final class JiraBoardFilterBarTests: XCTestCase {
     }
 
     func testBoardsViewShowsSiteNameOnlyForAllSites() {
-        XCTAssertTrue(JiraBoardsSettingsView.showsSiteColumn(filter: JiraBoardFilter(), siteCount: 2))
-        XCTAssertFalse(JiraBoardsSettingsView.showsSiteColumn(filter: JiraBoardFilter(accountID: 2), siteCount: 2))
-        XCTAssertFalse(JiraBoardsSettingsView.showsSiteColumn(filter: JiraBoardFilter(), siteCount: 1))
+        XCTAssertTrue(JiraBoardFilterBar.showsSiteColumn(filter: JiraBoardFilter(), siteCount: 2))
+        XCTAssertFalse(JiraBoardFilterBar.showsSiteColumn(filter: JiraBoardFilter(accountID: 2), siteCount: 2))
+        XCTAssertFalse(JiraBoardFilterBar.showsSiteColumn(filter: JiraBoardFilter(), siteCount: 1))
     }
 }

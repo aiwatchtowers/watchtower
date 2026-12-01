@@ -13,6 +13,11 @@ struct JiraBoardFilterBar: View {
     /// One site needs no site menu: every board is on it.
     static func showsSiteMenu(siteCount: Int) -> Bool { siteCount > 1 }
 
+    /// A row names its site only when the list spans several sites.
+    static func showsSiteColumn(filter: JiraBoardFilter, siteCount: Int) -> Bool {
+        filter.accountID == nil && showsSiteMenu(siteCount: siteCount)
+    }
+
     var body: some View {
         HStack(spacing: Spacing.medium) {
             search
@@ -62,8 +67,7 @@ struct JiraBoardFilterBar: View {
     /// The chosen site's name; All sites when none is chosen (or the chosen
     /// one is no longer listed).
     private var siteTitle: String {
-        guard let id = filter.accountID,
-              let site = sites.first(where: { Int64($0.id) == id }) else { return "All sites" }
+        guard let id = filter.accountID, let site = sites.site(id: id) else { return "All sites" }
         return site.displayName
     }
 
