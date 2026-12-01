@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -1783,4 +1784,26 @@ func TestMerge_ReconcileCalled(t *testing.T) {
 			t.Fatalf("park reason = %q", it.ParkReason)
 		}
 	})
+}
+
+// --- fix round 5 --------------------------------------------------------
+
+// GitHub denying the merge to the caller is an explicit refusal: parked at
+// once with GitHub's message, the mark cleared (WATCHMAN-03); a transport
+// failure keeps the mark (TestMerge_UnknownMergeFailureKeepsTheMark).
+func TestMerge_AuthorizationDenialIsARefusal(t *testing.T) {
+	const denial = "GraphQL: Resource not accessible by integration (mergePullRequest)"
+	e := newMergeEnv(t)
+	e.gh.mergeErr = &exec.ExitError{Stderr: []byte(denial + "\n")}
+	e.run()
+	it := e.full(e.itemID)
+	if it.State != "done" || it.Outcome != OutcomeParked || it.Error != "" {
+		t.Fatalf("item %s/%s error %q, want parked without the mark", it.State, it.Outcome, it.Error)
+	}
+	if got := e.item(e.itemID).ParkReason; got != mergeRefusedPrefix+denial {
+		t.Fatalf("park reason = %q", got)
+	}
+	if len(e.gh.mergeCalls()) != 1 {
+		t.Fatalf("merges %q", e.gh.mergeCalls())
+	}
 }

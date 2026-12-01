@@ -680,8 +680,8 @@ func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr err
 
 // refusalMarks are what gh pr merge prints when GitHub explicitly refuses a
 // merge (lower case): the PR is not mergeable, a rule or protection forbids
-// it, checks or reviews are missing, or the head moved under
-// --match-head-commit.
+// it, checks or reviews are missing, the head moved under
+// --match-head-commit, or the caller is not allowed to merge.
 var refusalMarks = []string{
 	"not mergeable",
 	"merge conflict",
@@ -695,6 +695,13 @@ var refusalMarks = []string{
 	"base branch policy",
 	"merge commits are not allowed",
 	"head branch was modified",
+	// The caller may not merge: an authorization denial is GitHub's answer
+	// too, never a transport failure.
+	"resource not accessible",
+	"http 403",
+	"admin rights",
+	"not authorized",
+	"permission",
 }
 
 // mergeRefused reports a gh pr merge failure that is GitHub's explicit

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
@@ -277,15 +278,33 @@ func CommitMessage(ctx context.Context, run RunFunc, dir, sha string) (string, e
 	return strings.TrimSpace(string(out)), nil
 }
 
+// GitHub's limits on a PR's text: the title in characters, the body in bytes.
+const (
+	prTitleMax = 256
+	prBodyMax  = 65536
+)
+
 // PRText is the title and body of a PR opened for commit message msg: its
-// subject and the rest, the branch name when the subject is empty.
+// subject and the rest, the branch name when the subject is empty, each cut
+// to GitHub's limit on a rune boundary.
 func PRText(msg, branch string) (title, body string) {
 	title, body, _ = strings.Cut(strings.TrimSpace(msg), "\n")
 	title = strings.TrimSpace(title)
 	if title == "" {
 		title = branch
 	}
-	return title, strings.TrimSpace(body)
+	if r := []rune(title); len(r) > prTitleMax {
+		title = string(r[:prTitleMax])
+	}
+	body = strings.TrimSpace(body)
+	if len(body) > prBodyMax {
+		cut := prBodyMax
+		for cut > 0 && !utf8.RuneStart(body[cut]) {
+			cut--
+		}
+		body = body[:cut]
+	}
+	return title, body
 }
 
 // commandOutput is what a failed command said: its stderr when it exited
