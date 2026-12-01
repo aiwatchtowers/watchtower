@@ -491,17 +491,30 @@ func TestPublish_TokenNeverInArgvOrDraft(t *testing.T) {
 func TestCompanyProfile(t *testing.T) {
 	store := company.NewStore(t.TempDir())
 	require.NoError(t, store.Save("acme", companySample("Acme")))
-	raw, err := companyProfile(store, "acme", func() string { return "00000000-0000-4000-8000-000000000000" })
+	raw, err := companyProfile(store, "", "acme", func() string { return "00000000-0000-4000-8000-000000000000" })
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "<string>"+companyWire(t, companySample("Acme"))+"</string>")
 	assert.Contains(t, string(raw), "com.watchtower.company.acme")
 
-	_, err = companyProfile(store, "nobody", company.NewUUID)
+	_, err = companyProfile(store, "", "nobody", company.NewUUID)
 	assert.ErrorContains(t, err, "no company is stored")
 	require.NoError(t, store.Save("me", companybundle.Bundle{V: 1, Company: "Me", Personal: true,
 		Google: &companybundle.Google{ClientID: "1234-abcd.apps.googleusercontent.com", ClientSecret: "s"}}))
-	_, err = companyProfile(store, "me", company.NewUUID)
+	_, err = companyProfile(store, "", "me", company.NewUUID)
 	assert.Error(t, err)
+}
+
+// The MDM-forced company has no stored file: its Invite page's Save… still
+// makes the profile, from the forced overlay as `company share` reads it.
+func TestCompanyProfile_ForcedCompany(t *testing.T) {
+	store := company.NewStore(t.TempDir())
+	forced := companyWire(t, companySample("Initech"))
+	raw, err := companyProfile(store, forced, "initech", func() string { return "00000000-0000-4000-8000-000000000000" })
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "<string>"+forced+"</string>")
+	assert.Contains(t, string(raw), "com.watchtower.company.initech")
+	entries, _ := os.ReadDir(store.Dir)
+	assert.Empty(t, entries, "the forced company gets no stored file")
 }
 
 func TestCompanyPublishAndProfileCLIText(t *testing.T) {

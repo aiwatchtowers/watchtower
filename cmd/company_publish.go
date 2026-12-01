@@ -493,7 +493,7 @@ func runCompanyProfile(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := companyProfile(company.NewStore(cfg.WorkspaceDir()), strings.TrimSpace(slug), company.NewUUID)
+	raw, err := companyProfile(company.NewStore(cfg.WorkspaceDir()), companyForcedBundle(), strings.TrimSpace(slug), company.NewUUID)
 	if err != nil {
 		return err
 	}
@@ -501,9 +501,10 @@ func runCompanyProfile(cmd *cobra.Command, _ []string) error {
 	return err
 }
 
-// companyProfile is the .mobileconfig of the company stored under slug.
-func companyProfile(store company.Store, slug string, newUUID func() string) ([]byte, error) {
-	e, ok, err := store.Get(slug, "")
+// companyProfile is the .mobileconfig of the company stored (or forced, by
+// MDM, as `company share` reads it) under slug.
+func companyProfile(store company.Store, forced, slug string, newUUID func() string) ([]byte, error) {
+	e, ok, err := store.Get(slug, forced)
 	if err != nil {
 		return nil, err
 	}
