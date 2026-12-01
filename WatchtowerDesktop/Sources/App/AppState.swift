@@ -103,6 +103,7 @@ final class AppState {
     @ObservationIgnored lazy var companySetup = CompanySetupWizardModel(
         makeStreamer: { Self.slackLineStream() }, slack: SlackAppSetupModel(makeStreamer: { Self.slackLineStream() }, mode: .wizard))
     @ObservationIgnored lazy var companiesZone = CompaniesZoneModel { Self.slackLineStream() } // #1887 C3: outlives the tab
+    @ObservationIgnored lazy var companyInvite = CompanyInviteModel { Self.slackLineStream() } // #2184: the Invite page; settable for tests
     @ObservationIgnored lazy var ownGoogleProject = makeOwnGoogleProject { Self.slackLineStream() } // #1887 C4: outlives the page
     @ObservationIgnored lazy var atlassianToken = AtlassianTokenFormModel { Self.slackLineStream() } // #1887 C5: a check outlives its sheet
     @ObservationIgnored var connectionAccountsReadAt: Date? // `refreshConnectionAccountsIfStale`'s clock

@@ -359,4 +359,51 @@ final class WorkbenchesViewModelPanelSectionsTests: XCTestCase {
         XCTAssertNil(resumed.pinned)
         XCTAssertEqual(resumed.finishedCount, 0)
     }
+
+    // MARK: - A workbench shell (spec 2026-11-27 workbench shell session)
+
+    /// A plain terminal started from the workbench lists in the main list as
+    /// a plain running row; once its process exits it stays there "Not
+    /// running" and never folds into the finished group. Its state is never
+    /// an agent state, whatever the poll reads for it.
+    func testExitedShellStaysInMainAsNotRunningNeverFinished() async throws {
+        let agent = try await insertSession("Session A")
+        let vm = makeVM()
+        await page(vm)
+        await vm.newShell(projectID: projectID)
+        let shell = try XCTUnwrap(vm.terminalSessions[projectID]?.first { $0.kind == .shell })
+        XCTAssertTrue(center.liveIDs.contains(shell.id), "started on a fake process")
+
+        // The reader lists a live shell row (kind shell, no agent columns).
+        let shellRow = SessionAgentStateRow(id: shell.id, projectID: projectID, title: shell.title, agentState: nil,
+                                            agentStateAt: nil, workbenchName: "acme", kind: "shell")
+        await setStates([stateRow(agent, finishedAt: finishStamp), shellRow])
+        let running = vm.panelSections(projectID: projectID)
+        let live = try XCTUnwrap(running.main.first { $0.id == shell.id }, "a running shell is in the main list")
+        XCTAssertEqual(live.state.kind, .running)
+        XCTAssertEqual(live.caption, "Running")
+
+        try XCTUnwrap(center.process(for: shell.id) as? FakeTerminalSession).onExit?(0)
+        XCTAssertFalse(center.liveIDs.contains(shell.id), "the shell's process exited")
+        await setStates([stateRow(agent, finishedAt: finishStamp)])
+        putOnScreen(agent, vm)
+        vm.setFinishedGroupExpanded(true, projectID: projectID)
+
+        let exited = vm.panelSections(projectID: projectID)
+        let row = try XCTUnwrap(exited.main.first { $0.id == shell.id }, "an exited shell stays in the main list")
+        XCTAssertEqual(row.state.kind, .notStarted)
+        XCTAssertFalse(row.state.live)
+        XCTAssertEqual(row.caption?.hasPrefix("Not running"), true, row.caption ?? "nil")
+        XCTAssertFalse(exited.groupRows.contains { $0.id == shell.id }, "never in the finished group")
+        XCTAssertEqual(exited.groupRows.map(\.id), [agent.id], "the finished agent folds, the shell does not")
+        let agentKinds: Set<SessionSwitcherPresentation.State.Kind> = [
+            .working, .waitingOnAsk, .readyToCheck, .needsApproval, .finished, .stopped, .background,
+            .specReview, .subSessionsWorking, .failed
+        ]
+        for state in [live.state, row.state] {
+            XCTAssertFalse(agentKinds.contains(state.kind), "a shell never shows an agent state: \(state.kind)")
+        }
+        XCTAssertFalse(row.caption?.contains("Waiting") ?? false)
+        XCTAssertFalse(row.caption?.contains("Working") ?? false)
+    }
 }

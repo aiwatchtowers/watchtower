@@ -388,9 +388,14 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 	if err != nil {
 		return "", err
 	}
+	// A running purge refuses the write anyway: say so before a sign-in.
+	if err := refuseSlackTeamDuringPurge(s.database, t.TeamID); err != nil {
+		return "", err
+	}
 	id, err := s.reg.Begin(t, false)
 	if errors.Is(err, slackconnect.ErrFlowRunning) {
-		return "", errors.New("another Slack connection is in progress in Watchtower; connect Slack from Connections once it ends")
+		// The pane's flow is the owner's; it is never cancelled from here.
+		return "", &chainStepError{msg: "A Slack connection is waiting in Connections → Slack: finish or cancel it, then Try again"}
 	}
 	if err != nil {
 		return "", fmt.Errorf("starting the Slack sign-in: %w", err)
@@ -414,6 +419,45 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 	}
 }
 
+// refuseSlackTeamDuringPurge refuses a connect of team while a purge runs on
+// a row the connect may write. With a visible row of the team, that is the
+// row slackConnectRow picks (teamRowForConnect), and hidden rows are left
+// alone. Without one, the grant's Slack user is not known before the
+// sign-in, so every hidden row (removed or purged, #2509) of the team counts:
+// any of them may be re-bound.
+func refuseSlackTeamDuringPurge(database *db.DB, team string) error {
+	visible, err := teamRowForConnect(database, team, 0, "")
+	if err != nil {
+		return fmt.Errorf("checking Slack purge: %w", err)
+	}
+	if visible != 0 {
+		return refuseSlackConnectDuringPurge(database, visible)
+	}
+	accounts, err := database.ListSlackAccounts()
+	if err != nil {
+		return fmt.Errorf("checking Slack purge: %w", err)
+	}
+	for _, a := range accounts {
+		home, err := database.SlackAccountHomeTeam(a)
+		if err != nil {
+			return fmt.Errorf("checking Slack purge: account %d: %w", a.ID, err)
+		}
+		if home.ID != team {
+			continue
+		}
+		if err := refuseSlackConnectDuringPurge(database, a.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// chainStepError is a chain step's failure that the chain sheet shows as
+// written: a sentence, capitalised.
+type chainStepError struct{ msg string }
+
+func (e *chainStepError) Error() string { return e.msg }
+
 // chainCallback ends a chain's Slack flow: a grant is written (tied to the
 // company) and the page gets the write's answer; the chain learns the end.
 // No Slack event goes to stdout: the chain reports the vendor itself. A
@@ -434,6 +478,8 @@ func (s *slackConnectServer) chainCallback(ev slackconnect.Event, done chan slac
 		r.err = errConsentDenied
 	case slackconnect.OutcomeCancelled:
 		r.err = context.Canceled
+	case slackconnect.OutcomeTeamMismatch:
+		r.err = s.chainTeamMismatchError(ev.Target, res.SignedInTeam)
 	default:
 		r.err = errors.New(res.Message)
 	}
@@ -441,6 +487,47 @@ func (s *slackConnectServer) chainCallback(ev slackconnect.Event, done chan slac
 	case done <- r:
 	default: // the step already ended (buffered once)
 	}
+}
+
+// chainTeamMismatchError is a chain Slack step's sign-in into another
+// workspace than the company's: "You signed in to <other>; <Company>'s Slack
+// is <team>". The team is named by a row of it when the install has one,
+// else by its id; the company by its bundle, else its slug.
+func (s *slackConnectServer) chainTeamMismatchError(t slackconnect.Target, other string) error {
+	// The names only dress the message: a read that fails is logged and
+	// the slug or the id stands in.
+	companyName := t.CompanySlug
+	e, ok, err := company.NewStore(s.cfg.WorkspaceDir()).Get(t.CompanySlug, companyForcedBundle())
+	switch {
+	case err != nil:
+		s.logger.Printf("naming company %q in a team mismatch: %v", t.CompanySlug, err)
+	case ok && e.Bundle.Company != "":
+		companyName = e.Bundle.Company
+	}
+	team, err := slackTeamName(s.database, t.TeamID)
+	if err != nil {
+		s.logger.Printf("naming Slack team %s in a team mismatch: %v", t.TeamID, err)
+	}
+	return &slackTeamMismatchError{msg: fmt.Sprintf("You signed in to %s; %s's Slack is %s", other, companyName, team)}
+}
+
+// slackTeamName is team's name as the newest row of the team (hidden rows
+// too) knows it, else team itself.
+func slackTeamName(database *db.DB, team string) (string, error) {
+	accounts, err := database.ListSlackAccounts()
+	if err != nil {
+		return team, err
+	}
+	for _, a := range slices.Backward(accounts) {
+		home, err := database.SlackAccountHomeTeam(a)
+		if err != nil {
+			return team, err
+		}
+		if home.ID == team && home.Name != "" {
+			return home.Name, nil
+		}
+	}
+	return team, nil
 }
 
 // runningChain is the serve child's one chain; only the serve loop reads

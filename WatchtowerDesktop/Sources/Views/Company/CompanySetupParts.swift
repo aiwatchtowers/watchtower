@@ -263,3 +263,38 @@ enum WizardPasteboard {
         NSPasteboard.general.setString(text, forType: .string)
     }
 }
+
+/// **Save…** for the IT profile (Publish, Invite): clears the last
+/// problem line, makes the `.mobileconfig` (`make`), places it (`place`,
+/// a save panel in the app) and reports the outcome to `problem` — nil
+/// when saved or the panel was cancelled.
+enum WizardProfileFile {
+    @MainActor
+    static func save(
+        fileName: String,
+        problem: (String?) -> Void,
+        make: () async -> Data?,
+        place: (Data, String) -> String? = placeWithPanel
+    ) async {
+        problem(nil)
+        guard let data = await make() else {
+            problem(CompanySetupWizardModel.profileFailed)
+            return
+        }
+        problem(place(data, fileName))
+    }
+
+    /// The save panel; the problem line, or nil.
+    @MainActor
+    static func placeWithPanel(_ data: Data, fileName: String) -> String? {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = fileName
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            try data.write(to: url, options: .atomic)
+            return nil
+        } catch {
+            return CompanySetupWizardModel.profileSaveFailed(error.localizedDescription)
+        }
+    }
+}

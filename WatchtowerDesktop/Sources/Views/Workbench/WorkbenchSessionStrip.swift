@@ -33,15 +33,19 @@ struct WorkbenchSessionStrip: View {
                 WatchmanArmControl(center: watchman, scope: .session(sessionID), workbench: project.name, style: .strip,
                                    workbenchID: project.id)
             }
-            modeButton()
-                // The button never truncates; the session name and the crumbs do.
-                .fixedSize()
-                .layoutPriority(1)
-            viewToggle("Report", view: .report)
-            // Review only while this session has something to review or its
-            // Branch review pane is on screen (board #712, spec §5).
-            if vm.showsReviewButton(sessionID: sessionID, projectID: project.id) {
-                viewToggle(WorkspaceView.changes.reviewButtonTitle, view: .changes)
+            // A shell has no Workchat, report or branch of its own: no mode
+            // button, Report or Review (spec 2026-11-27-workbench-shell-session rule 6).
+            if vm.offersSessionViews(sessionID, projectID: project.id) {
+                modeButton()
+                    // The button never truncates; the session name and the crumbs do.
+                    .fixedSize()
+                    .layoutPriority(1)
+                viewToggle("Report", view: .report)
+                // Review only while this session has something to review or its
+                // Branch review pane is on screen (board #712, spec §5).
+                if vm.showsReviewButton(sessionID: sessionID, projectID: project.id) {
+                    viewToggle(WorkspaceView.changes.reviewButtonTitle, view: .changes)
+                }
             }
             if isSplit {
                 WorkspacePaneButtons(vm: vm, project: project, pane: pane, isExpanded: isExpanded)
@@ -155,6 +159,8 @@ struct WorkbenchSessionsMenu: View {
                 Task {
                     await vm.newSession(inPane: slot, projectID: project.id, agent: agent, worktree: worktree, folder: folder)
                 }
+            } startShell: { folder in
+                Task { await vm.newShell(inPane: slot, projectID: project.id, folder: folder) }
             }
         } label: {
             HStack(spacing: Spacing.small) {

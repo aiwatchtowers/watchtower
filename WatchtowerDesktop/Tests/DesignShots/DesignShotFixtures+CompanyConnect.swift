@@ -45,6 +45,11 @@ enum CompanyConnectShots {
                 model(.done, rows: rows(states: [.connected(label: "alice"), .cancelled, .connected(label: ""),
                                                  .connected(label: ""), .skipped("")]))
             }),
+            // Slack failed and Google connected: the failed row keeps its reason and offers Try again (#2508).
+            ("done-failed", {
+                model(.done, rows: rows(states: [.failed("a Slack connection is waiting in Connections: finish or cancel it"),
+                                                 .connected(label: "alice@example.com"), .skipped(""), .skipped(""), .skipped("")]))
+            }),
             ("replace", { model(.replace(changes), rows: rows()) })
         ]
     }
