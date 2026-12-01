@@ -1,6 +1,8 @@
 import AppKit
 import ChatUI
+import ChatWire
 import Foundation
+import GRDB
 import WatchtowerCore
 
 extension AppState {
@@ -18,6 +20,32 @@ extension AppState {
     /// day plan's Jira item, an agent action's board link.
     func openJiraBoards() {
         openConnections(.jira, page: .boards)
+    }
+
+    /// An agent action card's "Open" (the action strip): the row the action
+    /// created, or the screen it touched (a board link opens Jira's Boards).
+    func openAgentActionDestination(_ destination: AgentActionDestination, openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+        switch destination {
+        case .idea(let id): navigateToIdea(id)
+        case .target(let id): navigateToTarget(id)
+        case .track(let id): navigateToTrack(id)
+        case .boards: openJiraBoards()
+        case .url(let url): openURL(url)
+        }
+    }
+
+    /// A board profile restored on Jira's detail (the tab shown again) or
+    /// kept while the sites change: closed when its site is gone or its row
+    /// is no longer in the database. A failed read keeps it (unknown is not
+    /// gone); the profile reads its own row.
+    func validateJiraDrillIn() async {
+        guard case .board(let board) = jiraDrillIn else { return }
+        var present = jiraAccountsViewModel?.accounts.contains { Int64($0.id) == board.accountID } ?? false
+        if present, let pool = databaseManager?.dbPool {
+            let query = JiraBoard.filter(Column("account_id") == board.accountID && Column("id") == board.id)
+            present = (try? await pool.read { db in try query.fetchCount(db) > 0 }) ?? true
+        }
+        if !present, jiraDrillIn == .board(board) { jiraDrillIn = nil }
     }
 
     /// A purge, reconnect or connect route: the service's accounts page

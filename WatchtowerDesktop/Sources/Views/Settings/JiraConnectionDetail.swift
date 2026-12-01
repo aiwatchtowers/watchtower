@@ -32,16 +32,26 @@ struct JiraConnectionDetail: View {
 
     private var page: ConnectionPage { appState.connectionPage(.jira) ?? .accounts }
 
+    /// The drill-in when it belongs to the page shown.
+    private var drillIn: JiraDetailItem? {
+        appState.jiraDrillIn.flatMap { $0.page == page ? $0 : nil }
+    }
+
     var body: some View {
-        // A drill-in shows only on its own page; the sheets and dialogs hang
-        // on the whole pane, whatever the page.
-        Group {
-            if let item = appState.jiraDrillIn, item.page == page {
-                drillInContent(item)
-            } else {
-                pageContent
+        // Every page stays alive under the one shown (and under a drill-in),
+        // so a running Sync, Fetch or Resolve keeps its state and error
+        // across page switches; the sheets and dialogs hang on the whole pane.
+        ZStack(alignment: .topLeading) {
+            ForEach(appState.availablePages(.jira), id: \.self) { slotPage in
+                JiraPageSlot(page: slotPage, visible: drillIn == nil && slotPage == page, content: pageScroll(slotPage))
+            }
+            if let drillIn {
+                drillInContent(drillIn)
             }
         }
+        .detailBackground()
+        // A profile restored here, or kept while the sites change, must still exist.
+        .task(id: appState.jiraAccountsViewModel?.accounts.map(\.id)) { await appState.validateJiraDrillIn() }
         .sheet(isPresented: Binding(
             get: { appState.atlassianToken.isPresented },
             set: { if !$0 { appState.atlassianToken.close() } }
@@ -77,10 +87,13 @@ struct JiraConnectionDetail: View {
         }
     }
 
-    private var pageContent: some View {
-        ScrollView {
+    private func pageScroll(_ slotPage: ConnectionPage) -> AnyView {
+        AnyView(ScrollView {
             VStack(alignment: .leading, spacing: Spacing.large) {
-                switch page {
+                switch slotPage {
+                case .accounts:
+                    jiraAccountsSections
+                    confluenceSections
                 case .boards:
                     JiraBoardsSettingsView { board in open(.board(board)) }
                 case .people:
@@ -88,16 +101,14 @@ struct JiraConnectionDetail: View {
                 case .sync:
                     JiraSyncInfoView()
                     JiraFeaturesSettingsView { open(.features) }
-                default:
-                    jiraAccountsSections
-                    confluenceSections
+                case .workspaces, .reactionCommands:
+                    EmptyView() // Slack's pages, never Jira's
                 }
             }
             .controlSize(.small)
             .padding(Spacing.page)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-        .detailBackground()
+        })
     }
 
     private func open(_ item: JiraDetailItem?) {
@@ -275,6 +286,22 @@ struct JiraConnectionDetail: View {
         if account.isRevoked { return Tone.error }
         if account.isPurged { return Tone.status("gray") }
         return Tone.warning
+    }
+}
+
+/// One Jira page, kept alive while another shows: hidden, out of hit
+/// testing, focus and accessibility, its views' state intact.
+struct JiraPageSlot: View {
+    let page: ConnectionPage
+    let visible: Bool
+    let content: AnyView
+
+    var body: some View {
+        content
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .disabled(!visible)
+            .accessibilityHidden(!visible)
     }
 }
 

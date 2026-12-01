@@ -93,7 +93,7 @@ final class AppState {
 
     var settingsTab: SettingsTab = .general // the Settings window's selected tab: an in-app link opens Settings on it
     var settingsAnchor: SettingsAnchor? // a section the tab scrolls to once it shows (the tab clears it)
-    var selectedConnection: ConnectionService? // the Connections tab's open service (nil: the overview)
+    var selectedConnection: ConnectionService? { didSet { if selectedConnection != .jira { jiraDrillIn = nil } } } // open service; nil: overview
     var connectionPages: [ConnectionService: ConnectionPage] = [:] // each service's page, in memory only (`connectionPage(_:)`)
     var jiraDrillIn: JiraDetailItem? // in place of Jira's page: a board's profile (Boards) or the features detail (Sync)
     @ObservationIgnored lazy var connectAssistant = ConnectAssistantWiring(app: self) // #2133: the panel, sessions, drivers
