@@ -416,17 +416,58 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(composer.line, "The message is too long.")
     }
 
-    func testUnansweredQueuedSendResendsWithTheSameKeyFromTheField() async {
+    /// The engine may have taken an unanswered queued send: it stays at the head of the queue under its key, and the
+    /// next look at the feed sends it again with that key (answered with the first turn if it was taken).
+    func testUnansweredQueuedSendStaysQueuedAndResendsUnderItsKey() async {
+        startTurn()
+        await queue("First")
+        await queue("Second")
+        client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
+        endTurn()
+        await until(turnRequests().count == 1 && composer.queued.first?.isSending == false, "refused")
+        XCTAssertEqual(composer.queued.map(\.preview), ["First", "Second"], "nothing is merged into the field")
+        XCTAssertEqual(composer.draft, "")
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await until(composer.queued.count == 1, "resent")
+        let keys = turnRequests().map(\.clientKey)
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(Set(keys).count, 1, "the resend reuses its key")
+        XCTAssertEqual(composer.queued.map(\.preview), ["Second"])
+    }
+
+    /// The owner presses Send again on an unchanged field whose send went unanswered, while the turn it may have
+    /// started runs: it queues under the unanswered key, never a fresh one.
+    func testUnchangedUnansweredDraftQueuedWhileATurnRunsKeepsItsKey() async {
+        client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
+        composer.draft = "Ship it"
+        await composer.send()
+        XCTAssertEqual(composer.draft, "Ship it")
+        startTurn()
+        await composer.send()
+        XCTAssertEqual(composer.queued.count, 1)
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await until(composer.queued.isEmpty, "sent")
+        let keys = turnRequests().map(\.clientKey)
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(Set(keys).count, 1)
+    }
+
+    /// A keyed message that comes back into the field alone keeps its key for the owner's Send.
+    func testKeyedMessageBackInTheFieldAloneKeepsItsKey() async {
         startTurn()
         await queue("Only")
         client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
         endTurn()
-        await until(composer.draft == "Only", "back in the field")
-        client.respond { _ in Self.started(6) }
+        await until(turnRequests().count == 1 && composer.queued.first?.isSending == false, "refused")
+        startTurn(6)
+        await conversation.cancelTurn()
+        XCTAssertEqual(composer.draft, "Only")
+        endTurn(6, status: ChatMessageStatus.partial)
+        client.respond { _ in Self.started(8) }
         await composer.send()
-        let keys = turnRequests().map(\.clientKey)
-        XCTAssertEqual(keys.count, 2)
-        XCTAssertEqual(Set(keys).count, 1, "the engine may have taken it: the resend reuses its key")
+        XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 1)
     }
 
     func testGoneOrUnreachableOrScreenGonePutsTheQueueBack() async {

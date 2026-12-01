@@ -32,6 +32,9 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     let text: String
     let routing: ChatRouting?
     let screenContext: String?
+    /// The key its first send used, or the unanswered send's key it repeats: a send the engine may have taken goes
+    /// again under it, so it is answered with the first turn, never a second.
+    var clientKey: String?
 }
 
 /// The composer (unified chat spec §6.1, CHAT-01): the draft stays in the field until the engine's echo is `applied`;
@@ -267,7 +270,8 @@ public final class ChatComposerModel {
         let preview = text.isEmpty ? attachments.map(\.name).joined(separator: ", ") : text
         queued.append(ChatQueuedMessage(
             preview: preview.isEmpty ? Self.queuedFilesPreview : preview, content: content, attachments: attachments,
-            text: text, routing: routing, screenContext: screenContext
+            text: text, routing: routing, screenContext: screenContext,
+            clientKey: unanswered?.content == content ? unanswered?.key : nil
         ))
         notice = importRefusal
         draft = ""
@@ -360,7 +364,7 @@ public final class ChatComposerModel {
         guard let head = queued.first, head.isSending, let conversationID = conversation.conversationID else { return }
         isSending = true
         let after = conversation.messages.last { $0.role == "assistant" }?.id ?? 0
-        let clientKey = UUID().uuidString
+        let clientKey = head.clientKey ?? UUID().uuidString
         let request = Self.turnRequest(conversationID: conversationID, content: head.content, text: head.text,
                                        routing: head.routing, screenContext: head.screenContext, clientKey: clientKey,
                                        projectID: nil)
@@ -378,15 +382,18 @@ public final class ChatComposerModel {
             }
             awaited = ReplyWait(replyID: reply, after: after)
             checkQueue()
+        case let .refused(code, message)? where code == ChatConversationModel.unreachableCode:
+            // Unreachable past the patience: the engine may still have taken it. It stays at the head under its key
+            // and goes again at the next look at the feed (the chat back), answered with the first turn if taken.
+            var waiting = head
+            waiting.isSending = false
+            waiting.clientKey = clientKey
+            queued.insert(waiting, at: 0)
+            notice = ChatConversationModel.refusalLine(code: code, message: message)
         case let .refused(code, message)?:
             returnQueueToField()
             restore([head])
             notice = ChatConversationModel.refusalLine(code: code, message: message)
-            // Unreachable past the patience: the engine may still have taken it, so a resend of exactly this
-            // message from the field reuses its key.
-            if code == ChatConversationModel.unreachableCode, currentContent() == head.content {
-                unanswered = (clientKey, head.content)
-            }
         case nil:
             returnQueueToField()
             restore([head])
@@ -409,6 +416,11 @@ public final class ChatComposerModel {
         var seen = Set<String>()
         mentions = (messages.flatMap(\.content.mentions) + ownMentions).filter { seen.insert("\($0.kind):\($0.id)").inserted }
         skill = ownSkill ?? messages.lazy.compactMap(\.content.skill).first
+        // A message the engine may have taken that is now the whole field keeps its key for the owner's Send.
+        if let keyed = messages.first(where: { $0.clientKey != nil && $0.content == currentContent() }),
+           let key = keyed.clientKey {
+            unanswered = (key, keyed.content)
+        }
     }
 
     /// What the field would send now.
