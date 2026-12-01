@@ -272,7 +272,8 @@ extension WorkbenchesViewModel {
     /// root of ⌘T's context folder; an `in <folder>` entry: that folder's
     /// root (`NewShellPlace`). The row records the bench folder it starts in.
     /// The start notice becomes this start's: a folder that left the bench
-    /// says so, anything else clears an earlier start's notice.
+    /// says so, anything else clears an earlier start's notice — unless a
+    /// later start of the workbench began meanwhile (`setStartNotice`).
     func newShell(projectID: Int64, placement: Placement = .show, folder: NewSessionFolder.Context? = nil) async {
         let ticket = beginSwitch(projectID: projectID)
         guard let project = await project(id: projectID) else { return }
@@ -296,7 +297,7 @@ extension WorkbenchesViewModel {
             ticket: ticket
         )
         // A failed insert leaves no notice beside its error.
-        startNotice[projectID] = row == nil ? nil : place.notice
+        setStartNotice(row == nil ? nil : place.notice, projectID: projectID, start: ticket)
     }
 
     /// A terminal outside any project, in `folder`, put on screen (a
@@ -1033,6 +1034,7 @@ extension WorkbenchesViewModel {
         placing: SessionPlacing? = nil
     ) async throws -> TerminalSession {
         if let ticket { clearSwitchError(projectID: new.projectID, ticket: ticket) }
+        let start = beginStart(projectID: new.projectID, ticket: ticket)
         // Every new agent session passes here (New Session, Work on It, the
         // phone, drift Fix, an automation's session()): an agent the
         // organization's policy forbids (#608) is never started.
@@ -1043,12 +1045,12 @@ extension WorkbenchesViewModel {
         }
         if let placing, let wait = goSessionStart {
             return try await startInGo(
-                new, prompt: prompt, placement: placement, ticket: ticket, checkLaunch: checkLaunch,
-                choice: placing.choice, folder: placing.folder, wait: wait
+                new, prompt: prompt, placement: placement, ticket: ticket, start: start, checkLaunch: checkLaunch,
+                placing: placing, wait: wait
             )
         }
         // A failed insert leaves no notice of an earlier start beside its error.
-        if placing != nil, let projectID = new.projectID { startNotice[projectID] = nil }
+        if placing != nil, let projectID = new.projectID { setStartNotice(nil, projectID: projectID, start: start) }
         var row = try await insertSession(new, ticket: ticket)
         let id = row.id
         defer {
@@ -1073,7 +1075,7 @@ extension WorkbenchesViewModel {
                 NSLog("WorkbenchesViewModel: workbench %lld's placement lock was not taken; session %lld is placed without it",
                       placing.project.id, id)
             }
-            row = try await place(row, placing: placing, ticket: ticket)
+            row = try await place(row, placing: placing, ticket: ticket, start: start)
             let command = placing.project.worktreeSetup.trimmingCharacters(in: .whitespacesAndNewlines)
             if row.worktreeBranch != nil, !command.isEmpty { setup = placing.project.worktreeSetup }
             // Deleted while its place was decided: it never launches.
@@ -1089,7 +1091,7 @@ extension WorkbenchesViewModel {
             // The setup runs only on a placed row's first launch; a resume never runs it.
             let line = "The worktree setup command did not run — run it in the terminal: "
                 + setup.trimmingCharacters(in: .whitespacesAndNewlines)
-            startNotice[projectID] = [startNotice[projectID], line].compactMap { $0 }.joined(separator: " ")
+            setStartNotice(line, projectID: projectID, start: start, appending: true)
         }
         if checkLaunch { try launchCheck(row) }
         return row
@@ -1100,7 +1102,9 @@ extension WorkbenchesViewModel {
     /// the place. A row that could not be moved into its new worktree is
     /// deleted (it never ran) and the failure reported and thrown; the
     /// worktree stays on disk.
-    private func place(_ row: TerminalSession, placing: SessionPlacing, ticket: Int?) async throws -> TerminalSession {
+    private func place(
+        _ row: TerminalSession, placing: SessionPlacing, ticket: Int?, start: Int
+    ) async throws -> TerminalSession {
         let projectID = placing.project.id
         // Only agent rows are placed; a worktree is always made for its agent.
         guard let agent = row.kind.agent else { return row }
@@ -1110,7 +1114,7 @@ extension WorkbenchesViewModel {
                 agent: agent, rowID: row.id
             )
             guard let branch = place.worktreeBranch else {
-                startNotice[projectID] = place.notice
+                setStartNotice(place.notice, projectID: projectID, start: start)
                 return row
             }
             let placed: TerminalSession
@@ -1121,7 +1125,7 @@ extension WorkbenchesViewModel {
                     )
                 }
             } catch {
-                startNotice[projectID] = nil
+                setStartNotice(nil, projectID: projectID, start: start)
                 // The owner deleted it meanwhile: nothing to report.
                 if await wasDeleted(row.id) { throw TargetStartError.failed(Self.deletedBeforeStart(row.id)) }
                 do {
@@ -1137,7 +1141,7 @@ extension WorkbenchesViewModel {
                 await loadSessions(projectID: projectID)
                 throw TargetStartError.failed(message)
             }
-            startNotice[projectID] = place.notice
+            setStartNotice(place.notice, projectID: projectID, start: start)
             startingRows[placed.id] = placed
             return placed
         }
@@ -1163,7 +1167,7 @@ extension WorkbenchesViewModel {
     /// A new workbench agent session started by Go: `workbench session
     /// start` writes the row and answers at once, the row goes on screen as
     /// Starting… (instant start, #942) while Go's detached finish places it
-    /// — the folder or its own worktree, as `choice` and the live runs say,
+    /// — the folder or its own worktree, as `placing.choice` and the live runs say,
     /// under the workbench's placement lock (`GoSessionStartContract`), so
     /// several starts each show their row at once — and launches it in the
     /// session host; the pane then attaches to that run (the reattach path:
@@ -1173,15 +1177,16 @@ extension WorkbenchesViewModel {
     /// other failure Go recorded shows in its pane and the row stays. A row
     /// deleted while Starting… (PROJ-17) never shows: a run Go launched for
     /// it meanwhile is stopped. Go's line about the place lands on
-    /// `startNotice` unless a later start of the workbench began since.
+    /// `startNotice` unless a later start of the workbench began since
+    /// (`start`, `setStartNotice`).
     private func startInGo(
         _ new: TerminalSessionQueries.NewSession,
         prompt: String?,
         placement: Placement,
         ticket: Int?,
+        start: Int,
         checkLaunch: Bool,
-        choice: WorktreeChoice,
-        folder: StartFolder,
+        placing: SessionPlacing,
         wait: GoSessionStartWait
     ) async throws -> TerminalSession {
         func fail(_ message: String) -> TargetStartError {
@@ -1192,11 +1197,9 @@ extension WorkbenchesViewModel {
             throw fail("Only a workbench agent session starts this way.")
         }
         guard let cli else { throw fail("No CLI is available to start the session.") }
-        goStartSerials[projectID, default: 0] += 1
-        let serial = goStartSerials[projectID] ?? 0
         let request = SessionStartRequest(
-            workbenchID: projectID, targetID: new.targetID, agent: agent, place: choice, title: new.title,
-            brief: prompt, automationRunID: new.automationRunID, folderID: folder.id
+            workbenchID: projectID, targetID: new.targetID, agent: agent, place: placing.choice, title: new.title,
+            brief: prompt, automationRunID: new.automationRunID, folderID: placing.folder.id
         )
         let id = try await callSessionStart(request, cli: cli, wait: wait, ticket: ticket).sessionID
         let fetched: TerminalSession?
@@ -1226,11 +1229,9 @@ extension WorkbenchesViewModel {
         if let placed = state?.0 { row = placed } // Go moved it into its worktree meanwhile, when it did
         let notice = state?.1?.notice
         if case let .failed(reason) = outcome, reason.hasPrefix(GoSessionStartContract.moveFailedPrefix) {
-            throw await failedMove(row, message: notice ?? reason, ticket: ticket)
+            throw await failedMove(row, message: notice ?? reason, ticket: ticket, start: start)
         }
-        if goStartSerials[projectID] == serial || notice != nil || folder.notice != nil {
-            startNotice[projectID] = StartFolder.joined(folder.notice, notice)
-        }
+        setStartNotice(placing.folder.notice, notice, projectID: projectID, start: start)
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[id] = nil }
@@ -1338,9 +1339,9 @@ extension WorkbenchesViewModel {
     /// A row Go could not move into the worktree it made: as on the Swift
     /// path, the failure (naming the kept worktree) is reported, the
     /// never-run row deleted and dropped from the layout.
-    private func failedMove(_ row: TerminalSession, message: String, ticket: Int?) async -> TargetStartError {
+    private func failedMove(_ row: TerminalSession, message: String, ticket: Int?, start: Int) async -> TargetStartError {
         if let projectID = row.projectID {
-            startNotice[projectID] = nil
+            setStartNotice(nil, projectID: projectID, start: start)
             forgetInLayout(row.id, projectID: projectID)
         }
         do {
