@@ -1,0 +1,243 @@
+# Instant session start — a spare worktree per workbench
+
+**Board:** #2544 · **Owner asks:** #2019, #2021 · **Status:** draft for review
+
+## 1. Problem
+
+A new workbench session whose home folder already has a live agent starts in
+its own git worktree. Today that start waits for `workbench worktree create`
+before the agent launches. Measured on the owner's install (2026-12-01,
+installed 0.29.9, repository with 11 462 tracked files and 108 worktrees):
+
+| step | time |
+|---|---|
+| `git worktree add -b wt/<slug> …` (checkout of every file) | 6.3–6.7 s |
+| `devpack.InstallWorkbench` — of it one `claude mcp add` (Node CLI start) ≈ 2 s | ≈ 6 s |
+| Claude Code's own start (not ours) | 3–5 s |
+
+The pane shows "Starting…" at once, but the owner waits 12–13 s before the
+agent is there. Owner (ask #2019): "Открытие новой. Жду дохуя. секунд 10."
+
+A second fault was found on the way: Claude Code keys the `local` MCP scope of
+a **linked git worktree** under the main checkout's path. Measured: the
+owner's `~/.claude.json` holds no key for any of the 108 worktrees, and
+`claude mcp remove --scope local` run inside a worktree printed
+`File modified … [project: <main checkout>]` and removed the main folder's
+`watchtower-workbench` registration. So every `claude mcp add` in a new
+worktree only rewrites the main checkout's entry (≈ 2 s for nothing), and
+every unregister in a worktree (`workbench worktree forget`, a workbench
+delete's placed-session cleanup) removes the registration every session of
+the workbench relies on.
+
+## 2. Goal
+
+- A start that needs a worktree launches its agent without making one on the
+  click path: no `git worktree add`, no `claude` CLI process before the
+  agent's own launch. What remains is Claude Code's own start.
+- No regression: guard tests count the processes a start with a ready spare
+  runs, so a later change that puts a checkout or a `claude` call back on the
+  path fails a test (no wall-clock assertions).
+- Unregistering in a linked worktree never touches the main checkout's MCP
+  registration.
+
+Out of scope: Claude Code's own start time; the slow board drift check
+(`workbench check`, 244 s / 1051 git calls on this board, run by the Board
+pane every 30 s) — its own target, §10.
+
+## 3. Design overview
+
+Each git workbench keeps **one spare worktree** of its home folder's
+repository, made ahead of time in the background with everything a placed
+worktree gets (checkout, `.worktreeinclude` copies, the workbench install).
+A start that decides on a worktree **claims** the spare: it moves it to the
+slug's name and points its new branch at the folder's current `HEAD` — a
+checkout of only the files that differ. Then a new spare is prepared in the
+background. With no ready spare the start makes a worktree exactly as today.
+
+```
+start (needs worktree) ── placement lock ──┬─ ready spare? ── claim (≈0.2 s) ──┐
+                                           └─ none ─────────── create (today) ─┤
+                                                                               ├─ launch agent
+                                                                               └─ spawn `workbench worktree spare` (detached)
+```
+
+## 4. The spare
+
+- **Where:** `<top>/.claude/worktrees/spare-<workbenchID>` on branch
+  `wt/spare-<workbenchID>`, made from the home folder's `HEAD` with
+  `workbenchgit.CreateWorktree`'s own steps (exclude line, `worktree add`,
+  cwd for a subfolder workbench, `includeInto`). `spare-` names are refused as
+  session slugs (`Slug` never yields one; `freeSlug` skips them).
+- **Ready marker:** the last prep step is
+  `git worktree lock --reason "watchtower spare <workbenchID> ready"`. Only a
+  worktree locked with exactly that reason is claimable. The lock also keeps
+  it out of every cleanup: `catchLocked` keeps a locked tree with no commit of
+  its own (PROJ-18 `TestProj18_CommitlessLockedBranchStays`, unchanged).
+- **Install:** prep runs `devpack.InstallWorkbench` (files, hooks, skills) for
+  the workbench and the agent integration both agents need, with §6's MCP
+  rule. Hook commands carry no path (`WorkbenchHookCommand`), so a later
+  `git worktree move` keeps them valid.
+- **Who makes it:** `watchtower workbench worktree spare --workbench N`
+  (new, hidden). It is spawned detached (own session, like `session-host`)
+  by `sessionstart` after every agent start of a git workbench — in the
+  folder or in a worktree — once the run is listed. So the first session of a
+  day starting in the folder already prepares the spare the second one needs.
+  The command is a no-op when a ready spare exists.
+- **One builder:** the command takes a non-blocking flock
+  `<db>.spare-<workbenchID>.lock`; a second builder exits at once.
+
+## 5. Claim
+
+In `sessionstart.Prepare`, under the placement lock the start already holds
+(`GoSessionStartContract.lockPath`, cross-process), when the placement is a
+worktree and the folder to use is the home folder:
+
+1. Find the ready spare (`git worktree list --porcelain`: path
+   `<top>/.claude/worktrees/spare-<id>`, `locked watchtower spare <id> ready`).
+   None → today's `CreateWorktree`.
+2. `git worktree unlock <spare>`.
+3. In the spare: `git checkout -q -B wt/<slug> <folder HEAD>` — the tree is
+   clean (prep left it clean, nobody works in it), so only differing files
+   are written. The new branch's reflog starts now, so cleanup's
+   `bornByRecord` owns it by the row as for a fresh worktree.
+4. `git worktree move <spare> <top>/.claude/worktrees/<slug>`.
+5. `git branch -D wt/spare-<id>` (fully merged by construction; `-D` only on
+   that exact name).
+6. `includeInto` again (the `.worktreeinclude` files may have changed since
+   prep); then `InstallWorkbench` files-only (no `claude` process, §6) so a
+   skill pack updated since prep is current.
+
+The result is a `WorktreeResult` identical in shape to `CreateWorktree`'s
+(`Created`, `Path`, `Branch`, `Base`, `Cwd`, `BaseDirty`, includes), so
+everything after `Prepare` — placing the row, the setup command on first
+launch (`worktree_setup`, start.go), notices — is unchanged.
+
+A step that fails before 4 leaves the spare where it is: the start goes on
+with today's `CreateWorktree`, and the broken spare is repaired by the next
+prep (§7). A failure at or after 4 is reported like a failed create today
+("Started in the folder: …"), the moved worktree stays (go hub spec §11: a
+start never removes a worktree).
+
+## 6. MCP registration in a linked worktree
+
+`devpack` learns that a folder inside a linked worktree shares the main
+checkout's Claude `local` scope (`git rev-parse --git-common-dir` ≠
+`--git-dir`; main checkout = the common dir's parent).
+
+- **Register** (`registerWorkbenchMCP`, also prep): in a linked worktree, run
+  `claude mcp add` with the main checkout as cwd only when the main
+  checkout's registration is missing or differs. The check reads
+  `~/.claude.json` read-only (`projects[<main>].mcpServers[watchtower-workbench]`,
+  same command and args); unreadable or unexpected shape → run the add as
+  today. No other writer of that file is added.
+- **Unregister** (`UnregisterWorkbenchMCP` from `workbench worktree forget`
+  and from a workbench delete's placed-session cleanup): in a linked worktree
+  it does nothing and says so in the result — the registration belongs to the
+  main checkout, removed only when the main folder's own install is removed.
+
+## 7. Failure modes
+
+| what | state left | what happens next |
+|---|---|---|
+| prep killed mid-`worktree add` or mid-install (app quit, crash) | `spare-<id>` not locked, or a leftover dir | next prep (under the placement lock) removes an **unlocked** `spare-<id>` worktree with plain `git worktree remove` (refuses a dirty one → logged, left for the owner) and deletes `wt/spare-<id>`; then builds again. A git-unlisted leftover dir is today's leftover rule. |
+| claim fails at 2–3 | spare unlocked, possibly on `wt/<slug>` | start falls back to `CreateWorktree`; next prep repairs as above (a `wt/<slug>` branch is deleted only when no row holds it — `HeldWorktreeBranches`) |
+| claim fails at 4–6 | worktree at `<slug>`, row not placed | reported as a failed create; cleanup lists it (today's rule) |
+| folder `HEAD` far ahead of the spare | many files differ | step 3 writes them — never slower than today's full checkout |
+| spare's repository is no longer the workbench's (folder moved to another repo) | spare in the old repo | claim checks the spare is under the resolved `<top>`; not found → create as today; the old spare is removed by workbench delete or the sweep (§8) |
+| workbench deleted while a prep runs | prep may finish a spare | prep re-reads the workbench before locking; gone → removes its build |
+| two starts at once | — | placement lock: the first claims, the second sees no ready spare and creates as today |
+| `git worktree move` unsupported (git < 2.17) | — | prep refuses to build (note in log); starts create as today |
+
+## 8. Writers and races
+
+Writers of a spare: the prep command (build, repair), the claim (in a start),
+workbench delete, the owner's Clean Up sweep.
+
+- **Prep vs claim:** the claim holds the placement lock. Prep builds without
+  it (a 12 s build must not block starts) but takes it for the two short
+  moments that touch an existing spare: the repair scan before building and
+  the final `lock` that makes the spare ready. So a claim never sees a spare
+  half-repaired, and prep never removes a spare a claim has unlocked
+  (an unlocked spare under the placement lock is either broken or being
+  claimed by the lock holder — prep does not hold it then).
+- **Cleanup's repository pass:** keeps the ready spare (locked, no commit of
+  its own). A broken unlocked spare idle 72 h may be removed by it — harmless,
+  prep rebuilds.
+- **Workbench delete:** removes the workbench's spare (unlock, plain
+  `worktree remove`, delete `wt/spare-<id>`). The Clean Up sweep shows a
+  spare as "Spare worktree for new sessions" (origin `spare`), unticked; the
+  owner may remove it, the next start rebuilds it.
+- **Winner on a race:** the placement lock holder. Nothing else writes a
+  ready spare.
+
+## 9. Visible changes
+
+- New sessions that need a worktree start as fast as Claude Code starts.
+- The header branch picker lists `wt/spare-<id>` as checked out in a worktree
+  (as it lists every session branch).
+- Clean Up shows the spare as one row with its own label.
+- Disk: one worktree per git workbench that has started an agent session.
+- User guide `docs/guide/features/workbench/worktrees-and-cleanup.md`: a
+  paragraph under "Where a new session starts" and the Clean Up row.
+
+## 10. Follow-up target (not in this spec)
+
+The board drift check is slow on a large board: the squash-merge search runs
+`diff`/`patch-id`/`cherry` per branch (244 s, 1051 git calls) and the Board
+pane runs it every 30 s; the brief's run hits its 4 s budget on every session
+start. Filed as its own target.
+
+## 11. Guard tests
+
+New (all count processes through the fake runner — no wall clock):
+
+- `TestProj07`-style naming is not used; new guards are `TestSPARE01_…` in a
+  new inventory entry **SPARE** (docs/inventory/workbench.md):
+  - `TestSPARE01_StartWithReadySpareRunsNoCheckoutAndNoClaude` — a worktree
+    start with a ready spare runs no `worktree add` and no `claude` process
+    before the launch.
+  - `TestSPARE02_ClaimLandsOnFolderHead` — the claimed branch `wt/<slug>`
+    points at the folder's `HEAD`, path `<top>/.claude/worktrees/<slug>`,
+    includes copied, spare branch gone.
+  - `TestSPARE03_NoReadySpareCreatesAsToday` — unlocked/absent spare →
+    `CreateWorktree`.
+  - `TestSPARE04_BrokenSpareIsRepairedNotClaimed`.
+  - `TestSPARE05_ReadySpareSurvivesCleanup` — repository pass and session
+    cleanup keep it.
+  - `TestSPARE06_WorkbenchDeleteRemovesItsSpare`.
+  - `TestSPARE07_SpareSlugNeverHandedOut`.
+  - `TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration` — a fake
+    `claude` that keys a linked worktree under the main checkout, like the
+    real one; forget and placed-session delete leave it registered.
+  - `TestSPARE09_LinkedWorktreeInstallSkipsAddWhenRegistered`.
+- Existing guards, expected to pass unchanged: every `TestProj18_*`
+  (cleanup), `TestCleanupPlacedRowOwnsItsWorktreeAndBranch` (the claimed
+  branch is born after the row's `created_at` re-date), PROJ-02
+  `TestWorkbenchDelete_*`, PROJ-11 `TestProj11_LedgerRecordsANewWorktreeOnce`,
+  `TestProj18_PlacementNeverForcesOrDiscards` (claim uses no `--force`;
+  prep's repair uses plain `remove`), `TestInstallWorkbenchNewFolderRegistersWithOneAdd`
+  (a plain folder, not a linked worktree: unchanged).
+
+## 12. Tasks
+
+1. `workbenchgit`: `PrepareSpare`, `ClaimSpare`, the ready marker, repair —
+   SPARE02–04, SPARE07.
+2. `devpack`: linked-worktree MCP register/unregister — SPARE08, SPARE09.
+3. `cmd` + `sessionstart`: `workbench worktree spare` (flock, placement lock
+   moments), claim in `Prepare`, detached spawn after a listed start —
+   SPARE01, SPARE03.
+4. Cleanup and delete: delete removes the spare, Clean Up's `spare` origin
+   and label (Go plan + Desktop row text) — SPARE05, SPARE06.
+5. Docs: feature note (`docs/features/workbench.md` "Session placement"),
+   inventory entry SPARE, user guide paragraph.
+
+## Decisions
+
+- New session waits ~10 s; it is the new-session case, not opening a live
+  one — ask #2019 (owner's follow-up message in the conversation).
+- Build a spare worktree per workbench; write the spec and implement — ask #2021.
+- The main folder's MCP registration removed during measurement was restored
+  by the agent — ask #2021.
+- Unregister in a linked worktree becomes a no-op (the registration is the
+  main checkout's) — conversation (found by measurement, this spec §1).
+- The drift check's slowness is a separate target — conversation.
