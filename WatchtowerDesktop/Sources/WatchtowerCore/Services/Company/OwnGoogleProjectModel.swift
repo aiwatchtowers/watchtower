@@ -52,7 +52,8 @@ package final class OwnGoogleProjectModel {
     /// The Google account the page moves onto the own project (a row's
     /// **Use my own Google project**, #2519): `google add --account`, so a
     /// Calendar-only row, which has no address on record, is kept instead of
-    /// a second row added for the same login. nil = find the row by address.
+    /// a second row added for the same login. nil = the CLI finds the row by
+    /// address, or a Calendar-only row by its own token's login (#2522).
     package private(set) var accountID: Int?
     /// Spike S2 failed: the done page says Google asks for a weekly sign-in.
     package let weeklyRelogin: Bool

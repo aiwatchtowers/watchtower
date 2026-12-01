@@ -11,6 +11,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"watchtower/internal/calendar"
 	"watchtower/internal/company"
@@ -265,7 +266,9 @@ func runGoogleAdd(cmd *cobra.Command, _ []string) error {
 // stores nothing. A failure after it (the token write) leaves the bundle,
 // which the next add of the same client reuses. accountID (--account, #2519)
 // names the row to move instead of finding it by address: a Calendar-only
-// row has no address on record.
+// row has no address on record. Without it, a Calendar-only row whose own
+// token signs in as the grant's address is the row (googleGrantCalendarRow,
+// #2522).
 //
 // With --json (the Desktop's own-project page, #1887 C4) a failed sign-in or
 // a refused re-tie is a result line in `company check`'s shape (rejected
@@ -278,6 +281,9 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 		if asJSON {
 			return writeCompanyResult(cmd, classifySignInError(cmd.Context(), err), nil)
 		}
+		return err
+	}
+	if accountID, err = googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, accountID, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	if _, err := googleCompanyGrantRow(database, grant, accountID); err != nil {
@@ -683,7 +689,11 @@ func addGoogleAccountForCompany(cmd *cobra.Command, cfg *config.Config, database
 	if err != nil {
 		return err
 	}
-	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, 0)
+	accountID, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
+	if err != nil {
+		return err
+	}
+	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID)
 	return err
 }
 
@@ -818,6 +828,83 @@ func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID 
 		return 0, err
 	}
 	return id, nil
+}
+
+// googleAccountLogin is the Google login a refresh token signs in as: its
+// primary calendar's id, which Google sets to the account's primary address.
+// A var so tests answer it without Google.
+var googleAccountLogin = func(ctx context.Context, googleCfg calendar.GoogleOAuthConfig, refreshToken string) (string, error) {
+	client, err := calendar.NewClient(ctx, refreshToken, googleCfg)
+	if err != nil {
+		return "", err
+	}
+	return client.PrimaryCalendarID(ctx)
+}
+
+// googleLoginLookupTimeout bounds asking Google for one row's login.
+const googleLoginLookupTimeout = 20 * time.Second
+
+// googleGrantCalendarRow is the row a grant through a company's or an own
+// Google app moves when no row was named (accountID 0, #2522): when no row
+// has the grant's address on record, the first Calendar-only row (calendar
+// on, no address — a sign-in without Gmail never reads one) whose own token
+// signs in as that address (googleAccountLogin), else 0. The caller passes
+// it on as the row to move, so googleCompanyGrantRow checks it as it does a
+// named one. A named row, a grant without an address, or an address on
+// record returns accountID unchanged. A row whose token cannot answer (none
+// on disk, revoked, offline, or an own project the policy stops — never
+// refreshed, POLICY-03) is skipped — with a warning to warnOut unless the
+// policy stopped it: the grant then adds a row, as before. It writes nothing.
+func googleGrantCalendarRow(ctx context.Context, workspaceDir string, database *db.DB, grant googleCompanyGrant, accountID int64, warnOut io.Writer) (int64, error) {
+	email := grant.result.email
+	if accountID != 0 || email == "" {
+		return accountID, nil
+	}
+	accounts, err := database.ListGoogleAccounts()
+	if err != nil {
+		return 0, fmt.Errorf("listing accounts: %w", err)
+	}
+	for _, a := range accounts {
+		if strings.EqualFold(a.Email, email) {
+			return 0, nil // googleCompanyGrantRow finds it by address
+		}
+	}
+	for _, a := range accounts {
+		if a.Email != "" || !a.CalendarEnabled {
+			continue
+		}
+		if stopped, _ := googleOwnProjectStopped(policy.Current(), workspaceDir, a); stopped {
+			continue
+		}
+		login, err := googleRowLogin(ctx, workspaceDir, a)
+		if err != nil {
+			fmt.Fprintf(warnOut, "warning: could not tell which Google login account %d is: %v\n", a.ID, err)
+			continue
+		}
+		if strings.EqualFold(login, email) {
+			return a.ID, nil
+		}
+	}
+	return 0, nil
+}
+
+// googleRowLogin asks Google which login account a's stored token signs in
+// as, through the account's own client.
+func googleRowLogin(ctx context.Context, workspaceDir string, a db.GoogleAccount) (string, error) {
+	token, err := calendar.NewAccountTokenStore(workspaceDir, a.ID).Load()
+	if err != nil {
+		return "", fmt.Errorf("loading its token: %w", err)
+	}
+	if token.RefreshToken == "" {
+		return "", errors.New("its token has no refresh token")
+	}
+	googleCfg, _, err := resolveGoogleOAuthConfigForAccount(workspaceDir, a)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, googleLoginLookupTimeout)
+	defer cancel()
+	return googleAccountLogin(ctx, googleCfg, token.RefreshToken)
 }
 
 // googleGrantFitsAccount refuses landing a grant for address email on
