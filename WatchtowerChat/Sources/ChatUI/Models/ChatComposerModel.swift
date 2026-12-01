@@ -201,7 +201,7 @@ public final class ChatComposerModel {
     /// Send now queues the message behind the running turn: a saved chat whose turn runs, not an edit (an edit waits
     /// for the turn, as before).
     public var queuesSend: Bool {
-        conversation.isTurnRunning && editing == nil && conversation.conversationID != nil
+        conversation.isTurnRunning && editing == nil && conversation.conversationID != nil && !hasLeft
     }
 
     /// The text is within the hub's cap (32 000 Unicode scalars, `ChatLimits`).
@@ -348,10 +348,16 @@ public final class ChatComposerModel {
     }
 
     /// The shell leaves this chat (another chat, or the screen goes): the queue goes back into the field, which the
-    /// shell keeps as the chat's draft, and nothing more is queued or sent from this composer.
+    /// shell keeps as the chat's draft, and nothing more is queued or sent from this composer until `rejoin()`.
     public func leave() {
         hasLeft = true
         returnQueueToField()
+    }
+
+    /// The shell is back on a composer it left (the phone's screen under another one, shown again): Send queues again.
+    public func rejoin() {
+        hasLeft = false
+        checkQueue()
     }
 
     private func queueSignal(_ signal: ChatConversationModel.QueueSignal) {

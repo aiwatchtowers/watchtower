@@ -302,9 +302,16 @@ final class ChatsCenter {
             restore: { [weak self] key in self?.drafts.restoreFrozenFiles(key) },
             discard: { [weak self] key in self?.drafts.discardFrozenFiles(key) }
         )
+        // A queued message on its way when the screen was left comes back unsent: into the chat's kept draft.
+        composer.onLateReturn = { [weak self, weak conversation] returned in
+            self?.drafts.update(conversation?.conversationID ?? 0) { draft in
+                let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                draft.text = typed.isEmpty ? returned.text : returned.text + "\n\n" + draft.text
+                draft.quotes = returned.quotes + draft.quotes
+            }
+        }
         return (conversation, composer)
     }
-
 
     /// The routing pill of a conversation screen's composer (the Mac's pill, ask #1418): its catalog is the list's
     /// `models[]` and `routing`, refreshed on every list update; nil without a list (no pill). **Use preferred** goes

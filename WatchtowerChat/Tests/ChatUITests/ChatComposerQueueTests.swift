@@ -410,6 +410,20 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(composer.draft, "")
     }
 
+    /// The shell comes back to a composer it left (the phone's screen under another one): Send queues again.
+    func testRejoinAfterLeavingQueuesAgain() async {
+        startTurn()
+        await queue("A")
+        composer.leave()
+        XCTAssertEqual(composer.draft, "A")
+        composer.rejoin()
+        await composer.send()
+        XCTAssertEqual(composer.queued.map(\.preview), ["A"])
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await until(composer.queued.isEmpty, "sent")
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {

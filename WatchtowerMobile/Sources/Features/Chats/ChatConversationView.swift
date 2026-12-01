@@ -96,11 +96,16 @@ struct ChatConversationView: View {
             if let old { env.navigation.screenDisappeared(old) }
             if let new { env.navigation.screenAppeared(new) }
         }
-        .onAppear { if let alertScreen { env.navigation.screenAppeared(alertScreen) } }
+        .onAppear {
+            if let alertScreen { env.navigation.screenAppeared(alertScreen) }
+            composer.rejoin()
+        }
         .onDisappear {
             if let alertScreen { env.navigation.screenDisappeared(alertScreen) }
-            // Messages queued behind a running answer go back into the kept draft when the screen goes away.
-            composer.returnQueueToField()
+            // Leaving the chat (popped, or another screen pushed over it) puts the queued messages back into the
+            // kept draft; the camera's full-screen cover only pauses them (sheets do not fire this).
+            guard !camera else { return }
+            composer.leave()
             keepDraft()
         }
     }
