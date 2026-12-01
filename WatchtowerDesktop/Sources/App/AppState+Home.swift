@@ -5,14 +5,14 @@ import ChatUI
 
 extension AppState {
     /// Feed sources with no tab or feature of their own to follow.
-    static let homeFeedAlwaysAllowed: Set<FeedSource> = [.reminders, .proposals, .automations, .targets]
+    static let homeFeedAlwaysAllowed: Set<FeedSource> = [.targets]
 
     /// Each Home link's tab, and the feature it also needs: the link shows
     /// only while both do. The brief and the plan open Inbox day cards.
     private static let homeLinkTabs: [(HomeLinkKind, SidebarDestination, ReadinessFeature?)] = [
         (.briefing, .inbox, .briefing),
-        (.catchUp, .catchUp, nil),
         (.dayPlan, .inbox, .dayPlan),
+        (.catchUp, .catchUp, nil),
         (.digests, .digests, nil)
     ]
 
@@ -43,14 +43,11 @@ extension AppState {
             .map(\.0))
     }
 
-    /// The feed sources Home may show: inbox rows only while attention
-    /// detection is on, calendar rows only while the Calendar tab is visible;
-    /// reminders, proposals, automation outputs and targets always.
+    /// The sources Brief of the day may show: calendar rows only while the
+    /// Calendar tab is visible; targets always.
     var homeFeedSourcesAllowed: Set<FeedSource> {
         let disabled = featureVisibility.disabledFeatureIDs
         var allowed = Self.homeFeedAlwaysAllowed
-        // Attention detection (the inbox feeder) is ReadinessFeature.inbox's feature.
-        if ReadinessFeature.inbox.featureID.map(disabled.contains) != true { allowed.insert(.inbox) }
         if SidebarDestination.calendar.isVisible(
             disabledFeatures: disabled, connected: featureVisibility.connectedSources) {
             allowed.insert(.calendar)
@@ -94,7 +91,17 @@ extension AppState {
         case .turnOn(let featureID): performEmptyStateAction(.turnOn(featureID: featureID))
         case .usageWatchtower: openUsageWatchtower()
         case .watchmanJournal: openInbox(InboxRoute(entry: .watchman))
+        case .watchmanSettings: openWatchmanSettings()
         }
+    }
+
+    /// Settings → Profile scrolled to Watchman (Home's Watchman tile Turn On).
+    /// The tile turns from Turn On to its night on Home's next 30 s tick:
+    /// `watchman_workbenches` is written by the CLI, which no observation sees.
+    private func openWatchmanSettings() {
+        settingsTab = .profile
+        settingsAnchor = .watchman
+        openSettingsWindow?()
     }
 
     /// A Slack / mail / Jira permalink, in the browser; only an allowed scheme.
@@ -201,25 +208,5 @@ extension AppState {
         case .jira: .connections
         case .linear: .blockers
         }
-    }
-}
-
-/// Home's feed writes in the app: through the app's tower once the DB is
-/// open (Home is built before the DB opens), and the CLI is looked up per
-/// press, so a binary installed later is found. AppState is held weakly
-/// (it owns the center that owns this).
-@MainActor
-final class AppHomeFeedPerformer: HomeFeedPerforming {
-    private weak var appState: AppState?
-
-    init(appState: AppState) {
-        self.appState = appState
-    }
-
-    func perform(_ action: FeedAction, on ref: FeedRef, contentHash: String, now: Date, calendar: Calendar)
-        async throws -> Bool {
-        guard let appState, appState.databaseManager != nil else { throw HomeFeedActionError.databaseUnavailable }
-        return try await LiveHomeFeedPerformer(runner: ProcessCLIRunner.makeDefault(), tower: appState.screenTower)
-            .perform(action, on: ref, contentHash: contentHash, now: now, calendar: calendar)
     }
 }

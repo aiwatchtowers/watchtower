@@ -206,7 +206,7 @@ output Read/Done/Dismiss) writes to the backing `agent_actions`, `reminders` or
 `automation_outputs` row directly (via `AgentActionFeed`/`ReminderQueries`/
 `AutomationQueries` — opening an output card writes only `read_at`, its Done
 only `done_at`, its Dismiss only `dismissed_at`, the three owner columns the
-Desktop writes; Home's Done is the same `done_at` write). A Reply press is not
+Desktop writes). A Reply press is not
 a Desktop write: it runs `watchtower automations reply --output <id> --action
 <index>`, which records the press on the output (`pressed_action`,
 `pressed_run_id`, `pressed_at`) and queues the run in one Go transaction.
@@ -301,6 +301,7 @@ surface must never grow an implicit Slack-write side effect.
 
 ## Changelog
 
+- 2026-11-30 (Inbox redesign Task 16, #2427, spec `2026-11-28-inbox-redesign-design.md` §5 and C3): **STRIP-02 wording only** — "Home's Done is the same `done_at` write" is dropped: Home's feed Done/Hide (`HomeCenter.act`, `LiveHomeFeedPerformer`) is deleted, and Home's Waiting for you presses go through `inbox.act` like the Inbox's. No contract changed, no guard changed or relaxed.
 - 2026-11-30 (#2427 Inbox redesign Task 11; spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §2 "Sidebar", owner approved with the spec): **the Mac's sidebar Inbox badge counts only what waits** — `ActionStripViewModel.sidebarBadge` (read by `towerBadge` and `AppState.towerInboxBadge`) sums the shown folders' `waiting` (`InboxRootModel.badge`, the phone's tab badge) instead of their `count`; unread plain cards, and an unread message in the Messages stand-in, which Go's `waiting` leaves out, no longer raise it. No STRIP contract changes: the feed's lists, reads and writes are as before. Expectation changes, none an inventory guard: `SidebarCountsViewModelTests` `testInboxBadgeCountsTheInboxCards` (4 → 3); `testInboxBadgeFollowsAWriteTheObservationNeverSees` and `testTheTableObservationRefreshesOnAnAutomationsWrite` now assert 0 where they asserted 1, and check instead that the badge re-read Go's next feed (`FeedCaseTransport.hasNewStep`); `testInboxBadgeCountsNoWaitingForMeWhileAttentionDetectionIsOff` reads 0 with the feature on and off, and tells the two apart by which of Go's feeds the badge read (`feedReads`) — its value no longer distinguishes them; `ActionStripFeedTests.testBadgeIsTheRootModelBadge` sums `waiting`. New: `SidebarCountsViewModelTests.testInboxBadgeCountsOnlyWaiting`.
 - 2026-11-30 (Inbox redesign Task 18, #2427; owner-approved 2026-11-30 (ask #1971): a dismissed failed row no longer counts): the badge (`awaitingOwnerCount`), Home's Waiting on you (`awaitingOwner`) and the strip's waiting group (`fetchStrip`) leave out a failed row the owner dismissed, whatever its tool — the 2026-10-18 connector-call rule generalised; a dismissed row sorts into the strip's terminal tail by `dismissed_at`. **STRIP-02** holds (`refresh()` is still one pure read); **STRIP-03** holds (Dismiss still goes through `AgentActionFeed` → `watchtower actions dismiss`, now `Registry.Dismiss`). New guard-side test `AgentActionQueriesTests::testDismissedFailedRowNoLongerWaits`; no guard relaxed.
 

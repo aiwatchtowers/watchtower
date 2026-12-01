@@ -3,8 +3,9 @@ import GRDB
 import WatchtowerTestSupport
 @testable import WatchtowerCore
 
-/// The reads behind Home's feed: the inbox window and its triggers, the
-/// owner's targets, the calendar and the reminders, each source on its own.
+/// The reads behind Brief of the day (the owner's targets, the calendar,
+/// each source on its own) and the open-messages predicate the Inbox's
+/// Messages read (`openMessageRows`, here over a 72 h window).
 final class HomeFeedQueriesTests: XCTestCase {
     private var db: DatabaseQueue!
     private let calendar = Calendar.current
@@ -76,16 +77,21 @@ final class HomeFeedQueriesTests: XCTestCase {
         try db.read { HomeFeedQueries.read($0, now: self.now, calendar: self.calendar) }
     }
 
-    // MARK: - Inbox
+    /// The open messages of the last 72 hours, at most 200.
+    private func messages() throws -> [HomeFeedInboxRow] {
+        try db.read { try HomeFeedQueries.openMessageRows($0, now: self.now, since: self.hoursAgo(72), limit: 200) }
+    }
+
+    // MARK: - Messages
 
     func testInboxWindowIs72Hours() throws {
         try db.write { d in
             try self.insertItem(d, createdAt: self.hoursAgo(71))
             try self.insertItem(d, createdAt: self.hoursAgo(73))
         }
-        let data = try read()
-        XCTAssertEqual(data.inbox.count, 1)
-        XCTAssertEqual(data.inbox.first.map { iso($0.stamp) }, hoursAgo(71))
+        let rows = try messages()
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first.map { iso($0.stamp) }, hoursAgo(71))
     }
 
     func testOnlyActionablePendingFeedTriggers() throws {
@@ -98,8 +104,7 @@ final class HomeFeedQueriesTests: XCTestCase {
             try self.insertItem(d, trigger: "mention", itemClass: "ambient")
             try self.insertItem(d, trigger: "dm", snoozeUntil: self.iso(self.now.addingTimeInterval(86400)))
         }
-        let data = try read()
-        XCTAssertEqual(data.inbox.map(\.item.triggerType), ["mention"])
+        XCTAssertEqual(try messages().map(\.item.triggerType), ["mention"])
     }
 
     /// A snooze that has elapsed no longer hides the row.
@@ -112,23 +117,23 @@ final class HomeFeedQueriesTests: XCTestCase {
             try d.execute(sql: "UPDATE inbox_items SET archived_at = ? WHERE id = ?",
                           arguments: [self.hoursAgo(0.5), archived])
         }
-        XCTAssertEqual(try read().inbox.map(\.item.snippet), ["kept"])
+        XCTAssertEqual(try messages().map(\.item.snippet), ["kept"])
     }
 
     func testElapsedSnoozeIsShown() throws {
         try db.write { d in
             try self.insertItem(d, trigger: "dm", snoozeUntil: self.hoursAgo(1))
         }
-        XCTAssertEqual(try read().inbox.count, 1)
+        XCTAssertEqual(try messages().count, 1)
     }
 
     func testMentionedAtCountsAsTheStamp() throws {
         try db.write { d in
             try self.insertItem(d, createdAt: self.hoursAgo(5 * 24), mentionedAt: self.hoursAgo(1))
         }
-        let data = try read()
-        XCTAssertEqual(data.inbox.count, 1)
-        XCTAssertEqual(data.inbox.first.map { iso($0.stamp) }, hoursAgo(1))
+        let rows = try messages()
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first.map { iso($0.stamp) }, hoursAgo(1))
     }
 
     func testOldBacklogStaysOutAndCountIsBounded() throws {
@@ -140,7 +145,7 @@ final class HomeFeedQueriesTests: XCTestCase {
                 try self.insertItem(d, trigger: "email_received")
             }
         }
-        XCTAssertEqual(try read().inbox.count, 3)
+        XCTAssertEqual(try messages().count, 3)
     }
 
     func testRowsAreCappedAt200NewestFirst() throws {
@@ -149,7 +154,7 @@ final class HomeFeedQueriesTests: XCTestCase {
                 try self.insertItem(d, createdAt: self.iso(self.now.addingTimeInterval(-Double(hour) * 60)))
             }
         }
-        let rows = try read().inbox
+        let rows = try messages()
         XCTAssertEqual(rows.count, 200)
         XCTAssertEqual(rows.map(\.stamp), rows.map(\.stamp).sorted(by: >))
     }
@@ -158,9 +163,9 @@ final class HomeFeedQueriesTests: XCTestCase {
         try db.write { d in
             try self.insertItem(d, readAt: self.hoursAgo(0.5))
         }
-        let data = try read()
-        XCTAssertEqual(data.inbox.count, 1)
-        XCTAssertFalse(data.inbox[0].item.readAt.isEmpty)
+        let rows = try messages()
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertFalse(rows[0].item.readAt.isEmpty)
     }
 
     func testSlackWhoAndWhere() throws {
@@ -169,7 +174,7 @@ final class HomeFeedQueriesTests: XCTestCase {
             try TestDatabase.insertChannel(d, id: "C001", name: "eng")
             try self.insertItem(d, trigger: "mention", channelID: "C001", sender: "U002")
         }
-        let row = try XCTUnwrap(try read().inbox.first)
+        let row = try XCTUnwrap(try messages().first)
         XCTAssertEqual(row.who, "Ann")
         XCTAssertEqual(row.whereText, "#eng")
     }
@@ -181,7 +186,7 @@ final class HomeFeedQueriesTests: XCTestCase {
                 snippet: "Invoice 12 — please confirm the amount"
             )
         }
-        let row = try XCTUnwrap(try read().inbox.first)
+        let row = try XCTUnwrap(try messages().first)
         XCTAssertEqual(row.who, "bob@example.com")
         XCTAssertEqual(row.whereText, "Invoice 12")
     }
@@ -204,7 +209,7 @@ final class HomeFeedQueriesTests: XCTestCase {
             // Gone entirely: DeleteJiraIssues hard-deletes the issue.
             try self.insertItem(d, trigger: "jira_comment_mention", channelID: "ACME-3", snippet: "")
         }
-        XCTAssertEqual(try read().inbox.map(\.who), ["ACME-1"])
+        XCTAssertEqual(try messages().map(\.who), ["ACME-1"])
     }
 
     func testJiraWhoIsTheIssueKeyAndWhereTheReason() throws {
@@ -214,7 +219,7 @@ final class HomeFeedQueriesTests: XCTestCase {
             try self.insertItem(d, trigger: "jira_assigned", channelID: "ACME-7")
             try self.insertItem(d, trigger: "jira_comment_mention", channelID: "ACME-8")
         }
-        let rows = try read().inbox
+        let rows = try messages()
         let byKey = Dictionary(uniqueKeysWithValues: rows.map { ($0.who, $0.whereText) })
         XCTAssertEqual(byKey["ACME-7"], "assigned to you")
         XCTAssertEqual(byKey["ACME-8"], "mentioned you")
@@ -225,7 +230,7 @@ final class HomeFeedQueriesTests: XCTestCase {
             try self.insertItem(d, trigger: "linear_assigned", channelID: "ACME-9")
             try self.insertItem(d, trigger: "linear_comment_mention", channelID: "ACME-10")
         }
-        let rows = try read().inbox
+        let rows = try messages()
         let byKey = Dictionary(uniqueKeysWithValues: rows.map { ($0.who, $0.whereText) })
         XCTAssertEqual(byKey["ACME-9"], "assigned to you")
         XCTAssertEqual(byKey["ACME-10"], "mentioned you")
@@ -251,9 +256,9 @@ final class HomeFeedQueriesTests: XCTestCase {
         XCTAssertEqual(try read().targets.map(\.text), ["Due today"])
     }
 
-    /// The read takes every due target (the inbox's 200 bound), not the
-    /// first seven: the builder caps what shows, and a target due later
-    /// today sorts last by `due_date` yet belongs below NOW.
+    /// The read takes every due target (its 200 bound), and every one reaches
+    /// Brief of the day's due line, overdue ones first by `due_date`, a target
+    /// due later today too (Task 15 review: none may vanish).
     func testEveryDueTargetReachesTheFeed() throws {
         try db.write { d in
             for day in 1...8 {
@@ -264,9 +269,10 @@ final class HomeFeedQueriesTests: XCTestCase {
         }
         let data = try read()
         XCTAssertEqual(data.targets.count, 10)
-        let feed = HomeFeedBuilder.feed(data, now: now, calendar: calendar, hidden: [])
-        XCTAssertEqual(feed.laterToday.map(\.title), ["Later today"])
-        XCTAssertEqual(feed.waiting.count + feed.hiddenWaiting, 9)
+        let feed = HomeFeedBuilder.feed(data, now: now, calendar: calendar)
+        XCTAssertEqual(feed.due.count, 10)
+        XCTAssertEqual(feed.due.suffix(2).map(\.title), ["Due today", "Later today"])
+        XCTAssertEqual(feed.due.filter(\.overdue).count, 8)
     }
 
     // MARK: - Calendar
@@ -345,98 +351,28 @@ final class HomeFeedQueriesTests: XCTestCase {
         XCTAssertEqual(try read().prepEventIDs, ["today", "tomorrow"])
     }
 
-    // MARK: - Reminders and proposals
-
-    func testRemindersSplitDueAndLaterToday() throws {
-        try db.write { d in
-            let sql = "INSERT INTO reminders (remind_at, status, note) VALUES (?, ?, ?)"
-            try d.execute(sql: sql, arguments: [self.hoursAgo(1), "pending", "due"])
-            try d.execute(sql: sql, arguments: [self.iso(self.now.addingTimeInterval(3600)), "pending", "later"])
-            try d.execute(sql: sql, arguments: [self.iso(self.now.addingTimeInterval(30 * 3600)), "pending", "tomorrow"])
-            try d.execute(sql: sql, arguments: [self.iso(self.now.addingTimeInterval(7200)), "done", "done"])
-        }
-        let data = try read()
-        XCTAssertEqual(data.dueReminders.map(\.note), ["due"])
-        XCTAssertEqual(data.laterReminders.map(\.note), ["later"])
-    }
-
-    /// Every proposal waiting on the owner is read, not the first seven.
-    func testEveryAwaitingProposalIsRead() throws {
-        try db.write { d in
-            for index in 1...8 {
-                try TestDatabase.insertAgentAction(d, turnID: "turn-\(index)")
-            }
-        }
-        XCTAssertEqual(try read().proposals.count, 8)
-    }
-
-    // MARK: - Automation outputs
-
-    /// Unread inbox outputs of the last 72 hours; read, dismissed, older and
-    /// report / briefing outputs stay out.
-    func testAutomationOutputsAreUnreadInboxOnesOfTheWindow() throws {
-        let shown = try db.write { d -> Int64 in
-            let id = try TestDatabase.insertAutomation(d, name: "Mail summary")
-            let run = try TestDatabase.insertAutomationRun(d, automationID: id)
-            let shown = try TestDatabase.insertAutomationOutput(
-                d, automationID: id, runID: run, title: "shown", createdAt: self.hoursAgo(71))
-            try TestDatabase.insertAutomationOutput(d, automationID: id, runID: run, createdAt: self.hoursAgo(73))
-            try TestDatabase.insertAutomationOutput(
-                d, automationID: id, runID: run, kind: "report", createdAt: self.hoursAgo(1))
-            try TestDatabase.insertAutomationOutput(
-                d, automationID: id, runID: run, createdAt: self.hoursAgo(2), readAt: self.hoursAgo(1))
-            try TestDatabase.insertAutomationOutput(
-                d, automationID: id, runID: run, createdAt: self.hoursAgo(2), dismissedAt: self.hoursAgo(1))
-            return shown
-        }
-        let data = try read()
-        XCTAssertEqual(data.outputs.map(\.id), [shown])
-        XCTAssertEqual(data.outputs.first?.automationName, "Mail summary")
-        XCTAssertTrue(data.failed.isEmpty)
-    }
-
-    /// APPROVAL-01: the `needs-approval` built-in's cards never reach the
-    /// feed as automation notes (the Inbox draws them only through the open
-    /// approvals, which Home lists as proposals). A card left behind by a
-    /// closed approval stays out, and it takes no place under the cap.
-    func testNeedsApprovalBuiltinCardsStayOutOfTheFeed() throws {
-        let shown = try db.write { d -> Int64 in
-            let builtin = try NeedsApprovalFixtures.builtin(d, id: "needs-approval", name: "Needs approval")
-            let builtinRun = try NeedsApprovalFixtures.run(d, builtin)
-            // No open agent action: the approval behind this card is closed.
-            try NeedsApprovalFixtures.card(d, builtin, run: builtinRun, key: "action:1", written: self.hoursAgo(1))
-            let other = try TestDatabase.insertAutomation(d, name: "Mail summary")
-            let run = try TestDatabase.insertAutomationRun(d, automationID: other)
-            return try TestDatabase.insertAutomationOutput(
-                d, automationID: other, runID: run, title: "shown", createdAt: self.hoursAgo(2))
-        }
-        let data = try read()
-        XCTAssertEqual(data.outputs.map(\.id), [shown])
-        XCTAssertTrue(data.failed.isEmpty)
-    }
-
     // MARK: - Failure
 
     /// One source that throws is named in `failed` and hides only itself.
     func testOneFailingSourceMarksOnlyItself() throws {
         try db.write { d in
-            try self.insertItem(d)
-            // The column the read needs is gone.
-            try d.execute(sql: "DROP TABLE reminders")
-            try d.execute(sql: "CREATE TABLE reminders (id INTEGER PRIMARY KEY, status TEXT)")
+            try self.insertTarget(d, "Due today", dueDate: try self.dayString(0))
+            // The column the calendar read needs is gone.
+            try d.execute(sql: "DROP TABLE calendar_events")
+            try d.execute(sql: "CREATE TABLE calendar_events (id TEXT PRIMARY KEY)")
         }
         let data = try read()
-        XCTAssertEqual(data.failed, [.reminders])
-        XCTAssertEqual(data.inbox.count, 1)
+        XCTAssertEqual(data.failed, [.calendar])
+        XCTAssertEqual(data.targets.map(\.text), ["Due today"])
     }
 
     /// A table missing mid-migration is no content, not a failure.
     func testMissingTableReadsAsEmpty() throws {
         try db.write { d in
-            try d.execute(sql: "DROP TABLE reminders")
+            try d.execute(sql: "DROP TABLE targets")
         }
         let data = try read()
         XCTAssertTrue(data.failed.isEmpty)
-        XCTAssertTrue(data.dueReminders.isEmpty)
+        XCTAssertTrue(data.targets.isEmpty)
     }
 }

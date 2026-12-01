@@ -1,0 +1,84 @@
+import Foundation
+import WatchtowerInterface
+
+/// Home's ways into the Inbox (Inbox redesign Task 15): Review, a thread
+/// row's Reply and "N more ›" (`openFromHome`), settled after a read asked
+/// for after the press. Its stored state lives in the class
+/// (`pendingReply`, `pendingHomeCard`, `homeOpenRequest`, `homeShowsAll`).
+extension ActionStripViewModel {
+    /// Home's Review (`replyTo` nil), a thread row's Reply or "N more ›"
+    /// (`cardID` nil): the list on All, so no folder filter hides the card,
+    /// without overwriting the owner's saved filter; then, after the answer
+    /// of a read asked for after the press, the card's row selected by the
+    /// owner and, for a Reply, that row's own inline composer open and
+    /// empty. The owner's next filter or row pick, or leaving the Inbox,
+    /// cancels what is still pending.
+    package func openFromHome(cardID: String?, replyTo: Int?) async {
+        cancelHomeOpen()
+        homeOpenRequest = feedLoader?.requested ?? 0
+        homeShowsAll = true
+        // All on screen, not saved: the owner's pick stays for the next launch.
+        if listFilter != .all {
+            showFilter(.all)
+            autoSelect()
+        }
+        guard let cardID else { return }
+        pendingHomeCard = cardID
+        pendingReply = replyTo
+        await rereadFeed()
+    }
+
+    /// Runs after every records read: lands what Home opened once the
+    /// answer of a read asked for after the press holds it, or says it is gone.
+    func settleHomeOpen() {
+        guard let cardID = pendingHomeCard, let towerFeed, let feedLoader,
+              feedLoader.answeredRequest > homeOpenRequest else { return }
+        let rowID: String
+        if let itemID = pendingReply {
+            let facts = refFacts(InboxRef(kind: .inboxItem, id: Int64(itemID)))
+            guard let facts, facts.open, towerFeed.cards.contains(where: { $0.id == cardID }) else {
+                showGoneHomeCard(cardID)
+                return
+            }
+            // The feed lists it; its record arrives with the read this feed started.
+            guard isOpenRecord(.message(itemID)) else { return }
+            rowID = "\(cardID)#\(InboxRefRowModel.key(facts))"
+        } else {
+            guard let row = listEntries.first(where: { $0.cardID == cardID })?.id else {
+                showGoneHomeCard(cardID)
+                return
+            }
+            rowID = row
+        }
+        guard isListed(entryID: rowID) else {
+            showGoneHomeCard(cardID)
+            return
+        }
+        let reply = pendingReply
+        clearHomeOpen()
+        // The owner's pick (Task 10): its read mark is written by the task
+        // returned, outside this read.
+        selectListEntryNow(rowID, byOwner: true)
+        if let reply { startReply(reply) }
+    }
+
+    /// Home's card is no longer in the feed: its id becomes the owner's
+    /// selection, so the pane says "This card is gone" (`selectedCardGone`)
+    /// instead of showing another card.
+    private func showGoneHomeCard(_ cardID: String) {
+        clearHomeOpen()
+        selectListEntryNow(cardID, byOwner: true)
+    }
+
+    /// The owner picked a filter or a row, Home opened again, or the Inbox
+    /// left the screen.
+    func cancelHomeOpen() {
+        clearHomeOpen()
+        homeShowsAll = false
+    }
+
+    private func clearHomeOpen() {
+        pendingHomeCard = nil
+        pendingReply = nil
+    }
+}

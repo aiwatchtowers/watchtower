@@ -216,12 +216,30 @@ enum DesignShotCatalog {
             DesignShot(name: "chat-project-page-empty", size: NSSize(width: 1100, height: 520)) {
                 ProjectPageShotFixtures.page(empty: true)
             },
-            // Home (#717): two columns from 900 pt of content, one below.
+            // Home H2 (Inbox redesign Task 15): rows from 900 pt of content, one column below.
             DesignShot(name: "home-wide", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home()
             },
             DesignShot(name: "home-narrow", size: NSSize(width: 780, height: 1440)) {
                 HomeShotFixtures.home()
+            },
+            // Nothing waits: row 1 shrinks to Brief of the day.
+            DesignShot(name: "home-waiting-all-clear", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear)
+            },
+            // The Inbox read failed: said with Retry, never the all-clear;
+            // Brief of the day says the same for its part.
+            DesignShot(name: "home-waiting-read-failed", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .readFailed, brief: .readFailed)
+            },
+            // Before today's brief (Task 16): "Brief at 8:00 AM", then today's
+            // meetings and the targets due; nothing waits.
+            DesignShot(name: "home-brief-before", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear, brief: .before)
+            },
+            // Watchman off: its tile is the Turn On empty state.
+            DesignShot(name: "home-watchman-off", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(watchmanOff: true)
             },
             // A wide window: the columns fill it; Getting ready on top.
             DesignShot(name: "home-getting-ready", size: NSSize(width: 1800, height: 1100)) {
@@ -231,16 +249,10 @@ enum DesignShotCatalog {
             DesignShot(name: "home-account-purge", size: NSSize(width: 1280, height: 720)) {
                 HomeShotFixtures.home(purges: HomeShotFixtures.purges)
             },
-            // Learn Watchtower (#718): the last zone of the right column, the
-            // all-seen line, and See all.
-            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 1560)) {
+            // Learn Watchtower (#718): the last link of the links line (C4),
+            // which opens the list.
+            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(learn: LearnShotFixtures.selection())
-            },
-            DesignShot(name: "learn-zone", size: NSSize(width: 440, height: 0)) {
-                AnyView(LearnShotFixtures.zone().shotFrame().detailBackground())
-            },
-            DesignShot(name: "learn-zone-all-seen", size: NSSize(width: 440, height: 0)) {
-                AnyView(LearnShotFixtures.zone(allSeen: true).shotFrame().detailBackground())
             },
             DesignShot(name: "learn-all-sheet", size: NSSize(width: 680, height: 760)) {
                 AnyView(LearnShotFixtures.sheet().shotFrame())

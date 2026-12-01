@@ -69,6 +69,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
         var feedRequests: [FeedRequest] = []
         var feedRefusal: String?
         var dayFeed: Feed?
+        var feedOverride: Feed?
         var historyFeed: Feed?
     }
 
@@ -229,6 +230,15 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
     /// Awaited before an `inbox.act` is answered (a test holding a press).
     package var actGate: (@Sendable () async -> Void)?
 
+    /// Awaited before an `inbox.feed` read is answered (a test holding a read on its way).
+    package var feedGate: (@Sendable () async -> Void)?
+
+    /// Served instead of the case's feed from now on (a test changing the feed under a read).
+    package var feedOverride: Feed? {
+        get { state.withLock { $0.feedOverride } }
+        set { state.withLock { $0.feedOverride = newValue } }
+    }
+
     package func call(_ request: Request) async throws -> Response {
         switch request.command {
         case TowerCommand.towerHello.rawValue:
@@ -242,12 +252,13 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
                 $0.feedReads += 1
                 $0.feedRequests.append(params ?? FeedRequest())
             }
+            await feedGate?()
             if let sentence = feedRefusal {
                 return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: sentence))
             }
             if params?.historyBefore != nil, let historyFeed { return try Self.ok(request, historyFeed) }
             if params?.day != nil, let dayFeed { return try Self.ok(request, dayFeed) }
-            return try Self.ok(request, feed)
+            return try Self.ok(request, feedOverride ?? feed)
         case TowerCommand.inboxAct.rawValue:
             let act = request.params.flatMap { try? JSONDecoder().decode(ActRequest.self, from: $0.data) }
             if let act { state.withLock { $0.acts.append(act) } }

@@ -269,6 +269,7 @@ package final class ActionStripViewModel {
             keepSelectionListed(was: before)
             keepEntryListed(was: entriesBefore)
             autoSelect()
+            settleHomeOpen()
         } catch {
             // The previous feed, tree and entries stay under the error line.
             lastError = error.localizedDescription
@@ -596,7 +597,9 @@ package final class ActionStripViewModel {
     /// The first read: the folder the owner last picked, or the root when
     /// it no longer exists (or none was saved).
     private func restoreSavedFolder() {
-        listFilter = Self.storedFilter(defaults.object(forKey: Self.folderKey), tree: folderMenu.tree)
+        // Home opened the Inbox on All before its first read: All wins, and
+        // the owner's saved pick stays saved for the next launch.
+        listFilter = homeShowsAll ? .all : Self.storedFilter(defaults.object(forKey: Self.folderKey), tree: folderMenu.tree)
         folderMenu.select(folderID(for: listFilter))
     }
 
@@ -789,6 +792,7 @@ package final class ActionStripViewModel {
     /// The menu picked a filter: the list shows it, the first waiting row
     /// selected (never marked read). The pick is remembered (`folderKey`).
     package func setListFilter(_ filter: InboxListFilter) {
+        cancelHomeOpen()
         // A route's day leaves with `navigate`'s read below.
         openDay = nil
         listFilter = filter
@@ -820,7 +824,10 @@ package final class ActionStripViewModel {
             self.openDay = nil
             feedLoader?.reload()
         }
-        if byOwner { ownerPicks += 1 }
+        if byOwner {
+            ownerPicks += 1
+            cancelHomeOpen()
+        }
         // A row another filter lists (a route, Home): that filter, so its card shows.
         if byOwner, let id, !isListed(entryID: id), let listing = filterListing(id) { showFilter(listing.filter) }
         let opening = showListEntry(id)
@@ -828,6 +835,17 @@ package final class ActionStripViewModel {
         guard let opening, byOwner else { return nil }
         return Task { await self.select(opening) }
     }
+
+    // MARK: - Opened from Home (Task 15; the functions: `ActionStripViewModel+HomeOpen.swift`)
+
+    /// Home's Reply whose composer opens after a read holds its item.
+    package internal(set) var pendingReply: Int?
+    /// The card Home opened, waiting for a read that lists it.
+    @ObservationIgnored var pendingHomeCard: String?
+    /// The loader's `requested` at Home's press: only a read asked for after it settles the open.
+    @ObservationIgnored var homeOpenRequest = 0
+    /// A cold Inbox's first read keeps Home's All (`restoreSavedFolder`).
+    @ObservationIgnored var homeShowsAll = false
 
     /// The automatic selection (entering the Inbox, a filter picked, the
     /// selected row gone): the first waiting row, or none. It writes nothing.
@@ -1397,6 +1415,7 @@ package final class ActionStripViewModel {
     /// 30 s poll the first time.
     package func setOnScreen(_ onScreen: Bool) {
         if !onScreen { refoldEarlier() }
+        if !onScreen, inboxShown { cancelHomeOpen() }
         if refreshGate.setOnScreen(onScreen) { onScreenRefresh = Task { await refresh() } }
         if onScreen { startPolling() }
         inboxShown = onScreen
@@ -1659,14 +1678,14 @@ package final class ActionStripViewModel {
         await pendingWrites.run(CardKey.card(.message(itemID))) {
             replyDrafts[itemID]?.error = nil
             guard let runner = runner ?? ProcessCLIRunner.makeDefault() else {
-                replyDrafts[itemID]?.error = HomeFeedActionError.cliUnavailable.localizedDescription
+                replyDrafts[itemID]?.error = InboxCLIError.cliUnavailable.localizedDescription
                 return
             }
             let failure: String?
             do {
                 let data = try await runner.run(
                     args: InboxReplyPolicy.arguments(itemID: itemID, tool: tool, args: args),
-                    timeout: HomeFeedActionError.cliTimeout)
+                    timeout: InboxCLIError.cliTimeout)
                 failure = Self.proposeFailure(data)
             } catch {
                 failure = Self.replyRefusal(AutomationsViewModel.message(for: error))
@@ -1868,7 +1887,7 @@ package final class ActionStripViewModel {
     /// The last read holds `item`'s record and Go has not closed it: a row
     /// whose ref facts say closed (a record read by id for an artifact's
     /// row) is gone for its failures too.
-    private func isOpenRecord(_ item: InboxSelection) -> Bool {
+    func isOpenRecord(_ item: InboxSelection) -> Bool {
         let held = switch item {
         case let .message(id): feed.messages.contains { $0.item.id == id }
         case let .track(id): feed.tracks.contains { $0.track.id == id }

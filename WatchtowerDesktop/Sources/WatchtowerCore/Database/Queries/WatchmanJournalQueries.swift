@@ -126,6 +126,13 @@ package enum WatchmanJournalQueries {
             .first { $0.decided + $0.waiting > 0 }
     }
 
+    /// Whether Watchman is on for any workbench (a `watchman_workbenches`
+    /// row: learning or learned); false before its tables exist.
+    package static func isOn(_ db: Database) throws -> Bool {
+        guard try db.tableExists("watchman_workbenches") else { return false }
+        return try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_workbenches)") ?? false
+    }
+
     // MARK: - Private
 
     /// Go's `watchmanArmedTargets`: every target an armed target covers.

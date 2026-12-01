@@ -15,16 +15,8 @@ package struct HomeFeedInboxRow: Equatable, Sendable {
     package var senderNames: [String: String] = [:]
 }
 
-/// Every feed source as one read (`HomeFeedQueries.read`) left it.
+/// Brief of the day's local sources as one read (`HomeFeedQueries.read`) left them.
 package struct HomeFeedData: Equatable, Sendable {
-    package var inbox: [HomeFeedInboxRow] = []
-    /// Pending reminders already due.
-    package var dueReminders: [Reminder] = []
-    /// Pending reminders that fire later today.
-    package var laterReminders: [Reminder] = []
-    package var proposals: [AgentAction] = []
-    /// Unread automation inbox outputs, newest first.
-    package var outputs: [AutomationOutputCard] = []
     /// Overdue or due today, never a workbench target (PROJ-01).
     package var targets: [Target] = []
     /// Today and the next days, only the events `HomeFeedQueries.isShownEvent` accepts.
@@ -37,16 +29,16 @@ package struct HomeFeedData: Equatable, Sendable {
     package init() {}
 }
 
-/// The feed read behind Home: each source on its own, so one failure hides
-/// only that source.
+/// The read behind Brief of the day before today's brief exists (the
+/// targets and the calendar), each source on its own, so one failure hides
+/// only that source; and the open-messages predicate the Inbox's Messages
+/// share.
 package enum HomeFeedQueries {
     /// Tables the feed read uses, for HomeCenter's ValueObservation region.
     package static let observedTables: [String] = [
-        "inbox_items", "reminders", "agent_actions", "automation_outputs", "automations", "targets",
-        "calendar_events", "calendar_calendars", "google_accounts", "meeting_prep_cache"
+        "targets", "calendar_events", "calendar_calendars", "google_accounts", "meeting_prep_cache"
     ]
 
-    private static let windowHours = 72.0
     /// Every source's row bound; the builder caps what shows.
     private static let rowLimit = 200
     private static let calendarDays = 4
@@ -58,39 +50,12 @@ package enum HomeFeedQueries {
         "email_received"
     ]
 
-    /// Every feed source in one read. A source's error is logged and the
+    /// Both sources in one read. A source's error is logged and the
     /// source added to `failed`; the others still read. A table missing
     /// mid-migration reads as that source having no content.
     package static func read(_ db: Database, now: Date, calendar: Calendar) -> HomeFeedData {
         var data = HomeFeedData()
-        let nowUTC = ISO8601DateFormatter().string(from: now)
         let today = HomeFeedBuilder.dayString(now, calendar: calendar)
-        let startOfDay = calendar.startOfDay(for: now)
-
-        data.inbox = readSource(.inbox, db, tables: ["inbox_items", "users", "channels", "jira_issues"], failed: &data.failed) {
-            try inboxRows(db, now: now)
-        } ?? []
-        if let value = readSource(.reminders, db, tables: ["reminders"], failed: &data.failed, {
-            let end = calendar.date(byAdding: .day, value: 1, to: startOfDay) ?? now
-            return (try ReminderQueries.fetchDue(db, nowUTC: nowUTC),
-                    try ReminderQueries.fetchPending(
-                        db, fromUTC: nowUTC, toUTC: ISO8601DateFormatter().string(from: end)))
-        }) {
-            (data.dueReminders, data.laterReminders) = value
-        }
-        data.proposals = readSource(.proposals, db, tables: ["agent_actions"], failed: &data.failed) {
-            try AgentActionQueries.awaitingOwner(db, limit: rowLimit)
-        } ?? []
-        let cutoff = now.addingTimeInterval(-windowHours * 3600)
-        data.outputs = readSource(.automations, db, tables: ["automation_outputs", "automations"], failed: &data.failed) {
-            // The `needs-approval` built-in's cards are drawn only through
-            // the open approvals they show (APPROVAL-01, as the Inbox's
-            // folders): the proposals source already lists every open one,
-            // and a card whose approval has closed must never show.
-            try AutomationQueries.fetchInboxOutputs(
-                db, since: cutoff, limit: rowLimit, includeRead: false,
-                excludingAutomation: try InboxFolderQueries.needsApproval(db).automationID)
-        } ?? []
         data.targets = readSource(.targets, db, tables: ["targets"], failed: &data.failed) {
             try dueTargets(db, today: today)
         } ?? []
@@ -103,19 +68,10 @@ package enum HomeFeedQueries {
         return data
     }
 
-    // MARK: - Inbox
+    // MARK: - Messages
 
-    /// A Jira row whose issue was deleted at the source (no live
-    /// `jira_issues` row under its key, SRCDEL) leaves the feed: its text is
-    /// blanked and its link leads nowhere.
-    private static func inboxRows(_ db: Database, now: Date) throws -> [HomeFeedInboxRow] {
-        let formatter = ISO8601DateFormatter()
-        let cutoff = formatter.string(from: now.addingTimeInterval(-windowHours * 3600))
-        return try openMessageRows(db, now: now, since: cutoff, limit: rowLimit)
-    }
-
-    /// The open messages clause every Messages read shares (Home's feed, the
-    /// Inbox's Messages list and its badge): pending actionable rows of the
+    /// The open messages clause every Messages read shares (the Inbox's
+    /// Messages list and its badge): pending actionable rows of the
     /// feed triggers that are not archived or snoozed. One `?`: the current time.
     package static let openMessageClause = """
         status = 'pending' AND item_class = 'actionable' AND archived_at IS NULL
@@ -225,7 +181,7 @@ package enum HomeFeedQueries {
     // MARK: - Targets
 
     /// The owner's open targets that are overdue or due today (a timed one
-    /// due later today too: the builder puts it below NOW).
+    /// due later today too).
     private static func dueTargets(_ db: Database, today: String) throws -> [Target] {
         // BEHAVIOR PROJ-01 — project targets live only on their board
         // (WorkbenchQueries.board); Home never sees one.
