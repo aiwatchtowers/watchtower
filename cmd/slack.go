@@ -343,8 +343,10 @@ func slackOtherTeamError(identity slackIdentity, home db.SlackHomeTeam) error {
 		"to also connect the one you chose, use Add Slack Workspace (`watchtower slack add`)", home.DisplayName(), got)}
 }
 
-// refuseDuplicateSlackTeam refuses a new account for a team another live
-// (not removed) account already holds: both would sync the same team. It
+// refuseDuplicateSlackTeam refuses a new account for a team another visible
+// account already holds: both would sync the same team. A hidden row
+// (removed or purged, slackRowHidden) is skipped: a refusal never names a
+// row the Connections list does not show. It
 // compares home teams, so the other team a moved account #1 was signed in to
 // can still be added.
 func refuseDuplicateSlackTeam(database *db.DB, id int64, identity slackIdentity) error {
@@ -353,7 +355,7 @@ func refuseDuplicateSlackTeam(database *db.DB, id int64, identity slackIdentity)
 		return err
 	}
 	for _, a := range accounts {
-		if a.ID == id || a.Status == "removed" {
+		if a.ID == id || slackRowHidden(a.Status) {
 			continue
 		}
 		home, err := database.SlackAccountHomeTeam(a)
