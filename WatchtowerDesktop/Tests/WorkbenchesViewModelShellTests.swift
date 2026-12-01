@@ -570,7 +570,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
 
         held.gates[0].resume()
         await owners.value
-        XCTAssertEqual(vm.startNotice[projectID], leftTheBench, "an unattended start never silences the owner's start")
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench, "an automation start that finished first keeps the owner's later fallback line")
     }
 
     func testASupersededStartsLineAlreadyShownIsNotRepeated() async throws {
