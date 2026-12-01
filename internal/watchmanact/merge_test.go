@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchgit"
 )
 
 // --- the merge step (spec 2026-12-01-watchman-autofinish §1) ---------------
@@ -39,6 +41,10 @@ type fakeGH struct {
 	inUmb     bool   // the approved head is in origin/<umbrella>
 	local     string // refs/heads/<branch>
 	tree      string // <head>^{tree}; "" = t1
+	remote    string // refs/remotes/origin/<branch>; "" = local
+	noLocal   bool   // the branch is not in the local repository
+	// byNumber answers gh pr view <n> (nil entry: pr).
+	byNumber map[int]*prRaw
 	// queued: a merge GitHub only queues (the PR stays OPEN).
 	queued bool
 	// mergeThenErr: the merge happens (or the head moves to movedTo) and gh
@@ -135,6 +141,18 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 		return nil, nil
 	case strings.HasPrefix(cmd, "gh pr view") && strings.Contains(cmd, "mergeCommit"):
 		return []byte("mc1\n"), nil
+	case strings.HasPrefix(cmd, "gh pr view"):
+		if f.listErr != nil {
+			return nil, f.listErr
+		}
+		pr := f.pr
+		if n, err := strconv.Atoi(args[2]); err == nil && f.byNumber[n] != nil {
+			pr = f.byNumber[n]
+		}
+		if pr == nil {
+			return nil, errors.New("no pull request found")
+		}
+		return json.Marshal(pr)
 	case strings.HasPrefix(cmd, "gh pr create"):
 		if f.createErr != nil {
 			return nil, f.createErr
@@ -159,6 +177,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 			return []byte("t1\n"), nil
 		}
 		return []byte(f.tree + "\n"), nil
+	case strings.HasPrefix(cmd, "git rev-parse") && strings.Contains(cmd, "refs/remotes/"):
+		if f.remote != "" {
+			return []byte(f.remote + "\n"), nil
+		}
+		return []byte(f.local + "\n"), nil
+	case strings.HasPrefix(cmd, "git rev-parse") && f.noLocal:
+		return nil, exitCode(1)
 	case strings.HasPrefix(cmd, "git rev-parse"):
 		return []byte(f.local + "\n"), nil
 	}
@@ -1519,4 +1544,95 @@ func TestTwin_ReviewCodeCommitDuringReviewReReviews(t *testing.T) {
 	itemID := e.queueReview()
 	e.run()
 	e.wantWaiting(itemID)
+}
+
+// --- fix round 3 --------------------------------------------------------
+
+// Before Watchman opens the PR, the branch on origin (what gh opens) must be
+// the approved head, and so must the local branch when there is one; a
+// branch only on origin can still be opened.
+func TestMerge_CreateChecksTheRemoteTip(t *testing.T) {
+	t.Run("origin moved", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.gh.pr, e.gh.remote = nil, "h2"
+		e.advance(mergeGrace)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+		if e.gh.called("gh pr create") != 0 || e.gh.called("git fetch origin +refs/heads/task/export:refs/remotes/origin/task/export") != 1 {
+			t.Fatalf("calls = %q", e.gh.calls)
+		}
+	})
+	t.Run("origin only", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.gh.pr, e.gh.noLocal = nil, true
+		e.advance(mergeGrace)
+		e.run()
+		if e.gh.called("gh pr create --head task/export --base main --fill") != 1 {
+			t.Fatalf("calls = %q", e.gh.calls)
+		}
+	})
+}
+
+// A called merge is reconciled through the PR it named: an owner's
+// replacement PR merged from the same commit is not Watchman's merge.
+func TestMerge_MarkReadsItsPRByNumber(t *testing.T) {
+	e := newMergeEnv(t)
+	mine := openPR("h1")
+	mine.State, mine.ClosedAt = "CLOSED", e.now().Format(time.RFC3339)
+	replacement := openPR("h1")
+	replacement.Number, replacement.State, replacement.MergedAt = 8, "MERGED", e.now().Format(time.RFC3339)
+	e.gh.pr, e.gh.byNumber = replacement, map[int]*prRaw{7: mine}
+	_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), e.itemID)
+	e.must(err)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonPRClosed || e.gh.called("gh pr view 7 --json") != 1 {
+		t.Fatalf("item %+v, calls %q", it, e.gh.calls)
+	}
+	e.wantNoMerge()
+}
+
+// GitHub refused the merge and the PR is still open: the mark goes with the
+// park, so the owner's later hand merge stays his (WATCHMAN-03).
+func TestMerge_RefusedMergeClearsTheMark(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.mergeErr = errors.New("Pull request is not mergeable")
+	e.run()
+	it := e.full(e.itemID)
+	if it.State != "done" || it.Outcome != OutcomeParked || it.Error != "" {
+		t.Fatalf("item %s/%s error %q, want parked without the mark", it.State, it.Outcome, it.Error)
+	}
+	home, err := e.db.HomeFolderID(context.Background(), e.wb)
+	e.must(err)
+	got, err := e.db.WatchmanMergedPRNumbers(context.Background(), e.wb, home)
+	e.must(err)
+	if got[7] {
+		t.Fatal("a refused merge still hides PR #7 from the learning source")
+	}
+}
+
+func TestMerge_UmbrellaGoneFromOriginParks(t *testing.T) {
+	e := newMergeEnv(t)
+	e.umbrella()
+	e.gh.fetchErr = fmt.Errorf("%w: fatal: couldn't find remote ref refs/heads/feature/x", errRefGone)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != "the umbrella branch feature/x is gone from origin" {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+}
+
+func TestFetchError(t *testing.T) {
+	if err := fetchError(workbenchgit.FetchResult{Fetched: true}); err != nil {
+		t.Fatal(err)
+	}
+	err := fetchError(workbenchgit.FetchResult{Error: "fatal: couldn't find remote ref refs/heads/feature/x"})
+	if !errors.Is(err, errRefGone) {
+		t.Fatalf("err = %v, want errRefGone", err)
+	}
+	if err := fetchError(workbenchgit.FetchResult{Error: "could not resolve host"}); err == nil || errors.Is(err, errRefGone) {
+		t.Fatalf("err = %v", err)
+	}
 }

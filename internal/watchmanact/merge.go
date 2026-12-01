@@ -115,6 +115,9 @@ var errPROpen = errors.New("the PR could not be opened")
 // reasonGitHubDown. Any other failure parks with the neutral failedReason.
 var errGitHub = errors.New("gh or git failed")
 
+// errRefGone marks a fetch of a branch origin no longer has.
+var errRefGone = errors.New("the branch is not on origin")
+
 // mergeMark is the item's error from its gh pr merge call on: the PR and
 // the call time (db.WatchmanMergeCallPrefix). finishTx keeps it on the item
 // in every state, so the learning source can always tell the merge was
@@ -125,6 +128,18 @@ func mergeMark(n int, at time.Time) string {
 
 // isMergeMark reports an item error that is a merge-call mark.
 func isMergeMark(s string) bool { return strings.HasPrefix(s, db.WatchmanMergeCallPrefix) }
+
+// mergeMarkPR is the PR number a mark names (false when unreadable).
+func mergeMarkPR(s string) (int, bool) {
+	var n int
+	if !isMergeMark(s) {
+		return 0, false
+	}
+	if _, err := fmt.Sscanf(strings.TrimPrefix(s, db.WatchmanMergeCallPrefix), "#%d", &n); err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
 
 // mergeMarkTime is the call time a mark carries (false when unreadable).
 func mergeMarkTime(s string) (time.Time, bool) {
@@ -385,7 +400,7 @@ const maxUmbrellaDepth = 64
 func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 	in, err := j.inUmbrella(ctx, p)
 	if err != nil {
-		j.fail(ctx, err)
+		j.umbrellaFailed(ctx, p, err)
 		return
 	}
 	if in {
@@ -412,6 +427,17 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 	j.t.requestFix(ctx, j, p.branch, notInUmbrellaLine(p.umbrella), head)
 }
 
+// umbrellaFailed settles a failed umbrella check: an umbrella gone from
+// origin parks (nothing will bring it back by waiting), anything else is a
+// failed attempt.
+func (j *job) umbrellaFailed(ctx context.Context, p mergePlace, err error) {
+	if errors.Is(err, errRefGone) {
+		j.park(ctx, fmt.Sprintf("the umbrella branch %s is gone from origin", p.umbrella))
+		return
+	}
+	j.fail(ctx, err)
+}
+
 // inUmbrella fetches the umbrella and reports whether the approved head is in it.
 func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
 	if err := j.t.d.Fetch(ctx, p.dir, p.umbrella); err != nil {
@@ -421,10 +447,53 @@ func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
 	return in, ghErr(err)
 }
 
+// tipIsApproved fetches the branch (unattended, exact refspec) and reports
+// whether origin/<branch> is the approved head and, when the branch exists
+// locally, its local tip too. A branch not on origin cannot be opened: the
+// error counts as a failed open.
+func (j *job) tipIsApproved(ctx context.Context, p mergePlace) (bool, error) {
+	run := j.t.d.Run
+	if err := j.t.d.Fetch(ctx, p.dir, p.branch); err != nil {
+		return false, fmt.Errorf("%w: %w", errPROpen, err)
+	}
+	remote, ok, err := optionalRef(ctx, run, p.dir, "refs/remotes/origin/"+p.branch)
+	if err != nil {
+		return false, ghErr(err)
+	}
+	if !ok {
+		return false, fmt.Errorf("%w: %s is not on origin", errPROpen, p.branch)
+	}
+	if remote != p.head {
+		return false, nil
+	}
+	local, ok, err := optionalRef(ctx, run, p.dir, "refs/heads/"+p.branch)
+	if err != nil {
+		return false, ghErr(err)
+	}
+	return !ok || local == p.head, nil
+}
+
+// optionalRef reads ref in dir; ok false when it does not exist.
+func optionalRef(ctx context.Context, run RunFunc, dir, ref string) (sha string, ok bool, err error) {
+	out, err := run(ctx, dir, "git", "rev-parse", "--verify", "--quiet", ref)
+	if err != nil {
+		var ec interface{ ExitCode() int }
+		if errors.As(err, &ec) && ec.ExitCode() == 1 {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading %s: %w", ref, err)
+	}
+	return strings.TrimSpace(string(out)), true, nil
+}
+
 // mergePR runs the PR steps: open it when the agent did not, wait for CI,
 // ask for a fix on a conflict or red CI, then merge on the approved head.
 func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	run := j.t.d.Run
+	if n, ok := mergeMarkPR(j.it.Error); ok {
+		j.reconcileCalled(ctx, p, n)
+		return
+	}
 	pr, err := ReadPR(ctx, run, p.dir, p.branch)
 	if err != nil {
 		j.fail(ctx, ghErr(err))
@@ -443,13 +512,14 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 			j.deferFor(mergeDefer) // the agent's time to open it
 			return
 		}
-		// Open only the approved head: never a tip the review did not see.
-		tip, err := localHead(ctx, run, p.dir, p.branch)
+		// Open only the approved head: never a tip the review did not see,
+		// on origin (what gh opens) nor locally (when the branch is here).
+		same, err := j.tipIsApproved(ctx, p)
 		if err != nil {
 			j.fail(ctx, err)
 			return
 		}
-		if tip != p.head {
+		if !same {
 			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 			return
 		}
@@ -496,15 +566,8 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	if isMergeMark(j.it.Error) {
-		// The merge was called on this head and GitHub keeps the PR open (a
-		// merge queue, or a call cut short): wait for it, never call again,
-		// for up to mergeWaitMax after the call.
-		called, ok := mergeMarkTime(j.it.Error)
-		if !ok || j.now().Sub(called) >= mergeWaitMax {
-			j.park(ctx, reasonMergeStuck)
-			return
-		}
-		j.deferFor(ciDefer)
+		// A mark that names no PR: never call the merge again.
+		j.park(ctx, reasonMergeStuck)
 		return
 	}
 	if pr.Mergeable == "CONFLICTING" {
@@ -560,11 +623,11 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 			j.release()
 			return
 		}
-		j.mergeFailed(ctx, p, err)
+		j.mergeFailed(ctx, p, pr.Number, err)
 		return
 	}
-	after, err := ReadPR(ctx, run, p.dir, p.branch)
-	if err != nil || after == nil || after.State != "MERGED" {
+	after, err := ReadPRNumber(ctx, run, p.dir, pr.Number)
+	if err != nil || after.State != "MERGED" {
 		// Merged but not read back, or queued by GitHub (a merge queue): the
 		// next pass reads it; leaves stay as they are until it is MERGED.
 		if err != nil {
@@ -580,24 +643,56 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 // merged after all (MERGED on the approved head) → merged; its head moved →
 // superseded (a new review); otherwise GitHub refused it and the item parks
 // with GitHub's message.
-func (j *job) mergeFailed(ctx context.Context, p mergePlace, mergeErr error) {
-	again, err := ReadPR(ctx, j.t.d.Run, p.dir, p.branch)
+func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr error) {
+	again, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
 	if err != nil {
 		// Unknown whether GitHub merged it: a bounded retry (the mark kept),
-		// and the next pass reads MERGED or the PR as it stands.
+		// and the next pass reads the PR by its number.
 		j.fail(ctx, ghErr(fmt.Errorf("reading the PR after a failed merge (%s): %w", ghMessage(mergeErr), err)))
 		return
 	}
-	again, moved := prFate(again, p.head, j.it.CreatedAt)
 	switch {
-	case again != nil && again.State == "MERGED":
-		j.finishMerged(ctx, p, again, j.foundMergedRationale(ctx, p, again))
+	case again.State == "MERGED" && again.HeadOID == p.head:
+		j.finishMerged(ctx, p, again, mergeCommit(ctx, j.t.d.Run, p.dir, again.Number))
 		return
-	case moved || (again != nil && again.HeadOID != p.head):
+	case again.HeadOID != p.head:
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 		return
+	case again.State == "OPEN":
+		// GitHub refused and nothing merged: the mark goes, so a later hand
+		// merge by the owner stays his decision (WATCHMAN-03).
+		j.it.Error = ""
 	}
 	j.park(ctx, mergeRefusedPrefix+ghMessage(mergeErr))
+}
+
+// reconcileCalled settles an item whose merge was already called on PR n:
+// that PR is read by its number (a replacement PR on the branch is never
+// taken for it). MERGED on the approved head → merged, Watchman's; another
+// head → superseded; CLOSED → parked; still OPEN on the head → waits (a
+// merge queue, or a call cut short) up to mergeWaitMax after the call, never
+// calling the merge again.
+func (j *job) reconcileCalled(ctx context.Context, p mergePlace, n int) {
+	pr, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
+	if err != nil {
+		j.fail(ctx, ghErr(err))
+		return
+	}
+	switch {
+	case pr.HeadOID != p.head:
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+	case pr.State == "MERGED":
+		j.finishMerged(ctx, p, pr, mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number))
+	case pr.State == "CLOSED":
+		j.park(ctx, reasonPRClosed)
+	default:
+		called, ok := mergeMarkTime(j.it.Error)
+		if !ok || j.now().Sub(called) >= mergeWaitMax {
+			j.park(ctx, reasonMergeStuck)
+			return
+		}
+		j.deferFor(ciDefer)
+	}
 }
 
 // prFate sorts the PR read for an item approved at head and created at
@@ -634,7 +729,7 @@ func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, ration
 // commit when this item's own merge call ran (its mark survives a restart)
 // and the PR merged the approved head, else mergedBySomeoneElse.
 func (j *job) foundMergedRationale(ctx context.Context, p mergePlace, pr *PRInfo) string {
-	if isMergeMark(j.it.Error) && pr.HeadOID == p.head {
+	if n, ok := mergeMarkPR(j.it.Error); ok && n == pr.Number && pr.HeadOID == p.head {
 		return mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number)
 	}
 	return mergedBySomeoneElse
@@ -671,7 +766,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	if p.mergeCase() == caseTaskUnderUmbrella {
 		in, err := j.inUmbrella(ctx, p)
 		if err != nil {
-			j.fail(ctx, err)
+			j.umbrellaFailed(ctx, p, err)
 			return
 		}
 		if in {
@@ -886,7 +981,12 @@ func (t *Twin) afterMerge(_ context.Context, _ db.WatchmanItem, _ string) {
 // clone too), and the daemon's fetch runs no prompt, credential helper,
 // askpass or repository hook. A fetch that did not happen is an error.
 func UnattendedFetch(ctx context.Context, folder, branch string) error {
-	res := workbenchgit.FetchBranch(ctx, workbenchgit.Options{Folder: folder}, branch, true)
+	return fetchError(workbenchgit.FetchBranch(ctx, workbenchgit.Options{Folder: folder}, branch, true))
+}
+
+// fetchError is a FetchBranch result as an error (nil when fetched): a ref
+// origin does not have is errRefGone.
+func fetchError(res workbenchgit.FetchResult) error {
 	switch {
 	case res.Fetched:
 		return nil
@@ -894,6 +994,9 @@ func UnattendedFetch(ctx context.Context, folder, branch string) error {
 		return errors.New("fetching origin: the repository has no origin remote")
 	case res.Refused != "":
 		return fmt.Errorf("fetching origin: refused (%s) %s", res.Refused, res.RefusedDetail)
+	}
+	if strings.Contains(res.Error, "couldn't find remote ref") {
+		return fmt.Errorf("%w: %s", errRefGone, strings.TrimSpace(res.Error))
 	}
 	return fmt.Errorf("fetching origin: %s", strings.TrimSpace(res.Error))
 }

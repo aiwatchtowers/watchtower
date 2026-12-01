@@ -107,21 +107,43 @@ func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, erro
 		if raw == nil {
 			continue
 		}
-		pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
-			HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
-		switch raw.State {
-		case "MERGED":
-			pr.EndedAt = zeroTime(raw.MergedAt)
-		case "CLOSED":
-			pr.EndedAt = zeroTime(raw.ClosedAt)
-		}
-		if len(raw.Rollup) >= rollupLimit {
-			// Possibly truncated: fail closed so it never reads green.
-			pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
-		}
-		return pr, nil
+		return raw.info(), nil
 	}
 	return nil, nil
+}
+
+// ReadPRNumber reads PR number n in dir (`gh pr view <n>`): the PR a merge
+// call named, whatever branch now points where.
+func ReadPRNumber(ctx context.Context, run RunFunc, dir string, n int) (*PRInfo, error) {
+	out, err := run(ctx, dir, "gh", "pr", "view", strconv.Itoa(n), "--json", prFields)
+	if err != nil {
+		return nil, fmt.Errorf("reading PR #%d: %w", n, err)
+	}
+	var raw prRaw
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, fmt.Errorf("decoding PR #%d: %w", n, err)
+	}
+	if raw.Number != n {
+		return nil, fmt.Errorf("gh answered PR #%d for #%d", raw.Number, n)
+	}
+	return raw.info(), nil
+}
+
+// info maps a gh PR record to PRInfo.
+func (raw *prRaw) info() *PRInfo {
+	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
+		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
+	switch raw.State {
+	case "MERGED":
+		pr.EndedAt = zeroTime(raw.MergedAt)
+	case "CLOSED":
+		pr.EndedAt = zeroTime(raw.ClosedAt)
+	}
+	if len(raw.Rollup) >= rollupLimit {
+		// Possibly truncated: fail closed so it never reads green.
+		pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
+	}
+	return pr
 }
 
 // latestChecks maps a rollup to Checks. A workflow's check keeps only its
