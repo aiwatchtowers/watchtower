@@ -71,8 +71,10 @@ var (
 
 // includeInto copies into dest every path of the main work tree that
 // .worktreeinclude matches and git ignores (spec §6). It never fails the
-// create: what could not be copied is a warning.
-func includeInto(ctx context.Context, r *repo, p paths, dest string) (included, warnings []string) {
+// create: what could not be copied is a warning. An existing path at dest
+// is left alone, or with replace (a spare's claim, #2544: the main work
+// tree's copy may have changed since the build) removed and copied again.
+func includeInto(ctx context.Context, r *repo, p paths, dest string, replace bool) (included, warnings []string) {
 	included, warnings = []string{}, []string{}
 	list := filepath.Join(p.topLevel, includeFile)
 	if _, err := os.Stat(list); err != nil {
@@ -92,7 +94,13 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string) (included, 
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		src, dst := filepath.Join(p.topLevel, clean), filepath.Join(dest, clean)
 		if _, err := os.Lstat(dst); err == nil {
-			continue
+			if !replace {
+				continue
+			}
+			if err := os.RemoveAll(dst); err != nil {
+				warnings = append(warnings, clip("not copied again: "+rel+": "+err.Error()))
+				continue
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			warnings = append(warnings, clip("not copied: "+rel+": "+err.Error()))

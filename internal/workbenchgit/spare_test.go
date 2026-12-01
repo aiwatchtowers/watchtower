@@ -222,9 +222,10 @@ func TestSPARE04_DirtySpareIsNotClaimedOrRemoved(t *testing.T) {
 	commit(t, dir, "README.md", "moved on\n", "readme")
 
 	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
-	assert.False(t, ok, "checkout refuses to overwrite the spare's edit")
+	assert.False(t, ok, "a dirty spare is never claimed")
 	assert.Contains(t, res.Warning, "the spare was not claimed")
-	assert.True(t, isLocked(t, dir, spare), "the spare is locked again")
+	assert.False(t, isLocked(t, dir, spare), "unlocked: broken, for the repair")
+	assert.False(t, f.rec.ran("checkout"))
 	assert.Equal(t, "edited in the spare\n", readFile(t, spare, "README.md"))
 	assert.NoDirExists(t, filepath.Join(dir, ".claude", "worktrees", "s"))
 
@@ -288,9 +289,10 @@ func TestSPARE13_ClaimFailingAtOrAfterMove(t *testing.T) {
 		_, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
 		require.True(t, ok)
 		f.rec.fail = ""
-		require.NoError(t, RepairSpare(ctx, f.options(), spareWB, []string{"wt/s"}))
-		assert.NoDirExists(t, sparePath(t, dir))
+		require.ErrorIs(t, RepairSpare(ctx, f.options(), spareWB, []string{"wt/s"}), ErrSpareHeld)
+		assert.DirExists(t, sparePath(t, dir), "a held worktree stays")
 		assert.True(t, hasBranch(t, dir, "wt/s"), "a held branch stays")
+		assert.True(t, hasBranch(t, dir, "wt/spare-7"))
 		f.noForce(t)
 	})
 	t.Run("spare branch delete fails", func(t *testing.T) {
@@ -303,6 +305,26 @@ func TestSPARE13_ClaimFailingAtOrAfterMove(t *testing.T) {
 		assert.Contains(t, res.Warning, "wt/spare-7")
 		assert.Equal(t, "wt/s", gitIn(t, res.Path, "branch", "--show-current"))
 		assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+		// The leftover branch, with no spare listed, gives way to the next build.
+		f.rec.fail = ""
+		_, state, err := FindSpare(ctx, f.options(), spareWB)
+		require.NoError(t, err)
+		assert.Equal(t, SpareNone, state)
+		built, err := BuildSpare(ctx, f.options(), spareWB)
+		require.NoError(t, err, "%+v", built)
+		assert.Equal(t, "wt/spare-7", gitIn(t, built.Path, "branch", "--show-current"))
+		f.noForce(t)
+	})
+	t.Run("spare branch with commits found nowhere else is kept", func(t *testing.T) {
+		dir := newRepo(t)
+		commit(t, dir, "x.txt", "x\n", "x")
+		f := newSpareFixture(t, dir, true)
+		gitIn(t, dir, "reset", "-q", "--keep", "HEAD~1")
+		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+		require.True(t, ok)
+		assert.True(t, res.Created, "%+v", res)
+		assert.Contains(t, res.Warning, "wt/spare-7")
+		assert.True(t, hasBranch(t, dir, "wt/spare-7"), "its commit lives only there")
 		f.noForce(t)
 	})
 	t.Run("include warning", func(t *testing.T) {
@@ -310,15 +332,15 @@ func TestSPARE13_ClaimFailingAtOrAfterMove(t *testing.T) {
 		f := newSpareFixture(t, dir, true)
 		saved, savedLimit := cloneFile, copyFallbackLimit
 		t.Cleanup(func() { cloneFile, copyFallbackLimit = saved, savedLimit })
-		require.NoError(t, os.RemoveAll(filepath.Join(sparePath(t, dir), "node_modules")))
 		cloneFile = func(string, string) error { return errCloneUnsupported }
-		copyFallbackLimit = 0
+		copyFallbackLimit = 8 // bytes: .env (6) fits, node_modules (7) does not
 		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
 		require.True(t, ok)
 		assert.True(t, res.Created, "%+v", res)
+		assert.Equal(t, []string{".env"}, res.Included)
 		require.Len(t, res.IncludeWarnings, 1)
 		assert.Contains(t, res.IncludeWarnings[0], "node_modules/")
-		assert.Equal(t, "KEY=1\n", readFile(t, res.Path, ".env"), "copied at build time, kept")
+		assert.Equal(t, "KEY=1\n", readFile(t, res.Path, ".env"))
 		f.noForce(t)
 	})
 }
@@ -330,4 +352,160 @@ func TestSPARE14_BuildRefusesWithoutACommit(t *testing.T) {
 	res, err := BuildSpare(context.Background(), options(dir, &recorder{}), spareWB)
 	require.Error(t, err)
 	assert.Equal(t, RefusedUnborn, res.Refused)
+}
+
+func TestSPARE04_DirtySpareIsNeverClaimedOrMarked(t *testing.T) {
+	ctx := context.Background()
+	for name, dirty := range map[string]func(spare string){
+		"untracked file": func(spare string) { writeFile(t, spare, "notes.txt", "mine\n") },
+		"tracked edit":   func(spare string) { writeFile(t, spare, "README.md", "edited\n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			f := newSpareFixture(t, dir, false)
+			dirty(sparePath(t, dir))
+			require.ErrorIs(t, MarkSpareReady(ctx, f.options(), spareWB), ErrSpareDirty)
+			assert.False(t, isLocked(t, dir, sparePath(t, dir)))
+			// Ready before the change: the folder HEAD did not move, so a
+			// checkout would carry the change over — the claim refuses it.
+			gitIn(t, dir, "worktree", "lock", "--reason", SpareReadyReason(spareWB), sparePath(t, dir))
+			res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+			assert.False(t, ok)
+			assert.Contains(t, res.Warning, "changes")
+			assert.False(t, isLocked(t, dir, sparePath(t, dir)))
+			assert.False(t, hasBranch(t, dir, "wt/s"))
+			require.ErrorIs(t, RepairSpare(ctx, f.options(), spareWB, nil), ErrSpareDirty)
+			assert.DirExists(t, sparePath(t, dir))
+			f.noForce(t)
+		})
+	}
+}
+
+func TestSPARE04_InitializingLockIsRepaired(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "worktrees", SpareName(spareWB), "locked"), []byte("initializing"), 0o644))
+	_, state, err := FindSpare(ctx, f.options(), spareWB)
+	require.NoError(t, err)
+	assert.Equal(t, SpareBroken, state)
+	require.NoError(t, RepairSpare(ctx, f.options(), spareWB, nil))
+	assert.NoDirExists(t, sparePath(t, dir))
+	assert.False(t, hasBranch(t, dir, "wt/spare-7"))
+	f.noForce(t)
+}
+
+func TestSPARE04_IgnoredWorkKeepsTheSpare(t *testing.T) {
+	ctx := context.Background()
+	t.Run("unchanged include copies pass", func(t *testing.T) {
+		dir := includeRepo(t)
+		f := newSpareFixture(t, dir, false)
+		require.NoError(t, RepairSpare(ctx, f.options(), spareWB, nil))
+		assert.NoDirExists(t, sparePath(t, dir))
+		f.noForce(t)
+	})
+	for name, work := range map[string]func(spare string){
+		"ignored file not in the include list": func(spare string) { writeFile(t, spare, "secret.txt", "mine\n") },
+		"edited include copy":                  func(spare string) { writeFile(t, spare, ".env", "KEY=mine\n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := includeRepo(t)
+			f := newSpareFixture(t, dir, false)
+			work(sparePath(t, dir))
+			require.ErrorIs(t, RepairSpare(ctx, f.options(), spareWB, nil), ErrSpareDirty)
+			assert.DirExists(t, sparePath(t, dir))
+			assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+			f.noForce(t)
+		})
+	}
+}
+
+func TestSPARE04_HeldSpareBranchIsNotRepaired(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	require.ErrorIs(t, RepairSpare(ctx, f.options(), spareWB, []string{"wt/spare-7"}), ErrSpareHeld)
+	assert.DirExists(t, sparePath(t, dir))
+	assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+	f.noForce(t)
+}
+
+func TestSPARE04_MissingDirOrGitFileIsBroken(t *testing.T) {
+	ctx := context.Background()
+	t.Run("directory gone", func(t *testing.T) {
+		dir := newRepo(t)
+		f := newSpareFixture(t, dir, true)
+		require.NoError(t, os.RemoveAll(sparePath(t, dir)))
+		_, state, err := FindSpare(ctx, f.options(), spareWB)
+		require.NoError(t, err)
+		assert.Equal(t, SpareBroken, state)
+		_, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+		assert.False(t, ok)
+		assert.False(t, f.rec.ran("checkout"))
+		require.NoError(t, RepairSpare(ctx, f.options(), spareWB, nil))
+		assert.False(t, listsWorktree(t, dir, sparePath(t, dir)))
+		assert.False(t, hasBranch(t, dir, "wt/spare-7"))
+		f.noForce(t)
+	})
+	t.Run(".git file gone", func(t *testing.T) {
+		dir := newRepo(t)
+		f := newSpareFixture(t, dir, true)
+		spare := sparePath(t, dir)
+		require.NoError(t, os.Remove(filepath.Join(spare, ".git")))
+		f.rec.calls, f.rec.dirs = nil, nil
+		_, state, err := FindSpare(ctx, f.options(), spareWB)
+		require.NoError(t, err)
+		assert.Equal(t, SpareBroken, state)
+		_, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+		assert.False(t, ok)
+		assert.NotContains(t, f.rec.ranIn(), spare, "no git runs where the home checkout would answer")
+		require.Error(t, RepairSpare(ctx, f.options(), spareWB, nil))
+		assert.DirExists(t, spare)
+		f.noForce(t)
+	})
+}
+
+func TestSPARE15_SpareRunsNoFilterDriver(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	commit(t, dir, ".gitattributes", "*.dat filter=x\n", "attrs")
+	commit(t, dir, "a.dat", "one\n", "dat")
+	marker := filepath.Join(t.TempDir(), "smudged")
+	gitIn(t, dir, "config", "filter.x.smudge", "touch "+marker+"; cat")
+	f := newSpareFixture(t, dir, true)
+	commit(t, dir, "a.dat", "two\n", "dat 2")
+	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	require.True(t, ok)
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, "two\n", readFile(t, res.Path, "a.dat"))
+	assert.NoFileExists(t, marker, "the repository's smudge filter never ran")
+	f.noForce(t)
+}
+
+func TestSPARE16_ClaimCopiesIncludesAgain(t *testing.T) {
+	ctx := context.Background()
+	dir := includeRepo(t)
+	f := newSpareFixture(t, dir, true)
+	writeFile(t, dir, ".env", "KEY=2\n")
+	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	require.True(t, ok)
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, "KEY=2\n", readFile(t, res.Path, ".env"))
+	assert.ElementsMatch(t, []string{".env", "node_modules/"}, res.Included)
+	f.noForce(t)
+}
+
+func TestSPARE14_BuildKeepsAnUnreachableLeftoverBranch(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	gitIn(t, dir, "branch", "wt/spare-7")
+	wt := addWorktree(t, dir, "tmp", "main")
+	gitIn(t, wt, "switch", "-q", "wt/spare-7")
+	commit(t, wt, "only.txt", "only here\n", "only")
+	gitIn(t, dir, "worktree", "remove", wt)
+	gitIn(t, dir, "branch", "-q", "-D", "tmp")
+	_, err := BuildSpare(ctx, options(dir, &recorder{}), spareWB)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "wt/spare-7")
+	assert.True(t, hasBranch(t, dir, "wt/spare-7"))
 }

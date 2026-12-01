@@ -146,13 +146,13 @@ func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, 
 		res.Error = gitError(err)
 		return
 	}
-	r.finishWorktree(ctx, p, res, prefix)
+	r.finishWorktree(ctx, p, res, prefix, false)
 }
 
 // finishWorktree marks res created, sets its cwd (made empty for a subfolder
 // workbench whose folder holds no committed file) and copies the
-// .worktreeinclude paths into it.
-func (r *repo) finishWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix string) {
+// .worktreeinclude paths into it (replace: see includeInto).
+func (r *repo) finishWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix string, replace bool) {
 	res.Created = true
 	res.Cwd = filepath.Join(res.Path, filepath.FromSlash(prefix))
 	if _, err := os.Lstat(res.Cwd); errors.Is(err, fs.ErrNotExist) {
@@ -164,7 +164,7 @@ func (r *repo) finishWorktree(ctx context.Context, p paths, res *WorktreeResult,
 			res.Warning = joinWarning(res.Warning, "the workbench folder "+prefix+" is not in the commit; created it empty")
 		}
 	}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path)
+	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path, replace)
 }
 
 // joinWarning appends next to an earlier warning.
@@ -294,7 +294,7 @@ func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res Wo
 	}
 	res.Created = true
 	p := paths{topLevel: st.TopLevel, gitDir: st.GitDir, commonDir: st.CommonDir}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, path)
+	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, path, false)
 	return res
 }
 
