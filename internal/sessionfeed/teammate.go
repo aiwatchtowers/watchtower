@@ -11,6 +11,8 @@ import (
 const (
 	mateEnvelopeLead    = "Another Claude session sent a message:"
 	mateEnvelopeCaution = "This came from another Claude session"
+	// mateCautionEnd ends the caution, which is one fixed sentence line.
+	mateCautionEnd = "permission laundering."
 )
 
 // unwrapMateEnvelope returns the content with the envelope's lead line and
@@ -55,10 +57,15 @@ func unwrapMateEnvelope(c userContent) userContent {
 	if cut, ok := dropCaution(texts[last], last > first && endsWithClose(texts[first:last])); ok {
 		texts[last] = cut
 	}
+	sawMate := false
 	for _, t := range texts[first : last+1] {
 		if !onlyMates(t) {
 			return c // other text beside the messages, or a body quoting a tag
 		}
+		sawMate = sawMate || strings.TrimSpace(t) != ""
+	}
+	if !sawMate {
+		return c // a lead with no message
 	}
 	out := c
 	out.texts = texts
@@ -93,8 +100,9 @@ func endsWithClose(texts []string) bool {
 
 // dropCaution removes a trailing caution paragraph from text: one that follows
 // the last close tag in text, or starts text when afterClose says the previous
-// block ended with one, and is a single line (the caution is one sentence
-// line; anything on a later line is someone else's text).
+// block ended with one, and is exactly the caution line: it starts and ends
+// as the caution does and has no line break (anything after it is someone
+// else's text).
 func dropCaution(text string, afterClose bool) (string, bool) {
 	trimmed := strings.TrimSpace(text)
 	before, tail := "", trimmed
@@ -103,7 +111,8 @@ func dropCaution(text string, afterClose bool) (string, bool) {
 	} else if !afterClose {
 		return text, false
 	}
-	if !strings.HasPrefix(tail, mateEnvelopeCaution) || strings.ContainsAny(tail, "\r\n") {
+	if !strings.HasPrefix(tail, mateEnvelopeCaution) || !strings.HasSuffix(tail, mateCautionEnd) ||
+		strings.ContainsAny(tail, "\r\n") {
 		return text, false
 	}
 	return before, true
