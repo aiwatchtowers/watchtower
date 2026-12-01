@@ -3416,3 +3416,14 @@ Entry format:
 - rule-gap (candidate, Swift/Desktop): *a change that lets a row kind appear where it could not before (a shell with `project_id`, an unsupported kind on a page) greps every gate that used the old impossibility as a proxy (`projectID != nil` for "agent", `activeSession` for "focused") and lists each call site as kept or changed in the PR.*
 - rule-gap (candidate, docs): *a guide row added to `keyboard-shortcuts.md` lands with its `KeyboardShortcutCatalog` entry in the same commit; the catalog test is the gate, and a "fix-wave later" ruling leaves the branch red.*
 - outcome: TBD
+
+## 2026-12-01 — feature/company-connections-fixes (whole-branch final vs origin/main: Invite colleagues page + `company share`/`company profile`, chain Try again, tied-row Re-login for `invalid_client`, Slack list hides `removed`/`purged` rows with a same-user re-bind in `slackConnectRow`, join-a-company guide split; 107 files +2371/−128; panel: prosecutor (9) only — codex timed out on the whole branch, pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: F1, hiding removed/purged Slack rows drops PURGE-01's Connections red line. Downgraded from a behaviour regression to a docs/inventory major. The owner decided the hiding (ask #1977). Linear has hidden removed rows since #691, before PURGE-01 was written, so a hidden removed row's notice already lived only on the Home banner and in the notification. The banner's "unless you add it again" plus the pane's Add-account re-bind is a working path. The account-purge inventory still lists the Connections line unqualified, so it needs a note. [8]
+- contested: F4, tied `invalid_client` → Re-login through an unchanged bundle. The spec sanctions it (line 82), so it was kept minor and sent to Needs human. [6]
+- false-positive: none dismissed outright. F9 (spec says "newest hidden row", code adds "same Slack user") is spec drift in the safe direction, so it is a nit. [2]
+- miss: F3. The forced company's Invite → Save… calls `company profile`, which reads the store without the forced overlay. The branch's own share test asserts "the forced company gets no stored file", which proves the failure, but no lane cross-read the two verbs. [6/7]
+- weak-dimension: 8 (docs). Hiding rows left the guide (revoked-access, account-needs-attention) and revoke-purge.md describing lines on rows that no longer exist.
+- rule-gap (candidate, dim 8): *a change that hides a row kind from a Settings list greps every per-row surface drawn for it (purge line, Re-login, status text) and the guide/inventory text naming them, and lists each as moved, dropped (with an inventory note) or kept.*
+- rule-gap (candidate, dim 6): *a pair of CLI verbs that serve the same page (`company share` / `company profile`) resolve their subject the same way, forced overlay included; a test for the forced case covers each verb.*
+- outcome: TBD

@@ -14,7 +14,7 @@ private typealias Copy = CompanySetupMockCopy
 enum CompanySetupShotFixtures {
     /// Connections overview frames (the Companies zone).
     enum Overview: String, CaseIterable {
-        case companies, mdm, relogin, empty, loading, readFailed, codePaste, portBusy, setupInProgress
+        case companies, mdm, relogin, empty, loading, readFailed, codePaste, codeOpen, portBusy, setupInProgress
     }
 
     /// One narrow wizard frame per distinct step layout: the services checklist,
@@ -25,7 +25,8 @@ enum CompanySetupShotFixtures {
 
     /// Every screen family with its narrow frame (the exact set the spec lists).
     static let narrowShots = narrowWizardSteps.map { "company-wizard-\($0)-narrow" } + [
-        "company-connect-confirm-narrow", "company-overview-companies-narrow", "company-google-detail-narrow",
+        "company-connect-confirm-narrow", "company-connect-done-failed-narrow", "company-overview-companies-narrow",
+        "company-overview-empty-narrow", "company-overview-codeOpen-narrow", "company-google-detail-narrow",
         "company-jira-detail-narrow", "company-ownGoogle-empty-narrow", "company-token-empty-narrow"
     ]
 
@@ -54,6 +55,9 @@ enum CompanySetupShotFixtures {
         if let confirm = scenes.first(where: { $0.0 == "confirm" }) {
             shots.append(shot("connect-confirm-narrow", 360) { CompanyConnectSheet(flow: confirm.1()) })
         }
+        if let failed = scenes.first(where: { $0.0 == "done-failed" }) {
+            shots.append(shot("connect-done-failed-narrow", 360) { CompanyConnectSheet(flow: failed.1()) })
+        }
         return shots
     }
 
@@ -79,7 +83,9 @@ enum CompanySetupShotFixtures {
     /// The production overview with its Companies zone (Task 25a).
     private static var overviewShots: [DesignShot] {
         Overview.allCases.map { frame in shot("overview-\(frame.rawValue)", 900) { CompaniesZoneScenes.overview(frame) } }
-            + [shot("overview-companies-narrow", 420) { CompaniesZoneScenes.overview(.companies) }]
+            + [shot("overview-companies-narrow", 420) { CompaniesZoneScenes.overview(.companies) },
+               shot("overview-empty-narrow", 420) { CompaniesZoneScenes.overview(.empty) },
+               shot("overview-codeOpen-narrow", 420) { CompaniesZoneScenes.overview(.codeOpen) }]
     }
 
     /// Slack, Linear and Outlook (Task 25a), Google and Jira (Tasks 25b, 26,

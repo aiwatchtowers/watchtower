@@ -34,6 +34,8 @@
 
 **Note (2026-11-18, #1709 plan B, ask #1425):** SLACK-01 is unchanged and gains no caller. Moving an account off the retired shared Slack app to its workspace's own app re-binds the same row (new token and `client_id`, same account id and data, `writeConnectedAccount` in `cmd/slack_connect.go`); it neither soft-removes nor purges anything (`TestSlackLinkConnect_RebindKeepsHistory`). Since plan B Task 8 the token-file delete runs under the account's token flock: `removeSlackAccount` reads the token, revokes it and deletes the file (`NewTokenStore(...).Delete`) inside one `withSlackTokenLock` section, so a concurrent refresh never rewrites the file of a removed account (`TestSlackRemove_HoldsTheTokenLockThroughRevoke`, `TestSlackTokenWriters_AllLocked`). The observable behaviour and the guards above are unchanged.
 
+**Note (2026-12-01, #2509, #2508):** SLACK-01 is unchanged and `slack remove` stays soft. The Desktop's Slack lists and company groups now hide `removed` and `purged` rows (display only; the data and the row stay), and a connect for the same workspace (Add account, Re-login or a company chain) re-binds the newest such row, only for the same Slack user, instead of adding a new one (`slackConnectRow`, `writeConnectedAccount`). Tests that expected a new row after a remove expect the old row's id.
+
 **Locked since:** 2026-10-01
 
 ## SLACKMODE-01 — Go and Swift derive the same Slack mode

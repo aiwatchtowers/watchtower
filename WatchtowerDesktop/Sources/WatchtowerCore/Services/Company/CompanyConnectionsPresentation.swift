@@ -15,13 +15,24 @@ package struct CompanyRef: Equatable, Sendable, Identifiable {
     /// group caption: Google's domain, Atlassian's site, the Slack app's
     /// "<name> (<app id>)", Microsoft's tenant id; "" when nothing does.
     package let vendors: [CompanyVendor: String]
+    /// Each vendor block's client id; a vendor missing here (or "") has no
+    /// client to compare, so a refused row of it is never offered Re-login (ask #1987).
+    package let clients: [CompanyVendor: String]
 
-    package init(slug: String, name: String, forced: Bool = false, personal: Bool = false, vendors: [CompanyVendor: String]) {
+    package init(
+        slug: String,
+        name: String,
+        forced: Bool = false,
+        personal: Bool = false,
+        vendors: [CompanyVendor: String],
+        clients: [CompanyVendor: String] = [:]
+    ) {
         self.slug = slug
         self.name = name
         self.forced = forced
         self.personal = personal
         self.vendors = vendors
+        self.clients = clients
     }
 }
 
@@ -58,6 +69,10 @@ package struct AccountRef: Equatable, Sendable, Identifiable {
     package let error: String
     package let authKind: String
     package let sharedApp: Bool
+    /// The client the account signed in with (Slack's and Google's
+    /// `client_id` column); "" where the row keeps none (Atlassian, Linear,
+    /// Microsoft) or does not know it.
+    package let clientID: String
 
     package init(
         vendor: CompanyVendor,
@@ -67,7 +82,8 @@ package struct AccountRef: Equatable, Sendable, Identifiable {
         status: String,
         error: String,
         authKind: String = "oauth",
-        sharedApp: Bool = false
+        sharedApp: Bool = false,
+        clientID: String = ""
     ) {
         self.vendor = vendor
         self.accountID = accountID
@@ -77,6 +93,7 @@ package struct AccountRef: Equatable, Sendable, Identifiable {
         self.error = error
         self.authKind = authKind
         self.sharedApp = sharedApp
+        self.clientID = clientID
     }
 
     /// Removed or purged: it no longer connects its company's vendor.
@@ -111,12 +128,15 @@ package struct CompanyCard: Equatable, Sendable, Identifiable {
         case connectRest, connectAll
         /// Runs the changed vendors' logins in a chain (§3.2).
         case relogin([CompanyVendor])
+        /// Opens the company's Invite page (#2184): on every stored card, last.
+        case invite
 
         package var title: String {
             switch self {
             case .connectRest: "Connect the rest"
             case .connectAll: "Connect all"
             case .relogin: RowStatus.Action.relogin.title
+            case .invite: "Invite colleagues"
             }
         }
 
@@ -134,6 +154,10 @@ package struct CompanyCard: Equatable, Sendable, Identifiable {
     /// In `Tone.error`: the vendors a Replace asks to log in again.
     package let problemLine: String?
     package let actions: [Action]
+    /// The vendors **Connect the rest** and **Connect all** open unticked: the Re-login ones (their own
+    /// button) and the ones that refused the client the bundle still carries (the same sign-in would be
+    /// refused again). When only such vendors are missing, the card offers neither button.
+    package let connectUnticked: [CompanyVendor]
 }
 
 /// The Companies zone of the Connections overview (§4.1).
@@ -229,6 +253,8 @@ package struct RowStatus: Equatable, Sendable {
 
     package enum Action: Equatable, Sendable {
         case connect, relogin, pasteCode, pasteNewToken
+        /// A row of the person's own Google project that must sign in again: its own page.
+        case useOwnGoogle
 
         package var title: String {
             switch self {
@@ -236,6 +262,7 @@ package struct RowStatus: Equatable, Sendable {
             case .relogin: "Re-login"
             case .pasteCode: "Paste a company code"
             case .pasteNewToken: "Paste a new token"
+            case .useOwnGoogle: CompanyBanner.Action.useOwnGoogle.title
             }
         }
     }
@@ -313,8 +340,12 @@ package enum CompanyConnectionsPresentation {
 
     package static let companiesTitle = "Companies"
     package static let companiesLoading = "Reading company setups…"
-    package static let companiesEmpty = "Using Watchtower at work? Connect with your company's link or code, "
-        + "or set it up for your company."
+    package static let companiesEmpty = "Joining your company's Watchtower? Ask your admin for the invitation, "
+        + "or paste the code from Slack."
+    /// Under the code field; `**…**` is Markdown the view renders bold.
+    package static let codeCaption = "Your company's admin sends an invitation with this code. It is also on the "
+        + "About page of Watchtower's app in your company's Slack: in Slack, open **Apps** in the sidebar "
+        + "(or search for Watchtower) → the app → **About**."
     package static let portBusyLine = "Company links cannot reach Watchtower: port 18551 is busy. "
         + "Paste the company code here instead."
     package static let codePlaceholder = "Company code"
@@ -346,6 +377,7 @@ package enum CompanyConnectionsPresentation {
     package static let rowNotConnected = "Not connected"
     package static let reloginNewLink = "Re-login needed — your company changed its app; open the new link"
     package static let reloginUntied = "Re-login needed — open your company's link"
+    package static let reloginOwnProject = "Re-login needed — Google refused your project's sign-in; set up your project again"
     package static let pdrScopeMissing = "Re-login to finish the setup"
     package static let stoppedByPolicyLine = "Stopped by your organization — data kept"
     package static let tokenDead = "The API token stopped working (expired or revoked) — paste a new one"
@@ -447,10 +479,16 @@ package enum CompanyConnectionsPresentation {
         // Connected = an ok account, as `company inspect` counts it (the connect sheet's rows).
         let connected = vendors.filter { v in tied.contains { $0.vendor == v && $0.status == "ok" } }
         let changed = vendors.filter { v in
-            tied.contains { $0.vendor == v && $0.status == "error" && $0.error == codeChangedApp }
+            // The same rule as the row's Re-login (`rowStatus`).
+            tied.contains { $0.vendor == v && reloginThroughBundle($0, company) }
         }
         // A Replace's vendor has its own Re-login, not Connect the rest.
         let missing = vendors.filter { !connected.contains($0) && !changed.contains($0) }
+        // A vendor that refused the client the bundle still carries (ask #1987) stays Not connected, but
+        // Connect the rest would only start the same refused sign-in: its row offers the new link instead.
+        let refused = missing.filter { v in tied.contains { $0.vendor == v && refusesBundleClient($0, company) } }
+        // Connect all / Connect the rest only when it has something to start ticked.
+        let startable = missing.filter { !refused.contains($0) }
         let nothingYet = company.forced && connected.isEmpty
 
         let line = nothingYet ? "Set up by your organization · nothing connected yet"
@@ -461,9 +499,11 @@ package enum CompanyConnectionsPresentation {
             : "\(changed.map(vendorName).joined(separator: ", ")): \(reloginChanged(company.name))"
         var actions: [CompanyCard.Action] = []
         if !changed.isEmpty { actions.append(.relogin(changed)) }
-        if !missing.isEmpty { actions.append(nothingYet ? .connectAll : .connectRest) }
+        if !startable.isEmpty { actions.append(nothingYet ? .connectAll : .connectRest) }
+        actions.append(.invite)
         return CompanyCard(slug: company.slug, name: company.name, managed: company.forced, line: line,
-                           missingLine: missingLine, problemLine: problemLine, actions: actions)
+                           missingLine: missingLine, problemLine: problemLine, actions: actions,
+                           connectUnticked: changed + refused)
     }
 
     /// The managed company first, then by name.
@@ -599,12 +639,15 @@ package enum CompanyConnectionsPresentation {
     /// The row's §4.3 status, or nil for today's line. `purgeLease` is the
     /// day PURGE-01's lease would delete the account, set only while it
     /// counts (purge on, nothing scheduled yet); `stoppedByPolicy` is the
-    /// row of a locked group (`AccountGroup.Kind.lockKey`).
+    /// row of a locked group (`AccountGroup.Kind.lockKey`), and wins over
+    /// everything else; `ownGoogleProject` is `isOwnGoogleProject` for the row
+    /// (an untied row on a legacy credentials file is known only to the caller).
     package static func rowStatus(
         _ a: AccountRef,
         purgeLease: Date?,
         companies: [CompanyRef],
         stoppedByPolicy: Bool = false,
+        ownGoogleProject: Bool = false,
         zone: TimeZone = .current
     ) -> RowStatus? {
         // A removed or purged row keeps today's line: its data is not kept.
@@ -615,13 +658,16 @@ package enum CompanyConnectionsPresentation {
             return RowStatus(text: pdrScopeMissing, tone: .secondary, action: .relogin)
         }
         guard a.status == "error" else { return nil }
+        let company = companies.first { !a.companySlug.isEmpty && $0.slug == a.companySlug }
+        // The person's own Google project (a personal bundle, or untied on a legacy credentials file, which a
+        // refusal marks unknown_client): no company link can fix it, its own page signs in again.
+        let ownProject = a.vendor == .google && (company?.personal == true || (a.companySlug.isEmpty && ownGoogleProject))
+        if ownProject, [codeChangedApp, codeInvalidClient, codeUnknownClient].contains(a.error) {
+            return RowStatus(text: reloginOwnProject, tone: .error, action: .useOwnGoogle)
+        }
         switch a.error {
         case codeChangedApp, codeInvalidClient:
-            // A Replace re-logs through the stored bundle's app for this vendor; without
-            // one (no bundle, or the new one dropped the vendor) the new link is the way.
-            if a.error == codeChangedApp,
-               let company = companies.first(where: { !a.companySlug.isEmpty && $0.slug == a.companySlug }),
-               company.vendors[a.vendor] != nil {
+            if let company, reloginThroughBundle(a, company) {
                 return RowStatus(text: reloginChanged(company.name), tone: .error, action: .relogin)
             }
             return RowStatus(text: reloginNewLink, tone: .error, action: .pasteCode)
@@ -632,6 +678,30 @@ package enum CompanyConnectionsPresentation {
                              note: purgeLease.map { tokenLease($0, zone: zone) })
         default:
             return nil
+        }
+    }
+
+    /// A tied row in error whose vendor refused the client the stored bundle still carries (or one Watchtower
+    /// cannot compare): Re-login, Connect the rest and Connect all would only start the same refused sign-in.
+    static func refusesBundleClient(_ a: AccountRef, _ company: CompanyRef) -> Bool {
+        a.status == "error" && a.error == codeInvalidClient && !reloginThroughBundle(a, company)
+    }
+
+    /// The row's and the card's one Re-login rule: a tied row in error signs in again through its company's
+    /// stored bundle when the bundle still has the vendor and either the app changed (a Replace) or the vendor
+    /// refused a client the bundle visibly no longer carries. A refused client the bundle may still carry would
+    /// only be refused again, so the new link is the way (ask #1987): a row or bundle with no client to compare
+    /// (Atlassian, Linear and Microsoft rows keep none) is not a new client.
+    static func reloginThroughBundle(_ a: AccountRef, _ company: CompanyRef) -> Bool {
+        guard a.status == "error", company.vendors[a.vendor] != nil else { return false }
+        switch a.error {
+        case codeChangedApp:
+            return true
+        case codeInvalidClient:
+            let bundled = company.clients[a.vendor] ?? ""
+            return !a.clientID.isEmpty && !bundled.isEmpty && a.clientID != bundled
+        default:
+            return false
         }
     }
 

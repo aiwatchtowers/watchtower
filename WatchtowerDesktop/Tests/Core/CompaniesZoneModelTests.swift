@@ -39,6 +39,9 @@ final class CompaniesZoneModelTests: XCTestCase {
         XCTAssertEqual(model.companies.first?.vendors[.microsoft], "0000-acme")
         XCTAssertEqual(model.companies.first?.vendors[.google], "example.com")
         XCTAssertEqual(model.slackClientIDs, ["acme": "000.111"])
+        // Each vendor's client: the row and the card compare a refused row's client with it (ask #1987).
+        XCTAssertEqual(model.companies.first?.clients,
+                       [.slack: "000.111", .google: "g", .atlassian: "a", .microsoft: "m", .linear: "l"])
         XCTAssertEqual(model.zone(accounts: [], portBusy: false).body.cards.map(\.name), ["Acme"])
     }
 
