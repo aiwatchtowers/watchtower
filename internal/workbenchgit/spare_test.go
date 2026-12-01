@@ -298,7 +298,7 @@ func TestSPARE13_ClaimFailingAtOrAfterMove(t *testing.T) {
 	t.Run("spare branch delete fails", func(t *testing.T) {
 		dir := newRepo(t)
 		f := newSpareFixture(t, dir, true)
-		f.rec.fail = "update-ref -d"
+		f.rec.fail = "update-ref --no-deref -d"
 		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
 		require.True(t, ok)
 		assert.True(t, res.Created, "%+v", res)
@@ -636,5 +636,169 @@ func TestSPARE04_IgnoredSymlinkIsWork(t *testing.T) {
 	err = RepairSpare(ctx, f.options(), spareWB, nil)
 	require.ErrorIs(t, err, ErrSpareDirty)
 	assert.Contains(t, err.Error(), ".env")
+	f.noForce(t)
+}
+
+func stagingLeft(t *testing.T, root string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	var left []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), includeStagePrefix) {
+			left = append(left, e.Name())
+		}
+	}
+	return left
+}
+
+func TestSPARE19_LeftoverStagingFolderIsDisposable(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	assert.Contains(t, readFile(t, filepath.Join(dir, ".git", "info"), "exclude"), "\n.watchtower-include-*\n")
+	stage := filepath.Join(sparePath(t, dir), ".watchtower-include-0123456789abcdef")
+	require.NoError(t, os.MkdirAll(filepath.Join(stage, "new"), 0o755))
+	writeFile(t, filepath.Join(stage, "new"), "x.txt", "half a copy\n")
+	require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB), "a staging folder is not dirt")
+	require.NoError(t, RepairSpare(ctx, f.options(), spareWB, nil), "nor work")
+	assert.NoDirExists(t, sparePath(t, dir))
+	f.noForce(t)
+}
+
+func TestSPARE20_IncludeNamedOldIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	for name, write := range map[string]func(dir, content string){
+		"file": func(dir, content string) { writeFile(t, dir, "old", content) },
+		"folder": func(dir, content string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "old"), 0o755))
+			writeFile(t, filepath.Join(dir, "old"), "f.txt", content)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			commit(t, dir, ".gitignore", "old\n", "ignore")
+			commit(t, dir, ".worktreeinclude", "old\n", "include")
+			write(dir, "v1\n")
+			f := newSpareFixture(t, dir, true)
+			if name == "folder" {
+				require.NoError(t, os.RemoveAll(filepath.Join(dir, "old")))
+			}
+			write(dir, "v2\n")
+			res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+			require.True(t, ok)
+			require.True(t, res.Created, "%+v", res)
+			assert.Empty(t, res.IncludeWarnings)
+			got := filepath.Join(res.Path, "old")
+			if name == "folder" {
+				got = filepath.Join(got, "f.txt")
+			}
+			b, err := os.ReadFile(got)
+			require.NoError(t, err)
+			assert.Equal(t, "v2\n", string(b))
+			assert.Empty(t, stagingLeft(t, res.Path))
+			f.noForce(t)
+		})
+	}
+}
+
+func TestSPARE20_FailedPlacementKeepsTheOldCopy(t *testing.T) {
+	ctx := context.Background()
+	saved := renameInRoot
+	t.Cleanup(func() { renameInRoot = saved })
+	t.Run("old copy moved back", func(t *testing.T) {
+		dir := includeRepo(t)
+		f := newSpareFixture(t, dir, true)
+		writeFile(t, dir, ".env", "KEY=2\n")
+		renameInRoot = func(root *os.Root, from, to string) error {
+			if to == ".env" && filepath.Base(from) == "new" {
+				return os.ErrPermission
+			}
+			return saved(root, from, to)
+		}
+		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+		renameInRoot = saved
+		require.True(t, ok)
+		require.True(t, res.Created, "%+v", res)
+		assert.Equal(t, "KEY=1\n", readFile(t, res.Path, ".env"), "the build's copy is back")
+		require.NotEmpty(t, res.IncludeWarnings)
+		assert.Contains(t, strings.Join(res.IncludeWarnings, "; "), ".env")
+		assert.Empty(t, stagingLeft(t, res.Path))
+		f.noForce(t)
+	})
+	t.Run("moving it back fails too", func(t *testing.T) {
+		dir := includeRepo(t)
+		f := newSpareFixture(t, dir, true)
+		renameInRoot = func(root *os.Root, from, to string) error {
+			if to == ".env" {
+				return os.ErrPermission
+			}
+			return saved(root, from, to)
+		}
+		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+		renameInRoot = saved
+		require.True(t, ok)
+		left := stagingLeft(t, res.Path)
+		require.Len(t, left, 1, "the staging folder holding the old copy stays")
+		assert.Equal(t, "KEY=1\n", readFile(t, filepath.Join(res.Path, left[0], "bak"), ""))
+		assert.Contains(t, strings.Join(res.IncludeWarnings, "; "), left[0])
+		f.noForce(t)
+	})
+}
+
+func TestSPARE21_SpareAgainAfterAClaimIsReady(t *testing.T) {
+	ctx := context.Background()
+	t.Run("after a claim", func(t *testing.T) {
+		dir := newRepo(t)
+		f := newSpareFixture(t, dir, true)
+		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+		require.True(t, ok)
+		require.True(t, res.Created, "%+v", res)
+		built, err := BuildSpare(ctx, f.options(), spareWB, nil)
+		require.NoError(t, err, "%+v", built)
+		require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB))
+		_, state, err := FindSpare(ctx, f.options(), spareWB)
+		require.NoError(t, err)
+		assert.Equal(t, SpareReady, state)
+		again, ok := ClaimSpare(ctx, f.options(), spareWB, "t", nil)
+		require.True(t, ok)
+		assert.True(t, again.Created, "%+v", again)
+		f.noForce(t)
+	})
+	t.Run("another worktree named spare-7 elsewhere", func(t *testing.T) {
+		dir := newRepo(t)
+		addWorktree(t, dir, "spare-7", "main")
+		f := newSpareFixture(t, dir, true)
+		_, state, err := FindSpare(ctx, f.options(), spareWB)
+		require.NoError(t, err)
+		assert.Equal(t, SpareReady, state)
+		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+		require.True(t, ok)
+		assert.True(t, res.Created, "%+v", res)
+		f.noForce(t)
+	})
+}
+
+func TestSPARE18_SymbolicLeftoverDeletesOnlyItself(t *testing.T) {
+	dir := newRepo(t)
+	mainTip := gitIn(t, dir, "rev-parse", "main")
+	gitIn(t, dir, "symbolic-ref", "refs/heads/wt/spare-7", "refs/heads/main")
+	built, err := BuildSpare(context.Background(), options(dir, &recorder{}), spareWB, nil)
+	require.NoError(t, err, "%+v", built)
+	assert.Equal(t, mainTip, gitIn(t, dir, "rev-parse", "refs/heads/main"), "main survives")
+	assert.Equal(t, "wt/spare-7", gitIn(t, built.Path, "branch", "--show-current"))
+}
+
+func TestSPARE18_DeletedBranchLeavesNoConfig(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, true)
+	gitIn(t, dir, "config", "branch.wt/spare-7.description", "leftover")
+	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	require.True(t, ok)
+	require.True(t, res.Created, "%+v", res)
+	assert.Empty(t, res.Warning)
+	assert.False(t, hasBranch(t, dir, "wt/spare-7"))
+	assert.NotContains(t, gitIn(t, dir, "config", "--list"), "branch.wt/spare-7.")
 	f.noForce(t)
 }

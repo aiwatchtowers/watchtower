@@ -132,8 +132,11 @@ func openForWorktree(ctx context.Context, o Options) (res WorktreeResult, r *rep
 func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix, slug string) {
 	res.Branch = worktreeBranchRoot + slug
 	res.Path = filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), slug)
-	if err := ensureExcludeLine(p.commonDir, worktreeExcludeLine); err != nil {
+	if err := ensureExcludeLine(p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
 		res.Warning = clip("adding the exclude line: " + err.Error())
+	}
+	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+		res.Warning = joinWarning(res.Warning, "adding the exclude line: "+err.Error())
 	}
 	unlock, err := LockWorktrees(ctx, p.commonDir)
 	if err != nil {
@@ -207,9 +210,10 @@ func (r *repo) freeSlug(ctx context.Context, top, slug string, taken []string) (
 	return "", fmt.Errorf("no free name for %s", slug)
 }
 
-// ensureExcludeLine appends line to <commonDir>/info/exclude unless a line
-// equal to it is already there; the owner's lines are never rewritten.
-func ensureExcludeLine(commonDir, line string) error {
+// ensureExcludeLine appends line, under a "# watchtower: <comment>" line,
+// to <commonDir>/info/exclude unless a line equal to it is already there;
+// the owner's lines are never rewritten.
+func ensureExcludeLine(commonDir, comment, line string) error {
 	file := filepath.Join(commonDir, "info", "exclude")
 	raw, err := os.ReadFile(file)
 	if err != nil && !os.IsNotExist(err) {
@@ -231,7 +235,7 @@ func ensureExcludeLine(commonDir, line string) error {
 	if len(raw) > 0 && !strings.HasSuffix(string(raw), "\n") {
 		prefix = "\n"
 	}
-	_, werr := f.WriteString(prefix + "# watchtower: session worktrees\n" + line + "\n")
+	_, werr := f.WriteString(prefix + "# watchtower: " + comment + "\n" + line + "\n")
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}

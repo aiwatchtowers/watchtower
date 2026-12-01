@@ -105,19 +105,20 @@ func (r *repo) spareState(ctx context.Context, p paths, e spareEntry, workbenchI
 	switch {
 	case !e.found:
 		return SpareNone
-	case !e.locked || e.reason != SpareReadyReason(workbenchID) || e.prunable || !r.ownCheckout(ctx, p, e.path, workbenchID):
+	case !e.locked || e.reason != SpareReadyReason(workbenchID) || e.prunable || !r.ownCheckout(ctx, p, e.path):
 		return SpareBroken
 	}
 	return SpareReady
 }
 
 // ownCheckout: path is a directory with a .git entry whose top level git
-// names as path itself and whose git dir is the spare's own admin entry,
-// <common dir>/worktrees/spare-<id> (both symlink-resolved) — not a clone
-// put in its place. Without the .git entry no git runs there: git would
-// answer from the enclosing home checkout. git failing to confirm it is no
-// checkout of its own.
-func (r *repo) ownCheckout(ctx context.Context, p paths, path string, workbenchID int64) bool {
+// names as path itself, and whose git dir is an admin entry of this
+// repository (<common dir>/worktrees/<name>; git suffixes the name on a
+// clash, so it is not compared) whose gitdir record points back at
+// <path>/.git — not a clone put in its place. Without the .git entry no git
+// runs there: git would answer from the enclosing home checkout. git
+// failing to confirm it is no checkout of its own.
+func (r *repo) ownCheckout(ctx context.Context, p paths, path string) bool {
 	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
 		return false
 	}
@@ -129,9 +130,26 @@ func (r *repo) ownCheckout(ctx context.Context, p paths, path string, workbenchI
 		return false
 	}
 	top, gitDir, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	want, errW := filepath.EvalSymlinks(filepath.Join(p.commonDir, "worktrees", SpareName(workbenchID)))
-	got, errG := filepath.EvalSymlinks(gitDir)
-	return top == path && errW == nil && errG == nil && got == want
+	if top != path || !sameFile(filepath.Dir(gitDir), filepath.Join(p.commonDir, "worktrees")) {
+		return false
+	}
+	record, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil {
+		return false
+	}
+	back := strings.TrimSpace(string(record))
+	if !filepath.IsAbs(back) { // worktree.useRelativePaths
+		back = filepath.Join(gitDir, back)
+	}
+	return sameFile(back, filepath.Join(path, ".git"))
+}
+
+// sameFile: a and b name the same file (os.SameFile); false when either
+// cannot be read.
+func sameFile(a, b string) bool {
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // spareDirty: the spare has modified tracked or untracked (not ignored)
@@ -165,7 +183,8 @@ func openPaths(ctx context.Context, o Options) (*repo, paths, error) {
 // deleteIfReachable deletes the local branch b when its tip is an ancestor
 // of the folder's HEAD or another ref contains it: no commit is lost. The
 // delete is `update-ref -d` against the tip it checked, so a branch that
-// moved since is kept (git refuses). A missing branch is no failure; one
+// moved since is kept (git refuses); a symbolic ref at the name is deleted
+// itself (--no-deref), and the branch's config section with it. A missing branch is no failure; one
 // checked out in a worktree, or whose commits are found nowhere else, is
 // kept and reported as an error.
 func (r *repo) deleteIfReachable(ctx context.Context, b string) error {
@@ -208,8 +227,13 @@ func (r *repo) deleteIfReachable(ctx context.Context, b string) error {
 	if !reachable {
 		return fmt.Errorf("the branch %s holds commits found nowhere else, kept", b)
 	}
-	if _, err := r.git(ctx, "update-ref", "-d", ref, tip); err != nil {
+	// --no-deref: a symbolic ref left at the name goes, never its target.
+	if _, err := r.git(ctx, "update-ref", "--no-deref", "-d", ref, tip); err != nil {
 		return fmt.Errorf("the branch %s is kept: %s", b, gitError(err))
+	}
+	// Its config section (upstream, description) goes with it; none is fine.
+	if _, err := r.git(ctx, "config", "--remove-section", "branch."+b); err != nil && !strings.Contains(gitError(err), "no such section") {
+		return fmt.Errorf("the branch %s is deleted; its config section stays: %s", b, gitError(err))
 	}
 	return nil
 }
@@ -274,7 +298,7 @@ func MarkSpareReady(ctx context.Context, o Options, workbenchID int64) error {
 	}
 	defer unlock()
 	path := filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), SpareName(workbenchID))
-	if !r.ownCheckout(ctx, p, path, workbenchID) {
+	if !r.ownCheckout(ctx, p, path) {
 		return fmt.Errorf("the spare %s is not a checkout of its own", path)
 	}
 	dirty, err := r.spareDirty(ctx, path)
@@ -355,7 +379,7 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, workbench
 		_, err := r.git(ctx, "worktree", "prune")
 		return err
 	}
-	if !r.ownCheckout(ctx, p, e.path, workbenchID) {
+	if !r.ownCheckout(ctx, p, e.path) {
 		return fmt.Errorf("the spare %s is not a checkout of its own (its .git is gone), left in place", e.path)
 	}
 	dirty, err := r.spareDirty(ctx, e.path)

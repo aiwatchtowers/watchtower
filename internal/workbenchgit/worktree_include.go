@@ -3,6 +3,8 @@ package workbenchgit
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -69,40 +71,61 @@ var (
 	copyFallbackLimit int64 = 1 << 30
 )
 
+// includeStagePrefix names the staging folders includeInto makes at a
+// worktree's root; includeStageExcludeLine (in info/exclude, unanchored)
+// keeps a leftover one — a killed process — out of git status, and the
+// spare's repair treats one as disposable.
+const (
+	includeStagePrefix      = ".watchtower-include-"
+	includeStageExcludeLine = ".watchtower-include-*"
+)
+
 // includeInto copies into dest every path of the main work tree that
 // .worktreeinclude matches and git ignores (spec §6). It never fails the
 // create: what could not be copied is a warning. An existing path at dest
 // is left alone, or with replace (a spare's claim, #2544: the main work
-// tree's copy may have changed since the build) replaced. A path below an
-// ancestor in dest that is not a real directory (a symlink a checkout put
-// there) is skipped with a warning: nothing is written or removed outside
-// dest. Each copy is made in a fresh temporary folder beside its target and
-// renamed into place; the old copy is moved into that folder and removed
-// with it, through an os.Root on the target's parent.
+// tree's copy may have changed since the build) replaced. Every write below
+// dest goes through one os.Root on dest (copyInPlace), so a symlinked folder
+// of the worktree never leads a write or a removal outside it.
 func includeInto(ctx context.Context, r *repo, p paths, dest string, replace bool) (included, warnings []string) {
 	included, warnings = []string{}, []string{}
 	list, err := r.includePaths(ctx, p.topLevel)
 	if err != nil {
 		return included, []string{err.Error()}
 	}
+	if len(list) == 0 {
+		return included, warnings
+	}
+	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+		warnings = append(warnings, clip("adding the exclude line: "+err.Error()))
+	}
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return included, append(warnings, clip("not copied: "+err.Error()))
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			warnings = append(warnings, clip("closing "+dest+": "+err.Error()))
+		}
+	}()
 	var budget int64
 	for _, rel := range list {
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
-		src, dst := filepath.Join(p.topLevel, clean), filepath.Join(dest, clean)
-		if bad := notRealDirBelow(dest, filepath.Dir(clean)); bad != "" {
-			warnings = append(warnings, clip("not copied: "+rel+": "+filepath.ToSlash(bad)+" is not a folder of the worktree"))
+		src := filepath.Join(p.topLevel, clean)
+		_, statErr := root.Lstat(clean)
+		exists := statErr == nil
+		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+			warnings = append(warnings, clip("not copied: "+rel+": "+statErr.Error()))
 			continue
 		}
-		_, statErr := os.Lstat(dst)
-		exists := statErr == nil
 		if exists && !replace {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			warnings = append(warnings, clip("not copied: "+rel+": "+err.Error()))
-			continue
+		size, leftover, err := copyInPlace(root, dest, src, clean, exists, &budget)
+		if leftover != nil {
+			warnings = append(warnings, clip("left a staging folder in the worktree: "+leftover.Error()))
 		}
-		if size, err := copyInPlace(src, dst, exists, &budget); errors.Is(err, errCloneUnsupported) {
+		if errors.Is(err, errCloneUnsupported) {
 			warnings = append(warnings, fmt.Sprintf("not copied: %s (%s, the volume does not support clones)", rel, humanSize(size)))
 			continue
 		} else if err != nil {
@@ -134,60 +157,87 @@ func (r *repo) includePaths(ctx context.Context, top string) ([]string, error) {
 	return intersectCovered(matched, ignored), nil
 }
 
-// notRealDirBelow is the first existing ancestor (relative to root, from
-// the top) of dir that is not a real directory — a symlink, a file — or "".
-func notRealDirBelow(root, dir string) string {
-	if dir == "." {
-		return ""
-	}
-	cum := ""
-	for part := range strings.SplitSeq(dir, string(filepath.Separator)) {
-		cum = filepath.Join(cum, part)
-		info, err := os.Lstat(filepath.Join(root, cum))
-		if errors.Is(err, fs.ErrNotExist) {
-			return ""
-		}
-		if err != nil || !info.IsDir() {
-			return cum
-		}
-	}
-	return ""
-}
+// renameInRoot is root.Rename; a test seam.
+var renameInRoot = func(root *os.Root, from, to string) error { return root.Rename(from, to) }
 
-// copyInPlace copies src to dst through a temporary folder beside dst (see
-// includeInto); exists says dst is there to replace. errCloneUnsupported
-// with the size = the fallback copy is over its budget.
-func copyInPlace(src, dst string, exists bool, budget *int64) (size int64, err error) {
-	parent, base := filepath.Dir(dst), filepath.Base(dst)
-	root, err := os.OpenRoot(parent)
-	if err != nil {
-		return 0, err
+// copyInPlace copies src to rel under root (the worktree at dest). The copy
+// is made in a fresh staging folder at the worktree's root, as stage/new;
+// an existing copy is moved to stage/bak, the new one renamed into place,
+// and the staging folder removed — every step through root. Should placing
+// the new copy fail, the old one is moved back; if that fails too the
+// staging folder is kept (it holds the old copy) and named in the error.
+// errCloneUnsupported with the size = the fallback copy is over its budget;
+// leftover = the staging folder could not be removed.
+func copyInPlace(root *os.Root, dest, src, rel string, exists bool, budget *int64) (size int64, leftover, err error) {
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return 0, nil, err
+		}
 	}
-	defer func() { err = errors.Join(err, root.Close()) }()
-	tmp, err := os.MkdirTemp(parent, ".watchtower-include-")
+	stage, err := makeStage(root)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	tmpName := filepath.Base(tmp)
-	defer func() { _ = root.RemoveAll(tmpName) }() // our own temporary folder: best effort
-	target := filepath.Join(tmp, base)
+	keepStage := false
+	defer func() {
+		if keepStage {
+			return
+		}
+		if rmErr := root.RemoveAll(stage); rmErr != nil {
+			leftover = fmt.Errorf("%s: %w", stage, rmErr)
+		}
+	}()
+	newRel, bakRel := filepath.Join(stage, "new"), filepath.Join(stage, "bak")
+	// The staging folder's only ancestor below dest is dest itself.
+	target := filepath.Join(dest, newRel)
 	err = cloneFile(src, target)
 	if errors.Is(err, errCloneUnsupported) {
 		var sizeErr error
 		size, sizeErr = treeSize(src)
 		if sizeErr != nil || *budget+size > copyFallbackLimit {
-			return size, errCloneUnsupported
+			return size, nil, errCloneUnsupported
 		}
 		*budget += size
 		err = copyTree(src, target)
 	}
-	if err == nil && exists {
-		err = root.Rename(base, filepath.Join(tmpName, "old"))
+	if err != nil {
+		return 0, nil, err
 	}
-	if err == nil {
-		err = root.Rename(filepath.Join(tmpName, base), base)
+	if exists {
+		if err := renameInRoot(root, rel, bakRel); err != nil {
+			return 0, nil, err
+		}
 	}
-	return 0, err
+	if err := renameInRoot(root, newRel, rel); err != nil {
+		if exists {
+			if backErr := renameInRoot(root, bakRel, rel); backErr != nil {
+				keepStage = true
+				return 0, nil, fmt.Errorf("%w; the old copy is kept in %s: %w", err, stage, backErr)
+			}
+		}
+		return 0, nil, err
+	}
+	return 0, nil, nil
+}
+
+// makeStage makes a new staging folder at root's top: includeStagePrefix
+// and 16 random hex digits.
+func makeStage(root *os.Root) (string, error) {
+	for range 8 {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		name := includeStagePrefix + hex.EncodeToString(b[:])
+		err := root.Mkdir(name, 0o700)
+		if err == nil {
+			return name, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("no free staging folder name")
 }
 
 // lsIgnored lists untracked ignored paths under the given exclude rule,

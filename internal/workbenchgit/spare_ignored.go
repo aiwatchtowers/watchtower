@@ -21,7 +21,8 @@ import (
 // workbench folder's prefix (a settings.local.json holding only our hooks
 // and rules, an un-edited workbench skill copy — devpack's judges); and a
 // regular file the include copies (includePaths, the very list includeInto
-// copies) with the same bytes as the main work tree's. Anything else — any
+// copies) with the same bytes as the main work tree's; and includeInto's
+// own staging folder at the root (.watchtower-include-*). Anything else — any
 // other file, a symlink, a special file, an unreadable one — is work. A done
 // ctx stops the walk with its error: not removable this time.
 func (r *repo) spareIgnoredWork(ctx context.Context, p paths, path, prefix string, workbenchID int64) (string, error) {
@@ -40,6 +41,9 @@ func (r *repo) spareIgnoredWork(ctx context.Context, p paths, path, prefix strin
 		rel, ok := strings.CutPrefix(string(entry), "!! ")
 		if !ok {
 			continue
+		}
+		if name := strings.TrimSuffix(rel, "/"); strings.HasPrefix(name, includeStagePrefix) && !strings.Contains(name, "/") {
+			continue // includeInto's own staging folder, left by a killed copy
 		}
 		if work, err := j.walk(ctx, rel); err != nil || work != "" {
 			return work, err
