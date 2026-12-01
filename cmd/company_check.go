@@ -419,8 +419,13 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	if err != nil {
 		return classifySignInError(cmd.Context(), err), nil
 	}
+	// A Calendar-only row of the same login is moved, not doubled (#2522).
+	accountID, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
+	if err != nil {
+		return companyCheckResult{}, err
+	}
 	// Refusals of the grant come before anything is stored.
-	if _, err := googleCompanyGrantRow(database, grant, 0); err != nil {
+	if _, err := googleCompanyGrantRow(database, grant, accountID); err != nil {
 		return refusedGrant(err)
 	}
 	domain := googleWorkspaceDomain(grant.result.email)
@@ -432,7 +437,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	if err := storeCompanyCheck(store, database, p); err != nil {
 		return companyCheckResult{}, err
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", 0)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", accountID)
 	if err != nil {
 		return companyCheckResult{}, err
 	}
