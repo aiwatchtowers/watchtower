@@ -130,11 +130,16 @@ extension InboxListEntry {
     /// a dependency here): a session-applied connector call whose session
     /// ended mid-call (`ConnectorCallProposal.awaitsDismissal`; the feed lists
     /// it only until dismissed) is dismissed, never retried; another
-    /// connector call has no step; any other tool retries unless superseded.
+    /// connector call has no step; a no-retry tool's row
+    /// (`InboxApprovalModel.noRetryTools`) is dismissed; any other tool
+    /// retries unless superseded.
     private static func failedStep(_ approval: Approval?) -> String? {
         guard let approval else { return nil }
         if approval.tool == connectorCallTool {
             return approval.error == sessionEndedWhileRunning ? TowerText.dismiss : nil
+        }
+        if InboxApprovalModel.noRetryTools.contains(approval.tool) {
+            return TowerText.dismiss
         }
         return approval.superseded ? nil : TowerText.retry
     }

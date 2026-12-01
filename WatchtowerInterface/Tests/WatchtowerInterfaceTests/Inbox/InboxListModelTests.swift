@@ -475,6 +475,17 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(entries.map(\.canDecideInline), [false, false])
     }
 
+    /// A failed propose_inbox_route is never retried (Go `Tool.NoRetry`): its step is Dismiss.
+    func testFailedRouteIsDismissedNotRetried() throws {
+        let route = try Fix.approval("a5", folder: 1) {
+            $0.tool = "propose_inbox_route"
+            $0.status = "failed"
+            $0.error = "the Inbox menu changed — reload it and try again"
+        }
+        let entries = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [route])).groups.first?.entries)
+        XCTAssertEqual(entries.map(\.nextStep), ["Dismiss"])
+    }
+
     func testReminderRowWords() throws {
         let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [try Fix.reminder("r1")])).groups.first?.entries.first)
         XCTAssertEqual(entry.id, "r1")

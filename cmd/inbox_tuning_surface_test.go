@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,8 +89,9 @@ func TestAIQuery_RuntimeBRefusesInboxTuning(t *testing.T) {
 }
 
 // The inbox Tune chat's server mounts exactly its two reads, the automation
-// and folder reads, draft_automation and save_automation (C17): no
-// surface-less source read and no other write. save_automation takes no
+// and folder reads, draft_automation, save_automation (C17) and
+// propose_inbox_route (FOLDER-02, AlwaysAsk): no surface-less source read and
+// no other write. save_automation takes no
 // trust there, ask included (C16: TrustAsk passes the AlwaysAsk check and
 // reaches trustSurfaceErr).
 func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
@@ -102,15 +105,20 @@ func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
 	}
 
 	want := []string{"inbox_overview", "inbox_presses", "list_automations", "get_automation",
-		"list_automation_runs", "list_inbox_folders", "draft_automation", "save_automation"}
+		"list_automation_runs", "list_inbox_folders", "draft_automation", "save_automation", "propose_inbox_route"}
 	var got []string
 	for name := range surfaceToolNames(reg, tools.SurfaceInboxTuning) {
 		got = append(got, name)
 	}
 	assert.ElementsMatch(t, want, got)
-	assert.Equal(t, []string{"save_automation"}, surfaceNamesOf(reg, tools.SurfaceInboxTuning, tools.AccessWrite))
+	assert.ElementsMatch(t, []string{"save_automation", "propose_inbox_route"},
+		surfaceNamesOf(reg, tools.SurfaceInboxTuning, tools.AccessWrite))
+	route, ok := reg.Get("propose_inbox_route")
+	require.True(t, ok)
+	assert.True(t, route.AlwaysAsk, "FOLDER-02: a route always waits for the owner's Approve")
+	assert.Equal(t, []string{tools.SurfaceInboxTuning}, route.Surfaces)
 	main := surfaceToolNames(reg, "main")
-	for _, name := range []string{"inbox_overview", "inbox_presses"} {
+	for _, name := range []string{"inbox_overview", "inbox_presses", "propose_inbox_route"} {
 		assert.False(t, main[name], "%s leaked onto main", name)
 	}
 	assert.Empty(t, tools.UndecidedReadTools(reg.All()))
@@ -122,4 +130,28 @@ func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
 	save, ok := reg.Get("save_automation")
 	require.True(t, ok)
 	assert.NotContains(t, tools.TrustSurfaces(save), tools.SurfaceInboxTuning)
+}
+
+// TestBuildToolRegistry_NoRetryToolsMatchFixture pins the real registry's
+// NoRetry tools to internal/tools/testdata/no_retry_tools.json, which the
+// Swift sets (ChatWire ChatAgentAction.noRetryTools, WatchtowerInterface
+// InboxApprovalModel.noRetryTools) read in their own tests, so none drifts.
+func TestBuildToolRegistry_NoRetryToolsMatchFixture(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	var got []string
+	for _, tl := range reg.All() {
+		if tl.NoRetry {
+			got = append(got, tl.Name)
+		}
+	}
+	slices.Sort(got)
+	raw, err := os.ReadFile("../internal/tools/testdata/no_retry_tools.json")
+	require.NoError(t, err)
+	var want []string
+	require.NoError(t, json.Unmarshal(raw, &want))
+	assert.Equal(t, want, got)
 }
