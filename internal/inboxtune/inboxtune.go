@@ -26,6 +26,10 @@ import (
 // started.
 const ContextType = "inbox_tuning"
 
+// ChatPurpose is the llm_calls purpose of every inbox Tune chat turn (`ai
+// query --purpose`), its own Usage line as Analytics' tuning.chat is.
+const ChatPurpose = "inbox_tune.chat"
+
 // Deps are what the reads need beyond the database. cmd fills them; tests
 // pass a fixed clock.
 type Deps struct {

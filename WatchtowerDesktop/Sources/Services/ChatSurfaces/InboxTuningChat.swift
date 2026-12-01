@@ -1,11 +1,8 @@
 import Foundation
 import GRDB
 import Observation
-import os
 import WatchtowerCore
 import WatchtowerInterface
-
-private let inboxTuningLog = Logger(subsystem: Constants.bundleID, category: "inbox-tuning-chat")
 
 /// One open Inbox Tune panel (Inbox redesign spec §4, the `TuningChat`
 /// shape): the engine of the shown conversation (from the app-wide
@@ -14,19 +11,22 @@ private let inboxTuningLog = Logger(subsystem: Constants.bundleID, category: "in
 /// conversation's proposals — its `agent_actions` rows. Made when the panel
 /// opens, `close()`d when it goes.
 ///
-/// The panel decides nothing itself: Accept, Decline and Dismiss go
+/// The panel decides nothing itself: Accept, Decline, Retry and Dismiss go
 /// through the Inbox's own `ActionStripViewModel` (STRIP-03), the same feed
 /// Needs approval uses. Writers of a proposal's status are this panel, the
 /// Inbox card, the phone (both `inbox.act` through the tower) and the CLI
 /// `watchtower actions`; Go's claim lets the first decision win, and a later
-/// one gets "already" (no change) or the changed refusal on its card.
+/// one gets "already" (no change) or the changed refusal on its card. Each
+/// new Inbox feed (`feedRevision`) re-reads the cards, so a decision or a
+/// delete made elsewhere shows here with no click.
 ///
-/// AGENT-04: the tool access is `decideTools()` — the catalog's kind of the
-/// current provider — read again before each owner turn and whenever the
-/// catalog finishes a read; a change rebuilds the spec before the turn.
+/// A turn's end reaches every panel open on the engine through
+/// `TuningTurnFanOut` (it titles the conversation and tells each one), and
+/// before a turn every such panel decides AGENT-04's tool access again —
+/// the catalog's kind of the current provider — as after a catalog read.
 @MainActor
 @Observable
-final class InboxTuningChat {
+final class InboxTuningChat: TuningTurnPanel {
     /// The folder open when the panel opened: a new conversation's context.
     let folderID: Int64
     private(set) var engine: EmbeddedChatEngine
@@ -51,10 +51,9 @@ final class InboxTuningChat {
     @ObservationIgnored private let center: EmbeddedChatCenter
     @ObservationIgnored private let decideTools: @MainActor () -> Bool
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let feedRevision: (@MainActor () -> Int)?
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var catalogObserver: NSObjectProtocol?
-    /// The spec's `willSend` reaches the panel through this, never holding it.
-    @ObservationIgnored private let willSend = WeakChat()
 
     init(
         folderID: Int64,
@@ -63,6 +62,7 @@ final class InboxTuningChat {
         writes: ChatWrites,
         center: EmbeddedChatCenter,
         decideTools: @escaping @MainActor () -> Bool = { InboxTuningChatSurface.toolsAvailable(provider: nil) },
+        feedRevision: (@MainActor () -> Int)? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.folderID = folderID
@@ -72,11 +72,11 @@ final class InboxTuningChat {
         self.writes = writes
         self.center = center
         self.decideTools = decideTools
+        self.feedRevision = feedRevision
         self.now = now
         let tools = decideTools()
         toolsAvailable = tools
-        engine = center.engine(for: Self.spec(conversation, tools: tools, willSend: willSend))
-        willSend.chat = self
+        engine = center.engine(for: Self.spec(conversation, tools: tools, dbPool: dbPool, center: center))
         center.markShown(engine.spec.key)
         attach(engine)
         catalogObserver = NotificationCenter.default.addObserver(
@@ -84,6 +84,7 @@ final class InboxTuningChat {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshToolAccess() }
         }
+        watchFeed()
     }
 
     // MARK: - Panel
@@ -161,9 +162,13 @@ final class InboxTuningChat {
         }
     }
 
-    // MARK: - Tool access
+    // MARK: - TuningTurnPanel
 
-    /// Before each owner turn (the spec's `willSend`) and after a catalog
+    func isShowing(_ conversationID: Int64) -> Bool {
+        !closed && conversationID == self.conversationID
+    }
+
+    /// Before each owner turn (through the fan-out) and after a catalog
     /// read: AGENT-04's tool access is decided again and, when it changed,
     /// the engine gets the rebuilt spec before the turn reads it.
     func refreshToolAccess() {
@@ -172,6 +177,11 @@ final class InboxTuningChat {
         guard tools != toolsAvailable else { return }
         toolsAvailable = tools
         engine = center.engine(for: currentSpec())
+    }
+
+    func turnFinished(conversationID: Int64) async {
+        guard isShowing(conversationID) else { return }
+        await refreshCards()
     }
 
     // MARK: - Private
@@ -190,39 +200,47 @@ final class InboxTuningChat {
 
     private func currentSpec() -> ChatSurfaceSpec {
         Self.spec(InboxTuningChatSurface.Conversation(id: conversationID, contextID: contextID),
-                  tools: toolsAvailable, willSend: willSend)
+                  tools: toolsAvailable, dbPool: dbPool, center: center)
     }
 
+    /// Before a turn, every panel open on the engine decides the tool access
+    /// again — not only the one whose spec the engine holds, which may have
+    /// closed meanwhile.
     private static func spec(
-        _ conversation: InboxTuningChatSurface.Conversation, tools: Bool, willSend: WeakChat
+        _ conversation: InboxTuningChatSurface.Conversation,
+        tools: Bool,
+        dbPool: DatabasePool,
+        center: EmbeddedChatCenter
     ) -> ChatSurfaceSpec {
-        InboxTuningChatSurface.spec(contextID: conversation.contextID, conversationID: conversation.id,
-                                    tools: tools) { willSend.chat?.refreshToolAccess() }
+        let key = EmbeddedChatKey(contextType: InboxTuningChatSurface.contextType, contextID: conversation.contextID,
+                                  conversationID: conversation.id)
+        let outcomes: @MainActor (Date?) -> String? = { floor in
+            InboxTuningChatSurface.outcomesBlock(dbPool: dbPool, conversationID: conversation.id, after: floor)
+        }
+        let willSend: @MainActor () -> Void = { [weak center] in
+            guard let engine = center?.loaded(key) else { return }
+            TuningTurnFanOut.existing(for: engine)?.willSend()
+        }
+        return InboxTuningChatSurface.spec(contextID: conversation.contextID, conversationID: conversation.id,
+                                           tools: tools, outcomes: outcomes, onWillSend: willSend)
     }
 
-    @MainActor
-    private final class WeakChat {
-        weak var chat: InboxTuningChat?
-    }
-
-    /// A turn's end titles its conversation (whether or not a panel is
-    /// still open) and, while this panel shows it, re-reads the cards.
     private func attach(_ engine: EmbeddedChatEngine) {
-        let dbPool = self.dbPool
-        let writes = self.writes
-        let conversationID = self.conversationID
-        engine.onTurnFinished = { [weak self] _ in
+        TuningTurnFanOut.of(engine, dbPool: dbPool, writes: writes, conversationID: conversationID).add(self)
+    }
+
+    /// Re-reads the cards on every new Inbox feed while open: a decision or
+    /// a delete made on the phone, in Needs approval or by the CLI reaches
+    /// the feed, and so this panel, with no click here.
+    private func watchFeed() {
+        guard let feedRevision, !closed else { return }
+        withObservationTracking {
+            _ = feedRevision()
+        } onChange: { [weak self] in
             Task { @MainActor in
-                do {
-                    try await TuningChatSurface.setTitleIfEmpty(dbPool: dbPool, writes: writes,
-                                                                conversationID: conversationID)
-                } catch {
-                    // Cosmetic: the chat stays untitled until a later turn titles it.
-                    inboxTuningLog.error(
-                        "titling Tune conversation \(conversationID): \(error.localizedDescription, privacy: .private)")
-                }
-                guard let self, !self.closed, self.conversationID == conversationID else { return }
+                guard let self, !self.closed else { return }
                 await self.refreshCards()
+                self.watchFeed()
             }
         }
     }

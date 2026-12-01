@@ -1,14 +1,16 @@
+import ChatUI
+import ChatWire
 import SwiftUI
 import WatchtowerCore
 
 /// One proposal of the Tune chat as its compact card shows it (mockup §4):
-/// the kind line ("Automation · Morning brief", "Folder · Release acme
-/// 2.0"), what it changes, the model's reason, and the presses its status
+/// the kind line ("Automation · Morning brief", "Folder · “Release acme
+/// 2.0”"), what it changes, the model's reason, and the presses its status
 /// allows. Built from the row the conversation's `agent_actions` hold; the
 /// args are the ones Go pinned at propose time, never re-derived.
 struct InboxTuningCard: Identifiable {
     enum Press: Equatable {
-        case accept, edit, decline, dismiss
+        case accept, edit, decline, retry, dismiss
     }
 
     /// Where the row stands, as the card says it.
@@ -19,7 +21,9 @@ struct InboxTuningCard: Identifiable {
         case working(String)
         /// Applied, rejected or a dismissed failure.
         case settled(String, applied: Bool)
-        /// Failed and not dismissed: the error, and Dismiss.
+        /// Failed and not dismissed: the error, and the shared card's offer
+        /// (`AgentActionCard.settledOffer`): Retry where the tool may run
+        /// again, Dismiss for a NoRetry tool.
         case failed(String)
         /// Deleted before the owner decided.
         case gone
@@ -34,6 +38,8 @@ struct InboxTuningCard: Identifiable {
     let reason: String
     let state: State
     let presses: [Press]
+    /// Beside Dismiss on a failed NoRetry row: ask Tune again.
+    let note: String?
 
     init(_ action: AgentAction) {
         self.init(action, gone: false)
@@ -54,9 +60,11 @@ struct InboxTuningCard: Identifiable {
             lines = diff.isEmpty ? ["When: " + model.whenLine] : []
             applied = model.appliedNote
         } else if let route = RouteArgs(action.argsJSON) {
-            kindLine = InboxTuningTexts.folderKind(route.path, isNew: route.isNew)
-            lines = [InboxTuningTexts.moveLine(automation: route.automation, pastCards: route.pastCards)]
-            applied = InboxTuningTexts.moved(automation: route.automation, folder: route.folder)
+            // The folder and the move in the shared card's words, each title quoted.
+            let summary = MacAgentActionCard.summaryLines(for: action)
+            kindLine = summary.first ?? ""
+            lines = Array(summary.dropFirst().prefix(1))
+            applied = InboxTuningTexts.moved(automation: route.automation, path: route.path)
         } else {
             kindLine = MacAgentActionCard.title(for: action)
             lines = MacAgentActionCard.summaryLines(for: action)
@@ -75,14 +83,28 @@ struct InboxTuningCard: Identifiable {
             default: state = .settled(InboxTuningTexts.declined, applied: false)
             }
         }
+        var note: String?
         switch state {
         case .open: presses = isSave ? [.accept, .edit, .decline] : [.accept, .decline]
-        case .failed: presses = [.dismiss]
+        case .failed:
+            switch ChatUI.AgentActionCard.settledOffer(for: action) {
+            case .retry: presses = [.retry]
+            case .dismiss:
+                presses = [.dismiss]
+                note = ChatUI.AgentActionCard.dismissNote(for: action)
+            case .none: presses = []
+            }
         case .working, .settled, .gone: presses = []
         }
+        self.note = note
     }
 
-    /// How many changed lines the compact card shows; the review shows all.
+    var isFailed: Bool {
+        if case .failed = state { return true }
+        return false
+    }
+
+    /// How many changed lines the compact card shows; the draft shows all.
     static let diffLimit = 6
 
     /// An edit's added and removed lines, marked; the rest is counted.
@@ -105,23 +127,18 @@ struct InboxTuningCard: Identifiable {
         return name.isEmpty ? (object?["slug"] as? String) ?? "" : name
     }
 
-    /// `propose_inbox_route`'s stored args (`internal/inboxtune/tools_route.go` `routeArgs`).
+    /// What the applied line of a `propose_inbox_route` needs from its stored
+    /// args (`internal/inboxtune/tools_route.go` `routeArgs`).
     private struct RouteArgs {
         let automation: String
-        let folder: String
         let path: [String]
-        let pastCards: Int
-        let isNew: Bool
 
         init?(_ json: String) {
             guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
                   let folder = object["folder_title"] as? String else { return nil }
             automation = object["automation_name"] as? String ?? ""
-            self.folder = folder
             let path = object["folder_path"] as? [String] ?? []
             self.path = path.isEmpty ? [folder] : path
-            pastCards = (object["past_cards"] as? NSNumber)?.intValue ?? 0
-            isNew = !((object["new_folder_title"] as? String) ?? "").isEmpty
         }
     }
 }
@@ -165,7 +182,9 @@ struct InboxTuningProposalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             stateLine
-            if let error {
+            // A refusal belongs to a row still waiting on the owner; once it
+            // settled elsewhere its outcome says what happened.
+            if let error, card.state == .open || card.isFailed {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(Tone.status("red"))
@@ -181,6 +200,9 @@ struct InboxTuningProposalCard: View {
                 .controlSize(.small)
                 .disabled(inFlight)
                 .padding(.top, Spacing.small)
+            }
+            if let note = card.note {
+                Text(note).font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(Spacing.medium)
@@ -222,6 +244,8 @@ struct InboxTuningProposalCard: View {
             Button(InboxTuningTexts.edit) { onPress(.edit) }.buttonStyle(.kitSecondary)
         case .decline:
             Button(InboxTuningTexts.decline) { onPress(.decline) }.buttonStyle(.kitSecondary)
+        case .retry:
+            Button(InboxTuningTexts.retry) { onPress(.retry) }.buttonStyle(.kitSecondary)
         case .dismiss:
             Button(InboxTuningTexts.dismiss) { onPress(.dismiss) }.buttonStyle(.kitSecondary)
         }

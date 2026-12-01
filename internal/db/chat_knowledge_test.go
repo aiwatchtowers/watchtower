@@ -241,9 +241,12 @@ func TestListChatTurnsForIdeas_SkipsTuningChats(t *testing.T) {
 
 	plain := insertChatConversation(t, d, "", "")
 	tuning := insertChatConversation(t, d, "analytics_tuning", "main")
+	inboxTune := insertChatConversation(t, d, "inbox_tuning", "1")
 	before := insertChatMessage(t, d, plain, "user", "we ship on Monday", old)
 	insertChatMessage(t, d, tuning, "user", "решили: drop the cache", old)
 	insertChatMessage(t, d, tuning, "assistant", "ok", old)
+	insertChatMessage(t, d, inboxTune, "user", "решили: no briefs on weekends", old)
+	insertChatMessage(t, d, inboxTune, "assistant", "ok", old)
 	after := insertChatMessage(t, d, plain, "user", "after", old)
 
 	got, err := d.ListChatTurnsForIdeas(0, cutoff.Format(time.RFC3339), 10)

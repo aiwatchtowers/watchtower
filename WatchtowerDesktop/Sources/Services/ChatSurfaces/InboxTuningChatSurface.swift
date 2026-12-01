@@ -1,7 +1,10 @@
 import Foundation
 import GRDB
+import os
 import WatchtowerCore
 import WatchtowerInterface
+
+private let inboxTuningLog = Logger(subsystem: Constants.bundleID, category: "inbox-tuning-chat")
 
 /// The Inbox's Tune chat (Inbox redesign spec 2026-11-28 §4): an assistant
 /// that reads the Inbox (`inbox_overview`, `inbox_presses`, the recipes and
@@ -23,6 +26,8 @@ enum InboxTuningChatSurface {
     static let recentLimit = 10
     /// The empty state's figures window.
     static let figureDays = 7
+    /// The Go `inboxtune.ChatPurpose`: the Tune chat's own Usage line.
+    static let purpose = "inbox_tune.chat"
 
     /// AGENT-04 (the `TuningChatSurface.toolsAvailable` shape): tools only on
     /// a provider the catalog knows as a CLI child.
@@ -97,28 +102,58 @@ enum InboxTuningChatSurface {
 
     // MARK: - Spec
 
-    /// The chat of one conversation. `onWillSend` runs before each owner
+    /// The chat of one conversation. `outcomes` renders the decisions on its
+    /// proposals since the previous owner message (the automation editor's
+    /// shape), so the assistant does not propose again what the owner
+    /// already accepted or declined; `onWillSend` runs before each owner
     /// turn is accepted (the controller decides the tool access again there).
     @MainActor static func spec(
         contextID: String,
         conversationID: Int64,
         tools: Bool,
+        outcomes: @escaping @MainActor (Date?) -> String? = { _ in nil },
         onWillSend: @escaping @MainActor () -> Void
     ) -> ChatSurfaceSpec {
-        ChatSurfaceSpec(
+        // Every turn, draft-only too, is an `inbox_tune.chat` call.
+        let runOptions = { @MainActor () -> ChatRunOptions in ChatRunOptions(purpose: purpose) }
+        return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: contextID, conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
             toolAccess: tools ? .actions(surface: surface) : .draftOnly,
             ownerInstructions: true,
             systemPrompt: { systemPrompt(tools: tools) },
-            turnPrompt: { input in turnContext(contextID: contextID, tools: tools) + "\n\n" + input.text },
+            turnPrompt: { input in
+                [outcomes(input.previousOwnerMessageAt), turnContext(contextID: contextID, tools: tools), input.text]
+                    .compactMap { $0 }
+                    .joined(separator: "\n\n")
+            },
             willSend: { _ in
                 onWillSend()
                 return true
             },
             emptyHint: InboxTuningTexts.placeholder,
-            starterPrompts: []
+            starterPrompts: [],
+            runOptions: runOptions
         )
+    }
+
+    /// The decisions on the conversation's proposals at or after `after`
+    /// (`AgentToolsContract.actionsSinceLastTurnBlock`); nil before the first
+    /// owner message, with none, or when the read fails (the turn goes on
+    /// without the block).
+    @MainActor static func outcomesBlock(dbPool: DatabasePool, conversationID: Int64, after: Date?) -> String? {
+        guard let after else { return nil }
+        let floor = AgentActionFeed.timestampString(after)
+        do {
+            let decided = try dbPool.read { db in
+                try AgentActionQueries.fetchDecidedAfter(db, conversationID: conversationID, after: floor)
+            }
+            return AgentToolsContract.actionsSinceLastTurnBlock(decided)
+        } catch {
+            inboxTuningLog.error(
+                "reading Tune outcomes of \(conversationID): \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
     }
 
     // MARK: - Prompt
@@ -162,7 +197,7 @@ enum InboxTuningTexts {
     static let edit = "Edit…"
     static let decline = "Decline"
     static let dismiss = "Dismiss"
-    static let hideReview = "Hide Review"
+    static let retry = "Retry"
     static let moving = "Moving…"
     static let saving = "Saving…"
     static let declined = "Declined"
@@ -222,17 +257,13 @@ enum InboxTuningTexts {
 
     static func automationKind(_ name: String) -> String { "Automation · \(name)" }
 
-    static func folderKind(_ path: [String], isNew: Bool) -> String {
-        "Folder · " + path.joined(separator: " / ") + (isNew ? " (new)" : "")
-    }
+    /// A route's folder path, each title quoted (`ActionSummaryLines`'s
+    /// route lines): “Work” / “Release”.
+    static func quotedPath(_ path: [String]) -> String { path.map { "“\($0)”" }.joined(separator: " / ") }
 
-    /// "Move “Release acme 2.0 — status” here, with its 6 past cards"
-    static func moveLine(automation: String, pastCards: Int) -> String {
-        pastCards == 0 ? "Move “\(automation)” here; no past cards move"
-                       : "Move “\(automation)” here, with its \(count(pastCards, "past card"))"
+    static func moved(automation: String, path: [String]) -> String {
+        "Moved “\(automation)” to \(quotedPath(path))"
     }
-
-    static func moved(automation: String, folder: String) -> String { "Moved “\(automation)” to \(folder)" }
 
     private static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 }

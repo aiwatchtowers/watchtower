@@ -28,8 +28,10 @@ extension AppState {
         guard let pool = databaseManager?.dbPool else { return nil }
         let conversation = try await InboxTuningChatSurface.latestOrNewConversation(
             dbPool: pool, writes: chatWrites, folderID: folderID)
+        // Each new Inbox feed re-reads the cards: a decision made elsewhere shows here.
+        let inbox = actionStripViewModel
         let chat = InboxTuningChat(folderID: folderID, conversation: conversation, dbPool: pool, writes: chatWrites,
-                                   center: embeddedChatCenter)
+                                   center: embeddedChatCenter, feedRevision: { [weak inbox] in inbox?.feedRevision ?? 0 }, now: Date.init)
         await chat.refreshCards()
         return chat
     }

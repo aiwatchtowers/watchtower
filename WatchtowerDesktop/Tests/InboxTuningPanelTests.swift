@@ -1,6 +1,7 @@
 import XCTest
 import GRDB
 import SwiftUI
+import ChatWire
 import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -41,19 +42,26 @@ final class InboxTuningPanelTests: XCTestCase {
 
     private var pool: DatabasePool { dbManager.dbPool }
 
-    private func chat(
-        _ ai: ScriptedAIService = ScriptedAIService(),
-        tools: @escaping @MainActor () -> Bool = { true }
-    ) async throws -> InboxTuningChat {
+    private func center(_ ai: ScriptedAIService) -> EmbeddedChatCenter {
         let pool = self.pool
-        let center = EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, gate in
+        return EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, gate in
             makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate)
         }
+    }
+
+    private func chat(
+        _ ai: ScriptedAIService = ScriptedAIService(),
+        center: EmbeddedChatCenter? = nil,
+        feed: ActionStripViewModel? = nil,
+        tools: @escaping @MainActor () -> Bool = { true }
+    ) async throws -> InboxTuningChat {
         let writes = ChatWrites.fake(pool)
         let conversation = try await InboxTuningChatSurface.latestOrNewConversation(
             dbPool: pool, writes: writes, folderID: 1)
+        let revision: (@MainActor () -> Int)? = feed.map { vm in { vm.feedRevision } }
         let chat = InboxTuningChat(folderID: 1, conversation: conversation, dbPool: pool, writes: writes,
-                                   center: center, decideTools: tools) { Self.now }
+                                   center: center ?? self.center(ai), decideTools: tools,
+                                   feedRevision: revision) { Self.now }
         chats.append(chat)
         await chat.refreshCards()
         return chat
@@ -195,11 +203,7 @@ final class InboxTuningPanelTests: XCTestCase {
         // Edit… opens the automation editor on that draft; nothing is decided.
         try card.find(button: "Edit…").tap()
         XCTAssertEqual(drafts.map(\.recipeText), ["weekdays"])
-        // Accept opens the review (STRIP-03: a save is read before it is approved), never approves inline.
-        XCTAssertTrue(InboxTuningPanel.acceptOpensReview(SaveAutomationCardModel.tool))
-        XCTAssertFalse(InboxTuningPanel.acceptOpensReview("propose_inbox_route"))
-        let reviewing = InboxTuningPanel(chat: chat, vm: vm, onClose: {}, reviewing: [id])
-        XCTAssertNoThrow(try reviewing.inspect().find(MacAgentActionCard.self), "the save card's own review")
+        XCTAssertThrowsError(try view.inspect().find(MacAgentActionCard.self), "no inline card with Approve")
         try card.find(button: "Decline").tap()
         let declined = await eventually { self.decisions.count == 1 }
         XCTAssertTrue(declined)
@@ -207,17 +211,45 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertEqual(decisions.first?.1, id)
     }
 
+    /// STRIP-01/03: Accept on a pending save is the Inbox's Open Draft — the
+    /// owner saves in the editor — and never a decision.
+    func testSaveAcceptOpensTheDraftAndDecidesNothing() async throws {
+        let chat = try await chat()
+        let id = try await propose(chat, tool: SaveAutomationCardModel.tool, args: Self.saveArgs)
+        try card(panel(chat, vm: inbox()), id).find(button: "Accept").tap()
+        XCTAssertEqual(drafts.map(\.recipeText), ["weekdays"], "the draft opened")
+        await Task.yield()
+        XCTAssertTrue(decisions.isEmpty, "no decision was sent")
+        XCTAssertTrue(InboxTuningPanel.acceptOpensDraft(SaveAutomationCardModel.tool))
+        XCTAssertFalse(InboxTuningPanel.acceptOpensDraft("propose_inbox_route"))
+    }
+
+    /// A failed save may run again: Retry, the Inbox's retry; a failed route may not: Dismiss.
+    func testFailedSaveOffersRetry() async throws {
+        let chat = try await chat()
+        let id = try await propose(chat, tool: SaveAutomationCardModel.tool, args: Self.saveArgs, status: "failed",
+                                   error: "The recipe changed since the draft.")
+        let card = try card(panel(chat, vm: inbox()), id)
+        XCTAssertNoThrow(try card.find(text: "The recipe changed since the draft."))
+        XCTAssertThrowsError(try card.find(button: "Dismiss"))
+        try card.find(button: "Retry").tap()
+        let sent = await eventually { self.decisions.count == 1 }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(decisions.first?.0, .retry)
+        XCTAssertEqual(decisions.first?.1, id)
+    }
+
     func testRouteProposalShowsPastCardsLine() async throws {
         let chat = try await chat()
         let id = try await propose(chat)
         let card = try card(panel(chat, vm: inbox()), id)
-        XCTAssertNoThrow(try card.find(text: "Folder · Release acme 2.0"))
+        XCTAssertNoThrow(try card.find(text: "Folder · “Release acme 2.0”"), "each title quoted, as the shared card")
         XCTAssertNoThrow(try card.find(text: "Move “Release acme 2.0 — status” here, with its 6 past cards"))
         XCTAssertNoThrow(try card.find(button: "Accept"))
         XCTAssertNoThrow(try card.find(button: "Decline"))
         XCTAssertThrowsError(try card.find(button: "Edit…"))
-        XCTAssertEqual(InboxTuningTexts.moveLine(automation: "A", pastCards: 1), "Move “A” here, with its 1 past card")
-        XCTAssertEqual(InboxTuningTexts.moveLine(automation: "A", pastCards: 0), "Move “A” here; no past cards move")
+        XCTAssertEqual(InboxTuningTexts.moved(automation: "A", path: ["Work", "Release / 2"]),
+                       "Moved “A” to “Work” / “Release / 2”", "a title holding \" / \" stays one")
     }
 
     func testAcceptSendsApproveOnly() async throws {
@@ -260,12 +292,35 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertNoThrow(try panel(chat, vm: inbox()).inspect().find(EmbeddedChatComposer.self))
     }
 
-    /// The chat could not be opened at all: the host says why and offers Retry.
-    func testHostShowsOpenFailureWithRetry() throws {
-        let close: () -> Void = {}
-        let host = InboxTuningPanelHost(folderID: 1, makeChat: { _ in nil }, vm: inbox(), onClose: close)
-        XCTAssertEqual(InboxTuningPanelHost.failure(InboxTuningError()), InboxTuningTexts.openFailed("down"))
-        XCTAssertNoThrow(try host.inspect().find(ViewType.ProgressView.self), "loading until the chat is made")
+    /// The chat could not be opened: a throw says why with Retry and Close, nil says the database is not
+    /// ready, and Retry builds it again.
+    func testLoaderOpenFailureNotReadyAndRetry() async throws {
+        var calls = 0
+        let loader = InboxTuningPanelLoader()
+        await loader.load(folderID: 1) { _ in
+            calls += 1
+            throw InboxTuningError()
+        }
+        XCTAssertEqual(loader.error, InboxTuningTexts.openFailed("down"))
+        XCTAssertNil(loader.chat)
+        let host = InboxTuningPanelHost(folderID: 1, makeChat: { _ in nil }, vm: inbox(), onClose: {},
+                                        loader: loader)
+        XCTAssertNoThrow(try host.inspect().find(text: InboxTuningTexts.openFailed("down")))
+        XCTAssertNoThrow(try host.inspect().find(button: "Close"))
+        try host.inspect().find(button: TuningChatTexts.retry).tap()
+        XCTAssertEqual(loader.attempt, 1, "Retry asks the host's task to build it again")
+
+        await loader.load(folderID: 1) { _ in
+            calls += 1
+            return nil
+        }
+        XCTAssertEqual(calls, 2, "built again")
+        XCTAssertEqual(loader.error, InboxTuningTexts.notReady)
+
+        let made = try await chat()
+        await loader.load(folderID: 1) { _ in made }
+        XCTAssertNil(loader.error)
+        XCTAssertTrue(loader.chat === made)
     }
 
     private struct InboxTuningError: LocalizedError { var errorDescription: String? { "down" } }
@@ -290,6 +345,7 @@ final class InboxTuningPanelTests: XCTestCase {
         let card = try card(panel(chat, vm: inbox()), id)
         XCTAssertNoThrow(try card.find(text: "The Inbox folders changed. Check them again."))
         XCTAssertThrowsError(try card.find(button: "Retry"))
+        XCTAssertNoThrow(try card.find(text: ChatAgentAction.askAgainNote))
         try card.find(button: "Dismiss").tap()
         let sent = await eventually { self.decisions.count == 1 }
         XCTAssertTrue(sent)
@@ -329,6 +385,8 @@ final class InboxTuningPanelTests: XCTestCase {
         let card = try card(panel(chat, vm: vm), id)
         XCTAssertNoThrow(try card.find(text: InboxTuningTexts.declined))
         XCTAssertThrowsError(try card.find(button: "Accept"))
+        XCTAssertThrowsError(try card.find(text: "This card changed — check it again."),
+                             "a settled card drops the refusal: its outcome says what happened")
 
         // Applied on the Mac's Inbox card first: the panel shows the move.
         let other = try await propose(chat)
@@ -337,7 +395,71 @@ final class InboxTuningPanelTests: XCTestCase {
         }
         await chat.refreshCards()
         XCTAssertNoThrow(try self.card(panel(chat, vm: vm), other)
-            .find(text: InboxTuningTexts.moved(automation: "Release acme 2.0 — status", folder: "Release acme 2.0")))
+            .find(text: InboxTuningTexts.moved(automation: "Release acme 2.0 — status", path: ["Release acme 2.0"])))
+    }
+
+    // MARK: - Freshness
+
+    /// A decision made elsewhere reaches the card with the next Inbox feed,
+    /// with no click here and no manual re-read.
+    func testNewInboxFeedRereadsTheCards() async throws {
+        let vm = inbox()
+        let chat = try await chat(feed: vm)
+        let id = try await propose(chat)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE agent_actions SET status = 'rejected' WHERE id = ?", arguments: [id])
+        }
+        XCTAssertEqual(chat.actions.first?.status, "pending", "nothing read yet")
+        vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+        let followed = await eventually { chat.actions.first?.status == "rejected" }
+        XCTAssertTrue(followed)
+    }
+
+    /// Two panels on one conversation share its engine: closing one leaves
+    /// the other hearing the turns (the engine's one callback is the fan-out's).
+    func testTwoPanelsOneClosedTheOtherStillRefreshes() async throws {
+        let ai = ScriptedAIService()
+        let center = center(ai)
+        let first = try await chat(ai, center: center)
+        let second = try await chat(ai, center: center)
+        XCTAssertEqual(first.conversationID, second.conversationID)
+        XCTAssertTrue(first.engine === second.engine)
+        first.close()
+        XCTAssertTrue(second.engine.send("Make the brief quieter"))
+        await second.engine.finished()
+        _ = await eventually { ai.calls.count == 1 }
+        let turn = try XCTUnwrap(second.engine.messages.last { $0.message.isUser }?.message.turnID)
+        let conv = second.conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertAgentAction(
+                db, tool: "propose_inbox_route", argsJSON: Self.routeArgs, surface: InboxTuningChatSurface.surface,
+                conversationID: conv, contextType: InboxTuningChatSurface.contextType, contextID: "1", turnID: turn)
+        }
+        ai.emit(.text("ok"), .turnComplete("ok"), .done, call: 0)
+        ai.finish(call: 0)
+        let refreshed = await eventually { second.actions.count == 1 }
+        XCTAssertTrue(refreshed)
+        XCTAssertTrue(first.actions.isEmpty, "the closed panel stays as it was")
+    }
+
+    /// The next turn says what happened to the proposals since the owner's last message.
+    func testNextTurnCarriesTheOutcomes() async throws {
+        let chat = try await chat()
+        let id = try await propose(chat)
+        try await pool.write { db in
+            try db.execute(sql: """
+                UPDATE agent_actions SET status = 'rejected', decided_at = '2026-10-07T10:00:00Z' WHERE id = ?
+                """, arguments: [id])
+        }
+        let floor = try XCTUnwrap(AutomationDates.parse("2026-10-07T09:00:00Z"))
+        let prompt = chat.engine.spec.turnPrompt(ChatTurnInput(text: "And the mail roundup?",
+                                                               previousOwnerMessageAt: floor, turnID: "t2"))
+        XCTAssertTrue(prompt.hasPrefix("=== ACTIONS SINCE YOUR LAST MESSAGE ===\n- #\(id) propose_inbox_route: rejected"),
+                      prompt)
+        XCTAssertTrue(prompt.hasSuffix("And the mail roundup?"))
+        let first = chat.engine.spec.turnPrompt(ChatTurnInput(text: "Hi", previousOwnerMessageAt: nil, turnID: "t1"))
+        XCTAssertFalse(first.contains("ACTIONS SINCE"), "the first turn has no outcomes")
+        XCTAssertEqual(chat.engine.spec.runOptions().purpose, "inbox_tune.chat", "its own Usage line")
     }
 
     // MARK: - Layout

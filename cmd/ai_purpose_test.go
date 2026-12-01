@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/llmusage"
 )
 
@@ -60,5 +61,16 @@ func TestQueryContext_TuningChatPurpose(t *testing.T) {
 	var ec *exitCodeError
 	if !errors.As(err, &ec) || ec.code != 2 {
 		t.Fatalf("tuning.replay: err = %v; want an exit-2 usage error", err)
+	}
+}
+
+// The inbox Tune chat's turns are their own Usage line (spec 2026-11-28 §4).
+func TestQueryContext_InboxTuneChatPurpose(t *testing.T) {
+	ctx, err := queryContext(context.Background(), inboxtune.ChatPurpose)
+	if err != nil {
+		t.Fatalf("queryContext(%s): %v", inboxtune.ChatPurpose, err)
+	}
+	if got, ok := llmusage.PurposeFrom(ctx); !ok || got != "inbox_tune.chat" {
+		t.Fatalf("PurposeFrom = %q, %v; want inbox_tune.chat, true", got, ok)
 	}
 }

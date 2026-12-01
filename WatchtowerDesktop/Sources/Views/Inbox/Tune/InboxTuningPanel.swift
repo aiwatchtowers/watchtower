@@ -11,30 +11,31 @@ import WatchtowerCore
 ///
 /// Every decision is the Inbox's own (STRIP-03): Accept on a route is
 /// `ActionStripViewModel.approve` pinned to the args the card drew, Decline
-/// is `reject`, a failed route's Dismiss is `dismiss` (no Retry: the tool is
-/// NoRetry). A `save_automation` is never approved from its compact card:
-/// Accept opens its native card (`MacAgentActionCard`, the whole recipe
-/// and diff), whose own Approve decides it, and Edit… opens the automation
-/// editor on the draft (`AppState.openSaveProposalDraft`). The same rows wait
-/// in Needs approval.
+/// is `reject`, a failed row's Retry is `retry` where the tool may run again
+/// and Dismiss is `dismiss` for a NoRetry route. A pending `save_automation`
+/// is never approved here (STRIP-01/03): Accept and Edit… do what the
+/// Inbox's Open Draft does (`AppState.openSaveProposalDraft`), the recipe is
+/// read and saved in the automation editor. The same rows wait in Needs
+/// approval.
 struct InboxTuningPanel: View {
     let chat: InboxTuningChat
     let vm: ActionStripViewModel
     let onClose: () -> Void
-    /// A save proposal's **Edit…** (`AppState.openSaveProposalDraft`).
+    /// A save proposal's **Accept** and **Edit…**: the Inbox's Open Draft
+    /// (`AppState.openSaveProposalDraft`).
     var onOpenSaveDraft: (SaveAutomationCardModel) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
     var catalog: AIModelCatalog = .shared
-    /// Save proposals whose **Accept** opened their review.
-    @State var reviewing: Set<Int64> = []
+    /// The artifact a reply's card opened, in the embedded chats' sheet.
+    @State private var artifact: ChatArtifactContent?
 
     private var engine: EmbeddedChatEngine { chat.engine }
     private var toolsState: TuningToolsState { .of(toolsAvailable: chat.toolsAvailable, catalog: catalog) }
     private var isEmpty: Bool { engine.messages.isEmpty && !engine.isQueued }
 
-    /// Whether Accept on a proposal of `tool` opens its review instead of
-    /// approving: a save is read whole before it is approved.
-    static func acceptOpensReview(_ tool: String) -> Bool { tool == SaveAutomationCardModel.tool }
+    /// Whether Accept on a proposal of `tool` opens its draft instead of
+    /// approving: a save is read and saved in the automation editor.
+    static func acceptOpensDraft(_ tool: String) -> Bool { tool == SaveAutomationCardModel.tool }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,6 +56,7 @@ struct InboxTuningPanel: View {
             EmbeddedChatComposer(engine: engine, placeholder: InboxTuningTexts.placeholder, density: .compact,
                                  onEscape: onClose)
         }
+        .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
         .task(id: ObjectIdentifier(chat)) { await chat.refreshCards() }
     }
@@ -81,7 +83,7 @@ struct InboxTuningPanel: View {
         var feed = EmbeddedChatFeed(engine: engine, density: .compact, accessory: { item in
             AnyView(cards(item.message.isAssistant && !item.message.turnID.isEmpty
                               ? byTurn[item.message.turnID] ?? [] : []))
-        }, openArtifact: { _ in })
+        }, openArtifact: { artifact = $0 })
         feed.showsEmptyState = false
         return feed
     }
@@ -119,45 +121,21 @@ struct InboxTuningPanel: View {
 
     @ViewBuilder private func cards(_ actions: [AgentAction]) -> some View {
         ForEach(actions) { action in
-            if reviewing.contains(action.id), action.isPending {
-                review(action)
-            } else {
-                InboxTuningProposalCard(card: InboxTuningCard(action), inFlight: vm.actionFeed.inFlight.contains(action.id),
-                                        error: vm.actionFeed.rowErrors[action.id]?.message) { press(action, $0) }
-            }
-        }
-    }
-
-    /// A save proposal's review: its native card, whose Approve and Reject
-    /// are the Inbox's own.
-    private func review(_ action: AgentAction) -> some View {
-        VStack(alignment: .trailing, spacing: Spacing.compact) {
-            Button(InboxTuningTexts.hideReview) { reviewing.remove(action.id) }
-                .buttonStyle(.kitQuiet)
-                .controlSize(.small)
-            MacAgentActionCard(
-                action: action,
-                inFlight: vm.actionFeed.inFlight.contains(action.id),
-                onApprove: { decide { await vm.approve(action.id, shownArgs: action.argsJSON) } },
-                onReject: { decide { await vm.reject(action.id) } },
-                onRetry: { decide { await vm.retry(action.id) } },
-                gestureError: vm.actionFeed.rowErrors[action.id],
-                onDismiss: { decide { await vm.dismiss(action.id) } },
-                sessionHoldsCall: false
-            )
+            InboxTuningProposalCard(card: InboxTuningCard(action), inFlight: vm.actionFeed.inFlight.contains(action.id),
+                                    error: vm.actionFeed.rowErrors[action.id]?.message) { press(action, $0) }
         }
     }
 
     private func press(_ action: AgentAction, _ press: InboxTuningCard.Press) {
         switch press {
-        case .accept where Self.acceptOpensReview(action.tool):
-            reviewing.insert(action.id)
+        case .accept where Self.acceptOpensDraft(action.tool), .edit:
+            onOpenSaveDraft(SaveAutomationCardModel(action: action))
         case .accept:
             decide { await vm.approve(action.id, shownArgs: action.argsJSON) }
-        case .edit:
-            onOpenSaveDraft(SaveAutomationCardModel(action: action))
         case .decline:
             decide { await vm.reject(action.id) }
+        case .retry:
+            decide { await vm.retry(action.id) }
         case .dismiss:
             decide { await vm.dismiss(action.id) }
         }
@@ -174,11 +152,56 @@ struct InboxTuningPanel: View {
 
 // MARK: - Host
 
-/// Builds the panel's `InboxTuningChat` once and closes its view of it when
-/// the panel goes — also a chat that was still being built then. A chat
-/// that could not be made says why, with Retry.
-struct InboxTuningPanelHost: View {
+/// Builds the panel's `InboxTuningChat` (`InboxTuningPanelHost`'s state):
+/// the chat, or why it could not be made, and the attempt Retry bumps.
+@MainActor
+@Observable
+final class InboxTuningPanelLoader {
     typealias MakeChat = @MainActor (Int64) async throws -> InboxTuningChat?
+
+    private(set) var chat: InboxTuningChat?
+    private(set) var error: String?
+    /// Bumped by Retry: the host's task builds the chat again.
+    private(set) var attempt = 0
+
+    func retry() { attempt += 1 }
+
+    /// Builds the chat for `folderID`: a throw says why (`openFailed`), nil
+    /// says the database is not open yet (`notReady`). A chat made after the
+    /// task was cancelled (the panel went) is closed at once.
+    func load(folderID: Int64, makeChat: MakeChat) async {
+        close()
+        error = nil
+        let made: InboxTuningChat?
+        do {
+            made = try await makeChat(folderID)
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled { self.error = InboxTuningTexts.openFailed(error.localizedDescription) }
+            return
+        }
+        guard !Task.isCancelled else {
+            made?.close()
+            return
+        }
+        guard let made else {
+            error = InboxTuningTexts.notReady
+            return
+        }
+        chat = made
+    }
+
+    func close() {
+        chat?.close()
+        chat = nil
+    }
+}
+
+/// The panel once its chat is built (`InboxTuningPanelLoader`); a chat that
+/// could not be made says why, with Retry and Close.
+struct InboxTuningPanelHost: View {
+    typealias MakeChat = InboxTuningPanelLoader.MakeChat
 
     /// The folder open when the panel opened.
     let folderID: Int64
@@ -187,25 +210,20 @@ struct InboxTuningPanelHost: View {
     let onClose: () -> Void
     var onOpenSaveDraft: (SaveAutomationCardModel) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
-    @State private var chat: InboxTuningChat?
-    @State private var error: String?
-    /// Bumped by Retry: the task builds the chat again.
-    @State private var attempt = 0
-
-    static func failure(_ error: Error) -> String { InboxTuningTexts.openFailed(error.localizedDescription) }
+    @State var loader = InboxTuningPanelLoader()
 
     var body: some View {
         Group {
-            if let chat {
+            if let chat = loader.chat {
                 InboxTuningPanel(chat: chat, vm: vm, onClose: onClose, onOpenSaveDraft: onOpenSaveDraft,
                                  onOpenSettings: onOpenSettings)
-            } else if let error {
+            } else if let error = loader.error {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(Tone.warning)
                     HStack(spacing: Spacing.regular) {
-                        Button(TuningChatTexts.retry) { attempt += 1 }
+                        Button(TuningChatTexts.retry) { loader.retry() }
                             .buttonStyle(.kitSecondary)
                         Button("Close", action: onClose)
                             .buttonStyle(.kitQuiet)
@@ -219,36 +237,8 @@ struct InboxTuningPanelHost: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: attempt) { await load() }
-        .onDisappear {
-            chat?.close()
-            chat = nil
-        }
+        .task(id: loader.attempt) { await loader.load(folderID: folderID, makeChat: makeChat) }
+        .onDisappear { loader.close() }
         .onExitCommand(perform: onClose)
-    }
-
-    private func load() async {
-        chat?.close()
-        chat = nil
-        error = nil
-        let made: InboxTuningChat?
-        do {
-            made = try await makeChat(folderID)
-        } catch is CancellationError {
-            return
-        } catch {
-            if !Task.isCancelled { self.error = Self.failure(error) }
-            return
-        }
-        // The panel went while the chat was built: nothing shows it.
-        guard !Task.isCancelled else {
-            made?.close()
-            return
-        }
-        guard let made else {
-            error = InboxTuningTexts.notReady
-            return
-        }
-        chat = made
     }
 }

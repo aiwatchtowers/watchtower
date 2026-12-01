@@ -826,6 +826,8 @@ struct ActionStripActionsView: View {
     /// The menu's and header's pane opens in the reading pane in place of the selected card.
     private func openAux(_ pane: InboxAuxPane) {
         aux = pane
+        // It shows in the card pane, which Tune would cover.
+        tuneOpen = false
         Task { await vm.select(nil) }
     }
 
