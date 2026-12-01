@@ -16,7 +16,7 @@ package struct CompanyRef: Equatable, Sendable, Identifiable {
     /// "<name> (<app id>)", Microsoft's tenant id; "" when nothing does.
     package let vendors: [CompanyVendor: String]
     /// Each vendor block's client id; a vendor missing here (or "") has no
-    /// client to compare, and a refused row of it keeps its Re-login (ask #1987).
+    /// client to compare, so a refused row of it is never offered Re-login (ask #1987).
     package let clients: [CompanyVendor: String]
 
     package init(
@@ -660,9 +660,9 @@ package enum CompanyConnectionsPresentation {
 
     /// The row's and the card's one Re-login rule: a tied row in error signs in again through its company's
     /// stored bundle when the bundle still has the vendor and either the app changed (a Replace) or the vendor
-    /// refused a client the bundle no longer carries. A refused client the bundle still carries would only be
-    /// refused again, so the new link is the way (ask #1987). A row or bundle with no client to compare
-    /// (Atlassian, Linear and Microsoft rows keep none) keeps the Re-login.
+    /// refused a client the bundle visibly no longer carries. A refused client the bundle may still carry would
+    /// only be refused again, so the new link is the way (ask #1987): a row or bundle with no client to compare
+    /// (Atlassian, Linear and Microsoft rows keep none) is not a new client.
     static func reloginThroughBundle(_ a: AccountRef, _ company: CompanyRef) -> Bool {
         guard a.status == "error", company.vendors[a.vendor] != nil else { return false }
         switch a.error {
@@ -670,7 +670,7 @@ package enum CompanyConnectionsPresentation {
             return true
         case codeInvalidClient:
             let bundled = company.clients[a.vendor] ?? ""
-            return a.clientID.isEmpty || bundled.isEmpty || a.clientID != bundled
+            return !a.clientID.isEmpty && !bundled.isEmpty && a.clientID != bundled
         default:
             return false
         }

@@ -202,16 +202,26 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
 
     // MARK: - Row states
 
+    /// Acme whose bundle now carries another Google client than `refusedGoogle`'s.
+    private var acmeNewGoogle: CompanyRef {
+        CompanyRef(slug: "acme", name: "Acme", vendors: acme.vendors, clients: [.google: "g-new.apps"])
+    }
+
+    private var refusedGoogle: AccountRef {
+        AccountRef(vendor: .google, accountID: 1, label: "dave@example.com", companySlug: "acme", status: "error",
+                   error: "invalid_client", clientID: "g-old.apps")
+    }
+
     func testInvalidClientRow() {
-        let a = account(.google, 1, "dave@example.com", slug: "acme", status: "error", error: "invalid_client")
-        let status = Pres.rowStatus(a, purgeLease: nil, companies: [acme])
-        // The bundle still has Google: a fresh sign-in through it is the way.
+        let a = refusedGoogle
+        let status = Pres.rowStatus(a, purgeLease: nil, companies: [acmeNewGoogle])
+        // The bundle has a new Google client: a fresh sign-in through it is the way.
         XCTAssertEqual(status, RowStatus(text: "Re-login needed — Acme changed its app", tone: .error, action: .relogin))
         XCTAssertTrue(status?.needsAttention == true)
         // Untied, or the company's bundle dropped the vendor: the new link is the way.
         let untied = account(.google, 1, "dave@example.com", status: "error", error: "invalid_client")
         let noGoogle = CompanyRef(slug: "acme", name: "Acme", vendors: [.slack: ""])
-        for (row, companies) in [(untied, [acme]), (a, [noGoogle])] {
+        for (row, companies) in [(untied, [acmeNewGoogle]), (a, [noGoogle])] {
             let status = Pres.rowStatus(row, purgeLease: nil, companies: companies)
             XCTAssertEqual(status?.action, .pasteCode)
             XCTAssertEqual(RowStatus.Action.pasteCode.title, "Paste a company code")
@@ -219,8 +229,8 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
     }
 
     func testCardCountsAnInvalidClientRowAsReloginLikeTheRow() {
-        let a = account(.google, 1, "dave@example.com", slug: "acme", status: "error", error: "invalid_client")
-        let card = zone(companies: [acme], accounts: [a]).body.cards[0]
+        let a = refusedGoogle
+        let card = zone(companies: [acmeNewGoogle], accounts: [a]).body.cards[0]
         XCTAssertEqual(card.problemLine, "Google: Re-login needed — Acme changed its app")
         XCTAssertEqual(card.actions, [.relogin([.google]), .connectRest, .invite])
         XCTAssertEqual(card.missingLine?.contains("Gmail"), false, "Google is the Re-login's, not Connect the rest's")
@@ -266,10 +276,20 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertEqual(Pres.rowStatus(refused(.slack, client: "000.old"), purgeLease: nil, companies: [company])?.action,
                        .relogin)
 
-        // A row with no client to compare (Atlassian, Linear and Microsoft rows keep none) keeps the Re-login.
+        // No client to compare — a row that keeps none (Atlassian, Linear, Microsoft) or a bundle without one —
+        // is not a new client: the new link on the row, not connected on the card.
         let atl = CompanyRef(slug: "acme", name: "Acme", vendors: [.atlassian: "https://acme.atlassian.net"],
                              clients: [.atlassian: "atl-client"])
-        XCTAssertEqual(Pres.rowStatus(refused(.atlassian, client: ""), purgeLease: nil, companies: [atl])?.action, .relogin)
+        let atlRow = refused(.atlassian, client: "")
+        XCTAssertEqual(Pres.rowStatus(atlRow, purgeLease: nil, companies: [atl]),
+                       RowStatus(text: "Re-login needed — your company changed its app; open the new link",
+                                 tone: .error, action: .pasteCode))
+        let atlCard = zone(companies: [atl], accounts: [atlRow]).body.cards[0]
+        XCTAssertNil(atlCard.problemLine)
+        XCTAssertEqual(atlCard.missingLine, "Not connected: Jira and Confluence")
+        XCTAssertEqual(atlCard.actions, [.connectRest, .invite])
+        let noClients = CompanyRef(slug: "acme", name: "Acme", vendors: company.vendors)
+        XCTAssertEqual(Pres.rowStatus(old, purgeLease: nil, companies: [noClients])?.action, .pasteCode)
 
         // A changed app (a Replace) re-logs whatever the clients say.
         let changed = AccountRef(vendor: .google, accountID: 1, label: "x", companySlug: "acme", status: "error",
