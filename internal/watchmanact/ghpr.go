@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -42,49 +41,102 @@ const (
 )
 
 type rollupEntry struct {
-	TypeName   string `json:"__typename"`
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	DetailsURL string `json:"detailsUrl"`
-	Context    string `json:"context"`
-	State      string `json:"state"`
-	TargetURL  string `json:"targetUrl"`
+	TypeName     string `json:"__typename"`
+	Name         string `json:"name"`
+	WorkflowName string `json:"workflowName"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	DetailsURL   string `json:"detailsUrl"`
+	StartedAt    string `json:"startedAt"`
+	CompletedAt  string `json:"completedAt"`
+	Context      string `json:"context"`
+	State        string `json:"state"`
+	TargetURL    string `json:"targetUrl"`
 }
 
-// ReadPR reads branch's PR in dir; a branch with no PR is nil, nil.
+// rollupLimit is how many contexts gh returns for a PR; a rollup of exactly
+// that many may be cut short.
+const rollupLimit = 100
+
+type prRaw struct {
+	Number    int           `json:"number"`
+	State     string        `json:"state"`
+	IsDraft   bool          `json:"isDraft"`
+	BaseRef   string        `json:"baseRefName"`
+	HeadOID   string        `json:"headRefOid"`
+	Mergeable string        `json:"mergeable"`
+	URL       string        `json:"url"`
+	CreatedAt string        `json:"createdAt"`
+	Rollup    []rollupEntry `json:"statusCheckRollup"`
+}
+
+// ReadPR reads the PR whose head is branch in dir (looked up by head, so a
+// numeric branch name is not a PR number): the open one if any, else the
+// most recently created. A branch with no PR is nil, nil.
 func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, error) {
-	out, err := run(ctx, dir, "gh", "pr", "view", branch, "--json",
-		"number,state,isDraft,baseRefName,headRefOid,mergeable,url,statusCheckRollup")
+	out, err := run(ctx, dir, "gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "10", "--json",
+		"number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,statusCheckRollup")
 	if err != nil {
-		if noPullRequest(err) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("reading the PR of %s: %w", branch, err)
 	}
-	var raw struct {
-		Number    int           `json:"number"`
-		State     string        `json:"state"`
-		IsDraft   bool          `json:"isDraft"`
-		BaseRef   string        `json:"baseRefName"`
-		HeadOID   string        `json:"headRefOid"`
-		Mergeable string        `json:"mergeable"`
-		URL       string        `json:"url"`
-		Rollup    []rollupEntry `json:"statusCheckRollup"`
-	}
-	if err := json.Unmarshal(out, &raw); err != nil {
+	var list []prRaw
+	if err := json.Unmarshal(out, &list); err != nil {
 		return nil, fmt.Errorf("decoding the PR of %s: %w", branch, err)
 	}
-	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
-		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL}
-	for _, e := range raw.Rollup {
-		if e.TypeName == "StatusContext" {
-			pr.Checks = append(pr.Checks, Check{Name: e.Context, Status: "COMPLETED", Conclusion: e.State, URL: e.TargetURL})
-			continue
+	if len(list) == 0 {
+		return nil, nil
+	}
+	raw := list[0]
+	for _, c := range list[1:] {
+		switch {
+		case c.State == "OPEN" && raw.State != "OPEN":
+			raw = c
+		case (c.State == "OPEN") == (raw.State == "OPEN") && c.CreatedAt > raw.CreatedAt:
+			raw = c
 		}
-		pr.Checks = append(pr.Checks, Check{Name: e.Name, Status: e.Status, Conclusion: e.Conclusion, URL: e.DetailsURL})
+	}
+	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
+		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
+	if len(raw.Rollup) >= rollupLimit {
+		// Possibly truncated: fail closed so it never reads green.
+		pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
 	}
 	return pr, nil
+}
+
+// latestChecks maps a rollup to Checks, keeping only the latest attempt of
+// each check (workflow name + name), in first-seen order.
+func latestChecks(rollup []rollupEntry) []Check {
+	type keep struct {
+		at int // index in out
+		ts string
+	}
+	var out []Check
+	seen := map[string]keep{}
+	for _, e := range rollup {
+		var c Check
+		key, ts := "", e.StartedAt
+		if ts == "" {
+			ts = e.CompletedAt
+		}
+		if e.TypeName == "StatusContext" {
+			c = Check{Name: e.Context, Status: "COMPLETED", Conclusion: e.State, URL: e.TargetURL}
+			key = "status\x00" + e.Context
+		} else {
+			c = Check{Name: e.Name, Status: e.Status, Conclusion: e.Conclusion, URL: e.DetailsURL}
+			key = e.WorkflowName + "\x00" + e.Name
+		}
+		if k, ok := seen[key]; ok {
+			if ts >= k.ts {
+				out[k.at] = c
+				seen[key] = keep{k.at, ts}
+			}
+			continue
+		}
+		seen[key] = keep{len(out), ts}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ClassifyChecks folds checks into one state and returns the failed ones.
@@ -127,21 +179,18 @@ func MergePR(ctx context.Context, run RunFunc, dir string, number int, head stri
 	return nil
 }
 
-var prURLNumber = regexp.MustCompile(`/pull/(\d+)`)
-
 // CreatePR opens a PR from head into base and returns its number.
 func CreatePR(ctx context.Context, run RunFunc, dir, head, base string) (int, error) {
 	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--fill")
 	if err != nil {
 		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
 	}
-	m := prURLNumber.FindStringSubmatch(string(out))
-	if m == nil {
+	// The PR URL is the last line gh prints; its last path segment is the number.
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	url := strings.TrimRight(strings.TrimSpace(lines[len(lines)-1]), "/")
+	n, err := strconv.Atoi(url[strings.LastIndex(url, "/")+1:])
+	if err != nil || n <= 0 || !strings.Contains(url, "/pull/") {
 		return 0, errors.New("gh pr create printed no PR URL")
-	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil {
-		return 0, fmt.Errorf("reading the PR number: %w", err)
 	}
 	return n, nil
 }
@@ -156,7 +205,7 @@ func ReadyPR(ctx context.Context, run RunFunc, dir string, number int) error {
 
 // FetchRef fetches branch from origin.
 func FetchRef(ctx context.Context, run RunFunc, dir, branch string) error {
-	if _, err := run(ctx, dir, "git", "fetch", "origin", branch); err != nil {
+	if _, err := run(ctx, dir, "git", "fetch", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch); err != nil {
 		return fmt.Errorf("fetching %s: %w", branch, err)
 	}
 	return nil
