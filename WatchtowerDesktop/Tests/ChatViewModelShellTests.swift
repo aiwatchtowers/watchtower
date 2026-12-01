@@ -13,6 +13,8 @@ final class RecordingChatClient: ChatClient, @unchecked Sendable {
     private var recorded: [ChatOperation] = []
     /// Answers by operation; nil applies it with no result.
     var answer: @Sendable (ChatOperation) -> ChatEcho? = { _ in nil }
+    /// Awaited before an operation is answered (a test holds a turn's echo back with it).
+    var beforeAnswer: @Sendable (ChatOperation) async -> Void = { _ in }
 
     var ops: [ChatOperation] { lock.withLock { recorded } }
 
@@ -56,6 +58,7 @@ final class RecordingChatClient: ChatClient, @unchecked Sendable {
         }
         ready.forEach { $0.resume() }
         if down { throw Dropped() }
+        await beforeAnswer(op)
         return answer(op) ?? .applied(.none)
     }
 
@@ -220,6 +223,37 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.select(conversationID: 4)
         XCTAssertEqual(vm.composer.draft, "and then?\n\ntyped")
         XCTAssertTrue(client.turns.isEmpty)
+    }
+
+    /// The queued send is on its way when the chat is left and the engine refuses it: the message lands in the left
+    /// chat's kept draft (and in the field when that chat is on screen again).
+    func testARefusedQueuedSendOnItsWayLandsInTheLeftChatsDraft() async {
+        let release = AsyncStream<Void>.makeStream()
+        client.beforeAnswer = { op in
+            guard case .turn = op else { return }
+            for await _ in release.stream { return }
+        }
+        client.answer = { op in
+            if case .turn = op { return .refused(code: "invalid", message: "No.") }
+            return nil
+        }
+        vm.select(conversationID: 4)
+        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "pending", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
+            messages: [reply]
+        )))
+        vm.composer.draft = "and then?"
+        await vm.sendDraft()
+        let done = ChatFeed.Message(id: 2, role: "assistant", text: "Done.", status: "complete", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [done])))
+        await client.sent(1) { if case .turn = $0 { true } else { false } }
+        vm.select(conversationID: 5)
+        release.continuation.yield()
+        release.continuation.finish()
+        for _ in 0..<1_000 { await Task.yield() }
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and then?", "the refused message is the left chat's draft")
     }
 
     /// The feed caps a reply's text at 40 000 characters; the Mac shows the whole stored answer.

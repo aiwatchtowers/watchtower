@@ -135,6 +135,9 @@ public final class ChatComposerModel {
     @ObservationIgnored private var stops = 0
     /// The shell left this chat (`leave()`): the field is its kept draft, and nothing more is queued or sent.
     @ObservationIgnored private(set) var hasLeft = false
+    /// A queued send on its way when the shell left the chat came back unsent (refused, unanswered, the screen
+    /// stopped): the shell keeps it as that chat's draft. The left composer's field gets it too.
+    @ObservationIgnored public var onLateReturn: ((ChatComposerDraft) -> Void)?
 
     /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the newest reply
     /// after `after` (a turn whose reply row is not in the feed yet).
@@ -400,6 +403,13 @@ public final class ChatComposerModel {
         let echo = await conversation.sendTurn(request)
         isSending = false
         queued.removeAll { $0.id == head.id }
+        if hasLeft {
+            // Left meanwhile: nothing more goes from here; an unsent message goes to the shell's kept draft.
+            if case .applied? = echo { return }
+            restore([head])
+            onLateReturn?(head.draft)
+            return
+        }
         switch echo {
         case .applied(let result)?:
             unanswered = nil

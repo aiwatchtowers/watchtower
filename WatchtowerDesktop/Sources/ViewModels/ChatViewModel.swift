@@ -723,12 +723,23 @@ final class ChatViewModel {
 
     // MARK: - Private
 
+    /// A queued message of chat `id` that came back after the chat was left: into its field when it is on screen
+    /// again, else ahead of its kept draft.
+    private func keep(_ returned: ChatComposerDraft, for id: Int64) {
+        if conversationID == id {
+            composer.absorb(returned)
+        } else {
+            drafts[id] = returned.followed(by: drafts[id] ?? ChatComposerDraft())
+        }
+    }
+
     /// Puts `id` (nil: the landing) on screen with its own models; the left chat's draft is kept for it.
     private func show(_ id: Int64?) {
         // Messages queued behind the left chat's running turn go back into its kept draft, never into this chat.
         composer.leave()
         if let old = conversationID {
             drafts[old] = composer.keptDraft
+            composer.onLateReturn = { [weak self] returned in self?.keep(returned, for: old) }
         } else {
             landingDraftText = composer.draft
         }

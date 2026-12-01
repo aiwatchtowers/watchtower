@@ -366,6 +366,50 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(turnRequests().first?.attachmentIDs, [51])
     }
 
+    // MARK: - Leaving with a queued send on its way
+
+    /// The chat is left while the queued send is on its way and the engine refuses it: the message comes back into
+    /// the left composer's field and to the shell (`onLateReturn`), which keeps it as that chat's draft.
+    func testRefusedSendOnItsWayWhenTheChatIsLeftComesBackToTheShell() async {
+        startTurn()
+        await queue("Later")
+        var returned: [ChatComposerDraft] = []
+        composer.onLateReturn = { returned.append($0) }
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "invalid", message: "No.")
+        }
+        endTurn()
+        _ = await client.nextOp()
+        composer.draft = "typed"
+        composer.leave()
+        await gate.release()
+        await until(!returned.isEmpty, "handed back")
+        XCTAssertEqual(returned.map(\.text), ["Later"])
+        XCTAssertEqual(composer.draft, "Later\n\ntyped")
+        XCTAssertTrue(composer.queued.isEmpty)
+    }
+
+    func testAppliedSendOnItsWayWhenTheChatIsLeftHandsNothingBack() async {
+        startTurn()
+        await queue("Later")
+        var returned: [ChatComposerDraft] = []
+        composer.onLateReturn = { returned.append($0) }
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started(6)
+        }
+        endTurn()
+        _ = await client.nextOp()
+        composer.leave()
+        await gate.release()
+        await until(composer.queued.isEmpty, "applied")
+        XCTAssertTrue(returned.isEmpty)
+        XCTAssertEqual(composer.draft, "")
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {
