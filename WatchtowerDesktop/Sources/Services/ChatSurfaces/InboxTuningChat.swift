@@ -284,6 +284,8 @@ final class InboxTuningChat: TuningTurnPanel {
         actions = []
         gone = []
         loadError = nil
+        // The held-back failures counted for the conversation shown before.
+        deferredFailures = nil
         engine = center.engine(for: currentSpec())
         center.markShown(engine.spec.key)
         attach(engine)

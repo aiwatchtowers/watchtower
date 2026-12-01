@@ -657,6 +657,7 @@ final class InboxTuningPanelTests: XCTestCase {
         let chat = try await chat(feed: vm)
         var fourthHeld: CheckedContinuation<Void, Never>?
         var calls = 0
+        var beforeThird: (error: String?, waiting: Int)?
         chat.readLanded = { [weak chat] in
             calls += 1
             if calls == 4 {
@@ -665,6 +666,8 @@ final class InboxTuningPanelTests: XCTestCase {
                 // A feed during every read: a newer read is always pending.
                 vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
                 _ = await eventually { chat?.rereadPending == true }
+                // Two failures held back so far: nothing published, the ask waits.
+                if calls == 3 { beforeThird = (chat?.loadError, chat?.waitingAsks ?? 0) }
             }
             throw Locked()
         }
@@ -678,9 +681,12 @@ final class InboxTuningPanelTests: XCTestCase {
                        "the third failure in a row was published")
         XCTAssertEqual(chat.readsDone, start + 1)
         XCTAssertEqual(chat.waitingAsks, 0, "the ask was released by it")
-        await ask.value
+        XCTAssertNil(beforeThird?.error, "the first two failures were held back")
+        XCTAssertGreaterThanOrEqual(beforeThird?.waiting ?? 0, 1, "the ask still waited before the third")
         let reading = try XCTUnwrap(chat.pendingRead)
+        // Released before awaiting the ask: a regression fails here, never hangs.
         fourthHeld?.resume()
+        await ask.value
         await reading.value
     }
 
