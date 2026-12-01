@@ -1,0 +1,939 @@
+package watchmanact
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"watchtower/internal/db"
+	"watchtower/internal/watchman"
+)
+
+// --- the merge step (spec 2026-12-01-watchman-autofinish §1) ---------------
+
+// exitCode is a command that exited with code (git merge-base's 1 = "no").
+type exitCode int
+
+func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e exitCode) ExitCode() int { return int(e) }
+
+// fakeGH scripts gh and git for the merge step: one PR (nil = none) on the
+// session's branch, its checks, and what each write does.
+type fakeGH struct {
+	mu        sync.Mutex
+	calls     []string
+	def       string
+	pr        *prRaw // nil = no PR
+	listErr   error
+	mergeErr  error
+	createErr error
+	readyErr  error
+	fetchErr  error
+	inUmb     bool   // the approved head is in origin/<umbrella>
+	local     string // refs/heads/<branch>
+	// queued: a merge GitHub only queues (the PR stays OPEN).
+	queued bool
+	// onList runs on each PR read (a hook for races).
+	onList func()
+}
+
+func green() []rollupEntry {
+	return []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "COMPLETED", Conclusion: "SUCCESS",
+		DetailsURL: "https://ci.example.com/1", StartedAt: "2026-12-01T10:00:00Z"}}
+}
+
+func openPR(head string) *prRaw {
+	return &prRaw{Number: 7, State: "OPEN", BaseRef: "main", HeadOID: head, Mergeable: "MERGEABLE",
+		URL: "https://github.com/acme/app/pull/7", CreatedAt: "2026-12-01T09:00:00Z", Rollup: green()}
+}
+
+func (f *fakeGH) mergeCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "gh pr merge") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *fakeGH) called(prefix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	cmd := strings.Join(append([]string{name}, args...), " ")
+	f.calls = append(f.calls, cmd)
+	hook := f.onList
+	f.mu.Unlock()
+	if strings.HasPrefix(cmd, "gh pr list") && hook != nil {
+		hook()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case strings.HasPrefix(cmd, "gh api repos/{owner}/{repo}"):
+		return []byte(f.def + "\n"), nil
+	case strings.HasPrefix(cmd, "gh pr list"):
+		if f.listErr != nil {
+			return nil, f.listErr
+		}
+		if f.pr == nil || (strings.Contains(cmd, "--state open") && f.pr.State != "OPEN") {
+			return []byte("[]"), nil
+		}
+		b, err := json.Marshal([]prRaw{*f.pr})
+		return b, err
+	case strings.HasPrefix(cmd, "gh pr merge"):
+		if f.mergeErr != nil {
+			return nil, f.mergeErr
+		}
+		if !f.queued {
+			f.pr.State = "MERGED"
+		}
+		return nil, nil
+	case strings.HasPrefix(cmd, "gh pr view") && strings.Contains(cmd, "mergeCommit"):
+		return []byte("mc1\n"), nil
+	case strings.HasPrefix(cmd, "gh pr create"):
+		if f.createErr != nil {
+			return nil, f.createErr
+		}
+		f.pr = openPR("h1")
+		return []byte("https://github.com/acme/app/pull/7\n"), nil
+	case strings.HasPrefix(cmd, "gh pr ready"):
+		if f.readyErr != nil {
+			return nil, f.readyErr
+		}
+		f.pr.IsDraft = false
+		return nil, nil
+	case strings.HasPrefix(cmd, "git fetch"):
+		return nil, f.fetchErr
+	case strings.HasPrefix(cmd, "git merge-base --is-ancestor"):
+		if f.inUmb {
+			return nil, nil
+		}
+		return nil, exitCode(1)
+	case strings.HasPrefix(cmd, "git rev-parse"):
+		return []byte(f.local + "\n"), nil
+	}
+	return nil, fmt.Errorf("unexpected command %q", cmd)
+}
+
+// mergeEnv is a twinEnv whose session has an approved round on task/export
+// at head h1, a merge item for it, and a green PR #7 into main.
+type mergeEnv struct {
+	*twinEnv
+	gh     *fakeGH
+	clock  time.Time
+	clkMu  sync.Mutex
+	round  int64
+	itemID int64
+}
+
+func newMergeEnv(t *testing.T) *mergeEnv {
+	t.Helper()
+	e := &mergeEnv{twinEnv: newTwinEnv(t), gh: &fakeGH{def: "main", pr: openPR("h1"), local: "h1"},
+		// The lease's deadline is a context deadline: the fake clock starts at
+		// the real now (whole seconds, as stored) and only moves forward.
+		clock: time.Now().UTC().Truncate(time.Second)}
+	e.twin.d.Clock = e.now
+	e.twin.d.Run = e.gh.run
+	e.round = e.approvedRound(e.session, "h1")
+	e.itemID = e.queueMerge(e.session, e.target, e.round, "task/export", "h1")
+	return e
+}
+
+func (e *mergeEnv) now() time.Time {
+	e.clkMu.Lock()
+	defer e.clkMu.Unlock()
+	return e.clock
+}
+
+func (e *mergeEnv) advance(d time.Duration) {
+	e.clkMu.Lock()
+	defer e.clkMu.Unlock()
+	e.clock = e.clock.Add(d)
+}
+
+// approvedRound makes an approved (sent) review round of session at head.
+func (e *mergeEnv) approvedRound(session int64, head string) int64 {
+	e.t.Helper()
+	id, err := e.db.CreateReviewRound(db.ReviewRound{ProjectID: e.wb, SessionID: sql.NullInt64{Int64: session, Valid: true},
+		Source: db.ReviewSourceFolder, FolderRoot: "/tmp/acme", BaseSHA: "b1", BaseLabel: "main", TreeSHA: "t1", HeadSHA: head})
+	e.must(err)
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		ok, err := e.db.ApproveReviewRoundTx(tx, e.wb, id, false)
+		if err == nil && !ok {
+			err = errors.New("round not approved")
+		}
+		return err
+	}))
+	return id
+}
+
+func (e *mergeEnv) queueMerge(session, target, round int64, branch, head string) int64 {
+	e.t.Helper()
+	var id int64
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		id, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: target,
+			RefKind: "round", RefID: round, ApprovedHead: head, Question: branch, CreatedAt: e.now()})
+		return err
+	}))
+	return id
+}
+
+// full reads the whole item.
+func (e *mergeEnv) full(id int64) db.WatchmanItem {
+	e.t.Helper()
+	var refKind string
+	var refID int64
+	e.must(e.db.QueryRow(`SELECT ref_kind, ref_id FROM watchman_items WHERE id = ?`, id).Scan(&refKind, &refID))
+	it, err := e.db.WatchmanItemByRef(refKind, refID, "merge")
+	e.must(err)
+	return *it
+}
+
+func (e *mergeEnv) wantNoMerge() {
+	e.t.Helper()
+	if c := e.gh.mergeCalls(); len(c) != 0 {
+		e.t.Fatalf("gh pr merge called: %q", c)
+	}
+}
+
+func (e *mergeEnv) wantQueued(id int64, after time.Duration) {
+	e.t.Helper()
+	it := e.full(id)
+	if it.State != "queued" || it.Attempts != 0 || it.NotBefore == nil || !it.NotBefore.Equal(e.now().Add(after)) {
+		e.t.Fatalf("item = %s attempts %d not_before %v, want queued, no attempt spent, until +%v (error %q)",
+			it.State, it.Attempts, it.NotBefore, after, it.Error)
+	}
+}
+
+func TestMerge_GreenCIMergesWithMatchHead(t *testing.T) {
+	e := newMergeEnv(t)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Choice != "PR #7 into main" || it.Rationale != "mc1" {
+		t.Fatalf("item = %+v, want PR #7 into main with its merge commit", it)
+	}
+	calls := e.gh.mergeCalls()
+	if len(calls) != 1 || calls[0] != "gh pr merge 7 --merge --match-head-commit h1" {
+		t.Fatalf("merge calls = %q", calls)
+	}
+}
+
+func TestMerge_PendingCIDefersNoAttempt(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "IN_PROGRESS"}}
+	e.run()
+	e.wantQueued(e.itemID, ciDefer)
+	e.wantNoMerge()
+}
+
+func TestMerge_NoChecksParksAfter30m(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Rollup = nil
+	for i := 0; i < 5; i++ {
+		e.run()
+		e.wantQueued(e.itemID, ciDefer)
+		e.advance(ciDefer)
+	}
+	e.advance(ciDefer)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonNoCI {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	e.wantNoMerge()
+}
+
+func TestMerge_RedCIRequestsFix(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "lint", WorkflowName: "CI", Status: "COMPLETED", Conclusion: "FAILURE",
+		DetailsURL: "https://ci.example.com/9", StartedAt: "2026-12-01T10:00:00Z"}}
+	e.run()
+	it := e.full(e.itemID)
+	if it.State != "waiting_fix" || it.FixHead != "h1" || it.FixRequests != 1 || it.FixRequestedAt == nil ||
+		!strings.Contains(it.FixReason, "lint (https://ci.example.com/9)") {
+		t.Fatalf("item = %+v, want waiting for a fix naming the failed check", it)
+	}
+	lines := e.lines()
+	if len(lines) != 1 || lines[0] != it.FixReason+" "+fixSuffix("task/export") {
+		t.Fatalf("lines = %q", lines)
+	}
+	e.wantNoMerge()
+}
+
+func TestMerge_ConflictRequestsFix(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.run()
+	it := e.full(e.itemID)
+	if it.State != "waiting_fix" || it.FixReason != conflictLine("main") {
+		t.Fatalf("item = %+v", it)
+	}
+	if l := e.lines(); len(l) != 1 || l[0] != "The PR conflicts with main. Merge main into the branch, resolve, push, finish the session; Watchman reviews and merges again. Fix it on branch task/export, push, then finish_session." {
+		t.Fatalf("lines = %q", l)
+	}
+	e.wantNoMerge()
+}
+
+// A fix request with no live session parks (starting a fix session is the
+// drive step's).
+func TestMerge_FixRequestNoLiveSessionParks(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.port.mu.Lock()
+	e.port.live[e.session] = false
+	e.port.mu.Unlock()
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != fixParkPrefix+conflictLine("main") {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+}
+
+func TestMerge_FixWaitSupersededOnNewHead(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.run()
+	e.advance(mergeDefer - time.Second)
+	if n := e.run(); n != 0 {
+		t.Fatalf("leased %d items before the fix wait ended", n)
+	}
+	e.advance(time.Second)
+	e.run() // the head has not moved: waits on
+	if it := e.full(e.itemID); it.State != "waiting_fix" || it.Attempts != 0 || it.FixRequests != 1 {
+		t.Fatalf("item = %+v, want still waiting, no attempt spent, one request", it)
+	}
+	e.gh.mu.Lock()
+	e.gh.pr.HeadOID, e.gh.pr.Mergeable = "h2", "MERGEABLE"
+	e.gh.mu.Unlock()
+	e.advance(mergeDefer)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	e.wantNoMerge()
+}
+
+func TestMerge_FixWaitParksAfter6h(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.run()
+	e.advance(fixWaitMax)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != fixParkPrefix+conflictLine("main") {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	e.wantNoMerge()
+}
+
+func TestMerge_FixWaitOwnerMergedIsMerged(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.run()
+	e.gh.mu.Lock()
+	e.gh.pr.State = "MERGED"
+	e.gh.mu.Unlock()
+	e.advance(mergeDefer)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Rationale != mergedBySomeoneElse {
+		t.Fatalf("rationale = %q", it.Rationale)
+	}
+	e.wantNoMerge()
+}
+
+// The third fix request on one item parks instead of asking again.
+func TestMerge_ThirdFixRequestParks(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	_, err := e.db.Exec(`UPDATE watchman_items SET fix_requests = 3 WHERE id = ?`, e.itemID)
+	e.must(err)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if !strings.HasPrefix(it.ParkReason, fixParkPrefix) || len(e.lines()) != 0 {
+		t.Fatalf("park = %q, lines %q", it.ParkReason, e.lines())
+	}
+}
+
+func TestMerge_HeadMovedSuperseded(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.HeadOID = "h2"
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	e.wantNoMerge()
+}
+
+func TestMerge_OwnerMergedFirstIsMergedNoCall(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.State = "MERGED"
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Rationale != mergedBySomeoneElse || it.Choice != "PR #7 into main" {
+		t.Fatalf("item = %+v", it)
+	}
+	e.wantNoMerge()
+}
+
+func TestMerge_ClosedParks(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.State = "CLOSED"
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonPRClosed {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	e.wantNoMerge()
+}
+
+// The daemon died after gh merged the PR, before the item finished: its
+// lease ran out, the next pass reads MERGED and merges nothing again.
+func TestMerge_RestartAfterMergeFinishesMerged(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.State = "MERGED"
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`,
+		e.now().Add(-time.Minute).Format(time.RFC3339), e.itemID)
+	e.must(err)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	e.wantNoMerge()
+}
+
+func TestMerge_GhFailureParksAfterThreeAttempts(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.listErr = errors.New("could not resolve host")
+	for i := 1; i < MaxAttempts; i++ {
+		e.run()
+		it := e.full(e.itemID)
+		if it.State != "queued" || it.Attempts != i || it.NotBefore == nil || !it.NotBefore.Equal(e.now().Add(mergeRetry)) {
+			t.Fatalf("attempt %d: item = %s attempts %d not_before %v", i, it.State, it.Attempts, it.NotBefore)
+		}
+		e.advance(mergeRetry)
+	}
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonGitHubDown {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	e.wantNoMerge()
+}
+
+func TestMerge_MergeRefusedParksWithGitHubMessage(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.mergeErr = errors.New("Pull request is not mergeable: the base branch policy prohibits the merge.\nmore")
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if !strings.HasPrefix(it.ParkReason, mergeRefusedPrefix) || !strings.Contains(it.ParkReason, "base branch policy") ||
+		strings.Contains(it.ParkReason, "more") {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+}
+
+// A merge GitHub only queued (the PR still OPEN) is not recorded merged and
+// closes no leaf; the item looks again later without spending an attempt.
+func TestMerge_MergeQueuedDefersLeavesOpen(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.queued = true
+	_, err := e.db.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, e.target)
+	e.must(err)
+	e.run()
+	e.wantQueued(e.itemID, ciDefer)
+	if s := e.targetStatus(e.target); s != "in_progress" {
+		t.Fatalf("leaf = %s, want untouched", s)
+	}
+}
+
+func TestMerge_TwoSessionsOneBranchMergesOnce(t *testing.T) {
+	e := newMergeEnv(t)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
+	e.must(err)
+	second, _ := res.LastInsertId()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: second, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	other := e.queueMerge(second, e.target, e.approvedRound(second, "h1"), "task/export", "h1")
+	if n := e.run(); n != 2 {
+		t.Fatalf("leased %d, want both merge items", n)
+	}
+	if c := e.gh.mergeCalls(); len(c) != 1 {
+		t.Fatalf("merge calls = %q, want one", c)
+	}
+	a, b := e.item(e.itemID), e.item(other)
+	wantOutcome(t, a, OutcomeMerged)
+	wantOutcome(t, b, OutcomeMerged)
+	if (a.Rationale == mergedBySomeoneElse) == (b.Rationale == mergedBySomeoneElse) {
+		t.Fatalf("rationales %q / %q, want one merge and one found merged", a.Rationale, b.Rationale)
+	}
+}
+
+// umbrella makes the session's target a leaf under a root target on branch
+// feature/x, and returns the root.
+func (e *mergeEnv) umbrella() int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, branch)
+		VALUES ('The umbrella', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?, 'feature/x')`, e.wb)
+	e.must(err)
+	root, _ := res.LastInsertId()
+	_, err = e.db.Exec(`UPDATE targets SET parent_id = ?, status = 'in_progress' WHERE id = ?`, root, e.target)
+	e.must(err)
+	return root
+}
+
+func (e *mergeEnv) targetStatus(id int64) string {
+	e.t.Helper()
+	var s string
+	e.must(e.db.QueryRow(`SELECT status FROM targets WHERE id = ?`, id).Scan(&s))
+	return s
+}
+
+func (e *mergeEnv) targetColumn(id int64) string {
+	e.t.Helper()
+	var title sql.NullString
+	e.must(e.db.QueryRow(`SELECT c.title FROM targets t LEFT JOIN workbench_board_columns c ON c.id = t.board_column_id WHERE t.id = ?`, id).Scan(&title))
+	return title.String
+}
+
+func (e *mergeEnv) board() {
+	e.t.Helper()
+	_, err := e.db.ReplaceBoardColumns(e.wb, db.BoardColumns{Columns: []db.BoardColumn{
+		{Status: "todo", Title: "Backlog"}, {Status: "in_progress", Title: "Code"}, {Status: "in_review", Title: "Review"},
+		{Status: "done", Title: "Complete"}, {Status: "done", Title: "Done"},
+	}})
+	e.must(err)
+}
+
+func TestMerge_TaskBranchMergedIntoUmbrellaIsDone(t *testing.T) {
+	e := newMergeEnv(t)
+	e.board()
+	e.umbrella()
+	e.gh.inUmb = true
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Choice != "task/export into feature/x" {
+		t.Fatalf("choice = %q", it.Choice)
+	}
+	if e.gh.called("gh pr") != 0 {
+		t.Fatalf("gh pr called for a task branch under an umbrella: %q", e.gh.calls)
+	}
+	if s, c := e.targetStatus(e.target), e.targetColumn(e.target); s != "done" || c != columnComplete {
+		t.Fatalf("leaf = %s/%s, want done/Complete", s, c)
+	}
+}
+
+func TestMerge_TaskBranchNotInUmbrellaFixRequest(t *testing.T) {
+	e := newMergeEnv(t)
+	e.umbrella()
+	for i := 0; i < 3; i++ {
+		e.run()
+		e.wantQueued(e.itemID, mergeDefer)
+		e.advance(mergeDefer)
+	}
+	e.run()
+	it := e.full(e.itemID)
+	if it.State != "waiting_fix" || it.FixReason != notInUmbrellaLine("feature/x") || it.FixHead != "h1" {
+		t.Fatalf("item = %+v", it)
+	}
+	if l := e.lines(); len(l) != 1 || !strings.HasPrefix(l[0], "The approved branch is not merged into feature/x yet.") {
+		t.Fatalf("lines = %q", l)
+	}
+	// The agent merges it: the next look records the merge.
+	e.gh.mu.Lock()
+	e.gh.inUmb = true
+	e.gh.mu.Unlock()
+	e.advance(mergeDefer)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	e.wantNoMerge()
+}
+
+// umbrellaSession puts the session on the umbrella itself: bound to the root
+// on feature/x, with leaf children.
+func (e *mergeEnv) umbrellaSession() (root, mine, other int64) {
+	e.t.Helper()
+	root = e.target
+	_, err := e.db.Exec(`UPDATE targets SET branch = 'feature/x' WHERE id = ?`, root)
+	e.must(err)
+	mine = db.SeedTestWorkbenchTarget(e.t, e.db, e.wb, sql.NullInt64{Int64: root, Valid: true}, "mine")
+	other = db.SeedTestWorkbenchTarget(e.t, e.db, e.wb, sql.NullInt64{Int64: root, Valid: true}, "other")
+	_, err = e.db.Exec(`UPDATE targets SET status = 'in_progress', branch = 'feature/x' WHERE id = ?`, mine)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE watchman_items SET question = 'feature/x' WHERE id = ?`, e.itemID)
+	e.must(err)
+	return root, mine, other
+}
+
+func TestMerge_UmbrellaWaitsForLastLeaf(t *testing.T) {
+	e := newMergeEnv(t)
+	e.board()
+	_, mine, other := e.umbrellaSession() // other is todo
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeDeferredToEnd)
+	if e.gh.called("gh pr") != 0 {
+		t.Fatalf("gh pr called while a leaf is open: %q", e.gh.calls)
+	}
+	if s, c := e.targetStatus(mine), e.targetColumn(mine); s != "done" || c != columnComplete {
+		t.Fatalf("session leaf = %s/%s, want done/Complete", s, c)
+	}
+	if s := e.targetStatus(other); s != "todo" {
+		t.Fatalf("other leaf = %s, want todo", s)
+	}
+}
+
+func TestMerge_UmbrellaFinalOpensAndReadiesPR(t *testing.T) {
+	e := newMergeEnv(t)
+	_, _, other := e.umbrellaSession()
+	_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, other)
+	e.must(err)
+	e.gh.pr.IsDraft = true
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	if e.gh.called("gh pr ready 7") != 1 || len(e.gh.mergeCalls()) != 1 {
+		t.Fatalf("calls = %q", e.gh.calls)
+	}
+}
+
+func TestMerge_DraftDefersOutsideUmbrella(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.IsDraft = true
+	e.run()
+	e.wantQueued(e.itemID, mergeDefer)
+	if e.gh.called("gh pr ready") != 0 {
+		t.Fatal("readied a PR that is not the umbrella's")
+	}
+	e.wantNoMerge()
+}
+
+func TestMerge_NoUmbrellaCreatesPRAfterDeferrals(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr = nil
+	for i := 0; i < 3; i++ {
+		e.run()
+		e.wantQueued(e.itemID, mergeDefer)
+		e.advance(mergeDefer)
+	}
+	if e.gh.called("gh pr create") != 0 {
+		t.Fatal("opened the PR before the agent's time ran out")
+	}
+	e.run()
+	if e.gh.called("gh pr create --head task/export --base main --fill") != 1 {
+		t.Fatalf("calls = %q", e.gh.calls)
+	}
+	e.wantQueued(e.itemID, ciDefer)
+	e.advance(ciDefer)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+}
+
+func TestMerge_CreateOrReadyFailsThreeTimesParks(t *testing.T) {
+	for name, set := range map[string]func(e *mergeEnv){
+		"create": func(e *mergeEnv) {
+			e.gh.pr, e.gh.createErr = nil, errors.New("gh: HTTP 422")
+			e.advance(mergeGrace) // past the agent's time to open it
+		},
+		"ready": func(e *mergeEnv) {
+			_, _, other := e.umbrellaSession()
+			_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, other)
+			e.must(err)
+			e.gh.pr.IsDraft, e.gh.readyErr = true, errors.New("gh: HTTP 500")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			set(e)
+			for i := 1; i < MaxAttempts; i++ {
+				e.run()
+				if it := e.full(e.itemID); it.State != "queued" || it.Attempts != i {
+					t.Fatalf("attempt %d: item %s attempts %d", i, it.State, it.Attempts)
+				}
+				e.advance(mergeRetry)
+			}
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != reasonPROpenFailed {
+				t.Fatalf("park reason = %q", it.ParkReason)
+			}
+			e.wantNoMerge()
+		})
+	}
+}
+
+func TestMerge_LeavesClosedAfterMerge(t *testing.T) {
+	t.Run("main", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.board()
+		_, err := e.db.Exec(`UPDATE targets SET status = 'in_review', branch = 'task/export' WHERE id = ?`, e.target)
+		e.must(err)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+		if s, c := e.targetStatus(e.target), e.targetColumn(e.target); s != "done" || c != columnDone {
+			t.Fatalf("leaf = %s/%s, want done/Done", s, c)
+		}
+	})
+	t.Run("umbrella final moves Complete to Done", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.board()
+		_, mine, other := e.umbrellaSession()
+		cols, err := e.db.GetBoardColumns(e.wb)
+		e.must(err)
+		var complete int64
+		for _, c := range cols.Columns {
+			if c.Title == columnComplete {
+				complete = c.ID
+			}
+		}
+		_, err = e.db.Exec(`UPDATE targets SET status = 'done', board_column_id = ? WHERE id = ?`, complete, other)
+		e.must(err)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+		for _, id := range []int64{mine, other} {
+			if s, c := e.targetStatus(id), e.targetColumn(id); s != "done" || c != columnDone {
+				t.Fatalf("leaf %d = %s/%s, want done/Done", id, s, c)
+			}
+		}
+	})
+	t.Run("a leaf the owner moved meanwhile is untouched", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.board()
+		_, err := e.db.Exec(`UPDATE targets SET status = 'todo' WHERE id = ?`, e.target)
+		e.must(err)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+		if s := e.targetStatus(e.target); s != "todo" {
+			t.Fatalf("leaf = %s, want todo", s)
+		}
+	})
+	t.Run("no board columns", func(t *testing.T) {
+		e := newMergeEnv(t)
+		_, err := e.db.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, e.target)
+		e.must(err)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+		if s := e.targetStatus(e.target); s != "done" {
+			t.Fatalf("leaf = %s, want done", s)
+		}
+	})
+}
+
+// Merges make no model call: deciding asks do not hold them back, and
+// deciding merges do not hold an ask back.
+func TestMerge_DoesNotCountAgainstMaxDeciding(t *testing.T) {
+	e := newMergeEnv(t)
+	for i := 0; i < MaxDeciding; i++ {
+		_, itemID := e.question(fmt.Sprintf("Which store %d?", i))
+		_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`,
+			e.now().Add(LeaseFor).Format(time.RFC3339), itemID)
+		e.must(err)
+	}
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+
+	// Two merges deciding: an ask still leases.
+	for i := 0; i < MaxDeciding; i++ {
+		_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, attempts, lease_until, created_at)
+			VALUES (?, ?, ?, 'merge', 'target', ?, 'deciding', 1, ?, ?)`, e.wb, e.session, e.target, 1000+i,
+			e.now().Add(LeaseFor).Format(time.RFC3339), e.now().Format(time.RFC3339))
+		e.must(err)
+	}
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded', lease_until = NULL WHERE kind = 'ask'`)
+	e.must(err)
+	_, ask := e.question("Which cache?")
+	e.run()
+	wantOutcome(t, e.item(ask), OutcomeAnswered)
+}
+
+// A merge runs after its session ended: the session's arming row is kept
+// while the merge item is open, and the item is leased through it.
+func TestMerge_FinishedSessionStillMerges(t *testing.T) {
+	e := newMergeEnv(t)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), e.session)
+	e.must(err)
+	if _, err := e.db.PruneWatchmanArming(); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+}
+
+// Taken back between the lease and the merge: the arming is read again
+// right before gh pr merge and nothing merges.
+func TestMerge_DisarmBeforeMergeSupersedes(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.onList = func() { e.disarm() }
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	e.wantNoMerge()
+}
+
+func TestBranchCase(t *testing.T) {
+	for _, c := range []struct {
+		branch, umbrella, def string
+		want                  mergeCase
+	}{
+		{"task/a", "", "main", caseNoUmbrella},
+		{"task/a", "main", "main", caseNoUmbrella},
+		{"feature/x", "feature/x", "main", caseUmbrella},
+		{"task/a", "feature/x", "main", caseTaskUnderUmbrella},
+	} {
+		if got := branchCase(c.branch, c.umbrella, c.def); got != c.want {
+			t.Errorf("branchCase(%q, %q, %q) = %d, want %d", c.branch, c.umbrella, c.def, got, c.want)
+		}
+	}
+}
+
+// --- the Approve queues the merge ------------------------------------------
+
+func TestReviewApprove_QueuesMergeInSameTx(t *testing.T) {
+	t.Run("approved", func(t *testing.T) {
+		e := newReviewEnv(t)
+		itemID := e.queueReview()
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		round := e.roundOf(itemID)
+		m, err := e.db.WatchmanItemByRef("round", round, "merge")
+		e.must(err)
+		if m == nil || m.State != "queued" || m.ApprovedHead != "h1" || m.Question != "task/export" ||
+			m.SessionID != e.session || m.TargetID != e.target || m.WorkbenchID != e.wb {
+			t.Fatalf("merge item = %+v", m)
+		}
+	})
+	t.Run("the approve's transaction rolls back", func(t *testing.T) {
+		e := newReviewEnv(t)
+		itemID := e.queueReview()
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			// The lease is taken over meanwhile: finishTx fails inside the
+			// approve's transaction.
+			_, err := e.db.Exec(`UPDATE watchman_items SET lease_until = '2000-01-01T00:00:00Z' WHERE id = ?`, itemID)
+			e.must(err)
+			return reviewDecision(ReviewApprove), nil
+		}
+		e.run()
+		var n int
+		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
+		if n != 0 {
+			t.Fatalf("%d merge items queued by a rolled-back approve", n)
+		}
+		for _, r := range e.rounds() {
+			if r.Outcome == db.ReviewOutcomeApproved {
+				t.Fatalf("round %d approved by a rolled-back approve", r.ID)
+			}
+		}
+	})
+}
+
+func TestTwin_ReviewCodeMainBaseApproves(t *testing.T) {
+	e := newReviewEnv(t)
+	e.base = "main"
+	itemID := e.queueReview()
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeApproved)
+	m, err := e.db.WatchmanItemByRef("round", e.roundOf(itemID), "merge")
+	e.must(err)
+	if m == nil || m.ApprovedHead != "h1" {
+		t.Fatalf("merge item = %+v, want one at h1", m)
+	}
+}
+
+func TestTwin_ReviewCodeNoHeadParks(t *testing.T) {
+	e := newReviewEnv(t)
+	e.place.Round.HeadSHA = ""
+	itemID := e.queueReview()
+	e.run()
+	e.wantParkedReview(itemID, reasonNoHead)
+	var n int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
+	if n != 0 {
+		t.Fatalf("%d merge items queued by a parked review", n)
+	}
+}
+
+// --- guard -----------------------------------------------------------------
+
+// WATCHMAN-01 (autofinish amendment): Watchman's merge step merges a PR of
+// an armed session only after its own Approve, green CI by job conclusion
+// and an unmoved head; never otherwise.
+func TestWATCHMAN01_MergeOnlyThroughGate(t *testing.T) {
+	red := []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "COMPLETED", Conclusion: "FAILURE", StartedAt: "2026-12-01T10:00:00Z"}}
+	pending := []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "QUEUED"}}
+	for name, set := range map[string]func(e *mergeEnv){
+		"no Approve round": func(e *mergeEnv) {
+			_, err := e.db.Exec(`UPDATE review_rounds SET outcome = 'changes' WHERE id = ?`, e.round)
+			e.must(err)
+		},
+		"a newer round": func(e *mergeEnv) { e.approvedRound(e.session, "h1") },
+		"red CI":        func(e *mergeEnv) { e.gh.pr.Rollup = red },
+		"pending CI":    func(e *mergeEnv) { e.gh.pr.Rollup = pending },
+		"no CI":         func(e *mergeEnv) { e.gh.pr.Rollup = nil; e.advance(mergeGrace) },
+		"moved head":    func(e *mergeEnv) { e.gh.pr.HeadOID = "h2" },
+		"unarmed":       func(e *mergeEnv) { e.disarm() },
+		"draft":         func(e *mergeEnv) { e.gh.pr.IsDraft = true },
+		"conflicting":   func(e *mergeEnv) { e.gh.pr.Mergeable = "CONFLICTING" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			set(e)
+			for i := 0; i < 4; i++ {
+				e.run()
+				e.advance(mergeDefer)
+			}
+			e.wantNoMerge()
+			if got := e.item(e.itemID); got.Outcome == OutcomeMerged {
+				t.Fatalf("item finished merged: %+v", got)
+			}
+		})
+	}
+	t.Run("protected change", func(t *testing.T) {
+		e := newReviewEnv(t)
+		gh := &fakeGH{def: "main", pr: openPR("h1"), local: "h1"}
+		e.twin.d.Run = gh.run
+		e.place.Paths = []string{"docs/inventory/watchman.md"}
+		e.place.Diff = "diff --git a/docs/inventory/watchman.md b/docs/inventory/watchman.md\n@@ -1 +1 @@\n-a\n+b\n"
+		itemID := e.queueReview()
+		e.run()
+		e.wantParkedReview(itemID, ProtectedReason)
+		e.run()
+		var n int
+		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
+		if n != 0 || len(gh.mergeCalls()) != 0 {
+			t.Fatalf("%d merge items, merge calls %q", n, gh.mergeCalls())
+		}
+	})
+}
+
+func (e *mergeEnv) lines() []string {
+	e.port.mu.Lock()
+	defer e.port.mu.Unlock()
+	var out []string
+	for _, l := range e.port.lines {
+		out = append(out, l.Text)
+	}
+	return out
+}

@@ -68,6 +68,20 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 	return n > 0, err
 }
 
+// RewaitFixWatchmanItem puts a deciding merge item that looked at its PR
+// during a fix wait back to waiting_fix until notBefore, the attempt not
+// spent; the fix's reason, head, count and fix_requested_at stay as they
+// are. False when the lease is stale.
+func (db *DB) RewaitFixWatchmanItem(id int64, lease, notBefore time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0), not_before = ?
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("putting watchman item %d back to wait for a fix: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // WatchmanRelevance is the last relevance verdict on a leaf: what main's head
 // was when it was judged, the verdict (current, done_already, obsolete), why,
 // the commits that show it, and the status the leaf was closed to ("" = not
@@ -331,6 +345,31 @@ func (db *DB) WatchmanOpenLeaves(targetID int64) ([]Target, error) {
 		ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id`, targetID, project.Int64)
 	if err != nil {
 		return nil, fmt.Errorf("reading the open leaves of target %d: %w", targetID, err)
+	}
+	return scanTargetRows(rows)
+}
+
+// WatchmanDoneLeavesInColumn are the done leaves of targetID's subtree that
+// sit in the board column titled column (an umbrella's leaves merged into it,
+// moved on when the umbrella lands in main). None when the board defines no
+// done column of that title.
+func (db *DB) WatchmanDoneLeavesInColumn(targetID int64, column string) ([]Target, error) {
+	var project sql.NullInt64
+	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, targetID).Scan(&project); err != nil {
+		return nil, fmt.Errorf("reading target %d for its done leaves: %w", targetID, err)
+	}
+	cols, err := db.GetBoardColumns(project.Int64)
+	if err != nil {
+		return nil, fmt.Errorf("reading the board of target %d: %w", targetID, err)
+	}
+	status, colID, ok := cols.Resolve(column)
+	if !ok || status != "done" || colID == nil {
+		return nil, nil
+	}
+	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
+		AND status = 'done' AND board_column_id = ?3 AND `+watchmanLeafSQL+` ORDER BY id`, targetID, project.Int64, *colID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the done leaves of target %d: %w", targetID, err)
 	}
 	return scanTargetRows(rows)
 }

@@ -30,8 +30,8 @@ import (
 // diff (review_code, queued by finish_session) gets a review round — one
 // design comment sent as changes, or an Approve. Before any Approve Go
 // parks a change to a behavior contract or a guard test (ProtectedDoc,
-// ProtectedChange) and an Approve whose PR would merge into the default
-// branch.
+// ProtectedChange), a PR base it cannot read and a round with no head; an
+// Approve queues the merge step (merge.go) in its own transaction.
 //
 // Writers and races: review_rounds and review_comments of a session are
 // written by the owner (Desktop, `workbench review send|approve`) and by
@@ -69,9 +69,9 @@ const prBaseBudget = 30 * time.Second
 // review still running, the owner writing review comments).
 const reviewWait = time.Minute
 
-// Copy: MainMergeReason is spec copy; the rest is the builder's.
+// Copy: reasonNoHead is the plan's; the rest is the builder's.
 const (
-	MainMergeReason        = "merging to main is yours"
+	reasonNoHead           = "the review round has no head — the owner merges it"
 	reasonPRBaseUnknown    = "the PR base could not be read — the owner decides the merge target"
 	reasonDiffUnchecked    = "the diff is too large to check for protected changes — the owner reviews it"
 	reasonRoundCap         = "Watchman sent 3 review rounds on this session without an approval"
@@ -478,10 +478,13 @@ func reviewSituation(summary string, place ReviewPlace) string {
 }
 
 // approveRound approves the round unless Go parks it: a change to a
-// behavior contract or a guard test, a diff too large to check, or a PR
-// whose base is unknown or the default branch. Every park and the Approve
-// itself wait until the place is checked again (placeStill): a tree that
-// moved is reviewed again, never parked on what it no longer is.
+// behavior contract or a guard test, a diff too large to check, a PR whose
+// base is unknown, or a round with no head (nothing to merge against). Every
+// park and the Approve itself wait until the place is checked again
+// (placeStill): a tree that moved is reviewed again, never parked on what it
+// no longer is. The Approve queues the round's merge item in its own
+// transaction (spec 2026-12-01-watchman-autofinish §1): a crash leaves both
+// or neither.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -490,6 +493,9 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 			return
 		}
 		why = park
+	}
+	if park == "" && strings.TrimSpace(round.HeadSHA) == "" {
+		park, why = reasonNoHead, reasonNoHead
 	}
 	if park != "" {
 		log.Printf("watchman twin: item %d: %s", j.it.ID, why)
@@ -511,6 +517,11 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		}
 		if !ok {
 			return errRoundClosed
+		}
+		if _, _, err := db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID,
+			TargetID: j.it.TargetID, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA,
+			Question: place.Branch, CreatedAt: j.now()}); err != nil {
+			return err
 		}
 		return j.finishTx(tx, o)
 	})
@@ -548,8 +559,9 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 }
 
 // prBasePark reads the PR base of place's branch: "" when the Approve may
-// go on, else its park (unknown base, or the default branch). ok false when
-// the worker stopped meanwhile (the item was handled).
+// go on, else its park (unknown base). A PR into the default branch is
+// approved like any other: the merge step gates it. ok false when the worker
+// stopped meanwhile (the item was handled).
 func (j *job) prBasePark(ctx context.Context, round *db.ReviewRound, place ReviewPlace) (park string, ok bool) {
 	if j.t.d.PRBase == nil {
 		return reasonPRBaseUnknown, true
@@ -567,8 +579,6 @@ func (j *job) prBasePark(ctx context.Context, round *db.ReviewRound, place Revie
 			log.Printf("watchman twin: item %d: reading the PR base: %v", j.it.ID, err)
 		}
 		return reasonPRBaseUnknown, true
-	case base == def:
-		return MainMergeReason, true
 	}
 	return "", true
 }

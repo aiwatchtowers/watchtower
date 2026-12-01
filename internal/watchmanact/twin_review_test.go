@@ -61,6 +61,10 @@ func newReviewEnv(t *testing.T) *reviewEnv {
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
 		return reviewDecision(ReviewApprove), nil
 	}
+	// An Approve queues a merge item: its gh and git never run for real here.
+	e.twin.d.Run = func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+		return nil, fmt.Errorf("no %s %v in review tests", name, args)
+	}
 	return e
 }
 
@@ -175,14 +179,15 @@ func TestTwin_ReviewCodeApproveWhenNotProtected(t *testing.T) {
 	wantOutcome(t, e.item(itemID), OutcomeApproved)
 }
 
+// A PR base that cannot be read still parks the Approve (a PR into the
+// default branch is approved: TestTwin_ReviewCodeMainBaseApproves).
 func TestTwin_ReviewCodeMainBaseParks(t *testing.T) {
 	for name, c := range map[string]struct {
 		set    func(e *reviewEnv)
 		reason string
 	}{
-		"base is the default branch": {func(e *reviewEnv) { e.base = "main" }, MainMergeReason},
-		"no PR":                      {func(e *reviewEnv) { e.base, e.baseErr = "", errors.New("no pull requests found") }, reasonPRBaseUnknown},
-		"no PR reader":               {func(e *reviewEnv) { e.twin.d.PRBase = nil }, reasonPRBaseUnknown},
+		"no PR":        {func(e *reviewEnv) { e.base, e.baseErr = "", errors.New("no pull requests found") }, reasonPRBaseUnknown},
+		"no PR reader": {func(e *reviewEnv) { e.twin.d.PRBase = nil }, reasonPRBaseUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newReviewEnv(t)
