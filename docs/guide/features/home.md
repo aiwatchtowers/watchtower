@@ -76,7 +76,7 @@ since: 0.25.0
 action: nav:home
 -->
 
-The last link opens the full list of cards about what Watchtower can do: this version's new ones first (marked **NEW IN** and the version), then your setup areas. Each has a button to try it, **Read more** and **Ask about this**. Its button, **Got it** or using the feature marks it seen; **Show again** brings it back.
+The last link opens the full list of cards about what Watchtower can do: this version's new ones first (marked **NEW IN** and the version), then your setup areas. Each has **Got it** and one main button (**Read more**, or the card's own action). **Got it** or using the feature marks it seen; **Show again** brings it back.
 
 ### Data scheduled for deletion
 

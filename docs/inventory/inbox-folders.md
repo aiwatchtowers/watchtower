@@ -10,7 +10,7 @@
 > break a guard test or remove a contract must be raised as a question
 > before touching code.
 
-**Module:** `internal/inboxfolders/`; Needs approval's cards: `internal/inboxfeed/` (`approvals.go`, `Build`); the Mac draws them from `inbox.feed` (`InboxTowerEntries`)
+**Module:** `internal/inboxfolders/`; `internal/inboxtune/` (FOLDER-02, the Tune chat's route tool); Needs approval's cards: `internal/inboxfeed/` (`approvals.go`, `Build`); the Mac draws them from `inbox.feed` (`InboxTowerEntries`)
 **Last full audit:** 2026-11-06 (FOLDER-02 added 2026-12-01)
 
 ## FOLDER-01 — Deleting a folder never deletes content
