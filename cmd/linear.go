@@ -395,6 +395,16 @@ func sameWorkspaceAccount(accounts []db.LinearAccount, newID int64, orgID string
 	return db.LinearAccount{}, false
 }
 
+// linearTokenIs reports whether account id's token file still holds token
+// (a missing or unreadable file does not): a refused login drops only the
+// files it wrote (#2521).
+func linearTokenIs(workspaceDir string, id int64, token *linear.Token) func() bool {
+	return func() bool {
+		t, err := linear.NewTokenStore(workspaceDir, id).Load()
+		return err == nil && t != nil && t.AccessToken == token.AccessToken
+	}
+}
+
 // reviveLinearAccount moves a fresh sign-in onto the existing account a of
 // the same workspace (removed, or re-tied by a company's sign-in): token and
 // client file under the token lock, then the row's company, status, label,
@@ -408,7 +418,8 @@ func reviveLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 	if err := saveLinearTokenLocked(ctx, cfg.WorkspaceDir(), a.ID, token, tie.client, tieRow); err != nil {
 		return err
 	}
-	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", a.ID, checkedAt); err != nil {
+	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", a.ID, checkedAt,
+		linearTokenIs(cfg.WorkspaceDir(), a.ID, token)); err != nil {
 		return err
 	}
 	if err := database.SetLinearAccountEnabled(a.ID, true); err != nil {
@@ -601,7 +612,8 @@ func relinkLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 	if err := database.SetLinearAccountOwner(account.ID, viewer.UserID, viewer.Email, viewer.Name); err != nil {
 		return err
 	}
-	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", account.ID, checkedAt); err != nil {
+	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", account.ID, checkedAt,
+		linearTokenIs(cfg.WorkspaceDir(), account.ID, token)); err != nil {
 		return err
 	}
 	if err := enableLinearPhase(); err != nil {

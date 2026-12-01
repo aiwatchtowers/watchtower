@@ -215,11 +215,12 @@ func fail(d *db.DB, id int64, err error) error {
 }
 
 // DeleteSignInFiles removes the account's sign-in files as a purge does
-// (deleteTokens), under the same token lock, unless keep — asked under that
-// lock — says to keep them. A Google, Jira or Linear login whose ok write a
-// purge refused (#2521) calls it: the files it saved may have landed after
-// the purge's own delete.
-func DeleteSignInFiles(ctx context.Context, dir, source string, id int64, keep func() (bool, error)) error {
+// (deleteTokens), under the same token lock (Slack, Jira, Linear; Google has
+// none), unless keep — asked under that lock — says to keep them. A Google,
+// Jira or Linear login whose ok write a purge refused (#2521) calls it, with
+// keep true unless the files still hold what it wrote: they may have landed
+// after the purge's own delete.
+func DeleteSignInFiles(ctx context.Context, dir, source string, id int64, keep func() bool) error {
 	return deleteTokens(ctx, dir, source, id, keep)
 }
 
@@ -228,13 +229,11 @@ func DeleteSignInFiles(ctx context.Context, dir, source string, id int64, keep f
 // are deleted under their cross-process token lock, so a refresh in another
 // process cannot write the file back. A non-nil keep is asked first, under
 // that lock: true keeps the files.
-func deleteTokens(ctx context.Context, dir, source string, id int64, keep func() (bool, error)) error {
+func deleteTokens(ctx context.Context, dir, source string, id int64, keep func() bool) error {
 	unless := func(del func() error) func() error {
 		return func() error {
-			if keep != nil {
-				if k, err := keep(); err != nil || k {
-					return err
-				}
+			if keep != nil && keep() {
+				return nil
 			}
 			return del()
 		}

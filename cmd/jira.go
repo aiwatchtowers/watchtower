@@ -607,7 +607,11 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	// is retried on the next daemon start (wireJiraSyncers' lazy fill).
 	client := jira.NewClient(site.ID, jiraCfg, store)
 	jiraConnectOwner(cmd.Context(), cmd.ErrOrStderr(), database, accountID, client)
-	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID, checkedAt); err != nil {
+	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID, checkedAt,
+		func() bool {
+			t, err := store.Load()
+			return err == nil && t != nil && t.AccessToken == token.AccessToken
+		}); err != nil {
 		return jira.CloudResource{}, err
 	}
 	return site, nil

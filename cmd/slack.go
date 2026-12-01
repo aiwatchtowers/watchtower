@@ -177,8 +177,8 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 		}
 		return err
 	}
-	checkedAt, err := refuseLoginDuringPurge(database, "slack", id)
-	if err != nil {
+	// Before the lock wait; checked again under the lock below.
+	if _, err := refuseLoginDuringPurge(database, "slack", id); err != nil {
 		return err
 	}
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
@@ -201,6 +201,15 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 			if err := refuseSlackBuiltinSignIn(database, store, id, clientID); err != nil {
 				return err
 			}
+		}
+		// Right before the first write (#2521): a purge that ran to its end
+		// while this login waited deleted its token before this lock, so
+		// this sign-in revives the account; one that starts after this check
+		// refuses the ok below. A stale login never refuses itself after
+		// overwriting a newer login's token.
+		checkedAt, err := refuseLoginDuringPurge(database, "slack", id)
+		if err != nil {
+			return err
 		}
 		// First of the writes, so a failure leaves the row moved and the
 		// next sign-in tries again; once the row is home, nothing would.
@@ -231,10 +240,10 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 			}
 			return err
 		}
-		// Last, still under the lock: a purge that started since the
-		// refusal above refuses it (#2521). Its token delete may already
-		// have run (it precedes FinishAccountPurge), so the refused login
-		// deletes the file it saved itself.
+		// Last, still under the lock: a purge that started since the check
+		// above refuses it (#2521). Its token delete may already have run
+		// (it precedes FinishAccountPurge), so the refused login deletes the
+		// file it saved — its own, as it has held the lock since.
 		if err := recordLoginOK(database, "slack", id, checkedAt); err != nil {
 			if errors.Is(err, errLoginDuringPurge) {
 				if delErr := store.Delete(); delErr != nil {

@@ -425,7 +425,8 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		return companyCheckResult{}, err
 	}
 	// Refusals of the grant come before anything is stored.
-	if _, _, err := googleCompanyGrantRow(database, grant, accountID); err != nil {
+	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, "")
+	if err != nil {
 		return refusedGrant(err)
 	}
 	domain := googleWorkspaceDomain(grant.result.email)
@@ -437,7 +438,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	if err := storeCompanyCheck(store, database, p); err != nil {
 		return companyCheckResult{}, err
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", accountID)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", accountID, checkedAt)
 	if err != nil {
 		// A late refusal (a purge started since the check above) is a
 		// rejected result too; the company stored above stays (#2521).
@@ -518,7 +519,9 @@ func checkAtlassianCompany(cmd *cobra.Command, cfg *config.Config, database *db.
 		return companyCheckResult{}, err
 	}
 	if id, err = connectCompanyJiraAccount(cmd, cfg, database, target, token, chosen, me, id); err != nil {
-		return companyCheckResult{}, err
+		// A late refusal (a purge started since the row's check) is a
+		// rejected result too; the company stored above stays (#2521).
+		return refusedGrant(err)
 	}
 	if p.forced != nil && (p.forced.Atlassian == nil || p.forced.Atlassian.ClientID != a.ClientID) {
 		if err := database.SetJiraAccountAuthState(id, "error", company.ChangedAppCode); err != nil {

@@ -370,7 +370,7 @@ func connectJiraAPITokenAccount(cmd *cobra.Command, cfg *config.Config, database
 		rollbackNewJiraAccount(cfg, database, accountID)
 		return none, err
 	}
-	if err := finishAPITokenConnect(cmd, cfg, database, accountID, me, ""); err != nil {
+	if err := finishAPITokenConnect(cmd, cfg, database, accountID, me, creds, ""); err != nil {
 		rollbackNewJiraAccount(cfg, database, accountID)
 		return none, err
 	}
@@ -443,7 +443,7 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return none, err
 	}
-	if err := finishAPITokenConnect(cmd, cfg, database, account.ID, me, checkedAt); err != nil {
+	if err := finishAPITokenConnect(cmd, cfg, database, account.ID, me, creds, checkedAt); err != nil {
 		return none, err
 	}
 	return apiTokenResult{AccountID: account.ID, Site: account.SiteURL, Email: apiTokenOwnerEmail(me, creds),
@@ -452,12 +452,18 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 
 // finishAPITokenConnect records the person the token belongs to and marks
 // the account ok (clearing api_token_dead, stamping access_ok_at), then
-// turns the Jira phase on.
-func finishAPITokenConnect(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, me jira.Myself, checkedAt string) error {
+// turns the Jira phase on. creds is the token the login saved and checkedAt
+// its purge check ("" for a new row): a refused ok drops the file only
+// while it still holds creds (#2521).
+func finishAPITokenConnect(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, me jira.Myself, creds jira.APITokenCreds, checkedAt string) error {
 	if err := database.SetJiraAccountOwner(accountID, me.AccountID, me.EmailAddress, me.DisplayName); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not save your Jira identity (/myself): %v\n", err)
 	}
-	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID, checkedAt); err != nil {
+	ours := func() bool {
+		saved, err := jira.NewTokenStore(cfg.WorkspaceDir(), accountID).LoadAPIToken()
+		return err == nil && saved.Token == creds.Token
+	}
+	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID, checkedAt, ours); err != nil {
 		return err
 	}
 	if err := enableJiraPhase(); err != nil {

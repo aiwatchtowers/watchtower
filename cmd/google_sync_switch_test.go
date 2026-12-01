@@ -108,7 +108,7 @@ func TestRecordGoogleConnection_NewGrantTurnsItsSwitchOn(t *testing.T) {
 	id, err := database.CreateGoogleAccount(db.GoogleAccount{})
 	require.NoError(t, err)
 
-	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, "",
+	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, nil, "",
 		googleConnectResult{wantCalendar: true, wantGmail: true, calEnabled: true, gmEnabled: false})
 	require.NoError(t, err)
 
@@ -130,7 +130,7 @@ func TestRecordGoogleConnection_ReconsentTurnsTheSwitchesBackOn(t *testing.T) {
 	id, err := database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true, GmailEnabled: true})
 	require.NoError(t, err)
 
-	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, "",
+	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, nil, "",
 		googleConnectResult{wantCalendar: true, wantGmail: true, calEnabled: true, gmEnabled: true})
 	require.NoError(t, err)
 
@@ -149,7 +149,7 @@ func TestRecordGoogleConnection_ReconsentLeavesAnUngrantedSwitchAlone(t *testing
 	id, err := database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true, GmailEnabled: true})
 	require.NoError(t, err)
 
-	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, "",
+	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, nil, "",
 		googleConnectResult{wantCalendar: true, wantGmail: true, calEnabled: false, gmEnabled: true})
 	require.NoError(t, err)
 
@@ -167,7 +167,7 @@ func TestRecordGoogleConnection_WideningTurnsOnEveryGrantedService(t *testing.T)
 	id, err := database.CreateGoogleAccount(db.GoogleAccount{GmailEnabled: true})
 	require.NoError(t, err)
 
-	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, "",
+	err = recordGoogleConnection(&bytes.Buffer{}, &bytes.Buffer{}, path, cfg, database, id, nil, "",
 		googleConnectResult{wantCalendar: true, wantGmail: true, calEnabled: true, gmEnabled: true})
 	require.NoError(t, err)
 
@@ -188,7 +188,7 @@ func TestRecordGoogleConnection_SwitchWriteFailureWarnsButSucceeds(t *testing.T)
 	require.NoError(t, err)
 
 	var errOut bytes.Buffer
-	err = recordGoogleConnection(&bytes.Buffer{}, &errOut, path, cfg, database, id, "",
+	err = recordGoogleConnection(&bytes.Buffer{}, &errOut, path, cfg, database, id, nil, "",
 		googleConnectResult{wantCalendar: true, calEnabled: true})
 	require.NoError(t, err)
 	assert.Contains(t, errOut.String(), "turning its sync on failed")

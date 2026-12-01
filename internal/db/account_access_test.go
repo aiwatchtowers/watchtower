@@ -327,6 +327,10 @@ func TestSetAccountLoginOK_PurgeSinceCheckRefuses(t *testing.T) {
 				`INSERT INTO account_purges (source, account_id, reason, state, scheduled_at, due_at, started_at, finished_at)
 				 VALUES ('jira', 1, 'revoked', '`+tc.state+`', '2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z', '`+tc.startedAt+`', '`+tc.startedAt+`')`)
 
+			// The pre-write re-check since the first check agrees with the write.
+			if refused, _, err := d.LoginPurgeCheck("jira", 1, checkedAt); err != nil || refused != tc.refused {
+				t.Fatalf("LoginPurgeCheck since the check = %v %v, want %v", refused, err, tc.refused)
+			}
 			err := d.SetAccountLoginOK("jira", 1, checkedAt)
 			got := readAccess(t, d, "jira_accounts", 1)
 			if tc.refused {
@@ -353,7 +357,7 @@ func TestSetAccountLoginOK_PurgeSinceCheckRefuses(t *testing.T) {
 func TestLoginPurgeCheck_ClockAndRunning(t *testing.T) {
 	d := OpenTestDB(t)
 	seedAccessAccounts(t, d)
-	running, at, err := d.LoginPurgeCheck("slack", 1)
+	running, at, err := d.LoginPurgeCheck("slack", 1, "")
 	if err != nil || running {
 		t.Fatalf("LoginPurgeCheck = %v %q %v", running, at, err)
 	}
@@ -366,7 +370,7 @@ func TestLoginPurgeCheck_ClockAndRunning(t *testing.T) {
 	if ok, err := d.StartAccountPurge(scheduleRevokedPurge(t, d, "slack"), time.Now(), false); err != nil || !ok {
 		t.Fatalf("start: %v %v", ok, err)
 	}
-	if running, _, err := d.LoginPurgeCheck("slack", 1); err != nil || !running {
+	if running, _, err := d.LoginPurgeCheck("slack", 1, ""); err != nil || !running {
 		t.Fatalf("LoginPurgeCheck after the start = %v %v, want running", running, err)
 	}
 }

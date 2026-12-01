@@ -65,21 +65,31 @@ var authStateExtraSet = map[string]string{
 // running, or one started at or after the login's check.
 var ErrLoginDuringPurge = errors.New("the account's purge is running or ran since the login's check")
 
-// LoginPurgeCheck is a login's purge check: whether the account's purge is
-// running, and the database's clock at the check (RFC 3339 UTC, second
-// precision, as account_purges.started_at), for SetAccountLoginOK.
-func (db *DB) LoginPurgeCheck(source string, accountID int64) (running bool, checkedAt string, err error) {
-	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_purges
-		WHERE source = ? AND account_id = ? AND state = 'running'), `+nowSQL, source, accountID).Scan(&running, &checkedAt); err != nil {
+// loginPurgeBlocksSQL matches the account_purges rows that refuse a login
+// (?3 = account id, ?4 = source, ?5 = the login's first check, "" for none):
+// a running purge, or one done or failed that started at or after ?5 (a
+// same-second tie refuses). started_at and the check are both nowSQL text.
+const loginPurgeBlocksSQL = `SELECT 1 FROM account_purges WHERE source = ?4 AND account_id = ?3
+	AND (state = 'running' OR (?5 != '' AND state IN ('done', 'failed') AND started_at >= ?5))`
+
+// LoginPurgeCheck is a login's purge check: whether a purge refuses it —
+// running, or (since not "") started at or after since, this login's
+// earlier check — and the database's clock at the check (RFC 3339 UTC,
+// second precision, as account_purges.started_at), for SetAccountLoginOK.
+func (db *DB) LoginPurgeCheck(source string, accountID int64, since string) (refused bool, checkedAt string, err error) {
+	// ?1 and ?2 are unused here: loginPurgeBlocksSQL shares
+	// SetAccountLoginOK's numbering.
+	if err := db.QueryRow(`SELECT EXISTS(`+loginPurgeBlocksSQL+`), `+nowSQL,
+		nil, nil, accountID, source, since).Scan(&refused, &checkedAt); err != nil {
 		return false, "", fmt.Errorf("reading %s account %d purge: %w", source, accountID, err)
 	}
-	return running, checkedAt, nil
+	return refused, checkedAt, nil
 }
 
 // SetAccountLoginOK is a login's Set*AccountAuthState(id, "ok", "") that, in
 // the same statement, also requires no purge of the account that is running
-// or started at or after checkedAt — the login's LoginPurgeCheck (a tie
-// refuses); "" (a new row, no check before) asks only for none running
+// or started at or after checkedAt — the login's first LoginPurgeCheck (a
+// tie refuses); "" (a new row, no check before) asks only for none running
 // (PURGE-02, #2521). SQLite serialises it with StartAccountPurge: when the
 // start ran first this write is refused with ErrLoginDuringPurge, also when
 // that purge already finished; when this ran first, its access_ok_at (and
@@ -94,9 +104,7 @@ func (db *DB) SetAccountLoginOK(source string, id int64, checkedAt string) error
 		return err
 	}
 	res, err := db.Exec(`UPDATE `+table+` SET `+authStateSetSQL+authStateExtraSet[source]+authStateWhereSQL+`
-		AND NOT EXISTS (SELECT 1 FROM account_purges WHERE source = ?4 AND account_id = ?3
-			AND (state = 'running' OR (?5 != '' AND state IN ('done', 'failed') AND started_at >= ?5)))`,
-		"ok", "", id, source, checkedAt)
+		AND NOT EXISTS (`+loginPurgeBlocksSQL+`)`, "ok", "", id, source, checkedAt)
 	if err != nil {
 		return fmt.Errorf("setting %s account %d ok: %w", source, id, err)
 	}
@@ -113,19 +121,6 @@ func (db *DB) SetAccountLoginOK(source string, id int64, checkedAt string) error
 		return fmt.Errorf("setting %s account %d ok: %w", source, id, ErrLoginDuringPurge)
 	}
 	return fmt.Errorf("setting auth state: no %s row %d", table, id)
-}
-
-// AccountAccessOKAt is the account's access_ok_at ("" when never stamped).
-func (db *DB) AccountAccessOKAt(source string, id int64) (string, error) {
-	table, err := accountTable(source)
-	if err != nil {
-		return "", err
-	}
-	var at string
-	if err := db.QueryRow(`SELECT access_ok_at FROM `+table+` WHERE id = ?`, id).Scan(&at); err != nil {
-		return "", fmt.Errorf("reading %s account %d access: %w", source, id, err)
-	}
-	return at, nil
 }
 
 // setAccountAuthState runs one auth-state UPDATE on table. extraSet is a

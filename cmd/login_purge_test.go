@@ -205,53 +205,112 @@ func rowStatus(t *testing.T, database *db.DB, table string, id int64) string {
 	return status
 }
 
-// The purge reaches its token delete before the Slack login takes the token
-// lock, then finishes after the login (purge.Run deletes the files before
-// FinishAccountPurge): the login saves its token, its ok is refused, and it
-// deletes that token itself under the lock — none is left once the purge
-// finishes (#2521).
-func TestSlackLoginPurgeDeletesBeforeLogin_NoTokenLeft(t *testing.T) {
+// backdatePurge moves the account's newest purge to an earlier hour, as if
+// it ran well before what comes next.
+func backdatePurge(t *testing.T, database *db.DB, source string, id int64) {
+	t.Helper()
+	_, err := database.Exec(`UPDATE account_purges SET started_at = '2026-01-01T00:00:00Z', finished_at = '2026-01-01T00:00:01Z'
+		WHERE id = (SELECT max(id) FROM account_purges WHERE source = ? AND account_id = ?)`, source, id)
+	require.NoError(t, err)
+}
+
+// slackLoginEnv is an existing Slack row and the stubbed identity for
+// connectSlackAccount.
+func slackLoginEnv(t *testing.T) (*config.Config, *db.DB, int64) {
+	t.Helper()
 	stubSlackIdentityServer(t, "U0OWNER", "T0TEAM", "Acme Corp", "acme")
 	t.Setenv("HOME", t.TempDir())
-	cfg := &config.Config{ActiveWorkspace: "test"}
 	database := db.OpenTestDB(t)
 	id, err := database.CreateSlackAccount(db.SlackAccount{})
 	require.NoError(t, err)
+	return &config.Config{ActiveWorkspace: "test"}, database, id
+}
+
+// The purge reaches its token delete before the Slack login takes the token
+// lock (purge.Run deletes the files before FinishAccountPurge): the login's
+// check under the lock sees it running and writes nothing, so no token is
+// left once the purge finishes (#2521).
+func TestSlackLoginPurgeDeletesBeforeLogin_NoTokenLeft(t *testing.T) {
+	cfg, database, id := slackLoginEnv(t)
 	onLoginPurgeCheck(t, "slack", id, 1, func() {
 		startRunningPurge(t, database, "slack", id)
 		require.NoError(t, purge.DeleteSignInFiles(context.Background(), cfg.WorkspaceDir(), "slack", id, nil))
 	})
 
-	_, err = connectSlackAccount(context.Background(), cfg, database, id,
+	_, err := connectSlackAccount(context.Background(), cfg, database, id,
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, false, "", &bytes.Buffer{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
 	assert.Empty(t, accessOKAt(t, database, "slack_accounts", id), "no access stamped")
 	p := openPurge(t, database, "slack", id)
-	assert.Equal(t, "running", p.State)
-
 	_, err = database.FinishAccountPurge(p.ID, "slack", id)
 	require.NoError(t, err)
 	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "no token left")
 	assert.Equal(t, "purged", rowStatus(t, database, "slack_accounts", id))
 }
 
-// A purge that starts and finishes inside the Slack login's window: the row
-// is no longer running at the ok, but it started after the check, so the
-// login is refused — not a revival without data — and drops its token.
-func TestSlackLoginPurgeRunsToDoneAfterCheck_Refused(t *testing.T) {
-	stubSlackIdentityServer(t, "U0OWNER", "T0TEAM", "Acme Corp", "acme")
-	t.Setenv("HOME", t.TempDir())
-	cfg := &config.Config{ActiveWorkspace: "test"}
-	database := db.OpenTestDB(t)
-	id, err := database.CreateSlackAccount(db.SlackAccount{})
-	require.NoError(t, err)
-	onLoginPurgeCheck(t, "slack", id, 1, func() { startAndFinishPurge(t, database, cfg.WorkspaceDir(), "slack", id) })
+// A purge that starts after the Slack login's check under the token lock:
+// its ok is refused and the login deletes the token it saved under that
+// lock; the purge then finishes and the account ends purged with no token.
+func TestSlackLoginPurgeStartsAfterLockedCheck_Refused(t *testing.T) {
+	cfg, database, id := slackLoginEnv(t)
+	onLoginPurgeCheck(t, "slack", id, 2, func() { startRunningPurge(t, database, "slack", id) })
 
-	_, err = connectSlackAccount(context.Background(), cfg, database, id,
+	_, err := connectSlackAccount(context.Background(), cfg, database, id,
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, false, "", &bytes.Buffer{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "no token left")
-	assert.Equal(t, "purged", rowStatus(t, database, "slack_accounts", id), "not revived")
+	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the login dropped its token")
+	assert.Empty(t, accessOKAt(t, database, "slack_accounts", id), "no access stamped")
+
+	done, err := purge.Run(context.Background(), database, cfg.WorkspaceDir(), openPurge(t, database, "slack", id),
+		purge.Rules(true, func(string) bool { return true }), time.Hour)
+	require.NoError(t, err)
+	require.True(t, done)
+	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists())
+	assert.Equal(t, "purged", rowStatus(t, database, "slack_accounts", id))
+}
+
+// A purge that ran to its end while the Slack login waited for the token
+// lock deleted the token before the login's locked check: the login is a
+// Re-login after a purge and revives the account with its new token.
+func TestSlackLoginPurgeFinishedBeforeLockedCheck_Revives(t *testing.T) {
+	cfg, database, id := slackLoginEnv(t)
+	onLoginPurgeCheck(t, "slack", id, 1, func() {
+		startAndFinishPurge(t, database, cfg.WorkspaceDir(), "slack", id)
+		backdatePurge(t, database, "slack", id)
+	})
+
+	_, err := connectSlackAccount(context.Background(), cfg, database, id,
+		&auth.OAuthResult{AccessToken: "xoxp-new"}, false, "", &bytes.Buffer{})
+	require.NoError(t, err)
+	tok, err := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Load()
+	require.NoError(t, err)
+	require.NotNil(t, tok)
+	assert.Equal(t, "xoxp-new", tok.AccessToken)
+	assert.Equal(t, "ok", rowStatus(t, database, "slack_accounts", id))
+}
+
+// A stale Slack login (checked early, then waited) while a purge ran and a
+// newer login revived the account: the stale one checks again under the
+// lock, so it overwrites as a plain later login and succeeds — it never
+// refuses itself after overwriting the newer token and then deletes it.
+func TestSlackLoginStaleAfterNewerRevival_Succeeds(t *testing.T) {
+	cfg, database, id := slackLoginEnv(t)
+	onLoginPurgeCheck(t, "slack", id, 1, func() {
+		startAndFinishPurge(t, database, cfg.WorkspaceDir(), "slack", id)
+		backdatePurge(t, database, "slack", id)
+		_, err := connectSlackAccount(context.Background(), cfg, database, id,
+			&auth.OAuthResult{AccessToken: "xoxp-newer"}, false, "", &bytes.Buffer{})
+		require.NoError(t, err)
+	})
+
+	_, err := connectSlackAccount(context.Background(), cfg, database, id,
+		&auth.OAuthResult{AccessToken: "xoxp-stale"}, false, "", &bytes.Buffer{})
+	require.NoError(t, err)
+	tok, err := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Load()
+	require.NoError(t, err)
+	require.NotNil(t, tok, "a token is left")
+	assert.Equal(t, "xoxp-stale", tok.AccessToken)
+	assert.Equal(t, "ok", rowStatus(t, database, "slack_accounts", id))
 }
 
 // The connect flow (PKCE connect, `slack add` restore, company chain) checks
@@ -368,6 +427,9 @@ func TestGoogleLoginPurgeRunsToDoneAfterCheck_RefusedAndFilesDropped(t *testing.
 	require.ErrorIs(t, err, errLoginDuringPurge)
 	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
 	assert.Equal(t, "purged", rowStatus(t, h.database, "google_accounts", id), "not revived")
+	acct, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.False(t, acct.GmailEnabled || acct.CalendarEnabled, "the connection is not written over the purged row")
 }
 
 // `google add --client-id … --json`: a purge that starts after the grant's
@@ -402,10 +464,54 @@ func TestCompanyCheckGoogle_LatePurgeRefusalIsAResult(t *testing.T) {
 	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
 }
 
-// A refused ok keeps the sign-in files when the account's access was
-// confirmed after this login's check: another login succeeded since, and
-// the files may be its.
-func TestRecordLoginOKOrDropFiles_KeepsFilesOfALaterLogin(t *testing.T) {
+// `google add --client-id … --json`: a purge that starts and finishes after
+// the preflight's check is held against the grant's second check (since the
+// first), which refuses before anything is written: a rejected result, the
+// purged row untouched, no token.
+func TestGoogleAddClientIDJSON_PurgeDoneSincePreflightRefusedBeforeWrites(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "bob@example.org", GmailEnabled: true, CalendarEnabled: true})
+	require.NoError(t, err)
+	onLoginPurgeCheck(t, "google", id, 1, func() { startAndFinishPurge(t, h.database, h.cfg.WorkspaceDir(), "google", id) })
+
+	res, err := ownGoogleJSONResult(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "purge_running", res.Code)
+	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "no token written")
+	acct, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, "purged", acct.Status)
+	assert.False(t, acct.GmailEnabled || acct.CalendarEnabled)
+	assert.Empty(t, acct.CompanySlug, "not re-tied")
+}
+
+// `company check atlassian`: a purge that starts after the row's check
+// refuses the ok inside connectJiraAccount; the check answers rejected /
+// purge_running instead of failing without its result line.
+func TestCompanyCheckAtlassian_LatePurgeRefusalIsAResult(t *testing.T) {
+	h := newJiraAddHarness(t, nil)
+	stubJiraMyself(t, "557058:aaaa")
+	ws := h.cfg.WorkspaceDir()
+	id, err := h.database.CreateJiraAccount(db.JiraAccount{CloudID: "cloud-acme", SiteURL: "https://acme.atlassian.net"})
+	require.NoError(t, err)
+	require.NoError(t, h.database.SetJiraAccountOwner(id, "557058:aaaa", "", ""))
+	onLoginPurgeCheck(t, "jira", id, 2, func() { startRunningPurge(t, h.database, "jira", id) })
+	plain := checkAtlassianBlock()
+	plain.Confluence = false
+
+	res := runSignInCheck(t, h.cfg, h.database, "atlassian", companyCheckInput{Company: "Acme", Atlassian: plain}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result, res.Message)
+	assert.Equal(t, "purge_running", res.Code)
+	assert.False(t, jira.NewTokenStore(ws, id).Exists(), "the refused login dropped its token")
+}
+
+// A refused login deletes a sign-in file only while it still holds what
+// this login wrote: another login's file stays (#2521).
+func TestRecordLoginOKOrDropFiles_ComparesBeforeDeleting(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "test"}
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
@@ -415,14 +521,18 @@ func TestRecordLoginOKOrDropFiles_KeepsFilesOfALaterLogin(t *testing.T) {
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), id)
 	require.NoError(t, store.Save(&jira.OAuthToken{AccessToken: "theirs"}))
 	startRunningPurge(t, database, "jira", id)
-	_, err = database.Exec(`UPDATE jira_accounts SET access_ok_at = '2026-06-01T00:00:01Z' WHERE id = ?`, id)
-	require.NoError(t, err)
+	is := func(access string) func() bool {
+		return func() bool {
+			tok, err := store.Load()
+			return err == nil && tok != nil && tok.AccessToken == access
+		}
+	}
 
-	err = recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "jira", id, "2026-06-01T00:00:00Z")
+	err = recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "jira", id, "", is("mine"))
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.True(t, store.Exists(), "a later login's token stays")
+	assert.True(t, store.Exists(), "another login's token stays")
 
-	err = recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "jira", id, "2026-06-01T00:00:01Z")
+	err = recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "jira", id, "", is("theirs"))
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, store.Exists(), "no access after this check: the files go")
+	assert.False(t, store.Exists(), "this login's own token goes")
 }

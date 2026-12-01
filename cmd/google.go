@@ -286,7 +286,8 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if accountID, err = googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, accountID, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
-	if _, _, err := googleCompanyGrantRow(database, grant, accountID); err != nil {
+	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, "")
+	if err != nil {
 		if res, rerr := refusedGrant(err); asJSON && rerr == nil {
 			return writeCompanyResult(cmd, res, nil)
 		}
@@ -300,7 +301,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return fmt.Errorf("saving your own Google project: %w", err)
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, checkedAt)
 	if err != nil {
 		// A late refusal (a purge started since the check above) is the
 		// same result line; the bundle saved above stays (#2521).
@@ -675,7 +676,7 @@ func connectGoogleAccount(cmd *cobra.Command, cfg *config.Config, database *db.D
 	}
 
 	calEnabled, gmEnabled, email := resolveGoogleConnectionResult(cmd.Context(), googleCfg, token, wantCalendar, wantGmail)
-	return recordGoogleConnection(out, cmd.ErrOrStderr(), flagConfig, cfg, database, accountID, checkedAt,
+	return recordGoogleConnection(out, cmd.ErrOrStderr(), flagConfig, cfg, database, accountID, token, checkedAt,
 		googleConnectResult{wantCalendar: wantCalendar, wantGmail: wantGmail, calEnabled: calEnabled, gmEnabled: gmEnabled, email: email})
 }
 
@@ -701,7 +702,7 @@ func addGoogleAccountForCompany(cmd *cobra.Command, cfg *config.Config, database
 	if err != nil {
 		return err
 	}
-	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID)
+	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, "")
 	return err
 }
 
@@ -741,10 +742,12 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 
 // recordGoogleCompanyGrant lands grant on the row of the same Google user
 // (accountID when not 0, see googleCompanyGrantRow; re-tied to slug) or on
-// a new row tied to slug, and returns the row.
-func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID int64) (int64, error) {
+// a new row tied to slug, and returns the row. since is the caller's
+// earlier purge check of the row ("" for none): the row's check and ok write
+// hold every purge that started since then against this login (#2521).
+func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID int64, since string) (int64, error) {
 	r := grant.result
-	id, checkedAt, err := googleCompanyGrantRow(database, grant, accountID)
+	id, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
 	if err != nil {
 		return 0, err
 	}
@@ -766,7 +769,7 @@ func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Google account %d (%s) now signs in through %s's app.\n", id, r.email, slug)
 	}
-	return id, recordGoogleConnection(cmd.OutOrStdout(), cmd.ErrOrStderr(), flagConfig, cfg, database, id, checkedAt, r)
+	return id, recordGoogleConnection(cmd.OutOrStdout(), cmd.ErrOrStderr(), flagConfig, cfg, database, id, grant.token, checkedAt, r)
 }
 
 // errGrantTooNarrow is a grant that lacks a service the row it replaces
@@ -802,8 +805,10 @@ var errGrantAccountExists = errors.New("another account already holds this Googl
 // a new row. A grant that cannot replace that row's (it lacks a service the
 // row syncs — errGrantTooNarrow — or the row's purge is running) is refused.
 // checkedAt is the purge check's clock for the row's ok write ("" for a new
-// row). It writes nothing.
-func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID int64) (id int64, checkedAt string, err error) {
+// row); since is this login's earlier check ("" for none), which the check
+// then also holds a finished purge against and returns as checkedAt
+// (refuseLoginDuringPurgeSince). It writes nothing.
+func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID int64, since string) (id int64, checkedAt string, err error) {
 	r := grant.result
 	if accountID == 0 && r.email == "" {
 		return 0, "", nil
@@ -833,7 +838,7 @@ func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID 
 	if err := googleGrantCoversRow(database, id, r.calEnabled, r.gmEnabled); err != nil {
 		return 0, "", err
 	}
-	if checkedAt, err = refuseLoginDuringPurge(database, "google", id); err != nil {
+	if checkedAt, err = refuseLoginDuringPurgeSince(database, "google", id, since); err != nil {
 		return 0, "", err
 	}
 	return id, checkedAt, nil
@@ -964,17 +969,23 @@ type googleConnectResult struct {
 // owner turned off in Settings comes back on (owner decision 2026-10-14).
 // The account is connected once the row is written, so a failed switch write
 // is a warning, not a failed connect (the Calendar tab offers Turn On
-// Calendar Sync). checkedAt is the login's purge check ("" for a new row):
-// a purge running or started since refuses the ok with errLoginDuringPurge
-// and drops the saved token files (#2521).
-func recordGoogleConnection(out, errOut io.Writer, configPath string, cfg *config.Config, database *db.DB, accountID int64, checkedAt string, r googleConnectResult) error {
-	if err := database.UpdateGoogleAccountConnection(accountID, r.email, r.calEnabled, r.gmEnabled); err != nil {
-		return fmt.Errorf("recording connection: %w", err)
-	}
+// Calendar Sync). checkedAt is the login's first purge check ("" for a new
+// row): a purge running or started since refuses the ok with
+// errLoginDuringPurge before the connection is written — the row stays as
+// the purge left it — and drops the token files while they still hold token
+// (#2521).
+func recordGoogleConnection(out, errOut io.Writer, configPath string, cfg *config.Config, database *db.DB, accountID int64, token *calendar.OAuthToken, checkedAt string, r googleConnectResult) error {
 	// A login always clears a Re-login mark; a check relies on it to clear
 	// its own Replace mark.
-	if err := recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "google", accountID, checkedAt); err != nil {
+	ours := func() bool {
+		t, err := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), accountID).Load()
+		return err == nil && t != nil && token != nil && t.AccessToken == token.AccessToken
+	}
+	if err := recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "google", accountID, checkedAt, ours); err != nil {
 		return err
+	}
+	if err := database.UpdateGoogleAccountConnection(accountID, r.email, r.calEnabled, r.gmEnabled); err != nil {
+		return fmt.Errorf("recording connection: %w", err)
 	}
 
 	printGoogleConnectionResult(out, r.wantCalendar, r.wantGmail, r.calEnabled, r.gmEnabled, accountID)
