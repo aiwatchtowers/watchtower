@@ -6,18 +6,25 @@ import WatchtowerDesign
 /// "Sending…" instead of its actions.
 public struct QueuedMessagesView: View {
     let messages: [ChatQueuedMessage]
+    let caption: String
     let onEdit: (UUID) -> Void
     let onRemove: (UUID) -> Void
 
-    public init(messages: [ChatQueuedMessage], onEdit: @escaping (UUID) -> Void, onRemove: @escaping (UUID) -> Void) {
+    public init(
+        messages: [ChatQueuedMessage],
+        caption: String,
+        onEdit: @escaping (UUID) -> Void,
+        onRemove: @escaping (UUID) -> Void
+    ) {
         self.messages = messages
+        self.caption = caption
         self.onEdit = onEdit
         self.onRemove = onRemove
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
-            Text(ChatComposerModel.queuedCaption)
+            Text(caption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(messages) { message in

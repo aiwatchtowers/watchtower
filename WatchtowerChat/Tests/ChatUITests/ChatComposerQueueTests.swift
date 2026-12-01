@@ -470,26 +470,71 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 1)
     }
 
-    func testGoneOrUnreachableOrScreenGonePutsTheQueueBack() async {
+    func testGoneChatPutsTheQueueBackWithItsLine() async {
+        startTurn()
+        await queue("B")
+        conversation.store.apply(.gone)
+        XCTAssertEqual(composer.draft, "B")
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertEqual(composer.line, ChatComposerModel.queueGoneLine)
+    }
+
+    /// Out of reach, the queue waits (its caption says so) and goes once the chat is back and the turn ended.
+    func testUnreachableChatKeepsTheQueueWaitingUntilItIsBack() async {
         startTurn()
         await queue("A")
         conversation.reachability = .unavailable
-        XCTAssertEqual(composer.draft, "A", "unreachable")
-        XCTAssertTrue(composer.queued.isEmpty)
-
+        XCTAssertEqual(composer.queued.count, 1)
+        XCTAssertEqual(composer.draft, "")
+        XCTAssertEqual(composer.queueCaption, ChatComposerModel.queuedOfflineCaption)
+        endTurn()
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty, "nothing goes while the chat is out of reach")
+        client.respond { _ in Self.started(6) }
         conversation.reachability = .connected
-        composer.draft = ""
-        await queue("B")
-        conversation.store.apply(.gone)
-        XCTAssertEqual(composer.draft, "B", "gone")
+        XCTAssertEqual(composer.queueCaption, ChatComposerModel.queuedCaption)
+        await until(composer.queued.isEmpty, "sent once back")
+    }
 
-        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [Self.owner])))
+    /// The screen stops its subscriptions (a cover over it, the app in the background): the queue waits, and the
+    /// next feed after the screen starts again sends it.
+    func testScreenStopPausesTheQueue() async {
         startTurn()
-        composer.draft = ""
         await queue("C")
         conversation.stop()
-        XCTAssertEqual(composer.draft, "C", "the screen went away")
+        XCTAssertEqual(composer.queued.count, 1)
+        XCTAssertEqual(composer.draft, "")
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await until(composer.queued.isEmpty, "sent")
+    }
+
+    /// Another device starts a turn between the end and the queued send: the queue waits for that turn too.
+    func testAnotherDevicesTurnBetweenTheEndAndTheSendIsWaitedFor() async {
+        startTurn()
+        await queue("Next")
+        endTurn()
+        startTurn(6, owner: "phone")
+        await settle()
         XCTAssertTrue(turnRequests().isEmpty)
+        XCTAssertEqual(composer.queued.count, 1)
+        XCTAssertNil(composer.line)
+        client.respond { _ in Self.started(8) }
+        endTurn(6)
+        await until(composer.queued.isEmpty, "sent after the other turn")
+    }
+
+    func testHoldDelaysTheQueuedSendUntilItClears() async {
+        startTurn()
+        await queue("Next")
+        composer.hold = "Waiting for your Mac"
+        endTurn()
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty)
+        XCTAssertEqual(composer.queued.count, 1)
+        client.respond { _ in Self.started(6) }
+        composer.hold = nil
+        await until(composer.queued.isEmpty, "sent once the hold cleared")
     }
 
     // MARK: - Remove and edit

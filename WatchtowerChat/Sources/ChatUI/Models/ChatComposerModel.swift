@@ -58,6 +58,8 @@ public final class ChatComposerModel {
     public static let attachUnreachableLine = "Couldn't reach Watchtower to attach it."
     /// The caption over the queued messages.
     public static let queuedCaption = "Queued · sends when the answer ends"
+    /// The caption while the chat cannot be reached: the queue waits for it.
+    public static let queuedOfflineCaption = "Queued · sends when Watchtower is back"
     public static let queuedSendingCaption = "Sending…"
     public static let editQueuedLabel = "Edit"
     public static let removeQueuedLabel = "Remove"
@@ -65,6 +67,8 @@ public final class ChatComposerModel {
     public static let queuedFilesPreview = "Attached files"
     /// The turn did not end with a complete reply (or the chat went away): the queued messages are back in the field.
     public static let queueReturnedLine = "The answer didn't finish, so your queued messages are back in the field."
+    /// The chat was deleted elsewhere: the queued messages are back in the field.
+    public static let queueGoneLine = "This chat was deleted, so your queued messages are back in the field."
 
     public let conversation: ChatConversationModel
     public var draft = "" {
@@ -98,7 +102,10 @@ public final class ChatComposerModel {
     public var newChatChoices: ChatNewChatChoices?
     /// Why the shell holds sending (for example a send that waits for the hub after a relaunch): Send is off and the
     /// line says so. Nil lets the composer send.
-    public var hold: String?
+    public var hold: String? {
+        // A queued message held back by the shell goes once the hold clears.
+        didSet { if hold == nil, oldValue != nil { checkQueue() } }
+    }
     /// The shell holds files of its own that go with the next send (the phone's staged pills, uploaded by its client):
     /// a saved chat may then send them with no text, as it may its own `attachments`.
     public var hasShellAttachments = false
@@ -123,15 +130,16 @@ public final class ChatComposerModel {
     /// The shell left this chat (`leave()`): the field is its kept draft, and nothing more is queued or sent.
     @ObservationIgnored private(set) var hasLeft = false
 
-    /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the first reply
-    /// newer than `after` (a turn whose reply row is not in the feed yet).
+    /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the newest reply
+    /// after `after` (a turn whose reply row is not in the feed yet).
     private struct ReplyWait {
         let replyID: Int64?
         let after: Int64
 
+        /// The awaited reply; one no longer loaded (a page that dropped it) reads as the newest reply after it.
         func reply(in messages: [ChatFeed.Message]) -> ChatFeed.Message? {
-            if let replyID { return messages.first { $0.id == replyID } }
-            return messages.last { $0.role == "assistant" && $0.id > after }
+            if let replyID, let reply = messages.first(where: { $0.id == replyID }) { return reply }
+            return messages.last { $0.role == "assistant" && $0.id > (replyID ?? after) }
         }
     }
 
@@ -172,6 +180,11 @@ public final class ChatComposerModel {
         return sendText != nil || (files && conversation.conversationID != nil)
     }
 
+    /// The caption over the queued messages: they wait for the answer's end, or for the chat to be reachable.
+    public var queueCaption: String {
+        conversation.reachability == .connected ? Self.queuedCaption : Self.queuedOfflineCaption
+    }
+
     /// Send now queues the message behind the running turn: a saved chat whose turn runs, not an edit (an edit waits
     /// for the turn, as before).
     public var queuesSend: Bool {
@@ -208,7 +221,10 @@ public final class ChatComposerModel {
             return false
         }
         isSending = true
-        defer { isSending = false }
+        defer {
+            isSending = false
+            checkQueue()
+        }
         let importRefusal = await waitForImports()
         let sentDraft = draft
         let content = currentContent()
@@ -328,15 +344,16 @@ public final class ChatComposerModel {
         case .ownerStopped:
             stops += 1
             returnQueueToField()
-        case .interrupted:
-            interruptQueue()
+        case .reachabilityChanged:
+            checkQueue()
         }
     }
 
-    private func interruptQueue() {
+    /// Puts the waiting messages back in the field with the line saying why.
+    private func returnQueue(line: String) {
         guard queued.contains(where: { !$0.isSending }) else { return }
         returnQueueToField()
-        notice = Self.queueReturnedLine
+        notice = line
     }
 
     /// Reads the queue's state as it is now and acts on it (level-triggered: called on every feed change and once
@@ -344,15 +361,16 @@ public final class ChatComposerModel {
     /// a failed or stopped reply, or a gone chat, puts the queue back in the field.
     private func checkQueue() {
         guard !hasLeft, let head = queued.first, !head.isSending else { return }
-        if conversation.isGone { return interruptQueue() }
-        guard !conversation.isTurnRunning else { return }
+        if conversation.isGone { return returnQueue(line: Self.queueGoneLine) }
+        // Out of reach, another device's new turn, the shell's hold, a send of this composer on its way: wait — each
+        // of them looks again when it clears (reachability, the feed, `hold`, the send's end).
+        guard conversation.reachability == .connected, !conversation.isTurnRunning, hold == nil, !isSending,
+              conversation.conversationID != nil else { return }
         if let awaited {
             guard let reply = awaited.reply(in: conversation.messages),
                   reply.status != ChatMessageStatus.pending else { return }
-            guard reply.status == ChatMessageStatus.complete else { return interruptQueue() }
+            guard reply.status == ChatMessageStatus.complete else { return returnQueue(line: Self.queueReturnedLine) }
         }
-        guard conversation.reachability == .connected, !isSending, hold == nil,
-              conversation.conversationID != nil else { return interruptQueue() }
         queued[0].isSending = true
         Task { await sendHead() }
     }
@@ -362,6 +380,11 @@ public final class ChatComposerModel {
     /// queue goes back to the field.
     private func sendHead() async {
         guard let head = queued.first, head.isSending, let conversationID = conversation.conversationID else { return }
+        // Something changed between the check and this task (another device started a turn): wait for it.
+        guard !conversation.isTurnRunning, conversation.reachability == .connected, hold == nil, !isSending else {
+            queued[0].isSending = false
+            return
+        }
         isSending = true
         let after = conversation.messages.last { $0.role == "assistant" }?.id ?? 0
         let clientKey = head.clientKey ?? UUID().uuidString

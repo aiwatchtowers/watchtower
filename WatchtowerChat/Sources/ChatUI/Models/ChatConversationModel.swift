@@ -25,14 +25,11 @@ public final class ChatConversationModel {
         didSet { watchTurn() }
     }
     /// Set by the client's reachability stream; tests and the shell may set it too. Back to `.connected`, a send
-    /// whose answer was lost goes again with the same key; away from it, the composer's queue goes back to the field.
+    /// whose answer was lost goes again with the same key, and the composer's queue looks again.
     public var reachability: ChatReachability = .connected {
         didSet {
-            if reachability == .connected {
-                resumeWaiters(.reconnected)
-            } else if oldValue == .connected {
-                onQueueSignal?(.interrupted)
-            }
+            if reachability == .connected { resumeWaiters(.reconnected) }
+            if reachability != oldValue { onQueueSignal?(.reachabilityChanged) }
         }
     }
     public var isGone: Bool { store.isGone }
@@ -59,8 +56,8 @@ public final class ChatConversationModel {
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<ReconnectOutcome, Never>] = [:]
     @ObservationIgnored private let clock: any ChatUIClock
     @ObservationIgnored private var running = false
-    /// What the composer's queue hears (`ChatComposerModel` sets it): every feed change, the owner's Stop, or the chat
-    /// going out of reach.
+    /// What the composer's queue hears (`ChatComposerModel` sets it): every feed change, the owner's Stop, and the
+    /// chat's reachability.
     @ObservationIgnored var onQueueSignal: ((QueueSignal) -> Void)?
 
     /// What the composer's queue (#2065 follow-up: send while the assistant answers) re-checks on.
@@ -70,8 +67,8 @@ public final class ChatConversationModel {
         case feedChanged
         /// The owner pressed Stop (or Esc) here: the queue goes back to the field, no line.
         case ownerStopped
-        /// The chat is out of reach or the screen went away: the queue goes back to the field with a line.
-        case interrupted
+        /// The chat went out of reach or came back: the queue waits while it is away and looks again once back.
+        case reachabilityChanged
     }
 
     /// `clock` times how long a send waits for a lost connection to come back (tests inject one).
@@ -150,8 +147,8 @@ public final class ChatConversationModel {
         subscribeFeed()
     }
 
-    /// Ends the subscriptions (the screen went away); a send waiting to resend gives up, and the composer's queue
-    /// goes back to the field.
+    /// Ends the subscriptions (the screen went away); a send waiting to resend gives up. The composer's queue only
+    /// pauses: a shell that leaves the chat calls `ChatComposerModel.leave()`.
     public func stop() {
         running = false
         feedTask?.cancel()
@@ -159,7 +156,6 @@ public final class ChatConversationModel {
         feedTask = nil
         reachabilityTask = nil
         resumeWaiters(.stopped)
-        onQueueSignal?(.interrupted)
     }
 
     /// Hears every change of the feed (the subscription's and any other `store.apply`): the composer's queue reads
