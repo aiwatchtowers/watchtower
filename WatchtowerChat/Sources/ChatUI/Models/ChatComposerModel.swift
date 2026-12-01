@@ -425,30 +425,58 @@ public final class ChatComposerModel {
         // of them looks again when it clears (reachability, the feed, `hold`, the send's end).
         guard conversation.reachability == .connected, !conversation.isTurnRunning, hold == nil, !isSending,
               conversation.conversationID != nil else { return }
-        if let awaited {
-            // With the lease gone the reply's status is final: the engine writes it and releases the lease in one
-            // transaction, and sends the reply's upsert before the lease-clearing update (and a turn's lease before
-            // its live reply). `partial` is a stop for a reply seen running (under a lease, or named by this
-            // composer's applied echo) or read whole with the feed; another device's reply whose start and stop came
-            // in one batch is never seen running, and the queue waits (a v1 limit).
-            guard let reply = awaited.reply(in: conversation.messages) else {
-                // Not in the feed yet (its echo came first): wait. Gone after it was here: it will not end here.
-                if awaited.seen { returnQueue(line: Self.queueReturnedLine) }
-                return
-            }
-            switch reply.status {
-            case ChatMessageStatus.complete:
-                break
-            case ChatMessageStatus.error:
-                return returnQueue(line: Self.queueReturnedLine)
-            default:
-                let seenRunning = reply.id <= leasedReply ?? 0 || (awaited.own && reply.id == awaited.replyID)
-                guard seenRunning || conversation.store.lastWasSnapshot else { return }
-                return returnQueue(line: Self.queueReturnedLine)
-            }
+        switch awaitedEnd() {
+        case .complete: break
+        case .failed: return returnQueue(line: Self.queueReturnedLine)
+        case .waiting: return
         }
         queued[0].isSending = true
         Task { await sendHead() }
+    }
+
+    /// What `checkQueue` read, read again as the scheduled head is about to go: something changed meanwhile (another
+    /// device started a turn: the head waits; a later turn ended badly: the queue comes back) and it does not go.
+    private func headStillGoes() -> Bool {
+        guard !conversation.isTurnRunning, conversation.reachability == .connected, hold == nil, !isSending else {
+            queued[0].isSending = false
+            return false
+        }
+        switch awaitedEnd() {
+        case .complete:
+            return true
+        case .failed:
+            queued[0].isSending = false
+            returnQueue(line: Self.queueReturnedLine)
+            return false
+        case .waiting:
+            queued[0].isSending = false
+            return false
+        }
+    }
+
+    /// How the turn the queue waits for has ended, read from the feed as it is now (no turn runs).
+    private enum AwaitedEnd { case complete, failed, waiting }
+
+    private func awaitedEnd() -> AwaitedEnd {
+        guard let awaited else { return .complete }
+        // With the lease gone the reply's status is final: the engine writes it and releases the lease in one
+        // transaction, and sends the reply's upsert before the lease-clearing update (and a turn's lease before its
+        // live reply). `partial` is a stop for a reply seen running (under a lease, or named by this composer's
+        // applied echo) or read whole with the feed; another device's reply whose start and stop came in one batch
+        // is never seen running, and the queue waits (a v1 limit).
+        guard let reply = awaited.reply(in: conversation.messages) else {
+            // Not in the feed yet (its echo came first): wait. Gone after it was here: it will not end here.
+            return awaited.seen ? .failed : .waiting
+        }
+        switch reply.status {
+        case ChatMessageStatus.complete:
+            return .complete
+        case ChatMessageStatus.error:
+            return .failed
+        default:
+            let seenRunning = reply.id <= leasedReply ?? 0 || (awaited.own && reply.id == awaited.replyID)
+            return seenRunning || conversation.store.lastWasSnapshot ? .failed : .waiting
+        }
     }
 
     /// Sends the queue's head as the next turn, through the same request as `send`, under its own key. It leaves the
@@ -465,11 +493,7 @@ public final class ChatComposerModel {
             onLateReturn?(unsent.draft)
             return
         }
-        // Something changed between the check and this task (another device started a turn): wait for it.
-        guard !conversation.isTurnRunning, conversation.reachability == .connected, hold == nil, !isSending else {
-            queued[0].isSending = false
-            return
-        }
+        guard headStillGoes() else { return }
         isSending = true
         let after = conversation.messages.last { $0.role == "assistant" }?.id ?? 0
         let clientKey = head.clientKey ?? UUID().uuidString

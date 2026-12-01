@@ -890,6 +890,22 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(composer.draft, "")
     }
 
+    /// Between the look that schedules the head and its send, a later turn (another device's) ends `error`: the
+    /// send re-reads the end and puts the queue back instead of sending.
+    func testAFailedEndBetweenTheCheckAndTheSendPutsTheQueueBack() async {
+        startTurn()
+        await queue("Next")
+        endTurn()
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            Self.owner, ChatUIFixtures.message(4, text: "Done."), ChatUIFixtures.message(5, role: "user", text: "Other"),
+            ChatUIFixtures.message(6, status: ChatMessageStatus.error)
+        ])))
+        await until(composer.draft == "Next", "back in the field")
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
+        XCTAssertTrue(turnRequests().isEmpty)
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")
