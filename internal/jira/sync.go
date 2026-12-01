@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -568,13 +569,19 @@ func (s *Syncer) syncWithJQL(ctx context.Context, jql string, boardID int) (int,
 	if err := s.loadFieldNames(); err != nil {
 		return 0, nil, err
 	}
+	// *navigable may leave out a non-navigable field the board maps to a
+	// role, so the mapped ids are requested by name as well.
+	mappedFields := make([]string, 0, len(fieldMap))
+	for _, fm := range fieldMap {
+		mappedFields = append(mappedFields, fm.FieldID)
+	}
 
 	// Reader: fetch pages from Jira API using cursor-based pagination (no DB access).
 	go func() {
 		defer close(pageCh)
 		nextToken := ""
 		for {
-			result, err := s.client.searchIssues(ctx, jql, maxResults, nextToken)
+			result, err := s.client.searchIssues(ctx, jql, maxResults, nextToken, mappedFields...)
 			if err != nil {
 				fetchErr <- fmt.Errorf("searching issues: %w", err)
 				return
@@ -703,6 +710,20 @@ func (s *Syncer) syncComments(ctx context.Context, changedKeys []string) error {
 	return storeErr
 }
 
+// issueFieldNames is the page's names map with the issue's own (a response
+// that returns expand=names per issue) laid over it.
+func issueFieldNames(page, issue map[string]string) map[string]string {
+	if len(issue) == 0 {
+		return page
+	}
+	if len(page) == 0 {
+		return issue
+	}
+	merged := maps.Clone(page)
+	maps.Copy(merged, issue)
+	return merged
+}
+
 // loadFieldNames reads the account's stored custom field names into
 // storedFieldNames (convertIssue's fallback when a page has no names map).
 func (s *Syncer) loadFieldNames() error {
@@ -734,8 +755,8 @@ func (s *Syncer) prepareIssueBatch(ctx context.Context, issues []Issue, boardID 
 
 // convertIssue converts a Jira API issue to DB records without writing to the
 // database. Every non-empty value in issue.CustomFields lands in
-// custom_fields_json under its name from names (the page's expand=names
-// map), else storedFieldNames, else its id (buildCustomFields); fieldMap,
+// custom_fields_json under its name from issue.Names or names (the page's
+// expand=names map), else storedFieldNames, else its id (buildCustomFields); fieldMap,
 // the board's custom field mapping, adds the roles on top: story_points fills
 // its column, planned_end an empty due date.
 func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fieldMap []db.JiraBoardFieldMap, names map[string]string) (db.JiraIssue, []db.JiraIssueLink) {
@@ -857,7 +878,7 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 
 	// Every custom field by name; a user picker's people go under
 	// db.CustomFieldPeopleKey, keyed like the field.
-	customFieldsMap, pickerPeople := buildCustomFields(issue.CustomFields, names, s.storedFieldNames)
+	customFieldsMap, pickerPeople := buildCustomFields(issue.CustomFields, issueFieldNames(names, issue.Names), s.storedFieldNames)
 	if len(pickerPeople) > 0 {
 		customFieldsMap[db.CustomFieldPeopleKey] = pickerPeople
 	}

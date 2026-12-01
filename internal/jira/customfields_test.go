@@ -160,3 +160,59 @@ func TestBuildCustomFields_PickerWithoutAccountIDs(t *testing.T) {
 	assert.Equal(t, map[string]any{"Reviewers": "Former A, Former B"}, fields)
 	assert.Empty(t, people)
 }
+
+// Keys are decided over every field in the payload: an empty same-name
+// partner with a lower id still holds the bare name, so the other field's
+// key does not change when the partner fills in.
+func TestBuildCustomFields_CollisionCountsEmptyFields(t *testing.T) {
+	names := map[string]string{"customfield_9": "Team", "customfield_10010": "Team"}
+	empty := map[string]json.RawMessage{
+		"customfield_9":     json.RawMessage(`null`),
+		"customfield_10010": json.RawMessage(`"Platform"`),
+	}
+	fields, _ := buildCustomFields(empty, names, nil)
+	assert.Equal(t, map[string]any{"Team (customfield_10010)": "Platform"}, fields)
+
+	filled := map[string]json.RawMessage{
+		"customfield_9":     json.RawMessage(`"Core"`),
+		"customfield_10010": json.RawMessage(`"Platform"`),
+	}
+	fields, _ = buildCustomFields(filled, names, nil)
+	assert.Equal(t, map[string]any{"Team": "Core", "Team (customfield_10010)": "Platform"}, fields)
+}
+
+// A suffixed key a real field already holds is suffixed again, so no field
+// overwrites another and each picker keeps its own people.
+func TestBuildCustomFields_SuffixedKeyTakenIsSuffixedAgain(t *testing.T) {
+	values := rawValues(t, map[string]any{
+		"customfield_1": "Core",
+		"customfield_2": "literal",
+		"customfield_3": map[string]any{"accountId": "acme-o1", "displayName": "Ann"},
+	})
+	names := map[string]string{
+		"customfield_1": "Team", "customfield_2": "Team (customfield_3)", "customfield_3": "Team",
+	}
+	fields, people := buildCustomFields(values, names, nil)
+	assert.Equal(t, map[string]any{
+		"Team":                                 "Core",
+		"Team (customfield_3)":                 "literal",
+		"Team (customfield_3) (customfield_3)": "Ann",
+	}, fields)
+	assert.Equal(t, map[string][]db.CustomFieldPerson{
+		"Team (customfield_3) (customfield_3)": {{ID: "acme-o1", Name: "Ann"}},
+	}, people)
+}
+
+// In a picker where some users carry an account id, the value names only
+// them (what the erase rebuilds); a user without an id is dropped.
+func TestBuildCustomFields_MixedPickerKeepsOnlyUsersWithIDs(t *testing.T) {
+	values := rawValues(t, map[string]any{
+		"customfield_401": []any{
+			map[string]any{"accountId": "acme-r1", "displayName": "Ann"},
+			map[string]any{"displayName": "Former user", "active": false},
+		},
+	})
+	fields, people := buildCustomFields(values, map[string]string{"customfield_401": "Reviewers"}, nil)
+	assert.Equal(t, map[string]any{"Reviewers": "Ann"}, fields)
+	assert.Equal(t, map[string][]db.CustomFieldPerson{"Reviewers": {{ID: "acme-r1", Name: "Ann"}}}, people)
+}

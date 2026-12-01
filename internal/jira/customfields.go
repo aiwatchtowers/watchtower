@@ -18,10 +18,13 @@ const maxCustomFieldValueLen = 2000
 // buildCustomFields turns an issue's customfield_* values into the
 // custom_fields_json shape: every non-empty value as readable text under the
 // field's name. The name comes from names (the search page's expand=names
-// map), then fallback (jira_custom_fields.name), then the field id; a second
-// or later field with a name already used on this issue (fields taken in id
-// order, the numeric part compared as a number) is keyed "Name (customfield_N)",
-// so keys stay stable across syncs. A user picker's people with an account id
+// map), then fallback (jira_custom_fields.name), then the field id. Keys are
+// decided over every field in values, empty ones included, in id order (the
+// numeric part compared as a number): a field whose name is already taken is
+// keyed "Name (customfield_N)", suffixed again with its id until the key is
+// free, so no field overwrites another and keys stay stable across syncs
+// whether or not a same-name partner has a value. Only non-empty values are
+// stored. A user picker's people with an account id
 // go to people under the same key (the db.CustomFieldPeopleKey entry), and its
 // value is then their names, which is what the Personal Data Reporting erase
 // rebuilds. ADF values are flattened to plain text; values are capped at
@@ -38,19 +41,19 @@ func buildCustomFields(values map[string]json.RawMessage, names map[string]strin
 	slices.SortFunc(ids, compareFieldIDs)
 
 	for _, id := range ids {
+		// Every field in the payload claims its key, empty ones included, so
+		// a field's key does not change when a same-name partner is empty.
+		key := customFieldName(id, names, fallback)
+		for used[key] {
+			key += " (" + id + ")"
+		}
+		used[key] = true
+
 		var val any
 		if err := json.Unmarshal(values[id], &val); err != nil || val == nil {
 			continue
 		}
 		display, picked := customFieldValue(val)
-		if display == "" && len(picked) == 0 {
-			continue
-		}
-		key := customFieldName(id, names, fallback)
-		if used[key] {
-			key += " (" + id + ")"
-		}
-		used[key] = true
 		if display != "" {
 			fields[key] = capCustomFieldValue(display)
 		}
@@ -63,7 +66,10 @@ func buildCustomFields(values map[string]json.RawMessage, names map[string]strin
 
 // customFieldValue returns a decoded value's readable text and, for a user
 // picker, the people it names with an account id. A picker whose people all
-// lack an id (deactivated accounts) keeps its display names and no people.
+// lack an id (deactivated accounts) keeps its display names and no people; in
+// a picker where some have an id, the value is only those people's names
+// (what the Personal Data Reporting erase rebuilds), so a user without an id
+// is dropped from it.
 func customFieldValue(val any) (string, []db.CustomFieldPerson) {
 	if obj, ok := val.(map[string]any); ok && obj["type"] == "doc" {
 		return strings.TrimSpace(extractADFText(obj)), nil

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -336,4 +337,69 @@ func TestSync_FieldNamesReadErrorFailsTheBoard(t *testing.T) {
 	issue, err := database.GetJiraIssue(1, "TEST-1")
 	require.NoError(t, err)
 	assert.Nil(t, issue)
+}
+
+// Jira may return expand=names per issue (issues[].names) instead of per
+// page; either shape names the stored keys, the issue's own winning.
+func TestSync_PerIssueNamesAreUsed(t *testing.T) {
+	updated := time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05.000-0700")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/rest/api/3/search/jql", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issues": []map[string]any{{"id": "1001", "key": "TEST-1",
+				"names": map[string]string{"customfield_1": "Severity", "customfield_2": "Issue name"},
+				"fields": map[string]any{
+					"summary":       "Estimated work",
+					"issuetype":     map[string]any{"name": "Story"},
+					"status":        map[string]any{"name": "In Progress", "statusCategory": map[string]any{"key": "indeterminate"}},
+					"created":       updated,
+					"updated":       updated,
+					"customfield_1": "High",
+					"customfield_2": "per issue",
+					"customfield_3": "per page",
+				}}},
+			"names":  map[string]string{"customfield_2": "Page name", "customfield_3": "Page only"},
+			"isLast": true,
+		})
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	database := openTestDB(t)
+	seedTestBoard(t, database)
+	_, err := NewSyncer(makeTestClient(t, srv.URL), database, NewUserMapper(nil, database), []int{42}, 1).
+		Sync(context.Background())
+	require.NoError(t, err)
+	issue, err := database.GetJiraIssue(1, "TEST-1")
+	require.NoError(t, err)
+	require.NotNil(t, issue)
+	assert.JSONEq(t, `{"Severity":"High","Issue name":"per issue","Page only":"per page"}`, issue.CustomFieldsJSON)
+	assert.NotContains(t, issue.RawJSON, `"names"`, "the names map stays out of raw_json")
+}
+
+// A field the board maps to a role is requested by id on top of
+// *navigable (a non-navigable field would otherwise not arrive), once.
+func TestSync_SearchRequestsMappedFieldsByID(t *testing.T) {
+	database := openTestDB(t)
+	seedTestBoard(t, database)
+	require.NoError(t, database.UpsertJiraBoardFieldMap(1, 42, []db.JiraBoardFieldMap{
+		{FieldID: "customfield_10016", Role: "story_points"},
+		{FieldID: "customfield_200", Role: "planned_end"},
+	}))
+	srv, queries := customFieldSearchServerNamed(t, map[string]any{"customfield_10016": 3}, nil)
+	_, err := NewSyncer(makeTestClient(t, srv.URL), database, NewUserMapper(nil, database), []int{42}, 1).
+		Sync(context.Background())
+	require.NoError(t, err)
+	qs := queries()
+	require.NotEmpty(t, qs)
+	got := strings.Split(qs[0].Get("fields"), ",")
+	assert.Equal(t, "*navigable", got[0])
+	assert.Subset(t, got, []string{"customfield_10016", "customfield_200", "-comment", "-worklog", "-attachment"})
+	assert.Len(t, got, 6, "each mapped id once")
+	assert.Equal(t, "names", qs[0].Get("expand"))
 }

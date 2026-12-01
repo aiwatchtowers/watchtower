@@ -38,6 +38,11 @@ type Issue struct {
 	// jira_issues.raw_json carries them (the Personal Data Reporting lookup
 	// finds a person named only in a picker field there).
 	CustomFields map[string]json.RawMessage `json:"-"`
+
+	// Names is the issue's own field id → name map, when the search returns
+	// expand=names per issue (issues[].names) rather than per page. Filled
+	// by UnmarshalJSON; not re-encoded into raw_json.
+	Names map[string]string `json:"-"`
 }
 
 // MarshalJSON encodes the issue with its CustomFields back among "fields".
@@ -74,10 +79,12 @@ func (i *Issue) UnmarshalJSON(data []byte) error {
 	}
 	var raw struct {
 		Fields map[string]json.RawMessage `json:"fields"`
+		Names  map[string]string          `json:"names"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	p.Names = raw.Names
 	for k, v := range raw.Fields {
 		if !strings.HasPrefix(k, "customfield_") {
 			continue
@@ -225,8 +232,9 @@ type SearchResult struct {
 	IsLast        bool    `json:"isLast"`
 	NextPageToken string  `json:"nextPageToken"`
 	Issues        []Issue `json:"issues"`
-	// Names maps each returned field id to its display name; present when
-	// the request asked for expand=names (the issue sync does), nil otherwise.
+	// Names maps each returned field id to its display name, when the
+	// response carries expand=names at the page level; a response that
+	// carries it per issue fills Issue.Names instead (convertIssue merges both).
 	Names map[string]string `json:"names"`
 }
 

@@ -445,14 +445,30 @@ func (c *Client) SearchIssues(ctx context.Context, jql string, maxResults int, n
 // attachments, the heaviest parts of a payload the sync does not read.
 const syncSearchFields = "*navigable,-comment,-worklog,-attachment"
 
+// searchFieldsParam is syncSearchFields followed by each distinct non-empty
+// id of extra.
+func searchFieldsParam(extra []string) string {
+	fields := []string{syncSearchFields}
+	seen := map[string]bool{}
+	for _, id := range extra {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			fields = append(fields, id)
+		}
+	}
+	return strings.Join(fields, ",")
+}
+
 // searchIssues runs one page of the enhanced search with syncSearchFields
-// and expand=names, so the page's SearchResult.Names maps each returned
-// field id to its name.
-func (c *Client) searchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string) (*SearchResult, error) {
+// and expand=names, so the response maps each returned field id to its name
+// (SearchResult.Names, or Issue.Names when Jira returns it per issue).
+// extraFields (the board's mapped custom field ids) are requested by id on
+// top, once each: a field *navigable leaves out still arrives.
+func (c *Client) searchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string, extraFields ...string) (*SearchResult, error) {
 	params := url.Values{
 		"jql":        {jql},
 		"maxResults": {fmt.Sprintf("%d", maxResults)},
-		"fields":     {syncSearchFields},
+		"fields":     {searchFieldsParam(extraFields)},
 		"expand":     {"names"},
 	}
 	if nextPageToken != "" {
