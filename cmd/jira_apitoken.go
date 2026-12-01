@@ -370,7 +370,7 @@ func connectJiraAPITokenAccount(cmd *cobra.Command, cfg *config.Config, database
 		rollbackNewJiraAccount(cfg, database, accountID)
 		return none, err
 	}
-	if err := finishAPITokenConnect(cmd, database, accountID, me); err != nil {
+	if err := finishAPITokenConnect(cmd, cfg, database, accountID, me); err != nil {
 		rollbackNewJiraAccount(cfg, database, accountID)
 		return none, err
 	}
@@ -442,7 +442,7 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return none, err
 	}
-	if err := finishAPITokenConnect(cmd, database, account.ID, me); err != nil {
+	if err := finishAPITokenConnect(cmd, cfg, database, account.ID, me); err != nil {
 		return none, err
 	}
 	return apiTokenResult{AccountID: account.ID, Site: account.SiteURL, Email: apiTokenOwnerEmail(me, creds),
@@ -452,11 +452,14 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 // finishAPITokenConnect records the person the token belongs to and marks
 // the account ok (clearing api_token_dead, stamping access_ok_at), then
 // turns the Jira phase on.
-func finishAPITokenConnect(cmd *cobra.Command, database *db.DB, accountID int64, me jira.Myself) error {
+func finishAPITokenConnect(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, me jira.Myself) error {
 	if err := database.SetJiraAccountOwner(accountID, me.AccountID, me.EmailAddress, me.DisplayName); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not save your Jira identity (/myself): %v\n", err)
 	}
-	if err := database.SetJiraAccountAuthState(accountID, "ok", ""); err != nil {
+	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID); err != nil {
+		if errors.Is(err, errLoginDuringPurge) {
+			return err
+		}
 		return fmt.Errorf("recording auth state: %w", err)
 	}
 	if err := enableJiraPhase(); err != nil {

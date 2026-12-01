@@ -861,7 +861,10 @@ func recordGoogleConnection(out, errOut io.Writer, configPath string, cfg *confi
 	}
 	// A login always clears a Re-login mark; a check relies on it to clear
 	// its own Replace mark.
-	if err := database.SetGoogleAccountAuthState(accountID, "ok", ""); err != nil {
+	if err := recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "google", accountID); err != nil {
+		if errors.Is(err, errLoginDuringPurge) {
+			return err
+		}
 		return fmt.Errorf("recording auth state: %w", err)
 	}
 

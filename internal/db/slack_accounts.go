@@ -235,7 +235,7 @@ func (db *DB) SetSlackAccountEnabled(id int64, enabled bool) error {
 // It also keeps the access facts (revoked_at, access_ok_at) and never writes
 // over a purged row except with "ok", which re-enables it (account_access.go).
 func (db *DB) SetSlackAccountAuthState(id int64, status, errMsg string) error {
-	return db.setAccountAuthState("slack_accounts", reenableOnLoginSQL, id, status, errMsg)
+	return db.setAccountAuthState("slack_accounts", authStateExtraSet["slack"], id, status, errMsg)
 }
 
 // SetSlackAccountError records errMsg on accountID's error column without

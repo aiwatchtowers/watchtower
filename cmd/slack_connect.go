@@ -416,7 +416,16 @@ func writeSlackGrantRow(database *db.DB, id int64, identity slackIdentity, user 
 	if err := database.SetSlackRefreshExpiry(id, tok.RefreshExpiresAt); err != nil {
 		return err
 	}
-	return database.SetSlackAccountAuthState(id, "ok", "")
+	// Conditional on no running purge (#2521): the caller holds the token
+	// lock, so a purge that started since its refusal deletes the file
+	// saved before this once the lock is released.
+	if err := recordLoginOK(database, "slack", id); err != nil {
+		if errors.Is(err, errLoginDuringPurge) {
+			return slackConnectPurgeError(database, id)
+		}
+		return err
+	}
+	return nil
 }
 
 // afterSlackConnect clears the team's setup approval request (the install

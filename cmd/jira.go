@@ -606,7 +606,10 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	// is retried on the next daemon start (wireJiraSyncers' lazy fill).
 	client := jira.NewClient(site.ID, jiraCfg, store)
 	jiraConnectOwner(cmd.Context(), cmd.ErrOrStderr(), database, accountID, client)
-	if err := database.SetJiraAccountAuthState(accountID, "ok", ""); err != nil {
+	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID); err != nil {
+		if errors.Is(err, errLoginDuringPurge) {
+			return jira.CloudResource{}, err
+		}
 		return jira.CloudResource{}, fmt.Errorf("recording auth state: %w", err)
 	}
 	return site, nil

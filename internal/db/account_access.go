@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Account access facts (board #601, migration 00148): access_ok_at is the
 // last confirmed authenticated call, revoked_at the moment status turned
@@ -47,6 +50,52 @@ const authStateWhereSQL = ` WHERE id = ?3 AND (status != 'purged' OR ?1 = 'ok')`
 // reenableOnLoginSQL re-enables a purged row on the ok that revives it. In a
 // SET list, status still reads the pre-update value.
 const reenableOnLoginSQL = `, enabled = CASE WHEN status = 'purged' THEN 1 ELSE enabled END`
+
+// authStateExtraSet is each purge source's tail of the Set*AccountAuthState
+// SET list (a constant SQL fragment): Slack, Jira and Linear re-enable a
+// purged row on ok, Google stamps updated_at.
+var authStateExtraSet = map[string]string{
+	"slack":  reenableOnLoginSQL,
+	"google": `, updated_at = ` + nowSQL,
+	"jira":   reenableOnLoginSQL,
+	"linear": reenableOnLoginSQL,
+}
+
+// ErrAccountPurgeRunning is SetAccountLoginOK's refusal: the account's purge
+// is running.
+var ErrAccountPurgeRunning = errors.New("the account's purge is running")
+
+// SetAccountLoginOK is a login's Set*AccountAuthState(id, "ok", "") that, in
+// the same statement, also requires no running purge of the account
+// (PURGE-02, #2521). SQLite serialises it with StartAccountPurge: when the
+// start ran first this write is refused with ErrAccountPurgeRunning; when
+// this ran first, its access_ok_at (and status ok) makes the start's own
+// re-check refuse. Only logins use it — a sync's ok during a running purge
+// stays possible (FinishAccountPurge keeps an account whose access came
+// back). A missing row is an error.
+func (db *DB) SetAccountLoginOK(source string, id int64) error {
+	table, err := accountTable(source)
+	if err != nil {
+		return err
+	}
+	res, err := db.Exec(`UPDATE `+table+` SET `+authStateSetSQL+authStateExtraSet[source]+authStateWhereSQL+`
+		AND NOT EXISTS (SELECT 1 FROM account_purges WHERE source = ?4 AND account_id = ?3 AND state = 'running')`,
+		"ok", "", id, source)
+	if err != nil {
+		return fmt.Errorf("setting %s account %d ok: %w", source, id, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	running, err := db.AccountPurgeRunning(source, id)
+	if err != nil {
+		return fmt.Errorf("setting %s account %d ok: %w", source, id, err)
+	}
+	if running {
+		return fmt.Errorf("setting %s account %d ok: %w", source, id, ErrAccountPurgeRunning)
+	}
+	return fmt.Errorf("setting auth state: no %s row %d", table, id)
+}
 
 // setAccountAuthState runs one auth-state UPDATE on table. extraSet is a
 // constant SQL fragment appended to the SET list. A write refused because the
