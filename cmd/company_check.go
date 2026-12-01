@@ -425,7 +425,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		return companyCheckResult{}, err
 	}
 	// Refusals of the grant come before anything is stored.
-	if _, err := googleCompanyGrantRow(database, grant, accountID); err != nil {
+	if _, _, err := googleCompanyGrantRow(database, grant, accountID); err != nil {
 		return refusedGrant(err)
 	}
 	domain := googleWorkspaceDomain(grant.result.email)
@@ -439,7 +439,9 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	}
 	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", accountID)
 	if err != nil {
-		return companyCheckResult{}, err
+		// A late refusal (a purge started since the check above) is a
+		// rejected result too; the company stored above stays (#2521).
+		return refusedGrant(err)
 	}
 	if p.forced != nil && (p.forced.Google == nil || p.forced.Google.ClientID != p.next.Google.ClientID) {
 		if err := database.SetGoogleAccountAuthState(id, "error", company.ChangedAppCode); err != nil {
@@ -452,7 +454,10 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 }
 
 // refusedGrant is a grant that cannot land on its user's row: a rejected
-// result, nothing stored. Any other error is the command's.
+// result, nothing stored — except after a late purge refusal (a purge that
+// started since the row's check refuses the ok write, #2521), where the
+// company or bundle stored before it and the row's client tie stay. Any
+// other error is the command's.
 func refusedGrant(err error) (companyCheckResult, error) {
 	switch {
 	case errors.Is(err, errGrantTooNarrow):
@@ -580,7 +585,7 @@ func companyJiraGrantRow(workspaceDir string, database *db.DB, accountID, cloudI
 	if (uses && !jira.HasConfluenceScopes(token)) || (accountUsesConfluenceWrite(workspaceDir, id, warn) && !jira.HasConfluenceWriteScopes(token)) {
 		return 0, fmt.Errorf("%w: jira account %d uses Confluence access the sign-in did not grant", errGrantTooNarrow, id)
 	}
-	if err := refuseLoginDuringPurge(database, "jira", id); err != nil {
+	if _, err := refuseLoginDuringPurge(database, "jira", id); err != nil {
 		return 0, err
 	}
 	return id, nil

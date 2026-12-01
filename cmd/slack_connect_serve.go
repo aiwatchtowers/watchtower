@@ -329,7 +329,8 @@ func (s *slackConnectServer) refusal(t slackconnect.Target) error {
 	if _, err := slackConnectRow(s.database, t); err != nil {
 		return err
 	}
-	return refuseSlackConnectDuringPurge(s.database, t.AccountID)
+	_, err := refuseSlackConnectDuringPurge(s.database, t.AccountID)
+	return err
 }
 
 func (s *slackConnectServer) handleEvent(ev slackconnect.Event) error {

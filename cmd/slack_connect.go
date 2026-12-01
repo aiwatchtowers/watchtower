@@ -177,7 +177,7 @@ func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db
 	}
 	if id != 0 {
 		// Early, before the network; checked again under the lock.
-		if err := refuseSlackConnectDuringPurge(database, id); err != nil {
+		if _, err := refuseSlackConnectDuringPurge(database, id); err != nil {
 			return 0, "", err
 		}
 	}
@@ -198,7 +198,7 @@ func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db
 			return writeNewSlackAccount(ctx, cfg, database, identity, g, t.CompanySlug, warn)
 		}
 		// Early for the hidden row too; checked again under the lock.
-		if err := refuseSlackConnectDuringPurge(database, id); err != nil {
+		if _, err := refuseSlackConnectDuringPurge(database, id); err != nil {
 			return 0, "", err
 		}
 	}
@@ -301,7 +301,7 @@ func writeNewSlackAccount(ctx context.Context, cfg *config.Config, database *db.
 		if err := store.Save(tok); err != nil {
 			return fmt.Errorf("saving token: %w", err)
 		}
-		if err := writeSlackGrantRow(database, id, identity, watchtowerslack.Namespace(id, identity.UserID), tok); err != nil {
+		if err := writeSlackGrantRow(database, id, identity, watchtowerslack.Namespace(id, identity.UserID), tok, ""); err != nil {
 			// The token was saved for this row only: a rolled-back row keeps no token.
 			if delErr := store.Delete(); delErr != nil {
 				err = errors.Join(err, fmt.Errorf("removing the token of rolled-back slack account %d: %w", id, delErr))
@@ -341,7 +341,8 @@ func writeSlackGrant(ctx context.Context, cfg *config.Config, database *db.DB, i
 	err = withSlackTokenLock(ctx, store, func() error {
 		// Right before the first write: a purge that started while the grant
 		// was checked would delete what this writes (PURGE-02).
-		if err := refuseSlackConnectDuringPurge(database, id); err != nil {
+		checkedAt, err := refuseSlackConnectDuringPurge(database, id)
+		if err != nil {
 			return err
 		}
 		if moved {
@@ -360,7 +361,14 @@ func writeSlackGrant(ctx context.Context, cfg *config.Config, database *db.DB, i
 		if err := store.Save(tok); err != nil {
 			return fmt.Errorf("saving token: %w", err)
 		}
-		if err := writeSlackGrantRow(database, id, identity, user, tok); err != nil {
+		if err := writeSlackGrantRow(database, id, identity, user, tok, checkedAt); err != nil {
+			if errors.Is(err, errLoginDuringPurge) {
+				// The purge's token delete may have run before this took the
+				// lock: the refused login drops what it saved (#2521).
+				if delErr := store.Delete(); delErr != nil {
+					err = errors.Join(err, fmt.Errorf("removing the token of slack account %d: %w", id, delErr))
+				}
+			}
 			return err
 		}
 		if slackRowHidden(acct.Status) {
@@ -402,7 +410,7 @@ func slackGrantToken(g slackconnect.Grant, identity slackIdentity, now time.Time
 // writeSlackGrantRow is the row half of a connect, after the token file:
 // the connection, the app (an unknown App ID keeps the row's for the same
 // client), the refresh expiry and auth state ok.
-func writeSlackGrantRow(database *db.DB, id int64, identity slackIdentity, user string, tok *watchtowerslack.Token) error {
+func writeSlackGrantRow(database *db.DB, id int64, identity slackIdentity, user string, tok *watchtowerslack.Token, checkedAt string) error {
 	if err := database.UpdateSlackAccountConnection(id, identity.TeamID, identity.TeamName, identity.TeamDomain, user); err != nil {
 		return fmt.Errorf("recording connection: %w", err)
 	}
@@ -416,10 +424,9 @@ func writeSlackGrantRow(database *db.DB, id int64, identity slackIdentity, user 
 	if err := database.SetSlackRefreshExpiry(id, tok.RefreshExpiresAt); err != nil {
 		return err
 	}
-	// Conditional on no running purge (#2521): the caller holds the token
-	// lock, so a purge that started since its refusal deletes the file
-	// saved before this once the lock is released.
-	if err := recordLoginOK(database, "slack", id); err != nil {
+	// Conditional on no purge running or started since checkedAt, the
+	// caller's check under the token lock ("" for a new row) (#2521).
+	if err := recordLoginOK(database, "slack", id, checkedAt); err != nil {
 		if errors.Is(err, errLoginDuringPurge) {
 			return slackConnectPurgeError(database, id)
 		}
@@ -463,7 +470,7 @@ func runSlackConnect(cmd *cobra.Command, _ []string) error {
 		if _, err := database.GetSlackAccount(t.AccountID); err != nil {
 			return fmt.Errorf("account %d not found: %w", t.AccountID, err)
 		}
-		if err := refuseLoginDuringPurge(database, "slack", t.AccountID); err != nil {
+		if _, err := refuseLoginDuringPurge(database, "slack", t.AccountID); err != nil {
 			return err
 		}
 	}
@@ -687,7 +694,7 @@ func slackLoginConnect(cmd *cobra.Command, cfg *config.Config, database *db.DB, 
 		return fmt.Errorf("slack account %d: its team or client id is not usable for a connect: %w", acct.ID, err)
 	}
 	t.AccountID = acct.ID
-	if err := refuseLoginDuringPurge(database, "slack", acct.ID); err != nil {
+	if _, err := refuseLoginDuringPurge(database, "slack", acct.ID); err != nil {
 		return err
 	}
 	var opts slackConnectOptions

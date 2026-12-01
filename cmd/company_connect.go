@@ -431,7 +431,8 @@ func refuseSlackTeamDuringPurge(database *db.DB, team string) error {
 		return fmt.Errorf("checking Slack purge: %w", err)
 	}
 	if visible != 0 {
-		return refuseSlackConnectDuringPurge(database, visible)
+		_, err := refuseSlackConnectDuringPurge(database, visible)
+		return err
 	}
 	accounts, err := database.ListSlackAccounts()
 	if err != nil {
@@ -445,7 +446,7 @@ func refuseSlackTeamDuringPurge(database *db.DB, team string) error {
 		if home.ID != team {
 			continue
 		}
-		if err := refuseSlackConnectDuringPurge(database, a.ID); err != nil {
+		if _, err := refuseSlackConnectDuringPurge(database, a.ID); err != nil {
 			return err
 		}
 	}

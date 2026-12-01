@@ -888,6 +888,10 @@ func companyChainPurgeRunningRefusesThenRetry(t *testing.T, status string) {
 	purges, err := env.db.ListAccountPurges(true)
 	require.NoError(t, err)
 	require.Len(t, purges, 1)
+	// The purge ran before the retry: a purge started in the second of a
+	// login's check (or later) refuses that login (#2521).
+	_, err = env.db.Exec(`UPDATE account_purges SET started_at = '2026-01-01T00:00:01Z' WHERE id = ?`, purges[0].ID)
+	require.NoError(t, err)
 	kept, err := env.db.FinishAccountPurge(purges[0].ID, "slack", id)
 	require.NoError(t, err)
 	require.False(t, kept)
