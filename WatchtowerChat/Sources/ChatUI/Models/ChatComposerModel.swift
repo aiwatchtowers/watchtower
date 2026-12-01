@@ -199,10 +199,11 @@ public final class ChatComposerModel {
         conversation.reachability == .connected ? Self.queuedCaption : Self.queuedOfflineCaption
     }
 
-    /// Send now queues the message behind the running turn: a saved chat whose turn runs, not an edit (an edit waits
-    /// for the turn, as before).
+    /// Send now queues the message behind the running turn, or behind messages already queued (so it never jumps
+    /// them): a saved chat, not an edit (an edit waits for the turn, as before).
     public var queuesSend: Bool {
-        conversation.isTurnRunning && editing == nil && conversation.conversationID != nil && !hasLeft
+        (conversation.isTurnRunning || !queued.isEmpty) && editing == nil && conversation.conversationID != nil
+            && !hasLeft
     }
 
     /// The text is within the hub's cap (32 000 Unicode scalars, `ChatLimits`).

@@ -496,6 +496,18 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertTrue(composer.queued.isEmpty)
     }
 
+    /// A Send made while the queue's head is scheduled but not yet sent queues behind it, never jumps it.
+    func testASendWhileTheHeadIsScheduledQueuesBehindIt() async {
+        startTurn()
+        await queue("A")
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        composer.draft = "B"
+        await composer.send()
+        await until(composer.queued.map(\.preview) == ["B"], "the head went, B waits behind it")
+        XCTAssertEqual(turnRequests().map(\.text), ["A"])
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {
