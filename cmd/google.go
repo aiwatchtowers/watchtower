@@ -850,14 +850,18 @@ const googleLoginLookupTimeout = 20 * time.Second
 // on, no address — a sign-in without Gmail never reads one) whose own token
 // signs in as that address (googleAccountLogin), else 0. The caller passes
 // it on as the row to move, so googleCompanyGrantRow checks it as it does a
-// named one. A named row, a grant without an address, or an address on
-// record returns accountID unchanged. A row whose token cannot answer (none
-// on disk, revoked, offline, or an own project the policy stops — never
-// refreshed, POLICY-03) is skipped — with a warning to warnOut unless the
-// policy stopped it: the grant then adds a row, as before. It writes nothing.
+// named one. A named row, a grant without an address or without Calendar,
+// or an address on record returns accountID unchanged. Purged and removed
+// rows are not asked; neither is an own project the policy stops (never
+// refreshed, POLICY-03). A row whose token cannot answer (none on disk,
+// revoked, offline) or whose policy verdict cannot be read is skipped with a
+// warning to warnOut: the grant then adds a row, as before. A cancelled ctx
+// ends the lookup with its error. It writes nothing.
 func googleGrantCalendarRow(ctx context.Context, workspaceDir string, database *db.DB, grant googleCompanyGrant, accountID int64, warnOut io.Writer) (int64, error) {
 	email := grant.result.email
-	if accountID != 0 || email == "" {
+	// A grant without Calendar adds a row, as before: it could not replace a
+	// Calendar row's grant (errGrantTooNarrow).
+	if accountID != 0 || email == "" || !grant.result.calEnabled {
 		return accountID, nil
 	}
 	accounts, err := database.ListGoogleAccounts()
@@ -870,14 +874,24 @@ func googleGrantCalendarRow(ctx context.Context, workspaceDir string, database *
 		}
 	}
 	for _, a := range accounts {
-		if a.Email != "" || !a.CalendarEnabled {
+		if a.Email != "" || !a.CalendarEnabled || a.Status == "purged" || a.Status == "removed" {
 			continue
 		}
-		if stopped, _ := googleOwnProjectStopped(policy.Current(), workspaceDir, a); stopped {
+		stopped, err := googleOwnProjectStopped(policy.Current(), workspaceDir, a)
+		if err != nil {
+			fmt.Fprintf(warnOut, "warning: could not tell whether google account %d may sign in: %v\n", a.ID, err)
+			continue
+		}
+		if stopped {
 			continue
 		}
 		login, err := googleRowLogin(ctx, workspaceDir, a)
 		if err != nil {
+			// A stopped command (SIGTERM, a cancelled sign-in) ends here,
+			// before anything is written, instead of adding a row.
+			if ctx.Err() != nil {
+				return 0, fmt.Errorf("finding the account of %s: %w", email, ctx.Err())
+			}
 			fmt.Fprintf(warnOut, "warning: could not tell which Google login account %d is: %v\n", a.ID, err)
 			continue
 		}

@@ -435,10 +435,12 @@ func (c *Client) FetchCalendars(ctx context.Context) ([]CalendarInfo, error) {
 }
 
 // PrimaryCalendarID returns the id of the account's own primary calendar
-// (calendars.get "primary"), which Google sets to the account's primary
-// address: it says which Google login the client's token signs in as.
+// (calendarList.get "primary"), which Google sets to the account's primary
+// address: it says which Google login the client's token signs in as. It
+// reads the calendar list, as FetchCalendars does, so both the broad
+// calendar.readonly scope and the older calendarlist.readonly pair cover it.
 func (c *Client) PrimaryCalendarID(ctx context.Context) (string, error) {
-	body, err := c.doGet(ctx, "/calendars/primary", nil)
+	body, err := c.doGet(ctx, "/users/me/calendarList/primary", nil)
 	if err != nil {
 		return "", fmt.Errorf("reading the primary calendar: %w", err)
 	}
