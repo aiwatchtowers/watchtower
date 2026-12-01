@@ -439,9 +439,9 @@ final class WorkbenchesViewModel {
     /// launched (Go hub 3 Task 8, `startInGo`). Unset (no CLI), the Swift
     /// launch path starts them.
     @ObservationIgnored var goSessionStart: GoSessionStartWait?
-    /// Per workbench, how many Go starts began: a start's place notice
-    /// replaces `startNotice` only while no later start of it began.
-    @ObservationIgnored var goStartSerials: [Int64: Int] = [:]
+    /// Per workbench, the ticket of the start that began last
+    /// (`beginStart`): only that start still writes `startNotice` (#1190).
+    @ObservationIgnored var latestStart: [Int64: Int] = [:]
     /// Per workbench, the ticket of the session switch the owner asked for
     /// last (`beginSwitch`); only that switch may still move the layout.
     @ObservationIgnored var latestSwitch: [Int64: Int] = [:]

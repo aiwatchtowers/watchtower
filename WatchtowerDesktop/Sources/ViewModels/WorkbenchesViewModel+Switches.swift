@@ -24,6 +24,29 @@ extension WorkbenchesViewModel {
         projectID.map { latestSwitch[$0] == ticket } ?? true
     }
 
+    /// Records a new session start of `projectID` and returns its ticket:
+    /// its switch ticket (`beginSwitch`, taken at the start's entry point),
+    /// or a fresh one for a background start, which has none. Starts finish
+    /// out of order like switches do, so of a workbench's starts the one that
+    /// began last (the highest ticket) is the latest, whichever records first.
+    /// A layout change or a session switch does not count: it is not a start.
+    func beginStart(projectID: Int64?, ticket: Int?) -> Int {
+        let start = ticket ?? {
+            switchSerial += 1
+            return switchSerial
+        }()
+        if let projectID { latestStart[projectID] = max(latestStart[projectID] ?? 0, start) }
+        return start
+    }
+
+    /// A start's line on `startNotice` — set, or cleared when it has nothing
+    /// to say — written only while no later start of the workbench began, so
+    /// a slow start never erases or replaces a later start's notice (#1190).
+    func setStartNotice(_ notice: String?, projectID: Int64, start: Int) {
+        guard latestStart[projectID] == start else { return }
+        startNotice[projectID] = notice
+    }
+
     /// A new switch starts clean: the page's last error goes — unless a later
     /// switch is already under way, whose error it may be.
     func clearSwitchError(projectID: Int64?, ticket: Int) {
