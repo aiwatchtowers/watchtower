@@ -331,7 +331,11 @@ final class ChatsCenter {
             return
         }
         drafts.update(conversation) { draft in
-            let kept = ChatComposerDraft(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey)
+            // The returned message's own files are already back ahead of the staged ones (`restore`): the rest were
+            // staged since, and make the draft a new message.
+            let staged = draft.attachments.count > returned.frozenFileCount
+            let kept = ChatComposerDraft(text: draft.text, quotes: draft.quotes, hasShellFiles: staged,
+                                         clientKey: draft.clientKey)
             let merged = returned.followed(by: kept)
             draft.text = merged.text
             draft.quotes = merged.quotes

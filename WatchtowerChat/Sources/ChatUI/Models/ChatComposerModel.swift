@@ -42,7 +42,7 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     var draft: ChatComposerDraft {
         ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,
                           mentions: content.mentions, skill: content.skill, hasShellFiles: shellFiles != nil,
-                          clientKey: clientKey)
+                          frozenFileCount: shellFiles?.names.count ?? 0, clientKey: clientKey)
     }
 }
 

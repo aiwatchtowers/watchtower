@@ -242,6 +242,22 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertEqual(center.drafts.draft(7).clientKey, key)
     }
 
+    /// A files-only queued message that comes back unanswered after the screen was left: its own files are back in
+    /// the draft ahead of the staged ones. Alone it keeps its key; with newer files staged since, the draft is a new
+    /// message and the key goes.
+    func testALateReturnBesideNewerStagedFilesDropsItsKey() throws {
+        for newer in [false, true] {
+            let center = center()
+            XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+            let frozen = try XCTUnwrap(center.drafts.freezeStagedFiles(conversation: 7))
+            if newer { XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7)) }
+            center.drafts.restoreFrozenFiles(frozen.key)
+            let returned = ChatComposerDraft(hasShellFiles: true, frozenFileCount: 1, clientKey: "K")
+            center.keepLateReturn(returned, conversation: 7, from: nil)
+            XCTAssertEqual(center.drafts.draft(7).clientKey, newer ? nil : "K", "newer files staged: \(newer)")
+        }
+    }
+
     func testALateEchoTheOutboxCannotTakeBackIsHonoured() async throws {
         withdrawal = .onItsWay
         let center = center()
