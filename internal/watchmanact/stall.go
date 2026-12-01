@@ -160,6 +160,7 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	}
 	memo.hostFailing = false
 	if !ok || live.Exited {
+		t.resumeRestart(ctx, s) // a restart the daemon left half done
 		return
 	}
 	now := t.d.Clock()
@@ -249,7 +250,7 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	st.StoppedAt = stoppedAt
 	if st.LastPingAt == nil || stoppedAt.After(*st.LastPingAt) { // a stop after the last ping
 		if st.Pings >= StallMaxPings {
-			t.parkStall(s, st, StallReason, now)
+			t.restartOrPark(ctx, s, st, now)
 			return
 		}
 		if t.offerPing(ctx, s, st, stop, head, asks, now) {

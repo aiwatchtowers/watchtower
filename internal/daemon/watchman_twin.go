@@ -38,7 +38,8 @@ const watchmanStallTick = 60 * time.Second
 // session port the Answerer delivers through (the stall watch; nil = off).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
-	stop func(ctx context.Context, sessionID int64) error) {
+	stop func(ctx context.Context, sessionID int64) error,
+	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) {
 	d.watchmanTwin = watchmanact.NewTwin(watchmanact.TwinDeps{
 		DB:       d.db,
 		Answerer: a,
@@ -52,6 +53,7 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 		},
 		StartSession: start,
 		StopSession:  stop,
+		Feed:         feed,
 		LiveForTarget: func(ctx context.Context, targetID, except int64) (int64, bool, error) {
 			return liveArmedOnTarget(ctx, d.db, live, targetID, except)
 		},

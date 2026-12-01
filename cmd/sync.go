@@ -1364,7 +1364,7 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	d.SetWatchmanTwin(answerer, port.Live, func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error) {
 		res, err := port.Start(ctx, handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
 		return res.SessionID, err
-	}, port.Stop)
+	}, port.Stop, watchmanSessionFeed(database))
 	return func() { _ = port.Close() }
 }
 

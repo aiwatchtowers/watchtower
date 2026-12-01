@@ -70,6 +70,9 @@ type TwinDeps struct {
 	Clock func() time.Time
 	// StopSession stops a session's run (the stall restart); nil = none.
 	StopSession func(ctx context.Context, sessionID int64) error
+	// Feed reads the last n lines of a session's chat feed for a restart's
+	// brief; nil or an error leaves the brief without them.
+	Feed func(ctx context.Context, sessionID int64, n int) ([]string, error)
 	// LiveForTarget is a live armed session bound to a target other than
 	// except (the session a restart replaces), if any — the start path keeps
 	// one per target; nil = none is live.

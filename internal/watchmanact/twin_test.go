@@ -335,6 +335,18 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			}
 		})
 	}
+	// The restart of a stalled agent stops and starts nothing for a session or
+	// target taken back (Task 8): the unarmed twin only ever parks, and an
+	// unarmed stall is not even parked.
+	t.Run("no stall restart", func(t *testing.T) {
+		e := newRestartEnv(t)
+		at := e.stalledAfterThreePings()
+		e.disarmAll()
+		e.decide(at)
+		if len(e.stops) != 0 || len(e.starts) != 0 || len(e.stallItems()) != 0 {
+			t.Fatalf("an unarmed stall acted: %d stops, %d starts, %d items", len(e.stops), len(e.starts), len(e.stallItems()))
+		}
+	})
 	// The control: the same stopped session, armed, is pinged.
 	e := newTwinEnv(t)
 	e.stallTwin().CheckStalls(context.Background())

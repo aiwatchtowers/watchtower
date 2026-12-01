@@ -103,6 +103,29 @@ func upsertWatchmanStall(ex sqlExecer, row WatchmanStallRow) error {
 	return err //nolint:wrapcheck // the callers name the session
 }
 
+// WatchmanStartedByRestart reports whether a stall restart started sessionID
+// (a confirmed 'restart' start of the target): such a session is never
+// restarted again, whatever its stall row says.
+func (db *DB) WatchmanStartedByRestart(sessionID int64) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE cause = 'restart' AND ok = 1 AND session_id = ?`,
+		sessionID).Scan(&n); err != nil {
+		return false, fmt.Errorf("reading whether session %d was started by a restart: %w", sessionID, err)
+	}
+	return n > 0, nil
+}
+
+// WatchmanLastRestartSession is the session the newest confirmed 'restart'
+// start of targetID started; 0 when there is none.
+func (db *DB) WatchmanLastRestartSession(targetID int64) (int64, error) {
+	var id sql.NullInt64
+	if err := db.QueryRow(`SELECT session_id FROM watchman_starts WHERE target_id = ? AND cause = 'restart' AND ok = 1
+		AND session_id <> 0 ORDER BY id DESC LIMIT 1`, targetID).Scan(&id); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading the last restart of target %d: %w", targetID, err)
+	}
+	return id.Int64, nil
+}
+
 // DeleteWatchmanStall removes sessionID's stall row (none is fine).
 func (db *DB) DeleteWatchmanStall(sessionID int64) error {
 	if _, err := db.Exec(`DELETE FROM watchman_stalls WHERE session_id = ?`, sessionID); err != nil {
