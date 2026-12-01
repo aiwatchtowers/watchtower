@@ -43,6 +43,21 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertFalse(conversation.isTurnRunning)
     }
 
+    /// The running turn ends through the events a live feed sends: the reply's final upsert and the lease-clearing
+    /// conversation update, in either order.
+    private func endTurnByEvents(_ reply: Int64 = 4, status: String = ChatMessageStatus.complete, leaseFirst: Bool) {
+        let unleased = ChatUIFixtures.feed(messages: []).conversation
+        let final = ChatUIFixtures.message(reply, text: "Done.", status: status)
+        if leaseFirst {
+            conversation.store.apply(.conversation(unleased))
+            conversation.store.apply(.messageUpsert(final))
+        } else {
+            conversation.store.apply(.messageUpsert(final))
+            conversation.store.apply(.conversation(unleased))
+        }
+        XCTAssertFalse(conversation.isTurnRunning)
+    }
+
     private func queue(_ text: String) async {
         composer.draft = text
         let sent = await composer.send()
@@ -188,6 +203,90 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(request?.draft?.quotes, ["the plan"])
         let quoted = ChatQuoteReply.compose(quotes: [ChatQuoteDraft(quote: "the plan", comment: "")], typed: "See @Anna")
         XCTAssertEqual(request?.text, quoted)
+    }
+
+    // MARK: - The turn's end, however the feed shows it
+
+    func testTurnEndThroughLiveEventsInEitherOrderSendsTheQueue() async {
+        for leaseFirst in [true, false] {
+            try? await setUp()
+            startTurn()
+            await queue("Next")
+            client.respond { _ in Self.started(6) }
+            endTurnByEvents(leaseFirst: leaseFirst)
+            await until(composer.queued.isEmpty, "lease first: \(leaseFirst)")
+            XCTAssertEqual(turnRequests().map(\.text), ["Next"])
+        }
+    }
+
+    func testFailedTurnThroughLiveEventsPutsTheQueueBack() async {
+        startTurn()
+        await queue("Next")
+        endTurnByEvents(status: ChatMessageStatus.error, leaseFirst: false)
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty)
+        XCTAssertEqual(composer.draft, "Next")
+        XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
+    }
+
+    func testAStreamingUpsertSendsNothing() async {
+        startTurn()
+        await queue("Next")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(4, text: "Half an answer", status: ChatMessageStatus.pending)))
+        await settle()
+        XCTAssertTrue(client.ops.isEmpty)
+        XCTAssertEqual(composer.queued.count, 1)
+    }
+
+    /// The queued turn runs and ends in the feed before its own echo arrives: the next one still goes.
+    func testQueuedTurnEndingBeforeItsEchoStillSendsTheNext() async {
+        startTurn()
+        await queue("First")
+        await queue("Second")
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started(6)
+        }
+        client.respond { _ in Self.started(8) }
+        endTurn()
+        _ = await client.nextOp()
+        startTurn(6)
+        endTurn(6)
+        await settle()
+        XCTAssertEqual(turnRequests().count, 1, "the second waits for the first's echo")
+        await gate.release()
+        await until(composer.queued.isEmpty, "the second went once the first's echo settled")
+        XCTAssertEqual(turnRequests().map(\.text), ["First", "Second"])
+    }
+
+    /// Echo first, then the queued turn in the feed.
+    func testQueuedTurnEndingAfterItsEchoSendsTheNext() async {
+        startTurn()
+        await queue("First")
+        await queue("Second")
+        client.respond { _ in Self.started(6) }
+        client.respond { _ in Self.started(8) }
+        endTurn()
+        await until(composer.queued.count == 1, "first applied")
+        endTurnByEvents(6, leaseFirst: true)
+        await until(composer.queued.isEmpty, "second sent")
+        XCTAssertEqual(turnRequests().map(\.text), ["First", "Second"])
+    }
+
+    /// A snapshot that holds the whole queued turn (never seen running) still lets the next one go.
+    func testCoalescedSnapshotOfTheQueuedTurnSendsTheNext() async {
+        startTurn()
+        await queue("First")
+        await queue("Second")
+        client.respond { _ in Self.started(6) }
+        client.respond { _ in Self.started(8) }
+        endTurn()
+        await until(composer.queued.count == 1, "first applied")
+        XCTAssertEqual(turnRequests().count, 1, "the queued turn's reply is not in yet")
+        endTurn(6)
+        await until(composer.queued.isEmpty, "second sent")
+        XCTAssertEqual(turnRequests().map(\.text), ["First", "Second"])
     }
 
     // MARK: - Back to the field

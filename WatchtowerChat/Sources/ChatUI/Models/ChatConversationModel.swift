@@ -59,20 +59,18 @@ public final class ChatConversationModel {
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<ReconnectOutcome, Never>] = [:]
     @ObservationIgnored private let clock: any ChatUIClock
     @ObservationIgnored private var running = false
-    /// Whether a turn ran at the last feed change: its end is the change that clears it.
-    @ObservationIgnored private var turnWasRunning = false
-    /// What the composer's queue hears (`ChatComposerModel` sets it): the running turn's end, the owner's Stop, or
-    /// the chat going out of reach.
+    /// What the composer's queue hears (`ChatComposerModel` sets it): every feed change, the owner's Stop, or the chat
+    /// going out of reach.
     @ObservationIgnored var onQueueSignal: ((QueueSignal) -> Void)?
 
-    /// When a message queued behind the running turn may go (#2065 follow-up: send while the assistant answers).
+    /// What the composer's queue (#2065 follow-up: send while the assistant answers) re-checks on.
     enum QueueSignal: Equatable {
-        /// The turn ended with a complete reply: the next queued message goes.
-        case turnCompleted
+        /// The feed changed: the queue reads the turn's state as it is now (level, not edge), so a turn whose start
+        /// and end arrive in one snapshot, or end before the queued send's echo, is never missed.
+        case feedChanged
         /// The owner pressed Stop (or Esc) here: the queue goes back to the field, no line.
         case ownerStopped
-        /// The turn failed or was stopped elsewhere, the chat is out of reach or gone, or the screen went away: the
-        /// queue goes back to the field with a line.
+        /// The chat is out of reach or the screen went away: the queue goes back to the field with a line.
         case interrupted
     }
 
@@ -164,23 +162,10 @@ public final class ChatConversationModel {
         onQueueSignal?(.interrupted)
     }
 
-    /// Hears every change of the feed (the subscription's and any other `store.apply`) to tell the composer's queue
-    /// when the running turn ended and how: a complete reply, or anything else (stopped, failed, gone).
+    /// Hears every change of the feed (the subscription's and any other `store.apply`): the composer's queue reads
+    /// the turn's state from it.
     private func watchTurn() {
-        turnWasRunning = isTurnRunning
-        store.onApply = { [weak self] in self?.feedChanged() }
-    }
-
-    private func feedChanged() {
-        let runs = isTurnRunning
-        defer { turnWasRunning = runs }
-        if isGone {
-            onQueueSignal?(.interrupted)
-            return
-        }
-        guard turnWasRunning, !runs else { return }
-        let reply = messages.last { $0.role == "assistant" }
-        onQueueSignal?(reply?.status == ChatMessageStatus.complete ? .turnCompleted : .interrupted)
+        store.onApply = { [weak self] in self?.onQueueSignal?(.feedChanged) }
     }
 
     private func subscribeFeed() {

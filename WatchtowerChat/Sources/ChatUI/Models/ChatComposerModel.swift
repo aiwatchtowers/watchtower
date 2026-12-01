@@ -113,6 +113,20 @@ public final class ChatComposerModel {
     @ObservationIgnored private var lastImportRefusal: String?
     /// The messages sent while a turn ran, oldest first.
     public private(set) var queued: [ChatQueuedMessage] = []
+    /// The reply the queue's head waits for: the turn running when the queue formed, then each queued turn's own.
+    @ObservationIgnored private var awaited: ReplyWait?
+
+    /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the first reply
+    /// newer than `after` (a turn whose reply row is not in the feed yet).
+    private struct ReplyWait {
+        let replyID: Int64?
+        let after: Int64
+
+        func reply(in messages: [ChatFeed.Message]) -> ChatFeed.Message? {
+            if let replyID { return messages.first { $0.id == replyID } }
+            return messages.last { $0.role == "assistant" && $0.id > after }
+        }
+    }
 
     /// What a send carries, to tell a resend of the same message from a new one.
     struct SentContent: Equatable {
@@ -234,6 +248,7 @@ public final class ChatComposerModel {
 
     /// Puts the field's message in the queue and clears the field. Files still being attached go with it.
     private func enqueue(screenContext: String?) async {
+        if queued.isEmpty { awaited = runningReply() }
         let importRefusal = await waitForImports()
         let content = currentContent()
         let text = sendText ?? ""
@@ -247,8 +262,14 @@ public final class ChatComposerModel {
         quotes = []
         attachments = []
         picker.reset()
-        // The turn ended while the files were attached: nothing else will send it.
-        if !conversation.isTurnRunning { queueSignal(.turnCompleted) }
+        checkQueue()
+    }
+
+    /// The reply of the turn running now: the pending one, else the next reply after the newest one in the feed.
+    private func runningReply() -> ReplyWait {
+        let last = conversation.messages.last { $0.role == "assistant" }
+        if let last, last.status == ChatMessageStatus.pending { return ReplyWait(replyID: last.id, after: 0) }
+        return ReplyWait(replyID: nil, after: last?.id ?? 0)
     }
 
     /// Drops a queued message (not the one on its way); the engine deletes its files.
@@ -279,53 +300,76 @@ public final class ChatComposerModel {
 
     private func queueSignal(_ signal: ChatConversationModel.QueueSignal) {
         switch signal {
-        case .turnCompleted:
-            Task { await sendNextQueued() }
+        case .feedChanged:
+            checkQueue()
         case .ownerStopped:
             returnQueueToField()
         case .interrupted:
-            guard queued.contains(where: { !$0.isSending }) else { return }
-            returnQueueToField()
-            notice = Self.queueReturnedLine
+            interruptQueue()
         }
     }
 
-    /// Sends the first queued message as the next turn, through the same request as `send`, under its own key. It
-    /// leaves the queue once applied (CHAT-01); refused or unanswered, the whole queue goes back to the field.
-    private func sendNextQueued() async {
-        guard var next = queued.first, !next.isSending else { return }
-        guard conversation.reachability == .connected, !conversation.isGone, !isSending, hold == nil,
-              !conversation.isTurnRunning, let conversationID = conversation.conversationID else {
-            queueSignal(.interrupted)
-            return
+    private func interruptQueue() {
+        guard queued.contains(where: { !$0.isSending }) else { return }
+        returnQueueToField()
+        notice = Self.queueReturnedLine
+    }
+
+    /// Reads the queue's state as it is now and acts on it (level-triggered: called on every feed change and once
+    /// the queued send in flight settles). The head goes once no turn runs and the reply it waits for is complete;
+    /// a failed or stopped reply, or a gone chat, puts the queue back in the field.
+    private func checkQueue() {
+        guard let head = queued.first, !head.isSending else { return }
+        if conversation.isGone { return interruptQueue() }
+        guard !conversation.isTurnRunning else { return }
+        if let awaited {
+            guard let reply = awaited.reply(in: conversation.messages),
+                  reply.status != ChatMessageStatus.pending else { return }
+            guard reply.status == ChatMessageStatus.complete else { return interruptQueue() }
         }
+        guard conversation.reachability == .connected, !isSending, hold == nil,
+              conversation.conversationID != nil else { return interruptQueue() }
+        queued[0].isSending = true
+        Task { await sendHead() }
+    }
+
+    /// Sends the queue's head as the next turn, through the same request as `send`, under its own key. It leaves the
+    /// queue once applied (CHAT-01) and the queue then waits for that turn's reply; refused or unanswered, the whole
+    /// queue goes back to the field.
+    private func sendHead() async {
+        guard let head = queued.first, head.isSending, let conversationID = conversation.conversationID else { return }
         isSending = true
-        defer { isSending = false }
-        next.isSending = true
-        queued[0] = next
+        let after = conversation.messages.last { $0.role == "assistant" }?.id ?? 0
         let clientKey = UUID().uuidString
-        let request = Self.turnRequest(conversationID: conversationID, content: next.content, text: next.text,
-                                       routing: next.routing, screenContext: next.screenContext, clientKey: clientKey,
+        let request = Self.turnRequest(conversationID: conversationID, content: head.content, text: head.text,
+                                       routing: head.routing, screenContext: head.screenContext, clientKey: clientKey,
                                        projectID: nil)
         let echo = await conversation.sendTurn(request)
-        queued.removeAll { $0.id == next.id }
+        isSending = false
+        queued.removeAll { $0.id == head.id }
         switch echo {
-        case .applied?:
+        case .applied(let result)?:
             unanswered = nil
             notice = nil
-            return
+            let reply: Int64? = if case .turn(let started) = result, started.assistantMessageID > 0 {
+                started.assistantMessageID
+            } else {
+                nil
+            }
+            awaited = ReplyWait(replyID: reply, after: after)
+            checkQueue()
         case let .refused(code, message)?:
             returnQueueToField()
-            restore([next])
+            restore([head])
             notice = ChatConversationModel.refusalLine(code: code, message: message)
             // Unreachable past the patience: the engine may still have taken it, so a resend of exactly this
             // message from the field reuses its key.
-            if code == ChatConversationModel.unreachableCode, currentContent() == next.content {
-                unanswered = (clientKey, next.content)
+            if code == ChatConversationModel.unreachableCode, currentContent() == head.content {
+                unanswered = (clientKey, head.content)
             }
         case nil:
             returnQueueToField()
-            restore([next])
+            restore([head])
         }
     }
 
