@@ -704,6 +704,23 @@ final class CompanyConnectDriverTests: XCTestCase {
         XCTAssertNil(status.flow)
     }
 
+    /// Started from the page a row opened (#2519), the assistant's sign-in lands on that row; with the
+    /// page closed it targets no row.
+    func testOwnGoogleKeepsTheOpenPagesRow() async throws {
+        let (driver, model, cli) = ownDriver([.init(lines: [Self.ownOK]), .init(lines: [Self.ownOK])])
+        model.open(accountID: 7)
+        _ = await driver.submitSecret(kind: "google_client_secret", value: "own-secret")
+        let first = try await driver.start(options: ["own_client": "5678-own"]).get()
+        _ = await driver.wait(flowID: first)
+        XCTAssertEqual(cli.invocations.first?.args, OwnGoogleProjectModel.connectArgs(clientID: "5678-own", accountID: 7))
+
+        model.finish()
+        _ = await driver.submitSecret(kind: "google_client_secret", value: "own-secret")
+        let second = try await driver.start(options: ["own_client": "5678-own"]).get()
+        _ = await driver.wait(flowID: second)
+        XCTAssertEqual(cli.invocations.last?.args, OwnGoogleProjectModel.connectArgs(clientID: "5678-own"))
+    }
+
     func testOwnGoogleFailureReadsThePagesLine() async throws {
         let (driver, model, _) = ownDriver([.init(lines: [#"{"result":"rejected","code":"invalid_client","message":"m"}"#])])
         _ = await driver.submitSecret(kind: "google_client_secret", value: "own-secret")
