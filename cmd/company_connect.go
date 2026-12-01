@@ -420,10 +420,19 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 }
 
 // refuseSlackTeamDuringPurge refuses a connect of team while a purge runs on
-// any of the team's rows. Before the sign-in the grant's Slack user is not
-// known, so a hidden row (removed or purged, #2509) the connect may re-bind
-// counts as much as the visible one slackConnectRow would pick.
+// a row the connect may write. With a visible row of the team, that is the
+// row slackConnectRow picks (teamRowForConnect), and hidden rows are left
+// alone. Without one, the grant's Slack user is not known before the
+// sign-in, so every hidden row (removed or purged, #2509) of the team counts:
+// any of them may be re-bound.
 func refuseSlackTeamDuringPurge(database *db.DB, team string) error {
+	visible, err := teamRowForConnect(database, team, 0, "")
+	if err != nil {
+		return fmt.Errorf("checking Slack purge: %w", err)
+	}
+	if visible != 0 {
+		return refuseSlackConnectDuringPurge(database, visible)
+	}
 	accounts, err := database.ListSlackAccounts()
 	if err != nil {
 		return fmt.Errorf("checking Slack purge: %w", err)

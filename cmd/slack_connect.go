@@ -223,7 +223,7 @@ func slackRowHidden(status string) bool {
 }
 
 // slackConnectRow picks the account a connect writes before its grant is
-// known — one rule for the Slack pane's Add account and Re-login and the
+// known — one rule for the Slack pane's connect link or code, Re-login and the
 // company chain (#2508): t.AccountID (refused only while another visible
 // account holds t's team; a hidden one is left as it is), else the team's
 // newest visible row (re-bound), else 0. With 0, writeConnectedAccount

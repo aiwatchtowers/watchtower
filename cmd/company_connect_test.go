@@ -799,6 +799,33 @@ func TestCompanyChainServe_ExistingRowSameTeam(t *testing.T) {
 	}
 }
 
+// A purge running on an older hidden row of the team does not refuse the
+// chain while a visible row of the team exists: the connect writes the
+// visible row (slackConnectRow), and the hidden one is left as it is.
+func TestCompanyChainServe_PurgeOnHiddenRowSkippedForVisibleRow(t *testing.T) {
+	env := newConnectEnv(t)
+	hidden := env.seedAccount(t, connTeam, connRetiredID)
+	_, err := env.db.Exec(`UPDATE slack_accounts SET access_ok_at = '2026-01-01T00:00:00Z' WHERE id = ?`, hidden)
+	require.NoError(t, err)
+	env.hideSlackRow(t, hidden, "removed")
+	startRunningPurge(t, env.db, "slack", hidden)
+	visible := env.seedAccount(t, connTeam, connRetiredID)
+	require.NoError(t, env.db.SetSlackAccountAuthState(visible, "error", "token expired"))
+	c := &calls{}
+	h := startChainServe(t, env, okLogins(c))
+
+	h.send(t, chainConnectAcme)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	h.callback(t, "code-1")
+	h.expectVendor(t, "slack", chainConnected)
+	h.expectVendor(t, "google", chainWaiting)
+	h.expectVendor(t, "google", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "connected", "google": "connected"}, h.expect(t, "company_done")["states"])
+	env.requireRebound(t, visible, 2, "acme")
+	assert.Equal(t, "removed", env.account(t, hidden).Status, "the purging hidden row is left alone")
+}
+
 // A hidden row of the team that another Slack user signed in as is left
 // alone: one paste connects Slack on a new row and Google.
 func TestCompanyChainServe_HiddenRowOfAnotherUser(t *testing.T) {
