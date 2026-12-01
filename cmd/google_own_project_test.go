@@ -116,6 +116,38 @@ func TestGoogleAddClientID_MovesSameAddressRow(t *testing.T) {
 	assert.Contains(t, out.String(), "now signs in through bob-example-org")
 }
 
+// A Calendar-only row has no address on record (#2519): its primary
+// calendar, whose Google id is the account's address, finds it, so moving it
+// onto the own project keeps one row instead of adding a second for the same
+// login. Another login's primary calendar is not a match.
+func TestGoogleAddClientID_MovesCalendarOnlyRowByPrimaryCalendar(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	other, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, h.database.UpsertCalendar(other, db.CalendarCalendar{ID: "carol@example.org", Name: "Carol", IsPrimary: true}))
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, h.database.UpsertCalendar(id, db.CalendarCalendar{ID: "team@example.org", Name: "Team"}))
+	require.NoError(t, h.database.UpsertCalendar(id, db.CalendarCalendar{ID: "Bob@example.org", Name: "Bob", IsPrimary: true}))
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	c, out := ownGoogleAddCmd(t, "own-secret")
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 2, "no new row")
+	moved, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, "bob-example-org", moved.CompanySlug)
+	assert.Equal(t, "bob@example.org", moved.Email)
+	untouched, err := h.database.GetGoogleAccount(other)
+	require.NoError(t, err)
+	assert.Empty(t, untouched.CompanySlug)
+}
+
 // TestGoogleAddClientID_PolicyRefuses: AllowOwnGoogleProject = false refuses
 // the own project before the secret is read: no browser, no row, no file.
 func TestGoogleAddClientID_PolicyRefuses(t *testing.T) {

@@ -746,10 +746,12 @@ func googleGrantCoversRow(database *db.DB, id int64, calGranted, gmGranted bool)
 }
 
 // googleCompanyGrantRow is the row a company's Google grant lands on: the
-// first account of the same Gmail address, or 0 for a new row. A grant that
-// cannot replace that row's (it lacks a service the row syncs —
-// errGrantTooNarrow — or the row's purge is running) is refused. It writes
-// nothing.
+// first account of the same Gmail address, else (#2519) the account with no
+// address on record whose primary calendar is that address (a Calendar-only
+// row: Google's primary calendar id is the login's address), or 0 for a new
+// row. A grant that cannot replace that row's (it lacks a service the row
+// syncs — errGrantTooNarrow — or the row's purge is running) is refused. It
+// writes nothing.
 func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant) (int64, error) {
 	r := grant.result
 	if r.email == "" {
@@ -759,21 +761,36 @@ func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant) (int64, er
 	if err != nil {
 		return 0, fmt.Errorf("listing accounts: %w", err)
 	}
+	id := int64(0)
 	for _, a := range accounts {
-		if !strings.EqualFold(a.Email, r.email) {
-			continue
+		if strings.EqualFold(a.Email, r.email) {
+			id = a.ID
+			break
 		}
-		// The new grant replaces the row's: it must cover every service the
-		// row syncs, or re-tying would silently switch one off.
-		if err := googleGrantCoversRow(database, a.ID, r.calEnabled, r.gmEnabled); err != nil {
-			return 0, err
-		}
-		if err := refuseLoginDuringPurge(database, "google", a.ID); err != nil {
-			return 0, err
-		}
-		return a.ID, nil
 	}
-	return 0, nil
+	if id == 0 {
+		cal, err := database.PrimaryCalendarAccount(r.email)
+		if err != nil {
+			return 0, err
+		}
+		for _, a := range accounts {
+			if a.ID == cal && a.Email == "" {
+				id = a.ID
+			}
+		}
+	}
+	if id == 0 {
+		return 0, nil
+	}
+	// The new grant replaces the row's: it must cover every service the row
+	// syncs, or re-tying would silently switch one off.
+	if err := googleGrantCoversRow(database, id, r.calEnabled, r.gmEnabled); err != nil {
+		return 0, err
+	}
+	if err := refuseLoginDuringPurge(database, "google", id); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // googleConnectResult is what one consent asked for and what it granted.
