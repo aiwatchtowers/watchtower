@@ -229,6 +229,54 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         XCTAssertNil(zone(companies: [noGoogle], accounts: [a]).body.cards[0].problemLine)
     }
 
+    /// Ask #1987: an invalid_client row re-logs through the bundle only when the bundle now carries
+    /// another client; the same client would be refused again, so the row asks for the new link and
+    /// the card counts the vendor as not connected — row and card by one rule.
+    func testInvalidClientReloginOnlyForANewClient() {
+        let company = CompanyRef(slug: "acme", name: "Acme", vendors: [.slack: "", .google: "example.com"],
+                                 clients: [.slack: "000.new", .google: "g-new.apps"])
+        let ok = account(.slack, 9, "acme", slug: "acme")
+        func refused(_ vendor: CompanyVendor, client: String) -> AccountRef {
+            AccountRef(vendor: vendor, accountID: 1, label: "x", companySlug: "acme", status: "error",
+                       error: "invalid_client", clientID: client)
+        }
+
+        // The same client: the pre-#2508 guidance, no Re-login on the row or the card.
+        let same = refused(.google, client: "g-new.apps")
+        XCTAssertEqual(Pres.rowStatus(same, purgeLease: nil, companies: [company]),
+                       RowStatus(text: "Re-login needed — your company changed its app; open the new link",
+                                 tone: .error, action: .pasteCode))
+        let sameCard = zone(companies: [company], accounts: [ok, same]).body.cards[0]
+        XCTAssertNil(sameCard.problemLine)
+        XCTAssertEqual(sameCard.missingLine, "Not connected: Gmail and Calendar")
+        XCTAssertEqual(sameCard.actions, [.connectRest, .invite])
+
+        // A new client in the stored bundle: Re-login through it, on the row and the card.
+        let old = refused(.google, client: "g-old.apps")
+        XCTAssertEqual(Pres.rowStatus(old, purgeLease: nil, companies: [company]),
+                       RowStatus(text: "Re-login needed — Acme changed its app", tone: .error, action: .relogin))
+        let newCard = zone(companies: [company], accounts: [ok, old]).body.cards[0]
+        XCTAssertEqual(newCard.problemLine, "Google: Re-login needed — Acme changed its app")
+        XCTAssertNil(newCard.missingLine)
+        XCTAssertEqual(newCard.actions, [.relogin([.google]), .invite])
+
+        // Slack's row records its client too: the same rule.
+        let slackSame = refused(.slack, client: "000.new")
+        XCTAssertEqual(Pres.rowStatus(slackSame, purgeLease: nil, companies: [company])?.action, .pasteCode)
+        XCTAssertEqual(Pres.rowStatus(refused(.slack, client: "000.old"), purgeLease: nil, companies: [company])?.action,
+                       .relogin)
+
+        // A row with no client to compare (Atlassian, Linear and Microsoft rows keep none) keeps the Re-login.
+        let atl = CompanyRef(slug: "acme", name: "Acme", vendors: [.atlassian: "https://acme.atlassian.net"],
+                             clients: [.atlassian: "atl-client"])
+        XCTAssertEqual(Pres.rowStatus(refused(.atlassian, client: ""), purgeLease: nil, companies: [atl])?.action, .relogin)
+
+        // A changed app (a Replace) re-logs whatever the clients say.
+        let changed = AccountRef(vendor: .google, accountID: 1, label: "x", companySlug: "acme", status: "error",
+                                 error: "company_changed_app", clientID: "g-new.apps")
+        XCTAssertEqual(Pres.rowStatus(changed, purgeLease: nil, companies: [company])?.action, .relogin)
+    }
+
     func testUntiedRow() {
         let a = account(.slack, 2, "acme-labs", status: "error", error: "unknown_client")
         XCTAssertEqual(Pres.rowStatus(a, purgeLease: nil, companies: []),

@@ -15,13 +15,24 @@ package struct CompanyRef: Equatable, Sendable, Identifiable {
     /// group caption: Google's domain, Atlassian's site, the Slack app's
     /// "<name> (<app id>)", Microsoft's tenant id; "" when nothing does.
     package let vendors: [CompanyVendor: String]
+    /// Each vendor block's client id; a vendor missing here (or "") has no
+    /// client to compare, and a refused row of it keeps its Re-login (ask #1987).
+    package let clients: [CompanyVendor: String]
 
-    package init(slug: String, name: String, forced: Bool = false, personal: Bool = false, vendors: [CompanyVendor: String]) {
+    package init(
+        slug: String,
+        name: String,
+        forced: Bool = false,
+        personal: Bool = false,
+        vendors: [CompanyVendor: String],
+        clients: [CompanyVendor: String] = [:]
+    ) {
         self.slug = slug
         self.name = name
         self.forced = forced
         self.personal = personal
         self.vendors = vendors
+        self.clients = clients
     }
 }
 
@@ -58,6 +69,10 @@ package struct AccountRef: Equatable, Sendable, Identifiable {
     package let error: String
     package let authKind: String
     package let sharedApp: Bool
+    /// The client the account signed in with (Slack's and Google's
+    /// `client_id` column); "" where the row keeps none (Atlassian, Linear,
+    /// Microsoft) or does not know it.
+    package let clientID: String
 
     package init(
         vendor: CompanyVendor,
@@ -67,7 +82,8 @@ package struct AccountRef: Equatable, Sendable, Identifiable {
         status: String,
         error: String,
         authKind: String = "oauth",
-        sharedApp: Bool = false
+        sharedApp: Bool = false,
+        clientID: String = ""
     ) {
         self.vendor = vendor
         self.accountID = accountID
@@ -77,6 +93,7 @@ package struct AccountRef: Equatable, Sendable, Identifiable {
         self.error = error
         self.authKind = authKind
         self.sharedApp = sharedApp
+        self.clientID = clientID
     }
 
     /// Removed or purged: it no longer connects its company's vendor.
@@ -454,9 +471,8 @@ package enum CompanyConnectionsPresentation {
         // Connected = an ok account, as `company inspect` counts it (the connect sheet's rows).
         let connected = vendors.filter { v in tied.contains { $0.vendor == v && $0.status == "ok" } }
         let changed = vendors.filter { v in
-            // The same rule as the row's Re-login (`rowStatus`): a client the vendor refused or a changed app,
-            // while the bundle still has the vendor.
-            tied.contains { $0.vendor == v && $0.status == "error" && [codeChangedApp, codeInvalidClient].contains($0.error) }
+            // The same rule as the row's Re-login (`rowStatus`).
+            tied.contains { $0.vendor == v && reloginThroughBundle($0, company) }
         }
         // A Replace's vendor has its own Re-login, not Connect the rest.
         let missing = vendors.filter { !connected.contains($0) && !changed.contains($0) }
@@ -627,11 +643,8 @@ package enum CompanyConnectionsPresentation {
         guard a.status == "error" else { return nil }
         switch a.error {
         case codeChangedApp, codeInvalidClient:
-            // A tied row of a company whose stored bundle still has the vendor signs in again
-            // through it (a Replace's changed app, or a client the vendor refused); without one
-            // (no bundle, or the new one dropped the vendor) the new link is the way.
             if let company = companies.first(where: { !a.companySlug.isEmpty && $0.slug == a.companySlug }),
-               company.vendors[a.vendor] != nil {
+               reloginThroughBundle(a, company) {
                 return RowStatus(text: reloginChanged(company.name), tone: .error, action: .relogin)
             }
             return RowStatus(text: reloginNewLink, tone: .error, action: .pasteCode)
@@ -642,6 +655,24 @@ package enum CompanyConnectionsPresentation {
                              note: purgeLease.map { tokenLease($0, zone: zone) })
         default:
             return nil
+        }
+    }
+
+    /// The row's and the card's one Re-login rule: a tied row in error signs in again through its company's
+    /// stored bundle when the bundle still has the vendor and either the app changed (a Replace) or the vendor
+    /// refused a client the bundle no longer carries. A refused client the bundle still carries would only be
+    /// refused again, so the new link is the way (ask #1987). A row or bundle with no client to compare
+    /// (Atlassian, Linear and Microsoft rows keep none) keeps the Re-login.
+    static func reloginThroughBundle(_ a: AccountRef, _ company: CompanyRef) -> Bool {
+        guard a.status == "error", company.vendors[a.vendor] != nil else { return false }
+        switch a.error {
+        case codeChangedApp:
+            return true
+        case codeInvalidClient:
+            let bundled = company.clients[a.vendor] ?? ""
+            return a.clientID.isEmpty || bundled.isEmpty || a.clientID != bundled
+        default:
+            return false
         }
     }
 

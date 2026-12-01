@@ -15,14 +15,14 @@ extension AppState {
             let shared = vm.sharedAppAccountIDs
             refs += vm.accounts.map { a in
                 AccountRef(vendor: .slack, accountID: a.id, label: a.displayName, companySlug: a.companySlug,
-                           status: a.status, error: a.error, sharedApp: shared.contains(a.id))
+                           status: a.status, error: a.error, sharedApp: shared.contains(a.id), clientID: a.clientID)
             }
         }
         if let vm = googleAccountsViewModel {
             let shared = vm.sharedFlags.accountIDs
             refs += vm.accounts.map { a in
                 AccountRef(vendor: .google, accountID: a.id, label: a.displayName, companySlug: a.companySlug,
-                           status: a.status, error: a.error, sharedApp: shared.contains(a.id))
+                           status: a.status, error: a.error, sharedApp: shared.contains(a.id), clientID: a.clientID)
             }
         }
         if let vm = jiraAccountsViewModel {
@@ -55,7 +55,7 @@ extension AppState {
             var vendors = company.vendors
             vendors[.slack] = CompanyConnectionsPresentation.slackAppDetail(appID: record.appID)
             return CompanyRef(slug: company.slug, name: company.name, forced: company.forced,
-                              personal: company.personal, vendors: vendors)
+                              personal: company.personal, vendors: vendors, clients: company.clients)
         }
     }
 
