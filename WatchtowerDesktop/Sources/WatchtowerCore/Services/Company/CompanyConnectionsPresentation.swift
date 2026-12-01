@@ -154,6 +154,9 @@ package struct CompanyCard: Equatable, Sendable, Identifiable {
     /// In `Tone.error`: the vendors a Replace asks to log in again.
     package let problemLine: String?
     package let actions: [Action]
+    /// The vendors **Connect the rest** opens unticked: the Re-login ones (their own button) and the
+    /// ones that refused the client the bundle still carries (the same sign-in would be refused again).
+    package let connectRestUnticked: [CompanyVendor]
 }
 
 /// The Companies zone of the Connections overview (§4.1).
@@ -249,6 +252,8 @@ package struct RowStatus: Equatable, Sendable {
 
     package enum Action: Equatable, Sendable {
         case connect, relogin, pasteCode, pasteNewToken
+        /// A row of the person's own Google project that must sign in again: its own page.
+        case useOwnGoogle
 
         package var title: String {
             switch self {
@@ -256,6 +261,7 @@ package struct RowStatus: Equatable, Sendable {
             case .relogin: "Re-login"
             case .pasteCode: "Paste a company code"
             case .pasteNewToken: "Paste a new token"
+            case .useOwnGoogle: CompanyBanner.Action.useOwnGoogle.title
             }
         }
     }
@@ -370,6 +376,7 @@ package enum CompanyConnectionsPresentation {
     package static let rowNotConnected = "Not connected"
     package static let reloginNewLink = "Re-login needed — your company changed its app; open the new link"
     package static let reloginUntied = "Re-login needed — open your company's link"
+    package static let reloginOwnProject = "Re-login needed — Google refused your project's sign-in; set up your project again"
     package static let pdrScopeMissing = "Re-login to finish the setup"
     package static let stoppedByPolicyLine = "Stopped by your organization — data kept"
     package static let tokenDead = "The API token stopped working (expired or revoked) — paste a new one"
@@ -476,6 +483,9 @@ package enum CompanyConnectionsPresentation {
         }
         // A Replace's vendor has its own Re-login, not Connect the rest.
         let missing = vendors.filter { !connected.contains($0) && !changed.contains($0) }
+        // A vendor that refused the client the bundle still carries (ask #1987) stays Not connected, but
+        // Connect the rest would only start the same refused sign-in: its row offers the new link instead.
+        let refused = missing.filter { v in tied.contains { $0.vendor == v && refusesBundleClient($0, company) } }
         let nothingYet = company.forced && connected.isEmpty
 
         let line = nothingYet ? "Set up by your organization · nothing connected yet"
@@ -489,7 +499,8 @@ package enum CompanyConnectionsPresentation {
         if !missing.isEmpty { actions.append(nothingYet ? .connectAll : .connectRest) }
         actions.append(.invite)
         return CompanyCard(slug: company.slug, name: company.name, managed: company.forced, line: line,
-                           missingLine: missingLine, problemLine: problemLine, actions: actions)
+                           missingLine: missingLine, problemLine: problemLine, actions: actions,
+                           connectRestUnticked: changed + refused)
     }
 
     /// The managed company first, then by name.
@@ -643,8 +654,12 @@ package enum CompanyConnectionsPresentation {
         guard a.status == "error" else { return nil }
         switch a.error {
         case codeChangedApp, codeInvalidClient:
-            if let company = companies.first(where: { !a.companySlug.isEmpty && $0.slug == a.companySlug }),
-               reloginThroughBundle(a, company) {
+            let company = companies.first { !a.companySlug.isEmpty && $0.slug == a.companySlug }
+            // The person's own Google project: no company link can fix it, its own page signs in again.
+            if company?.personal == true {
+                return RowStatus(text: reloginOwnProject, tone: .error, action: .useOwnGoogle)
+            }
+            if let company, reloginThroughBundle(a, company) {
                 return RowStatus(text: reloginChanged(company.name), tone: .error, action: .relogin)
             }
             return RowStatus(text: reloginNewLink, tone: .error, action: .pasteCode)
@@ -663,6 +678,12 @@ package enum CompanyConnectionsPresentation {
     /// refused a client the bundle visibly no longer carries. A refused client the bundle may still carry would
     /// only be refused again, so the new link is the way (ask #1987): a row or bundle with no client to compare
     /// (Atlassian, Linear and Microsoft rows keep none) is not a new client.
+    /// A tied row in error whose vendor refused the client the stored bundle still carries (or one Watchtower
+    /// cannot compare): Re-login and Connect the rest would only start the same refused sign-in.
+    static func refusesBundleClient(_ a: AccountRef, _ company: CompanyRef) -> Bool {
+        a.status == "error" && a.error == codeInvalidClient && !reloginThroughBundle(a, company)
+    }
+
     static func reloginThroughBundle(_ a: AccountRef, _ company: CompanyRef) -> Bool {
         guard a.status == "error", company.vendors[a.vendor] != nil else { return false }
         switch a.error {

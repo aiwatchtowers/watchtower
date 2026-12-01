@@ -185,7 +185,7 @@ struct GoogleConnectionDetail: View {
             if appState.companyRowStoppedByPolicy(ref) {
                 // §5.4: Go refuses its sign-in; the data stays, nothing to press.
                 EmptyView()
-            } else if let action = status?.action, action == .pasteCode {
+            } else if let action = status?.action, action == .pasteCode || action == .useOwnGoogle {
                 CompanyRowStatusButton(action: action, disabled: sourceBlocked) { _ in
                     appState.companyRowAction(action, account: ref)
                 }

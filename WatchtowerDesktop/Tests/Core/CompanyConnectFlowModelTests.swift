@@ -649,7 +649,7 @@ final class CompanyConnectFlowModelTests: XCTestCase {
     func testConnectRestLeavesReloginVendorsUnticked() async {
         let rig = await makeRig()
         rig.fake.enqueue(inspect(state: "same", vendors: ["slack", "google"], connected: []))
-        await rig.model.connectRest(slug: "acme", relogin: [.google])
+        await rig.model.connectRest(slug: "acme", unticked: [.google])
         XCTAssertEqual(rig.model.rows.filter(\.ticked).map(\.vendor), [.slack])
         await rig.model.connect()
         XCTAssertEqual(rig.sent, [#"{"cmd":"company_connect","flow":"chain-1","slug":"acme","vendors":["slack"]}"#])

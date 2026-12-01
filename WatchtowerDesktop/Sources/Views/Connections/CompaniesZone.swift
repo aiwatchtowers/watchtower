@@ -123,11 +123,7 @@ struct CompaniesZone: View {
         let button = Button(action.title) {
             switch action {
             case .connectAll: actions.connectAll(slug)
-            case .connectRest:
-                let relogin = card.actions.flatMap { action -> [CompanyVendor] in
-                    if case .relogin(let vendors) = action { vendors } else { [] }
-                }
-                actions.connectRest(slug, relogin)
+            case .connectRest: actions.connectRest(slug, card.connectRestUnticked)
             case .relogin(let vendors): actions.relogin(slug, vendors)
             case .invite: actions.invite(slug)
             }

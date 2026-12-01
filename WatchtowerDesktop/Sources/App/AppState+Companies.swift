@@ -112,8 +112,8 @@ extension AppState {
             continueSetup: { [weak self] in self?.openCompanySetup() },
             tryAgain: { [weak self] in self?.reloadCompanies() },
             connectAll: { [weak self] slug in self?.runCompanyFlow { await $0.connectAll(slug: slug) } },
-            connectRest: { [weak self] slug, relogin in
-                self?.runCompanyFlow { await $0.connectRest(slug: slug, relogin: relogin) }
+            connectRest: { [weak self] slug, unticked in
+                self?.runCompanyFlow { await $0.connectRest(slug: slug, unticked: unticked) }
             },
             relogin: { [weak self] slug, vendors in self?.reloginCompany(slug: slug, vendors: vendors) },
             invite: { [weak self] slug in self?.openCompanyInvite(slug: slug) },
@@ -154,7 +154,8 @@ extension AppState {
     /// A §4.3 status's own button on a row: **Re-login** after a Replace runs
     /// the vendor's login through the company's new app (a chain of one);
     /// **Paste a company code** opens the overview's code field, or `paste`
-    /// where the detail has a field of its own (Slack's connect section).
+    /// where the detail has a field of its own (Slack's connect section);
+    /// **Use my own Google project** opens that page in the Google detail.
     func companyRowAction(_ action: RowStatus.Action, account: AccountRef, paste: (() -> Void)? = nil) {
         switch action {
         case .relogin where !account.companySlug.isEmpty:
@@ -165,6 +166,8 @@ extension AppState {
             if let paste { paste() } else { pasteCompanyCode() }
         case .pasteNewToken:
             openAtlassianTokenReplace(accountID: account.accountID)
+        case .useOwnGoogle:
+            ownGoogleProject.open()
         }
     }
 

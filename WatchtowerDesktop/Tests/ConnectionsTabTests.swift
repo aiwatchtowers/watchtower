@@ -486,6 +486,27 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertTrue(model.codeFieldOpen)
     }
 
+    /// Ask #1987: a vendor that refused the client the bundle still carries is listed as not connected,
+    /// but the card's Connect the rest hands it over as unticked, so the confirm does not start it again.
+    func testConnectRestPassesTheRefusedVendorUnticked() throws {
+        let acme = CompanyRef(slug: "acme", name: "Acme", vendors: [.slack: "", .google: "example.com", .linear: ""],
+                              clients: [.google: "g-new.apps"])
+        let refused = AccountRef(vendor: .google, accountID: 2, label: "y", companySlug: "acme", status: "error",
+                                 error: "invalid_client", clientID: "g-new.apps")
+        let state = CompanyConnectionsPresentation.zone(
+            companies: [acme], errors: [], draft: nil,
+            accounts: [AccountRef(vendor: .slack, accountID: 1, label: "acme", companySlug: "acme", status: "ok", error: ""),
+                       refused],
+            portBusy: false, loading: false)
+        var rest: [[CompanyVendor]] = []
+        var actions = CompaniesZoneActions()
+        actions.connectRest = { _, unticked in rest.append(unticked) }
+        let view = CompaniesZone(state: state, model: CompaniesZoneModel { nil }, actions: actions)
+        XCTAssertNoThrow(try view.inspect().find(text: "Not connected: Gmail and Calendar, Linear"))
+        try view.inspect().find(button: "Connect the rest").tap()
+        XCTAssertEqual(rest, [[.google]])
+    }
+
     /// The zone's states through the view: loading, read failed with Try
     /// again, the empty invitation, the port-busy line with the code field,
     /// the setup line, and a card's waiting sign-in (with Cancel) while its chain runs.

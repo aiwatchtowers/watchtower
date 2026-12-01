@@ -228,15 +228,15 @@ package final class CompanyConnectFlowModel {
 
     /// **Connect the rest**: the confirm's same-bundle variant (A4) — the
     /// connected services listed with their chip, the rest ticked.
-    /// `relogin` are the vendors the card offers a Re-login for (it takes them out of
-    /// its Not connected list): they start unticked here, so accepting the defaults
-    /// starts exactly the services the card names.
-    package func connectRest(slug: String, relogin: [CompanyVendor] = []) async {
+    /// `unticked` is the card's `connectRestUnticked`: its Re-login vendors and the ones that
+    /// refused the client the bundle still carries. They start unticked here, so accepting the
+    /// defaults never starts a sign-in the card offers another way out of.
+    package func connectRest(slug: String, unticked: [CompanyVendor] = []) async {
         guard !isRunning else { return reshow() }
         if let error = await open(wire: nil, slug: slug, variant: .again, linkFlow: nil) {
             show(.problem(error))
         } else {
-            for index in rows.indices where relogin.contains(rows[index].vendor) { rows[index].ticked = false }
+            for index in rows.indices where unticked.contains(rows[index].vendor) { rows[index].ticked = false }
         }
     }
 
