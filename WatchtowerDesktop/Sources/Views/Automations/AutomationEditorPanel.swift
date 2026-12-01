@@ -454,7 +454,8 @@ struct AutomationEditorPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 HStack(spacing: Spacing.regular) {
-                    if message == AutomationEditorCenter.changedOnDisk, !isNew {
+                    if message == AutomationEditorCenter.changedOnDisk
+                        || message == AutomationEditorCenter.proposalChanged, !isNew {
                         Button("Reload") { Task { await editor.reloadFromDisk(key) } }
                             .buttonStyle(.kitQuiet)
                     }
@@ -619,6 +620,7 @@ struct AutomationEditorPanel: View {
             guard let made else { return }
             let key = AutomationEditorCenter.newDraftKey(conversationID: made.conversationID)
             editor.claimPendingStep(contextID: contextID, key: key)
+            editor.claimPendingProposal(contextID: contextID, key: key)
             newKey = key
             if finishIfSaved() { return }
             editor.beginNew(key: key, scope: scope, recipeDir: scope.recipeDir(workspaceDir: workspaceDir),

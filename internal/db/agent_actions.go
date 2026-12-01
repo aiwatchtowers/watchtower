@@ -253,6 +253,24 @@ func (db *DB) ApproveAgentActionWithArgs(id int64, oldArgs, newArgs string) (boo
 	return db.actionChanged(id, res)
 }
 
+// SettleSaveAutomationFromDraft marks a pending save_automation row applied
+// because the owner saved its recipe from the editor's draft (the proposal's
+// Open Draft, ask #1985) instead of approving it: decided_at and applied_at
+// are stamped, result_json says what was saved. One conditional UPDATE: it
+// lands only while the row is still a pending save_automation, so a decision
+// that landed first (an Approve, a Reject, on any surface) wins and this is a
+// no-op. False means the row moved on, is another tool, or is gone.
+func (db *DB) SettleSaveAutomationFromDraft(id int64, resultJSON string) (bool, error) {
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	res, err := db.Exec(`UPDATE agent_actions SET status = 'applied', result_json = ?, error = '',
+		decided_at = ?, applied_at = ?
+		WHERE id = ? AND tool = 'save_automation' AND status = 'pending'`, resultJSON, now, now, id)
+	if err != nil {
+		return false, fmt.Errorf("settling agent action %d from the draft: %w", id, err)
+	}
+	return db.actionChanged(id, res)
+}
+
 // actionChanged reads an autocommit agent_actions UPDATE's result: true when
 // it changed a row, and then the approval hook is called with the row's ref.
 func (db *DB) actionChanged(id int64, res sql.Result) (bool, error) {

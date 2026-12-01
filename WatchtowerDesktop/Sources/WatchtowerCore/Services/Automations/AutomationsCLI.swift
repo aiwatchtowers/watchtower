@@ -47,6 +47,9 @@ package struct AutomationsCLI {
         /// The owner's Dry run in the editor's Look step: the recipe text on
         /// stdin, dry-run in memory as `draft_automation` does (owner only).
         case preview(slug: String?, workbench: Int64?, builtin: String?)
+        /// Marks `save_automation` proposal `actionID` applied after its
+        /// draft was saved as automation `automationID` (ask #1985).
+        case settleDraft(actionID: Int64, automationID: Int64)
     }
 
     /// How a `session()` step's session ended, as `session-ended --status`
@@ -135,6 +138,8 @@ package struct AutomationsCLI {
             if let workbench { out += ["--workbench", String(workbench)] }
             if let builtin { out += ["--builtin", builtin] }
             return out
+        case let .settleDraft(actionID, automationID):
+            return ["actions", "settle-draft", String(actionID), "--automation", String(automationID), "--json"]
         }
     }
 
@@ -291,6 +296,13 @@ package struct AutomationsCLI {
         return try JSONDecoder().decode(AutomationDraftEntry.Result.self, from: data)
     }
 
+    /// Settles the proposal a draft was opened from, once the draft's save
+    /// landed: `settled` false (and the row's `status`) when it was decided
+    /// elsewhere first — the first decision wins, nothing changed.
+    package func settleDraft(actionID: Int64, automationID: Int64) async throws -> SettleDraftResult {
+        try await decode(.settleDraft(actionID: actionID, automationID: automationID))
+    }
+
     private func decode<T: Decodable>(_ op: Op) async throws -> T {
         let data = try await runner.run(args: Self.args(op))
         return try JSONDecoder().decode(T.self, from: data)
@@ -305,6 +317,17 @@ package struct AutomationsCLI {
 // MARK: - Results
 
 extension AutomationsCLI {
+    /// `actions settle-draft --json`: `{settled, status}` (its `action` is not read).
+    package struct SettleDraftResult: Decodable, Equatable, Sendable {
+        package let settled: Bool
+        package let status: String
+
+        package init(settled: Bool, status: String) {
+            self.settled = settled
+            self.status = status
+        }
+    }
+
     /// `session-launched --json` / `session-ended --json`: `{attached}` / `{ended}`.
     private struct Attached: Decodable { let attached: Bool }
     private struct Ended: Decodable { let ended: Bool }

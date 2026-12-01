@@ -142,6 +142,7 @@ var cliNoContentCommands = map[string]bool{
 	"actions list":                    true,
 	"actions propose":                 true,
 	"actions reject":                  true,
+	"actions settle-draft":            true,
 	"actions show":                    true,
 	"actions tools":                   true,
 	"actions trust":                   true,

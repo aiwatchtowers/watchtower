@@ -68,6 +68,15 @@ package final class AutomationEditorCenter {
         "A recipe named \(slug).md already exists — pick another name."
     }
     nonisolated package static let changedAgain = "The recipe changed again — review it once more."
+    /// A draft opened from a `save_automation` proposal whose file changed
+    /// since the proposal (or, for a new recipe, now exists): nothing saved,
+    /// the proposal still waits (owner decision, ask #1985).
+    nonisolated package static let proposalChanged = "The recipe changed since this proposal — open it again."
+    /// The draft's save landed but its proposal could not be settled: the
+    /// save stands and the proposal still waits in the Inbox.
+    nonisolated package static func proposalNotSettled(_ message: String) -> String {
+        "Saved, but the proposal still waits in the Inbox: \(message)"
+    }
 
     package private(set) var drafts: [Int64: AutomationFormModel] = [:]
     package private(set) var saving: [Int64: SaveState] = [:]
@@ -103,6 +112,14 @@ package final class AutomationEditorCenter {
     /// A step asked for a new draft whose key is not known yet (its chat
     /// opens first), by the draft's context id; `claimPendingStep` moves it.
     @ObservationIgnored private var pendingSteps: [String: AutomationEditorStep] = [:]
+    /// The `save_automation` proposal each draft was opened from, by draft
+    /// key (`linkProposal`): its save expects the proposal's file and then
+    /// settles the proposal. Dropped with the draft, after the save, and by
+    /// **Reload** (the draft is then the file as it is now).
+    package private(set) var proposals: [Int64: SaveProposalLink] = [:]
+    /// A proposal linked to a new draft whose key is not known yet, by the
+    /// draft's context id; `claimPendingProposal` moves it.
+    @ObservationIgnored private var pendingProposals: [String: SaveProposalLink] = [:]
     /// The owner's newest finished **Dry run** of the Look step, by editor
     /// key: the text it ran, when, and its result or failure.
     package private(set) var previewResults: [Int64: AutomationLookPreviewModel.Run] = [:]
@@ -276,6 +293,7 @@ package final class AutomationEditorCenter {
         startAdopted[id] = nil
         keepAuto[id] = nil
         keepAutoHash[id] = nil
+        proposals[id] = nil
     }
 
     /// The new drafts open here, by conversation id, with the name the
@@ -316,6 +334,8 @@ package final class AutomationEditorCenter {
             let detail = try await cli.show(id)
             keptAside[id] = aside
             asideReason[id] = .reloadedFromDisk
+            // The file as it is now is no longer the proposal's.
+            proposals[id] = nil
             drafts[id] = AutomationFormModel(detail: detail)
             adoptBase[id] = detail.recipeText
             saving[id] = nil
@@ -452,6 +472,12 @@ package final class AutomationEditorCenter {
             return nil
         }
         let isNew = Self.isNewDraft(key)
+        // A proposal's draft over a file that changed before it was opened:
+        // refused before the disable below touches the automation.
+        if let proposal = proposals[key], !isNew, proposal.existingContentHash != draft.buffer.baseContentHash {
+            saving[key] = .failed(Self.proposalChanged)
+            return nil
+        }
         let disableFirst = setsEnabled && !isNew && !turnOn
         if disableFirst {
             saving[key] = .saving
@@ -469,6 +495,7 @@ package final class AutomationEditorCenter {
         }
         savedIDs[key] = saved.automationID
         if Self.isNewDraft(key) { await removeDraftCache(key) }
+        let notSettled = await settleProposal(key, savedID: saved.automationID)
         if turnOn, setsEnabled {
             do {
                 try await cli.setEnabled(saved.automationID, true)
@@ -480,6 +507,13 @@ package final class AutomationEditorCenter {
                 } else {
                     saving[key] = .failed(notOn)
                 }
+            }
+        }
+        if let notSettled {
+            if case let .failed(message) = saving[key] {
+                saving[key] = .failed(message + "\n" + notSettled)
+            } else {
+                saving[key] = .failed(notSettled)
             }
         }
         await refresh(saved.automationID)
@@ -561,21 +595,29 @@ package final class AutomationEditorCenter {
         // A new recipe is saved at a slug made from its name, and only where
         // no file exists yet (an empty expected hash).
         let isNew = Self.isNewDraft(key)
+        // A draft opened from a proposal saves the proposal's file, and only
+        // while it is the file the proposal saw (ask #1985).
+        let proposal = proposals[key]
         // A new draft's text may come from the chat or a template, whose
         // name the form's fields do not hold: the validated name is the text's.
         let name = Self.isNewDraft(key) && !plan.validated.name.isEmpty ? plan.validated.name : draft.fields.name
-        let slug = isNew ? slugHints[key] ?? Self.slug(forName: name) : draft.detail.slug
+        let slug = isNew ? proposal?.slug ?? slugHints[key] ?? Self.slug(forName: name) : draft.detail.slug
         let path = isNew ? (draft.detail.path as NSString).appendingPathComponent("\(slug).md")
                          : draft.detail.path
+        let expected = proposal?.expectedContentHash ?? (isNew ? "" : draft.buffer.baseContentHash)
         let saved: AutomationsCLI.SaveResult
         do {
             saved = try await cli.save(text: text, path: path,
                                        confirmHash: plan.validated.approvalHash,
-                                       expectContentHash: isNew ? "" : draft.buffer.baseContentHash)
+                                       expectContentHash: expected)
         } catch {
             let message = Self.saveMessage(for: error)
-            // A new recipe was never opened: a file at its slug is a name clash.
-            saving[key] = .failed(isNew && message == Self.changedOnDisk ? Self.nameTaken(slug) : message)
+            if proposal != nil, message == Self.changedOnDisk {
+                saving[key] = .failed(Self.proposalChanged)
+            } else {
+                // A new recipe was never opened: a file at its slug is a name clash.
+                saving[key] = .failed(isNew && message == Self.changedOnDisk ? Self.nameTaken(slug) : message)
+            }
             return nil
         }
         validatedTexts[key] = nil
@@ -699,6 +741,52 @@ package final class AutomationEditorCenter {
     package func claimPendingStep(contextID: String, key: Int64) {
         guard let step = pendingSteps.removeValue(forKey: contextID) else { return }
         steps[key] = step
+    }
+
+    // MARK: - Proposal drafts
+
+    /// A `save_automation` proposal's **Open Draft** (`AppState.openSaveProposalDraft`):
+    /// the draft `target` opens is the proposal's — its save expects the
+    /// file the proposal saw and then settles the proposal. A saved
+    /// automation's link is set now (not while a save of it is in flight:
+    /// that save is not this proposal's); a new draft's waits for its key.
+    package func linkProposal(_ link: SaveProposalLink, for target: AutomationEditorTarget) {
+        switch target {
+        case let .existing(id, _):
+            guard saving[id] != .saving else { return }
+            proposals[id] = link
+        case let .newDraft(contextID, _, _):
+            pendingProposals[contextID] = link
+        }
+    }
+
+    /// The panel knows a new draft's key: a proposal linked to it before applies.
+    package func claimPendingProposal(contextID: String, key: Int64) {
+        guard let link = pendingProposals.removeValue(forKey: contextID) else { return }
+        proposals[key] = link
+    }
+
+    /// After the save of `key`'s draft landed: settles the proposal it was
+    /// opened from (`actions settle-draft`). A proposal decided elsewhere
+    /// first is left as it is (the first decision wins). Returns the
+    /// sentence of a failed settle — the save stands, the proposal stays
+    /// pending — else nil.
+    private func settleProposal(_ key: Int64, savedID: Int64) async -> String? {
+        guard let link = proposals.removeValue(forKey: key) else { return nil }
+        do {
+            let result = try await cli.settleDraft(actionID: link.actionID, automationID: savedID)
+            if !result.settled {
+                Self.log.info("""
+                proposal #\(link.actionID, privacy: .public) was already \(result.status, privacy: .public): \
+                its draft's save is kept, the decision stands
+                """)
+            }
+            return nil
+        } catch {
+            let reason = Self.message(for: error)
+            Self.log.error("settling proposal #\(link.actionID, privacy: .public): \(reason, privacy: .public)")
+            return Self.proposalNotSettled(reason)
+        }
     }
 
     /// The Look step's chosen card for `key`; the first until one is picked.

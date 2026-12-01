@@ -57,6 +57,7 @@ func runActions(t *testing.T, args ...string) (string, error) {
 	actionsFlagForce = false
 	actionsFlagPatch = ""
 	actionsFlagArgsSHA256 = ""
+	actionsSettleFlagAutomation = 0
 	return out.String(), err
 }
 

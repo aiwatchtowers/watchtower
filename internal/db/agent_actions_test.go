@@ -66,6 +66,59 @@ func TestAgentActions_TransitionIsConditional(t *testing.T) {
 	assert.NotEmpty(t, row.AppliedAt)
 }
 
+// AGENT-05 (ask #1985): a save_automation proposal saved from the editor's
+// draft settles only while it is pending; a decision that landed first wins,
+// and no other tool's row is ever settled this way.
+func TestAgent05_SettleFromDraftOnlyFromPending(t *testing.T) {
+	database := openTestDB(t)
+	defer database.Close()
+	pending, err := database.InsertAgentAction(AgentAction{Tool: "save_automation", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	rejected, err := database.InsertAgentAction(AgentAction{Tool: "save_automation", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	other, err := database.InsertAgentAction(AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	ok, err := database.TransitionAgentAction(rejected, []string{"pending"}, "rejected", "", "")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = database.SettleSaveAutomationFromDraft(pending, `{"saved_from_draft":true}`)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	row, err := database.GetAgentAction(pending)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", row.Status)
+	assert.Equal(t, `{"saved_from_draft":true}`, row.ResultJSON)
+	assert.NotEmpty(t, row.DecidedAt)
+	assert.NotEmpty(t, row.AppliedAt)
+
+	// Settled once: a second settle is a no-op.
+	ok, err = database.SettleSaveAutomationFromDraft(pending, `{"again":true}`)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	row, _ = database.GetAgentAction(pending)
+	assert.Equal(t, `{"saved_from_draft":true}`, row.ResultJSON)
+
+	// Decided elsewhere first: the first decider wins.
+	ok, err = database.SettleSaveAutomationFromDraft(rejected, `{}`)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	row, _ = database.GetAgentAction(rejected)
+	assert.Equal(t, "rejected", row.Status)
+
+	// Another tool's pending row is never settled.
+	ok, err = database.SettleSaveAutomationFromDraft(other, `{}`)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	row, _ = database.GetAgentAction(other)
+	assert.Equal(t, "pending", row.Status)
+
+	// A row that is gone.
+	ok, err = database.SettleSaveAutomationFromDraft(9999, `{}`)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
 func TestToolTrust_DefaultAskAndUpsert(t *testing.T) {
 	database := openTestDB(t)
 	defer database.Close()
