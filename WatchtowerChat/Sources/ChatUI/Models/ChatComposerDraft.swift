@@ -55,6 +55,18 @@ public struct ChatComposerDraft: Equatable {
             clientKey: later.isEmpty ? clientKey : isEmpty ? later.clientKey : nil
         )
     }
+
+    /// This draft without `sent`, a message of it the engine applied after its chat was left: the sent text while the
+    /// draft still starts with it (what was typed after stays), its quotes while they lead, its files, and its key.
+    public func removing(_ sent: Self) -> Self {
+        var rest = self
+        rest.text = ChatComposerModel.remainder(of: text, after: sent.text)
+        if quotes.starts(with: sent.quotes) { rest.quotes = Array(quotes.dropFirst(sent.quotes.count)) }
+        let files = Set(sent.attachments.map(\.id))
+        rest.attachments = attachments.filter { !files.contains($0.id) }
+        if sent.clientKey != nil, clientKey == sent.clientKey { rest.clientKey = nil }
+        return rest
+    }
 }
 
 /// Files a shell staged itself (the phone's pills, uploaded by its client), frozen into a queued message: the key the

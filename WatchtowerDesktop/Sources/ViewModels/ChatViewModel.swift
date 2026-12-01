@@ -733,6 +733,16 @@ final class ChatViewModel {
         }
     }
 
+    /// A Send of chat `id` applied after the chat was left: out of its field when it is on screen again, else out of
+    /// its kept draft (its files are the engine's now; what was typed after it stays).
+    private func dropApplied(_ sent: ChatComposerDraft, for id: Int64) {
+        if conversationID == id {
+            composer.dropApplied(sent)
+        } else if let kept = drafts[id] {
+            drafts[id] = kept.removing(sent)
+        }
+    }
+
     /// Puts `id` (nil: the landing) on screen with its own models; the left chat's draft is kept for it.
     private func show(_ id: Int64?) {
         // Messages queued behind the left chat's running turn go back into its kept draft, never into this chat.
@@ -740,6 +750,7 @@ final class ChatViewModel {
         if let old = conversationID {
             drafts[old] = composer.keptDraft
             composer.onLateReturn = { [weak self] returned in self?.keep(returned, for: old) }
+            composer.onLateApplied = { [weak self] sent in self?.dropApplied(sent, for: old) }
         } else {
             landingDraftText = composer.draft
         }

@@ -309,6 +309,10 @@ final class ChatsCenter {
         composer.onLateReturn = { [weak self, weak conversation, weak composer] returned in
             self?.keepLateReturn(returned, conversation: conversation?.conversationID ?? 0, from: composer)
         }
+        // A Send applied after the screen was left: out of the chat's open composer, or its kept draft.
+        composer.onLateApplied = { [weak self, weak conversation, weak composer] sent in
+            self?.dropLateApplied(sent, conversation: conversation?.conversationID ?? 0, from: composer)
+        }
         return (conversation, composer)
     }
 
@@ -332,6 +336,22 @@ final class ChatsCenter {
             draft.text = merged.text
             draft.quotes = merged.quotes
             draft.clientKey = merged.clientKey
+        }
+    }
+
+    /// A Send of `conversation` the hub applied after its screen was left (`ChatComposerModel.onLateApplied`): out of the
+    /// chat's open composer when a newer one shows it, else out of the kept text, quotes and key (what was typed after
+    /// it stays).
+    func dropLateApplied(_ sent: ChatComposerDraft, conversation: Int64, from left: ChatComposerModel?) {
+        if let open = composers[conversation]?.model, open !== left, !open.hasLeft {
+            open.dropApplied(sent)
+            return
+        }
+        drafts.update(conversation) { draft in
+            let rest = ChatComposerDraft(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey).removing(sent)
+            draft.text = rest.text
+            draft.quotes = rest.quotes
+            draft.clientKey = rest.clientKey
         }
     }
 

@@ -283,6 +283,51 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, 1, "the send from the kept draft reuses the lost send's key")
     }
 
+    /// A Send still on its way when the owner switches chats is applied afterwards: the kept draft loses exactly that
+    /// message and its files (now the engine's), and keeps what was typed after it.
+    func testASendAppliedAfterSwitchingChatsLeavesOnlyWhatFollowedIt() async {
+        let release = AsyncStream<Void>.makeStream()
+        client.beforeAnswer = { op in
+            guard case .turn = op else { return }
+            for await _ in release.stream { return }
+        }
+        vm.select(conversationID: 4)
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [])))
+        vm.composer.absorb(ChatComposerDraft(text: "Ship it", attachments: [ChatComposerAttachment(id: 31, name: "plan.pdf")]))
+        let send = Task { await vm.sendDraft() }
+        await client.sent(1) { if case .turn = $0 { true } else { false } }
+        vm.composer.draft = "Ship it\n\nand more"
+        vm.select(conversationID: 5)
+        release.continuation.yield()
+        release.continuation.finish()
+        await send.value
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and more")
+        XCTAssertTrue(vm.composer.attachments.isEmpty, "the sent file is the engine's now")
+        XCTAssertEqual(client.turns.count, 1)
+    }
+
+    /// The same, with the chat on screen again before the answer: its field loses the sent message.
+    func testASendAppliedAfterReturningToTheChatLeavesItsField() async {
+        let release = AsyncStream<Void>.makeStream()
+        client.beforeAnswer = { op in
+            guard case .turn = op else { return }
+            for await _ in release.stream { return }
+        }
+        vm.select(conversationID: 4)
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [])))
+        vm.composer.draft = "Ship it"
+        let send = Task { await vm.sendDraft() }
+        await client.sent(1) { if case .turn = $0 { true } else { false } }
+        vm.select(conversationID: 5)
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "Ship it")
+        release.continuation.yield()
+        release.continuation.finish()
+        await send.value
+        XCTAssertEqual(vm.composer.draft, "")
+    }
+
     /// The feed caps a reply's text at 40 000 characters; the Mac shows the whole stored answer.
     func testACutReplyShowsItsWholeText() async throws {
         let whole = String(repeating: "x", count: 41_000)

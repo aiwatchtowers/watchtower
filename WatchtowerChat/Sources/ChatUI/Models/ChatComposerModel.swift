@@ -145,6 +145,9 @@ public final class ChatComposerModel {
     /// A queued send on its way when the shell left the chat came back unsent (refused, unanswered, the screen
     /// stopped): the shell keeps it as that chat's draft. The left composer's field gets it too.
     @ObservationIgnored public var onLateReturn: ((ChatComposerDraft) -> Void)?
+    /// A Send applied after the shell left the chat (the field, and so the kept draft, still held it): what it sent,
+    /// with its key, so the shell takes exactly that out of the kept draft.
+    @ObservationIgnored public var onLateApplied: ((ChatComposerDraft) -> Void)?
 
     /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the newest reply
     /// after `after` (a turn whose reply row is not in the feed yet).
@@ -251,6 +254,8 @@ public final class ChatComposerModel {
         }
         let importRefusal = await waitForImports()
         let sentDraft = draft
+        let sentQuotes = quotes
+        let sentAttachments = attachments
         let content = currentContent()
         let clientKey = unanswered?.content == content ? unanswered?.key ?? UUID().uuidString : UUID().uuidString
         let text = sendText ?? ""
@@ -273,6 +278,10 @@ public final class ChatComposerModel {
         }
         switch echo {
         case .applied?:
+            if hasLeft {
+                onLateApplied?(ChatComposerDraft(text: sentDraft, quotes: sentQuotes, attachments: sentAttachments,
+                                                 clientKey: clientKey))
+            }
             unanswered = nil
             notice = importRefusal
             draft = Self.remainder(of: draft, after: sentDraft)
@@ -528,6 +537,15 @@ public final class ChatComposerModel {
                                  clientKey: unanswered?.content == content ? unanswered?.key : nil)
     }
 
+    /// Takes `sent` (a Send of this chat applied after it was left, `onLateApplied`) out of the field.
+    public func dropApplied(_ sent: ChatComposerDraft) {
+        let rest = keptDraft.removing(sent)
+        draft = rest.text
+        quotes = rest.quotes
+        attachments = rest.attachments
+        if let key = sent.clientKey, unanswered?.key == key { unanswered = nil }
+    }
+
     /// Puts `kept` into the field ahead of what it holds (into an empty field: the field becomes `kept`); the field's
     /// own skill wins.
     public func absorb(_ kept: ChatComposerDraft) {
@@ -768,7 +786,7 @@ public final class ChatComposerModel {
     }
 
     /// What is left of the field after the sent text was applied: what the owner typed meanwhile.
-    static func remainder(of current: String, after sent: String) -> String {
+    nonisolated static func remainder(of current: String, after sent: String) -> String {
         guard current != sent else { return "" }
         guard current.hasPrefix(sent) else { return current }
         return String(current.dropFirst(sent.count)).trimmingCharacters(in: .whitespacesAndNewlines)

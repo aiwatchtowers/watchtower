@@ -60,6 +60,28 @@ final class ChatSendTests: XCTestCase {
         XCTAssertNil(center.sending.pending[7], "the feed has the message: the pending send goes")
     }
 
+    /// The screen is popped while its Send waits for the echo; once applied, the kept draft loses exactly that
+    /// message and its key, and keeps what was typed after it.
+    func testASendAppliedAfterThePopLeavesOnlyWhatFollowedIt() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let (_, composer) = screen(center, ChatRoute(id: 7))
+        center.register(composer, for: 7)
+        composer.draft = "Summarise the Q3 roadmap"
+        let send = Task { await composer.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        composer.draft = "Summarise the Q3 roadmap\n\nand Q4"
+        composer.leave()
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+        center.receiveApplied(applied(1, kind: .chatTurn, result: [
+            "user_message_id": .integer(40), "assistant_message_id": .integer(41), "turn_id": .string("t")
+        ]))
+        await send.value
+        XCTAssertEqual(center.drafts.draft(7).text, "and Q4")
+        XCTAssertNil(center.drafts.draft(7).clientKey)
+        let (_, reopened) = screen(center, ChatRoute(id: 7))
+        XCTAssertEqual(reopened.draft, "and Q4")
+    }
+
     func testABusyRefusalPutsTheTextBackWithTheReason() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let (_, composer) = screen(center, ChatRoute(id: 7))

@@ -755,6 +755,43 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertNil(filesOnly.followed(by: ChatComposerDraft(text: "More")).clientKey)
     }
 
+    /// A Send applied after the chat was left hands back what it sent, so the shell takes exactly that out of the
+    /// left chat's kept draft (what the owner typed after it stays); a Send applied on screen hands back nothing.
+    func testASendAppliedAfterLeavingHandsBackWhatItSent() async {
+        let file = ChatComposerAttachment(id: 31, name: "plan.pdf")
+        composer.absorb(ChatComposerDraft(text: "Ship it", attachments: [file]))
+        var applied: [ChatComposerDraft] = []
+        composer.onLateApplied = { applied.append($0) }
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started(6)
+        }
+        let send = Task { await composer.send() }
+        await until(turnRequests().count == 1, "sent")
+        let kept = ChatComposerDraft(text: "Ship it\n\nand more", attachments: [file, ChatComposerAttachment(id: 32, name: "b.txt")],
+                                     clientKey: turnRequests().first?.clientKey)
+        composer.leave()
+        await gate.release()
+        await send.value
+        XCTAssertEqual(applied.count, 1)
+        let sent = try? XCTUnwrap(applied.first)
+        XCTAssertEqual(sent?.text, "Ship it")
+        XCTAssertEqual(sent?.attachments.map(\.id), [31])
+        let rest = sent.map { kept.removing($0) }
+        XCTAssertEqual(rest?.text, "and more")
+        XCTAssertEqual(rest?.attachments.map(\.id), [32])
+        XCTAssertNil(rest?.clientKey, "the key went with the sent message")
+        XCTAssertEqual(sent.map { ChatComposerDraft(text: "Edited").removing($0).text }, "Edited", "an edited draft stays")
+
+        composer.rejoin()
+        client.respond { _ in Self.started(8) }
+        endTurn(6)
+        composer.draft = "On screen"
+        await composer.send()
+        XCTAssertEqual(applied.count, 1, "nothing handed back for a Send on screen")
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")
