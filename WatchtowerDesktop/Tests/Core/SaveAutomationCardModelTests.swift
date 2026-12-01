@@ -36,7 +36,8 @@ final class SaveAutomationCardModelTests: XCTestCase {
     func testProposalLinkCarriesTheRowAndThePinnedHash() throws {
         let edit = SaveAutomationCardModel(action: try action()).proposalLink
         XCTAssertEqual(edit, SaveProposalLink(actionID: 1, path: "/acme/automations/mail-digest.md",
-                                              existingContentHash: "c1"))
+                                              existingContentHash: "c1",
+                                              recipeText: "---\nname: Mail digest\n---\nnew line\n"))
         XCTAssertEqual(edit.expectedContentHash, "c1")
         let new = SaveAutomationCardModel(action: try action(["is_new": true, "existing_content_hash": ""]))
             .proposalLink

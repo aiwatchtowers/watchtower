@@ -173,7 +173,8 @@ package struct SaveAutomationCardModel {
     /// What the editor keeps of this proposal while its **Open Draft** is
     /// open: the save refuses a recipe changed since, and settles this row.
     package var proposalLink: SaveProposalLink {
-        SaveProposalLink(actionID: actionID, path: path, existingContentHash: isNew ? nil : existingContentHash)
+        SaveProposalLink(actionID: actionID, path: path, existingContentHash: isNew ? nil : existingContentHash,
+                         recipeText: recipeText)
     }
 
     /// "For: Personal" / "For: workbench <name>" (`#<id>` when the name is

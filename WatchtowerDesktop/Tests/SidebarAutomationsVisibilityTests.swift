@@ -179,6 +179,41 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
         XCTAssertEqual(startText, "---\nname: Digest\n---\n")
     }
 
+    /// A `save_automation` proposal's **Open Draft** (ask #1985): the new
+    /// draft it opens carries the proposal (row, file, pinned hash, text),
+    /// handed to the editor under the draft's context id.
+    func testOpenSaveProposalDraftLinksTheProposal() throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let suite = "SidebarAutomationsVisibilityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let features = FeatureManagerService(runner: FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)))
+        let appState = AppState(onboardingDefaults: defaults, featureManager: features)
+        appState.wireAppDatabaseOverride = { _ in }
+        appState.databaseManager = manager
+        appState.completeOnboarding()
+        defer {
+            appState.automationsViewModel?.stop()
+            appState.stopSidebarCounts()
+        }
+        let args = #"{"slug":"digest","path":"/acme/automations/digest.md","is_new":true,"#
+            + #""existing_content_hash":"","recipe_text":"---\nname: Digest\n---\n"}"#
+        let model = SaveAutomationCardModel(action: AgentAction(row: Row([
+            "id": 41, "tool": "save_automation", "args_json": args, "reason": "r", "status": "pending", "turn_id": "t1"
+        ])))
+
+        appState.openSaveProposalDraft(model)
+
+        guard case let .editor(.newDraft(contextID, scope, startText)) = appState.automationsViewModel?.panel else {
+            return XCTFail("the editor opens on a new draft")
+        }
+        XCTAssertEqual(scope, .personal)
+        XCTAssertEqual(startText, "---\nname: Digest\n---\n")
+        XCTAssertEqual(appState.automationEditorCenter?.pendingNewProposals[contextID], model.proposalLink)
+        XCTAssertEqual(model.proposalLink.actionID, 41)
+    }
+
     /// One list (Built in, Personal, workbenches): the segmented section
     /// picker and the Reactions / Tracks sections are gone (C3), and the
     /// Slack pointer and the cheat sheet select the Reactions built-in.

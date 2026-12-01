@@ -40,7 +40,12 @@ extension AppState {
     ) {
         guard let automationsViewModel else { return }
         if let step { automationEditorCenter?.setStep(step, for: target) }
-        if let proposal { automationEditorCenter?.linkProposal(proposal, for: target) }
+        if let proposal, automationEditorCenter?.linkProposal(proposal, for: target) == false {
+            // A save of that automation is still running: opening now would
+            // show a draft that is not the proposal's.
+            actionStripViewModel?.lastError = AutomationEditorCenter.proposalWhileSaving
+            return
+        }
         automationsViewModel.showEditor(target)
         navigateToAutomations()
     }

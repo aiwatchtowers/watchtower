@@ -620,11 +620,10 @@ struct AutomationEditorPanel: View {
             guard let made else { return }
             let key = AutomationEditorCenter.newDraftKey(conversationID: made.conversationID)
             editor.claimPendingStep(contextID: contextID, key: key)
-            editor.claimPendingProposal(contextID: contextID, key: key)
             newKey = key
             if finishIfSaved() { return }
             editor.beginNew(key: key, scope: scope, recipeDir: scope.recipeDir(workspaceDir: workspaceDir),
-                            startText: startText ?? made.draft.shownRecipeText)
+                            startText: startText ?? made.draft.shownRecipeText, contextID: contextID)
         }
         if let made, let key {
             let editor = editor

@@ -49,7 +49,7 @@ package struct AutomationsCLI {
         case preview(slug: String?, workbench: Int64?, builtin: String?)
         /// Marks `save_automation` proposal `actionID` applied after its
         /// draft was saved as automation `automationID` (ask #1985).
-        case settleDraft(actionID: Int64, automationID: Int64)
+        case settleDraft(actionID: Int64, automationID: Int64, contentHash: String)
     }
 
     /// How a `session()` step's session ended, as `session-ended --status`
@@ -138,8 +138,9 @@ package struct AutomationsCLI {
             if let workbench { out += ["--workbench", String(workbench)] }
             if let builtin { out += ["--builtin", builtin] }
             return out
-        case let .settleDraft(actionID, automationID):
-            return ["actions", "settle-draft", String(actionID), "--automation", String(automationID), "--json"]
+        case let .settleDraft(actionID, automationID, contentHash):
+            return ["actions", "settle-draft", String(actionID), "--automation", String(automationID),
+                    "--content-hash", contentHash, "--json"]
         }
     }
 
@@ -297,10 +298,12 @@ package struct AutomationsCLI {
     }
 
     /// Settles the proposal a draft was opened from, once the draft's save
-    /// landed: `settled` false (and the row's `status`) when it was decided
-    /// elsewhere first — the first decision wins, nothing changed.
-    package func settleDraft(actionID: Int64, automationID: Int64) async throws -> SettleDraftResult {
-        try await decode(.settleDraft(actionID: actionID, automationID: automationID))
+    /// of the bytes hashing `contentHash` landed: `settled` false (with the
+    /// row's `status` and the `reason`) when it was decided elsewhere first
+    /// — the first decision wins — or the file changed again; nothing changed.
+    package func settleDraft(actionID: Int64, automationID: Int64, contentHash: String) async throws
+        -> SettleDraftResult {
+        try await decode(.settleDraft(actionID: actionID, automationID: automationID, contentHash: contentHash))
     }
 
     private func decode<T: Decodable>(_ op: Op) async throws -> T {
@@ -317,15 +320,27 @@ package struct AutomationsCLI {
 // MARK: - Results
 
 extension AutomationsCLI {
-    /// `actions settle-draft --json`: `{settled, status}` (its `action` is not read).
+    /// `actions settle-draft --json`: `{settled, status, reason}` (its
+    /// `action` is not read); `reason` is "" when settled.
     package struct SettleDraftResult: Decodable, Equatable, Sendable {
         package let settled: Bool
         package let status: String
+        package let reason: String
 
-        package init(settled: Bool, status: String) {
+        package init(settled: Bool, status: String, reason: String = "") {
             self.settled = settled
             self.status = status
+            self.reason = reason
         }
+
+        package init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            settled = try c.decode(Bool.self, forKey: .settled)
+            status = try c.decode(String.self, forKey: .status)
+            reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        }
+
+        private enum CodingKeys: String, CodingKey { case settled, status, reason }
     }
 
     /// `session-launched --json` / `session-ended --json`: `{attached}` / `{ended}`.

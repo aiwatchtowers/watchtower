@@ -23,7 +23,7 @@ If any of these changes, the fingerprint changes and the recipe stops until you 
 
 A file pulled in from outside (say with `git pull`) also shows **Needs your confirmation** and waits.
 
-When the assistant proposes saving a recipe, its card in **Needs approval** has **Open Draft**: the recipe opens in the editor, where you can change it before you save. Your save marks the proposal done. If the recipe changed after the proposal, the save is refused with "The recipe changed since this proposal — open it again" and nothing is written.
+When the assistant proposes saving a recipe, its card in **Needs approval** has **Open Draft**: the recipe opens in the editor, where you can change it before you save. Your save marks the proposal done. If the recipe changed after the proposal, the save is refused with "The recipe changed since this proposal. Decline it and ask the assistant for a new one." and nothing is written.
 
 A recipe that runs a shell command (`shell:`) is confirmed by the command text only. The scripts or Makefile the command runs are not part of the fingerprint: if they change later, for example when the repository is updated or an agent edits them, the command still runs unattended without asking again. Confirm such a recipe only if you trust that folder's contents; the draft column says so.
 
