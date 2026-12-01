@@ -137,10 +137,11 @@ func (c *Client) CreateIssue(ctx context.Context, req CreateIssueRequest) (Creat
 var errCreatedKeyUnknown = errors.New("jira reported the issue as created but its key could not be read; a retry finds it instead of creating a duplicate")
 
 // GetIssue fetches one issue with the same field set the search sync uses
-// (syncSearchFields), so a mirror row's raw_json keeps the customfield_*
-// members like a synced row's does.
+// (syncSearchFields) and its field names (expand=names, into Issue.Names), so
+// the write tools' mirror can store a new row's custom fields the way the
+// sync does (CustomFieldsJSON).
 func (c *Client) GetIssue(ctx context.Context, key string) (Issue, error) {
-	params := url.Values{"fields": {syncSearchFields}}
+	params := url.Values{"fields": {syncSearchFields}, "expand": {"names"}}
 	var issue Issue
 	if err := c.getWithQuery(ctx, "/rest/api/3/issue/"+url.PathEscape(key), params, &issue); err != nil {
 		return Issue{}, err

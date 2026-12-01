@@ -454,27 +454,55 @@ func TestJiraIssueWrite_MirrorRefreshKeepsSyncerColumns(t *testing.T) {
 	assert.Equal(t, "in_progress", row.StatusCategory)
 }
 
-// The refresh keeps the issue's customfield_* members in raw_json, so the
-// Personal Data Reporting lookup (instr(raw_json, <account id>)) still finds
-// a person named only in a picker field after a write.
-func TestJiraIssueWrite_MirrorRefreshKeepsCustomFieldsInRawJSON(t *testing.T) {
-	d := openDB(t)
-	accountID := seedJira(t, d)
-	seedIssueRow(t, d, accountID, "ABC-7")
-	fake := &fakeJiraWriter{customFields: `"customfield_400":{"accountId":"acme-qa","displayName":"Quinn"},`}
-	tool := NewAddJiraComment(writeFactory(fake))
-	raw := json.RawMessage(`{"key":"ABC-7","body":"x","reason":"r"}`)
-	_, err := tool.Execute(context.Background(), d, Call{Args: normalized(t, tool, d, raw)})
-	require.NoError(t, err)
-
-	row, err := d.GetJiraIssue(accountID, "ABC-7")
-	require.NoError(t, err)
-	var payload struct {
-		Fields map[string]json.RawMessage `json:"fields"`
+// The refresh stores raw_json with the standard fields only. A stored row
+// keeps its custom_fields_json (the syncer owns it); a key not mirrored yet
+// gets it built the way the sync builds it, so a person named only in a
+// picker of a project the sync does not walk is reported by Personal Data
+// Reporting.
+func TestJiraIssueWrite_MirrorRefreshCustomFields(t *testing.T) {
+	const picker = `"customfield_400":{"accountId":"acme-qa","displayName":"Quinn"},`
+	execComment := func(t *testing.T, d *db.DB) {
+		t.Helper()
+		tool := NewAddJiraComment(writeFactory(&fakeJiraWriter{customFields: picker}))
+		raw := json.RawMessage(`{"key":"ABC-7","body":"x","reason":"r"}`)
+		_, err := tool.Execute(context.Background(), d, Call{Args: normalized(t, tool, d, raw)})
+		require.NoError(t, err)
 	}
-	require.NoError(t, json.Unmarshal([]byte(row.RawJSON), &payload))
-	assert.JSONEq(t, `{"accountId":"acme-qa","displayName":"Quinn"}`, string(payload.Fields["customfield_400"]))
-	assert.Contains(t, row.RawJSON, `"acme-qa"`)
+
+	t.Run("stored row keeps its custom fields", func(t *testing.T) {
+		d := openDB(t)
+		accountID := seedJira(t, d)
+		seedIssueRow(t, d, accountID, "ABC-7")
+		_, err := d.Exec(`UPDATE jira_issues SET custom_fields_json = '{"Team":"Core"}' WHERE key = 'ABC-7'`)
+		require.NoError(t, err)
+		execComment(t, d)
+
+		row, err := d.GetJiraIssue(accountID, "ABC-7")
+		require.NoError(t, err)
+		assert.NotContains(t, row.RawJSON, "customfield_", "raw_json holds the standard fields only")
+		assert.Contains(t, row.RawJSON, `"summary"`)
+		assert.JSONEq(t, `{"Team":"Core"}`, row.CustomFieldsJSON)
+	})
+
+	t.Run("new row gets the picker people", func(t *testing.T) {
+		d := openDB(t)
+		accountID := seedJira(t, d)
+		require.NoError(t, d.UpsertJiraCustomField(db.JiraCustomField{AccountID: accountID, ID: "customfield_400", Name: "QA", SyncedAt: "2026-11-01T00:00:00Z"}))
+		execComment(t, d)
+
+		row, err := d.GetJiraIssue(accountID, "ABC-7")
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		assert.NotContains(t, row.RawJSON, "customfield_")
+		assert.JSONEq(t, `{"QA":"Quinn","_people":{"QA":[{"id":"acme-qa","name":"Quinn"}]}}`, row.CustomFieldsJSON)
+		people, err := d.AtlassianPeople(context.Background(), accountID)
+		require.NoError(t, err)
+		var ids []string
+		for _, p := range people {
+			ids = append(ids, p.ID)
+		}
+		assert.Contains(t, ids, "acme-qa", "a picker-only person on an unsynced project is reported")
+	})
 }
 
 func TestJiraIssueWrite_MirrorFailureWarnsOnASuccessfulResult(t *testing.T) {

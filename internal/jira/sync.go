@@ -721,7 +721,8 @@ func (s *Syncer) syncComments(ctx context.Context, changedKeys []string) error {
 }
 
 // issueFieldNames is the page's names map with the issue's own (a response
-// that returns expand=names per issue) laid over it.
+// that returns expand=names per issue) laid over it; a blank per-issue name
+// never replaces a page name, so a field's key stays stable.
 func issueFieldNames(page, issue map[string]string) map[string]string {
 	if len(issue) == 0 {
 		return page
@@ -730,23 +731,37 @@ func issueFieldNames(page, issue map[string]string) map[string]string {
 		return issue
 	}
 	merged := maps.Clone(page)
-	maps.Copy(merged, issue)
+	for id, name := range issue {
+		if strings.TrimSpace(name) != "" {
+			merged[id] = name
+		}
+	}
 	return merged
 }
 
 // loadFieldNames reads the account's stored custom field names into
 // storedFieldNames (convertIssue's fallback when a page has no names map).
 func (s *Syncer) loadFieldNames() error {
-	fields, err := s.db.GetJiraCustomFields(s.accountID)
+	names, err := StoredFieldNames(s.db, s.accountID)
 	if err != nil {
-		return fmt.Errorf("loading custom field names: %w", err)
+		return err
+	}
+	s.storedFieldNames = names
+	return nil
+}
+
+// StoredFieldNames is the account's jira_custom_fields id → name map, the
+// fallback names CustomFieldsJSON uses when a response carries none.
+func StoredFieldNames(database *db.DB, accountID int64) (map[string]string, error) {
+	fields, err := database.GetJiraCustomFields(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("loading custom field names: %w", err)
 	}
 	names := make(map[string]string, len(fields))
 	for _, f := range fields {
 		names[f.ID] = f.Name
 	}
-	s.storedFieldNames = names
-	return nil
+	return names, nil
 }
 
 // prepareIssueBatch converts API issues to DB records without writing to the database.
@@ -958,12 +973,19 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 	return dbIssue, links
 }
 
-// customFieldsJSON is issue's custom_fields_json: every custom field by name
-// (names, the issue's own, storedFieldNames, else the id), a user picker's
-// people under db.CustomFieldPeopleKey keyed like the field; "" when none.
-// convertIssue and the field refetch share it.
+// customFieldsJSON is issue's custom_fields_json (CustomFieldsJSON with the
+// syncer's stored names). convertIssue and the field refetch share it.
 func (s *Syncer) customFieldsJSON(issue Issue, names map[string]string) string {
-	customFieldsMap, pickerPeople := buildCustomFields(issue.CustomFields, issueFieldNames(names, issue.Names), s.storedFieldNames)
+	return CustomFieldsJSON(issue, names, s.storedFieldNames)
+}
+
+// CustomFieldsJSON is issue's custom_fields_json: every custom field by name
+// (page names, the issue's own, stored, else the id), a user picker's people
+// under db.CustomFieldPeopleKey keyed like the field; "" when none. The sync,
+// the field refetch and the write tools' mirror of a new row all use it, so
+// every writer stores the same keys.
+func CustomFieldsJSON(issue Issue, names, stored map[string]string) string {
+	customFieldsMap, pickerPeople := buildCustomFields(issue.CustomFields, issueFieldNames(names, issue.Names), stored)
 	if len(pickerPeople) > 0 {
 		customFieldsMap[db.CustomFieldPeopleKey] = pickerPeople
 	}

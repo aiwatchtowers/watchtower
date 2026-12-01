@@ -174,7 +174,7 @@ var threeAcmeKeys = map[string]int64{"ACME-1": 10001, "ACME-2": 10002, "ACME-3":
 
 // TestRefetch_RewritesStoredIssuesAndFinishes: one Sync walks ACME page by
 // page from cursor 0, rewrites every stored issue's custom fields by name and
-// its raw_json with the custom fields, and clears pending on the empty page.
+// its raw_json (standard fields only), and clears pending on the empty page.
 func TestRefetch_RewritesStoredIssuesAndFinishes(t *testing.T) {
 	database := openTestDB(t)
 	seedRefetchAccount(t, database, threeAcmeKeys)
@@ -188,7 +188,7 @@ func TestRefetch_RewritesStoredIssuesAndFinishes(t *testing.T) {
 	for i, key := range []string{"ACME-1", "ACME-2", "ACME-3"} {
 		is := storedIssue(t, database, key)
 		assert.JSONEq(t, fmt.Sprintf(`{"Team":"Core","Notes":"note %d"}`, i+1), is.CustomFieldsJSON)
-		assert.Contains(t, is.RawJSON, `"customfield_301":"note`, "raw_json keeps the custom fields")
+		assert.NotContains(t, is.RawJSON, "customfield_", "raw_json holds the standard fields only")
 	}
 	st := refetchState(t, database, "ACME")
 	assert.False(t, st.FieldsRefetchPending, "the empty page finishes the project")
@@ -529,6 +529,63 @@ func TestRefetch_PermanentErrorSkipsToNextProject(t *testing.T) {
 			_, err = s.Sync(context.Background())
 			require.NoError(t, err)
 			assert.Len(t, fs.refetchAfters(), before, "a later pass does not ask for the given-up project again")
+		})
+	}
+}
+
+// TestRefetch_MalformedPageGivesUp: a page the refetch cannot trust — a 200
+// without an issues list, an issue with a non-numeric id, a page that does
+// not move past the cursor — gives the project up (no longer pending, cursor
+// at the last good page) and the next project is still walked; an empty
+// issues list is the end and finishes the project.
+func TestRefetch_MalformedPageGivesUp(t *testing.T) {
+	acmePage := func(issues string) func(http.ResponseWriter, *http.Request, int64) bool {
+		return func(w http.ResponseWriter, r *http.Request, _ int64) bool {
+			if !strings.HasPrefix(r.URL.Query().Get("jql"), "project = ACME ") {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"isLast":true` + issues + `}`))
+			return true
+		}
+	}
+	stuck := `,"issues":[{"id":"10001","key":"ACME-1","fields":{"summary":"s","customfield_301":"note 1"}}]`
+	for _, tc := range []struct {
+		name      string
+		intercept func(http.ResponseWriter, *http.Request, int64) bool
+		after     int64
+		finished  bool // the project ends cleanly instead of being given up
+		log       string
+	}{
+		{name: "200 without issues", intercept: acmePage(""), log: "has no issues list"},
+		{name: "empty issues list", intercept: acmePage(`,"issues":[]`), finished: true},
+		{name: "non-numeric id", intercept: acmePage(`,"issues":[{"id":"x1","key":"ACME-1","fields":{"summary":"s"}}]`), log: "non-numeric id"},
+		{name: "page does not advance", intercept: acmePage(stuck), after: 10001, log: "did not move past it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := openTestDB(t)
+			seedRefetchAccount(t, database, threeAcmeKeys)
+			seedZedProject(t, database)
+			issues := []refetchIssue{{id: 20001, key: "ZED-1", custom: map[string]any{"customfield_301": "zed note"}}}
+			fs := newRefetchServer(t, issues, acmeFieldNames, 2, tc.intercept)
+			sink := logcanary.Capture(t)
+			s := quietSyncer(t, database, fs.srv.URL)
+			s.SetLogger(sink.Logger())
+
+			_, err := s.Sync(context.Background())
+			require.NoError(t, err)
+
+			acme := refetchState(t, database, "ACME")
+			assert.False(t, acme.FieldsRefetchPending)
+			assert.Equal(t, tc.after, acme.FieldsRefetchAfterID)
+			assert.JSONEq(t, `{"team":"Core"}`, storedIssue(t, database, "ACME-2").CustomFieldsJSON, "issues past the cursor keep their stored fields")
+			assert.False(t, refetchState(t, database, "ZED").FieldsRefetchPending, "the next project is walked in the same pass")
+			assert.JSONEq(t, `{"Notes":"zed note"}`, storedIssue(t, database, "ZED-1").CustomFieldsJSON)
+			if tc.finished {
+				assert.NotContains(t, sink.String(), "giving up")
+			} else {
+				assert.Contains(t, sink.String(), "field refetch: giving up on project ACME")
+				assert.Contains(t, sink.String(), tc.log)
+			}
 		})
 	}
 }
