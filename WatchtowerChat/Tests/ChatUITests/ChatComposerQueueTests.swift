@@ -673,6 +673,37 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 1)
     }
 
+    /// A files-only message (the phone's staged files, frozen into the row) is content: back in the field alone it
+    /// keeps its key, and its merge with an empty draft keeps it too.
+    func testFilesOnlyKeyedMessageBackInTheFieldKeepsItsKey() async {
+        var restored: [String] = []
+        composer.shellFileHooks = ChatShellFileHooks(
+            freeze: { ChatShellFiles(key: "f1", names: ["Photo.jpg"]) },
+            restore: { restored.append($0) },
+            discard: { _ in }
+        )
+        startTurn()
+        composer.hasShellAttachments = true
+        await composer.send()
+        XCTAssertEqual(composer.queued.count, 1)
+        client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
+        endTurn()
+        await until(turnRequests().count == 1 && composer.queued.first?.isSending == false, "refused")
+        startTurn(6)
+        await conversation.cancelTurn()
+        XCTAssertEqual(restored, ["f1"])
+        XCTAssertEqual(composer.keptDraft.clientKey, turnRequests().first?.clientKey)
+        endTurn(6, status: ChatMessageStatus.partial)
+        composer.hasShellAttachments = true
+        client.respond { _ in Self.started(8) }
+        await composer.send()
+        XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 1)
+        let filesOnly = ChatComposerDraft(hasShellFiles: true, clientKey: "K")
+        XCTAssertFalse(filesOnly.isEmpty)
+        XCTAssertEqual(ChatComposerDraft().followed(by: filesOnly).clientKey, "K")
+        XCTAssertNil(filesOnly.followed(by: ChatComposerDraft(text: "More")).clientKey)
+    }
+
     func testGoneChatPutsTheQueueBackWithItsLine() async {
         startTurn()
         await queue("B")

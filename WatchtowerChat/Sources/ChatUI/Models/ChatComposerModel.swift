@@ -41,7 +41,8 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     /// The message as the field held it, with the key it may have been taken under.
     var draft: ChatComposerDraft {
         ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,
-                          mentions: content.mentions, skill: content.skill, clientKey: clientKey)
+                          mentions: content.mentions, skill: content.skill, hasShellFiles: shellFiles != nil,
+                          clientKey: clientKey)
     }
 }
 
@@ -505,6 +506,7 @@ public final class ChatComposerModel {
     public var keptDraft: ChatComposerDraft {
         let content = currentContent()
         return ChatComposerDraft(text: draft, quotes: quotes, attachments: attachments, mentions: mentions, skill: skill,
+                                 hasShellFiles: hasShellAttachments,
                                  clientKey: unanswered?.content == content ? unanswered?.key : nil)
     }
 

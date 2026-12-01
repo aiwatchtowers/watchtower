@@ -9,6 +9,9 @@ public struct ChatComposerDraft: Equatable {
     public var attachments: [ChatComposerAttachment]
     public var mentions: [ChatCompose.Mention]
     public var skill: String?
+    /// It holds files a shell staged itself (the phone's pills; a queued message's frozen set): content, like
+    /// `attachments`.
+    public var hasShellFiles: Bool
     /// The `client_key` of a send the engine may have taken, while the draft is exactly that message: a Send of it
     /// (in any composer that absorbs it into an empty field) repeats the key, never starting a second turn.
     public var clientKey: String?
@@ -19,6 +22,7 @@ public struct ChatComposerDraft: Equatable {
         attachments: [ChatComposerAttachment] = [],
         mentions: [ChatCompose.Mention] = [],
         skill: String? = nil,
+        hasShellFiles: Bool = false,
         clientKey: String? = nil
     ) {
         self.text = text
@@ -26,15 +30,17 @@ public struct ChatComposerDraft: Equatable {
         self.attachments = attachments
         self.mentions = mentions
         self.skill = skill
+        self.hasShellFiles = hasShellFiles
         self.clientKey = clientKey
     }
 
     public var isEmpty: Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && quotes.isEmpty && attachments.isEmpty
+            && !hasShellFiles
     }
 
     /// This draft ahead of `later`: texts joined by a blank line (empty ones left out), quotes, files and mentions in
-    /// order (a mention once), and `later`'s skill when it has one; the key of the one that is not empty.
+    /// order (a mention once), either one's shell files, and `later`'s skill when it has one; the key of the one that is not empty.
     public func followed(by later: Self) -> Self {
         let texts = [text, later.text].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var seen = Set<String>()
@@ -44,6 +50,7 @@ public struct ChatComposerDraft: Equatable {
             attachments: attachments + later.attachments,
             mentions: (mentions + later.mentions).filter { seen.insert("\($0.kind):\($0.id)").inserted },
             skill: later.skill ?? skill,
+            hasShellFiles: hasShellFiles || later.hasShellFiles,
             // A key belongs to one message: it survives only beside an empty draft.
             clientKey: later.isEmpty ? clientKey : isEmpty ? later.clientKey : nil
         )
