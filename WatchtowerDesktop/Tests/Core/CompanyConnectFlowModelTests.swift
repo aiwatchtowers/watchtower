@@ -644,6 +644,17 @@ final class CompanyConnectFlowModelTests: XCTestCase {
 
     // MARK: - Stored companies
 
+    /// A Re-login vendor of the card (Google, invalid_client) is not ticked in Connect the rest:
+    /// only what the card lists as missing starts.
+    func testConnectRestLeavesReloginVendorsUnticked() async {
+        let rig = await makeRig()
+        rig.fake.enqueue(inspect(state: "same", vendors: ["slack", "google"], connected: []))
+        await rig.model.connectRest(slug: "acme", relogin: [.google])
+        XCTAssertEqual(rig.model.rows.filter(\.ticked).map(\.vendor), [.slack])
+        await rig.model.connect()
+        XCTAssertEqual(rig.sent, [#"{"cmd":"company_connect","flow":"chain-1","slug":"acme","vendors":["slack"]}"#])
+    }
+
     /// A4: Connect the rest opens the confirm's same-bundle variant.
     func testConnectRestOpensTheSameBundleConfirm() async {
         let rig = await makeRig()

@@ -112,7 +112,9 @@ extension AppState {
             continueSetup: { [weak self] in self?.openCompanySetup() },
             tryAgain: { [weak self] in self?.reloadCompanies() },
             connectAll: { [weak self] slug in self?.runCompanyFlow { await $0.connectAll(slug: slug) } },
-            connectRest: { [weak self] slug in self?.runCompanyFlow { await $0.connectRest(slug: slug) } },
+            connectRest: { [weak self] slug, relogin in
+                self?.runCompanyFlow { await $0.connectRest(slug: slug, relogin: relogin) }
+            },
             relogin: { [weak self] slug, vendors in self?.reloginCompany(slug: slug, vendors: vendors) },
             // The chain's own end re-reads the companies and the accounts (`onChainEnded`).
             stopChain: { [weak self] in self?.companyConnect?.stop() },
