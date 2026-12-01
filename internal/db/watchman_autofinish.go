@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -53,11 +54,13 @@ func QueueWatchmanMergeTx(tx *sql.Tx, it WatchmanItem) (id int64, inserted bool,
 // WaitFixWatchmanItem puts a deciding merge item to wait for the agent's fix
 // until notBefore: state waiting_fix, the reason and the PR head it was asked
 // at kept, one more fix request counted and the attempt not spent
-// (attempts-1). False when the lease is stale.
-func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, head string) (bool, error) {
+// (attempts-1). requestedAt is stamped as fix_requested_at, which no defer
+// moves, so the wait's deadline survives a restart. False when the lease is
+// stale.
+func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, head string, requestedAt time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0),
-			not_before = ?, fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), reason, head, id, wmTime(lease))
+			not_before = ?, fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), reason, head, wmTime(requestedAt), id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("putting watchman item %d to wait for a fix: %w", id, err)
 	}
@@ -77,14 +80,25 @@ type WatchmanRelevance struct {
 	CheckedAt                                        time.Time
 }
 
-// PutWatchmanRelevance writes r as its leaf's verdict. A second write keeps
-// owner_kept: the flag is set only by SetWatchmanRelevanceOwnerKept.
+// PutWatchmanRelevance writes r as its leaf's verdict. owner_kept is never
+// written here (a new row gets 0, a second write keeps it): the flag changes
+// only through SetWatchmanRelevanceOwnerKept.
 func (db *DB) PutWatchmanRelevance(r WatchmanRelevance) error {
-	_, err := db.Exec(`INSERT INTO watchman_relevance (target_id, main_head, verdict, reason, commits, closed_status, owner_kept, checked_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	return putWatchmanRelevance(db, r)
+}
+
+// PutWatchmanRelevanceTx is PutWatchmanRelevance inside tx, so a verdict and
+// the board move it justifies commit (or roll back) together.
+func PutWatchmanRelevanceTx(tx *sql.Tx, r WatchmanRelevance) error {
+	return putWatchmanRelevance(tx, r)
+}
+
+func putWatchmanRelevance(ex sqlExecer, r WatchmanRelevance) error {
+	_, err := ex.Exec(`INSERT INTO watchman_relevance (target_id, main_head, verdict, reason, commits, closed_status, owner_kept, checked_at)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
 		ON CONFLICT(target_id) DO UPDATE SET main_head = excluded.main_head, verdict = excluded.verdict, reason = excluded.reason,
 			commits = excluded.commits, closed_status = excluded.closed_status, checked_at = excluded.checked_at`,
-		r.TargetID, r.MainHead, r.Verdict, r.Reason, r.Commits, r.ClosedStatus, boolInt(r.OwnerKept), wmTime(r.CheckedAt))
+		r.TargetID, r.MainHead, r.Verdict, r.Reason, r.Commits, r.ClosedStatus, wmTime(r.CheckedAt))
 	if err != nil {
 		return fmt.Errorf("writing the watchman relevance of target %d: %w", r.TargetID, err)
 	}
@@ -101,13 +115,6 @@ func (db *DB) SetWatchmanRelevanceOwnerKept(targetID int64) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
-}
-
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // WatchmanRelevanceFor is targetID's verdict row; nil when it has none.
@@ -148,15 +155,40 @@ type WatchmanStart struct {
 }
 
 // ClaimWatchmanStart records a start before it is made, so a crash between
-// the claim and the start still counts against the daily cap. The returned id
-// goes to MarkWatchmanStartOK once a session exists.
-func (db *DB) ClaimWatchmanStart(s WatchmanStart) (id int64, err error) {
-	res, err := db.Exec(`INSERT INTO watchman_starts (target_id, cause, item_id, started_at) VALUES (?, ?, ?, ?)`,
+// the claim and the start still counts against the daily cap. The count of
+// the target's starts since `since` and the insert run in one write
+// transaction: with limit starts already counted nothing is inserted and ok is
+// false. A zero StartedAt is an error (it would sort before every window).
+// The returned id goes to MarkWatchmanStartOK once a session exists.
+func (db *DB) ClaimWatchmanStart(ctx context.Context, s WatchmanStart, limit int, since time.Time) (id int64, ok bool, err error) {
+	if s.StartedAt.IsZero() {
+		return 0, false, fmt.Errorf("claiming a watchman start on target %d: StartedAt is zero", s.TargetID)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_starts WHERE target_id = ? AND started_at >= ?`,
+		s.TargetID, wmTime(since)).Scan(&n); err != nil {
+		return 0, false, fmt.Errorf("counting watchman starts on target %d: %w", s.TargetID, err)
+	}
+	if n >= limit {
+		return 0, false, nil
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at) VALUES (?, ?, ?, ?)`,
 		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt))
 	if err != nil {
-		return 0, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
-	return res.LastInsertId()
+	if id, err = res.LastInsertId(); err != nil {
+		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+	}
+	return id, true, nil
 }
 
 // MarkWatchmanStartOK records the session a claimed start made.
@@ -231,17 +263,20 @@ func CloseTargetIfTx(tx *sql.Tx, id int64, wantStatus string, wantHistoryID int6
 	return true, nil
 }
 
-// watchmanLeafSQL is the SQL test that a targets row has no sub-target.
-const watchmanLeafSQL = `NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = targets.id)`
+// watchmanLeafSQL is the SQL test that a targets row has no live sub-target:
+// dismissed children do not count, as in the progress recompute (targets.go).
+const watchmanLeafSQL = `NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = targets.id AND c.status != 'dismissed')`
 
 // WatchmanSessionLeaves are the leaves a session worked: its bound target
 // when that is a leaf, else the leaves of its subtree in progress or in
-// review whose branch is the session's worktree branch.
-func (db *DB) WatchmanSessionLeaves(sessionID int64) ([]Target, error) {
-	var bound, project sql.NullInt64
-	var branch sql.NullString
-	err := db.QueryRow(`SELECT target_id, project_id, worktree_branch FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
-		Scan(&bound, &project, &branch)
+// review whose branch is branch (the branch the caller reviewed; the session's
+// own worktree_branch is NULL in the workbench folder and stale after a
+// switch) and that live in the session's folder (a leaf with no folder and a
+// session with none are both the home folder: two repos may share a name).
+func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch string) ([]Target, error) {
+	var bound, project, folder sql.NullInt64
+	err := db.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
+		Scan(&bound, &project, &folder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -251,10 +286,11 @@ func (db *DB) WatchmanSessionLeaves(sessionID int64) ([]Target, error) {
 	if !bound.Valid {
 		return nil, nil
 	}
-	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
+	rows, err := db.QueryContext(ctx, ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
 		AND `+watchmanLeafSQL+`
-		AND (id = ?1 OR (status IN ('in_progress','in_review') AND ?3 != '' AND `+trimmedBranch+` = ?3))
-		ORDER BY id`, bound.Int64, project.Int64, strings.TrimSpace(branch.String))
+		AND (id = ?1 OR (status IN ('in_progress','in_review') AND ?3 != '' AND `+trimmedBranch+` = ?3
+			AND COALESCE(workbench_folder_id, 0) = ?4))
+		ORDER BY id`, bound.Int64, project.Int64, strings.TrimSpace(branch), folder.Int64)
 	if err != nil {
 		return nil, fmt.Errorf("reading the leaves of session %d: %w", sessionID, err)
 	}
@@ -325,21 +361,24 @@ type LeafStart struct {
 }
 
 // WatchmanLeafStarts lists the moves to in_progress with a history id above
-// afterHistoryID whose target is a leaf under an armed target (the nearest
-// armed ancestor by id when several), oldest first.
+// afterHistoryID whose target is a leaf under an armed target, oldest first.
+// Under several armed targets the one armed first (armed_at, then target id)
+// is ArmedTargetID, the choice WatchmanSessionsUnderArmedTargets and
+// WatchmanSessionInstructions make.
 func (db *DB) WatchmanLeafStarts(afterHistoryID int64) ([]LeafStart, error) {
 	rows, err := db.Query(`WITH RECURSIVE sub(armed, id) AS (
 			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
 			UNION
 			SELECT sub.armed, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
 		)
-		SELECT h.id, t.id, MIN(sub.armed), t.project_id
+		SELECT h.id, t.id, sub.armed, t.project_id
 		FROM target_status_history h
 		JOIN targets t ON t.id = h.target_id
 		JOIN sub ON sub.id = t.id
+		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.armed
 		WHERE h.to_status = 'in_progress' AND h.id > ? AND t.project_id IS NOT NULL
-		  AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id)
-		GROUP BY h.id ORDER BY h.id`, afterHistoryID)
+		  AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.status != 'dismissed')
+		ORDER BY h.id, a.armed_at, sub.armed`, afterHistoryID)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman leaf starts: %w", err)
 	}
@@ -349,6 +388,9 @@ func (db *DB) WatchmanLeafStarts(afterHistoryID int64) ([]LeafStart, error) {
 		var s LeafStart
 		if err := rows.Scan(&s.HistoryID, &s.LeafID, &s.ArmedTargetID, &s.WorkbenchID); err != nil {
 			return nil, fmt.Errorf("scanning a watchman leaf start: %w", err)
+		}
+		if n := len(out); n > 0 && out[n-1].HistoryID == s.HistoryID {
+			continue // a later armed ancestor of the same move
 		}
 		out = append(out, s)
 	}

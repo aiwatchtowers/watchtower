@@ -58,6 +58,8 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var fixHead: String
     /// Merge items: fix requests so far (at most 3).
     package var fixRequests: Int
+    /// Merge items: when the latest fix was requested (the 6 h wait counts from it).
+    package var fixRequestedAt: Date?
 
     package init(
         id: Int64,
@@ -91,7 +93,8 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         approvedHead: String = "",
         fixReason: String = "",
         fixHead: String = "",
-        fixRequests: Int = 0
+        fixRequests: Int = 0,
+        fixRequestedAt: Date? = nil
     ) {
         self.id = id
         self.workbenchID = workbenchID
@@ -125,6 +128,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.fixReason = fixReason
         self.fixHead = fixHead
         self.fixRequests = fixRequests
+        self.fixRequestedAt = fixRequestedAt
     }
 
     package init(row: Row) throws {
@@ -165,6 +169,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         fixReason = row["fix_reason"] ?? ""
         fixHead = row["fix_head"] ?? ""
         fixRequests = row["fix_requests"] ?? 0
+        fixRequestedAt = AutomationDates.parse(row["fix_requested_at"])
     }
 
     /// Malformed `precedent_ids` JSON is logged once per launch (never its

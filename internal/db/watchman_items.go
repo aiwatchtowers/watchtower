@@ -47,6 +47,9 @@ type WatchmanItem struct {
 	// head a fix was requested, and how many fixes were requested so far.
 	ApprovedHead, FixReason, FixHead string
 	FixRequests                      int
+	// FixRequestedAt is when the latest fix was requested (the 6 h wait counts
+	// from it); nil = never. Only WaitFixWatchmanItem writes it.
+	FixRequestedAt *time.Time
 }
 
 // WatchmanOutcome is what a finished item records.
@@ -71,7 +74,7 @@ const (
 		lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category,
 		unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at,
 		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0),
-		approved_head, fix_reason, fix_head, fix_requests`
+		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at`
 )
 
 func wmNullTime(t *time.Time) any {
@@ -102,14 +105,14 @@ func wmParseNullTime(s sql.NullString) (*time.Time, error) {
 func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error) {
 	var it WatchmanItem
 	var sess, tgt, round sql.NullInt64
-	var lease, notBefore, decided, fbAt, checkDone sql.NullString
+	var lease, notBefore, decided, fbAt, checkDone, fixAt sql.NullString
 	var prec, created string
 	var unsure int
 	if err := sc.Scan(&it.ID, &it.WorkbenchID, &sess, &tgt, &it.Kind, &it.RefKind, &it.RefID, &it.State, &it.Outcome, &it.Attempts,
 		&lease, &notBefore, &it.Question, &it.Choice, &it.Rationale, &prec, &it.Confidence, &it.Importance, &it.Category,
 		&unsure, &it.ParkReason, &it.Delivery, &round, &it.CostUSD, &it.Error, &created, &decided,
 		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves,
-		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests); err != nil {
+		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt); err != nil {
 		return nil, err
 	}
 	it.SessionID, it.TargetID, it.RoundID = sess.Int64, tgt.Int64, round.Int64
@@ -126,7 +129,7 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 	for _, f := range []struct {
 		in  sql.NullString
 		out **time.Time
-	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}} {
+	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}, {fixAt, &it.FixRequestedAt}} {
 		if *f.out, err = wmParseNullTime(f.in); err != nil {
 			return nil, err
 		}

@@ -4132,6 +4132,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix
     fix_head      TEXT NOT NULL DEFAULT '',  -- merge: the PR head when the fix was requested
     fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
+    fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (set only by WaitFixWatchmanItem)
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
@@ -4150,7 +4151,7 @@ CREATE TABLE IF NOT EXISTS watchman_stalls (
     asks_seen    INTEGER NOT NULL DEFAULT 0,   -- the session's ask count at the last ping
     parked_at    TEXT,                         -- the stall was journalled (kind 'stall')
     last_delivery TEXT NOT NULL DEFAULT '',    -- the last counted ping: 'submitted' or 'typed'
-    restarted_from INTEGER NOT NULL DEFAULT 0  -- the session a stall restart replaced (00214)
+    restarted_from INTEGER NOT NULL DEFAULT 0  -- the session a stall restart replaced (00215)
 );
 
 -- Watchman autofinish (00214): the last relevance verdict per leaf; owner_kept

@@ -3,7 +3,7 @@
 -- Watchman autofinish (spec 2026-12-01-watchman-autofinish-design.md, Data).
 -- watchman_items gains kinds merge/relevance/drive, ref kinds target/start, the
 -- state waiting_fix, the outcomes merged/deferred_to_end/overridden and the
--- columns approved_head, fix_reason, fix_head, fix_requests: SQLite cannot
+-- columns approved_head, fix_reason, fix_head, fix_requests, fix_requested_at: SQLite cannot
 -- change a CHECK in place, so the table is rebuilt with every row, its id and
 -- its AUTOINCREMENT high-water mark (sqlite_sequence carry) and its three
 -- indexes. One transaction as one goose statement (see 00150); foreign keys
@@ -11,7 +11,9 @@
 -- watchman_relevance: the last relevance verdict per leaf (owner_kept = the
 -- owner reopened it, Watchman never closes it again). watchman_starts: the
 -- automatic starts per target (drive / fix / restart), counted per day.
--- watchman_stalls.restarted_from: the session a stall restart replaced.
+-- (watchman_stalls.restarted_from is its own migration, 00215: this one runs
+-- outside a goose transaction, so a replay after a crash must not repeat an
+-- ALTER.)
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;
@@ -54,6 +56,7 @@ CREATE TABLE watchman_items_new (
     fix_reason    TEXT NOT NULL DEFAULT '',
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
+    fix_requested_at TEXT,
     UNIQUE (ref_kind, ref_id, kind)
 );
 INSERT INTO watchman_items_new (id, workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, attempts, lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category, unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at, feedback, feedback_text, feedback_at, check_done_at, owner_done_at, correction_sent_at, moves)
@@ -86,20 +89,18 @@ CREATE TABLE IF NOT EXISTS watchman_starts (
     ok         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_id, started_at);
-ALTER TABLE watchman_stalls ADD COLUMN restarted_from INTEGER NOT NULL DEFAULT 0;
 COMMIT;
 -- +goose StatementEnd
 PRAGMA foreign_keys = ON;
 
 -- +goose Down
 -- The new kinds, states and outcomes cannot live in the old table: they go
--- with the new tables. restarted_from is dropped by rebuilding watchman_stalls.
+-- with the new tables (restarted_from goes with 00215's Down).
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;
 DROP TABLE IF EXISTS watchman_starts;
 DROP TABLE IF EXISTS watchman_relevance;
-ALTER TABLE watchman_stalls DROP COLUMN restarted_from;
 DELETE FROM watchman_items WHERE kind IN ('merge','relevance','drive') OR ref_kind IN ('target','start')
     OR state = 'waiting_fix' OR outcome IN ('merged','deferred_to_end','overridden');
 CREATE TABLE watchman_items_new (

@@ -2710,6 +2710,7 @@ CREATE TABLE IF NOT EXISTS "watchman_items" (
     fix_reason    TEXT NOT NULL DEFAULT '',
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
+    fix_requested_at TEXT,
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE TABLE IF NOT EXISTS watchman_relevance (

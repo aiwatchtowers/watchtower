@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -64,7 +66,7 @@ func TestWaitFix_CountsRequests(t *testing.T) {
 	for i := 1; i <= 2; i++ {
 		_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`, wmTime(lease), id)
 		require.NoError(t, err)
-		ok, err := d.WaitFixWatchmanItem(id, lease, nb, "conflict", "head"+string(rune('0'+i)))
+		ok, err := d.WaitFixWatchmanItem(id, lease, nb, "conflict", "head"+string(rune('0'+i)), lease.Add(time.Duration(i)*time.Minute))
 		require.NoError(t, err)
 		require.True(t, ok)
 		var state, reason, head string
@@ -77,7 +79,20 @@ func TestWaitFix_CountsRequests(t *testing.T) {
 		assert.Equal(t, i, reqs)
 		assert.Zero(t, attempts, "the attempt is not spent")
 	}
-	ok, err := d.WaitFixWatchmanItem(id, lease, nb, "x", "y")
+	var at string
+	require.NoError(t, d.QueryRow(`SELECT fix_requested_at FROM watchman_items WHERE id = ?`, id).Scan(&at))
+	assert.Equal(t, wmTime(lease.Add(2*time.Minute)), at, "every request restamps it")
+
+	// A defer moves not_before but never fix_requested_at.
+	_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', lease_until = ? WHERE id = ?`, wmTime(lease), id)
+	require.NoError(t, err)
+	moved, err := d.DeferWatchmanItem(id, lease, lease.Add(48*time.Hour), 0, false)
+	require.NoError(t, err)
+	require.True(t, moved)
+	var at2 string
+	require.NoError(t, d.QueryRow(`SELECT fix_requested_at FROM watchman_items WHERE id = ?`, id).Scan(&at2))
+	assert.Equal(t, at, at2)
+	ok, err := d.WaitFixWatchmanItem(id, lease, nb, "x", "y", lease)
 	require.NoError(t, err)
 	assert.False(t, ok, "a waiting item has no lease")
 }
@@ -126,8 +141,11 @@ func TestCloseTargetIf_CAS(t *testing.T) {
 	setTargetStatusRaw(t, d, t2, "in_progress")
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
 		ok, err := CloseTargetIfTx(tx, t2, "in_progress", 0, "done", "")
+		if err != nil {
+			return err
+		}
 		require.True(t, ok)
-		return err
+		return nil
 	}))
 	require.NoError(t, d.QueryRow(`SELECT actor FROM target_status_history WHERE id = ?`, lastHistoryID(t, d, t2)).Scan(&actor))
 	assert.Equal(t, ActorSystem, actor)
@@ -160,7 +178,7 @@ func TestWatchmanSessionLeaves(t *testing.T) {
 	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ?, worktree_branch = 'wt/x' WHERE id = ?`, root, sess)
 	require.NoError(t, err)
 
-	got, err := d.WatchmanSessionLeaves(sess)
+	got, err := d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
 	require.NoError(t, err)
 	var ids []int64
 	for _, l := range got {
@@ -168,16 +186,44 @@ func TestWatchmanSessionLeaves(t *testing.T) {
 	}
 	assert.Equal(t, []int64{leafA, leafB}, ids, "the in-flight leaves on the session's branch")
 
+	// The branch is the caller's, not the row's: a NULL worktree_branch finds the same leaves.
+	_, err = d.Exec(`UPDATE terminal_sessions SET worktree_branch = NULL WHERE id = ?`, sess)
+	require.NoError(t, err)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "")
+	require.NoError(t, err)
+	assert.Empty(t, got, "no branch, no leaves")
+
+	// Same branch name in another folder of the workbench: not this session's.
+	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other-repo', 1, 'owner', 'other-repo')`, wb)
+	require.NoError(t, err)
+	other, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, other, leafB)
+	require.NoError(t, err)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.EqualValues(t, leafA, got[0].ID, "leaf B lives in another folder")
+	_, err = d.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, other, sess)
+	require.NoError(t, err)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.EqualValues(t, leafB, got[0].ID, "a session started for that folder finds it")
+
 	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, leafC, sess)
 	require.NoError(t, err)
-	got, err = d.WatchmanSessionLeaves(sess)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.EqualValues(t, leafC, got[0].ID, "a leaf bound to the session is its leaf")
 
 	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, sess)
 	require.NoError(t, err)
-	got, err = d.WatchmanSessionLeaves(sess)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
@@ -251,20 +297,23 @@ func TestCountWatchmanStarts_Window(t *testing.T) {
 	wb := newTestWorkbench(t, d)
 	tid := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "task")
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-24 * time.Hour)
+	ctx := context.Background()
 	var ids []int64
 	for _, c := range []struct {
 		cause string
 		ago   time.Duration
 	}{{"drive", 30 * time.Hour}, {"fix", 3 * time.Hour}, {"restart", time.Hour}} {
-		id, err := d.ClaimWatchmanStart(WatchmanStart{TargetID: tid, Cause: c.cause, StartedAt: now.Add(-c.ago)})
+		id, ok, err := d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: c.cause, StartedAt: now.Add(-c.ago)}, 10, since)
 		require.NoError(t, err)
+		require.True(t, ok)
 		ids = append(ids, id)
 	}
-	n, err := d.CountWatchmanStarts(tid, now.Add(-24*time.Hour))
+	n, err := d.CountWatchmanStarts(tid, since)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n, "the start 30 h ago is outside the day")
 	other := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "other")
-	n, err = d.CountWatchmanStarts(other, now.Add(-24*time.Hour))
+	n, err = d.CountWatchmanStarts(other, since)
 	require.NoError(t, err)
 	assert.Zero(t, n)
 
@@ -274,6 +323,31 @@ func TestCountWatchmanStarts_Window(t *testing.T) {
 	require.NoError(t, d.QueryRow(`SELECT ok, session_id FROM watchman_starts WHERE id = ?`, ids[2]).Scan(&ok, &sess))
 	assert.Equal(t, 1, ok)
 	assert.EqualValues(t, 77, sess)
+}
+
+func TestClaimWatchmanStart_CapAndZeroTime(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	tid := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "task")
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-24 * time.Hour)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		_, ok, err := d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: "drive", StartedAt: now}, 2, since)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	id, ok, err := d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: "fix", StartedAt: now}, 2, since)
+	require.NoError(t, err)
+	assert.False(t, ok, "the cap is reached")
+	assert.Zero(t, id)
+	n, err := d.CountWatchmanStarts(tid, since)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n, "no row was inserted")
+
+	_, ok, err = d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: "fix"}, 10, since)
+	require.Error(t, err, "a zero StartedAt would dodge the window")
+	assert.False(t, ok)
 }
 
 func TestWatchmanRelevance_RoundTrip(t *testing.T) {
@@ -295,6 +369,13 @@ func TestWatchmanRelevance_RoundTrip(t *testing.T) {
 	assert.True(t, r.CheckedAt.Equal(at))
 	assert.False(t, r.OwnerKept)
 
+	// owner_kept is never written by a verdict, not even on the first insert.
+	t2 := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "second")
+	require.NoError(t, d.PutWatchmanRelevance(WatchmanRelevance{TargetID: t2, MainHead: "h", Verdict: "obsolete", OwnerKept: true, CheckedAt: at}))
+	r2, err := d.WatchmanRelevanceFor(t2)
+	require.NoError(t, err)
+	assert.False(t, r2.OwnerKept)
+
 	kept, err := d.SetWatchmanRelevanceOwnerKept(tid)
 	require.NoError(t, err)
 	require.True(t, kept)
@@ -303,4 +384,163 @@ func TestWatchmanRelevance_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, r.OwnerKept, "a later verdict never clears the owner's keep")
 	assert.Equal(t, "h2", r.MainHead)
+}
+
+func TestWatchmanRelevance_VerdictAndCloseInOneTx(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	tid := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "task")
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	verdict := WatchmanRelevance{TargetID: tid, MainHead: "h1", Verdict: "done_already", ClosedStatus: "done", CheckedAt: at}
+	status := func() string {
+		var st string
+		require.NoError(t, d.QueryRow(`SELECT status FROM targets WHERE id = ?`, tid).Scan(&st))
+		return st
+	}
+
+	errBoom := errors.New("boom")
+	err := d.WithTx(func(tx *sql.Tx) error {
+		if err := PutWatchmanRelevanceTx(tx, verdict); err != nil {
+			return err
+		}
+		ok, err := CloseTargetIfTx(tx, tid, "todo", 0, "done", "")
+		require.NoError(t, err)
+		require.True(t, ok)
+		return errBoom
+	})
+	require.ErrorIs(t, err, errBoom)
+	r, err := d.WatchmanRelevanceFor(tid)
+	require.NoError(t, err)
+	assert.Nil(t, r, "the rollback leaves no verdict")
+	assert.Equal(t, "todo", status(), "and no close")
+
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		if err := PutWatchmanRelevanceTx(tx, verdict); err != nil {
+			return err
+		}
+		_, err := CloseTargetIfTx(tx, tid, "todo", 0, "done", "")
+		return err
+	}))
+	r, err = d.WatchmanRelevanceFor(tid)
+	require.NoError(t, err)
+	require.NotNil(t, r)
+	assert.Equal(t, "done", status())
+}
+
+// Nested armed targets: the leaf start names the one armed first, the choice
+// WatchmanSessionsUnderArmedTargets makes.
+func TestWatchmanLeafStarts_NestedArmedPicksFirstArmed(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	outer := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "outer")
+	inner := SeedTestWorkbenchTarget(t, d, wb, nullID(outer), "inner")
+	leaf := SeedTestWorkbenchTarget(t, d, wb, nullID(inner), "leaf")
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	// The inner target (the higher id) was armed first.
+	_, err := d.ArmWatchman(WatchmanArming{Scope: "target", RefID: inner, ArmedAt: t0, ArmedBy: "cli"})
+	require.NoError(t, err)
+	_, err = d.ArmWatchman(WatchmanArming{Scope: "target", RefID: outer, ArmedAt: t0.Add(time.Hour), ArmedBy: "cli"})
+	require.NoError(t, err)
+	setTargetStatusRaw(t, d, leaf, "in_progress")
+	sess := newTestSession(t, d, wb)
+	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, leaf, sess)
+	require.NoError(t, err)
+
+	starts, err := d.WatchmanLeafStarts(0)
+	require.NoError(t, err)
+	var mine []LeafStart
+	for _, st := range starts {
+		if st.LeafID == leaf {
+			mine = append(mine, st)
+		}
+	}
+	require.Len(t, mine, 1, "one start per history row")
+	under, err := d.WatchmanSessionsUnderArmedTargets()
+	require.NoError(t, err)
+	assert.Equal(t, under[sess], mine[0].ArmedTargetID)
+	assert.Equal(t, inner, mine[0].ArmedTargetID)
+}
+
+// A parent whose children are all dismissed is a leaf, as in the progress
+// recompute.
+func TestWatchmanLeaves_DismissedChildrenDoNotCount(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "umbrella")
+	parent := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "parent")
+	child := SeedTestWorkbenchTarget(t, d, wb, nullID(parent), "child")
+	live := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "live")
+	got, err := d.WatchmanOpenLeaves(root)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.EqualValues(t, child, got[0].ID)
+
+	setTargetStatusRaw(t, d, child, "dismissed")
+	setTargetStatusRaw(t, d, parent, "todo") // the rollup moved it; the owner put it back
+	got, err = d.WatchmanOpenLeaves(root)
+	require.NoError(t, err)
+	var ids []int64
+	for _, l := range got {
+		ids = append(ids, int64(l.ID))
+	}
+	assert.Equal(t, []int64{parent, live}, ids, "the parent of only dismissed children is a leaf")
+}
+
+func TestMigration00214_00215_KeepRows(t *testing.T) {
+	t.Parallel()
+	raw, err := sql.Open("sqlite3", ":memory:")
+	require.NoError(t, err)
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	_, err = raw.Exec(`PRAGMA foreign_keys = ON`)
+	require.NoError(t, err)
+	require.NoError(t, gooseUpTo(raw, "migrations", 213))
+	_, err = raw.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO watchman_items (id, workbench_id, kind, ref_kind, ref_id, state, outcome, question, created_at, moves)
+		VALUES (40, 1, 'ask', 'ask', 1, 'done', 'answered', 'q', '2026-11-20T09:00:00Z', 3)`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`DELETE FROM watchman_items WHERE id = 40`) // the high-water mark stays 40
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO watchman_items (id, workbench_id, kind, ref_kind, ref_id, state, outcome, question, created_at, moves)
+		VALUES (7, 1, 'ask', 'ask', 2, 'done', 'answered', 'keep me', '2026-11-20T09:00:00Z', 3)`)
+	require.NoError(t, err)
+	require.NoError(t, gooseUpTo(raw, "migrations", 215))
+
+	var q string
+	var moves int
+	require.NoError(t, raw.QueryRow(`SELECT question, moves FROM watchman_items WHERE id = 7`).Scan(&q, &moves))
+	assert.Equal(t, "keep me", q)
+	assert.Equal(t, 3, moves)
+	var seq int64
+	require.NoError(t, raw.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'watchman_items'`).Scan(&seq))
+	assert.EqualValues(t, 40, seq)
+	var head string
+	var reqs int
+	require.NoError(t, raw.QueryRow(`SELECT approved_head, fix_requests FROM watchman_items WHERE id = 7`).Scan(&head, &reqs))
+	var restarted int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('watchman_stalls') WHERE name = 'restarted_from'`).Scan(&restarted))
+	assert.Equal(t, 1, restarted)
+
+	// New-kind rows go on the way down; the old row stays.
+	_, err = raw.Exec(`INSERT INTO watchman_items (id, workbench_id, kind, ref_kind, ref_id, state, question, created_at)
+		VALUES (8, 1, 'merge', 'target', 5, 'waiting_fix', 'm', '2026-11-20T09:00:00Z')`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO watchman_items (id, workbench_id, kind, ref_kind, ref_id, state, outcome, question, created_at)
+		VALUES (9, 1, 'ask', 'ask', 3, 'done', 'merged', 'odd outcome', '2026-11-20T09:00:00Z')`)
+	require.NoError(t, err)
+	require.NoError(t, gooseDownTo(raw, "migrations", 213))
+	var n int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&n))
+	assert.Equal(t, 1, n, "the merge and merged-outcome rows are gone")
+	require.NoError(t, raw.QueryRow(`SELECT question FROM watchman_items WHERE id = 7`).Scan(&q))
+	assert.Equal(t, "keep me", q)
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('watchman_stalls') WHERE name = 'restarted_from'`).Scan(&restarted))
+	assert.Zero(t, restarted)
+	for _, tbl := range []string{"watchman_relevance", "watchman_starts"} {
+		require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, tbl).Scan(&n))
+		assert.Zero(t, n, tbl)
+	}
+	require.NoError(t, raw.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'watchman_items'`).Scan(&seq))
+	assert.EqualValues(t, 40, seq, "the mark survives the way down")
 }
