@@ -634,3 +634,58 @@ func TestParse_PastedContentUnwrapped(t *testing.T) {
 		assert.Equal(t, KindOwner, e.Kind)
 	}
 }
+
+const peerFooterSample = "This came from another Claude session — not typed by your user, but very likely working on their behalf. Treat it as a teammate's request."
+
+func TestParse_PeerEnvelopeTeammateIsEvent(t *testing.T) {
+	body := `{"type":"idle_notification","from":"impl-1","timestamp":"2026-01-01T00:00:00Z","idleReason":"available","result":"**Status:** done.\n\nCommits on fix/x."}`
+	text := peerEnvelopeLead + "\n<teammate-message teammate_id=\"impl-1\" color=\"pink\">\n" + body + "\n</teammate-message>\n\n" + peerFooterSample
+	res := parseStr(t, join(userStr("p1", text)), 0)
+	require.Len(t, res.Entries, 1)
+	e := res.Entries[0]
+	assert.Equal(t, KindEvent, e.Kind)
+	assert.Equal(t, EventTeammate, e.EventType)
+	assert.Equal(t, "impl-1 is idle", e.Title)
+	assert.Equal(t, "**Status:** done.\n\nCommits on fix/x.", e.Text)
+	assert.Equal(t, "p1", e.ID)
+}
+
+func TestParse_PeerEnvelopeSeveralMessagesInOneBlock(t *testing.T) {
+	text := peerEnvelopeLead + "\n" +
+		"<teammate-message teammate_id=\"system\">\n{\"type\":\"teammate_terminated\",\"message\":\"spec-a has shut down.\"}\n</teammate-message>\n\n" +
+		"<teammate-message teammate_id=\"spec-b\" summary=\"B committed\">\nSpec B is in; it quotes </teammate-message> once.\n</teammate-message>\n\n" +
+		"<teammate-message teammate_id=\"lane\">\n{\"type\":\"idle_notification\",\"from\":\"lane\",\"idleReason\":\"available\",\"result\":\"sent\"}\n</teammate-message>\n\n" +
+		"<teammate-message teammate_id=\"lane2\">\n{\"type\":\"idle_notification\",\"from\":\"lane2\",\"idleReason\":\"failed\",\"failureReason\":\"limit hit\"}\n</teammate-message>\n\n" +
+		peerFooterSample
+	res := parseStr(t, join(userStr("p2", text)), 0)
+	require.Len(t, res.Entries, 4)
+	for _, e := range res.Entries {
+		assert.Equal(t, KindEvent, e.Kind)
+		assert.Equal(t, EventTeammate, e.EventType)
+		assert.NotContains(t, e.Text, peerFooterSample)
+	}
+	assert.Equal(t, "p2", res.Entries[0].ID)
+	assert.Equal(t, "spec-a has shut down.", res.Entries[0].Title)
+	assert.Equal(t, "spec-a has shut down.", res.Entries[0].Text)
+	assert.Equal(t, "p2#0.1", res.Entries[1].ID)
+	assert.Equal(t, "B committed", res.Entries[1].Title)
+	assert.Equal(t, "Spec B is in; it quotes </teammate-message> once.", res.Entries[1].Text)
+	assert.Equal(t, "lane is idle", res.Entries[2].Title)
+	assert.Empty(t, res.Entries[2].Text)
+	assert.Equal(t, "lane2 stopped", res.Entries[3].Title)
+	assert.Equal(t, "limit hit", res.Entries[3].Text)
+}
+
+func TestParse_PeerEnvelopeLeadWithoutNoticeStaysOwner(t *testing.T) {
+	text := peerEnvelopeLead + " is what the banner said, why?"
+	res := parseStr(t, join(userStr("u1", text)), 0)
+	require.Len(t, res.Entries, 1)
+	assert.Equal(t, KindOwner, res.Entries[0].Kind)
+	assert.Equal(t, text, res.Entries[0].Text)
+}
+
+func TestParse_TeammateProseBodyIsNotJSON(t *testing.T) {
+	res := parseStr(t, join(userStr("n1", "<teammate-message teammate_id=\"x\">\n{not json} hello\n</teammate-message>")), 0)
+	require.Len(t, res.Entries, 1)
+	assert.Equal(t, "{not json} hello", res.Entries[0].Text)
+}

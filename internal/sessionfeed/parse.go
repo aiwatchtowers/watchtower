@@ -39,6 +39,7 @@ var (
 	cmdNameRe     = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
 	mateOpenRe    = regexp.MustCompile(`(?s)^<teammate-message\b([^>]*)>`)
 	mateSummaryRe = regexp.MustCompile(`summary="([^"]*)"`)
+	mateIDRe      = regexp.MustCompile(`teammate_id="([^"]*)"`)
 	taskTokensRe  = regexp.MustCompile(`<subagent_tokens>\s*(\d+)\s*</subagent_tokens>`)
 	taskUsesRe    = regexp.MustCompile(`<tool_uses>\s*(\d+)\s*</tool_uses>`)
 	taskDurRe     = regexp.MustCompile(`<duration_ms>\s*(\d+)\s*</duration_ms>`)
@@ -343,22 +344,27 @@ func userEntries(rec record) []Entry {
 // text as dropping them from the joined message) and every notice is complete
 // in its own block; otherwise it is the one notice read from the joined text.
 func contentEntries(uuid string, c userContent) []Entry {
+	if strings.Contains(strings.Join(c.texts, ""), peerEnvelopeLead) {
+		texts := make([]string, len(c.texts))
+		for i, t := range c.texts {
+			texts[i] = unwrapPeerEnvelope(t)
+		}
+		c.texts = texts
+	}
 	joined := strings.Join(c.texts, "\n")
 	if strings.Contains(joined, taskOpen) || strings.Contains(joined, mateOpen) {
 		stripped := reminderRe.ReplaceAllString(joined, "")
 		if text := strings.TrimSpace(stripped); isNotice(text) {
-			if len(c.texts) > 1 {
-				clean := make([]string, len(c.texts))
-				for i, t := range c.texts {
-					clean[i] = reminderRe.ReplaceAllString(t, "")
-				}
-				if strings.Join(clean, "\n") == stripped {
-					if es := blockEntries(uuid, c.index, clean); len(es) > 0 {
-						if c.image {
-							es = es[:1] // an image beside the notices: one entry
-						}
-						return es
+			clean := make([]string, len(c.texts))
+			for i, t := range c.texts {
+				clean[i] = reminderRe.ReplaceAllString(t, "")
+			}
+			if strings.Join(clean, "\n") == stripped {
+				if es := blockEntries(uuid, c.index, clean); len(es) > 0 {
+					if c.image {
+						es = es[:1] // an image beside the notices: one entry
 					}
+					return es
 				}
 			}
 			return []Entry{noticeEntry(uuid, text)}
@@ -386,11 +392,20 @@ func blockEntries(uuid string, index []int, clean []string) []Entry {
 			if !ok {
 				return nil
 			}
-			id := uuid
-			if len(out) > 0 {
-				id = uuid + "#" + strconv.Itoa(index[i])
+			parts := []string{text}
+			if kids == nil {
+				parts = splitMates(text) // sibling teammate messages in one block
 			}
-			out = append(out, parsedNoticeEntry(id, text, kids, true))
+			for j, part := range parts {
+				id := uuid
+				if len(out) > 0 {
+					id = uuid + "#" + strconv.Itoa(index[i])
+					if j > 0 {
+						id += "." + strconv.Itoa(j)
+					}
+				}
+				out = append(out, parsedNoticeEntry(id, part, kids, true))
+			}
 		case len(out) > 0:
 			return out[:1] // a notice beside other text: one entry
 		default:
@@ -555,12 +570,19 @@ func parsedNoticeEntry(uuid, text string, kids []taskChild, ok bool) Entry {
 		e.Title = taskFields(kids)["summary"]
 	} else {
 		e.EventType = EventTeammate
-		body := strings.TrimPrefix(text, "<teammate-message")
+		body, teammateID := strings.TrimPrefix(text, mateOpen), ""
 		if m := mateOpenRe.FindStringSubmatch(text); m != nil {
 			e.Title = firstGroup(mateSummaryRe, m[1])
+			teammateID = firstGroup(mateIDRe, m[1])
 			body = text[len(m[0]):]
 		}
-		e.Text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</teammate-message>"))
+		e.Text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), mateClose))
+		if title, text, ok := readMateJSON(e.Text, teammateID); ok {
+			e.Text = text
+			if e.Title == "" {
+				e.Title = title
+			}
+		}
 	}
 	if e.Title == "" {
 		e.Title = "Notice"
