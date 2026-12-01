@@ -87,7 +87,8 @@ func TestWorkbenchWorktree_CreateInstallsTheIntegration(t *testing.T) {
 	assert.Equal(t, f.id, created.WorkbenchID)
 	assert.FileExists(t, filepath.Join(created.Cwd, ".claude", "settings.local.json"), "hooks and the cleanup permission installed in the worktree")
 	assert.DirExists(t, filepath.Join(created.Cwd, ".claude", "skills", "watchtower-workbench"))
-	assert.Contains(t, f.joinedCalls(), created.Cwd+" :: claude mcp add --scope local watchtower-workbench")
+	// The registration lives under the main checkout, so the add runs there.
+	assert.Contains(t, f.joinedCalls(), f.folder+" :: claude mcp add --scope local watchtower-workbench")
 }
 
 func TestWorkbenchWorktree_EnvelopeKeys(t *testing.T) {
@@ -128,7 +129,7 @@ func TestWorkbenchWorktree_EnsureReinstallsAndReportsTheCwd(t *testing.T) {
 	assert.FileExists(t, filepath.Join(c.Cwd, ".claude", "settings.local.json"))
 }
 
-func TestWorkbenchWorktree_ForgetUnregistersOnlyAndKeepsSharedExcludeLines(t *testing.T) {
+func TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration(t *testing.T) {
 	f := newWorktreeFixture(t)
 	_, _, err := runRootCmd(t, []*cobra.Command{integrateClaudeCodeCmd}, "integrate", "claude-code", "--workbench", f.idArg)
 	require.NoError(t, err)
@@ -142,17 +143,16 @@ func TestWorkbenchWorktree_ForgetUnregistersOnlyAndKeepsSharedExcludeLines(t *te
 	out, err := runWorktree(t, "forget", "--workbench", f.idArg, "--path", c.Path, "--json")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, `"forgot": true`)
-	joined := f.joinedCalls()
-	assert.Contains(t, joined, c.Cwd+" :: claude mcp remove --scope local watchtower-workbench")
-	for line := range strings.SplitSeq(joined, "\n") {
-		assert.Contains(t, line, " :: claude ", "forget runs only claude calls")
-		assert.Contains(t, line, "mcp ", "forget runs only claude mcp calls")
-	}
+	assert.Contains(t, out, `"mcp": "kept: the registration is the main checkout's"`)
+	assert.NotContains(t, f.joinedCalls(), "mcp remove", "the registration is the main checkout's")
 	assert.DirExists(t, c.Path, "forget never removes the worktree")
 	after := readExclude(t, f.folder)
 	for line := range strings.SplitSeq(strings.TrimSpace(before), "\n") {
 		assert.Contains(t, after, line, "a line the main folder needs survives")
 	}
+	// The main checkout is still registered: its own `mcp get` answers yes.
+	_, err = workbenchCommandRunner(context.Background(), f.folder, "claude", "mcp", "get", "watchtower-workbench")
+	assert.NoError(t, err, "the main checkout's registration survives the forget")
 }
 
 func TestWorkbenchWorktree_ForgetRefusesAPathOutsideTheWorktreesDir(t *testing.T) {

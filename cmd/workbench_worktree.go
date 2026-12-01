@@ -152,6 +152,9 @@ type worktreeForgetResult struct {
 	WorkbenchID int64  `json:"workbench_id"`
 	Forgot      bool   `json:"forgot"`
 	Error       string `json:"error"`
+	// MCP says why no registration was removed: in a linked worktree it is
+	// the main checkout's, which the main folder's own install owns.
+	MCP string `json:"mcp,omitempty"`
 }
 
 func runWorkbenchWorktreeForget(cmd *cobra.Command, _ []string) error {
@@ -173,7 +176,13 @@ func runWorkbenchWorktreeForget(cmd *cobra.Command, _ []string) error {
 		res.Error = "not a session worktree: " + workbenchWorktreeFlagPath
 		return writeJSON(cmd.OutOrStdout(), res)
 	}
-	opts, err := workbenchInstallOptions(&db.Workbench{ID: id, FolderPath: sessionCwdIn(ctx, o, workbenchWorktreeFlagPath)})
+	cwd := sessionCwdIn(ctx, o, workbenchWorktreeFlagPath)
+	if _, linked := devpack.MainCheckout(cwd); linked {
+		res.Forgot = true
+		res.MCP = "kept: the registration is the main checkout's"
+		return writeJSON(cmd.OutOrStdout(), res)
+	}
+	opts, err := workbenchInstallOptions(&db.Workbench{ID: id, FolderPath: cwd})
 	if err == nil {
 		err = devpack.UnregisterWorkbenchMCP(ctx, opts)
 	}

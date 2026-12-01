@@ -341,6 +341,10 @@ func (f *fakeClaude) run(_ context.Context, dir, name string, args ...string) ([
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]string{dir, name}, args...))
+	// Like the real CLI, a linked worktree's local scope is its main checkout's.
+	if main, linked := MainCheckout(dir); linked {
+		dir = main
+	}
 	if f.missing {
 		return nil, fmt.Errorf("exec: %q: %w", name, exec.ErrNotFound)
 	}
