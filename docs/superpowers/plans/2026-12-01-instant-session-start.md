@@ -99,15 +99,14 @@ registration.
   - `func mcpRegisteredInConfig(configPath, project string) (args []string, command string, found bool, ok bool)` — reads `projects[project].mcpServers["watchtower-workbench"]`; ok=false on any read/shape error. Path seam: `var claudeConfigPath = func() string { … ~/.claude.json }`.
 - Consumes: none.
 
-Register rule in a linked worktree (main = its main checkout):
-- main registered with this install's command and args → no `claude` process;
-- not registered (or config unreadable, `ok` false) → one `claude mcp add` with cwd = main (today's effect);
-- registered with **another workbench's** args (two workbenches in one repository — root and a subfolder) → no `claude` process, nothing overwritten, the install returns a warning `the repository's MCP registration belongs to workbench N` that reaches the start notice. Today's code overwrites the neighbour's registration (last add wins); that is the pre-existing conflict of two workbenches in one repository, not made worse here.
+Register rule in a linked worktree (main = its main checkout) — skip only on an exact match, otherwise exactly today's behaviour:
+- main registered with **exactly** this install's command and args → no `claude` process;
+- anything else → one `claude mcp add` with cwd = main, as today: not registered, config unreadable (`ok` false), the same workbench with another command (the app's binary moved — the add refreshes the dead path), or another workbench's args (two workbenches in one repository — the add gives this session its own workbench, last add wins, as today; that pre-existing conflict is neither fixed nor made worse here).
 
 - [ ] **Step 1: Failing tests** (fake `claude` via the existing `o.Run` seam, keyed like the real one: a linked worktree's registration is stored under its main checkout):
   - `TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration` (cmd): main registered; `workbench worktree forget --path <linked worktree>` → no `claude mcp remove`, main still registered.
-  - `TestSPARE09_LinkedWorktreeInstallSkipsAddWhenRegistered`: config says main registered with the same command/args → `InstallWorkbench(NewFolder, linked worktree)` runs no `claude`; missing / unreadable → one `claude mcp add` with cwd = main checkout.
-  - `TestSPARE12_LinkedWorktreeNeverOverwritesANeighbourWorkbench`: config has main registered with `--workbench 7`, install for workbench 9 in a linked worktree → no `claude`, warning names workbench 7, config unchanged.
+  - `TestSPARE09_LinkedWorktreeInstallSkipsAddWhenRegistered`: config says main registered with the same command/args → `InstallWorkbench(NewFolder, linked worktree)` runs no `claude`.
+  - `TestSPARE12_LinkedWorktreeAddsUnlessExactMatch` (table): config missing; unreadable JSON; same workbench, other command path; other workbench's args (`--workbench 7` for an install of 9) → each runs exactly one `claude mcp add` with cwd = main checkout and this install's command/args.
   - Run unchanged: `TestInstallWorkbenchNewFolderRegistersWithOneAdd`, `TestWorkbenchDelete_KeepsAWorktreeThePlanDoesNotList`, `TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes`.
 - [ ] **Step 2:** `go test ./internal/devpack -run 'SPARE|NewFolderRegisters'`; `go test ./cmd -run 'SPARE08'` → FAIL.
 - [ ] **Step 3: Implement** the register rule above in `registerWorkbenchMCP` before the `NewFolder` fast path; the forget skip in cmd.
@@ -179,5 +178,5 @@ PROJ-02 guard runs unchanged; `TestSPARE06` is added to its guard list.
   - Existing `TestProj18_*`, `TestWorkbenchDelete_*` run unchanged.
 - [ ] **Step 2:** `go test ./internal/sessioncleanup ./cmd -run 'SPARE|WorkbenchDelete|Proj18'`; `make test-swift FILTER=CleanupScreenModelTests` → FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4:** same commands → PASS; `make lint-diff`; `make lint-swift`. Docs: add the Clean Up row to `docs/guide/features/workbench/worktrees-and-cleanup.md` ("What cleanup removes") and the spare sentence to "What a delete cleans up"; amend PROJ-02 in `docs/inventory/workbench.md` as above (dated, "owner approved in ask #2026"); `go test ./docs/guide`.
+- [ ] **Step 4:** same commands → PASS; `make lint-diff`; `make lint-swift`. Docs: add the Clean Up row to `docs/guide/features/workbench/worktrees-and-cleanup.md` ("What cleanup removes") and the spare sentence to "What a delete cleans up"; amend PROJ-02 in `docs/inventory/workbench.md` as above, dated, citing the ask in which the owner approved this plan (the controller puts that ask's number in the brief; without an approval the amendment and the spare removal are not made and the task stops); `go test ./docs/guide`.
 - [ ] **Step 5: Commit** `feat(cleanup): the spare worktree in Clean Up and workbench delete (#2544)`
