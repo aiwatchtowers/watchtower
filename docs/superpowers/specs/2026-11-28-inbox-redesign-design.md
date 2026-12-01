@@ -472,7 +472,7 @@ All four kinds live in their own `tuneKinds()` map, apart from `chatKinds()`, so
   - This is CHAT-01's "a refused or failed send writes nothing and the text stays", extended to a Tune send (Contracts above).
 - **Reading a failed start.** `ai query` reports a failure before the turn starts as an `error` event and **exits 0** (`emitError` returns nil, `cmd/ai.go:338-345`). The hub therefore judges a start by its events, never by the exit status:
   - **`started` seen:** the turn started.
-  - **No `started`, with an error event:** its reason decides: reason `conversation_busy` → `conversation_busy`; reason `turn_exists` → `applied` with `already: true`; a gone or non-Tune conversation → `not_found`; anything else → `write_failed` "Your Mac couldn't start this reply".
+  - **No `started`, with an error event:** its reason decides: reason `conversation_busy` → `conversation_busy`; reason `turn_exists` → `applied` with `already: true`; reason `not_found` (a gone or non-Tune conversation, checked before the lock) → `not_found`; anything else → `write_failed` "Your Mac couldn't start this reply".
   - **Neither:** the ambiguous-start lookup above.
 - **Running or stopped: one probe rule on both sides.** The lock is the only liveness signal. A probe opens the lock file **without `O_CREAT`** (`O_RDONLY|O_CLOEXEC`).
   - A missing file or directory means free.

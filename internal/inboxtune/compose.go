@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
-	"watchtower/internal/instructions"
 )
 
 // ErrNotATuneChat says the conversation is gone, or it is not an Inbox Tune
@@ -18,8 +18,8 @@ var ErrNotATuneChat = errors.New("this conversation is not an Inbox Tune chat")
 
 // Compose builds one Tune turn's system prompt and prompt from the database
 // (`ai query --persist --compose inbox_tuning`): the system prompt for the
-// tool mode, with the owner's chat instructions appended once when
-// ownerInstructions is set (workbench.md, ask #522); the prompt is the
+// tool mode (`ai query --owner-instructions` appends the owner's chat
+// instructions to it, as for every embedded chat); the prompt is the
 // outcomes block, the turn block (the conversation's folder), the embedded
 // replay of the earlier rows, then text — the turn's text, the new message
 // on a send and the retried one on a Retry. ownerRow says whether this turn
@@ -28,21 +28,12 @@ var ErrNotATuneChat = errors.New("this conversation is not an Inbox Tune chat")
 // the retried one. The rows of turnID are left out wherever they are.
 // ErrNotATuneChat for any other conversation. It reads the conversation's
 // own rows only, for its next answer (LIVE-01's ActiveChatPath reason).
-func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools, ownerInstructions bool) (system, prompt string, err error) {
+func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool) (system, prompt string, err error) {
 	folder, rows, owners, err := tuneHistory(ctx, d, conv, turnID)
 	if err != nil {
 		return "", "", err
 	}
 	system = SystemPrompt(withTools)
-	if ownerInstructions {
-		g, err := d.GetOwnerInstructions()
-		if err != nil {
-			return "", "", fmt.Errorf("reading the owner's instructions: %w", err)
-		}
-		if slot := instructions.ChatSlot(g); slot != "" {
-			system += "\n\n" + slot
-		}
-	}
 
 	// The turn's own owner row is the newest one before it: owners[n-1] on
 	// a send (its row is left out, written or not yet), owners[n-2] on a
@@ -53,9 +44,11 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, own
 	}
 	var head []string
 	if floorAt >= 0 {
+		// A failed read sends the turn without the block, as the Mac's
+		// outcomesBlock did; the conversation reads above stay required.
 		outcomes, err := OutcomesBlock(ctx, d, conv, owners[floorAt])
 		if err != nil {
-			return "", "", err
+			log.Printf("inboxtune: conversation %d: the outcomes of its proposals were not read; the turn goes without them (%v)", conv, err)
 		}
 		if outcomes != "" {
 			head = append(head, outcomes)

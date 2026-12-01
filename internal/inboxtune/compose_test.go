@@ -12,7 +12,6 @@ import (
 
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
-	"watchtower/internal/instructions"
 )
 
 // composeChat is a Tune conversation started in folder 3.
@@ -60,7 +59,7 @@ func proposal(t *testing.T, d *db.DB, conv int64, status, failure, decidedAt, di
 
 func compose(t *testing.T, d *db.DB, conv int64, turn, text string, ownerRow bool) (string, string) {
 	t.Helper()
-	system, prompt, err := Compose(context.Background(), d, conv, turn, text, ownerRow, true, false)
+	system, prompt, err := Compose(context.Background(), d, conv, turn, text, ownerRow, true)
 	require.NoError(t, err)
 	return system, prompt
 }
@@ -77,7 +76,7 @@ func TestInboxTuneCompose_RefusesANonTuneConversation(t *testing.T) {
 	require.NoError(t, err)
 	main, _ := res.LastInsertId()
 	for _, conv := range []int64{target, main, 999} {
-		_, _, err := Compose(context.Background(), d, conv, "t1", "Hi", true, true, false)
+		_, _, err := Compose(context.Background(), d, conv, "t1", "Hi", true, true)
 		assert.ErrorIs(t, err, ErrNotATuneChat, "conversation %d", conv)
 	}
 }
@@ -89,7 +88,7 @@ func TestInboxTuneCompose_TurnBlockFromTheConversation(t *testing.T) {
 	conv := composeChat(t, d)
 	_, prompt := compose(t, d, conv, "t1", "Hi", true)
 	assert.Equal(t, TurnBlock("3", true)+"\n\nHi", prompt, "the first turn: the turn block and the text")
-	_, draft, err := Compose(context.Background(), d, conv, "t1", "Hi", true, false, false)
+	_, draft, err := Compose(context.Background(), d, conv, "t1", "Hi", true, false)
 	require.NoError(t, err)
 	assert.Equal(t, TurnBlock("3", false)+"\n\nHi", draft)
 }
@@ -193,20 +192,17 @@ func TestInboxTuneCompose_OrderOutcomesTurnReplayText(t *testing.T) {
 	assert.Equal(t, outcomes+"\n\n"+TurnBlock("3", true)+"\n\n"+replay+"Quieter?", prompt)
 }
 
-// TestInboxTuneCompose_OwnerInstructions: with the flag the owner's chat
-// slot is appended to the system prompt once; without it, never.
-func TestInboxTuneCompose_OwnerInstructions(t *testing.T) {
+// TestInboxTuneCompose_OutcomesReadFailureSendsWithoutTheBlock: a failed
+// outcomes read is logged and the turn goes on without the block, as the
+// Mac's outcomesBlock returned nil; the conversation reads stay required.
+func TestInboxTuneCompose_OutcomesReadFailureSendsWithoutTheBlock(t *testing.T) {
 	d := db.OpenTestDB(t)
 	conv := composeChat(t, d)
-	require.NoError(t, d.SetOwnerInstruction(db.InstructionChat, "Answer in one line."))
-	g, err := d.GetOwnerInstructions()
+	row(t, d, conv, "user", "complete", "Hi", "t1", at("2026-10-07T09:00:00Z"))
+	_, err := d.Exec(`DROP TABLE agent_actions`)
 	require.NoError(t, err)
-	slot := instructions.ChatSlot(g)
-	require.NotEmpty(t, slot)
-	system, _, err := Compose(context.Background(), d, conv, "t1", "Hi", true, true, true)
-	require.NoError(t, err)
-	assert.Equal(t, SystemPrompt(true)+"\n\n"+slot, system)
-	system, _, err = Compose(context.Background(), d, conv, "t1", "Hi", true, true, false)
-	require.NoError(t, err)
-	assert.Equal(t, SystemPrompt(true), system)
+	_, prompt := compose(t, d, conv, "t2", "Next", true)
+	assert.NotContains(t, prompt, "ACTIONS SINCE")
+	assert.True(t, strings.HasPrefix(prompt, TurnBlock("3", true)), prompt)
+	assert.True(t, strings.HasSuffix(prompt, "Next"))
 }

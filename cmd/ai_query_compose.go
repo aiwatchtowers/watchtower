@@ -17,6 +17,8 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/tools"
+
+	"github.com/spf13/cobra"
 )
 
 // `ai query --persist --compose inbox_tuning` (Inbox redesign spec, "Phone
@@ -40,8 +42,10 @@ var composeLockWait = 2 * time.Second
 const composeBusyMessage = "A reply is already running in this chat. Wait for it or stop it."
 
 // checkQueryCompose validates --compose before stdin is read: the Tune
-// chat only, a --persist turn, and its tools only on its own surface.
-func checkQueryCompose() error {
+// chat only, a --persist turn whose text rides --prompt-stdin (a positional
+// prompt carries no owner_text and would run as a Retry), its tools only on
+// its own surface, and no folder to read.
+func checkQueryCompose(cmd *cobra.Command) error {
 	if aiFlagCompose == "" {
 		return nil
 	}
@@ -50,10 +54,14 @@ func checkQueryCompose() error {
 		return fmt.Errorf("--compose takes only %s, got %q", inboxtune.ContextType, aiFlagCompose)
 	case !aiFlagPersist:
 		return errors.New("--compose needs --persist")
+	case !aiFlagPromptStdin:
+		return errors.New("--compose needs --prompt-stdin")
 	case aiFlagTools != "" && (aiFlagTools != "chat" || aiFlagSurface != tools.SurfaceInboxTuning):
 		return fmt.Errorf("--compose %s mounts only --tools chat --surface %s", inboxtune.ContextType, tools.SurfaceInboxTuning)
 	case aiFlagContextType != "" && aiFlagContextType != inboxtune.ContextType:
 		return fmt.Errorf("--compose %s needs --context-type %s, got %q", inboxtune.ContextType, inboxtune.ContextType, aiFlagContextType)
+	case cmd.Flags().Changed("read-folder") || cmd.Flags().Changed("read-folder-ask") || cmd.Flags().Changed("read-folder-round"):
+		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", inboxtune.ContextType)
 	}
 	return nil
 }
@@ -70,10 +78,11 @@ type composeRefusal struct{ event chat.Event }
 
 func (r *composeRefusal) Error() string { return r.event.Message }
 
-// beginCompose takes the turn lock of the conversation (waiting at most
-// composeLockWait), checks the turn id is new, and composes the turn's
-// prompts from the database. It writes nothing; the caller's BeginEmbedded
-// runs under the lock, which the returned turn holds until release.
+// beginCompose checks the conversation is a Tune chat, takes its turn lock
+// (waiting at most composeLockWait), checks the turn id is new, and
+// composes the turn's prompts from the database. It writes nothing (no lock
+// file for any other chat); the caller's BeginEmbedded runs under the lock,
+// which the returned turn holds until release.
 func beginCompose(dbPath, text string) (*composedTurn, error) {
 	// The hub's death must not kill the turn before its end is on disk:
 	// Emit writes stdout before the rows are saved, so a write to the
@@ -84,11 +93,26 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 		return nil, fmt.Errorf("--compose: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
+	ctx := context.Background()
+	folder, err := inboxtune.Folder(ctx, database, aiFlagConversation)
+	if errors.Is(err, inboxtune.ErrNotATuneChat) {
+		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonNotFound, Message: "--compose: " + err.Error()}}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("--compose: %w", err)
+	}
+	// The tools read the folder they are bound to: it is the conversation's.
+	if (aiFlagTools == "chat" || aiFlagContextID != "") && folder != aiFlagContextID {
+		return nil, fmt.Errorf("--compose: --context-id %q is not the conversation's folder", aiFlagContextID)
+	}
+	// Any spelling of the database's folder (relative, through a symlink)
+	// names the same lock file inode, so the flock and the probes agree.
 	lockPath := chatstore.TurnLockPath(filepath.Dir(dbPath), aiFlagConversation)
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("--compose: creating the turn lock folder: %w", err)
 	}
-	lockCtx, cancel := context.WithTimeout(context.Background(), composeLockWait)
+	lockCtx, cancel := context.WithTimeout(ctx, composeLockWait)
 	defer cancel()
 	unlock, err := fsutil.LockFile(lockCtx, lockPath)
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -98,7 +122,7 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
 	}
-	turn, err := composeLocked(database, text)
+	turn, err := composeLocked(ctx, database, text)
 	if err != nil {
 		unlock()
 		return nil, err
@@ -107,9 +131,9 @@ func beginCompose(dbPath, text string) (*composedTurn, error) {
 	return turn, nil
 }
 
-// composeLocked is beginCompose's work under the lock.
-func composeLocked(database *db.DB, text string) (*composedTurn, error) {
-	ctx := context.Background()
+// composeLocked is beginCompose's work under the lock: the turn-id dedupe
+// (a second child for one key waits on the first) and the prompts.
+func composeLocked(ctx context.Context, database *db.DB, text string) (*composedTurn, error) {
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
@@ -118,17 +142,8 @@ func composeLocked(database *db.DB, text string) (*composedTurn, error) {
 		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonTurnExists, Message: "This turn is already in the conversation."}}
 	}
-	if aiFlagContextID != "" {
-		folder, err := inboxtune.Folder(ctx, database, aiFlagConversation)
-		if err != nil {
-			return nil, fmt.Errorf("--compose: %w", err)
-		}
-		if folder != aiFlagContextID {
-			return nil, fmt.Errorf("--compose: --context-id %q is not the conversation's folder", aiFlagContextID)
-		}
-	}
 	system, prompt, err := inboxtune.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
-		aiQueryOwnerText != nil, aiFlagTools == "chat", aiFlagOwnerInstructions)
+		aiQueryOwnerText != nil, aiFlagTools == "chat")
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
 	}

@@ -28,10 +28,10 @@ func readChatOutcome(t *testing.T, d *DB, messageID int64) (chatOutcomeRow, bool
 	return r, true
 }
 
-// TestMigration00213_InstructionChatOutcomes: the table exists with its
+// TestMigration00214_InstructionChatOutcomes: the table exists with its
 // CHECK on outcome and no foreign key (the chat rows it names may be
 // deleted); Down drops it.
-func TestMigration00213_InstructionChatOutcomes(t *testing.T) {
+func TestMigration00214_InstructionChatOutcomes(t *testing.T) {
 	d := openTestDB(t)
 	_, err := d.Exec(`INSERT INTO instruction_chat_outcomes (message_id, conversation_id, outcome, line_id, added_at)
 		VALUES (99, 98, 'added', 5, '2026-11-30T10:00:00Z')`)
@@ -40,7 +40,7 @@ func TestMigration00213_InstructionChatOutcomes(t *testing.T) {
 		VALUES (100, 98, 'remembering', '2026-11-30T10:00:00Z')`)
 	require.Error(t, err, "outcome is one of the recorded ones")
 
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 212))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 213))
 	assert.Zero(t, countWhere(t, d, `SELECT COUNT(*) FROM sqlite_master WHERE name = 'instruction_chat_outcomes'`))
 }
 

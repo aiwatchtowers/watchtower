@@ -3,7 +3,8 @@ package chat
 import (
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 )
 
 // EmbeddedReplayRow is one stored row of an embedded chat as the replay
@@ -25,7 +26,8 @@ const embeddedOmittedHint = " — get_chat_history reads them, list_chat_artifac
 // unanswered one the owner moved on from stays. rows are the conversation's
 // in order without the current turn's own rows. readsHistory names the
 // history reads in the omitted line. The newest messages are kept first
-// under ReplayCapChars (runes; Swift counts characters). Pinned to the Swift
+// under ReplayCapChars, counted and cut in grapheme clusters as Swift
+// counts characters. Pinned to the Swift
 // block by testdata/embedded_replay_cases.json, read on both sides.
 func BuildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHistory bool) string {
 	return buildEmbeddedReplay(rows, currentText, readsHistory, ReplayCapChars)
@@ -60,11 +62,11 @@ func buildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHist
 	}
 	start, used := len(rendered), 0
 	for i := len(rendered) - 1; i >= 0; i-- {
-		size := utf8.RuneCountInString(rendered[i])
+		size := uniseg.GraphemeClusterCount(rendered[i])
 		if used+size > capChars {
 			if start == len(rendered) {
 				// The newest alone is over the cap: cut, not dropped.
-				rendered[i] = string([]rune(rendered[i])[:capChars-1]) + "\n"
+				rendered[i] = PrefixGraphemes(rendered[i], capChars-1) + "\n"
 				start = i
 			}
 			break
@@ -86,4 +88,15 @@ func buildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHist
 	}
 	b.WriteString(replayFooter + "\n\n")
 	return b.String()
+}
+
+// PrefixGraphemes is Swift's String.prefix(n): the first n grapheme
+// clusters.
+func PrefixGraphemes(s string, n int) string {
+	g := uniseg.NewGraphemes(s)
+	end := 0
+	for i := 0; i < n && g.Next(); i++ {
+		_, end = g.Positions()
+	}
+	return s[:end]
 }

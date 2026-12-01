@@ -81,6 +81,9 @@ const (
 	// ReasonTurnExists: a row with the turn's id is already in the
 	// conversation (a replacement hub's second child for one client key).
 	ReasonTurnExists = "turn_exists"
+	// ReasonNotFound: the conversation is gone, or it is not an Inbox Tune
+	// chat; nothing was written.
+	ReasonNotFound = "not_found"
 )
 
 // Commands read from stdin.

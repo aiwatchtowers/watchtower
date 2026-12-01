@@ -207,7 +207,8 @@ func (et *EmbeddedTurn) write(fn func(*sql.Tx) error) error {
 	return err
 }
 
-// embeddedTitleLimit is TuningChatSurface.titleLimit, in runes.
+// embeddedTitleLimit is TuningChatSurface.titleLimit, in characters
+// (grapheme clusters, as Swift's String.prefix counts).
 const embeddedTitleLimit = 60
 
 // setTitleIfEmptyTx is TuningChatSurface.setTitleIfEmpty: an untitled
@@ -224,9 +225,7 @@ func setTitleIfEmptyTx(tx *sql.Tx, conv int64) error {
 		return fmt.Errorf("reading the first owner message: %w", err)
 	}
 	line := strings.TrimSpace(strings.Join(strings.FieldsFunc(text, isNewline), " "))
-	if r := []rune(line); len(r) > embeddedTitleLimit {
-		line = strings.TrimSpace(string(r[:embeddedTitleLimit]))
-	}
+	line = strings.TrimSpace(chat.PrefixGraphemes(line, embeddedTitleLimit))
 	if line == "" {
 		return nil
 	}

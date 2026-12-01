@@ -229,17 +229,77 @@ func TestQueryCompose_RefusesASystemPromptOnStdin(t *testing.T) {
 	assert.Contains(t, ev.Message, "system prompt")
 }
 
-// TestQueryCompose_RefusesANonTuneConversation: a target chat is not a
-// Tune chat; nothing is written.
+// TestQueryCompose_RefusesANonTuneConversation: a target chat, or a gone
+// one, is not a Tune chat: reason not_found on code internal, nothing
+// written, and no lock file made — checked before the lock, so a turn id
+// already in another chat is not turn_exists.
 func TestQueryCompose_RefusesANonTuneConversation(t *testing.T) {
 	e := newComposeEnv(t, false)
 	target := e.newChat(t, "target", "3")
-	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(target, "t1")...)
-	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
-	ev, ok := firstOf(evs, chat.EventError)
-	require.True(t, ok)
-	assert.Contains(t, ev.Message, inboxtune.ErrNotATuneChat.Error())
-	assert.Zero(t, rowCount(t, e.d, target))
+	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'Hi', 1, 't1')`, target)
+	require.NoError(t, err)
+	for _, conv := range []int64{target, 999} {
+		evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(conv, "t1")...)
+		assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+		ev, ok := firstOf(evs, chat.EventError)
+		require.True(t, ok)
+		assert.Equal(t, chat.CodeInternal, ev.Code)
+		assert.Equal(t, chat.ReasonNotFound, ev.Reason, "conversation %d", conv)
+		assert.Contains(t, ev.Message, inboxtune.ErrNotATuneChat.Error())
+	}
+	assert.Equal(t, 1, rowCount(t, e.d, target))
+	assert.NoDirExists(t, filepath.Join(e.dir, chatstore.TurnLocksDirName), "no lock file for another chat")
+}
+
+// TestQueryCompose_NeedsPromptStdin: the owner's text rides --prompt-stdin;
+// a positional prompt (no owner_text) would run as a Retry.
+func TestQueryCompose_NeedsPromptStdin(t *testing.T) {
+	e := newComposeEnv(t, false)
+	var args []string
+	for _, a := range e.args(e.conv, "t1") {
+		if a != "--prompt-stdin" {
+			args = append(args, a)
+		}
+	}
+	ev := refusedBeforeStart(t, e, runQuery(t, nil, append(args, "Hi")...))
+	assert.Contains(t, ev.Message, "--compose needs --prompt-stdin")
+}
+
+// TestQueryCompose_RefusesAFolderToRead: a Tune turn reads no folder.
+func TestQueryCompose_RefusesAFolderToRead(t *testing.T) {
+	e := newComposeEnv(t, false)
+	for _, flag := range [][]string{{"--read-folder", e.dir}, {"--read-folder-ask", "0"}, {"--read-folder-round", "1"}} {
+		ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1", flag...)...))
+		assert.Contains(t, ev.Message, "reads no folder", flag[0])
+	}
+}
+
+// TestQueryCompose_ToolsNeedTheConversationsFolder: a tool-bearing turn
+// must name the conversation's folder; without --context-id its tools
+// would read an empty binding.
+func TestQueryCompose_ToolsNeedTheConversationsFolder(t *testing.T) {
+	e := newComposeEnv(t, false)
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
+		e.args(e.conv, "t1", "--tools", "chat", "--surface", "inbox_tuning", "--context-type", "inbox_tuning")...))
+	assert.Contains(t, ev.Message, "--context-id")
+}
+
+// TestQueryCompose_SymlinkedDBPathSharesTheLock: a child handed the
+// database through a symlinked folder locks the same lock file inode as one
+// handed the real path, so no path canonicalisation is needed.
+func TestQueryCompose_SymlinkedDBPathSharesTheLock(t *testing.T) {
+	e := newComposeEnv(t, false)
+	holdTurnLock(t, e, e.conv)
+	link := filepath.Join(t.TempDir(), "ws")
+	require.NoError(t, os.Symlink(e.dir, link))
+	args := e.args(e.conv, "t1")
+	for i, a := range args {
+		if a == e.dbPath {
+			args[i] = filepath.Join(link, "wt.db")
+		}
+	}
+	ev := refusedBeforeStart(t, e, runQuery(t, query(t, "Hi", ptr("Hi"), ""), args...))
+	assert.Equal(t, chat.ReasonConversationBusy, ev.Reason)
 }
 
 // TestQueryCompose_ContextFlagsMustMatchTheConversation: the tools bracket's
@@ -412,6 +472,38 @@ func TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat(t *testing.T) {
 	assert.NotZero(t, line)
 }
 
+// TestQueryCompose_RememberRecordsNotOwnerTextAndFailed: in a Live Slack
+// chat a line that is not in the owner's own message is not_owner_text,
+// and a store that fails is failed; neither adds a line.
+func TestQueryCompose_RememberRecordsNotOwnerTextAndFailed(t *testing.T) {
+	d := db.OpenTestDB(t)
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	store := chatstore.New(d, db.ChatLeaseDesktop, "")
+	_, err := d.Exec(`UPDATE chat_conversations SET live_slack_since = 1 WHERE id = ?`, conv)
+	require.NoError(t, err)
+	foreign := ownerRow(t, d, conv, "What did the launch thread say?")
+	rememberComposed(store, d, conv, foreign, "remember: the launch moved to Friday")
+	outcome, line := readOutcome(t, d, foreign)
+	assert.Equal(t, "not_owner_text", outcome)
+	assert.Zero(t, line)
+
+	_, err = d.Exec(`CREATE TRIGGER fail_lines BEFORE INSERT ON instruction_chat_lines BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	require.NoError(t, err)
+	text := "remember: Keep cards short"
+	failing := ownerRow(t, d, conv, text)
+	rememberComposed(store, d, conv, failing, text)
+	outcome, line = readOutcome(t, d, failing)
+	assert.Equal(t, "failed", outcome)
+	assert.Zero(t, line)
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM instruction_chat_lines`).Scan(&n))
+	assert.Zero(t, n)
+	g, err := d.GetOwnerInstructions()
+	require.NoError(t, err)
+	assert.Empty(t, g.Chat, "the append rolled back with the ledger row")
+}
+
 // startedProbe is a writer that, at the started line, reads the owner
 // message's recorded remember outcome.
 type startedProbe struct {
@@ -457,11 +549,17 @@ func TestQueryCompose_RememberOutcomeBeforeStarted(t *testing.T) {
 	assert.Equal(t, "added", probe.outcome, "recorded before started")
 }
 
+// lockPath is conv's turn lock file.
+func (e *composeEnv) lockPath(t *testing.T, conv int64) string {
+	t.Helper()
+	return chatstore.TurnLockPath(e.dir, conv)
+}
+
 // holdTurnLock takes conv's turn lock in this process, as another turn
 // would.
 func holdTurnLock(t *testing.T, e *composeEnv, conv int64) {
 	t.Helper()
-	path := chatstore.TurnLockPath(e.dir, conv)
+	path := e.lockPath(t, conv)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	unlock, err := fsutil.LockFile(context.Background(), path)
 	require.NoError(t, err)
@@ -557,7 +655,7 @@ func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
 	e := newComposeEnv(t, true)
 	p := startRawCLI(t, query(t, "Hi", ptr("Hi"), ""), e.args(e.conv, "t1")...)
 	p.untilStarted(t)
-	lock := chatstore.TurnLockPath(e.dir, e.conv)
+	lock := e.lockPath(t, e.conv)
 	held, err := fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.True(t, held, "running while the child lives")
@@ -579,7 +677,7 @@ func TestQueryCompose_ClosedStdoutStillFinalizes(t *testing.T) {
 	e.releaseStub(t)
 	require.NoError(t, p.cmd.Wait(), p.stderr.String())
 	assert.Equal(t, "complete", replyStatus(t, e.d, started.AssistantMessageID))
-	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(e.dir, e.conv))
+	held, err := fsutil.ProbeLockFile(e.lockPath(t, e.conv))
 	require.NoError(t, err)
 	assert.False(t, held)
 }

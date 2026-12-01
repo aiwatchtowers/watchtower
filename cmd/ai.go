@@ -343,7 +343,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, err.Error())
 		return nil
 	}
-	if err := checkQueryCompose(); err != nil {
+	if err := checkQueryCompose(cmd); err != nil {
 		emitError(enc, err.Error())
 		return nil
 	}
@@ -398,9 +398,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// A composed turn's prompts are Go's, and compose appends the owner's
-	// instructions itself (once). Its turn lock is held to the process's
-	// end, after the persisted turn's final write (defers run in reverse).
+	// A composed turn's prompts are Go's; the owner's instructions are
+	// appended to its system prompt below, once, as for every embedded
+	// chat. Its turn lock is held to the process's end, after the persisted
+	// turn's final write (defers run in reverse).
 	if aiFlagCompose != "" {
 		composed, err := beginCompose(dbPath, prompt)
 		if err != nil {
@@ -411,7 +412,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		systemPrompt, prompt = composed.system, composed.prompt
 	}
 
-	if aiFlagOwnerInstructions && systemPrompt != "" && aiFlagCompose == "" {
+	if aiFlagOwnerInstructions && systemPrompt != "" {
 		database, err := db.Open(dbPath)
 		if err != nil {
 			emitError(enc, fmt.Sprintf("--owner-instructions: opening the database: %v", err))

@@ -3649,7 +3649,7 @@ CREATE TABLE IF NOT EXISTS instruction_chat_lines (
 CREATE INDEX IF NOT EXISTS idx_instruction_chat_lines_message ON instruction_chat_lines(message_id);
 
 -- The outcome of each `remember:` owner message a composed Tune turn ran
--- (00213, `ai query --persist --compose inbox_tuning`), by owner message id;
+-- (00214, `ai query --persist --compose inbox_tuning`), by owner message id;
 -- written only by that turn's process. outcome: added (line_id = its
 -- instruction_chat_lines row) | already_present | too_long | empty |
 -- not_owner_text | failed. No foreign key: chat rows may be deleted.

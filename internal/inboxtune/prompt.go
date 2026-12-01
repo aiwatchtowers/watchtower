@@ -3,11 +3,10 @@ package inboxtune
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
-	"time"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -53,17 +52,13 @@ func TurnBlock(folderID string, withTools bool) string {
 	return block
 }
 
-// outcomesHeader is AgentToolsContract.actionsSinceLastTurnBlock's header.
-const outcomesHeader = "=== ACTIONS SINCE YOUR LAST MESSAGE ==="
-
 // OutcomesBlock is what happened to the conversation's proposals at or
-// the time after (Unix seconds, the previous owner message's created_at):
-// decided, applied or dismissed, oldest first, each line in
-// AgentToolsContract.actionsSinceLastTurnBlock's words with a dismissed
-// failure said as `dismissed`. "" when nothing changed. It reads
-// agent_actions only.
+// after the time after (Unix seconds, the previous owner message's
+// created_at): decided, applied or dismissed, oldest first, in
+// chatstore.OutcomesText's words with a dismissed failure said as
+// `dismissed`. "" when nothing changed. It reads agent_actions only.
 func OutcomesBlock(ctx context.Context, d *db.DB, conv int64, after float64) (string, error) {
-	floor := outcomesFloor(after)
+	floor := chatstore.OutcomesFloor(after)
 	rows, err := d.QueryContext(ctx, `SELECT id, tool, status, result_json, error, dismissed_at FROM agent_actions
 		WHERE conversation_id = ? AND (decided_at >= ? OR applied_at >= ? OR dismissed_at >= ?)
 		ORDER BY created_at ASC, id ASC`, conv, floor, floor, floor)
@@ -71,39 +66,24 @@ func OutcomesBlock(ctx context.Context, d *db.DB, conv int64, after float64) (st
 		return "", fmt.Errorf("reading Tune outcomes: %w", err)
 	}
 	defer rows.Close()
-	var lines []string
+	var out []chatstore.ActionOutcome
 	for rows.Next() {
-		var id int64
-		var tool, status, result, failure, dismissedAt string
-		if err := rows.Scan(&id, &tool, &status, &result, &failure, &dismissedAt); err != nil {
+		var r chatstore.ActionOutcome
+		if err := rows.Scan(&r.ID, &r.Tool, &r.Status, &r.Result, &r.Error, &r.DismissedAt); err != nil {
 			return "", fmt.Errorf("reading Tune outcomes: %w", err)
 		}
-		said := status
-		if status == "failed" && dismissedAt != "" {
-			said = "dismissed"
-		}
-		line := "- #" + strconv.FormatInt(id, 10) + " " + tool + ": " + said
-		if status == "applied" && result != "" {
-			line += " — " + result
-		} else if failure != "" {
-			line += " — " + failure
-		}
-		lines = append(lines, line)
+		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
 		return "", fmt.Errorf("reading Tune outcomes: %w", err)
 	}
-	if len(lines) == 0 {
-		return "", nil
-	}
-	return outcomesHeader + "\n" + strings.Join(lines, "\n"), nil
+	return chatstore.OutcomesText(out, saidDismissed), nil
 }
 
-// outcomesFloor is AgentActionFeed.timestampString: UTC, whole seconds.
-func outcomesFloor(after float64) string {
-	sec := int64(after)
-	if float64(sec) > after { // floor, not toward zero, for a pre-1970 value
-		sec--
+// saidDismissed says a failure the owner dismissed as `dismissed`.
+func saidDismissed(r chatstore.ActionOutcome) string {
+	if r.Status == "failed" && r.DismissedAt != "" {
+		return "dismissed"
 	}
-	return time.Unix(sec, 0).UTC().Format("2006-01-02T15:04:05Z")
+	return r.Status
 }

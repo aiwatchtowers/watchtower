@@ -304,6 +304,50 @@
       ],
       "turn_id" : "t9",
       "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\nOwner: abc\nAssistant: xyz\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 20,
+      "history_tools" : false,
+      "name" : "cap: characters, not code points (a decomposed e and a flag are one character each)",
+      "prompt" : "Now",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "éééé",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "🇫🇷🇫🇷ééééééééééééé",
+          "turn_id" : "t1"
+        }
+      ],
+      "turn_id" : "t9",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\n[1 earlier messages omitted]\nAssistant: 🇫🇷🇫🇷éééééé\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
+    },
+    {
+      "cap" : 26,
+      "history_tools" : false,
+      "name" : "cap: multi-code-point messages that fit whole by characters",
+      "prompt" : "Now",
+      "rows" : [
+        {
+          "role" : "user",
+          "status" : "complete",
+          "text" : "ééé",
+          "turn_id" : "t1"
+        },
+        {
+          "role" : "assistant",
+          "status" : "complete",
+          "text" : "🇫🇷🇫🇷",
+          "turn_id" : "t1"
+        }
+      ],
+      "turn_id" : "t9",
+      "want" : "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ===\nOwner: ééé\nAssistant: 🇫🇷🇫🇷\n=== END OF CONVERSATION SO FAR — the owner's new message follows ===\n\n"
     }
   ],
   "comment" : "Generated once from WatchtowerCore's EmbeddedChatReplay.block (Inbox redesign Task 20a); read by Go's TestEmbeddedReplay_MatchesTheSwiftCases and Swift's EmbeddedChatReplayFixtureTests. A case without want has no block (nil)."

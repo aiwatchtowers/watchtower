@@ -50,6 +50,16 @@ func TestEmbeddedTurn_ComposedCompleteSetsAnEmptyTitle(t *testing.T) {
 	et2.TitleIfEmpty = true
 	require.NoError(t, et2.Finalize(StatusComplete, nil))
 	assert.Equal(t, strings.Repeat("é", 60), titleOf(t, d, conv2), "cut at 60 characters")
+
+	// A decomposed é (e + U+0301) is one character of two code points, and
+	// a flag one of two: the cut counts characters, as Swift's prefix does.
+	decomposed := strings.Repeat("e\u0301", 59) + "🇫🇷" + "tail"
+	conv3 := newEmbeddedConversation(t, d)
+	et3, err := s.BeginEmbedded(context.Background(), conv3, &decomposed, "t1", "")
+	require.NoError(t, err)
+	et3.TitleIfEmpty = true
+	require.NoError(t, et3.Finalize(StatusComplete, nil))
+	assert.Equal(t, strings.Repeat("e\u0301", 59)+"🇫🇷", titleOf(t, d, conv3), "60 grapheme clusters, not 60 runes")
 }
 
 // TestEmbeddedTurn_TitleKeptWhenSet: a chat that has a title keeps it.
