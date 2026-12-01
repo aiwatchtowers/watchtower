@@ -85,14 +85,15 @@ Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceV
 
 **One-time refetch of stored issues.** Existing rows hold only role keys until each issue is updated in Jira. A one-time **field refetch** per (account, project) brings them over, resumable:
 
-- migration adds to `jira_sync_state` (one row per account and project, so a project shared by several boards is walked once): `fields_refetch_after_id INTEGER NOT NULL DEFAULT 0` (cursor) and `fields_refetched_at TEXT NOT NULL DEFAULT ''` (done mark);
-- after an account's normal sync pass, for each project with an empty `fields_refetched_at`, the syncer runs `project = X AND id > <cursor> ORDER BY id ASC` pages with the same request and rewrites **only** `custom_fields_json` and `raw_json` of rows that already exist (no inserts, no other columns, no `last_synced_at` change, no automation event, no backfill trigger); after each page it stores the page's last issue id as the cursor; a page with no issues stamps `fields_refetched_at`;
+- migration adds to `jira_sync_state` (one row per account and project, so a project shared by several boards is walked once): `fields_refetch_after_id INTEGER NOT NULL DEFAULT 0` (cursor) and `fields_refetch_pending INTEGER NOT NULL DEFAULT 0`; the same migration sets `fields_refetch_pending = 1` on the rows that exist at that moment. A project added later gets the default 0: its first sync already uses the new request, so it is never walked twice;
+- after an account's normal sync pass, for each project with `fields_refetch_pending = 1`, the syncer runs `project = X AND id > <cursor> ORDER BY id ASC` pages with the same request and rewrites **only** `custom_fields_json` and `raw_json` of rows that already exist (no inserts, no other columns, no `last_synced_at` change, no automation event, no backfill trigger); after each page it stores the page's last issue id as the cursor; a page with no issues clears `fields_refetch_pending`;
+- issues of a project no longer synced (its board deselected, so no `jira_sync_state` row is walked) keep their role keys; readers are key-agnostic (`get_jira_issue` returns the JSON as is, the PDR erase works by key), so the mixed format is harmless and the issues update if the board is selected again;
 - at most 20 pages (2,000 issues) per account per pass, so a big site spreads the work over passes instead of blocking the normal sync;
 - a 429/5xx stops the refetch for this pass with the cursor kept (today's client retry/backoff applies first); the next pass resumes from the cursor, never from the start. A 401 goes through today's `ErrAuthRevoked` path.
 
 ## Failure, writers, races
 
-- **Host closes mid-refetch / daemon restarts:** the cursor is stored after each page, so the next pass resumes after the last finished page; a page cut mid-write is rewritten (idempotent). Test: stop after page 1 → next pass starts at page 2 and stamps at the end.
+- **Host closes mid-refetch / daemon restarts:** the cursor is stored after each page, so the next pass resumes after the last finished page; a page cut mid-write is rewritten (idempotent). Test: stop after page 1 → next pass starts at page 2 and clears the pending flag at the end. Test: a project row created after the migration is not walked.
 - **Jira fails mid-refetch (429/5xx):** the refetch stops for the pass with the cursor kept and without failing the normal sync; a site that keeps rate-limiting moves forward page by page across passes, never back to page 1. Test with a fake client returning 429 on page 2, then success.
 - **Long text fields:** capped at 2,000 characters per value. Test.
 - **`names` missing from a response:** fall back to `jira_custom_fields.name`, then the id. Test.
@@ -120,7 +121,7 @@ Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceV
 | Pickers keep `_people`, erase works | Sync parse-all | picker + PDR erase test |
 | Long values capped, ADF flattened | Sync parse-all | cap + ADF test |
 | PDR still finds picker-only people | Sync parse-all | PDR lookup test |
-| Refetch: per project, cursor, 20 pages/pass, no watermark/event/backfill | Field refetch | refetch tests (cursor resume, 429 resume, page cap, no events, no inserts, stamp) |
+| Refetch: per project, cursor, 20 pages/pass, no watermark/event/backfill | Field refetch | refetch tests (cursor resume, 429 resume, page cap, no events, no inserts, pending cleared, new project not walked) |
 | Migration mirrored | Field refetch | `TestSchemaGolden`, `TestDesktopTestSchema` |
 | Docs | each task | `docs/features/connections-tab.md`, `jira-custom-fields.md`, guide page for Connections/Jira |
 
