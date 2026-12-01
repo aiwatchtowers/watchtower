@@ -36,13 +36,25 @@ the workbench relies on.
   agent's own launch. What remains is Claude Code's own start.
 - No regression: guard tests count the processes a start with a ready spare
   runs, so a later change that puts a checkout or a `claude` call back on the
-  path fails a test (no wall-clock assertions).
+  path fails a test. The guard counts processes and file writes, not seconds:
+  the repository's rule is that tests never wait on or measure wall-clock time
+  (a timing assertion would flake under load and pass on a fast machine with
+  the regression in). The two costs it would miss — a slow file copy or a slow
+  install write — are bounded by §5's own limits.
 - Unregistering in a linked worktree never touches the main checkout's MCP
   registration.
 
-Out of scope: Claude Code's own start time; the slow board drift check
-(`workbench check`, 244 s / 1051 git calls on this board, run by the Board
-pane every 30 s) — its own target, §10.
+Out of scope:
+- Claude Code's own start time.
+- **Opening an existing session** (a click on a live row, or a resume). The
+  owner's answers in ask #2019 named those, then corrected them in the
+  conversation ("ой бля. Я по другому вопросу ответил. Открытие новой. Жду
+  дохуя. секнд 10"): the slow case is a new session. The "the panel appears
+  only after I scroll up" answer describes a separate fault — a terminal that
+  is not redrawn until a scroll, most likely since the Metal renderer moved in
+  (2026-11-20, `PalettedTerminalView+Metal.swift`). It is filed as its own
+  target (§10), not fixed here.
+- The slow board drift check — its own target, §10.
 
 ## 3. Design overview
 
@@ -53,6 +65,14 @@ A start that decides on a worktree **claims** the spare: it moves it to the
 slug's name and points its new branch at the folder's current `HEAD` — a
 checkout of only the files that differ. Then a new spare is prepared in the
 background. With no ready spare the start makes a worktree exactly as today.
+
+**Base:** the claimed branch starts where a worktree starts today — the home
+folder's `HEAD` (`CreateWorktree` bases on `rev-parse HEAD` of the folder).
+The proposal in ask #2021 said "подтягивает базу до свежего main"; for a
+workbench whose folder is on `main` that is the same commit. A spare made
+earlier is brought to that `HEAD` at the claim, so it is never staler than
+today's fresh worktree. No fetch and no switch to `origin/main` is added:
+that would change where every worktree session starts, which nobody asked for.
 
 ```
 start (needs worktree) ── placement lock ──┬─ ready spare? ── claim (≈0.2 s) ──┐
@@ -80,9 +100,19 @@ start (needs worktree) ── placement lock ──┬─ ready spare? ── cl
 - **Who makes it:** `watchtower workbench worktree spare --workbench N`
   (new, hidden). It is spawned detached (own session, like `session-host`)
   by `sessionstart` after every agent start of a git workbench — in the
-  folder or in a worktree — once the run is listed. So the first session of a
-  day starting in the folder already prepares the spare the second one needs.
-  The command is a no-op when a ready spare exists.
+  folder or in a worktree — once the run is listed. A start in the folder
+  triggers it too, on purpose: the second session of the day is the one that
+  needs a worktree, and it is instant only if the first one's start already
+  prepared the spare. The command is a no-op (a few `git worktree list`
+  reads, no checkout) when a ready spare exists, so the common case costs
+  nothing.
+- **Out of the new session's way:** the build must not slow down the Claude
+  start it follows (Claude's 3–5 s is what the owner still waits for). So the
+  command (a) waits `spareStartDelay` = 30 s before any git call, and
+  (b) puts itself, and so every git and `claude` child it starts, in macOS's
+  background band (`setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG)`:
+  lowest CPU and I/O priority, the way Time Machine runs). The delay is a
+  constant in the command, not a test wait: tests inject it as 0.
 - **One builder:** the command takes a non-blocking flock
   `<db>.spare-<workbenchID>.lock`; a second builder exits at once.
 
@@ -106,6 +136,15 @@ worktree and the folder to use is the home folder:
 6. `includeInto` again (the `.worktreeinclude` files may have changed since
    prep); then `InstallWorkbench` files-only (no `claude` process, §6) so a
    skill pack updated since prep is current.
+
+What stays on the click path, and its bound: steps 2–5 are four git
+processes (unlock, `checkout -B` writing only the files that differ, move,
+branch delete); step 6 copies the `.worktreeinclude` list (this repository has
+none) and rewrites the install's few dozen small files. Task 3 measures the
+claim on the owner's repository and records it in the feature note; the
+guard (SPARE01) fixes what may run — no `worktree add`, no `claude`, no copy
+outside the include list — so the cost cannot grow by a new kind of work
+without a test failing.
 
 The result is a `WorktreeResult` identical in shape to `CreateWorktree`'s
 (`Created`, `Path`, `Branch`, `Base`, `Cwd`, `BaseDirty`, includes), so
@@ -134,6 +173,17 @@ checkout's Claude `local` scope (`git rev-parse --git-common-dir` ≠
   and from a workbench delete's placed-session cleanup): in a linked worktree
   it does nothing and says so in the result — the registration belongs to the
   main checkout, removed only when the main folder's own install is removed.
+
+## 6a. The Swift start path
+
+The Desktop's own placement (`WorkbenchesViewModel+Placement.swift`,
+`placementForNewSession` → `workbench worktree create`) runs only when
+`goSessionStart` is nil, which `AppState` sets only without a CLI runner — and
+without the CLI no worktree can be made at all. So in practice every worktree
+start is Go's, and the spare needs no Swift claim. The Swift path never touches
+a spare: it can only reach `workbench worktree create`, whose slug check
+refuses `spare-` names (SPARE07), and its `freeSlug` already skips an existing
+directory or branch. No Swift change beyond the Clean Up label (§8).
 
 ## 7. Failure modes
 
@@ -180,12 +230,16 @@ workbench delete, the owner's Clean Up sweep.
 - User guide `docs/guide/features/workbench/worktrees-and-cleanup.md`: a
   paragraph under "Where a new session starts" and the Clean Up row.
 
-## 10. Follow-up target (not in this spec)
+## 10. Follow-up targets (not in this spec)
 
-The board drift check is slow on a large board: the squash-merge search runs
-`diff`/`patch-id`/`cherry` per branch (244 s, 1051 git calls) and the Board
-pane runs it every 30 s; the brief's run hits its 4 s budget on every session
-start. Filed as its own target.
+- **#2553** — the board drift check is slow on a large board: the
+  squash-merge search runs `diff`/`patch-id`/`cherry` per branch (244 s, 1051
+  git calls) and the Board pane runs it every 30 s; the brief's run hits its
+  4 s budget on every session start. It does not delay a session's screen
+  (measured: a 4 s SessionStart hook did not delay Claude Code's first frame),
+  but it loads the machine. The owner is told it is split out (§Decisions).
+- **New target** — the session terminal is not redrawn until a scroll (ask
+  #2019's "скролю вверх — потом резко панель").
 
 ## 11. Guard tests
 
@@ -239,5 +293,12 @@ New (all count processes through the fake runner — no wall clock):
 - The main folder's MCP registration removed during measurement was restored
   by the agent — ask #2021.
 - Unregister in a linked worktree becomes a no-op (the registration is the
-  main checkout's) — conversation (found by measurement, this spec §1).
-- The drift check's slowness is a separate target — conversation.
+  main checkout's) — the agent's proposal, from the measurement in §1; it is
+  put to the owner in this spec's review (ask #2023), not decided before.
+- The drift check's slowness is split out as target #2553 — the agent's
+  proposal, put to the owner in this spec's review (ask #2023).
+- Opening an existing session and the terminal-redraw fault are out of scope
+  here, each its own target — the owner's correction in the conversation
+  ("Открытие новой") narrowed #2544 to the new session.
+- A start in the folder also prepares the spare, delayed 30 s and in the
+  background band — the agent's proposal, put to the owner in ask #2023.
