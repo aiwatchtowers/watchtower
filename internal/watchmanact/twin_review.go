@@ -385,9 +385,10 @@ func (j *job) placeStill(ctx context.Context, round *db.ReviewRound, checked Rev
 }
 
 // sameRoundPlace reports whether rounds a and b stand on the same place,
-// base and tree.
+// base, tree and head (the merge step merges the head: a commit made while
+// the twin decided is reviewed again, never parked on the old head).
 func sameRoundPlace(a, b *db.ReviewRound) bool {
-	return a.TreeSHA == b.TreeSHA && a.BaseSHA == b.BaseSHA && a.Source == b.Source &&
+	return a.TreeSHA == b.TreeSHA && a.HeadSHA == b.HeadSHA && a.BaseSHA == b.BaseSHA && a.Source == b.Source &&
 		a.FolderRoot == b.FolderRoot && a.Branch == b.Branch
 }
 

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -164,20 +165,32 @@ func TestWatchmanUnfinishedLeaves(t *testing.T) {
 	assert.ElementsMatch(t, []int64{ids["todo"], ids["blocked"], ids["in_review"]}, gotIDs)
 }
 
-func TestWatchmanBranchFixRequests_SinceLastMerge(t *testing.T) {
+func TestWatchmanBranchFixRequests_SinceLastMergeInItsFolder(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	add := func(ref int64, branch, outcome string, fixes int) {
-		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, question, fix_requests, created_at)
-			VALUES (?, 'merge', 'round', ?, 'done', ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, ref, outcome, branch, fixes)
+	other := addOtherFolder(t, d, wb)
+	sess := func(folder any) int64 {
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, workbench_folder_id)
+			VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, wb, folder)
 		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		return id
 	}
-	add(1, "task/a", "superseded", 2)
-	add(2, "task/a", "merged", 0) // the branch merged: older requests no longer count
-	add(3, "task/a", "superseded", 1)
-	add(4, "task/a", "superseded", 1)
-	add(5, "task/b", "superseded", 2)
-	n, err := d.WatchmanBranchFixRequests(wb, "task/a")
+	homeSess, otherSess := sess(nil), sess(other)
+	add := func(ref, session int64, branch, outcome string, fixes int) int64 {
+		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, fix_requests, created_at)
+			VALUES (?, ?, 'merge', 'round', ?, 'done', ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, session, ref, outcome, branch, fixes)
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		return id
+	}
+	add(1, homeSess, "task/a", "superseded", 2)
+	add(2, homeSess, "task/a", "merged", 0) // the branch merged: older requests no longer count
+	add(3, homeSess, "task/a", "superseded", 1)
+	me := add(4, homeSess, "task/a", "superseded", 1)
+	add(5, homeSess, "task/b", "superseded", 2)
+	add(6, otherSess, "task/a", "superseded", 2) // the same branch name in another repository
+	n, err := d.WatchmanBranchFixRequests(context.Background(), me)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
 }
@@ -185,19 +198,36 @@ func TestWatchmanBranchFixRequests_SinceLastMerge(t *testing.T) {
 func TestWatchmanMergedPRNumbers_OnlyWatchmansOwn(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	for i, row := range []struct{ outcome, choice, rationale string }{
-		{"merged", "PR #5 into main", "abc"},
-		{"merged", "PR #6 into main", WatchmanMergedBySomeoneElse},
-		{"merged", "task/a into feature/x", ""},
-		{"parked", "", ""},
+	ctx := context.Background()
+	home, err := d.HomeFolderID(ctx, wb)
+	require.NoError(t, err)
+	other := addOtherFolder(t, d, wb)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, workbench_folder_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, wb, other)
+	require.NoError(t, err)
+	otherSess, _ := res.LastInsertId()
+	for i, row := range []struct {
+		session                                   any
+		state, outcome, choice, rationale, errTxt string
+	}{
+		{nil, "done", "merged", "PR #5 into main", "abc", ""},
+		{nil, "done", "merged", "PR #6 into main", WatchmanMergedBySomeoneElse, ""},
+		{nil, "done", "merged", "task/a into feature/x", "", ""},
+		{nil, "queued", "", "", "", WatchmanMergeCallPrefix + "#8 at 2026-12-01T10:00:00Z"},     // called, not finished
+		{nil, "done", "parked", "", "", WatchmanMergeCallPrefix + "#9 at 2026-12-01T10:00:00Z"}, // called, then parked
+		{otherSess, "done", "merged", "PR #10 into main", "abc", ""},                            // another repository
+		{nil, "done", "parked", "", "", ""},
 	} {
-		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, created_at)
-			VALUES (?, 'merge', 'round', ?, 'done', ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, i+1, row.outcome, row.choice, row.rationale)
+		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, error, created_at)
+			VALUES (?, ?, 'merge', 'round', ?, ?, ?, ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, row.session, i+1, row.state, row.outcome, row.choice, row.rationale, row.errTxt)
 		require.NoError(t, err)
 	}
-	got, err := d.WatchmanMergedPRNumbers(wb)
+	got, err := d.WatchmanMergedPRNumbers(ctx, wb, home)
 	require.NoError(t, err)
-	assert.Equal(t, map[int64]bool{5: true}, got)
+	assert.Equal(t, map[int64]bool{5: true, 8: true, 9: true}, got)
+	got, err = d.WatchmanMergedPRNumbers(ctx, wb, other)
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]bool{10: true}, got)
 }
 
 func TestWatchmanLatestRound_AnyState(t *testing.T) {
@@ -217,4 +247,13 @@ func TestWatchmanLatestRound_AnyState(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Equal(t, open, got.ID)
+}
+
+func addOtherFolder(t *testing.T, d *DB, wb int64) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other-repo', 1, 'owner', 'other-repo')`, wb)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
 }

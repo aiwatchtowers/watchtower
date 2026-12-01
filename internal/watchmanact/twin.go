@@ -67,10 +67,10 @@ type TwinDeps struct {
 	// Head reads the HEAD commit of a session's worktree folder for the
 	// stall watch's progress check; nil = GitHead over Run.
 	Head func(ctx context.Context, folder string) (string, error)
-	// Fetch fetches origin in folder for the merge step, unattended (no
-	// prompts, no credential helpers, no repository hooks); nil =
-	// UnattendedFetch.
-	Fetch func(ctx context.Context, folder string) error
+	// Fetch fetches origin/<branch> in folder for the merge step by its exact
+	// refspec, unattended (no prompts, no credential helpers, no repository
+	// hooks); nil = UnattendedFetch.
+	Fetch func(ctx context.Context, folder, branch string) error
 	Clock func() time.Time
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item
@@ -348,6 +348,10 @@ func (j *job) finishTx(tx *sql.Tx, o db.WatchmanOutcome) error {
 	if kind != j.it.Kind {
 		return errKindChanged
 	}
+	if j.it.Kind == "merge" && o.Error == "" && isMergeMark(j.it.Error) {
+		// A merge that was called stays marked in every outcome (WATCHMAN-03).
+		o.Error = j.it.Error
+	}
 	done, err := j.t.d.DB.FinishWatchmanItemTx(tx, j.it.ID, j.lease, o)
 	if err == nil && !done {
 		err = errLeaseLost
@@ -445,9 +449,9 @@ func (j *job) fail(ctx context.Context, err error) {
 	case j.it.Kind == "merge":
 		// GitHub (or the network) failed: try again later, the attempt spent.
 		// A merge already called keeps its mark (the error is logged).
-		if j.it.Error == mergeCalledMark {
+		if isMergeMark(j.it.Error) {
 			log.Printf("watchman twin: item %d: %s", j.it.ID, text)
-			text = mergeCalledMark
+			text = j.it.Error
 		}
 		j.requeue(j.now().Add(mergeRetry), text)
 	default:

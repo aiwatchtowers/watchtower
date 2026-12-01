@@ -22,6 +22,9 @@ type PRInfo struct {
 	Mergeable string // MERGEABLE, CONFLICTING, UNKNOWN
 	URL       string
 	Checks    []Check
+	// EndedAt is when a MERGED or CLOSED PR was merged or closed (RFC 3339,
+	// "" when open or unknown).
+	EndedAt string
 }
 
 // Check is one entry of a PR's status rollup. A StatusContext carries its
@@ -67,12 +70,14 @@ type prRaw struct {
 	Mergeable         string        `json:"mergeable"`
 	URL               string        `json:"url"`
 	CreatedAt         string        `json:"createdAt"`
+	MergedAt          string        `json:"mergedAt"`
+	ClosedAt          string        `json:"closedAt"`
 	IsCrossRepository bool          `json:"isCrossRepository"`
 	Rollup            []rollupEntry `json:"statusCheckRollup"`
 }
 
 // prFields is the --json field list of the PR lookups.
-const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,isCrossRepository,statusCheckRollup"
+const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,mergedAt,closedAt,isCrossRepository,statusCheckRollup"
 
 // ReadPR reads the PR whose head is branch in dir (looked up by head, so a
 // numeric branch name is not a PR number): the open one if any, else the
@@ -104,6 +109,12 @@ func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, erro
 		}
 		pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
 			HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
+		switch raw.State {
+		case "MERGED":
+			pr.EndedAt = zeroTime(raw.MergedAt)
+		case "CLOSED":
+			pr.EndedAt = zeroTime(raw.ClosedAt)
+		}
 		if len(raw.Rollup) >= rollupLimit {
 			// Possibly truncated: fail closed so it never reads green.
 			pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})

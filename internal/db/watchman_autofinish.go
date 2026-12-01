@@ -402,19 +402,49 @@ func (db *DB) WatchmanUnfinishedLeaves(targetID int64) ([]Target, error) {
 	return scanTargetRows(rows)
 }
 
-// WatchmanBranchFixRequests counts the fixes Watchman asked for on branch in
-// workbenchID since the branch last merged: the sum over its merge items
-// (one per Approve) after the newest one that finished merged, so the cap
-// holds across request → push → new review → new item cycles.
-func (db *DB) WatchmanBranchFixRequests(workbenchID int64, branch string) (int, error) {
-	var n int
-	err := db.QueryRow(`SELECT COALESCE(SUM(fix_requests), 0) FROM watchman_items
-		WHERE kind = 'merge' AND workbench_id = ?1 AND question = ?2
-		  AND id > COALESCE((SELECT MAX(id) FROM watchman_items
-			WHERE kind = 'merge' AND workbench_id = ?1 AND question = ?2 AND outcome = 'merged'), 0)`,
-		workbenchID, branch).Scan(&n)
+// watchmanMergeFolderSQL is a merge item's (alias wi) workbench folder: its
+// session's folder, or the umbrella target's for a target item; NULL reads
+// as the home folder ?home. Two repositories of one workbench may share a
+// branch name or a PR number, so a merge is always keyed by its folder too.
+const watchmanMergeFolderSQL = `COALESCE(CASE WHEN wi.ref_kind = 'target'
+		THEN (SELECT tg.workbench_folder_id FROM targets tg WHERE tg.id = wi.ref_id)
+		ELSE (SELECT ts.workbench_folder_id FROM terminal_sessions ts WHERE ts.id = wi.session_id) END, :home)`
+
+// homeFolderOrZero is workbenchID's home folder id, 0 when it has none.
+func (db *DB) homeFolderOrZero(ctx context.Context, workbenchID int64) (int64, error) {
+	home, err := db.HomeFolderID(ctx, workbenchID)
+	if errors.Is(err, ErrWorkbenchNotFound) {
+		return 0, nil
+	}
+	return home, err
+}
+
+// WatchmanBranchFixRequests counts the fixes Watchman asked for on merge item
+// itemID's branch, in its workbench folder, since the branch last merged
+// there: the sum over those merge items (one per Approve) after the newest
+// one that finished merged, so the cap holds across request → push → new
+// review → new item cycles.
+func (db *DB) WatchmanBranchFixRequests(ctx context.Context, itemID int64) (int, error) {
+	var wb int64
+	if err := db.QueryRowContext(ctx, `SELECT workbench_id FROM watchman_items WHERE id = ?`, itemID).Scan(&wb); err != nil {
+		return 0, fmt.Errorf("reading merge item %d: %w", itemID, err)
+	}
+	home, err := db.homeFolderOrZero(ctx, wb)
 	if err != nil {
-		return 0, fmt.Errorf("counting the fix requests on %s: %w", branch, err)
+		return 0, fmt.Errorf("reading the home folder of workbench %d: %w", wb, err)
+	}
+	var n int
+	err = db.QueryRowContext(ctx, `WITH m AS (
+			SELECT wi.id, wi.question, wi.outcome, wi.fix_requests, `+watchmanMergeFolderSQL+` AS folder
+			FROM watchman_items wi WHERE wi.kind = 'merge' AND wi.workbench_id = :wb),
+		me AS (SELECT question, folder FROM m WHERE id = :item)
+		SELECT COALESCE(SUM(m.fix_requests), 0) FROM m, me
+		WHERE m.question = me.question AND m.folder = me.folder
+		  AND m.id > COALESCE((SELECT MAX(m2.id) FROM m m2
+			WHERE m2.question = me.question AND m2.folder = me.folder AND m2.outcome = 'merged'), 0)`,
+		sql.Named("home", home), sql.Named("wb", wb), sql.Named("item", itemID)).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting the fix requests of merge item %d: %w", itemID, err)
 	}
 	return n, nil
 }
@@ -423,27 +453,44 @@ func (db *DB) WatchmanBranchFixRequests(workbenchID int64, branch string) (int, 
 // PR merged by someone else (the owner by hand): that merge is the owner's.
 const WatchmanMergedBySomeoneElse = "merged by someone else"
 
-// WatchmanMergedPRNumbers are the PRs Watchman itself merged on workbenchID
-// (merge items finished merged with a "PR #<n> into <base>" choice, not
-// found merged by someone else): the git learning source leaves them out
-// (WATCHMAN-03).
-func (db *DB) WatchmanMergedPRNumbers(workbenchID int64) (map[int64]bool, error) {
-	rows, err := db.Query(`SELECT choice FROM watchman_items
-		WHERE kind = 'merge' AND workbench_id = ? AND state = 'done' AND outcome = 'merged' AND rationale != ?`,
-		workbenchID, WatchmanMergedBySomeoneElse)
+// WatchmanMergeCallPrefix leads the error of a merge item once its gh pr
+// merge was called: "<prefix>#<n> at <RFC3339>" (the PR and the call time).
+// The mark stays on the item in every state after.
+const WatchmanMergeCallPrefix = "gh pr merge called "
+
+// WatchmanMergedPRNumbers are the PRs of workbench folder folderID that
+// Watchman's merge step merged or called the merge on: every merge item
+// carrying the merge-call mark, whatever its state, and every one finished
+// merged with a "PR #<n> into <base>" choice not found merged by someone
+// else. The git learning source leaves them out (WATCHMAN-03).
+func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID int64) (map[int64]bool, error) {
+	home, err := db.homeFolderOrZero(ctx, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", workbenchID, err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT wi.choice, wi.error, wi.outcome, wi.rationale FROM watchman_items wi
+		WHERE wi.kind = 'merge' AND wi.workbench_id = :wb AND `+watchmanMergeFolderSQL+` = :folder`,
+		sql.Named("wb", workbenchID), sql.Named("home", home), sql.Named("folder", folderID))
 	if err != nil {
 		return nil, fmt.Errorf("reading Watchman's merges on workbench %d: %w", workbenchID, err)
 	}
 	defer rows.Close()
 	out := map[int64]bool{}
 	for rows.Next() {
-		var choice string
-		if err := rows.Scan(&choice); err != nil {
+		var choice, errText, outcome, rationale string
+		if err := rows.Scan(&choice, &errText, &outcome, &rationale); err != nil {
 			return nil, err
 		}
 		var n int64
-		if _, err := fmt.Sscanf(choice, "PR #%d into", &n); err == nil && n > 0 {
-			out[n] = true
+		if strings.HasPrefix(errText, WatchmanMergeCallPrefix) {
+			if _, err := fmt.Sscanf(strings.TrimPrefix(errText, WatchmanMergeCallPrefix), "#%d", &n); err == nil && n > 0 {
+				out[n] = true
+			}
+		}
+		if outcome == "merged" && rationale != WatchmanMergedBySomeoneElse {
+			if _, err := fmt.Sscanf(choice, "PR #%d into", &n); err == nil && n > 0 {
+				out[n] = true
+			}
 		}
 	}
 	return out, rows.Err()

@@ -45,6 +45,8 @@ type fakeGH struct {
 	// still exits non-zero.
 	mergeThenErr error
 	movedTo      string
+	// listErrAfterMerge: PR reads fail once gh pr merge ran.
+	listErrAfterMerge error
 	// onList runs on each PR read (a hook for races).
 	onList func()
 }
@@ -84,8 +86,8 @@ func (f *fakeGH) called(prefix string) int {
 }
 
 // fetch is TwinDeps.Fetch: recorded as a git fetch.
-func (f *fakeGH) fetch(ctx context.Context, dir string) error {
-	_, err := f.run(ctx, dir, "git", "fetch", "origin")
+func (f *fakeGH) fetch(ctx context.Context, dir, branch string) error {
+	_, err := f.run(ctx, dir, "git", "fetch", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
 	return err
 }
 
@@ -115,6 +117,9 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 	case strings.HasPrefix(cmd, "gh pr merge"):
 		if f.mergeErr != nil {
 			return nil, f.mergeErr
+		}
+		if f.listErrAfterMerge != nil {
+			f.listErr = f.listErrAfterMerge
 		}
 		if f.mergeThenErr != nil {
 			if f.movedTo != "" {
@@ -443,7 +448,7 @@ func TestMerge_RestartAfterMergeFinishesMerged(t *testing.T) {
 	e := newMergeEnv(t)
 	e.gh.pr.State = "MERGED"
 	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ?, error = ? WHERE id = ?`,
-		e.now().Add(-time.Minute).Format(time.RFC3339), mergeCalledMark, e.itemID)
+		e.now().Add(-time.Minute).Format(time.RFC3339), mergeMark(7, e.now()), e.itemID)
 	e.must(err)
 	e.run()
 	it := e.item(e.itemID)
@@ -460,7 +465,7 @@ func TestMerge_MarksItemBeforeMergeCall(t *testing.T) {
 	e := newMergeEnv(t)
 	e.gh.queued = true // stays OPEN: the item is put back with its mark
 	e.run()
-	if it := e.full(e.itemID); it.Error != mergeCalledMark {
+	if it := e.full(e.itemID); it.Error != mergeMark(7, e.now()) {
 		t.Fatalf("error = %q, want the merge mark", it.Error)
 	}
 	// Still queued on the same head: no second merge call.
@@ -1118,6 +1123,7 @@ func TestMerge_HistoricalPRIsNotThisItems(t *testing.T) {
 			_, err := e.db.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, e.target)
 			e.must(err)
 			e.gh.pr.State, e.gh.pr.HeadOID = state, "h0"
+			e.gh.pr.MergedAt, e.gh.pr.ClosedAt = "2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z" // long before the Approve
 			e.run()
 			e.wantQueued(e.itemID, mergeDefer)
 			if s := e.targetStatus(e.target); s != "in_progress" {
@@ -1385,4 +1391,132 @@ func TestTwin_ReviewCodeUncommittedParks(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("%d merge items queued", n)
 	}
+}
+
+// --- fix round 2 --------------------------------------------------------
+
+// gh pr merge failed and the PR cannot be read back: unknown whether it
+// merged, so a bounded retry with the mark kept, never a park on a guess.
+func TestMerge_MergeErrorUnreadableRetries(t *testing.T) {
+	e := newMergeEnv(t)
+	_, err := e.db.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, e.target)
+	e.must(err)
+	e.gh.mergeThenErr, e.gh.listErrAfterMerge = errors.New("connection reset"), errors.New("could not resolve host")
+	e.run()
+	it := e.full(e.itemID)
+	if it.State != "queued" || it.Attempts != 1 || !isMergeMark(it.Error) {
+		t.Fatalf("item = %s attempts %d error %q, want a retry keeping the mark", it.State, it.Attempts, it.Error)
+	}
+	e.gh.mu.Lock()
+	e.gh.listErr, e.gh.listErrAfterMerge, e.gh.mergeThenErr = nil, nil, nil
+	e.gh.mu.Unlock()
+	e.advance(mergeRetry)
+	e.run()
+	got := e.item(e.itemID)
+	wantOutcome(t, got, OutcomeMerged)
+	if got.Rationale != "mc1" || e.targetStatus(e.target) != "done" || len(e.gh.mergeCalls()) != 1 {
+		t.Fatalf("item %+v, leaf %s, merges %q", got, e.targetStatus(e.target), e.gh.mergeCalls())
+	}
+}
+
+// The umbrella is fetched by its exact refspec.
+func TestMerge_FetchesTheUmbrellaRef(t *testing.T) {
+	e := newMergeEnv(t)
+	e.umbrella()
+	e.gh.inUmb = true
+	e.run()
+	if e.gh.called("git fetch origin +refs/heads/feature/x:refs/remotes/origin/feature/x") != 1 {
+		t.Fatalf("calls = %q", e.gh.calls)
+	}
+}
+
+// Watchman opens a PR only for the approved tip.
+func TestMerge_CreatesPROnlyForTheApprovedTip(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr, e.gh.local = nil, "h2"
+	e.advance(mergeGrace)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	if e.gh.called("gh pr create") != 0 {
+		t.Fatalf("calls = %q", e.gh.calls)
+	}
+}
+
+// A PR the owner merged or closed on another head after the Approve: the
+// item is superseded, never re-opened.
+func TestMerge_EndedOnAnotherHeadSupersedes(t *testing.T) {
+	for _, state := range []string{"MERGED", "CLOSED"} {
+		t.Run(state, func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.advance(mergeGrace)
+			ended := e.now().Format(time.RFC3339)
+			e.gh.pr.State, e.gh.pr.HeadOID, e.gh.pr.MergedAt, e.gh.pr.ClosedAt = state, "h2", ended, ended
+			e.run()
+			wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+			if e.gh.called("gh pr create") != 0 {
+				t.Fatalf("calls = %q", e.gh.calls)
+			}
+			e.wantNoMerge()
+		})
+	}
+	t.Run("during a fix wait", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.gh.pr.Mergeable = "CONFLICTING"
+		e.run()
+		e.advance(mergeDefer)
+		e.gh.mu.Lock()
+		e.gh.pr.State, e.gh.pr.HeadOID, e.gh.pr.MergedAt = "MERGED", "h2", e.now().Format(time.RFC3339)
+		e.gh.mu.Unlock()
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	})
+}
+
+// The wait on a merge GitHub keeps open runs from the merge call, not from
+// the item's creation.
+func TestMerge_MergeCallWaitFromTheCall(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "IN_PROGRESS"}}
+	e.advance(mergeWaitMax - time.Hour) // CI ran long: the item is a day old
+	e.run()
+	e.gh.mu.Lock()
+	e.gh.pr.Rollup, e.gh.queued = green(), true
+	e.gh.mu.Unlock()
+	e.advance(ciDefer)
+	e.run() // merge called, queued
+	if c := e.gh.mergeCalls(); len(c) != 1 {
+		t.Fatalf("merge calls = %q", c)
+	}
+	e.advance(2 * time.Hour)
+	e.run()
+	e.wantQueued(e.itemID, ciDefer)
+	e.advance(mergeWaitMax)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonMergeStuck || len(e.gh.mergeCalls()) != 1 {
+		t.Fatalf("park %q, merges %q", it.ParkReason, e.gh.mergeCalls())
+	}
+}
+
+// A commit made while the twin decided moves the head: the review is done
+// again on the new head, never parked as uncommitted on the old one.
+func TestTwin_ReviewCodeCommitDuringReviewReReviews(t *testing.T) {
+	e := newReviewEnv(t)
+	trees := map[string]string{"h1": "t0", "h2": "t1"} // h1 lacks the work tree's changes; h2 has them
+	e.twin.d.Run = func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+		if name == "git" && strings.HasSuffix(args[len(args)-1], "^{tree}") {
+			return []byte(trees[strings.TrimSuffix(args[len(args)-1], "^{tree}")] + "\n"), nil
+		}
+		return nil, fmt.Errorf("no %s %v", name, args)
+	}
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.baseMu.Lock()
+		e.place.Round.HeadSHA = "h2" // the agent commits its work meanwhile
+		e.baseMu.Unlock()
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	e.run()
+	e.wantWaiting(itemID)
 }

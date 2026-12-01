@@ -115,8 +115,26 @@ var errPROpen = errors.New("the PR could not be opened")
 // reasonGitHubDown. Any other failure parks with the neutral failedReason.
 var errGitHub = errors.New("gh or git failed")
 
-// mergeCalledMark is the item's error while its gh pr merge runs.
-const mergeCalledMark = "gh pr merge called"
+// mergeMark is the item's error from its gh pr merge call on: the PR and
+// the call time (db.WatchmanMergeCallPrefix). finishTx keeps it on the item
+// in every state, so the learning source can always tell the merge was
+// Watchman's (WATCHMAN-03).
+func mergeMark(n int, at time.Time) string {
+	return fmt.Sprintf("%s#%d at %s", db.WatchmanMergeCallPrefix, n, at.UTC().Format(time.RFC3339))
+}
+
+// isMergeMark reports an item error that is a merge-call mark.
+func isMergeMark(s string) bool { return strings.HasPrefix(s, db.WatchmanMergeCallPrefix) }
+
+// mergeMarkTime is the call time a mark carries (false when unreadable).
+func mergeMarkTime(s string) (time.Time, bool) {
+	_, at, ok := strings.Cut(s, " at ")
+	if !ok || !isMergeMark(s) {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, at)
+	return t, err == nil
+}
 
 // mergeCase is where a session's branch goes.
 type mergeCase int
@@ -396,7 +414,7 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 
 // inUmbrella fetches the umbrella and reports whether the approved head is in it.
 func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
-	if err := j.t.d.Fetch(ctx, p.dir); err != nil {
+	if err := j.t.d.Fetch(ctx, p.dir, p.umbrella); err != nil {
 		return false, ghErr(err)
 	}
 	in, err := IsAncestor(ctx, j.t.d.Run, p.dir, p.head, "origin/"+p.umbrella)
@@ -412,11 +430,27 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.fail(ctx, ghErr(err))
 		return
 	}
-	pr = currentPR(pr, p.head)
+	pr, moved := prFate(pr, p.head, j.it.CreatedAt)
+	if moved {
+		// Merged or closed on another head after the Approve: not this
+		// item's to merge or reopen.
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
 	age := j.now().Sub(j.it.CreatedAt)
 	if pr == nil {
 		if age < mergeGrace {
 			j.deferFor(mergeDefer) // the agent's time to open it
+			return
+		}
+		// Open only the approved head: never a tip the review did not see.
+		tip, err := localHead(ctx, run, p.dir, p.branch)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if tip != p.head {
+			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 			return
 		}
 		n, err := CreatePR(ctx, run, p.dir, p.branch, p.def)
@@ -461,10 +495,12 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		}
 		return
 	}
-	if j.it.Error == mergeCalledMark {
+	if isMergeMark(j.it.Error) {
 		// The merge was called on this head and GitHub keeps the PR open (a
-		// merge queue, or a call cut short): wait for it, never call again.
-		if age >= mergeWaitMax {
+		// merge queue, or a call cut short): wait for it, never call again,
+		// for up to mergeWaitMax after the call.
+		called, ok := mergeMarkTime(j.it.Error)
+		if !ok || j.now().Sub(called) >= mergeWaitMax {
 			j.park(ctx, reasonMergeStuck)
 			return
 		}
@@ -510,14 +546,15 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
-	if ok, err := j.t.d.DB.NoteDecidingWatchmanItemError(j.it.ID, j.lease, mergeCalledMark); err != nil || !ok {
+	mark := mergeMark(pr.Number, j.now())
+	if ok, err := j.t.d.DB.NoteDecidingWatchmanItemError(j.it.ID, j.lease, mark); err != nil || !ok {
 		if err == nil {
 			err = errLeaseLost
 		}
 		log.Printf("watchman twin: item %d: marking the merge: %v", j.it.ID, err)
 		return
 	}
-	j.it.Error = mergeCalledMark
+	j.it.Error = mark
 	if err := MergePR(ctx, run, p.dir, pr.Number, p.head); err != nil {
 		if j.parent.Err() != nil {
 			j.release()
@@ -545,26 +582,39 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 // with GitHub's message.
 func (j *job) mergeFailed(ctx context.Context, p mergePlace, mergeErr error) {
 	again, err := ReadPR(ctx, j.t.d.Run, p.dir, p.branch)
-	if err == nil {
-		switch again = currentPR(again, p.head); {
-		case again != nil && again.State == "MERGED":
-			j.finishMerged(ctx, p, again, j.foundMergedRationale(ctx, p, again))
-			return
-		case again != nil && again.HeadOID != p.head:
-			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
-			return
-		}
+	if err != nil {
+		// Unknown whether GitHub merged it: a bounded retry (the mark kept),
+		// and the next pass reads MERGED or the PR as it stands.
+		j.fail(ctx, ghErr(fmt.Errorf("reading the PR after a failed merge (%s): %w", ghMessage(mergeErr), err)))
+		return
+	}
+	again, moved := prFate(again, p.head, j.it.CreatedAt)
+	switch {
+	case again != nil && again.State == "MERGED":
+		j.finishMerged(ctx, p, again, j.foundMergedRationale(ctx, p, again))
+		return
+	case moved || (again != nil && again.HeadOID != p.head):
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
 	}
 	j.park(ctx, mergeRefusedPrefix+ghMessage(mergeErr))
 }
 
-// currentPR is pr unless it is history: a merged or closed PR whose head is
-// not head (an older PR of a reused branch) is not this item's, nil then.
-func currentPR(pr *PRInfo, head string) *PRInfo {
-	if pr != nil && pr.State != "OPEN" && pr.HeadOID != head {
-		return nil
+// prFate sorts the PR read for an item approved at head and created at
+// since: an open PR, or one merged or closed on head, is the item's (cur);
+// one merged or closed on another head is history when that happened
+// before since (an older PR of a reused branch: cur nil, as with no PR), and
+// moved when it happened after (someone ended it on newer commits: the item
+// is superseded).
+func prFate(pr *PRInfo, head string, since time.Time) (cur *PRInfo, moved bool) {
+	if pr == nil || pr.State == "OPEN" || pr.HeadOID == head {
+		return pr, false
 	}
-	return pr
+	ended, err := time.Parse(time.RFC3339, pr.EndedAt)
+	if err == nil && !ended.Before(since) {
+		return nil, true
+	}
+	return nil, false
 }
 
 // finishMerged finishes the item merged with the PR it reads as MERGED;
@@ -584,7 +634,7 @@ func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, ration
 // commit when this item's own merge call ran (its mark survives a restart)
 // and the PR merged the approved head, else mergedBySomeoneElse.
 func (j *job) foundMergedRationale(ctx context.Context, p mergePlace, pr *PRInfo) string {
-	if j.it.Error == mergeCalledMark && pr.HeadOID == p.head {
+	if isMergeMark(j.it.Error) && pr.HeadOID == p.head {
 		return mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number)
 	}
 	return mergedBySomeoneElse
@@ -645,7 +695,11 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			j.fail(ctx, ghErr(err))
 			return
 		}
-		switch pr = currentPR(pr, j.it.FixHead); {
+		pr, moved := prFate(pr, j.it.FixHead, j.it.CreatedAt)
+		switch {
+		case moved:
+			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+			return
 		case pr == nil:
 		case pr.State == "MERGED":
 			j.finishMerged(ctx, p, pr, j.foundMergedRationale(ctx, p, pr))
@@ -685,7 +739,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 // session cannot take, it parks "the PR could not be fixed: <reason>".
 // (Starting a fix session is the drive step's.)
 func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head string) {
-	asked, err := t.d.DB.WatchmanBranchFixRequests(j.it.WorkbenchID, branch)
+	asked, err := t.d.DB.WatchmanBranchFixRequests(ctx, j.it.ID)
 	if err != nil {
 		j.fail(ctx, err)
 		return
@@ -827,11 +881,12 @@ func (t *Twin) afterMerge(_ context.Context, _ db.WatchmanItem, _ string) {
 	t.wake()
 }
 
-// UnattendedFetch is TwinDeps.Fetch through workbenchgit.Fetch with
-// unattended set: the daemon's fetch runs no prompt, credential helper,
+// UnattendedFetch is TwinDeps.Fetch through workbenchgit.FetchBranch with
+// unattended set: origin/<branch> by its exact refspec (a single-branch
+// clone too), and the daemon's fetch runs no prompt, credential helper,
 // askpass or repository hook. A fetch that did not happen is an error.
-func UnattendedFetch(ctx context.Context, folder string) error {
-	res := workbenchgit.Fetch(ctx, workbenchgit.Options{Folder: folder}, true)
+func UnattendedFetch(ctx context.Context, folder, branch string) error {
+	res := workbenchgit.FetchBranch(ctx, workbenchgit.Options{Folder: folder}, branch, true)
 	switch {
 	case res.Fetched:
 		return nil

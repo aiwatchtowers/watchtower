@@ -184,18 +184,19 @@ func TestWATCHMAN03_GitSourceSkipsWatchmanMerges(t *testing.T) {
 	r.commit(day(0), "initial", "a.go")
 	d := openWatchmanDB(t)
 	wb := addWorkbench(t, d, r.dir)
-	for _, n := range []int64{21, 22, 23} {
+	for _, n := range []int64{21, 22, 23, 24} {
 		if err := upsertHomePRState(d, db.PRState{WorkbenchID: wb, Ref: "pr:" + strconv.FormatInt(n, 10), State: "merged",
 			PRNumber: sql.NullInt64{Int64: n, Valid: true}, Title: "PR", MergedAt: "2026-10-02T09:30:00Z"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i, it := range []struct{ choice, rationale string }{
-		{"PR #21 into main", "abc123"},                       // Watchman merged it
-		{"PR #22 into main", db.WatchmanMergedBySomeoneElse}, // the owner merged it first
+	for i, it := range []struct{ state, outcome, choice, rationale, errText string }{
+		{"done", "merged", "PR #21 into main", "abc123", ""},                               // Watchman merged it
+		{"done", "merged", "PR #22 into main", db.WatchmanMergedBySomeoneElse, ""},         // the owner merged it first
+		{"queued", "", "", "", db.WatchmanMergeCallPrefix + "#24 at 2026-10-02T09:20:00Z"}, // merge called, item not finished
 	} {
-		if _, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, created_at)
-			VALUES (?, 'merge', 'round', ?, 'done', 'merged', ?, ?, '2026-10-02T09:00:00Z')`, wb, i+1, it.choice, it.rationale); err != nil {
+		if _, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, error, created_at)
+			VALUES (?, 'merge', 'round', ?, ?, ?, ?, ?, ?, '2026-10-02T09:00:00Z')`, wb, i+1, it.state, it.outcome, it.choice, it.rationale, it.errText); err != nil {
 			t.Fatal(err)
 		}
 	}

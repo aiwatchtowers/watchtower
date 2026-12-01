@@ -368,7 +368,7 @@ func gitMerges(ctx context.Context, d *db.DB, workbenchID int64) ([]gitItem, err
 	if err != nil {
 		return nil, fmt.Errorf("watchman git source: %w", err)
 	}
-	byWatchman, err := d.WatchmanMergedPRNumbers(workbenchID)
+	byWatchman, err := d.WatchmanMergedPRNumbers(ctx, workbenchID, home)
 	if err != nil {
 		return nil, fmt.Errorf("watchman git source: %w", err)
 	}
