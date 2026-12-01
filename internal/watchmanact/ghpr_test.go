@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 type exitErr struct{ code int }
@@ -227,21 +229,21 @@ func TestMergePR_Args(t *testing.T) {
 
 func TestCreatePR_ParsesNumber(t *testing.T) {
 	var got []string
-	n, err := CreatePR(context.Background(), canned("Creating pull request\nhttps://github.com/acme/repo/pull/345\n", nil, &got), "/d", "feat", "main")
+	n, err := CreatePR(context.Background(), canned("Creating pull request\nhttps://github.com/acme/repo/pull/345\n", nil, &got), "/d", "feat", "main", "-t", "")
 	if err != nil || n != 345 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
-	if strings.Join(got, " ") != "gh pr create --head feat --base main --fill" {
+	if strings.Join(got, " ") != "gh pr create --head feat --base main --title=-t --body=" {
 		t.Fatalf("args: %v", got)
 	}
-	n, err = CreatePR(context.Background(), canned("https://github.com/acme/42-tools/pull/345\n", nil, nil), "/d", "f", "m")
+	n, err = CreatePR(context.Background(), canned("https://github.com/acme/42-tools/pull/345\n", nil, nil), "/d", "f", "m", "t", "b")
 	if err != nil || n != 345 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
-	if _, err := CreatePR(context.Background(), canned("https://github.com/acme/repo/pull/12x\n", nil, nil), "/d", "f", "m"); err == nil {
+	if _, err := CreatePR(context.Background(), canned("https://github.com/acme/repo/pull/12x\n", nil, nil), "/d", "f", "m", "t", "b"); err == nil {
 		t.Fatal("non-digit number must be an error")
 	}
-	if _, err := CreatePR(context.Background(), canned("done\n", nil, nil), "/d", "f", "m"); err == nil {
+	if _, err := CreatePR(context.Background(), canned("done\n", nil, nil), "/d", "f", "m", "t", "b"); err == nil {
 		t.Fatal("no URL must be an error")
 	}
 }
@@ -293,5 +295,68 @@ func TestDefaultBranch(t *testing.T) {
 	}
 	if _, err := DefaultBranch(context.Background(), canned("a b", nil, nil), "/d"); err == nil {
 		t.Fatal("garbage must be an error")
+	}
+}
+
+// The branch is read on GitHub by its escaped exact ref; 404 is "not there",
+// anything else an error.
+func TestRemoteBranchHead(t *testing.T) {
+	var got []string
+	sha, ok, err := RemoteBranchHead(context.Background(), canned("abc\n", nil, &got), "/d", "feature/a#b")
+	if err != nil || !ok || sha != "abc" {
+		t.Fatalf("sha=%q ok=%v err=%v", sha, ok, err)
+	}
+	if strings.Join(got, " ") != "gh api repos/{owner}/{repo}/git/ref/heads/feature/a%23b --jq .object.sha" {
+		t.Fatalf("args: %v", got)
+	}
+	notFound := &exec.ExitError{Stderr: []byte("gh: Not Found (HTTP 404)\n")}
+	if _, ok, err := RemoteBranchHead(context.Background(), canned("", notFound, nil), "/d", "x"); ok || err != nil {
+		t.Fatalf("404: ok=%v err=%v", ok, err)
+	}
+	down := &exec.ExitError{Stderr: []byte("error connecting to api.github.com\n")}
+	if _, ok, err := RemoteBranchHead(context.Background(), canned("", down, nil), "/d", "x"); ok || err == nil {
+		t.Fatalf("network: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestPRText(t *testing.T) {
+	for _, c := range []struct{ msg, title, body string }{
+		{"Add export\n\nExports the board.\n", "Add export", "Exports the board."},
+		{"Subject only", "Subject only", ""},
+		{"  \n", "task/x", ""},
+		{strings.Repeat("é", 300), strings.Repeat("é", 256), ""},
+		{"s\n" + strings.Repeat("a", 65535) + "é", "s", strings.Repeat("a", 65535)},
+		{"s\n" + strings.Repeat("b", 70000), "s", strings.Repeat("b", 65536)},
+	} {
+		title, body := PRText(c.msg, "task/x")
+		if title != c.title || body != c.body {
+			t.Fatalf("PRText(%.40q…) = %.40q…, %.40q… (len %d, %d)", c.msg, title, body, len(title), len(body))
+		}
+		if !utf8.ValidString(title) || !utf8.ValidString(body) {
+			t.Fatalf("PRText(%.40q…) split a rune", c.msg)
+		}
+	}
+}
+
+// Only GitHub's explicit refusal of a merge reads as refused.
+func TestMergeRefused(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"X Pull request #7 is not mergeable: the base branch policy prohibits the merge.":               true,
+		"GraphQL: Required status check \"test\" is expected. (mergePullRequest)":                       true,
+		"GraphQL: Head branch was modified. Review and try the merge again.":                            true,
+		"GraphQL: Repository rule violations found":                                                     true,
+		"error connecting to api.github.com":                                                            false,
+		"HTTP 502: Bad Gateway":                                                                         false,
+		"context deadline exceeded":                                                                     false,
+		"GraphQL: Resource not accessible by integration (mergePullRequest)":                            true,
+		"HTTP 403: Must have admin rights to Repository.":                                               true,
+		"GraphQL: viewer is not authorized to merge this pull request":                                  true,
+		"HTTP 503: Service Unavailable":                                                                 false,
+		"read tcp: connection reset by peer":                                                            false,
+		"Post \"https://api.github.com/graphql\": net/http: request canceled (Client.Timeout exceeded)": false,
+	} {
+		if got := mergeRefused(&exec.ExitError{Stderr: []byte(msg)}); got != want {
+			t.Fatalf("mergeRefused(%q) = %v", msg, got)
+		}
 	}
 }

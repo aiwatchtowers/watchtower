@@ -506,8 +506,9 @@ func (db *DB) ParkWatchmanGuard(it WatchmanItem, at time.Time) error {
 	return nil
 }
 
-// LeaseArmedWatchmanItem takes the oldest queued item (not_before reached)
-// or deciding item whose lease expired that eligible accepts, and moves it
+// LeaseArmedWatchmanItem takes the oldest queued or waiting_fix item
+// (not_before reached; a merge item waiting for the agent's fix looks at the
+// PR again) or deciding item whose lease expired that eligible accepts, and moves it
 // to deciding with attempts+1 and lease_until = now+lease. Nil when none.
 // The move is a compare-and-set, so two workers never get the same item; it
 // also requires the item's session to be armed at that statement
@@ -537,7 +538,7 @@ func (db *DB) leaseWatchmanItem(now time.Time, lease time.Duration, eligible fun
 			}
 			res, err := db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = attempts + 1, lease_until = ?
 				WHERE id = ? AND kind = ? AND attempts = ?
-				  AND ((state = 'queued' AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+armed,
+				  AND ((state IN ('queued','waiting_fix') AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+armed,
 				wmTime(until), c.ID, c.Kind, c.Attempts, nowS, nowS)
 			if err != nil {
 				return nil, fmt.Errorf("leasing watchman item %d: %w", c.ID, err)
@@ -562,7 +563,7 @@ func (db *DB) leaseWatchmanItem(now time.Time, lease time.Duration, eligible fun
 // (created_at, id) cursor, oldest first.
 func (db *DB) watchmanLeaseCandidates(nowS, afterCreated string, afterID int64) ([]*WatchmanItem, error) {
 	rows, err := db.Query(`SELECT `+watchmanItemCols+` FROM watchman_items
-		WHERE ((state = 'queued' AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+`
+		WHERE ((state IN ('queued','waiting_fix') AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+`
 		  AND (created_at > ? OR (created_at = ? AND id > ?))
 		ORDER BY created_at, id LIMIT ?`, nowS, nowS, afterCreated, afterCreated, afterID, watchmanLeaseScanMax)
 	if err != nil {
@@ -582,9 +583,23 @@ func (db *DB) watchmanLeaseCandidates(nowS, afterCreated string, afterID int64) 
 
 // CountDecidingWatchmanItems counts items whose lease is still running.
 func (db *DB) CountDecidingWatchmanItems(now time.Time) (int, error) {
+	return db.CountDecidingWatchmanItemsExcept(now)
+}
+
+// CountDecidingWatchmanItemsExcept counts items whose lease is still running,
+// leaving out the given kinds (a merge makes no model call, so it does not
+// take a slot of the strong-tier pool).
+func (db *DB) CountDecidingWatchmanItemsExcept(now time.Time, kinds ...string) (int, error) {
+	q := `SELECT COUNT(*) FROM watchman_items WHERE state = 'deciding' AND lease_until >= ?`
+	args := []any{wmTime(now)}
+	if len(kinds) > 0 {
+		q += ` AND kind NOT IN (?` + strings.Repeat(`, ?`, len(kinds)-1) + `)`
+		for _, k := range kinds {
+			args = append(args, k)
+		}
+	}
 	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE state = 'deciding' AND lease_until >= ?`, wmTime(now)).Scan(&n)
-	if err != nil {
+	if err := db.QueryRow(q, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("counting deciding watchman items: %w", err)
 	}
 	return n, nil
@@ -803,10 +818,11 @@ const watchmanHandoverArmed = `COALESCE(watchman_items.session_id IN (SELECT ref
 		IN (` + watchmanArmedTargets + `), 0)`
 
 // watchmanItemArmedSQL is the lease's arming rule on a watchman_items row
-// (unaliased): a handover outlives its session (finish_session ends it), so
-// it is armed by its arming row or a target (watchmanHandoverArmed); every
-// other kind needs a live armed session.
-const watchmanItemArmedSQL = `(CASE WHEN watchman_items.kind = 'handover' THEN ` + watchmanHandoverArmed + `
+// (unaliased): a handover and a merge outlive their session (finish_session
+// ends it before the PR's CI is through), so they are armed by the session's
+// arming row or a target (watchmanHandoverArmed); every other kind needs a
+// live armed session.
+const watchmanItemArmedSQL = `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmed + `
 	ELSE watchman_items.session_id IN (SELECT id FROM (` + armedSessionsFrom + `)) END)`
 
 // watchmanStartArmed authorises starting a handover's next session on the

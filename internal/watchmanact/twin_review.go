@@ -30,8 +30,8 @@ import (
 // diff (review_code, queued by finish_session) gets a review round — one
 // design comment sent as changes, or an Approve. Before any Approve Go
 // parks a change to a behavior contract or a guard test (ProtectedDoc,
-// ProtectedChange) and an Approve whose PR would merge into the default
-// branch.
+// ProtectedChange), a PR base it cannot read and a round with no head; an
+// Approve queues the merge step (merge.go) in its own transaction.
 //
 // Writers and races: review_rounds and review_comments of a session are
 // written by the owner (Desktop, `workbench review send|approve`) and by
@@ -69,9 +69,10 @@ const prBaseBudget = 30 * time.Second
 // review still running, the owner writing review comments).
 const reviewWait = time.Minute
 
-// Copy: MainMergeReason is spec copy; the rest is the builder's.
+// Copy: reasonNoHead is the plan's; the rest is the builder's.
 const (
-	MainMergeReason        = "merging to main is yours"
+	reasonNoHead           = "the review round has no head — the owner merges it"
+	reasonUncommitted      = "the reviewed tree has uncommitted changes — the owner merges it"
 	reasonPRBaseUnknown    = "the PR base could not be read — the owner decides the merge target"
 	reasonDiffUnchecked    = "the diff is too large to check for protected changes — the owner reviews it"
 	reasonRoundCap         = "Watchman sent 3 review rounds on this session without an approval"
@@ -384,9 +385,10 @@ func (j *job) placeStill(ctx context.Context, round *db.ReviewRound, checked Rev
 }
 
 // sameRoundPlace reports whether rounds a and b stand on the same place,
-// base and tree.
+// base, tree and head (the merge step merges the head: a commit made while
+// the twin decided is reviewed again, never parked on the old head).
 func sameRoundPlace(a, b *db.ReviewRound) bool {
-	return a.TreeSHA == b.TreeSHA && a.BaseSHA == b.BaseSHA && a.Source == b.Source &&
+	return a.TreeSHA == b.TreeSHA && a.HeadSHA == b.HeadSHA && a.BaseSHA == b.BaseSHA && a.Source == b.Source &&
 		a.FolderRoot == b.FolderRoot && a.Branch == b.Branch
 }
 
@@ -478,10 +480,14 @@ func reviewSituation(summary string, place ReviewPlace) string {
 }
 
 // approveRound approves the round unless Go parks it: a change to a
-// behavior contract or a guard test, a diff too large to check, or a PR
-// whose base is unknown or the default branch. Every park and the Approve
-// itself wait until the place is checked again (placeStill): a tree that
-// moved is reviewed again, never parked on what it no longer is.
+// behavior contract or a guard test, a diff too large to check, a PR whose
+// base is unknown, a round with no head (nothing to merge against), or a
+// head whose tree is not the reviewed one (uncommitted changes). Every
+// park and the Approve itself wait until the place is checked again
+// (placeStill): a tree that moved is reviewed again, never parked on what it
+// no longer is. The Approve queues the round's merge item in its own
+// transaction (spec 2026-12-01-watchman-autofinish §1): a crash leaves both
+// or neither.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -490,6 +496,21 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 			return
 		}
 		why = park
+	}
+	if park == "" && strings.TrimSpace(round.HeadSHA) == "" {
+		park, why = reasonNoHead, reasonNoHead
+	}
+	if park == "" {
+		// The merge step merges the head, so the head must be what was
+		// reviewed: a tree with uncommitted changes is not its head's.
+		same, err := j.headIsTree(ctx, round)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if !same {
+			park, why = reasonUncommitted, reasonUncommitted
+		}
 	}
 	if park != "" {
 		log.Printf("watchman twin: item %d: %s", j.it.ID, why)
@@ -512,9 +533,24 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		if !ok {
 			return errRoundClosed
 		}
+		if _, _, err := db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID,
+			TargetID: j.it.TargetID, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA,
+			Question: place.Branch, CreatedAt: j.now()}); err != nil {
+			return err
+		}
 		return j.finishTx(tx, o)
 	})
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
+}
+
+// headIsTree reports whether round's head commit has exactly the tree the
+// round reviewed (git, in the round's folder).
+func (j *job) headIsTree(ctx context.Context, round *db.ReviewRound) (bool, error) {
+	out, err := j.t.d.Run(ctx, round.FolderRoot, "git", "rev-parse", "--verify", "--quiet", round.HeadSHA+"^{tree}")
+	if err != nil {
+		return false, fmt.Errorf("reading the tree of %s: %w", round.HeadSHA, err)
+	}
+	return strings.TrimSpace(string(out)) == round.TreeSHA, nil
 }
 
 // parkReview parks a review decided on round at place, on what the twin
@@ -548,28 +584,29 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 }
 
 // prBasePark reads the PR base of place's branch: "" when the Approve may
-// go on, else its park (unknown base, or the default branch). ok false when
-// the worker stopped meanwhile (the item was handled).
+// go on — a PR with a base, or no PR at all — else its park (the read
+// failed). A PR into the default branch is
+// approved like any other: the merge step gates it. ok false when the worker
+// stopped meanwhile (the item was handled).
 func (j *job) prBasePark(ctx context.Context, round *db.ReviewRound, place ReviewPlace) (park string, ok bool) {
 	if j.t.d.PRBase == nil {
 		return reasonPRBaseUnknown, true
 	}
 	bctx, cancel := context.WithTimeout(ctx, prBaseBudget)
-	base, def, err := j.t.d.PRBase(bctx, round.FolderRoot, place.Branch)
+	_, def, err := j.t.d.PRBase(bctx, round.FolderRoot, place.Branch)
 	cancel()
 	if ctx.Err() != nil {
 		j.fail(ctx, ctx.Err())
 		return "", false
 	}
-	switch {
-	case err != nil || base == "" || def == "":
+	if err != nil || def == "" {
 		if err != nil {
 			log.Printf("watchman twin: item %d: reading the PR base: %v", j.it.ID, err)
 		}
 		return reasonPRBaseUnknown, true
-	case base == def:
-		return MainMergeReason, true
 	}
+	// base "" is a branch with no PR yet: the merge step opens one or checks
+	// the umbrella (spec 2026-12-01-watchman-autofinish §1).
 	return "", true
 }
 
@@ -814,26 +851,27 @@ func cachedOverview(ctx context.Context, d *db.DB, p *db.Workbench, sessionID in
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-// GHPRBase is TwinDeps.PRBase through gh: the base of branch's PR (`gh pr
-// view <branch> --json baseRefName`) and the repository's default branch,
-// both read in folder. run is CheckProtection's runner.
+// GHPRBase is TwinDeps.PRBase through gh: the base of branch's PR (ReadPR,
+// by head) and the repository's default branch, both read in folder; base ""
+// with no error when the branch has no PR. run is CheckProtection's runner.
 func GHPRBase(run func(ctx context.Context, dir, name string, args ...string) ([]byte, error)) func(ctx context.Context, folder, branch string) (string, string, error) {
 	return func(ctx context.Context, folder, branch string) (string, string, error) {
 		if branch == "" {
 			return "", "", errors.New("the session has no branch")
 		}
-		out, err := run(ctx, folder, "gh", "pr", "view", branch, "--json", "baseRefName", "--jq", ".baseRefName")
+		pr, err := ReadPR(ctx, run, folder, branch)
 		if err != nil {
-			return "", "", fmt.Errorf("reading the PR of %s: %w", branch, err)
+			return "", "", err
 		}
-		base := strings.TrimSpace(string(out))
-		out, err = run(ctx, folder, "gh", "api", "repos/{owner}/{repo}", "--jq", ".default_branch")
+		var base string
+		if pr != nil {
+			if base = strings.TrimSpace(pr.BaseRef); base == "" || strings.ContainsAny(base, " \n") {
+				return "", "", errors.New("gh answered something that is not a branch name")
+			}
+		}
+		def, err := DefaultBranch(ctx, run, folder)
 		if err != nil {
-			return "", "", fmt.Errorf("reading the default branch: %w", err)
-		}
-		def := strings.TrimSpace(string(out))
-		if strings.ContainsAny(base, " \n") || strings.ContainsAny(def, " \n") {
-			return "", "", errors.New("gh answered something that is not a branch name")
+			return "", "", err
 		}
 		return base, def, nil
 	}

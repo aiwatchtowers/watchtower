@@ -1,12 +1,16 @@
 package watchmanact
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
@@ -22,6 +26,9 @@ type PRInfo struct {
 	Mergeable string // MERGEABLE, CONFLICTING, UNKNOWN
 	URL       string
 	Checks    []Check
+	// EndedAt is when a MERGED or CLOSED PR was merged or closed (RFC 3339,
+	// "" when open or unknown).
+	EndedAt string
 }
 
 // Check is one entry of a PR's status rollup. A StatusContext carries its
@@ -67,12 +74,14 @@ type prRaw struct {
 	Mergeable         string        `json:"mergeable"`
 	URL               string        `json:"url"`
 	CreatedAt         string        `json:"createdAt"`
+	MergedAt          string        `json:"mergedAt"`
+	ClosedAt          string        `json:"closedAt"`
 	IsCrossRepository bool          `json:"isCrossRepository"`
 	Rollup            []rollupEntry `json:"statusCheckRollup"`
 }
 
 // prFields is the --json field list of the PR lookups.
-const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,isCrossRepository,statusCheckRollup"
+const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,mergedAt,closedAt,isCrossRepository,statusCheckRollup"
 
 // ReadPR reads the PR whose head is branch in dir (looked up by head, so a
 // numeric branch name is not a PR number): the open one if any, else the
@@ -102,15 +111,43 @@ func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, erro
 		if raw == nil {
 			continue
 		}
-		pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
-			HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
-		if len(raw.Rollup) >= rollupLimit {
-			// Possibly truncated: fail closed so it never reads green.
-			pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
-		}
-		return pr, nil
+		return raw.info(), nil
 	}
 	return nil, nil
+}
+
+// ReadPRNumber reads PR number n in dir (`gh pr view <n>`): the PR a merge
+// call named, whatever branch now points where.
+func ReadPRNumber(ctx context.Context, run RunFunc, dir string, n int) (*PRInfo, error) {
+	out, err := run(ctx, dir, "gh", "pr", "view", strconv.Itoa(n), "--json", prFields)
+	if err != nil {
+		return nil, fmt.Errorf("reading PR #%d: %w", n, err)
+	}
+	var raw prRaw
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, fmt.Errorf("decoding PR #%d: %w", n, err)
+	}
+	if raw.Number != n {
+		return nil, fmt.Errorf("gh answered PR #%d for #%d", raw.Number, n)
+	}
+	return raw.info(), nil
+}
+
+// info maps a gh PR record to PRInfo.
+func (raw *prRaw) info() *PRInfo {
+	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
+		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
+	switch raw.State {
+	case "MERGED":
+		pr.EndedAt = zeroTime(raw.MergedAt)
+	case "CLOSED":
+		pr.EndedAt = zeroTime(raw.ClosedAt)
+	}
+	if len(raw.Rollup) >= rollupLimit {
+		// Possibly truncated: fail closed so it never reads green.
+		pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
+	}
+	return pr
 }
 
 // latestChecks maps a rollup to Checks. A workflow's check keeps only its
@@ -190,9 +227,11 @@ func MergePR(ctx context.Context, run RunFunc, dir string, number int, head stri
 	return nil
 }
 
-// CreatePR opens a PR from head into base and returns its number.
-func CreatePR(ctx context.Context, run RunFunc, dir, head, base string) (int, error) {
-	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--fill")
+// CreatePR opens a PR from head into base with an explicit title and body
+// (never --fill: that reads local history under head's name, which an
+// origin-only branch does not have) and returns its number.
+func CreatePR(ctx context.Context, run RunFunc, dir, head, base, title, body string) (int, error) {
+	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body="+body)
 	if err != nil {
 		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
 	}
@@ -204,6 +243,78 @@ func CreatePR(ctx context.Context, run RunFunc, dir, head, base string) (int, er
 		return 0, errors.New("gh pr create printed no PR URL")
 	}
 	return n, nil
+}
+
+// RemoteBranchHead reads the commit branch points at on GitHub, in the
+// repository gh resolves for dir (the one a PR is opened against), through
+// gh's own authentication. ok is false when GitHub has no such branch (HTTP
+// 404); any other failure is an error.
+func RemoteBranchHead(ctx context.Context, run RunFunc, dir, branch string) (sha string, ok bool, err error) {
+	segs := strings.Split(branch, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	out, err := run(ctx, dir, "gh", "api", "repos/{owner}/{repo}/git/ref/heads/"+strings.Join(segs, "/"), "--jq", ".object.sha")
+	if err != nil {
+		if strings.Contains(commandOutput(err), "HTTP 404") {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading %s on GitHub: %w", branch, err)
+	}
+	sha = strings.TrimSpace(string(out))
+	if sha == "" || strings.ContainsAny(sha, " \n") {
+		return "", false, fmt.Errorf("gh answered no commit for %s", branch)
+	}
+	return sha, true, nil
+}
+
+// CommitMessage reads commit sha's message on GitHub (the commit need not be
+// in the local repository).
+func CommitMessage(ctx context.Context, run RunFunc, dir, sha string) (string, error) {
+	out, err := run(ctx, dir, "gh", "api", "repos/{owner}/{repo}/git/commits/"+url.PathEscape(sha), "--jq", ".message")
+	if err != nil {
+		return "", fmt.Errorf("reading the message of %s: %w", sha, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// GitHub's limits on a PR's text: the title in characters, the body in bytes.
+const (
+	prTitleMax = 256
+	prBodyMax  = 65536
+)
+
+// PRText is the title and body of a PR opened for commit message msg: its
+// subject and the rest, the branch name when the subject is empty, each cut
+// to GitHub's limit on a rune boundary.
+func PRText(msg, branch string) (title, body string) {
+	title, body, _ = strings.Cut(strings.TrimSpace(msg), "\n")
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = branch
+	}
+	if r := []rune(title); len(r) > prTitleMax {
+		title = string(r[:prTitleMax])
+	}
+	body = strings.TrimSpace(body)
+	if len(body) > prBodyMax {
+		cut := prBodyMax
+		for cut > 0 && !utf8.RuneStart(body[cut]) {
+			cut--
+		}
+		body = body[:cut]
+	}
+	return title, body
+}
+
+// commandOutput is what a failed command said: its stderr when it exited
+// non-zero with some, else the error's text.
+func commandOutput(err error) string {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && len(bytes.TrimSpace(ee.Stderr)) > 0 {
+		return string(ee.Stderr)
+	}
+	return err.Error()
 }
 
 // ReadyPR takes a PR out of draft.

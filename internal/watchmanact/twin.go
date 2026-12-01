@@ -57,16 +57,20 @@ type TwinDeps struct {
 	// ReviewPlace reads a session's review place for a diff review round
 	// (LiveReviewPlace); nil leaves review_code items queued.
 	ReviewPlace func(ctx context.Context, workbenchID, sessionID int64) (ReviewPlace, error)
-	// PRBase reads the base branch of branch's PR in folder and the
-	// repository's default branch (GHPRBase); an error, "" or nil parks an
-	// Approve.
+	// PRBase reads the base branch of branch's PR in folder ("" = no PR)
+	// and the repository's default branch (GHPRBase); an error, no default
+	// branch or a nil PRBase parks an Approve.
 	PRBase func(ctx context.Context, folder, branch string) (base, defaultBranch string, err error)
 	// Live reads a session's live run from the session host (the same port
 	// the Answerer delivers through); nil turns the stall watch off.
 	Live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
 	// Head reads the HEAD commit of a session's worktree folder for the
 	// stall watch's progress check; nil = GitHead over Run.
-	Head  func(ctx context.Context, folder string) (string, error)
+	Head func(ctx context.Context, folder string) (string, error)
+	// Fetch fetches origin/<branch> in folder for the merge step by its exact
+	// refspec, unattended (no prompts, no credential helpers, no repository
+	// hooks); nil = UnattendedFetch.
+	Fetch func(ctx context.Context, folder, branch string) error
 	Clock func() time.Time
 	// StopSession stops a session's run (the stall restart); nil = none.
 	StopSession func(ctx context.Context, sessionID int64) error
@@ -98,6 +102,9 @@ type Twin struct {
 	stalls map[int64]*stallMemo
 	// targetStarts holds the targets a startForTarget is running for.
 	targetStarts sync.Map
+	// merging runs one merge pass at a time: two items on one branch never
+	// both read the PR open and both merge it.
+	merging sync.Mutex
 }
 
 // NewTwin builds the twin worker.
@@ -111,6 +118,9 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.Head == nil {
 		d.Head = GitHead(d.Run)
 	}
+	if d.Fetch == nil {
+		d.Fetch = UnattendedFetch
+	}
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
@@ -119,9 +129,10 @@ func NewTwin(d TwinDeps) *Twin {
 
 // twinKinds are the item kinds this worker leases, each with the ref kind
 // its wait point has: question asks, checks, handovers and document reviews
-// of an ask, permission prompts, and diff reviews (of a session or a round:
-// "" here, checked apart). Guard denials are journal-only and never leased.
-var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask", "review_doc": "ask", "review_code": "", "permission": "permission"}
+// of an ask, permission prompts, diff reviews (of a session or a round: ""
+// here, checked apart) and merges (of an approved round or an umbrella's
+// target: checked apart). Guard denials are journal-only and never leased.
+var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask", "review_doc": "ask", "review_code": "", "permission": "permission", "merge": ""}
 
 // RunOnce first starts the next sessions of handovers answered "Continue"
 // whose start is still owed (a crash between the answer and the start), then
@@ -130,8 +141,9 @@ var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask
 // leases nothing, and the lease re-checks the arming, WATCHMAN-04) and, on a
 // workbench Watchman is still learning, only permission prompts and items
 // whose ask the owner closed himself (the rest wait queued, spec 2026-11-21
-// D5) — and decides each in its own goroutine. It returns how many it
-// started; Wait waits for them.
+// D5) — and decides each in its own goroutine. A merge item makes no model
+// call: it takes no MaxDeciding slot and is leased even while the slots are
+// full. It returns how many it started; Wait waits for them.
 func (t *Twin) RunOnce(ctx context.Context) int {
 	if ctx.Err() != nil {
 		return 0
@@ -171,13 +183,17 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 			if t.d.ReviewPlace == nil || (it.RefKind != "session" && it.RefKind != "round") {
 				return false
 			}
+		case it.Kind == "merge":
+			if it.RefKind != "round" && it.RefKind != "target" {
+				return false
+			}
 		case it.RefKind != ref:
 			return false
 		}
 		isArmed := armed[it.SessionID]
-		if it.Kind == "handover" && !isArmed {
-			// A handover outlives its session: its arming row (kept by the
-			// prune while the handover is open) or its target's arming.
+		if (it.Kind == "handover" || it.Kind == "merge") && !isArmed {
+			// A handover or a merge outlives its session: its arming row
+			// (kept by the prune while the item is open) or its target's arming.
 			var err error
 			if isArmed, err = t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID); err != nil {
 				log.Printf("watchman twin: %v", err)
@@ -192,17 +208,21 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		// end (D5) unless the owner already closed its ask himself.
 		return it.Kind == "permission" || !learning(it.WorkbenchID) || t.ownerClosed(it)
 	}
+	// A merge makes no model call: it takes no slot of the MaxDeciding pool
+	// and is leased even while the pool is full.
+	mergeOnly := func(it db.WatchmanItem) bool { return it.Kind == "merge" && eligible(it) }
 	started := 0
 	for {
-		n, err := t.d.DB.CountDecidingWatchmanItems(now)
+		n, err := t.d.DB.CountDecidingWatchmanItemsExcept(now, "merge")
 		if err != nil {
 			log.Printf("watchman twin: %v", err)
 			break
 		}
+		pick := eligible
 		if n >= MaxDeciding {
-			break
+			pick = mergeOnly
 		}
-		it, err := t.d.DB.LeaseArmedWatchmanItem(now, LeaseFor, eligible)
+		it, err := t.d.DB.LeaseArmedWatchmanItem(now, LeaseFor, pick)
 		if err != nil {
 			log.Printf("watchman twin: %v", err)
 			break
@@ -217,6 +237,10 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 			defer t.wake() // a slot is free: an item left queued may lease now
 			if it.Kind == "review_code" {
 				t.handleReviewCode(ctx, it)
+				return
+			}
+			if it.Kind == "merge" {
+				t.handleMerge(ctx, it)
 				return
 			}
 			t.handle(ctx, it)
@@ -332,6 +356,10 @@ func (j *job) finishTx(tx *sql.Tx, o db.WatchmanOutcome) error {
 	if kind != j.it.Kind {
 		return errKindChanged
 	}
+	if j.it.Kind == "merge" && o.Error == "" && isMergeMark(j.it.Error) {
+		// A merge that was called stays marked in every outcome (WATCHMAN-03).
+		o.Error = j.it.Error
+	}
 	done, err := j.t.d.DB.FinishWatchmanItemTx(tx, j.it.ID, j.lease, o)
 	if err == nil && !done {
 		err = errLeaseLost
@@ -403,7 +431,9 @@ func (j *job) drop() {
 }
 
 // fail is an attempt that did not decide: queued again now, or parked once
-// it was the MaxAttempts-th. A stopping worker releases the item instead
+// it was the MaxAttempts-th. A merge item is queued again after mergeRetry
+// and parks reasonPROpenFailed (a failed gh pr create/ready),
+// reasonGitHubDown (another gh or git failure) or failedReason. A stopping worker releases the item instead
 // (no park, the attempt given back). A park whose answer cannot be written
 // is queued again, and from the MaxAttempts-th attempt finished parked
 // without its answer (the ask stays the owner's).
@@ -416,8 +446,22 @@ func (j *job) fail(ctx context.Context, err error) {
 	switch {
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:
 		j.finishAlone(*j.parked)
+	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errPROpen):
+		j.park(ctx, reasonPROpenFailed)
+	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errGitHub):
+		j.park(ctx, reasonGitHubDown)
+	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge":
+		j.park(ctx, failedReason(text))
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && (j.ask != nil || j.perm != nil || j.it.Kind == "review_code"):
 		j.park(ctx, failedReason(text))
+	case j.it.Kind == "merge":
+		// GitHub (or the network) failed: try again later, the attempt spent.
+		// A merge already called keeps its mark (the error is logged).
+		if isMergeMark(j.it.Error) {
+			log.Printf("watchman twin: item %d: %s", j.it.ID, text)
+			text = j.it.Error
+		}
+		j.requeue(j.now().Add(mergeRetry), text)
 	default:
 		j.requeue(j.now(), text)
 	}

@@ -68,6 +68,32 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 	return n > 0, err
 }
 
+// NoteDecidingWatchmanItemError sets the error of a deciding item under the
+// caller's lease (a mark a later pass reads, e.g. a merge call in flight).
+// False when the lease is stale.
+func (db *DB) NoteDecidingWatchmanItemError(id int64, lease time.Time, errText string) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ? AND state = 'deciding' AND lease_until = ?`, errText, id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("noting watchman item %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// RewaitFixWatchmanItem puts a deciding merge item that looked at its PR
+// during a fix wait back to waiting_fix until notBefore, the attempt not
+// spent; the fix's reason, head, count and fix_requested_at stay as they
+// are. False when the lease is stale.
+func (db *DB) RewaitFixWatchmanItem(id int64, lease, notBefore time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0), not_before = ?
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("putting watchman item %d back to wait for a fix: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // WatchmanRelevance is the last relevance verdict on a leaf: what main's head
 // was when it was judged, the verdict (current, done_already, obsolete), why,
 // the commits that show it, and the status the leaf was closed to ("" = not
@@ -363,6 +389,148 @@ func (db *DB) WatchmanOpenLeaves(targetID int64) ([]Target, error) {
 		return nil, fmt.Errorf("reading the open leaves of target %d: %w", targetID, err)
 	}
 	return scanTargetRows(rows)
+}
+
+// WatchmanDoneLeavesInColumn are the done leaves of targetID's subtree that
+// sit in the board column titled column (an umbrella's leaves merged into it,
+// moved on when the umbrella lands in main). None when the board defines no
+// done column of that title.
+func (db *DB) WatchmanDoneLeavesInColumn(targetID int64, column string) ([]Target, error) {
+	var project sql.NullInt64
+	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, targetID).Scan(&project); err != nil {
+		return nil, fmt.Errorf("reading target %d for its done leaves: %w", targetID, err)
+	}
+	cols, err := db.GetBoardColumns(project.Int64)
+	if err != nil {
+		return nil, fmt.Errorf("reading the board of target %d: %w", targetID, err)
+	}
+	status, colID, ok := cols.Resolve(column)
+	if !ok || status != "done" || colID == nil {
+		return nil, nil
+	}
+	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
+		AND status = 'done' AND board_column_id = ?3 AND `+watchmanLeafSQL+` ORDER BY id`, targetID, project.Int64, *colID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the done leaves of target %d: %w", targetID, err)
+	}
+	return scanTargetRows(rows)
+}
+
+// WatchmanUnfinishedLeaves are the leaves of targetID's subtree not done or
+// dismissed (todo, blocked, in progress, in review, snoozed — with or
+// without an open ask): while any is left, the umbrella does not go into main.
+func (db *DB) WatchmanUnfinishedLeaves(targetID int64) ([]Target, error) {
+	var project sql.NullInt64
+	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, targetID).Scan(&project); err != nil {
+		return nil, fmt.Errorf("reading target %d for its unfinished leaves: %w", targetID, err)
+	}
+	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
+		AND status NOT IN ('done', 'dismissed') AND `+watchmanLeafSQL+` ORDER BY id`, targetID, project.Int64)
+	if err != nil {
+		return nil, fmt.Errorf("reading the unfinished leaves of target %d: %w", targetID, err)
+	}
+	return scanTargetRows(rows)
+}
+
+// watchmanMergeFolderSQL is a merge item's (alias wi) workbench folder: its
+// session's folder, or the umbrella target's for a target item; NULL reads
+// as the home folder ?home. Two repositories of one workbench may share a
+// branch name or a PR number, so a merge is always keyed by its folder too.
+const watchmanMergeFolderSQL = `COALESCE(CASE WHEN wi.ref_kind = 'target'
+		THEN (SELECT tg.workbench_folder_id FROM targets tg WHERE tg.id = wi.ref_id)
+		ELSE (SELECT ts.workbench_folder_id FROM terminal_sessions ts WHERE ts.id = wi.session_id) END, :home)`
+
+// homeFolderOrZero is workbenchID's home folder id, 0 when it has none.
+func (db *DB) homeFolderOrZero(ctx context.Context, workbenchID int64) (int64, error) {
+	home, err := db.HomeFolderID(ctx, workbenchID)
+	if errors.Is(err, ErrWorkbenchNotFound) {
+		return 0, nil
+	}
+	return home, err
+}
+
+// WatchmanBranchFixRequests counts the fixes Watchman asked for on merge item
+// itemID's branch, in its workbench folder, since the branch last merged
+// there: the sum over those merge items (one per Approve) after the newest
+// one that finished merged, so the cap holds across request → push → new
+// review → new item cycles.
+func (db *DB) WatchmanBranchFixRequests(ctx context.Context, itemID int64) (int, error) {
+	var wb int64
+	if err := db.QueryRowContext(ctx, `SELECT workbench_id FROM watchman_items WHERE id = ?`, itemID).Scan(&wb); err != nil {
+		return 0, fmt.Errorf("reading merge item %d: %w", itemID, err)
+	}
+	home, err := db.homeFolderOrZero(ctx, wb)
+	if err != nil {
+		return 0, fmt.Errorf("reading the home folder of workbench %d: %w", wb, err)
+	}
+	var n int
+	err = db.QueryRowContext(ctx, `WITH m AS (
+			SELECT wi.id, wi.question, wi.outcome, wi.fix_requests, `+watchmanMergeFolderSQL+` AS folder
+			FROM watchman_items wi WHERE wi.kind = 'merge' AND wi.workbench_id = :wb),
+		me AS (SELECT question, folder FROM m WHERE id = :item)
+		SELECT COALESCE(SUM(m.fix_requests), 0) FROM m, me
+		WHERE m.question = me.question AND m.folder = me.folder
+		  AND m.id > COALESCE((SELECT MAX(m2.id) FROM m m2
+			WHERE m2.question = me.question AND m2.folder = me.folder AND m2.outcome = 'merged'), 0)`,
+		sql.Named("home", home), sql.Named("wb", wb), sql.Named("item", itemID)).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting the fix requests of merge item %d: %w", itemID, err)
+	}
+	return n, nil
+}
+
+// WatchmanMergedBySomeoneElse is the rationale of a merge item that found its
+// PR merged by someone else (the owner by hand): that merge is the owner's.
+const WatchmanMergedBySomeoneElse = "merged by someone else"
+
+// WatchmanMergeCallPrefix leads the error of a merge item once its gh pr
+// merge was called: "<prefix>#<n> at <RFC3339>" (the PR and the call time).
+// The mark stays on the item in every state after.
+const WatchmanMergeCallPrefix = "gh pr merge called "
+
+// WatchmanMergedPRNumbers are the PRs of workbench folder folderID that
+// Watchman's merge step merged or called the merge on: every merge item
+// carrying the merge-call mark, whatever its state, and every one finished
+// merged with a "PR #<n> into <base>" choice not found merged by someone
+// else. The git learning source leaves them out (WATCHMAN-03).
+func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID int64) (map[int64]bool, error) {
+	home, err := db.homeFolderOrZero(ctx, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", workbenchID, err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT wi.choice, wi.error, wi.outcome, wi.rationale FROM watchman_items wi
+		WHERE wi.kind = 'merge' AND wi.workbench_id = :wb AND `+watchmanMergeFolderSQL+` = :folder`,
+		sql.Named("wb", workbenchID), sql.Named("home", home), sql.Named("folder", folderID))
+	if err != nil {
+		return nil, fmt.Errorf("reading Watchman's merges on workbench %d: %w", workbenchID, err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var choice, errText, outcome, rationale string
+		if err := rows.Scan(&choice, &errText, &outcome, &rationale); err != nil {
+			return nil, err
+		}
+		var n int64
+		if strings.HasPrefix(errText, WatchmanMergeCallPrefix) {
+			if _, err := fmt.Sscanf(strings.TrimPrefix(errText, WatchmanMergeCallPrefix), "#%d", &n); err == nil && n > 0 {
+				out[n] = true
+			}
+		}
+		if outcome == "merged" && rationale != WatchmanMergedBySomeoneElse {
+			if _, err := fmt.Sscanf(choice, "PR #%d into", &n); err == nil && n > 0 {
+				out[n] = true
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
+// WatchmanLatestRound is the session's newest review round in any state (an
+// open one the owner started included); nil when it has none.
+func (db *DB) WatchmanLatestRound(projectID, sessionID int64) (*ReviewRound, error) {
+	return db.oneReviewRound(`SELECT `+reviewRoundCols+` FROM review_rounds
+		WHERE project_id = ? AND session_id = ? ORDER BY id DESC LIMIT 1`, projectID, sessionID)
 }
 
 func scanTargetRows(rows *sql.Rows) ([]Target, error) {
