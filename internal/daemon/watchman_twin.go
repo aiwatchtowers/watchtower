@@ -37,7 +37,7 @@ const watchmanStallTick = 60 * time.Second
 // through gh (GHPRBase). live reads a session's live run from the same
 // session port the Answerer delivers through (the stall watch; nil = off).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
-	start func(ctx context.Context, workbenchID, targetID int64, brief string) error,
+	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64) error) {
 	d.watchmanTwin = watchmanact.NewTwin(watchmanact.TwinDeps{
 		DB:       d.db,
@@ -52,8 +52,8 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 		},
 		StartSession: start,
 		StopSession:  stop,
-		LiveForTarget: func(ctx context.Context, targetID int64) (int64, bool, error) {
-			return liveArmedOnTarget(ctx, d.db, live, targetID)
+		LiveForTarget: func(ctx context.Context, targetID, except int64) (int64, bool, error) {
+			return liveArmedOnTarget(ctx, d.db, live, targetID, except)
 		},
 		ReviewPlace: watchmanact.LiveReviewPlace(d.db),
 		PRBase:      watchmanact.GHPRBase(watchmanact.ExecRun),
@@ -63,9 +63,9 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 }
 
 // liveArmedOnTarget is the live armed session bound to targetID: an armed
-// session of the target whose run the session host still holds (nil live =
-// none is live).
-func liveArmedOnTarget(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error), targetID int64) (int64, bool, error) {
+// session of the target, other than except, whose run the session host still
+// holds and has not seen exit (nil live = none is live).
+func liveArmedOnTarget(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error), targetID, except int64) (int64, bool, error) {
 	if live == nil {
 		return 0, false, nil
 	}
@@ -74,12 +74,12 @@ func liveArmedOnTarget(ctx context.Context, database *db.DB, live func(ctx conte
 		return 0, false, err
 	}
 	for _, s := range sessions {
-		if s.TargetID != targetID {
+		if s.TargetID != targetID || s.SessionID == except {
 			continue
 		}
-		if _, ok, err := live(ctx, s.SessionID); err != nil {
+		if run, ok, err := live(ctx, s.SessionID); err != nil {
 			return 0, false, err
-		} else if ok {
+		} else if ok && !run.Exited {
 			return s.SessionID, true, nil
 		}
 	}

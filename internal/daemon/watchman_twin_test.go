@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 )
@@ -171,4 +172,48 @@ func TestWatchmanTwinPhase_StallTickEveryMinute(t *testing.T) {
 		require.Equal(t, int32(2), twin.runs.Load())
 		stop()
 	})
+}
+
+// liveArmedOnTarget names a live armed session of the target other than the
+// one a restart replaces, and never one whose run exited.
+func TestLiveArmedOnTarget(t *testing.T) {
+	database := db.OpenTestDB(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	res, err := database.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
+		VALUES ('Ship', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?)`, wb)
+	require.NoError(t, err)
+	target, _ := res.LastInsertId()
+	var sessions []int64
+	for i := 0; i < 2; i++ {
+		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+			VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, wb, target)
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		sessions = append(sessions, id)
+		require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	}
+	runs := map[int64]askanswer.LiveRun{sessions[0]: {SessionID: sessions[0]}, sessions[1]: {SessionID: sessions[1]}}
+	live := func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
+		r, ok := runs[id]
+		return r, ok, nil
+	}
+	ctx := context.Background()
+
+	id, ok, err := liveArmedOnTarget(ctx, database, live, target, sessions[0])
+	require.NoError(t, err)
+	require.True(t, ok, "two live sessions, one replaced: the other still blocks")
+	require.Equal(t, sessions[1], id)
+
+	_, ok, err = liveArmedOnTarget(ctx, database, nil, target, 0)
+	require.NoError(t, err)
+	require.False(t, ok, "no session host: nothing is live")
+
+	for id, r := range runs {
+		r.Exited = true
+		runs[id] = r
+	}
+	_, ok, err = liveArmedOnTarget(ctx, database, live, target, 0)
+	require.NoError(t, err)
+	require.False(t, ok, "an exited run is not live")
 }

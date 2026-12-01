@@ -52,7 +52,7 @@ type TwinDeps struct {
 	Answerer     *askanswer.Answerer
 	Decide       func(ctx context.Context, it watchman.Item) (watchman.Decision, error)
 	Parked       func(ctx context.Context, text string) (bool, string, error) // light-tier label: may only add a park; an error or timeout parks
-	StartSession func(ctx context.Context, workbenchID, targetID int64, brief string) error
+	StartSession func(ctx context.Context, workbenchID, targetID int64, brief string) (sessionID int64, err error)
 	Run          func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 	// ReviewPlace reads a session's review place for a diff review round
 	// (LiveReviewPlace); nil leaves review_code items queued.
@@ -70,9 +70,10 @@ type TwinDeps struct {
 	Clock func() time.Time
 	// StopSession stops a session's run (the stall restart); nil = none.
 	StopSession func(ctx context.Context, sessionID int64) error
-	// LiveForTarget is the live armed session bound to a target, if any (the
-	// start path keeps one per target); nil = none is live.
-	LiveForTarget func(ctx context.Context, targetID int64) (sessionID int64, ok bool, err error)
+	// LiveForTarget is a live armed session bound to a target other than
+	// except (the session a restart replaces), if any — the start path keeps
+	// one per target; nil = none is live.
+	LiveForTarget func(ctx context.Context, targetID, except int64) (sessionID int64, ok bool, err error)
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item
 	// put back with a not_before has come due.

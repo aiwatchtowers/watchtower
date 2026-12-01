@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +20,12 @@ type startEnv struct {
 	now      time.Time
 	startErr error
 	calls    int
-	live     int64 // the live session LiveForTarget reports (0 = none)
+	live     map[int64]bool // the live sessions of the target
+	nextSID  int64
+	started  []int64 // the session ids StartSession returned
+	// beforeLive runs inside LiveForTarget: the gap between canStart's arming
+	// read and the claim.
+	beforeLive func()
 }
 
 func newStartEnv(t *testing.T) *startEnv {
@@ -28,11 +34,27 @@ func newStartEnv(t *testing.T) *startEnv {
 	e.disarm()
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: e.now, ArmedBy: "cli"}))
 	e.twin.d.Clock = func() time.Time { return e.now }
-	e.twin.d.StartSession = func(context.Context, int64, int64, string) error {
+	e.live = map[int64]bool{}
+	e.twin.d.StartSession = func(context.Context, int64, int64, string) (int64, error) {
 		e.calls++
-		return e.startErr
+		if e.startErr != nil {
+			return 0, e.startErr
+		}
+		e.nextSID++
+		e.started = append(e.started, 500+e.nextSID)
+		return 500 + e.nextSID, nil
 	}
-	e.twin.d.LiveForTarget = func(context.Context, int64) (int64, bool, error) { return e.live, e.live != 0, nil }
+	e.twin.d.LiveForTarget = func(_ context.Context, _, except int64) (int64, bool, error) {
+		if e.beforeLive != nil {
+			e.beforeLive()
+		}
+		for id := range e.live {
+			if id != except {
+				return id, true, nil
+			}
+		}
+		return 0, false, nil
+	}
 	return e
 }
 
@@ -84,7 +106,7 @@ func (e *startEnv) driveCards(category string) []db.WatchmanItem {
 
 func TestStart_OneLivePerTarget(t *testing.T) {
 	e := newStartEnv(t)
-	e.live = 77
+	e.live[77] = true
 	assert.False(t, e.start(e.req(0)))
 	assert.Zero(t, e.calls)
 	// A restart replaces its own session: that one does not count.
@@ -138,6 +160,104 @@ func TestStart_DisarmedAfterCanStartNoStart(t *testing.T) {
 	e.must(err)
 	assert.False(t, e.start(e.req(0)))
 	assert.Zero(t, e.calls)
+}
+
+// A second live session stays refused when the first is the one replaced.
+func TestStart_SecondLiveSessionBlocksARestart(t *testing.T) {
+	e := newStartEnv(t)
+	e.live[77], e.live[78] = true, true
+	r := e.req(0)
+	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
+	assert.False(t, e.start(r))
+	assert.Zero(t, e.calls)
+}
+
+// The owner takes the target back after canStart read the arming, in the
+// gap before the claim: nothing starts, no claim and no card.
+func TestStart_DisarmBetweenCanStartAndClaim(t *testing.T) {
+	e := newStartEnv(t)
+	e.beforeLive = func() {
+		_, err := e.db.DeleteWatchmanArming("target", e.target)
+		e.must(err)
+	}
+	item := e.mergeItem(1)
+	assert.False(t, e.start(e.req(item)))
+	assert.Zero(t, e.calls)
+	n, err := e.db.CountWatchmanStarts(e.target, e.now.Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n)
+	assert.Empty(t, e.driveCards(db.WatchmanCardCap))
+	assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
+	assert.Equal(t, "", e.item(item).Outcome, "the item is left open")
+}
+
+// A disarm at the cap writes no cap card either.
+func TestStart_DisarmedAtCapWritesNoCard(t *testing.T) {
+	e := newStartEnv(t)
+	e.fill(MaxStartsPerDay)
+	e.beforeLive = func() {
+		_, err := e.db.DeleteWatchmanArming("target", e.target)
+		e.must(err)
+	}
+	assert.False(t, e.start(e.req(0)))
+	assert.Empty(t, e.driveCards(db.WatchmanCardCap))
+}
+
+// Failures older than a day still count toward the request's three tries.
+func TestStart_RetriesCountOverTheRequestsLifetime(t *testing.T) {
+	e := newStartEnv(t)
+	item := e.mergeItem(1)
+	old := e.now.Add(-48 * time.Hour)
+	for i := 0; i < 2; i++ {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(),
+			db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive, ItemID: item, StartedAt: old.Add(time.Duration(i) * time.Hour)},
+			MaxStartsPerDay, old)
+		e.must(err)
+		require.True(t, ok)
+	}
+	e.startErr = errors.New("boom")
+	e.start(e.req(item))
+	assert.Equal(t, 1, e.calls)
+	require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1, "the third failure writes the card")
+}
+
+// The daemon died after the third failed claim, before its card: the next
+// pass writes the card once and starts nothing.
+func TestStart_CrashBeforeFinalCardWritesItNextPass(t *testing.T) {
+	e := newStartEnv(t)
+	item := e.mergeItem(1)
+	for i := 0; i < MaxAttempts; i++ {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(),
+			db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive, ItemID: item, StartedAt: e.now.Add(-time.Hour)},
+			MaxStartsPerDay, e.now.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	assert.False(t, e.start(e.req(item)))
+	assert.Zero(t, e.calls)
+	require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
+	assert.Equal(t, "superseded", e.item(item).Outcome)
+	assert.False(t, e.start(e.req(item)))
+	assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1, "once")
+}
+
+// Two cap hits at once: one card, both requesters settled.
+func TestStart_ConcurrentCapHitsWriteOneCard(t *testing.T) {
+	e := newStartEnv(t)
+	e.fill(MaxStartsPerDay)
+	a, b := e.mergeItem(1), e.mergeItem(2)
+	var wg sync.WaitGroup
+	for _, id := range []int64{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			require.NoError(t, e.twin.parkCap(context.Background(), e.req(id), e.now))
+		}()
+	}
+	wg.Wait()
+	assert.Len(t, e.driveCards(db.WatchmanCardCap), 1)
+	assert.Equal(t, "superseded", e.item(a).Outcome)
+	assert.Equal(t, "superseded", e.item(b).Outcome)
 }
 
 func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
@@ -268,6 +388,9 @@ func TestStart_SuccessMarksTheStartMade(t *testing.T) {
 	e := newStartEnv(t)
 	require.True(t, e.start(e.req(0)))
 	var ok int
-	e.must(e.db.QueryRow(`SELECT ok FROM watchman_starts WHERE target_id = ?`, e.target).Scan(&ok))
+	var sid int64
+	e.must(e.db.QueryRow(`SELECT ok, session_id FROM watchman_starts WHERE target_id = ?`, e.target).Scan(&ok, &sid))
 	assert.Equal(t, 1, ok)
+	require.Len(t, e.started, 1)
+	assert.Equal(t, e.started[0], sid, "the session StartSession made is recorded")
 }

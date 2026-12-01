@@ -115,11 +115,11 @@ func newTwinEnv(t *testing.T) *twinEnv {
 			e.mu.Unlock()
 			return fn(ctx, text)
 		},
-		StartSession: func(_ context.Context, wb, target int64, brief string) error {
+		StartSession: func(_ context.Context, wb, target int64, brief string) (int64, error) {
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			e.started = append(e.started, startCall{wb, target, brief})
-			return nil
+			return 0, nil
 		},
 	})
 	return e
@@ -1077,14 +1077,14 @@ func TestTwin_HandoverStartRetriedAfterACrash(t *testing.T) {
 		return decision(HandoverContinue), nil
 	}
 	fail := true
-	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) error {
+	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) (int64, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.started = append(e.started, startCall{wb, target, brief})
 		if fail {
-			return errors.New("the process died before the start")
+			return 0, errors.New("the process died before the start")
 		}
-		return nil
+		return 0, nil
 	}
 	e.run()
 	it := e.item(itemID)
@@ -1212,11 +1212,11 @@ func continueEnv(t *testing.T, start func() error) (*twinEnv, int64) {
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
 		return decision(HandoverContinue), nil
 	}
-	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) error {
+	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) (int64, error) {
 		e.mu.Lock()
 		e.started = append(e.started, startCall{wb, target, brief})
 		e.mu.Unlock()
-		return start()
+		return 0, start()
 	}
 	return e, itemID
 }
@@ -1451,14 +1451,14 @@ func TestTwin_HandoverStartOfADeletingSessionViaTargetIsTakenBack(t *testing.T) 
 	_, err := e.db.Exec(`UPDATE watchman_arming SET ref_id = ? WHERE scope = 'target'`, dest) // B armed for the decision
 	e.must(err)
 	fail := true
-	e.twin.d.StartSession = func(context.Context, int64, int64, string) error {
+	e.twin.d.StartSession = func(context.Context, int64, int64, string) (int64, error) {
 		e.mu.Lock()
 		e.started = append(e.started, startCall{})
 		e.mu.Unlock()
 		if fail {
-			return errors.New("host busy")
+			return 0, errors.New("host busy")
 		}
-		return nil
+		return 0, nil
 	}
 	e.run()
 	if e.item(itemID).Error != pendingStart {

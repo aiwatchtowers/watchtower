@@ -470,7 +470,7 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		return
 	}
 	brief := handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary)
-	err = t.d.StartSession(ctx, it.WorkbenchID, it.TargetID, brief)
+	_, err = t.d.StartSession(ctx, it.WorkbenchID, it.TargetID, brief)
 	switch {
 	case err == nil:
 		t.setStartError(it.ID, startingMark, "")

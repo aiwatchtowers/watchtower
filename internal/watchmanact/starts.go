@@ -54,11 +54,9 @@ func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
 		return false, err
 	}
 	if t.d.LiveForTarget != nil {
-		id, live, err := t.d.LiveForTarget(ctx, r.TargetID)
-		if err != nil {
+		if _, live, err := t.d.LiveForTarget(ctx, r.TargetID, r.Replacing); err != nil {
 			return false, fmt.Errorf("watchman start on target %d: reading its live session: %w", r.TargetID, err)
-		}
-		if live && id != r.Replacing {
+		} else if live {
 			return false, nil
 		}
 	}
@@ -71,49 +69,40 @@ func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
 	if n >= MaxStartsPerDay {
 		return false, t.parkCap(ctx, r, now)
 	}
-	failed, last, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, since)
+	failed, last, lastID, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, since)
 	if err != nil {
 		return false, err
 	}
-	if failed >= MaxAttempts || (failed > 0 && now.Before(last.Add(StartRetryAfter))) {
+	if failed >= MaxAttempts {
+		// The final failure's card may be missing (the daemon died between the
+		// failed claim and the card): write it, once, without starting.
+		return false, t.giveUp(ctx, r, lastID, "no session started (the start was interrupted)", now)
+	}
+	if failed > 0 && now.Before(last.Add(StartRetryAfter)) {
 		return false, nil
 	}
 	return true, nil
 }
 
-// parkCap writes the target's cap card unless one was written in the last
-// day, and finishes the requesting item superseded in the same transaction.
-// The card's ref is ('start', -<newest start id>): the negative keeps it off
-// the start-failure card, which holds the failing start's own id.
+// parkCap settles a cap hit (db.ParkWatchmanCap): one cap card a day, the
+// requesting item superseded, nothing when the target was disarmed meanwhile.
 func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) error {
-	card := db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Category: db.WatchmanCardCap,
-		ParkReason: "the target keeps restarting — last cause: " + r.CapCause, ItemID: r.ItemID}
-	already, err := t.d.DB.WatchmanCapParkSince(r.TargetID, now.Add(-startWindow))
-	if err != nil {
-		return err
-	}
-	if already {
-		if r.ItemID == 0 {
-			return nil
-		}
-		_, err := t.d.DB.ParkWatchmanItemSuperseded(ctx, r.ItemID, now)
-		return err
-	}
-	latest, err := t.d.DB.LatestWatchmanStartID(r.TargetID)
-	if err != nil {
-		return err
-	}
-	card.RefID = -latest
-	return t.d.DB.ParkWatchmanStartCard(ctx, card, now)
+	return t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, ItemID: r.ItemID,
+		ParkReason: "the target keeps restarting — last cause: " + r.CapCause}, now.Add(-startWindow), now)
 }
 
 // startForTarget makes one automatic start on r.TargetID through StartSession
-// when canStart allows it. The start is claimed first (atomically against the
-// daily cap), so a crash between the claim and the start still counts; a
-// failed start stays counted and, on the MaxAttempts-th failure for the same
-// (target, cause, item), ends in one card — or, with r.FailPark, in the
-// requesting item parked. started is false when nothing was started; err only
-// for a start that failed short of that final card or for a read that failed.
+// when canStart allows it. The start is claimed first, atomically against the
+// daily cap and the target's arming, so a crash between the claim and the
+// start still counts; a failed start stays counted and, on the
+// MaxAttempts-th failure for the same (target, cause, item), ends in one
+// card — or, with r.FailPark, in the requesting item parked. started is false
+// when nothing was started; err only for a start that failed short of that
+// final card or for a read that failed.
+//
+// The card writer finishes the requesting item without a lease check: a
+// caller whose own finish of that item then reports a stale lease treats it
+// as already finished.
 func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, err error) {
 	if _, busy := t.targetStarts.LoadOrStore(r.TargetID, true); busy {
 		return false, nil // a start for this target is under way in this process
@@ -123,19 +112,22 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 		return false, err
 	}
 	now := t.d.Clock()
-	id, ok, err := t.d.DB.ClaimWatchmanStart(ctx, db.WatchmanStart{TargetID: r.TargetID, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now},
+	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now},
 		MaxStartsPerDay, now.Add(-startWindow))
 	if err != nil {
 		return false, err
 	}
-	if !ok { // another writer took the last slot since canStart
+	switch res {
+	case db.WatchmanClaimDisarmed: // taken back since canStart: nothing starts, no card
+		return false, nil
+	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
 		return false, t.parkCap(ctx, r, now)
 	}
-	if err := t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief); err != nil {
+	sid, err := t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)
+	if err != nil {
 		return false, t.startFailed(ctx, r, id, err)
 	}
-	// StartSession reports no session id: the row is marked made, session 0.
-	if err := t.d.DB.MarkWatchmanStartOK(id, 0); err != nil {
+	if err := t.d.DB.MarkWatchmanStartOK(id, sid); err != nil {
 		return true, fmt.Errorf("watchman start on target %d made, marking it: %w", r.TargetID, err)
 	}
 	return true, nil
@@ -145,18 +137,24 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 // remain, the final card (or the item's park) on the MaxAttempts-th.
 func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr error) error {
 	now := t.d.Clock()
-	failed, _, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, now.Add(-startWindow))
+	failed, _, _, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, now.Add(-startWindow))
 	if err != nil {
 		return fmt.Errorf("watchman start on target %d failed (%v): %w", r.TargetID, startErr, err)
 	}
 	if failed < MaxAttempts {
 		return fmt.Errorf("watchman start on target %d failed (try %d of %d): %w", r.TargetID, failed, MaxAttempts, startErr)
 	}
-	text := watchman.Clip(startErr.Error(), errorTextLimit)
+	return t.giveUp(ctx, r, id, watchman.Clip(startErr.Error(), errorTextLimit), now)
+}
+
+// giveUp ends a request whose starts are spent: with r.FailPark and an item,
+// the item parked; else the start-failure card on the failing start lastID.
+// Idempotent: the card has one row per start, a done item is left alone.
+func (t *Twin) giveUp(ctx context.Context, r StartReq, lastID int64, text string, now time.Time) error {
 	if r.FailPark != "" && r.ItemID != 0 {
 		_, err := t.d.DB.ParkWatchmanItemOpen(ctx, r.ItemID, r.FailPark+" (the session did not start: "+text+")", now)
 		return err
 	}
-	return t.d.DB.ParkWatchmanStartCard(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RefID: id,
+	return t.d.DB.ParkWatchmanStartCard(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RefID: lastID,
 		Category: db.WatchmanCardStartFailed, ParkReason: startFailedPrefix + text, ItemID: r.ItemID}, now)
 }

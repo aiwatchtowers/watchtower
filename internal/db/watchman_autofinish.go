@@ -161,37 +161,67 @@ type WatchmanStart struct {
 // false. A StartedAt before `since` (a zero one included) is an error: the count would never see the row.
 // The returned id goes to MarkWatchmanStartOK once a session exists.
 func (db *DB) ClaimWatchmanStart(ctx context.Context, s WatchmanStart, limit int, since time.Time) (id int64, ok bool, err error) {
+	id, res, err := db.claimWatchmanStart(ctx, s, limit, since, false)
+	return id, res == WatchmanClaimMade, err
+}
+
+// WatchmanClaim is how a claim of a start ended.
+type WatchmanClaim int
+
+const (
+	WatchmanClaimMade     WatchmanClaim = iota // a row was written
+	WatchmanClaimCapped                        // the daily cap is reached
+	WatchmanClaimDisarmed                      // the target (and its ancestors) is no longer armed
+)
+
+// ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's arming
+// re-read inside the same write transaction: an owner's Take back since the
+// caller's own check is WatchmanClaimDisarmed, never a claim or a cap.
+func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
+	return db.claimWatchmanStart(ctx, s, limit, since, true)
+}
+
+func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int, since time.Time, requireArmed bool) (id int64, res WatchmanClaim, err error) {
 	if s.StartedAt.IsZero() {
-		return 0, false, fmt.Errorf("claiming a watchman start on target %d: StartedAt is zero", s.TargetID)
+		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: StartedAt is zero", s.TargetID)
 	}
 	if s.StartedAt.Before(since) {
-		return 0, false, fmt.Errorf("claiming a watchman start on target %d: StartedAt %s is before the window %s", s.TargetID, wmTime(s.StartedAt), wmTime(since))
+		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: StartedAt %s is before the window %s", s.TargetID, wmTime(s.StartedAt), wmTime(since))
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if requireArmed {
+		armed, err := watchmanTargetArmedTx(ctx, tx, s.TargetID)
+		if err != nil {
+			return 0, WatchmanClaimCapped, err
+		}
+		if !armed {
+			return 0, WatchmanClaimDisarmed, nil
+		}
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_starts WHERE target_id = ? AND started_at >= ?`,
 		s.TargetID, wmTime(since)).Scan(&n); err != nil {
-		return 0, false, fmt.Errorf("counting watchman starts on target %d: %w", s.TargetID, err)
+		return 0, WatchmanClaimCapped, fmt.Errorf("counting watchman starts on target %d: %w", s.TargetID, err)
 	}
 	if n >= limit {
-		return 0, false, nil
+		return 0, WatchmanClaimCapped, nil
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at) VALUES (?, ?, ?, ?)`,
+	r, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at) VALUES (?, ?, ?, ?)`,
 		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt))
 	if err != nil {
-		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
-	if id, err = res.LastInsertId(); err != nil {
-		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+	if id, err = r.LastInsertId(); err != nil {
+		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, false, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
+		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
-	return id, true, nil
+	return id, WatchmanClaimMade, nil
 }
 
 // MarkWatchmanStartOK records the session a claimed start made.
