@@ -93,7 +93,7 @@ package final class AutomationsViewModel {
     @ObservationIgnored package var discardEditorDraft: @MainActor (Int64) -> Void = { _ in }
     /// Routes a just-saved automation into an Inbox folder (`inbox folders
     /// route`, through the Inbox menu's model at its read revision); nil when
-    /// it landed, else the reason. **+ New Artifact…** from a folder sets the
+    /// it landed, else the reason. **+ New Automation** from a folder sets the
     /// folder; the save sets the route.
     @ObservationIgnored package var routeSavedAutomation: @MainActor (
         _ automationID: Int64, _ destination: InboxFoldersCLI.RouteDestination, _ reread: Bool
@@ -101,7 +101,7 @@ package final class AutomationsViewModel {
     /// The Inbox menu's tree as last read (nil before its first read):
     /// the editor resolves its chat's folder suggestion against it.
     @ObservationIgnored package var inboxFolderTree: @MainActor () -> InboxFolderTree? = { nil }
-    /// The folder each new draft started from **+ New Artifact…** goes to on
+    /// The folder each new draft started from **+ New Automation** goes to on
     /// save, by the draft's context id (`showEditor` takes it from the New flow).
     /// v1 limit: memory only — a draft saved after an app restart is filed
     /// with no route (and no failure line).
@@ -110,7 +110,7 @@ package final class AutomationsViewModel {
     /// Changed row's folder line), by context id: `draftSaved` routes it,
     /// in place of the New flow's.
     @ObservationIgnored private var pressRoutes: [String: InboxNewArtifactRoute] = [:]
-    /// The folder a template's install from **+ New Artifact…** goes to, by
+    /// The folder a template's install from **+ New Automation** goes to, by
     /// `AutomationTemplatePanels.key` (`showTemplate` takes it from the New flow).
     package private(set) var templateRoutes: [String: InboxNewArtifactRoute] = [:]
     /// A save landed but its route did not, by automation id: "Saved. The
@@ -547,7 +547,7 @@ package final class AutomationsViewModel {
     /// and let go of, its conversation becomes the automation's editor chat
     /// (ask #528). The selection is the caller's: this never empties the
     /// panel; `opened` (the caller opening the saved card) runs once the
-    /// draft is gone and its chat moved. A **+ New Artifact…** draft's route
+    /// draft is gone and its chat moved. A **+ New Automation** draft's route
     /// is sent last, so it never holds the save up.
     package func draftSaved(
         contextID: String, conversationID: Int64, automationID: Int64, opened: @MainActor () -> Void = {}
@@ -581,7 +581,7 @@ package final class AutomationsViewModel {
     /// last line): the chat's newest suggestion, resolved against the Inbox
     /// menu (nothing before the menu's first read: a root-only tree would
     /// call an existing folder "New folder"), else the folder a new
-    /// draft's **+ New Artifact…** started from; nil for none. For a saved
+    /// draft's **+ New Automation** started from; nil for none. For a saved
     /// automation (`automationID`) a suggestion an earlier save carried out
     /// (`suggestionKey` spent) counts no more — the owner may have moved it
     /// since — and none is shown for the folder it is already routed to,

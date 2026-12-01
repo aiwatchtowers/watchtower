@@ -503,7 +503,7 @@ struct AutomationEditorPanel: View {
     }
 
     /// The Inbox folder the save puts the cards in: the chat's newest
-    /// suggestion, else a new draft's **+ New Artifact…** folder.
+    /// suggestion, else a new draft's **+ New Automation** folder.
     private var placement: InboxNewArtifactRoute? {
         let entry = chat?.draft.entry
         return vm.editorPlacement(suggestion: entry?.folder, draftContextID: newDraftContextID,
