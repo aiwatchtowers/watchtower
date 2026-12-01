@@ -566,25 +566,29 @@ func rollbackNewJiraAccount(cfg *config.Config, database *db.DB, accountID int64
 	_ = database.SetJiraAccountRemoved(accountID)
 }
 
-// jiraConnectOwner is recordJiraOwner; a var so connect tests make no /myself call.
-var jiraConnectOwner = recordJiraOwner
-
-// grantMyself answers /myself with a grant's access token in memory: a
-// connect asks before its locked write and never through the token store,
-// whose client could refresh and save a token first (#2521).
-type grantMyself struct{ accessToken, cloudID string }
-
-func (g grantMyself) GetMyself(ctx context.Context) (jira.Myself, error) {
-	return jiraFetchMyself(ctx, g.accessToken, g.cloudID)
+// jiraConnectIdentity is a connect's /myself, asked with the grant's access
+// token in memory — never through the token store, whose client could
+// refresh and save a token before the locked write (#2521). Best effort: a
+// failure (a scope, a flaky network) warns on w and reports false; the
+// identity is retried on the next daemon start (wireJiraSyncers' lazy
+// fill). A var so connect tests make no /myself call.
+var jiraConnectIdentity = func(ctx context.Context, w io.Writer, accessToken, cloudID string) (jira.Myself, bool) {
+	me, err := jiraFetchMyself(ctx, accessToken, cloudID)
+	if err != nil {
+		fmt.Fprintf(w, "warning: could not read your Jira identity (/myself): %v; it will be retried on the next sync\n", err)
+		return jira.Myself{}, false
+	}
+	return me, true
 }
 
 // connectJiraAccount finishes an OAuth flow for accountID on the chosen
-// site: records the connecting person (/myself from the grant in memory,
-// best effort), then in one token-lock hold (lockedLogin) records the site
-// on the row, saves the client record and the token, and marks the account
-// ok — a purge since since, the caller's first purge check ("" for none),
-// refuses it and the saved files go. On any failure for a newly created row
-// the account is rolled back (rollbackNewJiraAccount).
+// site: asks /myself with the grant in memory (best effort), then in one
+// token-lock hold (lockedLogin) records the site on the row, saves the
+// client record and the token, and marks the account ok — a purge since
+// since, the caller's first purge check ("" for none), refuses it and the
+// saved files go — and only then records the connecting person, so a
+// refused connect leaves the old owner. On any failure for a newly created
+// row the account is rolled back (rollbackNewJiraAccount).
 func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, jiraCfg jira.JiraOAuthConfig, recordClient bool, token *jira.OAuthToken, site jira.CloudResource, isNewRow bool, since string) (jira.CloudResource, error) {
 	rollback := func() {
 		if isNewRow {
@@ -597,10 +601,7 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		rollback()
 		return jira.CloudResource{}, err
 	}
-	// Best effort: a /myself failure (e.g. a scope or a flaky network) must
-	// never fail the connect itself — recordJiraOwner warns and the identity
-	// is retried on the next daemon start (wireJiraSyncers' lazy fill).
-	jiraConnectOwner(cmd.Context(), cmd.ErrOrStderr(), database, accountID, grantMyself{token.AccessToken, site.ID})
+	me, haveMe := jiraConnectIdentity(cmd.Context(), cmd.ErrOrStderr(), token.AccessToken, site.ID)
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), accountID)
 	// Under the token lock, so a daemon refresh of the previous grant that is
 	// in flight cannot write it back over this new one. A tied account's
@@ -622,6 +623,11 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", accountID, checkedAt, save, drop); err != nil {
 		rollback()
 		return jira.CloudResource{}, err
+	}
+	if haveMe {
+		if err := database.SetJiraAccountOwner(accountID, me.AccountID, me.EmailAddress, me.DisplayName); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not save your Jira identity (/myself): %v; it will be retried on the next sync\n", err)
+		}
 	}
 	return site, nil
 }

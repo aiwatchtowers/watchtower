@@ -469,7 +469,7 @@ func (s *slackConnectServer) chainCallback(ev slackconnect.Event, done chan slac
 	var r slackChainResult
 	switch res.Outcome {
 	case slackconnect.OutcomeConnected:
-		_, _, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, s.logger.Writer())
+		_, _, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, res.Opened, s.logger.Writer())
 		ev.Reply <- err
 		if err != nil {
 			s.logger.Printf("storing the Slack connection of chain flow %s: %v", ev.Flow, err)

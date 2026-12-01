@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -207,6 +208,9 @@ func openPurge(t *testing.T, database *db.DB, source string, id int64) db.Accoun
 // daemon would.
 func startAndFinishPurge(t *testing.T, database *db.DB, workspaceDir, source string, id int64) {
 	t.Helper()
+	// Access last proven long before: the purge deletes, never keeps.
+	_, err := database.Exec(`UPDATE `+source+`_accounts SET access_ok_at = '2025-01-01T00:00:00Z' WHERE id = ?`, id)
+	require.NoError(t, err)
 	startRunningPurge(t, database, source, id)
 	done, err := purge.Run(context.Background(), database, workspaceDir, openPurge(t, database, source, id),
 		purge.Rules(true, func(string) bool { return true }), time.Hour)
@@ -374,9 +378,9 @@ func TestJiraLoginPurgeRunsToDoneAfterCheck_RefusedAndFilesDropped(t *testing.T)
 	database := db.OpenTestDB(t)
 	id, err := database.CreateJiraAccount(db.JiraAccount{})
 	require.NoError(t, err)
-	orig := jiraConnectOwner
-	jiraConnectOwner = func(context.Context, io.Writer, *db.DB, int64, myselfGetter) {}
-	t.Cleanup(func() { jiraConnectOwner = orig })
+	orig := jiraConnectIdentity
+	jiraConnectIdentity = func(context.Context, io.Writer, string, string) (jira.Myself, bool) { return jira.Myself{}, false }
+	t.Cleanup(func() { jiraConnectIdentity = orig })
 	onLoginPurgeCheck(t, "jira", id, 1, func() { startAndFinishPurge(t, database, cfg.WorkspaceDir(), "jira", id) })
 
 	cmd := &cobra.Command{}
@@ -554,7 +558,7 @@ func TestJiraAPITokenStaleAfterNewerRevival_RefusedNewerTokenKept(t *testing.T) 
 	onLoginPurgeCheckAt(t, "jira", a.ID, 1, func(string) string {
 		startAndFinishPurge(t, h.database, h.cfg.WorkspaceDir(), "jira", a.ID)
 		backdatePurge(t, h.database, "jira", a.ID)
-		cmd, out := newTokenCmd(t, jiraLoginCmd, map[string]string{"api-token-stdin": "true"}, newer)
+		cmd, out := newTokenCmd(t, jiraLoginCmd, map[string]string{"api-token-stdin": "true", "email": "person@example.com"}, newer)
 		require.NoError(t, runJiraLogin(cmd, nil), out.String())
 		return earlierCheck
 	})
@@ -604,9 +608,8 @@ func TestConnectJiraAccount_IdentityFromGrantBeforeSave(t *testing.T) {
 	database := db.OpenTestDB(t)
 	id, err := database.CreateJiraAccount(db.JiraAccount{})
 	require.NoError(t, err)
-	origOwner, origMyself := jiraConnectOwner, jiraFetchMyself
-	t.Cleanup(func() { jiraConnectOwner, jiraFetchMyself = origOwner, origMyself })
-	jiraConnectOwner = recordJiraOwner
+	origMyself := jiraFetchMyself
+	t.Cleanup(func() { jiraFetchMyself = origMyself })
 	var askedWith string
 	jiraFetchMyself = func(_ context.Context, token, _ string) (jira.Myself, error) {
 		askedWith = token
@@ -624,6 +627,59 @@ func TestConnectJiraAccount_IdentityFromGrantBeforeSave(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "557058:bbbb", acct.OwnerAccountID)
 	assert.Equal(t, "ok", acct.Status)
+}
+
+// A Jira connect refused by a purge that starts after its check, under the
+// token lock, leaves the row's old owner: the owner is written only after
+// the ok (#2521).
+func TestConnectJiraAccount_RefusedKeepsOldOwner(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{ActiveWorkspace: "test"}
+	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
+	database := db.OpenTestDB(t)
+	id, err := database.CreateJiraAccount(db.JiraAccount{})
+	require.NoError(t, err)
+	require.NoError(t, database.SetJiraAccountOwner(id, "557058:old", "old@example.com", "Old"))
+	orig := jiraFetchMyself
+	t.Cleanup(func() { jiraFetchMyself = orig })
+	jiraFetchMyself = func(context.Context, string, string) (jira.Myself, error) {
+		return jira.Myself{AccountID: "557058:new", EmailAddress: "new@example.com"}, nil
+	}
+	onLoginPurgeCheck(t, "jira", id, 2, func() { startRunningPurge(t, database, "jira", id) })
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	_, err = connectJiraAccount(cmd, cfg, database, id, jira.JiraOAuthConfig{}, false, &jira.OAuthToken{AccessToken: "new"},
+		jira.CloudResource{ID: "c1", URL: "https://acme.example.com", Name: "acme"}, false, "")
+	require.ErrorIs(t, err, errLoginDuringPurge)
+	acct, err := database.GetJiraAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, "557058:old", acct.OwnerAccountID, "the old owner stays")
+	assert.False(t, jira.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
+}
+
+// The PKCE connect (Re-login, a connect link or code, the company chain):
+// a purge that starts and finishes while the consent is open — after the
+// flow's sign-in opened — refuses the account write; nothing is written.
+func TestWriteConnectedAccount_PurgeDoneSinceSignInOpenedRefused(t *testing.T) {
+	env := newConnectEnv(t)
+	id := env.seedAccount(t, connTeam, connRetiredID)
+	stubSlackIdentity(t, connUser, connTeam)
+	opened := time.Date(2025, 12, 31, 23, 59, 59, 0, time.UTC)
+	startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+	backdatePurge(t, env.db, "slack", id)
+	tgt := connTarget(connNewID)
+	tgt.AccountID = id
+
+	_, _, err := writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), opened, io.Discard)
+	require.ErrorIs(t, err, errLoginDuringPurge)
+	assert.False(t, env.store(id).Exists(), "nothing written after the purge's delete")
+	assert.Equal(t, "purged", env.account(t, id).Status)
+
+	// A sign-in opened after that purge is a Re-login after it: written.
+	_, _, err = writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), time.Now(), io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", env.account(t, id).Status)
 }
 
 // Google has no token lock: a refused login deletes the token file only
@@ -695,4 +751,27 @@ func TestGoogleGrantRowLookupCancelled_IsCancelledResult(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &res), out.String())
 		assert.Equal(t, checkCancelled, res.Result)
 	})
+}
+
+// `google add --client-id … --json` listens for SIGTERM itself (the
+// Desktop's stop): a real signal during the Calendar-only row lookup ends as
+// the cancelled result line, not a killed process or a raw error.
+func TestGoogleAddClientIDJSON_SIGTERMIsCancelledResult(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	policytest.Set(t, nil)
+	row, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), row).Save(&calendar.OAuthToken{AccessToken: "a", RefreshToken: "r"}))
+	orig := googleAccountLogin
+	t.Cleanup(func() { googleAccountLogin = orig })
+	googleAccountLogin = func(ctx context.Context, _ calendar.GoogleOAuthConfig, _ string) (string, error) {
+		require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+
+	res, err := ownGoogleJSONResult(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, checkCancelled, res.Result)
 }

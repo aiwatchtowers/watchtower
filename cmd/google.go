@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/calendar"
@@ -277,6 +280,12 @@ func runGoogleAdd(cmd *cobra.Command, _ []string) error {
 // (ok, the account and its address); any other failure stays an error.
 func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB, g *companybundle.Google, label string, accountID int64, wantCalendar, wantGmail bool) error {
 	asJSON, _ := cmd.Flags().GetBool("json")
+	// The Desktop's page stops this by terminating the process: as in
+	// `company check`, the sign-in and the row lookup end as a cancel (the
+	// cancelled result line under --json), and nothing is stored.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cmd.SetContext(ctx)
 	grant, err := googleCompanyConsent(cmd, g, wantCalendar, wantGmail)
 	if err != nil {
 		if asJSON {

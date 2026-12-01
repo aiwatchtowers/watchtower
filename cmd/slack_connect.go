@@ -163,7 +163,7 @@ func slackConnectReason(err error) string {
 // insert, an existing one right after its grant is written (a crash between
 // the two leaves the row on the company's client, untied, and the next
 // chain run ties it).
-func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db.DB, t slackconnect.Target, g slackconnect.Grant, warn io.Writer) (accountID int64, reboundFrom string, err error) {
+func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db.DB, t slackconnect.Target, g slackconnect.Grant, opened time.Time, warn io.Writer) (accountID int64, reboundFrom string, err error) {
 	if err := sourceRefusal("slack"); err != nil {
 		return 0, "", err
 	}
@@ -175,10 +175,16 @@ func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db
 	if err != nil {
 		return 0, "", err
 	}
-	var since string // this login's first purge check of the row
+	// The flow's first purge check is its sign-in's opening: a purge that
+	// started since — even one that ran to its end while the consent was
+	// open — refuses the write (PURGE-02, #2521). Zero: none before this.
+	var since string
+	if !opened.IsZero() {
+		since = opened.UTC().Format(time.RFC3339)
+	}
 	if id != 0 {
 		// Early, before the network; checked again under the lock.
-		if since, err = refuseSlackConnectDuringPurge(database, id, ""); err != nil {
+		if since, err = refuseSlackConnectDuringPurge(database, id, since); err != nil {
 			return 0, "", err
 		}
 	}
@@ -199,7 +205,7 @@ func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db
 			return writeNewSlackAccount(ctx, cfg, database, identity, g, t.CompanySlug, warn)
 		}
 		// Early for the hidden row too; checked again under the lock.
-		if since, err = refuseSlackConnectDuringPurge(database, id, ""); err != nil {
+		if since, err = refuseSlackConnectDuringPurge(database, id, since); err != nil {
 			return 0, "", err
 		}
 	}
@@ -600,7 +606,7 @@ func waitSlackConnectOnce(ctx context.Context, cfg *config.Config, database *db.
 			if res.Outcome != slackconnect.OutcomeConnected {
 				return 0, res, "", &slackConnectFailure{reason: string(res.Outcome), msg: res.Message}
 			}
-			accountID, rebound, err := writeConnectedAccount(ctx, cfg, database, ev.Target, res.Grant, warn)
+			accountID, rebound, err := writeConnectedAccount(ctx, cfg, database, ev.Target, res.Grant, res.Opened, warn)
 			ev.Reply <- err
 			if err != nil {
 				return 0, res, "", err
