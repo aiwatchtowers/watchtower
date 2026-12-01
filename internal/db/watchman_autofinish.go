@@ -277,8 +277,15 @@ const watchmanLeafSQL = `NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id =
 // switch) and that live in the session's folder (a leaf with no folder and a
 // session with none are both the home folder: two repos may share a name).
 func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch string) ([]Target, error) {
+	// One read-only transaction: a home-folder change between the reads must
+	// not pair a session with another repo's leaves.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("reading the leaves of session %d: %w", sessionID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	var bound, project, folder sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
+	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
 		Scan(&bound, &project, &folder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -291,14 +298,16 @@ func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch
 	}
 	// NULL is the home folder on both sides: a CLI-started session carries the
 	// home folder's real id, a target with no folder stores NULL.
-	home, err := db.HomeFolderID(ctx, project.Int64)
-	if err != nil && !errors.Is(err, ErrWorkbenchNotFound) {
+	var home int64
+	if f, err := homeFolderOn(ctx, tx, project.Int64); err == nil {
+		home = f.ID
+	} else if !errors.Is(err, ErrWorkbenchNotFound) {
 		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", project.Int64, err)
 	}
 	if !folder.Valid {
 		folder = sql.NullInt64{Int64: home, Valid: true}
 	}
-	rows, err := db.QueryContext(ctx, ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
+	rows, err := tx.QueryContext(ctx, ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
 		AND `+watchmanLeafSQL+`
 		AND (id = ?1 OR (status IN ('in_progress','in_review') AND ?3 != '' AND `+trimmedBranch+` = ?3
 			AND COALESCE(workbench_folder_id, ?5) = ?4))
