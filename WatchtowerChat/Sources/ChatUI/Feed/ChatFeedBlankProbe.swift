@@ -52,6 +52,9 @@ struct ChatFeedBlankProbe: ViewModifier {
         var messageCount = 0
         /// The trigger of the last check while the feed stayed on screen; nil after it left.
         var lastTrigger: Trigger?
+        /// The event of that trigger (an empty feed is not checked, so a switch to a conversation still loading
+        /// passes its event on to the check its messages bring).
+        var lastEvent = Event.appear
     }
 
     static let delay: Duration = .milliseconds(1500)
@@ -81,19 +84,21 @@ struct ChatFeedBlankProbe: ViewModifier {
             .onAppActivation { activations += 1 }
             .onDisappear { box.lastTrigger = nil }
             .task(id: trigger) {
-                let event = Self.event(from: box.lastTrigger, to: trigger)
+                let event = Self.event(from: box.lastTrigger, lastEvent: box.lastEvent, to: trigger)
                 box.lastTrigger = trigger
+                box.lastEvent = event
                 try? await Task.sleep(for: hooks?.delay ?? Self.delay)
                 guard !Task.isCancelled else { return }
                 check(event)
             }
     }
 
-    static func event(from last: Trigger?, to trigger: Trigger) -> Event {
+    static func event(from last: Trigger?, lastEvent: Event = .appear, to trigger: Trigger) -> Event {
         guard let last else { return .appear }
         if last.activations != trigger.activations { return .active }
-        // A plain feed's key is its first message id, which only exists once messages arrive.
-        if !last.hasMessages, trigger.hasMessages { return .loaded }
+        // An empty feed was never checked: its messages arriving carry the event that left it empty (a feed whose
+        // key is its first message id only gets one once messages arrive).
+        if !last.hasMessages, trigger.hasMessages { return lastEvent == .appear ? .loaded : lastEvent }
         // A plain feed also lands here when "Load earlier" prepends; only the label is off (the reader is scrolling).
         return last.conversation != trigger.conversation ? .switched : .loaded
     }

@@ -169,7 +169,7 @@ public struct ChatFeedView: View {
             }
         }
         .modifier(ChatFeedBlankProbe(
-            conversation: context.follow.map(\.conversationID) ?? context.conversationID ?? messages.first?.id,
+            conversation: context.follow?.conversationID ?? context.conversationID ?? messages.first?.id,
             messageCount: messages.count,
             follows: context.follow != nil, anchorsBottom: context.follow?.anchorsBottom ?? true,
             compact: context.compact

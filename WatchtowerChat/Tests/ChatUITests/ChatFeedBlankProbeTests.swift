@@ -45,6 +45,12 @@ final class ChatFeedBlankProbeTests: XCTestCase {
                                                                         activations: 0)), .switched)
         XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: Trigger(conversation: 7, hasMessages: true,
                                                                         activations: 1)), .active)
+        // A switch to a conversation still loading: its messages arriving are still the switch.
+        let emptyB = Trigger(conversation: 8, hasMessages: false, activations: 0)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: emptyB), .switched)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: emptyB, lastEvent: .switched,
+                                                to: Trigger(conversation: 8, hasMessages: true, activations: 0)),
+                       .switched)
     }
 
     func testTheLineNamesWhereTheItemsSit() {
@@ -146,6 +152,20 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
                 XCTAssertFalse(report.isBlank, report.line)
             }
         }
+    }
+
+    func testASwitchToAConversationStillLoadingIsASwitch() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(20)
+        let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
+        drain(view) { reports.count == 1 }
+        feed.conversationID = 8
+        feed.messages = []
+        drain(view, passes: 20)
+        feed.messages = Self.messages(20, from: 500)
+        drain(view) { reports.count == 2 }
+        XCTAssertEqual(reports.map(\.event), [.appear, .switched])
     }
 
     func testMessagesThatArriveAfterOpeningAreChecked() {
