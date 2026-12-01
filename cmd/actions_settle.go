@@ -122,14 +122,18 @@ func runActionsSettleDraft(cmd *cobra.Command, args []string) error {
 	if row.Status != "pending" {
 		out.Reason = "it was already " + row.Status
 	} else {
-		result, reason, err := settleDraftResultFor(database, row, actionsSettleFlagAutomation, actionsSettleFlagContentHash)
+		result, path, reason, err := settleDraftResultFor(database, row, actionsSettleFlagAutomation,
+			actionsSettleFlagContentHash)
 		switch {
 		case err != nil:
 			return err
 		case reason != "":
 			out.Reason = reason
 		default:
-			if out.Settled, err = database.SettleSaveAutomationFromDraft(id, result); err != nil {
+			// The checks above are repeated inside the UPDATE: a decision, a
+			// save or a removal landing in between is never credited.
+			if out.Settled, err = database.SettleSaveAutomationFromDraft(id, actionsSettleFlagAutomation, path,
+				actionsSettleFlagContentHash, result); err != nil {
 				return err
 			}
 		}
@@ -142,6 +146,9 @@ func runActionsSettleDraft(cmd *cobra.Command, args []string) error {
 	}
 	if !out.Settled && out.Reason == "" {
 		out.Reason = "it was already " + row.Status
+		if row.Status == "pending" {
+			out.Reason = settleRevisionChanged
+		}
 	}
 	out.Status, out.Action = row.Status, toActionJSON(*row)
 	w := cmd.OutOrStdout()
@@ -156,28 +163,37 @@ func runActionsSettleDraft(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// Why a pending proposal is left as it is.
+const (
+	settleRevisionChanged = "the automation's file changed again after the save"
+	settleRemoved         = "the automation was removed"
+)
+
 // settleDraftResultFor is the result_json of row settled by automation
-// automationID's save of the bytes hashing contentHash. An error when that
-// automation is not the file the proposal saves; a reason (nothing
-// settled) when it is no longer indexed at those bytes — a later save or
-// rescan is never credited to the draft.
-func settleDraftResultFor(database *db.DB, row *db.AgentAction, automationID int64, contentHash string) (result, reason string, err error) {
+// automationID's save of the bytes hashing contentHash, and the proposal's
+// path. An error when that automation is not the file the proposal saves; a
+// reason (nothing settled) when it was removed or is no longer indexed at
+// those bytes — a later save or rescan is never credited to the draft.
+func settleDraftResultFor(database *db.DB, row *db.AgentAction, automationID int64, contentHash string) (result, path, reason string, err error) {
 	var pinned struct {
 		Path       string `json:"path"`
 		RecipeText string `json:"recipe_text"`
 	}
 	if err := json.Unmarshal([]byte(row.ArgsJSON), &pinned); err != nil {
-		return "", "", fmt.Errorf("action #%d: stored args: %w", row.ID, err)
+		return "", "", "", fmt.Errorf("action #%d: stored args: %w", row.ID, err)
 	}
 	a, err := database.GetAutomation(automationID)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if pinned.Path == "" || a.Path != pinned.Path {
-		return "", "", fmt.Errorf("automation #%d is not the recipe action #%d saves (%s)", automationID, row.ID, pinned.Path)
+		return "", "", "", fmt.Errorf("automation #%d is not the recipe action #%d saves (%s)", automationID, row.ID, pinned.Path)
+	}
+	if a.RemovedAt != nil {
+		return "", "", settleRemoved, nil
 	}
 	if a.ContentHash != contentHash {
-		return "", "the automation's file changed again after the save", nil
+		return "", "", settleRevisionChanged, nil
 	}
 	out := settleDraftResult{
 		AutomationID: a.ID, Path: a.Path, ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash,
@@ -189,7 +205,7 @@ func settleDraftResultFor(database *db.DB, row *db.AgentAction, automationID int
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return string(data), "", nil
+	return string(data), a.Path, "", nil
 }

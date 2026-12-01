@@ -3,7 +3,7 @@ import XCTest
 
 /// A CLI double answering by subcommand (`args[1]`) and recording every call.
 private final class ProposalDraftRunner: CLIRunnerProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable ([String]) throws -> Data
+    typealias Handler = @Sendable ([String]) async throws -> Data
 
     private let lock = NSLock()
     private var handlers: [String: Handler] = [:]
@@ -23,7 +23,7 @@ private final class ProposalDraftRunner: CLIRunnerProtocol, @unchecked Sendable 
             log.append(args)
             return handlers[sub]
         }
-        return try handler?(args) ?? Data()
+        return try await handler?(args) ?? Data()
     }
 
     func run(args: [String], stdin _: Data) async throws -> Data {
@@ -32,17 +32,44 @@ private final class ProposalDraftRunner: CLIRunnerProtocol, @unchecked Sendable 
 }
 
 /// The recipe files as the editor reads them before a proposal's save: a
-/// content hash per path, none for a missing file.
+/// state per path (absent when unset), and whether each read ran on the
+/// main thread.
 private final class FakeRecipeFiles: @unchecked Sendable {
     private let lock = NSLock()
-    private var hashes: [String: String] = [:]
+    private var states: [String: SaveProposalLink.FileState] = [:]
+    private var reads: [Bool] = []
 
-    subscript(path: String) -> String? {
-        get { lock.withLock { hashes[path] } }
-        set { lock.withLock { hashes[path] = newValue } }
+    subscript(path: String) -> SaveProposalLink.FileState? {
+        get { lock.withLock { states[path] } }
+        set { lock.withLock { states[path] = newValue } }
     }
 
-    func hash(_ path: String) -> String? { self[path] }
+    /// Whether each read so far ran on the main thread.
+    var readsOnMain: [Bool] { lock.withLock { reads } }
+
+    func state(_ path: String) -> SaveProposalLink.FileState {
+        lock.withLock {
+            reads.append(Thread.isMainThread)
+            return states[path] ?? .absent
+        }
+    }
+}
+
+/// A one-shot event a test awaits and a fake opens, with no clock or spin.
+private actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
 }
 
 /// Open Draft on a `save_automation` proposal (owner decision, ask #1985):
@@ -69,7 +96,7 @@ final class AutomationProposalDraftTests: XCTestCase {
         try await super.setUp()
         runner = ProposalDraftRunner()
         files = FakeRecipeFiles()
-        files[Self.editPath] = "c-proposed"
+        files[Self.editPath] = .regular(contentHash: "c-proposed")
         runner.on("validate") { _ in try AutomationEditFixtures.validateJSON(approval: "h2") }
         runner.on("save") { args in
             let path = Self.flag("--path", in: args) ?? ""
@@ -83,7 +110,7 @@ final class AutomationProposalDraftTests: XCTestCase {
         let sleep: (Duration) async -> Void = { _ in try? await Task.sleep(for: .seconds(3600)) }
         let files = self.files ?? FakeRecipeFiles()
         return AutomationEditorCenter(cli: AutomationsCLI(runner: runner), grants: { _ in [] },
-                                      refresh: { _ in }, sleep: sleep, fileContentHash: files.hash)
+                                      refresh: { _ in }, sleep: sleep, fileState: files.state)
     }
 
     /// Automation 7 (its file loaded with `loadedHash`) opened from `link`,
@@ -140,7 +167,7 @@ final class AutomationProposalDraftTests: XCTestCase {
     func testRecipeChangedSinceTheProposalIsRefusedBeforeTheDisable() async throws {
         let editor = makeEditor()
         let plan = try await openEdit(editor, link: editLink)
-        files[Self.editPath] = "c-now"
+        files[Self.editPath] = .regular(contentHash: "c-now")
 
         let saved = await editor.commit(7, plan: plan, turnOn: false)
 
@@ -174,7 +201,7 @@ final class AutomationProposalDraftTests: XCTestCase {
     /// proposal's sentence (not "pick another name"), nothing written.
     func testNewRecipeWhoseFileNowExistsIsRefused() async throws {
         let editor = makeEditor()
-        files[newLink.path] = "c-someone-elses"
+        files[newLink.path] = .regular(contentHash: "c-someone-elses")
         let (key, plan) = try await openNew(editor)
 
         await editor.commit(key, plan: plan, turnOn: false)
@@ -197,6 +224,57 @@ final class AutomationProposalDraftTests: XCTestCase {
         let call = try XCTUnwrap(runner.calls("save").first)
         XCTAssertEqual(Self.flag("--path", in: call), newLink.path)
         XCTAssertEqual(expectedHash(of: call), "", "a new recipe's file must not exist")
+    }
+
+    /// A link (or a folder) at the proposal's path is never saved over:
+    /// refused before the disable, nothing written.
+    func testALinkAtThePathIsRefusedBeforeTheDisable() async throws {
+        let editor = makeEditor()
+        let plan = try await openEdit(editor, link: editLink)
+        files[Self.editPath] = .notARegularFile
+
+        await editor.commit(7, plan: plan, turnOn: false)
+
+        XCTAssertEqual(editor.saving[7], .failed(AutomationEditorCenter.proposalNotAFile))
+        XCTAssertEqual(runner.calls("disable"), [])
+        XCTAssertEqual(runner.calls("save"), [])
+    }
+
+    /// A file that is there but cannot be read is not a missing file: it is
+    /// refused with its reason, never treated as absent.
+    func testAnUnreadableFileIsRefusedWithItsReason() async throws {
+        let editor = makeEditor()
+        let (key, plan) = try await openNew(editor)
+        files[newLink.path] = .unreadable("Permission denied")
+
+        await editor.commit(key, plan: plan, turnOn: false)
+
+        XCTAssertEqual(editor.saving[key], .failed(AutomationEditorCenter.proposalUnreadable("Permission denied")))
+        XCTAssertEqual(runner.calls("save"), [])
+    }
+
+    /// A proposal naming no file fails closed: nothing is saved anywhere.
+    func testAProposalWithoutAFileIsRefused() async throws {
+        let editor = makeEditor()
+        let noFile = SaveProposalLink(actionID: 43, path: "", existingContentHash: "c-proposed",
+                                      recipeText: Self.proposedText)
+        let plan = try await openEdit(editor, link: noFile)
+
+        await editor.commit(7, plan: plan, turnOn: true)
+
+        XCTAssertEqual(editor.saving[7], .failed(AutomationEditorCenter.proposalNoFile))
+        XCTAssertEqual(runner.calls("save"), [])
+    }
+
+    /// The file is read off the main actor.
+    func testTheFileIsReadOffTheMainActor() async throws {
+        let editor = makeEditor()
+        let plan = try await openEdit(editor, link: editLink)
+
+        await editor.commit(7, plan: plan, turnOn: true)
+
+        XCTAssertFalse(files.readsOnMain.isEmpty)
+        XCTAssertEqual(files.readsOnMain.filter { $0 }, [], "no read on the main thread")
     }
 
     // MARK: - Settled
@@ -238,13 +316,31 @@ final class AutomationProposalDraftTests: XCTestCase {
     func testConfirmOfAStaleProposalIsRefused() async throws {
         let editor = makeEditor()
         let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
-        files[Self.editPath] = "c-now"
+        files[Self.editPath] = .regular(contentHash: "c-now")
 
         await editor.confirmShown(7, plan: plan, turnOn: true)
 
         XCTAssertEqual(editor.confirmations[7], .failed(AutomationEditorCenter.proposalChanged))
         XCTAssertEqual(runner.calls("confirm"), [])
         XCTAssertEqual(runner.calls("settle-draft"), [])
+    }
+
+    /// The index is behind the file (it holds A, the file holds B, the
+    /// proposal replaces B with A): confirming would confirm the index's A
+    /// while B stays on disk, so the draft is saved instead — guarded and
+    /// settled like any save.
+    func testConfirmOverAnIndexBehindTheFileSavesInstead() async throws {
+        let editor = makeEditor()
+        let plan = try await openEdit(editor, link: sameTextLink, loadedHash: "c-index",
+                                      startText: AutomationEditFixtures.recipe)
+        XCTAssertEqual(editor.drafts[7]?.buffer.isDirty, false)
+
+        await editor.confirmShown(7, plan: plan, turnOn: false)
+
+        XCTAssertEqual(runner.calls("confirm"), [], "the index's text is not confirmed")
+        XCTAssertEqual(runner.calls("save").compactMap(expectedHash), ["c-proposed"])
+        XCTAssertEqual(runner.calls("settle-draft").count, 1)
+        XCTAssertEqual(editor.saving[7], .done)
     }
 
     /// Decided elsewhere first (an Approve on the phone, a Reject): the
@@ -304,6 +400,36 @@ final class AutomationProposalDraftTests: XCTestCase {
         XCTAssertEqual(editor.drafts[7]?.renderedText(), Self.proposedText)
     }
 
+    /// After **Reload** the buffer is the file: the proposal opened again is
+    /// adopted again (its text back in the buffer) before it is linked.
+    func testProposalOpenedAgainAfterReloadIsAdoptedAgain() async throws {
+        let editor = makeEditor()
+        _ = try await openEdit(editor, link: editLink)
+        await editor.reloadFromDisk(7)
+        XCTAssertEqual(editor.drafts[7]?.renderedText(), AutomationEditFixtures.recipe)
+
+        _ = try await openEdit(editor, link: editLink)
+
+        XCTAssertEqual(editor.drafts[7]?.renderedText(), Self.proposedText)
+        XCTAssertEqual(editor.proposals[7], editLink)
+    }
+
+    /// The draft held the proposal's text unchanged (nothing dirty) and the
+    /// file changed meanwhile: opening the proposal again loads the new file
+    /// and adopts the proposal's text again, never linking a draft that
+    /// holds the new file's text.
+    func testProposalOpenedAgainOverAChangedFileIsAdoptedAgain() async throws {
+        let editor = makeEditor()
+        _ = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
+        let newer = AutomationEditFixtures.recipe + "Changed elsewhere.\n"
+
+        _ = try await openEdit(editor, link: sameTextLink, loadedHash: "c-newer", loadedText: newer,
+                               startText: AutomationEditFixtures.recipe)
+
+        XCTAssertEqual(editor.drafts[7]?.renderedText(), AutomationEditFixtures.recipe)
+        XCTAssertEqual(editor.proposals[7], sameTextLink)
+    }
+
     /// A new draft takes the proposal linked to its context id when it begins.
     func testNewDraftTakesItsContextsProposal() async throws {
         let editor = makeEditor()
@@ -316,23 +442,50 @@ final class AutomationProposalDraftTests: XCTestCase {
     /// silently opened unlinked.
     func testLinkIsRefusedWhileASaveRuns() async throws {
         let editor = makeEditor()
-        let gate = DispatchSemaphore(value: 0)
+        let started = Gate(), release = Gate()
         runner.on("save") { args in
-            gate.wait()
+            await started.open()
+            await release.wait()
             let path = Self.flag("--path", in: args) ?? ""
             return Data(#"{"automation_id":7,"path":"\#(path)","approval_hash":"h2","confirmed":true}"#.utf8)
         }
         let plan = try await openEdit(editor, link: nil)
         let save = Task { await editor.commit(7, plan: plan, turnOn: true) }
-        for _ in 0..<10_000 where editor.saving[7] != .saving { await Task.yield() }
+        await started.wait()
         XCTAssertEqual(editor.saving[7], .saving)
 
         XCTAssertFalse(editor.linkProposal(editLink, for: .existing(7, startText: Self.proposedText)))
         XCTAssertNil(editor.pendingEditProposals[7])
 
-        gate.signal()
+        await release.open()
         _ = await save.value
         XCTAssertEqual(runner.calls("settle-draft"), [], "the running save was never the proposal's")
+    }
+
+    /// A confirm of proposal A in flight: opening proposal B for the same
+    /// automation is refused, and A's confirm settles A — the link it
+    /// captured before the wait — never B.
+    func testLinkIsRefusedWhileAConfirmRunsAndTheConfirmSettlesItsOwnProposal() async throws {
+        let editor = makeEditor()
+        let started = Gate(), release = Gate()
+        runner.on("confirm") { _ in
+            await started.open()
+            await release.wait()
+            return Data()
+        }
+        let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
+        let confirm = Task { await editor.confirmShown(7, plan: plan, turnOn: false) }
+        await started.wait()
+        XCTAssertEqual(editor.confirmations[7], .confirming)
+
+        let other = SaveProposalLink(actionID: 99, path: Self.editPath, existingContentHash: "c-proposed",
+                                     recipeText: AutomationEditFixtures.recipe)
+        XCTAssertFalse(editor.linkProposal(other, for: .existing(7, startText: other.recipeText)))
+
+        await release.open()
+        await confirm.value
+        XCTAssertEqual(editor.confirmations[7], .done)
+        XCTAssertEqual(runner.calls("settle-draft").map { $0[2] }, ["41"], "A's confirm settles A")
     }
 
     // MARK: - Pending

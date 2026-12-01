@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -113,6 +114,23 @@ func TestActions_SettleDraftRefusesAnotherRevision(t *testing.T) {
 	row, _ := database.GetAgentAction(actionID)
 	assert.Equal(t, "pending", row.Status)
 	assert.Empty(t, row.ResultJSON)
+}
+
+// A removed automation (its file gone) settles nothing: the reason is said,
+// the row stays pending.
+func TestActions_SettleDraftRefusesARemovedAutomation(t *testing.T) {
+	database := writeActionsConfig(t)
+	actionID, automationID := settleFixture(t, database, settleProposedText)
+	_, err := database.MarkAutomationsRemovedExcept("personal", 0, nil, time.Now())
+	require.NoError(t, err)
+
+	got, err := runSettle(t, actionID, automationID, settleProposedText)
+	require.NoError(t, err)
+	assert.False(t, got.Settled)
+	assert.Equal(t, "pending", got.Status)
+	assert.Equal(t, settleRemoved, got.Reason)
+	row, _ := database.GetAgentAction(actionID)
+	assert.Equal(t, "pending", row.Status)
 }
 
 // AGENT-05: a row decided elsewhere first (an Approve on the phone, a Reject)

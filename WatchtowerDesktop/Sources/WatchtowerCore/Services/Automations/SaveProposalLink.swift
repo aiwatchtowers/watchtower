@@ -39,12 +39,33 @@ package struct SaveProposalLink: Equatable, Sendable {
         return ((savePath as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 
-    /// Go's `ContentHash` of the file at `path` now (hex sha256 of its
-    /// bytes); nil when there is no file. A file that cannot be read hashes
-    /// to a value no pinned hash equals, so the save is refused.
-    nonisolated package static func fileContentHash(atPath path: String) -> String? {
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        guard let data = FileManager.default.contents(atPath: path) else { return "unreadable" }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    /// What is at a recipe path now, read without following a link.
+    package enum FileState: Equatable, Sendable {
+        /// No file: what a new recipe expects.
+        case absent
+        /// A regular file and Go's `ContentHash` of its bytes (hex sha256).
+        case regular(contentHash: String)
+        /// A link, a folder or another non-regular file: never saved over.
+        case notARegularFile
+        /// Something is there but could not be read (the reason).
+        case unreadable(String)
+    }
+
+    /// The `FileState` at `path`: `lstat` (a link is not followed), then the
+    /// bytes of a regular file. Blocking: call it off the main actor.
+    nonisolated package static func fileState(atPath path: String) -> FileState {
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            let code = errno
+            if code == ENOENT || code == ENOTDIR { return .absent }
+            return .unreadable(String(cString: strerror(code)))
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { return .notARegularFile }
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            return .regular(contentHash: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        } catch {
+            return .unreadable(error.localizedDescription)
+        }
     }
 }

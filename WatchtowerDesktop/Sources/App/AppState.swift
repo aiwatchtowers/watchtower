@@ -358,8 +358,9 @@ final class AppState {
     /// sidebar on both paths that reveal it (launch, `completeOnboarding()`).
     private(set) var automationsViewModel: AutomationsViewModel?
     /// The Automations editor panel's drafts, saves and confirms; owned here
-    /// so a save finishes after the panel goes away.
-    private(set) var automationEditorCenter: AutomationEditorCenter?
+    /// so a save finishes after the panel goes away. Set by
+    /// `initAutomations`; tests swap in one over a fake CLI.
+    var automationEditorCenter: AutomationEditorCenter?
     /// The template panels (spec A3) by template and scope; owned here so an
     /// install started in a panel finishes when the panel goes away.
     private(set) var automationTemplatePanels: AutomationTemplatePanels?
