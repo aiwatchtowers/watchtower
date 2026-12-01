@@ -239,6 +239,14 @@ func deleteTokens(ctx context.Context, dir, source string, id int64) error {
 	}
 }
 
+// DeleteSignInFiles removes the account's sign-in files exactly as a purge
+// does (deleteTokens). A login whose ok write a running purge refused
+// (#2521) calls it: the files it saved may have landed after the purge's own
+// delete, and the purge deletes them anyway.
+func DeleteSignInFiles(ctx context.Context, dir, source string, id int64) error {
+	return deleteTokens(ctx, dir, source, id)
+}
+
 // withClientFile is deleteToken plus the account's company client record
 // (<vendor>_client_<id>.json, #1887), deleted in the same critical section:
 // both are the account's sign-in files.

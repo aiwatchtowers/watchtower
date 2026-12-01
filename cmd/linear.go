@@ -407,7 +407,7 @@ func reviveLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 	if err := saveLinearTokenLocked(ctx, cfg.WorkspaceDir(), a.ID, token, tie.client, tieRow); err != nil {
 		return err
 	}
-	if err := database.SetLinearAccountAuthState(a.ID, "ok", ""); err != nil {
+	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", a.ID); err != nil {
 		return err
 	}
 	if err := database.SetLinearAccountEnabled(a.ID, true); err != nil {
@@ -599,7 +599,7 @@ func relinkLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 	if err := database.SetLinearAccountOwner(account.ID, viewer.UserID, viewer.Email, viewer.Name); err != nil {
 		return err
 	}
-	if err := database.SetLinearAccountAuthState(account.ID, "ok", ""); err != nil {
+	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", account.ID); err != nil {
 		return err
 	}
 	if err := enableLinearPhase(); err != nil {

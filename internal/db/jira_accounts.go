@@ -163,7 +163,7 @@ func (db *DB) SetJiraAccountEnabled(id int64, enabled bool) error {
 // It also keeps the access facts (revoked_at, access_ok_at) and never writes
 // over a purged row except with "ok", which re-enables it (account_access.go).
 func (db *DB) SetJiraAccountAuthState(id int64, status, errMsg string) error {
-	return db.setAccountAuthState("jira_accounts", reenableOnLoginSQL, id, status, errMsg)
+	return db.setAccountAuthState("jira_accounts", authStateExtraSet["jira"], id, status, errMsg)
 }
 
 // SetJiraAccountRemoved marks accountID as removed and disables it — a

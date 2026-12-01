@@ -230,6 +230,15 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 			}
 			return err
 		}
+		// Last, still under the lock: a purge that started since the
+		// refusal above refuses it, and its token delete waits for this
+		// lock, so the file saved above goes too (#2521).
+		if err := recordLoginOK(database, "slack", id); err != nil {
+			if errors.Is(err, errLoginDuringPurge) {
+				return err
+			}
+			fmt.Fprintf(warnOut, "warning: failed to record auth state: %v\n", err)
+		}
 		return nil
 	})
 	if err != nil {
@@ -241,10 +250,6 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 	// A17: other rows still without a client id get one at every connect.
 	if _, err := slackmode.BackfillClientIDs(database); err != nil {
 		fmt.Fprintf(warnOut, "warning: %v\n", err)
-	}
-
-	if err := database.SetSlackAccountAuthState(id, "ok", ""); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to record auth state: %v\n", err)
 	}
 	warnSlackSendScope(grant.Scope, warnOut)
 	return nil
