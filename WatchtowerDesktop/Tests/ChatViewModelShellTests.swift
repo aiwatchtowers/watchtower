@@ -1,6 +1,7 @@
 import ChatUI
 import ChatWire
 import GRDB
+import WatchtowerChatText
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
@@ -172,6 +173,24 @@ final class ChatViewModelShellTests: XCTestCase {
     }
 
     /// Switching chats keeps each chat's draft for it.
+    /// A chat left with quotes, a file, a mention and a skill in its field gets them all back (the file stays on the
+    /// engine for its send).
+    func testEachChatKeepsItsWholeDraft() {
+        vm.select(conversationID: 4)
+        vm.composer.draft = "See @Anna"
+        vm.composer.quotes = [ChatQuoteDraft(quote: "the plan", comment: "")]
+        vm.composer.mentions = [ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")]
+        vm.composer.skill = "review"
+        vm.composer.absorb(ChatComposerDraft(attachments: [ChatComposerAttachment(id: 41, name: "plan.pdf")]))
+        let kept = vm.composer.keptDraft
+        vm.select(conversationID: 5)
+        XCTAssertEqual(vm.composer.keptDraft, ChatComposerDraft())
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.keptDraft, kept)
+        XCTAssertEqual(vm.composer.attachments.map(\.id), [41])
+        XCTAssertFalse(client.ops.contains { if case .attachDiscard = $0 { true } else { false } })
+    }
+
     func testEachChatKeepsItsDraft() {
         vm.select(conversationID: 4)
         vm.composer.draft = "for four"

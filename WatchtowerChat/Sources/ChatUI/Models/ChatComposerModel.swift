@@ -35,6 +35,12 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     /// The key its first send used, or the unanswered send's key it repeats: a send the engine may have taken goes
     /// again under it, so it is answered with the first turn, never a second.
     var clientKey: String?
+
+    /// The message as the field held it.
+    var draft: ChatComposerDraft {
+        ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,
+                          mentions: content.mentions, skill: content.skill)
+    }
 }
 
 /// The composer (unified chat spec §6.1, CHAT-01): the draft stays in the field until the engine's echo is `applied`;
@@ -423,27 +429,31 @@ public final class ChatComposerModel {
         }
     }
 
-    /// Merges messages back into the field ahead of what it holds: texts joined by blank lines, quotes, files and
-    /// mentions first; the field's own skill wins.
+    /// Merges messages back into the field ahead of what it holds (`ChatComposerDraft.followed(by:)`).
     private func restore(_ messages: [ChatQueuedMessage]) {
-        let typed = draft
-        let texts = messages.map(\.content.draft) + [typed]
-        let merged = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let ownMentions = mentions
-        let ownQuotes = quotes
-        let ownAttachments = attachments
-        let ownSkill = skill
-        draft = merged.joined(separator: "\n\n")
-        quotes = messages.flatMap(\.content.quotes) + ownQuotes
-        attachments = messages.flatMap(\.attachments) + ownAttachments
-        var seen = Set<String>()
-        mentions = (messages.flatMap(\.content.mentions) + ownMentions).filter { seen.insert("\($0.kind):\($0.id)").inserted }
-        skill = ownSkill ?? messages.lazy.compactMap(\.content.skill).first
+        let returned = messages.map(\.draft).reduce(ChatComposerDraft()) { $0.followed(by: $1) }
+        absorb(returned)
         // A message the engine may have taken that is now the whole field keeps its key for the owner's Send.
         if let keyed = messages.first(where: { $0.clientKey != nil && $0.content == currentContent() }),
            let key = keyed.clientKey {
             unanswered = (key, keyed.content)
         }
+    }
+
+    /// The field, whole: what a shell keeps as the chat's draft while another chat is on screen.
+    public var keptDraft: ChatComposerDraft {
+        ChatComposerDraft(text: draft, quotes: quotes, attachments: attachments, mentions: mentions, skill: skill)
+    }
+
+    /// Puts `kept` into the field ahead of what it holds (into an empty field: the field becomes `kept`); the field's
+    /// own skill wins.
+    public func absorb(_ kept: ChatComposerDraft) {
+        let merged = kept.followed(by: keptDraft)
+        draft = merged.text
+        quotes = merged.quotes
+        attachments = merged.attachments
+        mentions = merged.mentions
+        skill = merged.skill
     }
 
     /// What the field would send now.

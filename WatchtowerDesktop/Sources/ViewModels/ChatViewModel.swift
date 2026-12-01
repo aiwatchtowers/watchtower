@@ -109,8 +109,9 @@ final class ChatViewModel {
     private(set) var fullTexts: [Int64: String] = [:]
     /// The last read of cut replies' whole texts (tests await it).
     @ObservationIgnored private(set) var fullTextLoad: Task<Void, Never>?
-    /// Drafts of the chats left with text in the composer.
-    @ObservationIgnored private var drafts: [Int64: String] = [:]
+    /// The drafts of the chats left with something in the composer, whole (text, quotes, files, mentions, skill;
+    /// memory only): the files stay attached on the engine for the chat's next send.
+    @ObservationIgnored private var drafts: [Int64: ChatComposerDraft] = [:]
     @ObservationIgnored private var landingDraftText = ""
     /// The chat the landing made on its first keystroke (so its session warms up) and has not sent in yet: it is
     /// discarded (deleted only while untouched) when the landing leaves it. Kept per workspace, so one abandoned by
@@ -727,7 +728,7 @@ final class ChatViewModel {
         // Messages queued behind the left chat's running turn go back into its kept draft, never into this chat.
         composer.leave()
         if let old = conversationID {
-            drafts[old] = composer.draft
+            drafts[old] = composer.keptDraft
         } else {
             landingDraftText = composer.draft
         }
@@ -736,7 +737,11 @@ final class ChatViewModel {
         let next = ChatConversationModel(client: client, conversationID: id, clock: uiClock)
         conversation = next
         composer = ChatComposerModel(conversation: next)
-        composer.draft = id.map { drafts[$0] ?? "" } ?? landingDraftText
+        if let id {
+            composer.absorb(drafts[id] ?? ChatComposerDraft())
+        } else {
+            composer.draft = landingDraftText
+        }
         composer.projectID = id == nil ? landingProjectID : nil
         composer.routing = id == nil ? routing : nil
         wire(next)
