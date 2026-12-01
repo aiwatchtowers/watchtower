@@ -72,13 +72,29 @@ var (
 )
 
 // includeStagePrefix names the staging folders includeInto makes at a
-// worktree's root; includeStageExcludeLine (in info/exclude, unanchored)
-// keeps a leftover one — a killed process — out of git status, and the
-// spare's repair treats one as disposable.
+// worktree's root (makeStage: the prefix and includeStageHex hex digits);
+// includeStageExcludeLine (in info/exclude, anchored to the root and
+// folders only) keeps a leftover one — a killed process — out of git
+// status, and the spare's repair treats one as disposable (isStageName).
 const (
 	includeStagePrefix      = ".watchtower-include-"
-	includeStageExcludeLine = ".watchtower-include-*"
+	includeStageHex         = 16
+	includeStageExcludeLine = "/.watchtower-include-*/"
 )
+
+// isStageName: name is exactly what makeStage generates.
+func isStageName(name string) bool {
+	suffix, ok := strings.CutPrefix(name, includeStagePrefix)
+	if !ok || len(suffix) != includeStageHex {
+		return false
+	}
+	for _, c := range suffix {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // includeInto copies into dest every path of the main work tree that
 // .worktreeinclude matches and git ignores (spec §6). It never fails the
@@ -112,6 +128,10 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 	for _, rel := range list {
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		src := filepath.Join(p.topLevel, clean)
+		if err := realParents(root, clean); err != nil {
+			warnings = append(warnings, clip("not copied: "+rel+": "+err.Error()))
+			continue
+		}
 		_, statErr := root.Lstat(clean)
 		exists := statErr == nil
 		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
@@ -157,6 +177,37 @@ func (r *repo) includePaths(ctx context.Context, top string) ([]string, error) {
 	return intersectCovered(matched, ignored), nil
 }
 
+// realParents makes sure every folder above rel in root is a real folder,
+// checked one component at a time with root.Lstat and a missing one made
+// with root.Mkdir. A symlink there — even one root would follow because it
+// stays inside — or any other non-folder is an error: a write through it
+// would land on some other path of the worktree, a tracked file included.
+func realParents(root *os.Root, rel string) error {
+	dir := filepath.Dir(rel)
+	if dir == "." {
+		return nil
+	}
+	prefix := ""
+	for part := range strings.SplitSeq(dir, string(filepath.Separator)) {
+		prefix = filepath.Join(prefix, part)
+		info, err := root.Lstat(prefix)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := root.Mkdir(prefix, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			if info, err = root.Lstat(prefix); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if !info.IsDir() { // Lstat: a symlink is not a folder
+			return fmt.Errorf("%s is not a folder in the worktree", filepath.ToSlash(prefix))
+		}
+	}
+	return nil
+}
+
 // renameInRoot is root.Rename; a test seam.
 var renameInRoot = func(root *os.Root, from, to string) error { return root.Rename(from, to) }
 
@@ -169,11 +220,6 @@ var renameInRoot = func(root *os.Root, from, to string) error { return root.Rena
 // errCloneUnsupported with the size = the fallback copy is over its budget;
 // leftover = the staging folder could not be removed.
 func copyInPlace(root *os.Root, dest, src, rel string, exists bool, budget *int64) (size int64, leftover, err error) {
-	if dir := filepath.Dir(rel); dir != "." {
-		if err := root.MkdirAll(dir, 0o755); err != nil {
-			return 0, nil, err
-		}
-	}
 	stage, err := makeStage(root)
 	if err != nil {
 		return 0, nil, err
@@ -221,10 +267,10 @@ func copyInPlace(root *os.Root, dest, src, rel string, exists bool, budget *int6
 }
 
 // makeStage makes a new staging folder at root's top: includeStagePrefix
-// and 16 random hex digits.
+// and includeStageHex random hex digits.
 func makeStage(root *os.Root) (string, error) {
 	for range 8 {
-		var b [8]byte
+		var b [includeStageHex / 2]byte
 		if _, err := rand.Read(b[:]); err != nil {
 			return "", err
 		}

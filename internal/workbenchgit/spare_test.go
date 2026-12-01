@@ -656,7 +656,7 @@ func TestSPARE19_LeftoverStagingFolderIsDisposable(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
 	f := newSpareFixture(t, dir, false)
-	assert.Contains(t, readFile(t, filepath.Join(dir, ".git", "info"), "exclude"), "\n.watchtower-include-*\n")
+	assert.Contains(t, readFile(t, filepath.Join(dir, ".git", "info"), "exclude"), "\n/.watchtower-include-*/\n")
 	stage := filepath.Join(sparePath(t, dir), ".watchtower-include-0123456789abcdef")
 	require.NoError(t, os.MkdirAll(filepath.Join(stage, "new"), 0o755))
 	writeFile(t, filepath.Join(stage, "new"), "x.txt", "half a copy\n")
@@ -801,4 +801,87 @@ func TestSPARE18_DeletedBranchLeavesNoConfig(t *testing.T) {
 	assert.False(t, hasBranch(t, dir, "wt/spare-7"))
 	assert.NotContains(t, gitIn(t, dir, "config", "--list"), "branch.wt/spare-7.")
 	f.noForce(t)
+}
+
+func TestSPARE22_IncludeNeverWritesThroughAnInnerSymlinkedFolder(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "other"), 0o755))
+	writeFile(t, filepath.Join(dir, "other"), "cfg.env", "tracked\n")
+	require.NoError(t, os.Symlink("other", filepath.Join(dir, "linked")))
+	writeFile(t, dir, ".gitignore", "/linked/cfg.env\n")
+	writeFile(t, dir, ".worktreeinclude", "linked/cfg.env\n")
+	gitIn(t, dir, "add", "other", "linked", ".gitignore", ".worktreeinclude")
+	gitIn(t, dir, "commit", "-q", "-m", "linked")
+	// The home folder holds a real folder there; the commit, a symlink to
+	// another tracked folder inside the worktree.
+	require.NoError(t, os.Remove(filepath.Join(dir, "linked")))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "linked"), 0o755))
+	writeFile(t, filepath.Join(dir, "linked"), "cfg.env", "home\n")
+
+	f := newSpareFixture(t, dir, true)
+	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	require.True(t, ok)
+	require.True(t, res.Created, "%+v", res)
+	require.Len(t, res.IncludeWarnings, 1, "%+v", res)
+	assert.Contains(t, res.IncludeWarnings[0], "linked/cfg.env")
+	assert.Empty(t, res.Included)
+	assert.Equal(t, "tracked\n", readFile(t, filepath.Join(res.Path, "other"), "cfg.env"), "the tracked file behind the link is untouched")
+	entries, err := os.ReadDir(filepath.Join(res.Path, "other"))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+	assert.Empty(t, gitIn(t, res.Path, "status", "--porcelain"))
+	assert.Empty(t, stagingLeft(t, res.Path))
+	f.noForce(t)
+}
+
+func TestSPARE19_OnlyAStagingFolderIsDisposable(t *testing.T) {
+	ctx := context.Background()
+	const notes, stageName = ".watchtower-include-notes", ".watchtower-include-0123456789abcdef"
+	for name, c := range map[string]struct {
+		entry string
+		plant func(t *testing.T, spare string)
+	}{
+		"regular file":             {notes, func(t *testing.T, spare string) { writeFile(t, spare, notes, "mine\n") }},
+		"file with a staging name": {stageName, func(t *testing.T, spare string) { writeFile(t, spare, stageName, "mine\n") }},
+		"folder with another name": {notes, func(t *testing.T, spare string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(spare, notes), 0o755))
+			writeFile(t, filepath.Join(spare, notes), "x.txt", "mine\n")
+		}},
+		"symlink with a staging name": {stageName, func(t *testing.T, spare string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(spare, "keep"), 0o755))
+			writeFile(t, filepath.Join(spare, "keep"), "x.txt", "mine\n")
+			require.NoError(t, os.Symlink("keep", filepath.Join(spare, stageName)))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			// The owner ignores these names too, so only the judge decides.
+			commit(t, dir, ".gitignore", ".watchtower-include-*\nkeep/\n", "ignore")
+			f := newSpareFixture(t, dir, false)
+			spare := sparePath(t, dir)
+			c.plant(t, spare)
+			err := RepairSpare(ctx, f.options(), spareWB, nil)
+			require.ErrorIs(t, err, ErrSpareDirty)
+			assert.Contains(t, err.Error(), ".watchtower-include-")
+			_, err = os.Lstat(filepath.Join(spare, c.entry))
+			require.NoError(t, err, "the owner's entry is kept")
+			f.noForce(t)
+		})
+	}
+}
+
+func TestSPARE19_StagingExcludeLineIsRootFoldersOnly(t *testing.T) {
+	dir := newRepo(t)
+	newSpareFixture(t, dir, false)
+	spare := sparePath(t, dir)
+	require.NoError(t, os.MkdirAll(filepath.Join(spare, "docs"), 0o755))
+	writeFile(t, filepath.Join(spare, "docs"), ".watchtower-include-notes", "mine\n")
+	writeFile(t, spare, ".watchtower-include-notes", "mine\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(spare, ".watchtower-include-0123456789abcdef"), 0o755))
+	writeFile(t, filepath.Join(spare, ".watchtower-include-0123456789abcdef"), "x.txt", "half\n")
+	st := gitIn(t, spare, "status", "--porcelain", "--ignored", "--untracked-files=all")
+	assert.Contains(t, st, "?? docs/.watchtower-include-notes", "a nested file is not ignored")
+	assert.Contains(t, st, "?? .watchtower-include-notes", "a root file is not ignored")
+	assert.Contains(t, st, "!! .watchtower-include-0123456789abcdef/", "a root folder is")
 }

@@ -22,7 +22,8 @@ import (
 // and rules, an un-edited workbench skill copy — devpack's judges); and a
 // regular file the include copies (includePaths, the very list includeInto
 // copies) with the same bytes as the main work tree's; and includeInto's
-// own staging folder at the root (.watchtower-include-*). Anything else — any
+// own staging folder at the root (a real folder named exactly as makeStage
+// names one, isStageName). Anything else — any
 // other file, a symlink, a special file, an unreadable one — is work. A done
 // ctx stops the walk with its error: not removable this time.
 func (r *repo) spareIgnoredWork(ctx context.Context, p paths, path, prefix string, workbenchID int64) (string, error) {
@@ -42,7 +43,7 @@ func (r *repo) spareIgnoredWork(ctx context.Context, p paths, path, prefix strin
 		if !ok {
 			continue
 		}
-		if name := strings.TrimSuffix(rel, "/"); strings.HasPrefix(name, includeStagePrefix) && !strings.Contains(name, "/") {
+		if j.isStage(rel) {
 			continue // includeInto's own staging folder, left by a killed copy
 		}
 		if work, err := j.walk(ctx, rel); err != nil || work != "" {
@@ -82,6 +83,17 @@ func (j spareJudge) walk(ctx context.Context, rel string) (string, error) {
 		return nil
 	})
 	return work, err
+}
+
+// isStage: rel is a real folder at the root named as makeStage names one.
+// A file, a symlink or any other name goes through the ignored-work rule.
+func (j spareJudge) isStage(rel string) bool {
+	name := strings.TrimSuffix(rel, "/")
+	if strings.Contains(name, "/") || !isStageName(name) {
+		return false
+	}
+	info, err := os.Lstat(j.abs(name))
+	return err == nil && info.IsDir()
 }
 
 type spareJudge struct {
