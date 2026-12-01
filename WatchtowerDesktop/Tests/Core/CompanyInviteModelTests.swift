@@ -78,7 +78,25 @@ final class CompanyInviteModelTests: XCTestCase {
         guard case .ready(let share) = model.state else { return XCTFail("expected ready") }
         XCTAssertEqual(share.slackAppLink, "")
         let absent = #"{"slug":"acme","company":"Acme","link":"l","code":"c","invitation":"i"}"#
-        XCTAssertEqual(try JSONDecoder().decode(CompanyShare.self, from: Data(absent.utf8)).slackAppLink, "")
+        let old = try JSONDecoder().decode(CompanyShare.self, from: Data(absent.utf8))
+        XCTAssertEqual(old.slackAppLink, "")
+        XCTAssertTrue(old.slackAppLinkOK, "an older CLI without the envelope: nothing failed")
+        XCTAssertEqual(old.slackAppLinkError, "")
+        XCTAssertTrue(share.slackAppLinkOK)
+        XCTAssertNil(model.slackLinkNote, "an unknown app is not a failure")
+    }
+
+    /// `slack_app_link_ok` false: the lookup failed, and the page says why the link is missing.
+    func testFailedSlackAppLookupIsShown() async throws {
+        let line = #"{"slug":"acme","company":"Acme","link":"l","code":"c","invitation":"i","slack_app_link":"","#
+            + #""slack_app_link_ok":false,"slack_app_link_error":"database is locked"}"#
+        let (model, _) = model([.init(lines: [line])])
+        await model.load(slug: "acme")
+        guard case .ready(let share) = model.state else { return XCTFail("expected ready") }
+        XCTAssertFalse(share.slackAppLinkOK)
+        XCTAssertEqual(share.slackAppLinkError, "database is locked")
+        XCTAssertEqual(model.slackLinkNote, "The invitation has no link to the Slack app's About page — Watchtower "
+            + "could not read its Slack app: database is locked. The connect link and code work without it.")
     }
 
     /// No such slug: the CLI's stderr line, then **Try again** reads again.

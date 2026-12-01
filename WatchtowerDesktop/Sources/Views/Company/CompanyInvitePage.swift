@@ -67,6 +67,7 @@ struct CompanyInvitePage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
         if let profileProblem { WizardProblem(text: profileProblem) }
+        if let note = model.slackLinkNote { WizardCaption(note) }
     }
 }
 

@@ -107,6 +107,16 @@ package final class CompanyInviteModel {
         return "Send this to colleagues in Slack or by mail. Anyone with it connects \(apps); it holds no one's sign-in."
     }
 
+    /// Under the values when `company share` could not look the Slack app up
+    /// (`slack_app_link_ok` false): why the invitation has no About link — a
+    /// failed read, not an app this Mac does not know. Nil otherwise.
+    package var slackLinkNote: String? {
+        guard case .ready(let share) = state, !share.slackAppLinkOK else { return nil }
+        let why = share.slackAppLinkError.isEmpty ? "" : ": \(share.slackAppLinkError)"
+        return "The invitation has no link to the Slack app's About page — Watchtower could not read its Slack app\(why). "
+            + "The connect link and code work without it."
+    }
+
     package var profileFileName: String {
         CompanySetupWizardModel.profileFileName(company ?? slug)
     }

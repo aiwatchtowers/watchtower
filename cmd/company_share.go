@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -25,6 +26,11 @@ type companyShareResult struct {
 	Code         string `json:"code"`
 	Invitation   string `json:"invitation"`
 	SlackAppLink string `json:"slack_app_link"` // "" when this Mac does not know the company's Slack app
+	// The best-effort Slack app lookup's envelope: false with the reason when
+	// the database could not be opened or read (the link is then "" for that
+	// reason, not because the app is unknown).
+	SlackAppLinkOK    bool   `json:"slack_app_link_ok"`
+	SlackAppLinkError string `json:"slack_app_link_error"`
 }
 
 var companyShareCmd = &cobra.Command{
@@ -59,7 +65,8 @@ func runCompanyShare(cmd *cobra.Command, _ []string) error {
 // shareCompany is `company share` for the company stored (or forced) under
 // slug. The Slack app id comes from open's database; a database that cannot
 // be opened or read (missing, locked, damaged, older than the table) only
-// leaves slack_app_link empty, with one line on warn.
+// leaves slack_app_link empty, with slack_app_link_ok false, its error, and
+// one line on warn.
 func shareCompany(store company.Store, forced, slug string, open func() (*db.DB, error), warn io.Writer) (companyShareResult, error) {
 	entry, ok, err := store.Get(slug, forced)
 	if err != nil {
@@ -68,14 +75,19 @@ func shareCompany(store company.Store, forced, slug string, open func() (*db.DB,
 	if !ok {
 		return companyShareResult{}, fmt.Errorf("no company %s is stored (see 'watchtower company list')", slug)
 	}
+	if entry.Bundle.Personal {
+		return companyShareResult{}, errors.New("a personal Google project is not a company: there is no invitation for it")
+	}
 	wire, err := companybundle.Encode(entry.Bundle)
 	if err != nil {
 		return companyShareResult{}, fmt.Errorf("encoding company %s: %w", slug, err)
 	}
-	res := companyShareResult{Slug: slug, Company: entry.Bundle.Company, Link: company.ConnectLink(wire), Code: wire}
+	res := companyShareResult{Slug: slug, Company: entry.Bundle.Company, Link: company.ConnectLink(wire), Code: wire,
+		SlackAppLinkOK: true}
 	if s := entry.Bundle.Slack; s != nil {
 		appID, err := slackAppIDFor(open, s.TeamID, s.ClientID)
 		if err != nil {
+			res.SlackAppLinkOK, res.SlackAppLinkError = false, err.Error()
 			_, _ = fmt.Fprintf(warn, "company share: no Slack app link: %v\n", err)
 		}
 		res.SlackAppLink = company.SlackAppLink(s.TeamID, appID)

@@ -300,7 +300,8 @@ package struct CompanyPublishResult: Decodable, Equatable, Sendable {
 }
 
 /// `company share --slug S --json` (#2184): what an admin sends colleagues.
-/// `slack_app_link` is "" when this Mac does not know the company's Slack app.
+/// `slack_app_link` is "" when this Mac does not know the company's Slack app,
+/// or when the lookup failed: then `slack_app_link_ok` is false with its error.
 package struct CompanyShare: Decodable, Equatable, Sendable {
     package var slug: String
     package var company: String
@@ -308,17 +309,33 @@ package struct CompanyShare: Decodable, Equatable, Sendable {
     package var code: String
     package var invitation: String
     package var slackAppLink: String
+    package var slackAppLinkOK: Bool
+    package var slackAppLinkError: String
 
-    package init(slug: String, company: String, link: String, code: String, invitation: String, slackAppLink: String = "") {
+    package init(
+        slug: String,
+        company: String,
+        link: String,
+        code: String,
+        invitation: String,
+        slackAppLink: String = "",
+        slackAppLinkOK: Bool = true,
+        slackAppLinkError: String = ""
+    ) {
         self.slug = slug
         self.company = company
         self.link = link
         self.code = code
         self.invitation = invitation
         self.slackAppLink = slackAppLink
+        self.slackAppLinkOK = slackAppLinkOK
+        self.slackAppLinkError = slackAppLinkError
     }
 
-    enum CodingKeys: String, CodingKey { case slug, company, link, code, invitation, slackAppLink = "slack_app_link" }
+    enum CodingKeys: String, CodingKey {
+        case slug, company, link, code, invitation, slackAppLink = "slack_app_link"
+        case slackAppLinkOK = "slack_app_link_ok", slackAppLinkError = "slack_app_link_error"
+    }
 
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -328,6 +345,9 @@ package struct CompanyShare: Decodable, Equatable, Sendable {
         code = try c.decode(String.self, forKey: .code)
         invitation = try c.decode(String.self, forKey: .invitation)
         slackAppLink = try c.decodeIfPresent(String.self, forKey: .slackAppLink) ?? ""
+        // An older CLI without the envelope: nothing says the lookup failed.
+        slackAppLinkOK = try c.decodeIfPresent(Bool.self, forKey: .slackAppLinkOK) ?? true
+        slackAppLinkError = try c.decodeIfPresent(String.self, forKey: .slackAppLinkError) ?? ""
     }
 }
 

@@ -67,7 +67,7 @@ func TestCompanyShare_PersonalIsRefused(t *testing.T) {
 	require.NoError(t, store.Save("me", companybundle.Bundle{V: 1, Company: "Me", Personal: true,
 		Google: &companybundle.Google{ClientID: "1234-abcd.apps.googleusercontent.com", ClientSecret: "s"}}))
 	_, err := shareCompany(store, "", "me", noShareDB, &bytes.Buffer{})
-	assert.Error(t, err)
+	assert.EqualError(t, err, "a personal Google project is not a company: there is no invitation for it")
 }
 
 func TestCompanyShare_SlackAppLinkOnlyWhenKnown(t *testing.T) {
@@ -82,6 +82,8 @@ func TestCompanyShare_SlackAppLinkOnlyWhenKnown(t *testing.T) {
 	res, err := shareCompany(store, "", "acme", open, &bytes.Buffer{})
 	require.NoError(t, err)
 	assert.Empty(t, res.SlackAppLink, "no setup row")
+	assert.True(t, res.SlackAppLinkOK, "an unknown app is not a failed read")
+	assert.Empty(t, res.SlackAppLinkError)
 
 	require.NoError(t, d.InsertSlackAppSetup(db.SlackAppSetup{TeamID: "T0000", TeamName: "Acme", AppID: "A0ACME", ClientID: "999.999"}))
 	res, err = shareCompany(store, "", "acme", open, &bytes.Buffer{})
@@ -112,6 +114,8 @@ func TestCompanyShare_DBUnreadableStillShares(t *testing.T) {
 	assert.NotEmpty(t, res.Code)
 	assert.Empty(t, res.SlackAppLink)
 	assert.Equal(t, 1, strings.Count(warn.String(), "\n"), "one line on stderr")
+	assert.False(t, res.SlackAppLinkOK, "the envelope says the lookup failed")
+	assert.Equal(t, os.ErrNotExist.Error(), res.SlackAppLinkError)
 
 	// A closed handle: the read fails.
 	d := db.OpenTestDB(t)
@@ -122,6 +126,8 @@ func TestCompanyShare_DBUnreadableStillShares(t *testing.T) {
 	assert.NotEmpty(t, res.Code)
 	assert.Empty(t, res.SlackAppLink)
 	assert.Equal(t, 1, strings.Count(warn.String(), "\n"))
+	assert.False(t, res.SlackAppLinkOK)
+	assert.NotEmpty(t, res.SlackAppLinkError)
 
 	// An older schema without the table.
 	old := filepath.Join(t.TempDir(), "old.db")
@@ -187,6 +193,8 @@ func TestCompanyShare_WritesNothing(t *testing.T) {
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 	assert.Equal(t, "", got["slack_app_link"])
+	assert.Equal(t, false, got["slack_app_link_ok"], "the missing database is a failed lookup, not an unknown app")
+	assert.NotEmpty(t, got["slack_app_link_error"])
 	assert.NotEmpty(t, got["code"])
 	assert.NotEmpty(t, errOut.String(), "one stderr line for the missing database")
 	assert.Equal(t, before, dirSnapshot(t, cfg.WorkspaceDir()))
@@ -210,6 +218,8 @@ func TestCompanyShare_WritesNothing(t *testing.T) {
 	require.NoError(t, runCompanyShare(c, nil))
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 	assert.Equal(t, "slack://app?team=T0000&id=A0ACME&tab=about", got["slack_app_link"])
+	assert.Equal(t, true, got["slack_app_link_ok"])
+	assert.Equal(t, "", got["slack_app_link_error"])
 	assert.Empty(t, errOut.String())
 	rawAfter, err := os.ReadFile(cfg.DBPath())
 	require.NoError(t, err)
