@@ -59,7 +59,7 @@ var actionsListCmd = &cobra.Command{Use: "list", Short: "List proposed actions",
 var actionsShowCmd = &cobra.Command{Use: "show <id>", Short: "Show one action", Args: cobra.ExactArgs(1), RunE: runActionsShow}
 var actionsApproveCmd = &cobra.Command{Use: "approve <id>", Short: "Approve a pending action and execute it", Args: cobra.ExactArgs(1), RunE: runActionsApprove}
 var actionsRejectCmd = &cobra.Command{Use: "reject <id>", Short: "Reject a pending action", Args: cobra.ExactArgs(1), RunE: runActionsReject}
-var actionsDismissCmd = &cobra.Command{Use: "dismiss <id>", Short: "Dismiss a chat-session call whose outcome is unknown",
+var actionsDismissCmd = &cobra.Command{Use: "dismiss <id>", Short: "Dismiss a chat-session call whose outcome is unknown, or a failed action that is never retried",
 	Args: cobra.ExactArgs(1), RunE: runActionsDismiss}
 var actionsApplyCmd = &cobra.Command{Use: "apply <id>", Short: "Retry an approved or failed action", Args: cobra.ExactArgs(1), RunE: runActionsApply}
 var actionsTrustCmd = &cobra.Command{
@@ -561,7 +561,7 @@ func runActionsDismiss(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer database.Close()
-	if err := reg.DismissSessionCall(id); err != nil {
+	if err := reg.Dismiss(id); err != nil {
 		if errors.Is(err, tools.ErrNotFound) {
 			return fmt.Errorf("no action #%d", id)
 		}

@@ -121,10 +121,13 @@ enum InboxListFeeds {
         card.group = .today
         card.legacy?.kind = .morningBrief
         card.legacy?.items = []
-        card.legacy?.dayTitle = "3 meetings · 2 urgent"
-        // Newest first, as Go sends History: Oct 30, Oct 29, …
+        // No briefing row stands behind the day: Go's title of an empty day
+        // (`briefDay`), so the row and the card agree.
+        card.legacy?.dayTitle = "Your day"
+        // The days before the brief's, newest first, as Go sends History:
+        // Nov 15, Nov 14, … (30 days reach back to Oct 17).
         card.legacy?.history = (0..<days).map {
-            BriefDay(date: "2025-10-\(String(format: "%02d", days - $0))", stamp: "", unread: false, title: "Your day")
+            BriefDay(date: historyDay($0 + 1), stamp: "", unread: false, title: "Your day")
         }
         return card
     }
@@ -150,6 +153,16 @@ enum InboxListFeeds {
             LegacyAttention(text: $0.0, reason: "", priority: $0.1, sourceType: "", sourceID: "")
         }
         return card
+    }
+
+    /// The UTC date `back` days before the feed's day (2025-11-16).
+    static func historyDay(_ back: Int) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: now.addingTimeInterval(-Double(back) * 86_400))
     }
 
     static func legacy(_ id: String, kind: LegacyKind, title: String, group: CardGroup = .today) throws -> Card {

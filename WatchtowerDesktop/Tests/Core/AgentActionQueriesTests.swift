@@ -155,6 +155,31 @@ final class AgentActionQueriesTests: XCTestCase {
         XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwnerCount($0) }, 2)
     }
 
+    /// A failed row the owner dismissed no longer waits, whatever its tool (Go `db.AwaitingOwnerClause`;
+    /// owner-approved 2026-11-30, ask #1971): off the badge and Home's Waiting on you, and in the strip's terminal
+    /// tail by `dismissed_at` like a dismissed connector call. An undismissed failed row still waits.
+    func testDismissedFailedRowNoLongerWaits() throws {
+        let dbq = try TestDatabase.create()
+        try dbq.write { db in
+            let route = try TestDatabase.insertAgentAction(
+                db, tool: "propose_inbox_route", turnID: "route-dismissed", status: "failed",
+                createdAt: "2026-11-30T09:00:00Z"
+            )
+            try db.execute(sql: "UPDATE agent_actions SET dismissed_at = '2026-11-30T09:05:00Z' WHERE id = ?",
+                           arguments: [route])
+            _ = try TestDatabase.insertAgentAction(
+                db, tool: "propose_inbox_route", turnID: "route-failed", status: "failed",
+                createdAt: "2026-11-30T08:00:00Z"
+            )
+        }
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwnerCount($0) }, 1)
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwner($0, limit: 10) }.map(\.turnID), ["route-failed"])
+        let strip = try dbq.read { try AgentActionQueries.fetchStrip($0, terminalSince: "2026-11-30T00:00:00Z") }
+        XCTAssertEqual(strip.map(\.turnID), ["route-failed", "route-dismissed"], "the dismissed row sorts into the tail")
+        let old = try dbq.read { try AgentActionQueries.fetchStrip($0, terminalSince: "2026-11-30T10:00:00Z") }
+        XCTAssertEqual(old.map(\.turnID), ["route-failed"], "dismissed before the window: gone from the strip")
+    }
+
     /// STRIP-01: a project's direct-apply MCP audit rows (applied, or failed)
     /// are not owner decisions — neither the strip nor the badge shows them.
     func testStripAndBadgeExcludeProjectRows() throws {
