@@ -10,11 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// PrimaryCalendarID reads calendars.get "primary": its id is the login the
+// PrimaryCalendarID reads calendarList.get "primary" (covered by the
+// calendarlist.readonly scope as well as calendar.readonly): its id is the login the
 // token signs in as (#2522).
 func TestClient_PrimaryCalendarID(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/calendars/primary", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/users/me/calendarList/primary", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer fresh", r.Header.Get("Authorization"))
 		_, _ = w.Write([]byte(`{"id":"bob@example.org","summary":"Bob"}`))
 	})
