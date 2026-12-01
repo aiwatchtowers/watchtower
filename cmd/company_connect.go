@@ -426,12 +426,12 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 func refuseSlackTeamDuringPurge(database *db.DB, team string) error {
 	accounts, err := database.ListSlackAccounts()
 	if err != nil {
-		return err
+		return fmt.Errorf("checking Slack purge: %w", err)
 	}
 	for _, a := range accounts {
 		home, err := database.SlackAccountHomeTeam(a)
 		if err != nil {
-			return err
+			return fmt.Errorf("checking Slack purge: account %d: %w", a.ID, err)
 		}
 		if home.ID != team {
 			continue
