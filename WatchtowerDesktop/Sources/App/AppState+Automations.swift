@@ -30,8 +30,21 @@ extension AppState {
     /// new draft with its start text), at `step` of the draft column when
     /// given (B's "Edit the look…" passes `.look`); nil keeps the step the
     /// owner last chose for it.
-    func openAutomationEditor(_ target: AutomationEditorTarget, step: AutomationEditorStep? = nil) {
+    /// `proposal`: the `save_automation` proposal the draft is opened from
+    /// (its **Open Draft**), whose save then expects the proposal's file
+    /// and settles it.
+    func openAutomationEditor(
+        _ target: AutomationEditorTarget,
+        step: AutomationEditorStep? = nil,
+        proposal: SaveProposalLink? = nil
+    ) {
         guard let automationsViewModel else { return }
+        if let proposal, automationEditorCenter?.linkProposal(proposal, for: target) == false {
+            // A save or confirm of that automation is still running: opening
+            // now would show a draft that is not the proposal's.
+            actionStripViewModel?.lastError = AutomationEditorCenter.proposalWhileSaving
+            return
+        }
         if let step { automationEditorCenter?.setStep(step, for: target) }
         automationsViewModel.showEditor(target)
         navigateToAutomations()
@@ -40,8 +53,9 @@ extension AppState {
     /// Opens the editor panel on a fresh new draft in `scope` that starts
     /// from `text` (a recipe proposed elsewhere, e.g. an Inbox card): its
     /// column shows every hashed field, and only the owner's press saves.
-    func openAutomationDraft(text: String, scope: AutomationScopeChoice) {
-        openAutomationEditor(.newDraft(contextID: draftContextID(for: scope), scope: scope, startText: text))
+    func openAutomationDraft(text: String, scope: AutomationScopeChoice, proposal: SaveProposalLink? = nil) {
+        openAutomationEditor(.newDraft(contextID: draftContextID(for: scope), scope: scope, startText: text),
+                             proposal: proposal)
     }
 
     /// An Inbox proposal card's automation label: opens the run's

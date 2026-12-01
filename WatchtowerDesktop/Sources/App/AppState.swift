@@ -524,6 +524,7 @@ final class AppState {
     /// The tower's queued daemon start; a second Retry waits for it.
     @ObservationIgnored var towerDaemonStart: Task<Void, Never>?
     @ObservationIgnored var wireAppDatabaseOverride: ((DatabaseManager) -> Void)?
+    @ObservationIgnored var automationsRunnerOverride: (any CLIRunnerProtocol)? // tests: Automations' CLI
     /// `shutdownChat()`'s CLI fallback; tests record it instead.
     @ObservationIgnored var chatShutdownCLI: @MainActor () async -> Void = { await DaemonManager.chatShutdownBounded() }
     /// Test seam: the readiness inputs without the live config, workspace
@@ -1343,7 +1344,7 @@ final class AppState {
 
     func initAutomations(dbPool: DatabasePool) {
         guard automationsViewModel == nil else { return }
-        let runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
+        let runner: any CLIRunnerProtocol = automationsRunnerOverride ?? ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
         let cli = AutomationsCLI(runner: runner)
         let notifier = AutomationRunNotifier()
         let watch = AutomationFailureWatch(defaults: .standard, workspace: dbPool.path, notifier: notifier)

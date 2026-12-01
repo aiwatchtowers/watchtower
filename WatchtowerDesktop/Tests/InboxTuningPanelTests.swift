@@ -90,7 +90,7 @@ final class InboxTuningPanelTests: XCTestCase {
     private static let saveArgs = """
         {"name":"Morning brief","slug":"morning-brief","trigger_kind":"schedule",\
         "trigger_spec":{"schedule":"0 8 * * 1-5"},"permissions":[],"outputs":["inbox"],"path":"/tmp/acme/morning-brief.md",\
-        "is_new":false,"recipe_text":"weekdays","previous_recipe_text":"daily"}
+        "is_new":false,"recipe_text":"weekdays","previous_recipe_text":"daily","existing_content_hash":"c-daily"}
         """
 
     @discardableResult
@@ -217,6 +217,10 @@ final class InboxTuningPanelTests: XCTestCase {
         let id = try await propose(chat, tool: SaveAutomationCardModel.tool, args: Self.saveArgs)
         try card(panel(chat, vm: inbox()), id).find(button: "Open Draft").tap()
         XCTAssertEqual(drafts.map(\.recipeText), ["weekdays"], "the draft opened")
+        XCTAssertEqual(drafts.first?.proposalLink,
+                       SaveProposalLink(actionID: id, path: "/tmp/acme/morning-brief.md",
+                                        existingContentHash: "c-daily", recipeText: "weekdays"),
+                       "the draft carries the row and the hash the proposal pinned")
         await Task.yield()
         XCTAssertTrue(decisions.isEmpty, "no decision was sent")
     }
