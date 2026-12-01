@@ -29,7 +29,7 @@ The owner's own conclusion (conversation after ask #2009): rather than a chat th
 
 - Re-syncing all issues must not look like a first sync: it must not start a history backfill, move the ideas Jira floor or re-fire `jira.issue_changed` automation events for every issue.
 - Storing more people data must not escape Personal Data Reporting erase.
-- `jira_issues` must not grow by the full raw payload of every custom field twice.
+- One long text field must not flood the chat context or `get_jira_issue`; the refetch must not hammer a rate-limited site from page 1 on every pass.
 
 ## Decisions
 
@@ -37,6 +37,7 @@ The owner's own conclusion (conversation after ask #2009): rather than a chat th
 - Field setup by talking to an agent was the first wish — ask #2008; chat panel on the board screen chosen — ask #2009; both superseded: parse all fields, no setup chat — ask #2010 and conversation.
 - Roles stay only for fields the app computes with (estimate → `story_points`, `planned_end` → due date), still assigned automatically — conversation, ask #2010.
 - Plan: 1) screens per connection, 2) board search and filters, 3) parse all fields — ask #2010.
+- Page layout (Jira: Accounts / Boards / People / Sync, no Fields page since fields need no setup; Slack: Workspaces / Reaction commands), the selected page not kept across relaunches, a 2,000-character cap per stored field value, `raw_json` kept whole — author's calls, shown to the owner in this review (ask #2011) with mockups in `docs/design/mockups/connections-screens/`.
 
 ## Approaches (point 3)
 
@@ -48,7 +49,9 @@ The owner's own conclusion (conversation after ask #2009): rather than a chat th
 
 ### 1. Screens per connection
 
-- `ConnectionsDetailSplit` gains a page picker above a service's detail (a segmented control from the design kit), shown only when the service has more than one page. Selection is per service in `AppState` (not persisted), defaults to the first page, and survives switching services within the tab.
+Mockups: [`docs/design/mockups/connections-screens/`](../../design/mockups/connections-screens/README.md).
+
+- `ConnectionsDetailSplit` gains a page picker above a service's detail (`KitSegmentedPicker` from the design kit), shown only when the service has more than one page. Selection is per service in `AppState` (not persisted), defaults to the first page, and survives switching services within the tab.
 - **Jira** pages: **Accounts** (sites with their accounts, and each site's Confluence spaces), **Boards**, **People** (User Mapping), **Sync** (Sync info and Jira Features). Before a site is connected only Accounts exists, so no picker shows. A board's profile still opens in place inside **Boards** with a back button.
 - **Slack** pages: **Workspaces** (Slack mode, setup rows, connect section, accounts, the legacy workspace block) and **Reaction commands**. The shared-app banner stays above the picker.
 - Other services keep one page.
@@ -58,7 +61,7 @@ The owner's own conclusion (conversation after ask #2009): rather than a chat th
 
 Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceView` (adding an account).
 
-- A search field matches board name and project key, case-insensitive, substring.
+- A search field (the shared `SearchField`, `Views/Common/SearchField.swift`) matches board name and project key, case-insensitive, substring.
 - Filter: **All / Selected**, and a site menu (All sites, or one site) shown when more than one site is connected. On the Boards page the site menu is the site filter that replaces per-site sections.
 - Selected boards sort first, then by name. A row still shows its site's name when "All sites" is on.
 - Empty result: "No boards match "<text>"" with **Clear**.
@@ -72,28 +75,31 @@ Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceV
 
 - skip `null`, empty string, empty array, empty object;
 - key = the field's name from the page's `names` map, falling back to `jira_custom_fields.name`, then to the id; two fields with the same name on one issue get `Name (customfield_N)` for the second and later ones (ordered by id, so keys are stable across syncs);
-- value = `extractDisplayValue` (today's readable text: option values, user display names, dates, joined arrays);
+- value = `extractDisplayValue` (today's readable text: option values, user display names, dates, joined arrays); a rich-text (ADF) value is flattened to plain text the way `DescriptionText` is; a value over 2,000 characters is cut at a character boundary with `…`, so a long text field cannot flood `get_jira_issue` or the chat context;
 - user pickers keep their people under `_people`, keyed by the same field key, as today's roles do — so `atlassianpdr` reports and erases them unchanged (its erase rewrites by key and does not care whether a key is a role or a name);
-- roles still apply on top: a field mapped to `story_points` still fills `jira_issues.story_points`, `planned_end` still fills an empty due date. Role-only keys (`qa_assignee`, …) are no longer written; the field's own name carries the value.
+- roles still apply on top: a field mapped to `story_points` still fills `jira_issues.story_points`, `planned_end` still fills an empty due date. Role-only keys (`qa_assignee`, …) are no longer written; the field's own name carries the value. Readers of those keys, checked by grep: only `get_jira_issue` (returns the JSON whole) and the PDR erase (key-agnostic). The board analyzer's prompt (`board_analyzer.go` "qa_assignee, developer") reads roles from `jira_board_field_map` via `CustomFieldContext`, not from issue rows, so it is unaffected. Rows written before the change keep role keys until the refetch below rewrites them.
 
-**Raw payload.** `raw_json` drops the `customfield_*` members before storing (they are already in `custom_fields_json` in readable form), so a row does not grow by the full payload twice.
+**Raw payload.** `raw_json` keeps the whole payload, custom fields included. The PDR erase finds an issue's people with `instr(raw_json, <account id>)` (`atlassianCustomFieldIssuesSQL`) to rebuild knowledge documents and to set its raw flag; stripping custom fields would hide people who appear only in a picker field. The cost is larger rows (accepted; the comments/worklog/attachment exclusions keep the heaviest parts out).
 
 **Readers.** `get_jira_issue` already returns `custom_fields_json` whole; `list_jira_issues` stays lean (AGENT-04 note, `TestListJiraIssues_LeanRows`). The board analyzer keeps reading roles from `jira_board_field_map`. The chat's Jira prompt section names `custom_fields_json` as "field name → value".
 
-**One-time refetch of stored issues.** Existing rows hold only role keys until each issue is updated in Jira. A one-time per-account **field refetch** brings them over:
+**One-time refetch of stored issues.** Existing rows hold only role keys until each issue is updated in Jira. A one-time **field refetch** per (account, project) brings them over, resumable:
 
-- migration adds `jira_accounts.fields_refetched_at TEXT NOT NULL DEFAULT ''`;
-- after an account's normal sync pass, if it is empty, the syncer walks each synced board's project (`project = X`, paginated, newest first) with the same request and rewrites **only** `custom_fields_json` and `raw_json` of rows that already exist (no inserts, no other columns, no watermark change, no event published), then stamps `fields_refetched_at`;
-- it runs in the daemon's normal Jira phase, to completion for the account in one pass; if the pass is cut short (daemon restart, error) the next pass starts over — rewriting a row twice is harmless.
+- migration adds to `jira_sync_state` (one row per account and project, so a project shared by several boards is walked once): `fields_refetch_after_id INTEGER NOT NULL DEFAULT 0` (cursor) and `fields_refetched_at TEXT NOT NULL DEFAULT ''` (done mark);
+- after an account's normal sync pass, for each project with an empty `fields_refetched_at`, the syncer runs `project = X AND id > <cursor> ORDER BY id ASC` pages with the same request and rewrites **only** `custom_fields_json` and `raw_json` of rows that already exist (no inserts, no other columns, no `last_synced_at` change, no automation event, no backfill trigger); after each page it stores the page's last issue id as the cursor; a page with no issues stamps `fields_refetched_at`;
+- at most 20 pages (2,000 issues) per account per pass, so a big site spreads the work over passes instead of blocking the normal sync;
+- a 429/5xx stops the refetch for this pass with the cursor kept (today's client retry/backoff applies first); the next pass resumes from the cursor, never from the start. A 401 goes through today's `ErrAuthRevoked` path.
 
 ## Failure, writers, races
 
-- **Host closes mid-refetch / daemon restarts:** `fields_refetched_at` is stamped only after the last page, so the next pass starts over; rewrites are idempotent. Test: refetch stopped after page 1 → next pass rewrites all and stamps.
-- **Jira fails mid-refetch (401/429/5xx):** the pass stops the refetch without stamping and without failing the normal sync; a 401 goes through today's `ErrAuthRevoked` path. Test with a fake client returning 500 on page 2.
+- **Host closes mid-refetch / daemon restarts:** the cursor is stored after each page, so the next pass resumes after the last finished page; a page cut mid-write is rewritten (idempotent). Test: stop after page 1 → next pass starts at page 2 and stamps at the end.
+- **Jira fails mid-refetch (429/5xx):** the refetch stops for the pass with the cursor kept and without failing the normal sync; a site that keeps rate-limiting moves forward page by page across passes, never back to page 1. Test with a fake client returning 429 on page 2, then success.
+- **Long text fields:** capped at 2,000 characters per value. Test.
 - **`names` missing from a response:** fall back to `jira_custom_fields.name`, then the id. Test.
 - **Writers of `custom_fields_json`:** the syncer (normal pass and refetch, one at a time per account under the daemon's Jira phase) and the PDR erase (`atlassian_people.go`, compare-and-swap on the old value). A refetch rewrite racing an erase: the erase's CAS misses and retries on its next run, which then sees the new value with the same `_people` and erases it. Sync wins over a concurrent refetch by construction (same goroutine, sequential). Test: erase after refetch removes picker people stored under a field name.
-- **Account removed mid-refetch:** rows are updated, not inserted, so a purge that already deleted them leaves nothing to update.
-- **Board page picker state:** in memory only; a relaunch opens the first page. No persistence, no migration.
+- **Account removed mid-refetch:** rows are updated, not inserted, so a purge that already deleted them leaves nothing to update; `jira_sync_state` rows cascade away with the account.
+- **PDR erase and `raw_json`:** unchanged lookup — `raw_json` keeps custom fields, so an issue whose person is only in a picker field is still found. Test: a picker-only person is found and erased from `custom_fields_json` after the change.
+- **Page picker state:** in memory only; a relaunch opens the first page. No persistence, no migration.
 
 ## Guard tests and existing tests
 
@@ -112,13 +118,14 @@ Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceV
 | Every non-empty custom field stored by name | Sync parse-all | `sync_custom_fields_test.go` rewritten |
 | Name collisions stable | Sync parse-all | collision test |
 | Pickers keep `_people`, erase works | Sync parse-all | picker + PDR erase test |
-| `raw_json` without `customfield_*` | Sync parse-all | raw payload test |
-| Refetch: one-time, no watermark/event/backfill, resumable | Field refetch | refetch tests (stamp, restart, 500, no events, no inserts) |
+| Long values capped, ADF flattened | Sync parse-all | cap + ADF test |
+| PDR still finds picker-only people | Sync parse-all | PDR lookup test |
+| Refetch: per project, cursor, 20 pages/pass, no watermark/event/backfill | Field refetch | refetch tests (cursor resume, 429 resume, page cap, no events, no inserts, stamp) |
 | Migration mirrored | Field refetch | `TestSchemaGolden`, `TestDesktopTestSchema` |
 | Docs | each task | `docs/features/connections-tab.md`, `jira-custom-fields.md`, guide page for Connections/Jira |
 
 ## Left to the builder
 
-- Exact segmented control and placement from the design kit.
+- Spacing and exact placement within the mockups.
 - Whether the refetch page size is 100 (today's) or larger.
 - Wording of empty states, following `docs/guide/WRITING.md`.
