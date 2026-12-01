@@ -417,12 +417,129 @@ func TestMerge_ClosedParks(t *testing.T) {
 func TestMerge_RestartAfterMergeFinishesMerged(t *testing.T) {
 	e := newMergeEnv(t)
 	e.gh.pr.State = "MERGED"
-	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`,
-		e.now().Add(-time.Minute).Format(time.RFC3339), e.itemID)
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ?, error = ? WHERE id = ?`,
+		e.now().Add(-time.Minute).Format(time.RFC3339), mergeCalledMark, e.itemID)
 	e.must(err)
 	e.run()
-	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	if it.Rationale != "mc1" || it.Choice != "PR #7 into main" {
+		t.Fatalf("item = %+v, want Watchman's own merge with its merge commit", it)
+	}
 	e.wantNoMerge()
+}
+
+// The merge call marks the item before gh runs, so the next pass after a
+// crash tells Watchman's merge from the owner's.
+func TestMerge_MarksItemBeforeMergeCall(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.queued = true // stays OPEN: the item is put back with its mark
+	e.run()
+	if it := e.full(e.itemID); it.Error != mergeCalledMark {
+		t.Fatalf("error = %q, want the merge mark", it.Error)
+	}
+	// A head other than the approved one merged after the mark: not ours.
+	e.gh.mu.Lock()
+	e.gh.pr.State, e.gh.pr.HeadOID = "MERGED", "h2"
+	e.gh.mu.Unlock()
+	e.advance(ciDefer)
+	e.run()
+	if it := e.item(e.itemID); it.Rationale != mergedBySomeoneElse {
+		t.Fatalf("rationale = %q", it.Rationale)
+	}
+}
+
+// A failure that is not gh's or git's never parks as "GitHub could not be
+// reached": it parks with the neutral reason naming the error.
+func TestMerge_InternalFailureParksNeutral(t *testing.T) {
+	e := newMergeEnv(t)
+	var id int64
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		id, _, err = db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session,
+			RefKind: "target", RefID: 9999, Question: "feature/x", CreatedAt: e.now()}) // no such target
+		return err
+	}))
+	_, err := e.db.Exec(`DELETE FROM watchman_items WHERE id = ?`, e.itemID)
+	e.must(err)
+	for i := 0; i < MaxAttempts; i++ {
+		e.run()
+		e.advance(mergeRetry)
+	}
+	it := e.item(id)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason == reasonGitHubDown || !strings.HasPrefix(it.ParkReason, "Watchman could not decide this") {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+}
+
+// --- an Approve of a branch with no PR yet (controller ruling) -------------
+
+// noPRReview is a review env whose branch has no PR: PRBase reads no base
+// (no error), gh and git are the fake, and the clock is the merge tests'.
+func noPRReview(t *testing.T) (*reviewEnv, *fakeGH, func(time.Duration)) {
+	e := newReviewEnv(t)
+	e.base = ""
+	gh := &fakeGH{def: "main", local: "h1"}
+	e.twin.d.Run = gh.run
+	var mu sync.Mutex
+	now := time.Now().UTC().Truncate(time.Second)
+	e.twin.d.Clock = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	return e, gh, func(d time.Duration) { mu.Lock(); defer mu.Unlock(); now = now.Add(d) }
+}
+
+func (e *reviewEnv) mergeItem(itemID int64) *db.WatchmanItem {
+	e.t.Helper()
+	m, err := e.db.WatchmanItemByRef("round", e.roundOf(itemID), "merge")
+	e.must(err)
+	if m == nil {
+		e.t.Fatal("no merge item queued by the Approve")
+	}
+	return m
+}
+
+func TestReviewApprove_NoPRUnderUmbrellaChecksTheUmbrella(t *testing.T) {
+	e, gh, _ := noPRReview(t)
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, branch)
+		VALUES ('The umbrella', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?, 'feature/x')`, e.wb)
+	e.must(err)
+	root, _ := res.LastInsertId()
+	_, err = e.db.Exec(`UPDATE targets SET parent_id = ?, status = 'in_progress' WHERE id = ?`, root, e.target)
+	e.must(err)
+	gh.inUmb = true
+	itemID := e.queueReview()
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeApproved)
+	m := e.mergeItem(itemID)
+	e.run()
+	got := e.item(m.ID)
+	wantOutcome(t, got, OutcomeMerged)
+	if got.Choice != "task/export into feature/x" || gh.called("git merge-base --is-ancestor h1 origin/feature/x") != 1 ||
+		gh.called("gh pr create") != 0 || len(gh.mergeCalls()) != 0 {
+		t.Fatalf("item %+v, calls %q", got, gh.calls)
+	}
+}
+
+func TestReviewApprove_NoPRNoUmbrellaOpensPR(t *testing.T) {
+	e, gh, advance := noPRReview(t)
+	itemID := e.queueReview()
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeApproved)
+	m := e.mergeItem(itemID)
+	for i := 0; i < 3; i++ {
+		e.run()
+		if gh.called("gh pr create") != 0 {
+			t.Fatalf("opened the PR on pass %d", i)
+		}
+		advance(mergeDefer)
+	}
+	e.run()
+	if gh.called("gh pr create --head task/export --base main --fill") != 1 {
+		t.Fatalf("calls = %q", gh.calls)
+	}
+	advance(ciDefer)
+	e.run()
+	wantOutcome(t, e.item(m.ID), OutcomeMerged)
 }
 
 func TestMerge_GhFailureParksAfterThreeAttempts(t *testing.T) {

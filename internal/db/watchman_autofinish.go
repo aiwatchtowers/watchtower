@@ -68,6 +68,18 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 	return n > 0, err
 }
 
+// NoteDecidingWatchmanItemError sets the error of a deciding item under the
+// caller's lease (a mark a later pass reads, e.g. a merge call in flight).
+// False when the lease is stale.
+func (db *DB) NoteDecidingWatchmanItemError(id int64, lease time.Time, errText string) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ? AND state = 'deciding' AND lease_until = ?`, errText, id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("noting watchman item %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // RewaitFixWatchmanItem puts a deciding merge item that looked at its PR
 // during a fix wait back to waiting_fix until notBefore, the attempt not
 // spent; the fix's reason, head, count and fix_requested_at stay as they

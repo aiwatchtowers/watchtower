@@ -99,6 +99,13 @@ func fixSuffix(branch string) string {
 // parks reasonPROpenFailed instead of reasonGitHubDown.
 var errPROpen = errors.New("the PR could not be opened")
 
+// errGitHub marks a failed gh or git command (ghErr): its last attempt parks
+// reasonGitHubDown. Any other failure parks with the neutral failedReason.
+var errGitHub = errors.New("gh or git failed")
+
+// mergeCalledMark is the item's error while its gh pr merge runs.
+const mergeCalledMark = "gh pr merge called"
+
 // mergeCase is where a session's branch goes.
 type mergeCase int
 
@@ -154,7 +161,7 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 	}
 	if it.Attempts > MaxAttempts {
 		// Leased again after its lease ran out on the last attempt.
-		j.park(ctx, reasonGitHubDown)
+		j.park(ctx, failedReason(it.Error))
 		return
 	}
 	owed, err := j.mergeOwed()
@@ -258,7 +265,7 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 	}
 	def, err := DefaultBranch(ctx, t.d.Run, p.dir)
 	if err != nil {
-		return p, err
+		return p, ghErr(err)
 	}
 	p.def = def
 	p.umbrella, p.umbrellaTarget, err = t.umbrellaOf(start, def)
@@ -339,9 +346,10 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 // inUmbrella fetches the umbrella and reports whether the approved head is in it.
 func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
 	if err := FetchRef(ctx, j.t.d.Run, p.dir, p.umbrella); err != nil {
-		return false, err
+		return false, ghErr(err)
 	}
-	return IsAncestor(ctx, j.t.d.Run, p.dir, p.head, "origin/"+p.umbrella)
+	in, err := IsAncestor(ctx, j.t.d.Run, p.dir, p.head, "origin/"+p.umbrella)
+	return in, ghErr(err)
 }
 
 // mergePR runs the PR steps: open it when the agent did not, wait for CI,
@@ -350,7 +358,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	run := j.t.d.Run
 	pr, err := ReadPR(ctx, run, p.dir, p.branch)
 	if err != nil {
-		j.fail(ctx, err)
+		j.fail(ctx, ghErr(err))
 		return
 	}
 	if pr == nil {
@@ -369,7 +377,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	switch {
 	case pr.State == "MERGED":
-		j.finishMerged(ctx, p, pr, mergedBySomeoneElse)
+		j.finishMerged(ctx, p, pr, j.foundMergedRationale(ctx, p, pr))
 		return
 	case pr.State == "CLOSED":
 		j.park(ctx, reasonPRClosed)
@@ -423,6 +431,14 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 		return
 	}
+	// Marked first, so a pass after a restart knows this merge was Watchman's.
+	if ok, err := j.t.d.DB.NoteDecidingWatchmanItemError(j.it.ID, j.lease, mergeCalledMark); err != nil || !ok {
+		if err == nil {
+			err = errLeaseLost
+		}
+		log.Printf("watchman twin: item %d: marking the merge: %v", j.it.ID, err)
+		return
+	}
 	if err := MergePR(ctx, run, p.dir, pr.Number, p.head); err != nil {
 		if j.parent.Err() != nil {
 			j.release()
@@ -455,6 +471,25 @@ func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, ration
 		into = intoUmbrella
 	}
 	j.finishMerge(ctx, p, o, into)
+}
+
+// foundMergedRationale is the rationale of a PR found MERGED: the merge
+// commit when this item's own merge call ran (its mark survives a restart)
+// and the PR merged the approved head, else mergedBySomeoneElse.
+func (j *job) foundMergedRationale(ctx context.Context, p mergePlace, pr *PRInfo) string {
+	if j.it.Error == mergeCalledMark && pr.HeadOID == p.head {
+		return mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number)
+	}
+	return mergedBySomeoneElse
+}
+
+// ghErr marks err as a failure of gh or git (GitHub or the network): its
+// last attempt parks reasonGitHubDown. nil stays nil.
+func ghErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errGitHub, err)
 }
 
 // ciFailedReason names the failed checks of PR n and their URLs.
@@ -500,13 +535,13 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	} else {
 		pr, err := ReadPR(ctx, run, p.dir, p.branch)
 		if err != nil {
-			j.fail(ctx, err)
+			j.fail(ctx, ghErr(err))
 			return
 		}
 		switch {
 		case pr == nil:
 		case pr.State == "MERGED":
-			j.finishMerged(ctx, p, pr, mergedBySomeoneElse)
+			j.finishMerged(ctx, p, pr, j.foundMergedRationale(ctx, p, pr))
 			return
 		case pr.State == "CLOSED":
 			j.park(ctx, reasonPRClosed)
@@ -681,7 +716,7 @@ func (t *Twin) afterMerge(_ context.Context, _ db.WatchmanItem, _ string) {
 func localHead(ctx context.Context, run RunFunc, dir, branch string) (string, error) {
 	out, err := run(ctx, dir, "git", "rev-parse", "--verify", "refs/heads/"+branch)
 	if err != nil {
-		return "", fmt.Errorf("reading the head of %s: %w", branch, err)
+		return "", ghErr(fmt.Errorf("reading the head of %s: %w", branch, err))
 	}
 	return strings.TrimSpace(string(out)), nil
 }

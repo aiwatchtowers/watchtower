@@ -180,14 +180,15 @@ func TestTwin_ReviewCodeApproveWhenNotProtected(t *testing.T) {
 }
 
 // A PR base that cannot be read still parks the Approve (a PR into the
-// default branch is approved: TestTwin_ReviewCodeMainBaseApproves).
+// default branch is approved: TestTwin_ReviewCodeMainBaseApproves; a branch
+// with no PR too: TestReviewApprove_NoPR*).
 func TestTwin_ReviewCodeMainBaseParks(t *testing.T) {
 	for name, c := range map[string]struct {
 		set    func(e *reviewEnv)
 		reason string
 	}{
-		"no PR":        {func(e *reviewEnv) { e.base, e.baseErr = "", errors.New("no pull requests found") }, reasonPRBaseUnknown},
-		"no PR reader": {func(e *reviewEnv) { e.twin.d.PRBase = nil }, reasonPRBaseUnknown},
+		"base read fails": {func(e *reviewEnv) { e.base, e.baseErr = "", errors.New("gh: could not resolve host") }, reasonPRBaseUnknown},
+		"no PR reader":    {func(e *reviewEnv) { e.twin.d.PRBase = nil }, reasonPRBaseUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newReviewEnv(t)
@@ -789,10 +790,11 @@ func TestWATCHMAN01_TwinNeverApprovesContractChange(t *testing.T) {
 
 func TestGHPRBase(t *testing.T) {
 	var calls []string
+	pr := `[{"number":7,"state":"OPEN","baseRefName":"feature/watchman","headRefOid":"h1"}]`
 	run := func(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 		calls = append(calls, dir+": "+name+" "+strings.Join(args, " "))
 		if args[0] == "pr" {
-			return []byte("feature/watchman\n"), nil
+			return []byte(pr), nil
 		}
 		return []byte("main\n"), nil
 	}
@@ -800,14 +802,19 @@ func TestGHPRBase(t *testing.T) {
 	if err != nil || base != "feature/watchman" || def != "main" {
 		t.Fatalf("got %q, %q, %v", base, def, err)
 	}
-	if len(calls) != 2 || calls[0] != "/tmp/acme: gh pr view task/export --json baseRefName --jq .baseRefName" {
+	if len(calls) != 2 || !strings.HasPrefix(calls[0], "/tmp/acme: gh pr list --head task/export --state open") {
 		t.Fatalf("calls = %q", calls)
+	}
+	// No PR: no base, no error (the Approve goes on and the merge step opens it).
+	pr = `[]`
+	if base, def, err := GHPRBase(run)(context.Background(), "/tmp/acme", "task/export"); err != nil || base != "" || def != "main" {
+		t.Fatalf("no PR: got %q, %q, %v", base, def, err)
 	}
 	if _, _, err := GHPRBase(run)(context.Background(), "/tmp/acme", ""); err == nil {
 		t.Fatal("no branch is an error")
 	}
 	failing := func(context.Context, string, string, ...string) ([]byte, error) {
-		return nil, errors.New("no pull requests found")
+		return nil, errors.New("could not resolve host")
 	}
 	if _, _, err := GHPRBase(failing)(context.Background(), "/tmp/acme", "task/export"); err == nil {
 		t.Fatal("a failed gh is an error")

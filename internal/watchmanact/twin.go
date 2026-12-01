@@ -57,9 +57,9 @@ type TwinDeps struct {
 	// ReviewPlace reads a session's review place for a diff review round
 	// (LiveReviewPlace); nil leaves review_code items queued.
 	ReviewPlace func(ctx context.Context, workbenchID, sessionID int64) (ReviewPlace, error)
-	// PRBase reads the base branch of branch's PR in folder and the
-	// repository's default branch (GHPRBase); an error, "" or nil parks an
-	// Approve.
+	// PRBase reads the base branch of branch's PR in folder ("" = no PR)
+	// and the repository's default branch (GHPRBase); an error, no default
+	// branch or a nil PRBase parks an Approve.
 	PRBase func(ctx context.Context, folder, branch string) (base, defaultBranch string, err error)
 	// Live reads a session's live run from the session host (the same port
 	// the Answerer delivers through); nil turns the stall watch off.
@@ -413,8 +413,8 @@ func (j *job) drop() {
 
 // fail is an attempt that did not decide: queued again now, or parked once
 // it was the MaxAttempts-th. A merge item is queued again after mergeRetry
-// and parks reasonPROpenFailed (a failed gh pr create/ready) or
-// reasonGitHubDown. A stopping worker releases the item instead
+// and parks reasonPROpenFailed (a failed gh pr create/ready),
+// reasonGitHubDown (another gh or git failure) or failedReason. A stopping worker releases the item instead
 // (no park, the attempt given back). A park whose answer cannot be written
 // is queued again, and from the MaxAttempts-th attempt finished parked
 // without its answer (the ask stays the owner's).
@@ -429,8 +429,10 @@ func (j *job) fail(ctx context.Context, err error) {
 		j.finishAlone(*j.parked)
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errPROpen):
 		j.park(ctx, reasonPROpenFailed)
-	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge":
+	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errGitHub):
 		j.park(ctx, reasonGitHubDown)
+	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge":
+		j.park(ctx, failedReason(text))
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && (j.ask != nil || j.perm != nil || j.it.Kind == "review_code"):
 		j.park(ctx, failedReason(text))
 	case j.it.Kind == "merge":

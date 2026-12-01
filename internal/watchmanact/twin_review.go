@@ -559,7 +559,8 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 }
 
 // prBasePark reads the PR base of place's branch: "" when the Approve may
-// go on, else its park (unknown base). A PR into the default branch is
+// go on — a PR with a base, or no PR at all — else its park (the read
+// failed). A PR into the default branch is
 // approved like any other: the merge step gates it. ok false when the worker
 // stopped meanwhile (the item was handled).
 func (j *job) prBasePark(ctx context.Context, round *db.ReviewRound, place ReviewPlace) (park string, ok bool) {
@@ -567,19 +568,20 @@ func (j *job) prBasePark(ctx context.Context, round *db.ReviewRound, place Revie
 		return reasonPRBaseUnknown, true
 	}
 	bctx, cancel := context.WithTimeout(ctx, prBaseBudget)
-	base, def, err := j.t.d.PRBase(bctx, round.FolderRoot, place.Branch)
+	_, def, err := j.t.d.PRBase(bctx, round.FolderRoot, place.Branch)
 	cancel()
 	if ctx.Err() != nil {
 		j.fail(ctx, ctx.Err())
 		return "", false
 	}
-	switch {
-	case err != nil || base == "" || def == "":
+	if err != nil || def == "" {
 		if err != nil {
 			log.Printf("watchman twin: item %d: reading the PR base: %v", j.it.ID, err)
 		}
 		return reasonPRBaseUnknown, true
 	}
+	// base "" is a branch with no PR yet: the merge step opens one or checks
+	// the umbrella (spec 2026-12-01-watchman-autofinish §1).
 	return "", true
 }
 
@@ -824,26 +826,27 @@ func cachedOverview(ctx context.Context, d *db.DB, p *db.Workbench, sessionID in
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-// GHPRBase is TwinDeps.PRBase through gh: the base of branch's PR (`gh pr
-// view <branch> --json baseRefName`) and the repository's default branch,
-// both read in folder. run is CheckProtection's runner.
+// GHPRBase is TwinDeps.PRBase through gh: the base of branch's PR (ReadPR,
+// by head) and the repository's default branch, both read in folder; base ""
+// with no error when the branch has no PR. run is CheckProtection's runner.
 func GHPRBase(run func(ctx context.Context, dir, name string, args ...string) ([]byte, error)) func(ctx context.Context, folder, branch string) (string, string, error) {
 	return func(ctx context.Context, folder, branch string) (string, string, error) {
 		if branch == "" {
 			return "", "", errors.New("the session has no branch")
 		}
-		out, err := run(ctx, folder, "gh", "pr", "view", branch, "--json", "baseRefName", "--jq", ".baseRefName")
+		pr, err := ReadPR(ctx, run, folder, branch)
 		if err != nil {
-			return "", "", fmt.Errorf("reading the PR of %s: %w", branch, err)
+			return "", "", err
 		}
-		base := strings.TrimSpace(string(out))
-		out, err = run(ctx, folder, "gh", "api", "repos/{owner}/{repo}", "--jq", ".default_branch")
+		var base string
+		if pr != nil {
+			if base = strings.TrimSpace(pr.BaseRef); base == "" || strings.ContainsAny(base, " \n") {
+				return "", "", errors.New("gh answered something that is not a branch name")
+			}
+		}
+		def, err := DefaultBranch(ctx, run, folder)
 		if err != nil {
-			return "", "", fmt.Errorf("reading the default branch: %w", err)
-		}
-		def := strings.TrimSpace(string(out))
-		if strings.ContainsAny(base, " \n") || strings.ContainsAny(def, " \n") {
-			return "", "", errors.New("gh answered something that is not a branch name")
+			return "", "", err
 		}
 		return base, def, nil
 	}
