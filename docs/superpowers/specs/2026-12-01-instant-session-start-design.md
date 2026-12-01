@@ -238,7 +238,7 @@ workbench delete, the owner's Clean Up sweep.
   4 s budget on every session start. It does not delay a session's screen
   (measured: a 4 s SessionStart hook did not delay Claude Code's first frame),
   but it loads the machine. The owner is told it is split out (§Decisions).
-- **New target** — the session terminal is not redrawn until a scroll (ask
+- **#2554** — the session terminal is not redrawn until a scroll (ask
   #2019's "скролю вверх — потом резко панель").
 
 ## 11. Guard tests
