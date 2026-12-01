@@ -113,6 +113,16 @@ start (needs worktree) ── placement lock ──┬─ ready spare? ── cl
   background band (`setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG)`:
   lowest CPU and I/O priority, the way Time Machine runs). The delay is a
   constant in the command, not a test wait: tests inject it as 0.
+- **The window it leaves, accepted:** a spare is used up only by a worktree
+  start, and it stays ready across days and app restarts. So the owner's
+  usual day — one session in the folder, then a second one that needs a
+  worktree, minutes or hours later — always finds it ready. Only two
+  worktree starts within about a minute of each other (the third and fourth
+  concurrent sessions opened back to back; the build in the background band
+  may take longer than 12 s) leave the second one on today's path: slow, as
+  now, never broken. Keeping two spares would close that window at the cost of
+  a second worktree on disk per workbench; not done in v1 (simplest design;
+  the owner can ask for it once it shows).
 - **One builder:** the command takes a non-blocking flock
   `<db>.spare-<workbenchID>.lock`; a second builder exits at once.
 
