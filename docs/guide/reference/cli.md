@@ -37,7 +37,7 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 | `watchtower company connect --slug <slug> [--vendors slack,google,…]` | Signs in to a stored company's services one after another, by default those without a working account. While the app runs it holds Slack's port, so connect from **Connections** instead |
 | `watchtower company check`, `draft`, `publish`, `profile --slug <slug>` | What **Set up for my company** runs: a check of one company app, the wizard's draft (`show`, `save`, `discard`, `discover` lists the company apps this Mac knows), publishing the link to the Slack app, and a `.mobileconfig` for IT |
 | `watchtower google add`, `jira add`, `linear add`, `outlook login` with `--company <slug>` | Signs in through that stored company's app and ties the account to the company |
-| `watchtower google add --gmail --calendar --client-id <id> --client-secret-stdin` | Connects Gmail and Calendar through your own Google project; the secret comes on standard input |
+| `watchtower google add --gmail --calendar --client-id <id> --client-secret-stdin` | Connects Gmail and Calendar through your own Google project; the secret comes on standard input. Add `--account <id>` to move that existing account onto it |
 
 Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the others with `list`; `rename <id> <name>` exists on Slack, Jira, Google, IMAP, Outlook and CalDAV; `remove` exists on most (Outlook uses `logout`); `enable` / `disable` exist on Slack, Jira and Linear but not on Google, IMAP or CalDAV. Run `--help` on the group. See [Sources and accounts](../concepts/sources-and-accounts.md).
 

@@ -172,7 +172,8 @@ extension AppState {
         case .pasteNewToken:
             openAtlassianTokenReplace(accountID: account.accountID)
         case .useOwnGoogle:
-            ownGoogleProject.open()
+            // The row's own sign-in moves that row (#2519: a Calendar-only row has no address to match).
+            ownGoogleProject.open(accountID: account.vendor == .google ? account.accountID : nil)
         }
     }
 

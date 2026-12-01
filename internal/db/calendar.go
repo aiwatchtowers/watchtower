@@ -44,29 +44,6 @@ func (db *DB) UpsertCalendar(accountID int64, cal CalendarCalendar) error {
 	return nil
 }
 
-// PrimaryCalendarAccount returns the Google account whose primary calendar
-// is address (case-insensitive), or 0. Google's primary calendar id is the
-// account's address, so it names the login of a row that has no address on
-// record (a Calendar-only account, #2519). A calendar row keeps the account
-// that synced it first while is_primary follows the latest sync, so another
-// login's primary calendar, shared with this account and synced by it first,
-// can read as primary here too: an account with more than one primary row is
-// no match.
-func (db *DB) PrimaryCalendarAccount(address string) (int64, error) {
-	var id int64
-	err := db.QueryRow(`SELECT account_id FROM calendar_calendars
-		WHERE is_primary = 1 AND account_id IN (
-			SELECT account_id FROM calendar_calendars WHERE is_primary = 1 AND id = ? COLLATE NOCASE)
-		GROUP BY account_id HAVING count(*) = 1`, address).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("finding the account of primary calendar %s: %w", address, err)
-	}
-	return id, nil
-}
-
 // GetCalendars returns all synced calendars.
 func (db *DB) GetCalendars() ([]CalendarCalendar, error) {
 	rows, err := db.Query(`SELECT id, name, is_primary, is_selected, color, synced_at FROM calendar_calendars ORDER BY is_primary DESC, name`)
