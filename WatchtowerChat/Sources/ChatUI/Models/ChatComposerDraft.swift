@@ -42,3 +42,33 @@ public struct ChatComposerDraft: Equatable {
         )
     }
 }
+
+/// Files a shell staged itself (the phone's pills, uploaded by its client), frozen into a queued message: the key the
+/// queued turn names them by (`ChatTurnDraft.frozenFilesKey`) and their names for its row.
+public struct ChatShellFiles: Equatable, Sendable {
+    public let key: String
+    public let names: [String]
+
+    public init(key: String, names: [String]) {
+        self.key = key
+        self.names = names
+    }
+}
+
+/// How a composer hands a shell's staged files to a queued message: `freeze` takes the staged files out of the
+/// shell's draft (nil: none), `restore` puts frozen ones back ahead of the staged ones, `discard` drops them.
+public struct ChatShellFileHooks {
+    public let freeze: @MainActor () -> ChatShellFiles?
+    public let restore: @MainActor (String) -> Void
+    public let discard: @MainActor (String) -> Void
+
+    public init(
+        freeze: @escaping @MainActor () -> ChatShellFiles?,
+        restore: @escaping @MainActor (String) -> Void,
+        discard: @escaping @MainActor (String) -> Void
+    ) {
+        self.freeze = freeze
+        self.restore = restore
+        self.discard = discard
+    }
+}

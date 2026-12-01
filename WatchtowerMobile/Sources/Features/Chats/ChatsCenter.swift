@@ -295,8 +295,16 @@ final class ChatsCenter {
         composer.editing = draft.editing
         composer.routing = draft.routing
         composer.projectID = draft.projectID
+        composer.shellFileHooks = ChatShellFileHooks(
+            freeze: { [weak self, weak conversation] in
+                self?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)
+            },
+            restore: { [weak self] key in self?.drafts.restoreFrozenFiles(key) },
+            discard: { [weak self] key in self?.drafts.discardFrozenFiles(key) }
+        )
         return (conversation, composer)
     }
+
 
     /// The routing pill of a conversation screen's composer (the Mac's pill, ask #1418): its catalog is the list's
     /// `models[]` and `routing`, refreshed on every list update; nil without a list (no pill). **Use preferred** goes

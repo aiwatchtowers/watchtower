@@ -1,3 +1,4 @@
+import ChatUI
 import ChatWire
 import Foundation
 import Observation
@@ -28,6 +29,13 @@ struct ChatDraft: Equatable {
 @Observable
 final class ChatDraftStore {
     private(set) var drafts: [Int64: ChatDraft] = [:]
+    /// The staged files of messages queued behind a running answer, by key (`freezeStagedFiles`).
+    private(set) var frozen: [String: FrozenFiles] = [:]
+
+    struct FrozenFiles: Equatable {
+        let conversation: Int64
+        var files: [ComposerAttachment]
+    }
 
     func draft(_ conversation: Int64) -> ChatDraft { drafts[conversation] ?? ChatDraft() }
 
@@ -57,6 +65,45 @@ final class ChatDraftStore {
         update(conversation) { draft in
             if let index = draft.attachments.firstIndex(where: { $0.id == id }) { draft.attachments[index].state = state }
         }
+        // A queued message's file uploads from its frozen set: its state is kept there for a refused send's return.
+        for (key, entry) in frozen {
+            if let index = entry.files.firstIndex(where: { $0.id == id }) { frozen[key]?.files[index].state = state }
+        }
+    }
+
+    // MARK: - Files of queued messages
+
+    /// A message queued behind a running answer takes the staged files with it: they leave the draft (its pills) and
+    /// wait under a key until its turn uploads them (`RelayChatClient`), or come back, or are dropped.
+    func freezeStagedFiles(conversation: Int64) -> ChatShellFiles? {
+        let files = draft(conversation).attachments
+        guard !files.isEmpty else { return nil }
+        let key = UUID().uuidString
+        frozen[key] = FrozenFiles(conversation: conversation, files: files)
+        clearAttachments(conversation: conversation)
+        return ChatShellFiles(key: key, names: files.map(\.name))
+    }
+
+    /// A queued message's files, for its turn.
+    func frozenFiles(_ key: String) -> [ComposerAttachment] {
+        frozen[key]?.files ?? []
+    }
+
+    /// The queued message came back to the field: its files go back ahead of the ones staged since.
+    func restoreFrozenFiles(_ key: String) {
+        guard let entry = frozen.removeValue(forKey: key) else { return }
+        update(entry.conversation) { $0.attachments = entry.files + $0.attachments }
+    }
+
+    /// The queued message was removed: its files go.
+    func discardFrozenFiles(_ key: String) {
+        guard let entry = frozen.removeValue(forKey: key) else { return }
+        entry.files.forEach { ChatAttachmentPrep.discard($0.file) }
+    }
+
+    /// The queued message's turn was applied: the hub holds its files.
+    func forgetFrozenFiles(_ key: String) {
+        frozen[key] = nil
     }
 
     func clearAttachments(conversation: Int64) {
@@ -186,6 +233,9 @@ final class ChatSendCoordinator {
         /// A refusal puts the text back into `ChatDraftStore`. Off for a send from a `ChatUI` composer, which keeps its
         /// own draft until the echo is applied; the kept send (`chat_outgoing`) still guards a kill either way.
         var restoresDraft = true
+        /// An applied turn clears the draft's staged files it took; off for a queued message, whose files were frozen
+        /// out of the draft when it was queued (the pills now are newer ones).
+        var clearsStagedFiles = true
     }
 
     /// How one send ended.
@@ -314,7 +364,7 @@ final class ChatSendCoordinator {
         case let .applied(result):
             forget(record)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
-            if !request.attachments.isEmpty { drafts.clearAttachments(conversation: conversation) }
+            if !request.attachments.isEmpty, request.clearsStagedFiles { drafts.clearAttachments(conversation: conversation) }
             if case let .integer(id)? = result?["user_message_id"] {
                 pending[conversation]?.userMessageID = id
             } else {

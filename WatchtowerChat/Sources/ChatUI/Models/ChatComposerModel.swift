@@ -35,6 +35,8 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     /// The key its first send used, or the unanswered send's key it repeats: a send the engine may have taken goes
     /// again under it, so it is answered with the first turn, never a second.
     var clientKey: String?
+    /// The shell's staged files it took when it was queued (the phone); nil without hooks.
+    let shellFiles: ChatShellFiles?
 
     /// The message as the field held it.
     var draft: ChatComposerDraft {
@@ -115,6 +117,8 @@ public final class ChatComposerModel {
     /// The shell holds files of its own that go with the next send (the phone's staged pills, uploaded by its client):
     /// a saved chat may then send them with no text, as it may its own `attachments`.
     public var hasShellAttachments = false
+    /// The shell's staged files go with a queued message through these (the phone); nil: the shell has none.
+    public var shellFileHooks: ChatShellFileHooks?
     public private(set) var notice: String?
     /// Files being attached (their names) and attachments being removed: the chips show it.
     public private(set) var importing: [String] = []
@@ -292,11 +296,14 @@ public final class ChatComposerModel {
         }
         let content = currentContent()
         let text = sendText ?? ""
-        let preview = text.isEmpty ? attachments.map(\.name).joined(separator: ", ") : text
+        let shellFiles = hasShellAttachments ? shellFileHooks?.freeze() : nil
+        if shellFiles != nil { hasShellAttachments = false }
+        let names = attachments.map(\.name) + (shellFiles?.names ?? [])
+        let preview = text.isEmpty ? names.joined(separator: ", ") : text
         queued.append(ChatQueuedMessage(
             preview: preview.isEmpty ? Self.queuedFilesPreview : preview, content: content, attachments: attachments,
             text: text, routing: routing, screenContext: screenContext,
-            clientKey: unanswered?.content == content ? unanswered?.key : nil
+            clientKey: unanswered?.content == content ? unanswered?.key : nil, shellFiles: shellFiles
         ))
         notice = importRefusal
         draft = ""
@@ -317,6 +324,7 @@ public final class ChatComposerModel {
     public func removeQueued(_ id: UUID) {
         guard let index = queued.firstIndex(where: { $0.id == id && !$0.isSending }) else { return }
         let removed = queued.remove(at: index)
+        if let key = removed.shellFiles?.key { shellFileHooks?.discard(key) }
         guard let conversationID = conversation.conversationID else { return }
         let client = client
         for file in removed.attachments {
@@ -397,9 +405,14 @@ public final class ChatComposerModel {
         isSending = true
         let after = conversation.messages.last { $0.role == "assistant" }?.id ?? 0
         let clientKey = head.clientKey ?? UUID().uuidString
-        let request = Self.turnRequest(conversationID: conversationID, content: head.content, text: head.text,
+        var request = Self.turnRequest(conversationID: conversationID, content: head.content, text: head.text,
                                        routing: head.routing, screenContext: head.screenContext, clientKey: clientKey,
                                        projectID: nil)
+        if shellFileHooks != nil {
+            // Only the files frozen with it go, never the ones staged since.
+            request.draft = ChatTurnDraft(text: head.content.draft, quotes: head.content.quotes.map(\.quote),
+                                          frozenFilesKey: head.shellFiles?.key ?? "")
+        }
         let echo = await conversation.sendTurn(request)
         isSending = false
         queued.removeAll { $0.id == head.id }
@@ -441,6 +454,8 @@ public final class ChatComposerModel {
 
     /// Merges messages back into the field ahead of what it holds (`ChatComposerDraft.followed(by:)`).
     private func restore(_ messages: [ChatQueuedMessage]) {
+        // The frozen files go back ahead of the staged ones, last message first so the first ends up first.
+        for key in messages.compactMap(\.shellFiles?.key).reversed() { shellFileHooks?.restore(key) }
         let returned = messages.map(\.draft).reduce(ChatComposerDraft()) { $0.followed(by: $1) }
         absorb(returned)
         // A message the engine may have taken that is now the whole field keeps its key for the owner's Send.

@@ -175,6 +175,65 @@ final class ChatSendTests: XCTestCase {
         XCTAssertTrue(center.drafts.draft(7).attachments.isEmpty, "sent: the pills go")
     }
 
+    /// Sent while an answer runs, a message takes the staged files with it into the queue (the pills clear); when it
+    /// goes it uploads only those, and files staged after it stay staged for the next message.
+    func testAQueuedMessageCarriesOnlyTheFilesStagedWhenItWasQueued() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let (conversation, composer) = screen(center, ChatRoute(id: 7))
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "pending", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
+            messages: [pending]
+        )))
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        composer.hasShellAttachments = !center.drafts.draft(7).attachments.isEmpty
+        composer.draft = "With notes"
+        await composer.send()
+        XCTAssertEqual(composer.queued.count, 1)
+        XCTAssertTrue(center.drafts.draft(7).attachments.isEmpty, "the pills went with the queued message")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7))
+        XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["later.md"])
+
+        let done = ChatFeed.Message(id: 4, role: "assistant", text: "Done.", status: "complete", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(conversation: ChatFeed.Conversation(id: 7, title: "Plan"), messages: [done])))
+        try await poll({ uploaded.count == 1 }, "the queued message's file uploads")
+        var echo = try XCTUnwrap(uploaded.first)
+        XCTAssertEqual(echo.name, "notes.md")
+        echo.status = .applied
+        echo.attachmentID = 77
+        center.sending.receiveUpload(echo)
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let turn = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first)
+        XCTAssertEqual(turn.text, "With notes")
+        XCTAssertEqual(turn.attachmentIDs, [77])
+        center.receiveApplied(applied(1, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
+        try await poll({ composer.queued.isEmpty }, "applied")
+        XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["later.md"], "the later file stays staged")
+        XCTAssertEqual(uploaded.count, 1)
+    }
+
+    /// A files-only message queued while an answer runs, then removed: its files are discarded, and the pills stay
+    /// empty (no empty row is left behind).
+    func testAFilesOnlyQueuedMessageCarriesItsFilesAndRemovingItDropsThem() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let (conversation, composer) = screen(center, ChatRoute(id: 7))
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "pending", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
+            messages: [pending]
+        )))
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        composer.hasShellAttachments = !center.drafts.draft(7).attachments.isEmpty
+        await composer.send()
+        composer.hasShellAttachments = !center.drafts.draft(7).attachments.isEmpty
+        XCTAssertEqual(composer.queued.map(\.preview), ["notes.md"])
+        XCTAssertFalse(composer.canSend, "nothing left to queue twice")
+        composer.removeQueued(composer.queued[0].id)
+        XCTAssertTrue(center.drafts.draft(7).attachments.isEmpty)
+        XCTAssertTrue(center.drafts.frozen.isEmpty)
+    }
+
     /// A question card's answer (`sendFixed`) is its own message: it neither uploads the staged files nor clears them;
     /// the composer's next send still takes them.
     func testACardAnswerLeavesTheStagedFilesInTheDraft() async throws {
