@@ -327,7 +327,7 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   `InboxFilter` and its `emptyCopyKey` with them, and the `inboxAutomations` key.
   The table is keyed by a `SidebarDestination.rawValue`, an Inbox folder's
   key (`InboxFolderListContent.emptyCopyKey`: root → `inbox`, "Your Inbox is
-  empty" with **New Artifact…**; an owner folder → `inboxFolder`, "Nothing in
+  empty" with **New Automation…**; an owner folder → `inboxFolder`, "Nothing in
   {folder} yet"; Needs approval → `inboxApprovals`) or a root legacy list's
   `InboxLegacyList.emptyCopyKey` (Track my threads → `tracks`, Idea finder →
   `ideas`, Messages → `inboxMessages`). The day half's first-run copy is the
@@ -563,6 +563,17 @@ opens the Connections tab on the source (`ConnectionService(readinessSource:)`;
 a source naming several opens the overview). While the first sync runs,
 its line (Catch-Up's) shows on top of the cards.
 
+### Home H2 (Inbox redesign, 2026-11-30, #2427)
+
+Spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §5 (D4, D5, D9; owner asks #1882, #1890, #1898). **This amends ask #432's layout: its "fills the whole width" stays, its two columns (feed left at about 60/40, side column right) are replaced by rows.** Everything below about the feed zone, `HomeSideColumn` and `HomeColumnsLayout` on Home is history; `HomeColumnsLayout` still lays out `ProjectDetailView`.
+
+- **Rows** (`HomeRowsLayout`, `Views/Home/HomeRowsLayout.swift`): row one is **Waiting for you** and **Daily brief** at 3 : 2, as tall as the taller of the two; row two is three equal tiles of one height (`HomeTile.minHeight` 150 pt): Workbench (left out when it has nothing and no coach note), Watchman and Today in numbers (shown once the first read lands); then the links line (Briefing · Day plan · Catch-Up · Digests, and **Learn Watchtower**, which presents `LearnAllSheet`: the zone of three cards is gone, `LearnSelection.home` is no longer drawn). Getting ready and the banners stay above row one. Below `HomeContent.twoColumnWidth` (900 pt) every child stacks in the same order.
+- **Waiting for you** (`HomeWaitingZoneView`, `HomeWaitingModel`, `Services/HomeInboxCenter.swift`) reads the Inbox feed under the `all` filter: Go's waiting group, the same data as the badge, never `HomeFeedQueries.inboxRows`. Up to five rows (`HomeWaitingPress`: Approve at the digest the row showed, Done on a reminder, Reply or the thread row's own press, else Review, which opens the card), then **N more ›**; **Inbox ›** opens the Inbox as the owner left it, the others on All without overwriting the saved filter. A save_automation row and any approval the Inbox gate does not offer shows **Review**, not Approve. No rows: "All clear — nothing waits for you."; a failed read: "Couldn't read the Inbox." with Retry (failed ≠ all-clear, PROJ-01).
+- **Daily brief** (`HomeBriefZoneView`): today's brief card (meetings with times, urgent, due today and overdue targets) with **Whole brief ›**, which opens the card and marks it read; before it exists, `FeatureReadiness`'s line then the calendar's meetings and the targets read directly with `HomeFeedQueries`; failed parts show "Couldn't read today's plan." with Retry, never an empty day. Home draws no conflict mark: the feed carries none for the plan.
+- **Gone from Home** (C3): the NOW line, the 72-hour feed, **N more** paging and the Done/Hide hover buttons on `inbox_items` rows (attention detection feeds Catch Up only since the demolition); Waiting for you's buttons press `inbox.act`.
+- **Sidebar** (D1, `SidebarDestination.rootItems`): Home, Inbox, Targets, Workbench, Automations, Calendar; FOCUS is Catch Up alone; a stale `inbox` id in `sidebar.hiddenItems` is ignored. The Inbox badge is `InboxRootModel.badge`, the waiting count.
+- Tests: `HomeViewTests` (the rows, `HomeRowsLayout`), `HomeWaitingInboxTests`, `HomeLinkTests`; design shots `home-*`.
+
 ### Today cards (retired 2026-10-19, #717)
 
 The Today cards (Since you were away, Briefing, Agents waiting, the
@@ -690,7 +701,7 @@ right column of `HomeContent` (`Sources/Views/Home/HomeView.swift`) is
 out when empty; numbers show once their first read lands. Two columns from
 900 pt content width (`HomeContent.twoColumnWidth`), else one column in the order
 feed, Workbench, links, numbers. The two columns fill the whole window, split
-about 60/40 (`HomeColumnsLayout`, the mockup's 1.55 : 1; owner, ask #432) — no
+about 60/40 (`HomeColumnsLayout`, the mockup's 1.55 : 1; owner, ask #432; replaced by H2's rows, #2427, see above) — no
 page width cap. The one layout picks two columns or the stack by the width
 it is offered, so the feed and the side column are built once (no
 `ViewThatFits` over both arrangements). No migration, no AI, no daemon

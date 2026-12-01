@@ -4,14 +4,14 @@ Ideas collects proposals that were floated in Slack threads, meetings, AI chats,
 
 ## Why use it
 
-Someone says "we could cache this per tenant" in a thread, and it is buried by lunch. A day later it sits in the Inbox's **Idea finder** under **Needs your decision** with the quote, the author and a link back to the thread. You approve it, and a month later a second person raises it again and the new mention lands on the same entry instead of creating a duplicate.
+Someone says "we could cache this per tenant" in a thread, and it is buried by lunch. A day later it sits in the Inbox's **Idea finder** under **Waiting for you** with the quote, the author and a link back to the thread. You approve it, and a month later a second person raises it again and the new mention lands on the same entry instead of creating a duplicate.
 
 ## How it works
 
 <!-- learn
 id: ideas-from-chats
 title: Judge decisions from your chats
-text: Ideas and decisions found in your AI chats wait under **Needs your decision**, marked **· Chat**, for your verdict.
+text: Ideas and decisions found in your AI chats wait under **Waiting for you**, marked **· Chat**, for your verdict.
 area: planning
 level: next
 kind: feature
@@ -26,9 +26,9 @@ The registry is filled in two steps, both by the background sync.
 
 It needs the **Idea finder** on (on by default). For mail, Jira and Linear ideas, Stream Digests must also be on. The daemon's regular pass looks only at recent activity; use **Find Ideas in Past Messages…** to reach further back (it does not cover Linear).
 
-Your AI chats are mined too, by the Idea finder, about 30 minutes after a chat goes quiet and only from when you updated Watchtower (older chats are skipped; code question chats never). What it finds from chats alone, decisions included, waits in **Needs your decision** for **Approve**. Until then it stays out of search, the assistant's answers, Catch Up and the Decisions ledger.
+Your AI chats are mined too, by the Idea finder, about 30 minutes after a chat goes quiet and only from when you updated Watchtower (older chats are skipped; code question chats never). What it finds from chats alone, decisions included, waits in **Waiting for you** for **Approve**. Until then it stays out of search, the assistant's answers, Catch Up and the Decisions ledger.
 
-A mention of something you rejected, dropped or put on **Not now** brings it back into **Needs your decision** with the reason "brought up again". An exact repeat of a mention it already has does not.
+A mention of something you rejected, dropped or put on **Not now** brings it back into **Waiting for you** with the reason "brought up again". An exact repeat of a mention it already has does not.
 
 ## Using it
 
@@ -50,7 +50,7 @@ changed: Ideas moved from the Inbox's Ideas filter to its Idea finder entry.
 <!-- learn
 id: ideas-not-now
 title: Park an idea with Not now
-text: Press **Not now** on an idea to park it; a new mention brings it back under **Needs your decision**.
+text: Press **Not now** on an idea to park it; a new mention brings it back under **Waiting for you**.
 area: planning
 level: next
 kind: tip
@@ -69,7 +69,7 @@ since: 0.24.0
 action: nav:ideas
 -->
 
-Open the Inbox's **Idea finder**. Ideas and notes waiting for your verdict (and decisions found only in chats), fresh ones and ones brought up again, sit under **Needs your decision** there. It also lists the rest of the registry, newest update first, each row labelled like "Idea · active" or "Decision · superseded", with "· Chat" added for one found in a chat; only merged items are left out.
+Open the Inbox's **Idea finder**. Ideas and notes waiting for your verdict (and decisions found only in chats), fresh ones and ones brought up again, sit under **Waiting for you** there. It also lists the rest of the registry, newest update first, each row labelled like "Idea · active" or "Decision · superseded", with "· Chat" added for one found in a chat; only merged items are left out.
 
 Click one to see its essence, a thumbs-up and thumbs-down, and every mention with a link back to Slack, the transcript, the mail thread, the Jira issue or the chat (**Open in Chat**; "Chat deleted" once it is gone). The buttons depend on its kind and status:
 
