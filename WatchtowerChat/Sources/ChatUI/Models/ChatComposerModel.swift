@@ -38,10 +38,10 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     /// The shell's staged files it took when it was queued (the phone); nil without hooks.
     let shellFiles: ChatShellFiles?
 
-    /// The message as the field held it.
+    /// The message as the field held it, with the key it may have been taken under.
     var draft: ChatComposerDraft {
         ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,
-                          mentions: content.mentions, skill: content.skill)
+                          mentions: content.mentions, skill: content.skill, clientKey: clientKey)
     }
 }
 
@@ -428,11 +428,17 @@ public final class ChatComposerModel {
         let echo = await conversation.sendTurn(request)
         isSending = false
         queued.removeAll { $0.id == head.id }
+        var unsent = head
+        unsent.isSending = false
+        // Unanswered (or the screen stopped before an answer): the engine may have taken it, so it keeps its key.
+        if echo == nil || Self.isUnreachable(echo) {
+            unsent.clientKey = clientKey
+        }
         if hasLeft {
             // Left meanwhile: nothing more goes from here; an unsent message goes to the shell's kept draft.
             if case .applied? = echo { return }
-            restore([head])
-            onLateReturn?(head.draft)
+            restore([unsent])
+            onLateReturn?(unsent.draft)
             return
         }
         switch echo {
@@ -449,10 +455,7 @@ public final class ChatComposerModel {
         case let .refused(code, message)? where code == ChatConversationModel.unreachableCode:
             // Unreachable past the patience: the engine may still have taken it. It stays at the head under its key
             // and goes again at the next look at the feed (the chat back), answered with the first turn if taken.
-            var waiting = head
-            waiting.isSending = false
-            waiting.clientKey = clientKey
-            queued.insert(waiting, at: 0)
+            queued.insert(unsent, at: 0)
             notice = ChatConversationModel.refusalLine(code: code, message: message)
         case let .refused(code, message)?:
             returnQueueToField()
@@ -460,8 +463,13 @@ public final class ChatComposerModel {
             notice = ChatConversationModel.refusalLine(code: code, message: message)
         case nil:
             returnQueueToField()
-            restore([head])
+            restore([unsent])
         }
+    }
+
+    private static func isUnreachable(_ echo: ChatEcho?) -> Bool {
+        if case let .refused(code, _)? = echo { return code == ChatConversationModel.unreachableCode }
+        return false
     }
 
     /// Merges messages back into the field ahead of what it holds (`ChatComposerDraft.followed(by:)`).
@@ -469,17 +477,15 @@ public final class ChatComposerModel {
         // The frozen files go back ahead of the staged ones, last message first so the first ends up first.
         for key in messages.compactMap(\.shellFiles?.key).reversed() { shellFileHooks?.restore(key) }
         let returned = messages.map(\.draft).reduce(ChatComposerDraft()) { $0.followed(by: $1) }
+        // A message the engine may have taken that becomes the whole field keeps its key (`absorb`).
         absorb(returned)
-        // A message the engine may have taken that is now the whole field keeps its key for the owner's Send.
-        if let keyed = messages.first(where: { $0.clientKey != nil && $0.content == currentContent() }),
-           let key = keyed.clientKey {
-            unanswered = (key, keyed.content)
-        }
     }
 
     /// The field, whole: what a shell keeps as the chat's draft while another chat is on screen.
     public var keptDraft: ChatComposerDraft {
-        ChatComposerDraft(text: draft, quotes: quotes, attachments: attachments, mentions: mentions, skill: skill)
+        let content = currentContent()
+        return ChatComposerDraft(text: draft, quotes: quotes, attachments: attachments, mentions: mentions, skill: skill,
+                                 clientKey: unanswered?.content == content ? unanswered?.key : nil)
     }
 
     /// Puts `kept` into the field ahead of what it holds (into an empty field: the field becomes `kept`); the field's
@@ -491,6 +497,8 @@ public final class ChatComposerModel {
         attachments = merged.attachments
         mentions = merged.mentions
         skill = merged.skill
+        // The field is exactly a message the engine may have taken: Send repeats its key.
+        if let key = merged.clientKey { unanswered = (key, currentContent()) }
     }
 
     /// What the field would send now.

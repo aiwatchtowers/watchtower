@@ -256,6 +256,33 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.composer.draft, "and then?", "the refused message is the left chat's draft")
     }
 
+    /// The queued send's answer is lost and the chat is left while it waits: the message lands in the left chat's
+    /// kept draft under its key, so Send there is answered with the first turn if the engine took it.
+    func testAnUnansweredQueuedSendKeepsItsKeyInTheLeftChatsDraft() async {
+        vm.select(conversationID: 4)
+        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "pending", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
+            messages: [reply]
+        )))
+        vm.composer.draft = "and then?"
+        await vm.sendDraft()
+        client.disconnected = true
+        let done = ChatFeed.Message(id: 2, role: "assistant", text: "Done.", status: "complete", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [done])))
+        await client.sent(2) { if case .turn = $0 { true } else { false } }
+        for _ in 0..<100 { await Task.yield() }
+        vm.select(conversationID: 5)
+        for _ in 0..<1_000 { await Task.yield() }
+        client.disconnected = false
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and then?")
+        await vm.sendDraft()
+        let keys = client.turns.map(\.clientKey)
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(Set(keys).count, 1, "the send from the kept draft reuses the lost send's key")
+    }
+
     /// The feed caps a reply's text at 40 000 characters; the Mac shows the whole stored answer.
     func testACutReplyShowsItsWholeText() async throws {
         let whole = String(repeating: "x", count: 41_000)

@@ -9,19 +9,24 @@ public struct ChatComposerDraft: Equatable {
     public var attachments: [ChatComposerAttachment]
     public var mentions: [ChatCompose.Mention]
     public var skill: String?
+    /// The `client_key` of a send the engine may have taken, while the draft is exactly that message: a Send of it
+    /// (in any composer that absorbs it into an empty field) repeats the key, never starting a second turn.
+    public var clientKey: String?
 
     public init(
         text: String = "",
         quotes: [ChatQuoteDraft] = [],
         attachments: [ChatComposerAttachment] = [],
         mentions: [ChatCompose.Mention] = [],
-        skill: String? = nil
+        skill: String? = nil,
+        clientKey: String? = nil
     ) {
         self.text = text
         self.quotes = quotes
         self.attachments = attachments
         self.mentions = mentions
         self.skill = skill
+        self.clientKey = clientKey
     }
 
     public var isEmpty: Bool {
@@ -29,7 +34,7 @@ public struct ChatComposerDraft: Equatable {
     }
 
     /// This draft ahead of `later`: texts joined by a blank line (empty ones left out), quotes, files and mentions in
-    /// order (a mention once), and `later`'s skill when it has one.
+    /// order (a mention once), and `later`'s skill when it has one; the key of the one that is not empty.
     public func followed(by later: Self) -> Self {
         let texts = [text, later.text].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var seen = Set<String>()
@@ -38,7 +43,9 @@ public struct ChatComposerDraft: Equatable {
             quotes: quotes + later.quotes,
             attachments: attachments + later.attachments,
             mentions: (mentions + later.mentions).filter { seen.insert("\($0.kind):\($0.id)").inserted },
-            skill: later.skill ?? skill
+            skill: later.skill ?? skill,
+            // A key belongs to one message: it survives only beside an empty draft.
+            clientKey: later.isEmpty ? clientKey : isEmpty ? later.clientKey : nil
         )
     }
 }

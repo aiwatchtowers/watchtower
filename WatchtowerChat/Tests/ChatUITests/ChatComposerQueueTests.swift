@@ -424,6 +424,44 @@ final class ChatComposerQueueTests: XCTestCase {
         await until(composer.queued.isEmpty, "sent")
     }
 
+    /// The queued send's answer is lost and the chat is left before it comes back: the message comes back under its
+    /// key, so Send on it is answered with the first turn if the engine took it.
+    func testUnansweredSendAfterLeavingComesBackUnderItsKey() async {
+        conversation.start()
+        startTurn()
+        await queue("Later")
+        var returned: [ChatComposerDraft] = []
+        composer.onLateReturn = { returned.append($0) }
+        client.respond { _ in throw FakeChatClient.Dropped() }
+        client.respond { _ in throw FakeChatClient.Dropped() }
+        endTurn()
+        await until(conversation.isWaitingToResend, "waits for the chat to come back")
+        composer.leave()
+        conversation.stop()
+        await until(!returned.isEmpty, "handed back")
+        XCTAssertEqual(returned.first?.text, "Later")
+        XCTAssertNotNil(returned.first?.clientKey)
+        XCTAssertEqual(returned.first?.clientKey, turnRequests().first?.clientKey)
+        composer.rejoin()
+        client.respond { _ in Self.started(6) }
+        await composer.send()
+        XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 1, "the resend reuses the key")
+    }
+
+    /// A kept draft that is exactly an unanswered message carries its key into a fresh composer.
+    func testAKeptDraftCarriesTheUnansweredKeyIntoAFreshComposer() async {
+        client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
+        composer.draft = "Ship it"
+        await composer.send()
+        let kept = composer.keptDraft
+        XCTAssertEqual(kept.clientKey, turnRequests().first?.clientKey)
+        let fresh = ChatComposerModel(conversation: conversation)
+        fresh.absorb(kept)
+        client.respond { _ in Self.started(6) }
+        await fresh.send()
+        XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 1)
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {
