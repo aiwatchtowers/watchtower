@@ -236,11 +236,13 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
     }
 
     /// **Open Draft** while a confirm (or save) of that automation runs:
-    /// refused with a message, the editor not opened, nothing linked.
+    /// refused with a message, the editor not opened, nothing linked. The
+    /// press is made from inside the held confirm (no gate to wait on).
     func testOpenSaveProposalDraftWhileTheAutomationIsBusyIsRefused() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        let appState = try makeAutomationsAppState(manager)
+        let runner = ProbingConfirmRunner()
+        let appState = try makeAutomationsAppState(manager, runner: runner)
         defer {
             appState.automationsViewModel?.stop()
             appState.stopSidebarCounts()
@@ -249,30 +251,36 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
             appState.initActionStrip(dbPool: manager.dbPool, cliRunner: FakeCLIRunner(stdout: Data()))
         }
         let id = try await manager.dbPool.write { try TestDatabase.insertAutomation($0) }
-        let runner = HeldConfirmRunner()
-        let center = AutomationEditorCenter(cli: AutomationsCLI(runner: runner), grants: { _ in [] },
-                                            refresh: { _ in })
-        appState.automationEditorCenter = center
-        let confirm = Task { await center.confirmForeign(id, shownHash: "h1") }
-        await runner.started.wait()
-        let panelBefore = appState.automationsViewModel?.panel
+        let center = try XCTUnwrap(appState.automationEditorCenter)
+        let seen = OpenProbe()
+        runner.setOnConfirm {
+            let before = appState.automationsViewModel?.panel
+            appState.openSaveProposalDraft(Self.editProposal())
+            seen.ran = true
+            seen.error = appState.actionStripViewModel?.lastError
+            seen.panelUnchanged = appState.automationsViewModel?.panel == before
+            seen.linked = center.pendingEditProposals[id] != nil
+        }
 
-        appState.openSaveProposalDraft(Self.editProposal())
+        await center.confirmForeign(id, shownHash: "h1")
 
-        XCTAssertEqual(appState.actionStripViewModel?.lastError, AutomationEditorCenter.proposalWhileSaving)
-        XCTAssertEqual(appState.automationsViewModel?.panel, panelBefore, "the editor is not opened")
-        XCTAssertNil(center.pendingEditProposals[id])
-        await runner.release.open()
-        _ = await confirm.value
+        XCTAssertTrue(seen.ran, "the open was pressed while the confirm ran")
+        XCTAssertEqual(seen.error, AutomationEditorCenter.proposalWhileSaving)
+        XCTAssertTrue(seen.panelUnchanged, "the editor is not opened")
+        XCTAssertFalse(seen.linked)
     }
 
     /// An AppState through onboarding, its Automations wired.
-    private func makeAutomationsAppState(_ manager: DatabaseManager) throws -> AppState {
+    private func makeAutomationsAppState(
+        _ manager: DatabaseManager,
+        runner: (any CLIRunnerProtocol)? = nil
+    ) throws -> AppState {
         let suite = "SidebarAutomationsVisibilityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         let features = FeatureManagerService(runner: FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)))
         let appState = AppState(onboardingDefaults: defaults, featureManager: features)
+        appState.automationsRunnerOverride = runner
         appState.wireAppDatabaseOverride = { _ in }
         appState.databaseManager = manager
         appState.completeOnboarding()
@@ -338,33 +346,28 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
     }
 }
 
-/// A one-shot event a test awaits and a fake opens.
-private actor TestGate {
-    private var isOpen = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        if isOpen { return }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-
-    func open() {
-        isOpen = true
-        waiters.forEach { $0.resume() }
-        waiters = []
-    }
+/// What a press made inside a fake saw.
+@MainActor
+private final class OpenProbe {
+    var ran = false
+    var error: String?
+    var panelUnchanged = false
+    var linked = true
 }
 
-/// A CLI whose `automations confirm` holds until released (`started` opens
-/// when it begins); everything else answers empty.
-private final class HeldConfirmRunner: CLIRunnerProtocol, @unchecked Sendable {
-    let started = TestGate()
-    let release = TestGate()
+/// A CLI that runs `onConfirm` on the main actor while `automations
+/// confirm` is in flight; everything else answers empty.
+private final class ProbingConfirmRunner: CLIRunnerProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var onConfirm: (@MainActor @Sendable () -> Void)?
+
+    func setOnConfirm(_ probe: @escaping @MainActor @Sendable () -> Void) {
+        lock.withLock { onConfirm = probe }
+    }
 
     func run(args: [String]) async throws -> Data {
-        if args.count > 1, args[1] == "confirm" {
-            await started.open()
-            await release.wait()
+        if args.count > 1, args[1] == "confirm", let probe = lock.withLock({ onConfirm }) {
+            await probe()
         }
         return Data()
     }

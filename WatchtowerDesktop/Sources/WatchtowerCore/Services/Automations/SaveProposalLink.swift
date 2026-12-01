@@ -51,18 +51,26 @@ package struct SaveProposalLink: Equatable, Sendable {
         case unreadable(String)
     }
 
-    /// The `FileState` at `path`: `lstat` (a link is not followed), then the
-    /// bytes of a regular file. Blocking: call it off the main actor.
+    /// The `FileState` at `path`, from one open of it: `O_NOFOLLOW` (a link
+    /// is refused, never followed), `O_NONBLOCK` (a FIFO cannot hang the
+    /// read), then `fstat` and the bytes of that same descriptor, so what is
+    /// checked is what is hashed. Blocking: call it off the main actor.
     nonisolated package static func fileState(atPath path: String) -> FileState {
-        var info = stat()
-        guard lstat(path, &info) == 0 else {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
             let code = errno
-            if code == ENOENT || code == ENOTDIR { return .absent }
-            return .unreadable(String(cString: strerror(code)))
+            switch code {
+            case ENOENT, ENOTDIR: return .absent
+            case ELOOP: return .notARegularFile
+            default: return .unreadable(String(cString: strerror(code)))
+            }
         }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return .unreadable(String(cString: strerror(errno))) }
         guard info.st_mode & S_IFMT == S_IFREG else { return .notARegularFile }
         do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let data = try handle.readToEnd() ?? Data()
             return .regular(contentHash: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
         } catch {
             return .unreadable(error.localizedDescription)

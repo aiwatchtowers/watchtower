@@ -518,21 +518,41 @@ package final class AutomationEditorCenter {
     @discardableResult
     package func commit(_ key: Int64, plan: AutomationSavePlan, turnOn: Bool, setsEnabled: Bool = true) async -> Int64? {
         guard saving[key] != .saving, saving[key] != .validating, let draft = drafts[key] else { return nil }
+        // A proposal's draft: the link this press saves and settles is taken
+        // now, and the draft is busy before the first wait, so no other
+        // proposal is linked and no text adopted meanwhile.
+        let entry = saving[key]
+        let proposal = proposals[key]
+        if proposal != nil { saving[key] = .saving }
+        return await performCommit(key, draft: draft, entry: entry, plan: plan, turnOn: turnOn,
+                                   setsEnabled: setsEnabled, proposal: proposal)
+    }
+
+    /// `commit` past its busy check: `entry` is the save state the press
+    /// found (its checked plan), `proposal` the link it took.
+    private func performCommit(
+        _ key: Int64,
+        draft: AutomationFormModel,
+        entry: SaveState?,
+        plan: AutomationSavePlan,
+        turnOn: Bool,
+        setsEnabled: Bool,
+        proposal: SaveProposalLink?
+    ) async -> Int64? {
         await draft.buffer.flush()
         let text = draft.renderedText()
-        guard case let .review(checked) = saving[key], checked.validated.approvalHash == plan.validated.approvalHash,
+        // An unlinked press reads its state after the flush, as it always did.
+        let state = proposal == nil ? saving[key] : entry
+        guard case let .review(checked) = state, checked.validated.approvalHash == plan.validated.approvalHash,
               plan.validated.showsAllFields, validatedTexts[key] == text else {
+            if proposal != nil { saving[key] = entry }
             await check(key)
             return nil
         }
         let isNew = Self.isNewDraft(key)
-        // A proposal's draft: its file is read (off the main actor) before
-        // the disable below touches the automation. Busy from now on, so no
-        // other proposal is linked and no text adopted meanwhile; the link is
-        // the one this press saves and settles.
-        let proposal = proposals[key]
+        // A proposal's file is read (off the main actor) before the disable
+        // below touches the automation.
         if let proposal {
-            saving[key] = .saving
             if let refusal = await proposalFileCheck(proposal).refusal {
                 saving[key] = .failed(refusal)
                 return nil
@@ -627,43 +647,54 @@ package final class AutomationEditorCenter {
             saving[id] = .failed(AutomationDraftFooter.cantShowAllHint)
             return
         }
+        // A proposal's draft: confirming it is the proposal's save. Its link
+        // is taken now and the automation is busy before the first wait, so
+        // no other proposal is linked until this press has settled.
+        let link = proposals[id]
+        if link != nil {
+            guard confirmations[id] != .confirming, saving[id] != .saving else { return }
+            confirmations[id] = .confirming
+        }
         if let form = drafts[id] {
             await form.buffer.flush()
             guard !form.buffer.isDirty else {
+                if link != nil { confirmations[id] = nil }
                 await check(id)
                 return
             }
         }
-        // A proposal's draft whose text is the loaded one: confirming it is
-        // the proposal's save, so it is refused or settled like one.
-        guard let link = proposals[id] else {
+        guard let link else {
             await confirmForeign(id, shownHash: plan.validated.approvalHash, enable: turnOn)
             return
         }
-        guard confirmations[id] != .confirming else { return }
-        // Busy from now on: no other proposal is linked meanwhile.
-        confirmations[id] = .confirming
         let file = await proposalFileCheck(link)
         if let refusal = file.refusal {
             confirmations[id] = .failed(refusal)
             return
         }
         // Confirming confirms the indexed text, which is the proposal's only
-        // when it is the file on disk; otherwise the text is saved (guarded).
-        let contentHash = drafts[id]?.buffer.baseContentHash
-        guard let contentHash, contentHash == file.diskHash else {
+        // when it is the file on disk; otherwise the text is saved (guarded),
+        // with the confirm's switch intent: a plain Confirm never disables.
+        guard let draft = drafts[id] else {
             confirmations[id] = nil
-            await commit(id, plan: plan, turnOn: turnOn)
             return
         }
-        guard await performConfirm(id, shownHash: plan.validated.approvalHash, enable: turnOn) else { return }
-        if let notSettled = await settleProposal(id, link: link, savedID: id, contentHash: contentHash) {
-            if case let .failed(message) = confirmations[id] {
-                confirmations[id] = .failed(message + "\n" + notSettled)
-            } else {
-                confirmations[id] = .failed(notSettled)
-            }
+        guard draft.buffer.baseContentHash == file.diskHash else {
+            let entry = saving[id]
+            saving[id] = .saving
+            confirmations[id] = nil
+            await performCommit(id, draft: draft, entry: entry, plan: plan, turnOn: turnOn, setsEnabled: turnOn,
+                                proposal: link)
+            return
         }
+        let contentHash = draft.buffer.baseContentHash
+        guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: plan.validated.approvalHash,
+                                                                  enable: turnOn) else { return }
+        // Busy (`.confirming`) until the settle is done: only then is the
+        // outcome published.
+        let notSettled = await settleProposal(id, link: link, savedID: id, contentHash: contentHash)
+        let failures = [turnOnFailure, notSettled].compactMap { $0 }
+        confirmations[id] = failures.isEmpty ? .done : .failed(failures.joined(separator: "\n"))
     }
 
     private func removeDraftCache(_ key: Int64) async {
@@ -769,8 +800,27 @@ package final class AutomationEditorCenter {
         return await performConfirm(id, shownHash: shownHash, enable: enable)
     }
 
-    /// `confirmForeign` once `confirmations[id]` is `.confirming`.
+    /// `confirmForeign` once `confirmations[id]` is `.confirming`: lands the
+    /// confirm and publishes its outcome.
     private func performConfirm(_ id: Int64, shownHash: String, enable: Bool) async -> Bool {
+        guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: shownHash, enable: enable) else {
+            return false
+        }
+        confirmations[id] = turnOnFailure.map { .failed($0) } ?? .done
+        return true
+    }
+
+    /// How a confirm ended: refused (`confirmations` already says why), or
+    /// landed, with the turn-on's failure if it did not turn on.
+    private enum ConfirmLanding {
+        case refused
+        case landed(turnOnFailure: String?)
+    }
+
+    /// The confirm (and its turn-on) while `confirmations[id]` is
+    /// `.confirming`; a landed confirm leaves it `.confirming` for the caller
+    /// to publish.
+    private func landConfirm(_ id: Int64, shownHash: String, enable: Bool) async -> ConfirmLanding {
         do {
             try await cli.confirm(id, hash: shownHash)
         } catch {
@@ -778,21 +828,19 @@ package final class AutomationEditorCenter {
             confirmations[id] = message.contains("approval hash does not match") ? .stale(Self.changedAgain)
                                                                                : .failed(message)
             await refresh(id)
-            return false
+            return .refused
         }
+        var turnOnFailure: String?
         if enable {
             do {
                 try await cli.setEnabled(id, true)
             } catch {
                 turnOnPending.insert(id)
-                confirmations[id] = .failed(Self.confirmedNotEnabled(Self.message(for: error)))
-                await refresh(id)
-                return true
+                turnOnFailure = Self.confirmedNotEnabled(Self.message(for: error))
             }
         }
-        confirmations[id] = .done
         await refresh(id)
-        return true
+        return .landed(turnOnFailure: turnOnFailure)
     }
 
     /// A save or confirm that landed after its panel went away: nothing

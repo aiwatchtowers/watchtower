@@ -247,3 +247,12 @@ func TestAgent07_SettleDraftNeedsTheDesktopsConfirmation(t *testing.T) {
 		assert.Contains(t, (*reqs)[0].Detail, "save_automation")
 	})
 }
+
+// The UPDATE settled nothing although the checks passed: a row still pending
+// lost the race to a removal or a newer save, and the reason names both.
+func TestActions_SettleDraftLostRaceReasonCoversRemovalAndChange(t *testing.T) {
+	reason := settleNoOpReason("pending")
+	assert.Contains(t, reason, "removed")
+	assert.Contains(t, reason, "changed again")
+	assert.Equal(t, "it was already rejected", settleNoOpReason("rejected"))
+}

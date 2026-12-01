@@ -55,21 +55,12 @@ private final class FakeRecipeFiles: @unchecked Sendable {
     }
 }
 
-/// A one-shot event a test awaits and a fake opens, with no clock or spin.
-private actor Gate {
-    private var isOpen = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        if isOpen { return }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-
-    func open() {
-        isOpen = true
-        waiters.forEach { $0.resume() }
-        waiters = []
-    }
+/// What a fake saw while the code under test was suspended in it: each
+/// probe runs inside the fake (no gate to wait on, so a press that never
+/// reaches the fake leaves `results` empty instead of hanging the test).
+@MainActor
+private final class Probes {
+    var results: [Bool] = []
 }
 
 /// Open Draft on a `save_automation` proposal (owner decision, ask #1985):
@@ -94,6 +85,11 @@ final class AutomationProposalDraftTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
+        setUpRunner()
+    }
+
+    /// A fresh runner and files: the default answers.
+    private func setUpRunner() {
         runner = ProposalDraftRunner()
         files = FakeRecipeFiles()
         files[Self.editPath] = .regular(contentHash: "c-proposed")
@@ -442,23 +438,22 @@ final class AutomationProposalDraftTests: XCTestCase {
     /// silently opened unlinked.
     func testLinkIsRefusedWhileASaveRuns() async throws {
         let editor = makeEditor()
-        let started = Gate(), release = Gate()
+        let probes = Probes()
+        let link = editLink
         runner.on("save") { args in
-            await started.open()
-            await release.wait()
+            await MainActor.run {
+                probes.results.append(editor.saving[7] == .saving
+                    && !editor.linkProposal(link, for: .existing(7, startText: link.recipeText)))
+            }
             let path = Self.flag("--path", in: args) ?? ""
             return Data(#"{"automation_id":7,"path":"\#(path)","approval_hash":"h2","confirmed":true}"#.utf8)
         }
         let plan = try await openEdit(editor, link: nil)
-        let save = Task { await editor.commit(7, plan: plan, turnOn: true) }
-        await started.wait()
-        XCTAssertEqual(editor.saving[7], .saving)
 
-        XCTAssertFalse(editor.linkProposal(editLink, for: .existing(7, startText: Self.proposedText)))
+        await editor.commit(7, plan: plan, turnOn: true)
+
+        XCTAssertEqual(probes.results, [true], "reached the save, busy, and B's link refused there")
         XCTAssertNil(editor.pendingEditProposals[7])
-
-        await release.open()
-        _ = await save.value
         XCTAssertEqual(runner.calls("settle-draft"), [], "the running save was never the proposal's")
     }
 
@@ -467,25 +462,99 @@ final class AutomationProposalDraftTests: XCTestCase {
     /// captured before the wait — never B.
     func testLinkIsRefusedWhileAConfirmRunsAndTheConfirmSettlesItsOwnProposal() async throws {
         let editor = makeEditor()
-        let started = Gate(), release = Gate()
+        let probes = Probes()
+        let other = SaveProposalLink(actionID: 99, path: Self.editPath, existingContentHash: "c-proposed",
+                                     recipeText: AutomationEditFixtures.recipe)
         runner.on("confirm") { _ in
-            await started.open()
-            await release.wait()
+            await MainActor.run {
+                probes.results.append(editor.confirmations[7] == .confirming
+                    && !editor.linkProposal(other, for: .existing(7, startText: other.recipeText)))
+            }
             return Data()
         }
         let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
-        let confirm = Task { await editor.confirmShown(7, plan: plan, turnOn: false) }
-        await started.wait()
-        XCTAssertEqual(editor.confirmations[7], .confirming)
 
-        let other = SaveProposalLink(actionID: 99, path: Self.editPath, existingContentHash: "c-proposed",
-                                     recipeText: AutomationEditFixtures.recipe)
-        XCTAssertFalse(editor.linkProposal(other, for: .existing(7, startText: other.recipeText)))
+        await editor.confirmShown(7, plan: plan, turnOn: false)
 
-        await release.open()
-        await confirm.value
+        XCTAssertEqual(probes.results, [true], "reached the confirm, busy, and B's link refused there")
         XCTAssertEqual(editor.confirmations[7], .done)
         XCTAssertEqual(runner.calls("settle-draft").map { $0[2] }, ["41"], "A's confirm settles A")
+    }
+
+    /// The press is busy from its first line: a proposal B opened while the
+    /// editor flushes the page's last keystroke (A's save) is refused.
+    func testLinkIsRefusedDuringTheSavesFlush() async throws {
+        let editor = makeEditor()
+        let probes = Probes()
+        let other = SaveProposalLink(actionID: 99, path: Self.editPath, existingContentHash: "c-proposed",
+                                     recipeText: Self.proposedText)
+        let plan = try await openEdit(editor, link: editLink)
+        editor.drafts[7]?.buffer.flushPending = {
+            probes.results.append(!editor.linkProposal(other, for: .existing(7, startText: other.recipeText)))
+        }
+
+        await editor.commit(7, plan: plan, turnOn: true)
+
+        XCTAssertEqual(probes.results, [true], "the flush ran, and B's link was refused there")
+        XCTAssertEqual(runner.calls("settle-draft").map { $0[2] }, ["41"])
+    }
+
+    /// The same for a confirm of A's unchanged text.
+    func testLinkIsRefusedDuringTheConfirmsFlush() async throws {
+        let editor = makeEditor()
+        let probes = Probes()
+        let other = SaveProposalLink(actionID: 99, path: Self.editPath, existingContentHash: "c-proposed",
+                                     recipeText: AutomationEditFixtures.recipe)
+        let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
+        editor.drafts[7]?.buffer.flushPending = {
+            probes.results.append(!editor.linkProposal(other, for: .existing(7, startText: other.recipeText)))
+        }
+
+        await editor.confirmShown(7, plan: plan, turnOn: false)
+
+        XCTAssertEqual(probes.results, [true], "the flush ran, and B's link was refused there")
+        XCTAssertEqual(runner.calls("settle-draft").map { $0[2] }, ["41"])
+    }
+
+    /// The confirm stays busy until its settle is done: B cannot slip in
+    /// between the confirm landing and the proposal settling.
+    func testConfirmStaysBusyUntilItsSettleIsDone() async throws {
+        let editor = makeEditor()
+        let probes = Probes()
+        let other = SaveProposalLink(actionID: 99, path: Self.editPath, existingContentHash: "c-proposed",
+                                     recipeText: AutomationEditFixtures.recipe)
+        runner.on("settle-draft") { _ in
+            await MainActor.run {
+                probes.results.append(editor.confirmations[7] == .confirming
+                    && !editor.linkProposal(other, for: .existing(7, startText: other.recipeText)))
+            }
+            return Data(#"{"settled":true,"status":"applied","reason":""}"#.utf8)
+        }
+        let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
+
+        await editor.confirmShown(7, plan: plan, turnOn: false)
+
+        XCTAssertEqual(probes.results, [true], "still confirming while the settle ran; B refused")
+        XCTAssertEqual(editor.confirmations[7], .done, "published once the settle is done")
+    }
+
+    /// A plain Confirm on an enabled automation whose index lags the disk is
+    /// saved instead — with the confirm's switch intent: never disabled,
+    /// whether the save lands or fails.
+    func testConfirmSavedInsteadNeverDisables() async throws {
+        for saveFails in [false, true] {
+            setUpRunner()
+            let editor = makeEditor()
+            if saveFails { runner.on("save") { _ in throw Self.changedOnDisk } }
+            let plan = try await openEdit(editor, link: sameTextLink, loadedHash: "c-index",
+                                          startText: AutomationEditFixtures.recipe)
+
+            await editor.confirmShown(7, plan: plan, turnOn: false)
+
+            XCTAssertEqual(runner.calls("save").count, 1, "saved instead (save fails: \(saveFails))")
+            XCTAssertEqual(runner.calls("disable"), [], "never switched off (save fails: \(saveFails))")
+            XCTAssertEqual(runner.calls("enable"), [], "and not switched on by a plain Confirm")
+        }
     }
 
     // MARK: - Pending

@@ -145,10 +145,7 @@ func runActionsSettleDraft(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("no action #%d", id)
 	}
 	if !out.Settled && out.Reason == "" {
-		out.Reason = "it was already " + row.Status
-		if row.Status == "pending" {
-			out.Reason = settleRevisionChanged
-		}
+		out.Reason = settleNoOpReason(row.Status)
 	}
 	out.Status, out.Action = row.Status, toActionJSON(*row)
 	w := cmd.OutOrStdout()
@@ -166,8 +163,21 @@ func runActionsSettleDraft(cmd *cobra.Command, args []string) error {
 // Why a pending proposal is left as it is.
 const (
 	settleRevisionChanged = "the automation's file changed again after the save"
-	settleRemoved         = "the automation was removed"
+	// settleLostRace: the UPDATE found the revision gone after the checks
+	// passed — removed or changed, it cannot tell which.
+	settleLostRace = "the automation was removed or its file changed again after the save"
+	settleRemoved  = "the automation was removed"
 )
+
+// settleNoOpReason is why the conditional UPDATE settled nothing, read from
+// the row's status after it: decided meanwhile, or — still pending — the
+// saved revision went away between the checks and the write.
+func settleNoOpReason(status string) string {
+	if status == "pending" {
+		return settleLostRace
+	}
+	return "it was already " + status
+}
 
 // settleDraftResultFor is the result_json of row settled by automation
 // automationID's save of the bytes hashing contentHash, and the proposal's
