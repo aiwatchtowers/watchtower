@@ -179,13 +179,14 @@ checkout's Claude `local` scope (`git rev-parse --git-common-dir` ≠
   `~/.claude.json` read-only (`projects[<main>].mcpServers[watchtower-workbench]`,
   same command and args); unreadable or unexpected shape → run the add as
   today. No other writer of that file is added.
-- **Unregister**: only `workbench worktree forget` changes. In a linked
-  worktree it removes nothing and says so in its result (`"mcp": "kept: the
-  registration is the main checkout's"`), because the registration belongs to
-  the main checkout and the workbench lives on. `UnregisterWorkbenchMCP` itself
-  and a workbench delete's placed-session cleanup stay as they are (PROJ-02):
-  a delete also removes the home folder's own install, so no registration is
-  left behind.
+- **Unregister**: only `workbench worktree forget` changes. It never
+  unregisters: the path it accepts is a session worktree (linked by
+  construction) and the Desktop calls it after the directory is removed, so
+  the registration is the main checkout's, which the workbench's home install
+  owns. Its result says so (`"mcp": "kept: the registration is the main
+  checkout's"`). `UnregisterWorkbenchMCP` itself and a workbench delete's
+  placed-session cleanup stay as they are (PROJ-02): a delete also removes
+  the home folder's own install, so no registration is left behind.
 
 ## 6a. The Swift start path
 

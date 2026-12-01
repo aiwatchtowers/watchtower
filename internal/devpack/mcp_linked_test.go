@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +30,7 @@ func linkedWorktree(t *testing.T) (main, wt string) {
 	}
 	write(filepath.Join(admin, "commondir"), "../..\n")
 	write(filepath.Join(wt, ".git"), "gitdir: "+admin+"\n")
+	write(filepath.Join(admin, "gitdir"), filepath.Join(wt, ".git")+"\n")
 	return main, wt
 }
 
@@ -95,8 +98,17 @@ func TestSPARE12_LinkedWorktreeAddsUnlessExactMatch(t *testing.T) {
 			if err != nil || !rep.MCPRegistered {
 				t.Fatalf("install: registered=%v err=%v", rep.MCPRegistered, err)
 			}
-			if len(f.calls) != 1 || f.calls[0][0] != main || f.calls[0][3] != "add" {
-				t.Fatalf("want one `claude mcp add` in the main checkout %s, got %v", main, f.calls)
+			adds := 0
+			for _, call := range f.calls {
+				if call[0] != main {
+					t.Fatalf("every claude call runs in the main checkout %s: %v", main, call)
+				}
+				if slices.Contains(call, "add") {
+					adds++
+				}
+			}
+			if adds != 1 {
+				t.Fatalf("want exactly one `claude mcp add`, got %v", f.calls)
 			}
 			if got := f.registered[main]; len(got) != len(o.mcpAddArgs()) || got[len(got)-1] != "9" || got[6] != o.Bin {
 				t.Fatalf("registration under main = %v", got)
@@ -111,13 +123,108 @@ func TestMainCheckout(t *testing.T) {
 		t.Fatalf("worktree top: %q %v", got, linked)
 	}
 	sub := filepath.Join(wt, "pkg", "x")
-	if got, linked := MainCheckout(sub); !linked || got != filepath.Join(main, "pkg", "x") {
-		t.Fatalf("a folder below the worktree top keeps its relative path: %q %v", got, linked)
+	if got, linked := MainCheckout(sub); !linked || got != main {
+		t.Fatalf("a folder below the worktree top maps to the repository root: %q %v", got, linked)
 	}
 	if _, linked := MainCheckout(main); linked {
 		t.Fatal("a plain checkout is not linked")
 	}
 	if _, linked := MainCheckout(t.TempDir()); linked {
 		t.Fatal("a folder outside git is not linked")
+	}
+}
+
+func TestMainCheckoutRejectsACopiedWorktree(t *testing.T) {
+	_, wt := linkedWorktree(t)
+	// The admin dir's backlink names another checkout: this folder was copied.
+	admin := filepath.Join(filepath.Dir(filepath.Dir(wt)), "..", ".git", "worktrees", "s1")
+	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte("/elsewhere/.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, linked := MainCheckout(wt); linked {
+		t.Fatal("a worktree whose backlink names another checkout is not linked")
+	}
+}
+
+func TestSubfolderWorkbenchRegistersUnderTheRepositoryRoot(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	sub := filepath.Join(wt, "pkg")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeClaude()
+	o := workbenchOpts(sub, f)
+	o.NewFolder = true
+	useClaudeConfig(t, main, map[string]any{"command": o.Bin, "args": []string{"mcp", "--workbench", "7"}}, "")
+	if _, err := InstallWorkbench(context.Background(), o); err != nil || len(f.calls) != 0 {
+		t.Fatalf("the root's entry is looked up by the repository root: err=%v calls=%v", err, f.calls)
+	}
+	useClaudeConfig(t, main, nil, "")
+	if _, err := InstallWorkbench(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 1 || f.calls[0][0] != main {
+		t.Fatalf("the add runs in the repository root %s: %v", main, f.calls)
+	}
+}
+
+func TestClaudeUserConfigPathFollowsClaudeConfigDir(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/acme-claude")
+	if got := ClaudeUserConfigPath(); got != "/tmp/acme-claude/.claude.json" {
+		t.Fatalf("with CLAUDE_CONFIG_DIR: %q", got)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("HOME", "/tmp/acme-home")
+	if got := ClaudeUserConfigPath(); got != "/tmp/acme-home/.claude.json" {
+		t.Fatalf("without it: %q", got)
+	}
+}
+
+func TestLinkedWorktreeLegacyServerForcesTheFullPath(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	f := newFakeClaude()
+	f.legacy[main] = true
+	o := workbenchOpts(wt, f)
+	path := filepath.Join(t.TempDir(), "claude.json")
+	b, _ := json.Marshal(map[string]any{"projects": map[string]any{main: map[string]any{"mcpServers": map[string]any{
+		WorkbenchMCPServerName: map[string]any{"command": o.Bin, "args": []string{"mcp", "--workbench", "7"}},
+		LegacyMCPServerName:    map[string]any{"command": "/old", "args": []string{}},
+	}}}})
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := claudeConfigPath
+	claudeConfigPath = func() string { return path }
+	t.Cleanup(func() { claudeConfigPath = prev })
+	f.registered[main] = o.mcpAddArgs()
+	rep, err := InstallWorkbench(context.Background(), o)
+	if err != nil || !rep.LegacyMCPRemoved || f.legacy[main] {
+		t.Fatalf("the legacy registration must be cleaned: rep=%+v err=%v legacy=%v", rep, err, f.legacy[main])
+	}
+}
+
+func TestLinkedWorktreeStaleEntryIsReplacedWithoutAWastedAdd(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	f := newFakeClaude()
+	o := workbenchOpts(wt, f)
+	o.NewFolder = true
+	stale := []string{"mcp", "add", "--scope", "local", WorkbenchMCPServerName, "--", "/tmp/moved/watchtower", "mcp", "--workbench", "7"}
+	f.registered[main] = stale
+	useClaudeConfig(t, main, map[string]any{"command": "/tmp/moved/watchtower", "args": []string{"mcp", "--workbench", "7"}}, "")
+	if _, err := InstallWorkbench(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	var verbs []string
+	for _, c := range f.calls {
+		if c[0] != main {
+			t.Fatalf("every call runs in the main checkout: %v", c)
+		}
+		verbs = append(verbs, c[slices.Index(c, "mcp")+1])
+	}
+	if got := strings.Join(verbs, " "); !strings.HasPrefix(got, "get remove add") || strings.Count(got, "add") != 1 {
+		t.Fatalf("want get, remove, one add: %v", f.calls)
+	}
+	if f.registered[main][6] != o.Bin {
+		t.Fatalf("not replaced: %v", f.registered[main])
 	}
 }

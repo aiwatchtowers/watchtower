@@ -176,21 +176,12 @@ func runWorkbenchWorktreeForget(cmd *cobra.Command, _ []string) error {
 		res.Error = "not a session worktree: " + workbenchWorktreeFlagPath
 		return writeJSON(cmd.OutOrStdout(), res)
 	}
-	cwd := sessionCwdIn(ctx, o, workbenchWorktreeFlagPath)
-	if _, linked := devpack.MainCheckout(cwd); linked {
-		res.Forgot = true
-		res.MCP = "kept: the registration is the main checkout's"
-		return writeJSON(cmd.OutOrStdout(), res)
-	}
-	opts, err := workbenchInstallOptions(&db.Workbench{ID: id, FolderPath: cwd})
-	if err == nil {
-		err = devpack.UnregisterWorkbenchMCP(ctx, opts)
-	}
-	if err != nil {
-		res.Error = err.Error()
-	} else {
-		res.Forgot = true
-	}
+	// The path is a session worktree, linked by construction, and the Desktop
+	// forgets it after the directory is gone: its registration is the main
+	// checkout's (Claude keys a linked worktree's local scope there), which
+	// the main folder's own install owns. Nothing is unregistered.
+	res.Forgot = true
+	res.MCP = "kept: the registration is the main checkout's"
 	return writeJSON(cmd.OutOrStdout(), res)
 }
 

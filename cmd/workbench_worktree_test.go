@@ -136,6 +136,14 @@ func TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration(t *testing.T) {
 	before := readExclude(t, f.folder)
 	c := f.create(t, "s3")
 	require.True(t, c.Created)
+	// The Desktop forgets a session after its directory is removed.
+	bin, ok := gitbin.Locate()
+	require.True(t, ok)
+	rm := exec.Command(bin, "worktree", "remove", "--force", c.Path)
+	rm.Dir = f.folder
+	rmOut, rmErr := rm.CombinedOutput()
+	require.NoError(t, rmErr, string(rmOut))
+	require.NoDirExists(t, c.Path)
 	f.mu.Lock()
 	f.calls = nil
 	f.mu.Unlock()
@@ -143,9 +151,9 @@ func TestSPARE08_ForgetInLinkedWorktreeKeepsMainRegistration(t *testing.T) {
 	out, err := runWorktree(t, "forget", "--workbench", f.idArg, "--path", c.Path, "--json")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, `"forgot": true`)
+	assert.Empty(t, f.joinedCalls(), "forget runs no claude call")
 	assert.Contains(t, out, `"mcp": "kept: the registration is the main checkout's"`)
 	assert.NotContains(t, f.joinedCalls(), "mcp remove", "the registration is the main checkout's")
-	assert.DirExists(t, c.Path, "forget never removes the worktree")
 	after := readExclude(t, f.folder)
 	for line := range strings.SplitSeq(strings.TrimSpace(before), "\n") {
 		assert.Contains(t, after, line, "a line the main folder needs survives")

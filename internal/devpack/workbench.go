@@ -591,15 +591,21 @@ func (o WorkbenchInstallOptions) mcpAddArgs() []string {
 // claude-not-found error, since the claude CLI cannot be asked whether it is
 // there.
 func registerWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions, legacyFolder bool) (registered, legacyRemoved bool, err error) {
-	// A folder in a linked worktree shares the main checkout's registration.
-	if !legacyFolder {
-		if registered, handled, err := registerInLinkedWorktree(ctx, o); handled {
-			return registered, false, err
+	// A folder in a linked worktree shares the main checkout's registration:
+	// every claude call runs in the main checkout, and nothing runs at all
+	// when it already holds exactly this install's entry.
+	known := false
+	if main, linked := MainCheckout(o.Folder); linked {
+		var exact bool
+		if exact, known = o.mainRegistration(main); exact {
+			return true, false, nil
 		}
+		o.Folder = main
 	}
 	// A session worktree's path postdates the Workbench rename, so no
-	// pre-rename registration can be there to remove.
-	if o.NewFolder && !legacyFolder {
+	// pre-rename registration can be there to remove. An entry known to be
+	// there makes a plain add pointless: replace it directly.
+	if o.NewFolder && !legacyFolder && !known {
 		if _, addErr := o.Run(ctx, o.Folder, "claude", o.mcpAddArgs()...); addErr == nil {
 			return true, false, nil
 		}

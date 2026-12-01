@@ -1,7 +1,6 @@
 package devpack
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -15,14 +14,22 @@ import (
 // worktree and read, never write, Claude's config to see whether the main
 // checkout already holds this install's registration.
 
-// claudeConfigPath is Claude Code's private config file; a test seam.
-var claudeConfigPath = func() string {
+// ClaudeUserConfigPath is the config file the claude CLI reads and writes:
+// CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json; "" when neither can
+// be identified.
+func ClaudeUserConfigPath() string {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, ".claude.json")
+	}
 	home, err := os.UserHomeDir()
-	if err != nil {
+	if err != nil || home == "" {
 		return ""
 	}
 	return filepath.Join(home, ".claude.json")
 }
+
+// claudeConfigPath is the seam tests point at a temp file.
+var claudeConfigPath = ClaudeUserConfigPath
 
 // MainCheckout reports whether folder lies in a linked git worktree and, when
 // it does, the same place in the main checkout (the common git dir's parent,
@@ -59,11 +66,26 @@ func MainCheckout(folder string) (main string, linked bool) {
 	if filepath.Base(common) != ".git" {
 		return "", false
 	}
-	rel, err := filepath.Rel(top, folder)
-	if err != nil {
+	if !pointsBack(adminDir, top) {
 		return "", false
 	}
-	return filepath.Join(filepath.Dir(common), rel), true
+	return filepath.Dir(common), true
+}
+
+// pointsBack reports whether the admin dir's `gitdir` file names top's `.git`:
+// a copied worktree folder keeps a pointer to the original and is not linked.
+func pointsBack(adminDir, top string) bool {
+	b, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
+	if err != nil {
+		return false
+	}
+	got, want := filepath.Clean(strings.TrimSpace(string(b))), filepath.Join(top, ".git")
+	if got == want {
+		return true
+	}
+	g, gErr := filepath.EvalSymlinks(got)
+	w, wErr := filepath.EvalSymlinks(want)
+	return gErr == nil && wErr == nil && g == w
 }
 
 // linkedAdminDir returns the admin dir a worktree's `.git` file points at;
@@ -86,14 +108,15 @@ func linkedAdminDir(gitPath, top string) (string, bool) {
 
 // mcpRegisteredInConfig reads projects[project].mcpServers[watchtower-workbench]
 // from the Claude config. ok is false on any read or shape error; found is
-// false when the file is well-formed and holds no such server.
-func mcpRegisteredInConfig(configPath, project string) (args []string, command string, found, ok bool) {
+// false when the file is well-formed and holds no such server. legacy reports
+// the pre-rename server under the same key.
+func mcpRegisteredInConfig(configPath, project string) (args []string, command string, found, legacy, ok bool) {
 	if configPath == "" {
-		return nil, "", false, false
+		return nil, "", false, false, false
 	}
 	b, err := os.ReadFile(configPath)
 	if err != nil {
-		return nil, "", false, false
+		return nil, "", false, false, false
 	}
 	var cfg struct {
 		Projects map[string]struct {
@@ -104,42 +127,24 @@ func mcpRegisteredInConfig(configPath, project string) (args []string, command s
 		} `json:"projects"`
 	}
 	if err := json.Unmarshal(b, &cfg); err != nil {
-		return nil, "", false, false
+		return nil, "", false, false, false
 	}
-	srv, has := cfg.Projects[project].MCPServers[WorkbenchMCPServerName]
-	if !has {
-		return nil, "", false, true
-	}
-	return srv.Args, srv.Command, true, true
+	servers := cfg.Projects[project].MCPServers
+	_, legacy = servers[LegacyMCPServerName]
+	srv, has := servers[WorkbenchMCPServerName]
+	return srv.Args, srv.Command, has, legacy, true
 }
 
-// mainRegistrationMatches reports whether the main checkout already holds
-// exactly this install's registration (same command and args).
-func (o WorkbenchInstallOptions) mainRegistrationMatches(main string) bool {
-	args, command, found, ok := mcpRegisteredInConfig(claudeConfigPath(), main)
+// mainRegistration reads the main checkout's entry in Claude's config:
+// exact is true when it holds exactly this install's command and args and no
+// pre-rename server (which the install would have to clean up); known is true
+// when an entry named like ours is there at all.
+func (o WorkbenchInstallOptions) mainRegistration(main string) (exact, known bool) {
+	args, command, found, legacy, ok := mcpRegisteredInConfig(claudeConfigPath(), main)
 	if !ok || !found {
-		return false
+		return false, false
 	}
 	want := o.mcpAddArgs() // mcp add --scope local NAME -- <bin> <args...>
 	sep := slices.Index(want, "--")
-	return command == want[sep+1] && slices.Equal(args, want[sep+2:])
-}
-
-// registerInLinkedWorktree is the registration for a folder inside a linked
-// worktree: nothing when the main checkout holds exactly this install's
-// entry, otherwise one `claude mcp add` run in the main checkout (where the
-// registration lives). handled is false when folder is not in a linked
-// worktree.
-func registerInLinkedWorktree(ctx context.Context, o WorkbenchInstallOptions) (registered, handled bool, err error) {
-	main, linked := MainCheckout(o.Folder)
-	if !linked {
-		return false, false, nil
-	}
-	if o.mainRegistrationMatches(main) {
-		return true, true, nil
-	}
-	if _, addErr := o.Run(ctx, main, "claude", o.mcpAddArgs()...); addErr != nil {
-		return false, false, nil // today's path reports it, with the full get/remove retry
-	}
-	return true, true, nil
+	return !legacy && command == want[sep+1] && slices.Equal(args, want[sep+2:]), true
 }
