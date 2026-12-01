@@ -1,0 +1,304 @@
+import ChatWire
+import WatchtowerChatText
+import XCTest
+@testable import ChatUI
+
+/// Send while the assistant answers: the composer queues the message and sends it when the running turn ends
+/// normally, one per turn, in order; a Stop, a failure, a refusal or a lost chat puts the queue back in the field.
+@MainActor
+final class ChatComposerQueueTests: XCTestCase {
+    private var client: FakeChatClient!
+    private var conversation: ChatConversationModel!
+    private var composer: ChatComposerModel!
+
+    private static let owner = ChatUIFixtures.message(3, role: "user", text: "Q")
+
+    override func setUp() async throws {
+        client = FakeChatClient()
+        conversation = ChatConversationModel(client: client, conversationID: 7, clock: ManualClock())
+        composer = ChatComposerModel(conversation: conversation)
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [ChatUIFixtures.message(2, text: "Hi.")])))
+    }
+
+    override func tearDown() async throws {
+        conversation.stop()
+    }
+
+    // MARK: - Helpers
+
+    /// A turn runs (started by `owner`'s device: the lease names it).
+    private func startTurn(_ reply: Int64 = 4, owner: String = "desktop") {
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(
+            messages: [Self.owner, ChatUIFixtures.message(reply, status: ChatMessageStatus.pending)],
+            lease: ChatFeed.Lease(owner: owner, turnID: "t\(reply)")
+        )))
+        XCTAssertTrue(conversation.isTurnRunning)
+    }
+
+    /// The running turn ends with its reply in `status`.
+    private func endTurn(_ reply: Int64 = 4, status: String = ChatMessageStatus.complete) {
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(
+            messages: [Self.owner, ChatUIFixtures.message(reply, text: "Done.", status: status)]
+        )))
+        XCTAssertFalse(conversation.isTurnRunning)
+    }
+
+    private func queue(_ text: String) async {
+        composer.draft = text
+        let sent = await composer.send()
+        XCTAssertFalse(sent, "a queued message is not sent yet")
+    }
+
+    private func turnRequests() -> [ChatTurnRequest] {
+        client.ops.compactMap { op in
+            guard case .turn(let request) = op else { return nil }
+            return request
+        }
+    }
+
+    /// Lets the main actor run the composer's queued send until `condition` holds.
+    private func until(_ condition: @autoclosure () -> Bool, _ message: String) async {
+        for _ in 0..<1_000 where !condition() { await Task.yield() }
+        XCTAssertTrue(condition(), message)
+    }
+
+    /// Gives a queued send that should not happen the main actor's turns to happen.
+    private func settle() async {
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    nonisolated private static func started(_ reply: Int64) -> ChatEcho {
+        .applied(.turn(ChatTurnStarted(userMessageID: reply - 1, assistantMessageID: reply, turnID: "t\(reply)")))
+    }
+
+    // MARK: - Queueing
+
+    func testSendWhileAnotherDevicesTurnRunsQueuesAndClearsTheField() async {
+        startTurn(owner: "phone")
+        composer.draft = "And the budget?"
+        composer.quotes = [ChatQuoteDraft(quote: "Q3 is late", comment: "")]
+        composer.skill = "review"
+        XCTAssertTrue(composer.canSend, "Send is on while a turn runs: it queues")
+        XCTAssertTrue(composer.queuesSend)
+
+        let sent = await composer.send()
+
+        XCTAssertFalse(sent)
+        XCTAssertTrue(client.ops.isEmpty, "nothing goes to the engine while the turn runs")
+        XCTAssertEqual(composer.queued.count, 1)
+        XCTAssertEqual(composer.queued.first?.preview,
+                       ChatQuoteReply.compose(quotes: [ChatQuoteDraft(quote: "Q3 is late", comment: "")], typed: "And the budget?"))
+        XCTAssertEqual(composer.draft, "")
+        XCTAssertTrue(composer.quotes.isEmpty)
+        XCTAssertNil(composer.skill)
+        XCTAssertFalse(composer.canSend, "an empty field has nothing to send")
+    }
+
+    func testRoundButtonIsSendWithTextAndStopWithAnEmptyFieldWhileAnswering() {
+        startTurn()
+        composer.draft = ""
+        XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: conversation.isTurnRunning, sendWhileStreaming: true,
+                                                  canSend: composer.canSend, canStop: conversation.canStop),
+                       .stopButton(active: true))
+        composer.draft = "next"
+        XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: conversation.isTurnRunning, sendWhileStreaming: true,
+                                                  canSend: composer.canSend, canStop: conversation.canStop),
+                       .sendButton(active: true))
+    }
+
+    func testEditingWhileATurnRunsIsNotQueued() async {
+        startTurn()
+        composer.editing = 3
+        composer.draft = "Q, reworded"
+        XCTAssertFalse(composer.queuesSend)
+        XCTAssertFalse(composer.canSend, "an edit waits for the turn, as before")
+        await composer.send()
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertTrue(client.ops.isEmpty)
+        XCTAssertEqual(composer.draft, "Q, reworded")
+    }
+
+    // MARK: - Sending at the turn's end
+
+    func testQueuedMessagesSendOnePerTurnInOrderWhenTurnsEnd() async {
+        startTurn()
+        await queue("First")
+        await queue("Second")
+        client.respond { _ in Self.started(6) }
+
+        endTurn()
+
+        await until(composer.queued.count == 1, "the first queued message left the queue once applied")
+        XCTAssertEqual(turnRequests().map(\.text), ["First"], "one queued message per turn")
+        XCTAssertEqual(composer.queued.first?.preview, "Second")
+        XCTAssertEqual(turnRequests().first?.draft?.text, "First")
+
+        startTurn(6)
+        XCTAssertEqual(turnRequests().count, 1, "the second waits for that turn's end")
+        client.respond { _ in Self.started(8) }
+        endTurn(6)
+
+        await until(composer.queued.isEmpty, "the second went at the next turn's end")
+        XCTAssertEqual(turnRequests().map(\.text), ["First", "Second"])
+        XCTAssertEqual(Set(turnRequests().map(\.clientKey)).count, 2, "each queued send has its own client key")
+        XCTAssertEqual(composer.draft, "")
+    }
+
+    func testQueuedMessageStaysQueuedUntilItsEchoIsApplied() async {
+        startTurn()
+        await queue("Later")
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started(6)
+        }
+        endTurn()
+        _ = await client.nextOp()
+        XCTAssertEqual(composer.queued.count, 1, "CHAT-01: it leaves the queue only once applied")
+        XCTAssertTrue(composer.queued.first?.isSending ?? false)
+        composer.removeQueued(composer.queued[0].id)
+        XCTAssertEqual(composer.queued.count, 1, "the message on its way cannot be removed")
+        await gate.release()
+        await until(composer.queued.isEmpty, "applied")
+    }
+
+    func testQueuedMessageCarriesItsQuotesAttachmentsMentionsSkillAndRouting() async {
+        client.respond { _ in .applied(.attachment(id: 41)) }
+        await composer.attach(.path("/tmp/notes.txt"))
+        startTurn()
+        composer.draft = "See @Anna"
+        composer.mentions = [ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")]
+        composer.quotes = [ChatQuoteDraft(quote: "the plan", comment: "")]
+        composer.skill = "review"
+        composer.routing = ChatRouting(mode: "pinned", provider: "claude", model: "opus")
+        await composer.send()
+        XCTAssertTrue(composer.attachments.isEmpty)
+        composer.routing = nil
+        client.respond { _ in Self.started(6) }
+
+        endTurn()
+
+        await until(composer.queued.isEmpty, "sent")
+        let request = try? XCTUnwrap(turnRequests().first)
+        XCTAssertEqual(request?.attachmentIDs, [41])
+        XCTAssertEqual(request?.compose, ChatCompose(skill: "review", mentions: [
+            ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")
+        ]))
+        XCTAssertEqual(request?.routing, ChatRouting(mode: "pinned", provider: "claude", model: "opus"))
+        XCTAssertEqual(request?.draft?.quotes, ["the plan"])
+        let quoted = ChatQuoteReply.compose(quotes: [ChatQuoteDraft(quote: "the plan", comment: "")], typed: "See @Anna")
+        XCTAssertEqual(request?.text, quoted)
+    }
+
+    // MARK: - Back to the field
+
+    func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {
+        startTurn()
+        await queue("First")
+        await queue("Second")
+        composer.draft = "typed now"
+
+        await conversation.cancelTurn()
+
+        XCTAssertEqual(client.ops, [.cancel(conversationID: 7, turnID: "t4")])
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertEqual(composer.draft, "First\n\nSecond\n\ntyped now")
+        XCTAssertNil(composer.notice, "the owner's own Stop needs no line")
+        endTurn(status: ChatMessageStatus.partial)
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty, "nothing is sent after a Stop")
+    }
+
+    func testFailedOrStoppedElsewhereTurnPutsTheQueueBackWithANotice() async {
+        for status in [ChatMessageStatus.error, ChatMessageStatus.partial] {
+            startTurn()
+            await queue("Queued")
+            composer.quotes = [ChatQuoteDraft(quote: "kept", comment: "")]
+            endTurn(status: status)
+            await settle()
+            XCTAssertTrue(turnRequests().isEmpty, "\(status): nothing is sent")
+            XCTAssertTrue(composer.queued.isEmpty)
+            XCTAssertEqual(composer.draft, "Queued")
+            XCTAssertEqual(composer.quotes.map(\.quote), ["kept"])
+            XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
+            composer.draft = ""
+            composer.quotes = []
+        }
+    }
+
+    func testRefusedQueuedSendPutsTheQueueBackWithTheReason() async {
+        startTurn()
+        await queue("First")
+        await queue("Second")
+        client.respond { _ in .refused(code: "invalid", message: "The message is too long.") }
+
+        endTurn()
+
+        await until(composer.queued.isEmpty, "the queue went back to the field")
+        XCTAssertEqual(turnRequests().map(\.text), ["First"], "only the first was tried")
+        XCTAssertEqual(composer.draft, "First\n\nSecond")
+        XCTAssertEqual(composer.line, "The message is too long.")
+    }
+
+    func testUnansweredQueuedSendResendsWithTheSameKeyFromTheField() async {
+        startTurn()
+        await queue("Only")
+        client.respond { _ in .refused(code: ChatConversationModel.unreachableCode, message: ChatConversationModel.unreachableSendLine) }
+        endTurn()
+        await until(composer.draft == "Only", "back in the field")
+        client.respond { _ in Self.started(6) }
+        await composer.send()
+        let keys = turnRequests().map(\.clientKey)
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(Set(keys).count, 1, "the engine may have taken it: the resend reuses its key")
+    }
+
+    func testGoneOrUnreachableOrScreenGonePutsTheQueueBack() async {
+        startTurn()
+        await queue("A")
+        conversation.reachability = .unavailable
+        XCTAssertEqual(composer.draft, "A", "unreachable")
+        XCTAssertTrue(composer.queued.isEmpty)
+
+        conversation.reachability = .connected
+        composer.draft = ""
+        await queue("B")
+        conversation.store.apply(.gone)
+        XCTAssertEqual(composer.draft, "B", "gone")
+
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [Self.owner])))
+        startTurn()
+        composer.draft = ""
+        await queue("C")
+        conversation.stop()
+        XCTAssertEqual(composer.draft, "C", "the screen went away")
+        XCTAssertTrue(turnRequests().isEmpty)
+    }
+
+    // MARK: - Remove and edit
+
+    func testRemoveAndEditQueuedMessages() async {
+        startTurn()
+        await queue("A")
+        await queue("B")
+        await queue("C")
+        composer.removeQueued(composer.queued[1].id)
+        XCTAssertEqual(composer.queued.map(\.preview), ["A", "C"])
+
+        composer.draft = "typed"
+        composer.editQueued(composer.queued[1].id)
+        XCTAssertEqual(composer.queued.map(\.preview), ["A"])
+        XCTAssertEqual(composer.draft, "C\n\ntyped", "edit pulls it back ahead of the typed text")
+    }
+
+    func testTurnEndAfterTheQueueWasEmptiedSendsNothing() async {
+        startTurn()
+        await queue("Never mind")
+        composer.removeQueued(composer.queued[0].id)
+        endTurn()
+        await settle()
+        XCTAssertTrue(client.ops.isEmpty)
+        XCTAssertEqual(composer.draft, "")
+        XCTAssertNil(composer.line)
+    }
+}

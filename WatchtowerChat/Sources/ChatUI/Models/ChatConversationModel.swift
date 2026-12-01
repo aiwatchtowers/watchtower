@@ -21,11 +21,19 @@ public final class ChatConversationModel {
 
     public let client: any ChatClient
     public private(set) var conversationID: Int64?
-    public var store: ChatFeedStore
+    public var store: ChatFeedStore {
+        didSet { watchTurn() }
+    }
     /// Set by the client's reachability stream; tests and the shell may set it too. Back to `.connected`, a send
-    /// whose answer was lost goes again with the same key.
+    /// whose answer was lost goes again with the same key; away from it, the composer's queue goes back to the field.
     public var reachability: ChatReachability = .connected {
-        didSet { if reachability == .connected { resumeWaiters(.reconnected) } }
+        didSet {
+            if reachability == .connected {
+                resumeWaiters(.reconnected)
+            } else if oldValue == .connected {
+                onQueueSignal?(.interrupted)
+            }
+        }
     }
     public var isGone: Bool { store.isGone }
     /// Starts Watchtower's background service (the Mac's `ensureDaemonRunning` chain); called only when the owner
@@ -51,6 +59,22 @@ public final class ChatConversationModel {
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<ReconnectOutcome, Never>] = [:]
     @ObservationIgnored private let clock: any ChatUIClock
     @ObservationIgnored private var running = false
+    /// Whether a turn ran at the last feed change: its end is the change that clears it.
+    @ObservationIgnored private var turnWasRunning = false
+    /// What the composer's queue hears (`ChatComposerModel` sets it): the running turn's end, the owner's Stop, or
+    /// the chat going out of reach.
+    @ObservationIgnored var onQueueSignal: ((QueueSignal) -> Void)?
+
+    /// When a message queued behind the running turn may go (#2065 follow-up: send while the assistant answers).
+    enum QueueSignal: Equatable {
+        /// The turn ended with a complete reply: the next queued message goes.
+        case turnCompleted
+        /// The owner pressed Stop (or Esc) here: the queue goes back to the field, no line.
+        case ownerStopped
+        /// The turn failed or was stopped elsewhere, the chat is out of reach or gone, or the screen went away: the
+        /// queue goes back to the field with a line.
+        case interrupted
+    }
 
     /// `clock` times how long a send waits for a lost connection to come back (tests inject one).
     public init(client: any ChatClient, conversationID: Int64?, clock: any ChatUIClock = ContinuousChatUIClock()) {
@@ -58,6 +82,7 @@ public final class ChatConversationModel {
         self.clock = clock
         self.conversationID = conversationID
         store = ChatFeedStore()
+        watchTurn()
     }
 
     // MARK: - Derived state
@@ -127,7 +152,8 @@ public final class ChatConversationModel {
         subscribeFeed()
     }
 
-    /// Ends the subscriptions (the screen went away); a send waiting to resend gives up.
+    /// Ends the subscriptions (the screen went away); a send waiting to resend gives up, and the composer's queue
+    /// goes back to the field.
     public func stop() {
         running = false
         feedTask?.cancel()
@@ -135,6 +161,26 @@ public final class ChatConversationModel {
         feedTask = nil
         reachabilityTask = nil
         resumeWaiters(.stopped)
+        onQueueSignal?(.interrupted)
+    }
+
+    /// Hears every change of the feed (the subscription's and any other `store.apply`) to tell the composer's queue
+    /// when the running turn ended and how: a complete reply, or anything else (stopped, failed, gone).
+    private func watchTurn() {
+        turnWasRunning = isTurnRunning
+        store.onApply = { [weak self] in self?.feedChanged() }
+    }
+
+    private func feedChanged() {
+        let runs = isTurnRunning
+        defer { turnWasRunning = runs }
+        if isGone {
+            onQueueSignal?(.interrupted)
+            return
+        }
+        guard turnWasRunning, !runs else { return }
+        let reply = messages.last { $0.role == "assistant" }
+        onQueueSignal?(reply?.status == ChatMessageStatus.complete ? .turnCompleted : .interrupted)
     }
 
     private func subscribeFeed() {
@@ -169,6 +215,7 @@ public final class ChatConversationModel {
     /// Stops the running turn (the composer's Stop) — distinct from `stop()`, which ends the subscriptions.
     public func cancelTurn() async {
         guard let conversationID, let turnID = runningTurnID else { return }
+        onQueueSignal?(.ownerStopped)
         report(try? await client.send(.cancel(conversationID: conversationID, turnID: turnID)))
     }
 

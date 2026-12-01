@@ -14,12 +14,15 @@ public final class ChatFeedStore {
     public private(set) var isStale = false
     /// The conversation no longer exists; a later snapshot (the delete undone) clears it.
     public private(set) var isGone = false
+    /// Called after every update is applied (the conversation model tells a running turn's end from it).
+    @ObservationIgnored public var onApply: (@MainActor () -> Void)?
 
     public init(feed: ChatFeed? = nil) {
         self.feed = feed
     }
 
     public func apply(_ update: ChatFeedUpdate) {
+        defer { onApply?() }
         switch update {
         case .snapshot(let snapshot):
             feed = snapshot

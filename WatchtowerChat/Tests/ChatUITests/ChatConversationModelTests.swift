@@ -225,7 +225,8 @@ final class ChatConversationModelTests: XCTestCase {
         conversation.store.apply(.messageUpsert(ChatUIFixtures.message(4, text: "Draft answer, streaming", status: "pending")))
         XCTAssertEqual(conversation.messages.last?.text, "Draft answer, streaming")
         composer.draft = "next"
-        XCTAssertFalse(composer.canSend, "Send is off while that conversation's turn runs")
+        XCTAssertTrue(composer.canSend, "Send queues the message while that conversation's turn runs")
+        XCTAssertTrue(composer.queuesSend)
         await conversation.cancelTurn()
         XCTAssertEqual(client.ops, [.cancel(conversationID: 7, turnID: "t9")])
     }

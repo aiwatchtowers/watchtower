@@ -19,9 +19,27 @@ public struct ChatComposerAttachment: Equatable, Identifiable, Sendable {
     }
 }
 
+/// A message the owner sent while the assistant answered: it waits in the composer (memory only) and goes as the next
+/// turn once the running one ends with a complete reply.
+public struct ChatQueuedMessage: Identifiable, Equatable {
+    public let id = UUID()
+    /// What the queued row shows: the text it sends, else its files' names.
+    public let preview: String
+    /// It is on its way to the engine: it leaves the queue once its echo is applied, and cannot be removed meanwhile.
+    public internal(set) var isSending = false
+    let content: ChatComposerModel.SentContent
+    let attachments: [ChatComposerAttachment]
+    let text: String
+    let routing: ChatRouting?
+    let screenContext: String?
+}
+
 /// The composer (unified chat spec §6.1, CHAT-01): the draft stays in the field until the engine's echo is `applied`;
 /// a refused send (`busy` from a turn another device started, or any other refusal) leaves it there with the reason,
-/// and while the chat is unreachable or the conversation is gone Send is off and the draft is kept.
+/// and while the chat is unreachable or the conversation is gone Send is off and the draft is kept. While a turn runs
+/// (whoever started it) Send queues the message (`queued`): the first goes when the turn ends with a complete reply,
+/// one per turn, in order; a Stop, a failed turn, a refusal, the chat out of reach or gone, or the screen going away
+/// puts every queued message back in the field, never sent unasked and never lost.
 @MainActor
 @Observable
 public final class ChatComposerModel {
@@ -35,6 +53,15 @@ public final class ChatComposerModel {
     public static let retryLabel = "Retry"
     /// A file whose `attach` got no answer (the chat could not be reached); the message itself may still go.
     public static let attachUnreachableLine = "Couldn't reach Watchtower to attach it."
+    /// The caption over the queued messages.
+    public static let queuedCaption = "Queued · sends when the answer ends"
+    public static let queuedSendingCaption = "Sending…"
+    public static let editQueuedLabel = "Edit"
+    public static let removeQueuedLabel = "Remove"
+    /// A queued message whose files are all it carries.
+    public static let queuedFilesPreview = "Attached files"
+    /// The turn did not end with a complete reply (or the chat went away): the queued messages are back in the field.
+    public static let queueReturnedLine = "The answer didn't finish, so your queued messages are back in the field."
 
     public let conversation: ChatConversationModel
     public var draft = "" {
@@ -84,9 +111,11 @@ public final class ChatComposerModel {
     @ObservationIgnored private var unanswered: (key: String, content: SentContent)?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
+    /// The messages sent while a turn ran, oldest first.
+    public private(set) var queued: [ChatQueuedMessage] = []
 
     /// What a send carries, to tell a resend of the same message from a new one.
-    private struct SentContent: Equatable {
+    struct SentContent: Equatable {
         let draft: String
         let quotes: [ChatQuoteDraft]
         let attachmentIDs: [Int64]
@@ -102,6 +131,7 @@ public final class ChatComposerModel {
             searchEntities: { query in await Self.search(entities: query, client: client) },
             skills: { await Self.skills(client: client) }
         )
+        conversation.onQueueSignal = { [weak self] signal in self?.queueSignal(signal) }
     }
 
     private var client: any ChatClient { conversation.client }
@@ -114,10 +144,17 @@ public final class ChatComposerModel {
     }
 
     public var canSend: Bool {
-        guard conversation.reachability == .connected, !conversation.isGone, !isSending, hold == nil,
-              !conversation.isTurnRunning, fits else { return false }
+        guard conversation.reachability == .connected, !conversation.isGone, !isSending, !isWaitingForAttachments,
+              hold == nil, fits else { return false }
+        if conversation.isTurnRunning, !queuesSend { return false }
         let files = !attachments.isEmpty || !importing.isEmpty || hasShellAttachments
         return sendText != nil || (files && conversation.conversationID != nil)
+    }
+
+    /// Send now queues the message behind the running turn: a saved chat whose turn runs, not an edit (an edit waits
+    /// for the turn, as before).
+    public var queuesSend: Bool {
+        conversation.isTurnRunning && editing == nil && conversation.conversationID != nil
     }
 
     /// The text is within the hub's cap (32 000 Unicode scalars, `ChatLimits`).
@@ -145,22 +182,15 @@ public final class ChatComposerModel {
     @discardableResult
     public func send(screenContext: String? = nil) async -> Bool {
         guard canSend else { return false }
+        if queuesSend {
+            await enqueue(screenContext: screenContext)
+            return false
+        }
         isSending = true
         defer { isSending = false }
-        var importRefusal: String?
-        if !importing.isEmpty {
-            // The files dropped or pasted just before Send go with it; a refused one leaves its reason, which stays
-            // after the message went.
-            lastImportRefusal = nil
-            isWaitingForAttachments = true
-            await withCheckedContinuation { importWaiters.append($0) }
-            isWaitingForAttachments = false
-            importRefusal = lastImportRefusal
-        }
+        let importRefusal = await waitForImports()
         let sentDraft = draft
-        let liveMentions = ComposerPickerModel.liveMentions(text: draft, mentions: mentions)
-        let content = SentContent(draft: draft, quotes: quotes, attachmentIDs: attachments.map(\.id),
-                                  mentions: liveMentions, skill: skill, editing: editing)
+        let content = currentContent()
         let clientKey = unanswered?.content == content ? unanswered?.key ?? UUID().uuidString : UUID().uuidString
         let text = sendText ?? ""
         // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start).
@@ -172,19 +202,9 @@ public final class ChatComposerModel {
             guard let id = await ensureConversation() else { return false }
             conversationID = id
         }
-        let request = ChatTurnRequest(
-            conversationID: conversationID,
-            mode: editing == nil ? .send : .edit,
-            messageID: editing,
-            text: text,
-            attachmentIDs: attachments.map(\.id),
-            routing: routing,
-            compose: skill == nil && liveMentions.isEmpty ? nil : ChatCompose(skill: skill, mentions: liveMentions),
-            screenContext: screenContext,
-            clientKey: clientKey,
-            projectID: createsOnTurn ? projectID : nil,
-            draft: ChatTurnDraft(text: draft, quotes: quotes.map(\.quote))
-        )
+        let request = Self.turnRequest(conversationID: conversationID, content: content, text: text, routing: routing,
+                                       screenContext: screenContext, clientKey: clientKey,
+                                       projectID: createsOnTurn ? projectID : nil)
         unanswered = (clientKey, content)
         let echo = await conversation.sendTurn(request)
         if case .applied(.turn(let started))? = echo, let created = started.conversationID, conversation.conversationID == nil {
@@ -208,6 +228,166 @@ public final class ChatComposerModel {
         case nil:
             return false
         }
+    }
+
+    // MARK: - The queue (send while the assistant answers)
+
+    /// Puts the field's message in the queue and clears the field. Files still being attached go with it.
+    private func enqueue(screenContext: String?) async {
+        let importRefusal = await waitForImports()
+        let content = currentContent()
+        let text = sendText ?? ""
+        let preview = text.isEmpty ? attachments.map(\.name).joined(separator: ", ") : text
+        queued.append(ChatQueuedMessage(
+            preview: preview.isEmpty ? Self.queuedFilesPreview : preview, content: content, attachments: attachments,
+            text: text, routing: routing, screenContext: screenContext
+        ))
+        notice = importRefusal
+        draft = ""
+        quotes = []
+        attachments = []
+        picker.reset()
+        // The turn ended while the files were attached: nothing else will send it.
+        if !conversation.isTurnRunning { queueSignal(.turnCompleted) }
+    }
+
+    /// Drops a queued message (not the one on its way); the engine deletes its files.
+    public func removeQueued(_ id: UUID) {
+        guard let index = queued.firstIndex(where: { $0.id == id && !$0.isSending }) else { return }
+        let removed = queued.remove(at: index)
+        guard let conversationID = conversation.conversationID else { return }
+        let client = client
+        for file in removed.attachments {
+            Task { _ = try? await client.send(.attachDiscard(conversationID: conversationID, attachmentID: file.id)) }
+        }
+    }
+
+    /// Takes a queued message (not the one on its way) back into the field, ahead of what is typed there.
+    public func editQueued(_ id: UUID) {
+        guard let index = queued.firstIndex(where: { $0.id == id && !$0.isSending }) else { return }
+        restore([queued.remove(at: index)])
+    }
+
+    /// Puts every queued message (but the one on its way, which comes back itself if refused) back in the field, in
+    /// order and ahead of what is typed there. The shell calls it before it leaves the conversation.
+    public func returnQueueToField() {
+        let waiting = queued.filter { !$0.isSending }
+        guard !waiting.isEmpty else { return }
+        queued.removeAll { !$0.isSending }
+        restore(waiting)
+    }
+
+    private func queueSignal(_ signal: ChatConversationModel.QueueSignal) {
+        switch signal {
+        case .turnCompleted:
+            Task { await sendNextQueued() }
+        case .ownerStopped:
+            returnQueueToField()
+        case .interrupted:
+            guard queued.contains(where: { !$0.isSending }) else { return }
+            returnQueueToField()
+            notice = Self.queueReturnedLine
+        }
+    }
+
+    /// Sends the first queued message as the next turn, through the same request as `send`, under its own key. It
+    /// leaves the queue once applied (CHAT-01); refused or unanswered, the whole queue goes back to the field.
+    private func sendNextQueued() async {
+        guard var next = queued.first, !next.isSending else { return }
+        guard conversation.reachability == .connected, !conversation.isGone, !isSending, hold == nil,
+              !conversation.isTurnRunning, let conversationID = conversation.conversationID else {
+            queueSignal(.interrupted)
+            return
+        }
+        isSending = true
+        defer { isSending = false }
+        next.isSending = true
+        queued[0] = next
+        let clientKey = UUID().uuidString
+        let request = Self.turnRequest(conversationID: conversationID, content: next.content, text: next.text,
+                                       routing: next.routing, screenContext: next.screenContext, clientKey: clientKey,
+                                       projectID: nil)
+        let echo = await conversation.sendTurn(request)
+        queued.removeAll { $0.id == next.id }
+        switch echo {
+        case .applied?:
+            unanswered = nil
+            notice = nil
+            return
+        case let .refused(code, message)?:
+            returnQueueToField()
+            restore([next])
+            notice = ChatConversationModel.refusalLine(code: code, message: message)
+            // Unreachable past the patience: the engine may still have taken it, so a resend of exactly this
+            // message from the field reuses its key.
+            if code == ChatConversationModel.unreachableCode, currentContent() == next.content {
+                unanswered = (clientKey, next.content)
+            }
+        case nil:
+            returnQueueToField()
+            restore([next])
+        }
+    }
+
+    /// Merges messages back into the field ahead of what it holds: texts joined by blank lines, quotes, files and
+    /// mentions first; the field's own skill wins.
+    private func restore(_ messages: [ChatQueuedMessage]) {
+        let typed = draft
+        let texts = messages.map(\.content.draft) + [typed]
+        let merged = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let ownMentions = mentions
+        let ownQuotes = quotes
+        let ownAttachments = attachments
+        let ownSkill = skill
+        draft = merged.joined(separator: "\n\n")
+        quotes = messages.flatMap(\.content.quotes) + ownQuotes
+        attachments = messages.flatMap(\.attachments) + ownAttachments
+        var seen = Set<String>()
+        mentions = (messages.flatMap(\.content.mentions) + ownMentions).filter { seen.insert("\($0.kind):\($0.id)").inserted }
+        skill = ownSkill ?? messages.lazy.compactMap(\.content.skill).first
+    }
+
+    /// What the field would send now.
+    private func currentContent() -> SentContent {
+        SentContent(draft: draft, quotes: quotes, attachmentIDs: attachments.map(\.id),
+                    mentions: ComposerPickerModel.liveMentions(text: draft, mentions: mentions), skill: skill,
+                    editing: editing)
+    }
+
+    /// Waits for the files dropped or pasted just before Send: they go with it. A refused one leaves its reason,
+    /// which stays after the message went.
+    private func waitForImports() async -> String? {
+        guard !importing.isEmpty else { return nil }
+        lastImportRefusal = nil
+        isWaitingForAttachments = true
+        await withCheckedContinuation { importWaiters.append($0) }
+        isWaitingForAttachments = false
+        return lastImportRefusal
+    }
+
+    private static func turnRequest(
+        conversationID: Int64,
+        content: SentContent,
+        text: String,
+        routing: ChatRouting?,
+        screenContext: String?,
+        clientKey: String,
+        projectID: Int64?
+    ) -> ChatTurnRequest {
+        ChatTurnRequest(
+            conversationID: conversationID,
+            mode: content.editing == nil ? .send : .edit,
+            messageID: content.editing,
+            text: text,
+            attachmentIDs: content.attachmentIDs,
+            routing: routing,
+            compose: content.skill == nil && content.mentions.isEmpty
+                ? nil : ChatCompose(skill: content.skill, mentions: content.mentions),
+            screenContext: screenContext,
+            clientKey: clientKey,
+            projectID: projectID,
+            draft: ChatTurnDraft(text: content.draft, quotes: content.quotes.map(\.quote))
+        )
     }
 
     /// Sends a fixed owner text the owner pressed — a fallback's `chat_turn`, a question card's answers — as its own
