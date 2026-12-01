@@ -35,7 +35,7 @@ func TestReadPR_ParsesRollupBothShapes(t *testing.T) {
 	if err != nil || pr == nil {
 		t.Fatalf("pr=%v err=%v", pr, err)
 	}
-	if strings.Join(got, " ") != "gh pr list --head feat --state all --limit 10 --json number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,statusCheckRollup" {
+	if strings.Join(got, " ") != "gh pr list --head feat --state open --limit 10 --json "+prFields {
 		t.Fatalf("args: %v", got)
 	}
 	if pr.Number != 12 || pr.State != "OPEN" || pr.BaseRef != "main" || pr.HeadOID != "abc" || pr.Mergeable != "MERGEABLE" || pr.URL == "" {
@@ -66,6 +66,19 @@ func TestReadPR_NoPRIsNil(t *testing.T) {
 	}
 }
 
+// seqRun answers successive calls from outs and records every argv.
+func seqRun(outs []string, calls *[][]string) RunFunc {
+	i := 0
+	return func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		*calls = append(*calls, append([]string{name}, args...))
+		o := outs[i]
+		if i < len(outs)-1 {
+			i++
+		}
+		return []byte(o), nil
+	}
+}
+
 func TestReadPR_NumericBranchLooksUpByHead(t *testing.T) {
 	var got []string
 	if _, err := ReadPR(context.Background(), canned("[]", nil, &got), "/d", "123"); err != nil {
@@ -76,37 +89,68 @@ func TestReadPR_NumericBranchLooksUpByHead(t *testing.T) {
 	}
 }
 
-func TestReadPR_OpenPreferredThenNewest(t *testing.T) {
-	js := `[{"number":1,"state":"MERGED","createdAt":"2026-01-03T00:00:00Z"},
-{"number":2,"state":"OPEN","createdAt":"2026-01-01T00:00:00Z"},
-{"number":3,"state":"CLOSED","createdAt":"2026-01-05T00:00:00Z"}]`
-	pr, _ := ReadPR(context.Background(), canned(js, nil, nil), "/d", "b")
-	if pr == nil || pr.Number != 2 {
-		t.Fatalf("want open #2: %+v", pr)
+func TestReadPR_OpenFirstThenAllNewest(t *testing.T) {
+	var calls [][]string
+	open := `[{"number":2,"state":"OPEN","createdAt":"2026-01-01T00:00:00Z"}]`
+	pr, _ := ReadPR(context.Background(), seqRun([]string{open}, &calls), "/d", "b")
+	if pr == nil || pr.Number != 2 || len(calls) != 1 || calls[0][6] != "open" {
+		t.Fatalf("pr=%+v calls=%v", pr, calls)
 	}
-	js = `[{"number":1,"state":"MERGED","createdAt":"2026-01-03T00:00:00Z"},{"number":3,"state":"CLOSED","createdAt":"2026-01-05T00:00:00Z"}]`
-	pr, _ = ReadPR(context.Background(), canned(js, nil, nil), "/d", "b")
-	if pr == nil || pr.Number != 3 {
-		t.Fatalf("want newest #3: %+v", pr)
+	calls = nil
+	all := `[{"number":1,"state":"MERGED","createdAt":"2026-01-03T00:00:00Z"},{"number":3,"state":"CLOSED","createdAt":"2026-01-05T00:00:00Z"}]`
+	pr, _ = ReadPR(context.Background(), seqRun([]string{"[]", all}, &calls), "/d", "b")
+	if pr == nil || pr.Number != 3 || len(calls) != 2 || calls[0][6] != "open" || calls[1][6] != "all" {
+		t.Fatalf("pr=%+v calls=%v", pr, calls)
 	}
 }
 
-func TestReadPR_RerunSupersedesFailedAttempt(t *testing.T) {
-	js := `[{"number":1,"state":"OPEN","statusCheckRollup":[
-{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-01-01T10:00:00Z"},
-{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T11:00:00Z"},
-{"__typename":"CheckRun","name":"test","workflowName":"Other","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T09:00:00Z"}]}]`
-	pr, _ := ReadPR(context.Background(), canned(js, nil, nil), "/d", "b")
-	if st, _ := ClassifyChecks(pr.Checks); st != CIGreen || len(pr.Checks) != 2 {
-		t.Fatalf("state %v checks %+v", st, pr.Checks)
+func TestReadPR_ForkPRSkipped(t *testing.T) {
+	var calls [][]string
+	open := `[{"number":9,"state":"OPEN","isCrossRepository":true,"createdAt":"2026-02-01T00:00:00Z"}]`
+	all := `[{"number":9,"state":"OPEN","isCrossRepository":true,"createdAt":"2026-02-01T00:00:00Z"},{"number":4,"state":"CLOSED","createdAt":"2026-01-01T00:00:00Z"}]`
+	pr, _ := ReadPR(context.Background(), seqRun([]string{open, all}, &calls), "/d", "b")
+	if pr == nil || pr.Number != 4 {
+		t.Fatalf("want own #4: %+v", pr)
 	}
-	// Order independent: the later attempt listed first still wins.
-	js = `[{"number":1,"state":"OPEN","statusCheckRollup":[
-{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T11:00:00Z"},
-{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-01-01T10:00:00Z"}]}]`
-	pr, _ = ReadPR(context.Background(), canned(js, nil, nil), "/d", "b")
-	if st, _ := ClassifyChecks(pr.Checks); st != CIGreen {
+}
+
+func rollupPR(entries ...string) string {
+	return `[{"number":1,"state":"OPEN","statusCheckRollup":[` + strings.Join(entries, ",") + `]}]`
+}
+
+func run(wf, name, status, concl, started string) string {
+	return fmt.Sprintf(`{"__typename":"CheckRun","name":%q,"workflowName":%q,"status":%q,"conclusion":%q,"startedAt":%q}`, name, wf, status, concl, started)
+}
+
+func TestReadPR_RerunSupersedesFailedAttempt(t *testing.T) {
+	for _, order := range [][]string{
+		{run("CI", "test", "COMPLETED", "FAILURE", "2026-01-01T10:00:00Z"), run("CI", "test", "COMPLETED", "SUCCESS", "2026-01-01T11:00:00Z"), run("Other", "test", "COMPLETED", "SUCCESS", "2026-01-01T09:00:00Z")},
+		{run("CI", "test", "COMPLETED", "SUCCESS", "2026-01-01T11:00:00Z"), run("CI", "test", "COMPLETED", "FAILURE", "2026-01-01T10:00:00Z")},
+	} {
+		pr, _ := ReadPR(context.Background(), canned(rollupPR(order...), nil, nil), "/d", "b")
+		if st, _ := ClassifyChecks(pr.Checks); st != CIGreen {
+			t.Fatalf("state %v checks %+v", st, pr.Checks)
+		}
+	}
+}
+
+func TestReadPR_NoWorkflowChecksAreNotCollapsed(t *testing.T) {
+	js := rollupPR(run("", "lint", "COMPLETED", "FAILURE", "2026-01-01T10:00:00Z"), run("", "lint", "COMPLETED", "SUCCESS", "2026-01-01T11:00:00Z"))
+	pr, _ := ReadPR(context.Background(), canned(js, nil, nil), "/d", "b")
+	if st, _ := ClassifyChecks(pr.Checks); st != CIRed {
 		t.Fatalf("state %v", st)
+	}
+}
+
+func TestReadPR_QueuedRerunIsPending(t *testing.T) {
+	failed := run("CI", "test", "COMPLETED", "FAILURE", "2026-01-01T10:00:00Z")
+	passed := run("CI", "test", "COMPLETED", "SUCCESS", "2026-01-01T11:00:00Z")
+	queued := run("CI", "test", "QUEUED", "", "")
+	for _, order := range [][]string{{failed, passed, queued}, {queued, failed, passed}} {
+		pr, _ := ReadPR(context.Background(), canned(rollupPR(order...), nil, nil), "/d", "b")
+		if st, _ := ClassifyChecks(pr.Checks); st != CIPending {
+			t.Fatalf("state %v checks %+v", st, pr.Checks)
+		}
 	}
 }
 

@@ -59,82 +59,92 @@ type rollupEntry struct {
 const rollupLimit = 100
 
 type prRaw struct {
-	Number    int           `json:"number"`
-	State     string        `json:"state"`
-	IsDraft   bool          `json:"isDraft"`
-	BaseRef   string        `json:"baseRefName"`
-	HeadOID   string        `json:"headRefOid"`
-	Mergeable string        `json:"mergeable"`
-	URL       string        `json:"url"`
-	CreatedAt string        `json:"createdAt"`
-	Rollup    []rollupEntry `json:"statusCheckRollup"`
+	Number            int           `json:"number"`
+	State             string        `json:"state"`
+	IsDraft           bool          `json:"isDraft"`
+	BaseRef           string        `json:"baseRefName"`
+	HeadOID           string        `json:"headRefOid"`
+	Mergeable         string        `json:"mergeable"`
+	URL               string        `json:"url"`
+	CreatedAt         string        `json:"createdAt"`
+	IsCrossRepository bool          `json:"isCrossRepository"`
+	Rollup            []rollupEntry `json:"statusCheckRollup"`
 }
+
+// prFields is the --json field list of the PR lookups.
+const prFields = "number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,isCrossRepository,statusCheckRollup"
 
 // ReadPR reads the PR whose head is branch in dir (looked up by head, so a
 // numeric branch name is not a PR number): the open one if any, else the
-// most recently created. A branch with no PR is nil, nil.
+// most recently created. PRs from forks are skipped. A branch with no PR is
+// nil, nil.
 func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, error) {
-	out, err := run(ctx, dir, "gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "10", "--json",
-		"number,state,isDraft,baseRefName,headRefOid,mergeable,url,createdAt,statusCheckRollup")
-	if err != nil {
-		return nil, fmt.Errorf("reading the PR of %s: %w", branch, err)
-	}
-	var list []prRaw
-	if err := json.Unmarshal(out, &list); err != nil {
-		return nil, fmt.Errorf("decoding the PR of %s: %w", branch, err)
-	}
-	if len(list) == 0 {
-		return nil, nil
-	}
-	raw := list[0]
-	for _, c := range list[1:] {
-		switch {
-		case c.State == "OPEN" && raw.State != "OPEN":
-			raw = c
-		case (c.State == "OPEN") == (raw.State == "OPEN") && c.CreatedAt > raw.CreatedAt:
-			raw = c
+	for _, state := range []string{"open", "all"} {
+		out, err := run(ctx, dir, "gh", "pr", "list", "--head", branch, "--state", state, "--limit", "10", "--json", prFields)
+		if err != nil {
+			return nil, fmt.Errorf("reading the PR of %s: %w", branch, err)
 		}
+		var list []prRaw
+		if err := json.Unmarshal(out, &list); err != nil {
+			return nil, fmt.Errorf("decoding the PR of %s: %w", branch, err)
+		}
+		var raw *prRaw
+		for i := range list {
+			c := &list[i]
+			if c.IsCrossRepository {
+				continue
+			}
+			if raw == nil || c.CreatedAt > raw.CreatedAt {
+				raw = c
+			}
+		}
+		if raw == nil {
+			continue
+		}
+		pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
+			HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
+		if len(raw.Rollup) >= rollupLimit {
+			// Possibly truncated: fail closed so it never reads green.
+			pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
+		}
+		return pr, nil
 	}
-	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
-		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Checks: latestChecks(raw.Rollup)}
-	if len(raw.Rollup) >= rollupLimit {
-		// Possibly truncated: fail closed so it never reads green.
-		pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
-	}
-	return pr, nil
+	return nil, nil
 }
 
-// latestChecks maps a rollup to Checks, keeping only the latest attempt of
-// each check (workflow name + name), in first-seen order.
+// latestChecks maps a rollup to Checks. A workflow's check keeps only its
+// latest attempt (workflow name + name; an attempt with no timestamp is a
+// queued rerun and counts as newest); checks without a workflow, and
+// status contexts, are all kept.
 func latestChecks(rollup []rollupEntry) []Check {
-	type keep struct {
-		at int // index in out
-		ts string
-	}
 	var out []Check
-	seen := map[string]keep{}
+	seen := map[string]int{} // key -> index in out
+	stamp := map[string]string{}
 	for _, e := range rollup {
-		var c Check
-		key, ts := "", e.StartedAt
+		if e.TypeName == "StatusContext" {
+			out = append(out, Check{Name: e.Context, Status: "COMPLETED", Conclusion: e.State, URL: e.TargetURL})
+			continue
+		}
+		c := Check{Name: e.Name, Status: e.Status, Conclusion: e.Conclusion, URL: e.DetailsURL}
+		if e.WorkflowName == "" {
+			out = append(out, c)
+			continue
+		}
+		key := e.WorkflowName + "\x00" + e.Name
+		ts := e.StartedAt
 		if ts == "" {
 			ts = e.CompletedAt
 		}
-		if e.TypeName == "StatusContext" {
-			c = Check{Name: e.Context, Status: "COMPLETED", Conclusion: e.State, URL: e.TargetURL}
-			key = "status\x00" + e.Context
-		} else {
-			c = Check{Name: e.Name, Status: e.Status, Conclusion: e.Conclusion, URL: e.DetailsURL}
-			key = e.WorkflowName + "\x00" + e.Name
-		}
-		if k, ok := seen[key]; ok {
-			if ts >= k.ts {
-				out[k.at] = c
-				seen[key] = keep{k.at, ts}
-			}
+		i, ok := seen[key]
+		if !ok {
+			seen[key], stamp[key] = len(out), ts
+			out = append(out, c)
 			continue
 		}
-		seen[key] = keep{len(out), ts}
-		out = append(out, c)
+		// An untimestamped entry is newest; two of them: the later listed.
+		if stamp[key] != "" && (ts == "" || ts >= stamp[key]) || stamp[key] == "" && ts == "" {
+			out[i], stamp[key] = c, ts
+		}
 	}
 	return out
 }
