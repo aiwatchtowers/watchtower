@@ -68,6 +68,11 @@ type TwinDeps struct {
 	// stall watch's progress check; nil = GitHead over Run.
 	Head  func(ctx context.Context, folder string) (string, error)
 	Clock func() time.Time
+	// StopSession stops a session's run (the stall restart); nil = none.
+	StopSession func(ctx context.Context, sessionID int64) error
+	// LiveForTarget is the live armed session bound to a target, if any (the
+	// start path keeps one per target); nil = none is live.
+	LiveForTarget func(ctx context.Context, targetID int64) (sessionID int64, ok bool, err error)
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item
 	// put back with a not_before has come due.
@@ -90,6 +95,8 @@ type Twin struct {
 	starting map[int64]bool
 	// stalls is the stall watch's memory between ticks (stallMemo).
 	stalls map[int64]*stallMemo
+	// targetStarts holds the targets a startForTarget is running for.
+	targetStarts sync.Map
 }
 
 // NewTwin builds the twin worker.
