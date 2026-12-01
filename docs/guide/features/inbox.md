@@ -43,7 +43,7 @@ A folder shows what waits on you, or its unread cards in a quieter number. The s
 
 The root also holds these entries:
 
-- **Morning brief**: today's day, or the newest while today has none. Past days sit behind **History** on the card (30 days, **Older…** for more) and count nowhere; with the briefing off they stay there.
+- **Morning brief**: today's day or its placeholder, else the newest while it is unread or older days exist. Past days sit behind **History** on the card (30 days, **Older…** for more) and count nowhere.
 - **Track my threads**: your [tracks](tracks.md), with **Stopped · N** at the end.
 - **Idea finder**: [ideas and decisions](ideas-and-decisions.md); those to judge sit under **Waiting for you**.
 - **Messages**: only before **Waiting for me** has run, or after it failed.
