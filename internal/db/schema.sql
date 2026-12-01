@@ -4163,6 +4163,7 @@ CREATE TABLE IF NOT EXISTS watchman_relevance (
     reason        TEXT NOT NULL DEFAULT '',
     commits       TEXT NOT NULL DEFAULT '',
     closed_status TEXT NOT NULL DEFAULT '',
+    closed_history_id INTEGER NOT NULL DEFAULT 0,  -- the target_status_history row Watchman's close wrote; Undo only reverses that row
     owner_kept    INTEGER NOT NULL DEFAULT 0,
     checked_at    TEXT NOT NULL
 );

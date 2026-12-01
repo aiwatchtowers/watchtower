@@ -76,8 +76,10 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 type WatchmanRelevance struct {
 	TargetID                                         int64
 	MainHead, Verdict, Reason, Commits, ClosedStatus string
-	OwnerKept                                        bool
-	CheckedAt                                        time.Time
+	// ClosedHistoryID is the target_status_history row the close wrote (0 = none); Undo reverses only that row.
+	ClosedHistoryID int64
+	OwnerKept       bool
+	CheckedAt       time.Time
 }
 
 // PutWatchmanRelevance writes r as its leaf's verdict. owner_kept is never
@@ -94,11 +96,11 @@ func PutWatchmanRelevanceTx(tx *sql.Tx, r WatchmanRelevance) error {
 }
 
 func putWatchmanRelevance(ex sqlExecer, r WatchmanRelevance) error {
-	_, err := ex.Exec(`INSERT INTO watchman_relevance (target_id, main_head, verdict, reason, commits, closed_status, owner_kept, checked_at)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+	_, err := ex.Exec(`INSERT INTO watchman_relevance (target_id, main_head, verdict, reason, commits, closed_status, closed_history_id, owner_kept, checked_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
 		ON CONFLICT(target_id) DO UPDATE SET main_head = excluded.main_head, verdict = excluded.verdict, reason = excluded.reason,
-			commits = excluded.commits, closed_status = excluded.closed_status, checked_at = excluded.checked_at`,
-		r.TargetID, r.MainHead, r.Verdict, r.Reason, r.Commits, r.ClosedStatus, wmTime(r.CheckedAt))
+			commits = excluded.commits, closed_status = excluded.closed_status, closed_history_id = excluded.closed_history_id, checked_at = excluded.checked_at`,
+		r.TargetID, r.MainHead, r.Verdict, r.Reason, r.Commits, r.ClosedStatus, r.ClosedHistoryID, wmTime(r.CheckedAt))
 	if err != nil {
 		return fmt.Errorf("writing the watchman relevance of target %d: %w", r.TargetID, err)
 	}
@@ -122,9 +124,9 @@ func (db *DB) WatchmanRelevanceFor(targetID int64) (*WatchmanRelevance, error) {
 	r := WatchmanRelevance{TargetID: targetID}
 	var kept int
 	var checked string
-	err := db.QueryRow(`SELECT main_head, verdict, reason, commits, closed_status, owner_kept, checked_at
+	err := db.QueryRow(`SELECT main_head, verdict, reason, commits, closed_status, closed_history_id, owner_kept, checked_at
 		FROM watchman_relevance WHERE target_id = ?`, targetID).
-		Scan(&r.MainHead, &r.Verdict, &r.Reason, &r.Commits, &r.ClosedStatus, &kept, &checked)
+		Scan(&r.MainHead, &r.Verdict, &r.Reason, &r.Commits, &r.ClosedStatus, &r.ClosedHistoryID, &kept, &checked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

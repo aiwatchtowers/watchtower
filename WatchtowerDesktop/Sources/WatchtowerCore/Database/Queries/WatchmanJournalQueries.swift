@@ -9,7 +9,8 @@ package enum WatchmanJournalQueries {
     /// the wait-for-learning count and the stall card read that this
     /// process writes (an ask answered here, a session renamed or deleted).
     /// The rest (arming, learning) follow the 30 s tick.
-    package static let observedTables = ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions"]
+    package static let observedTables = ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions", "targets",
+                                         "target_status_history", "watchman_relevance"]
 
     private static let itemColumns = """
         i.id, i.workbench_id, p.name AS workbench_name, i.session_id, ts.title AS session_title,

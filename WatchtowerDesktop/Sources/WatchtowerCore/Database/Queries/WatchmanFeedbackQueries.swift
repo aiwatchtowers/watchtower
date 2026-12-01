@@ -78,17 +78,17 @@ package enum WatchmanFeedbackQueries {
     /// `watchman_items`): the item is a finished close not overridden or
     /// undone, the leaf still has the status Watchman closed it with, Watchman
     /// still may close it (`owner_kept = 0`), and the leaf's newest status
-    /// history row is Watchman's own close (nobody, agent or owner, moved it
-    /// since). The journal reads it per item and `undoRelevance` re-checks it.
+    /// history row is the very row Watchman's close wrote
+    /// (`closed_history_id`): nobody, agent, owner or sync, moved it since. The journal reads it per item and `undoRelevance` re-checks it.
     package static func undoEligibleSQL(_ i: String) -> String {
         """
         (\(i).kind = 'relevance' AND \(i).ref_kind = 'target' AND \(i).state = 'done'
          AND \(i).outcome != 'overridden' AND \(i).owner_done_at IS NULL
          AND EXISTS (SELECT 1 FROM watchman_relevance r JOIN targets t ON t.id = r.target_id
                      WHERE r.target_id = \(i).ref_id AND r.owner_kept = 0 AND r.closed_status != ''
-                       AND t.status = r.closed_status
-                       AND (SELECT h.to_status || '/' || h.actor FROM target_status_history h
-                            WHERE h.target_id = t.id ORDER BY h.id DESC LIMIT 1) = r.closed_status || '/system'))
+                       AND r.closed_history_id > 0 AND t.status = r.closed_status
+                       AND (SELECT h.id FROM target_status_history h
+                            WHERE h.target_id = t.id ORDER BY h.id DESC LIMIT 1) = r.closed_history_id))
         """
     }
 
@@ -110,7 +110,8 @@ package enum WatchmanFeedbackQueries {
                 SELECT i.ref_id FROM watchman_items i WHERE i.id = ? AND \(undoEligibleSQL("i"))
                 """, arguments: [itemID]) else { return .commit }
             let previous = try String.fetchOne(db, sql: """
-                SELECT from_status FROM target_status_history WHERE target_id = ? ORDER BY id DESC LIMIT 1
+                SELECT h.from_status FROM target_status_history h
+                JOIN watchman_relevance r ON r.closed_history_id = h.id WHERE r.target_id = ?
                 """, arguments: [leaf]) ?? "todo"
             try db.execute(sql: """
                 UPDATE targets SET status = ?, status_actor = 'owner', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')

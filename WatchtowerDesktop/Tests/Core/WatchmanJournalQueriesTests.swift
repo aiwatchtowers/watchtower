@@ -357,6 +357,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
     /// journal reads: an ask answered here, a session renamed or deleted.
     func testObservedTables() {
         XCTAssertEqual(Set(WatchmanJournalQueries.observedTables),
-                       ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions"])
+                       ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions", "targets", "target_status_history",
+                        "watchman_relevance"])
     }
 }

@@ -3860,6 +3860,7 @@ verdict TEXT NOT NULL CHECK (verdict IN ('current','done_already','obsolete')),
 reason TEXT NOT NULL DEFAULT '',
 commits TEXT NOT NULL DEFAULT '',
 closed_status TEXT NOT NULL DEFAULT '',
+closed_history_id INTEGER NOT NULL DEFAULT 0, -- the target_status_history row Watchman's close wrote; Undo only reverses that row
 owner_kept INTEGER NOT NULL DEFAULT 0, -- 1: the owner reopened the leaf; Watchman never closes it again
 checked_at TEXT NOT NULL
 )
@@ -7443,8 +7444,9 @@ GROUP BY up.ancestor
 3	reason	TEXT	notnull=1	dflt=''	pk=0
 4	commits	TEXT	notnull=1	dflt=''	pk=0
 5	closed_status	TEXT	notnull=1	dflt=''	pk=0
-6	owner_kept	INTEGER	notnull=1	dflt=0	pk=0
-7	checked_at	TEXT	notnull=1	dflt=NULL	pk=0
+6	closed_history_id	INTEGER	notnull=1	dflt=0	pk=0
+7	owner_kept	INTEGER	notnull=1	dflt=0	pk=0
+8	checked_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## watchman_skipped_keys
 0	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=1
