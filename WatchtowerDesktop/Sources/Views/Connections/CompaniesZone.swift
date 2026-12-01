@@ -9,7 +9,8 @@ struct CompaniesZoneActions {
     var continueSetup: () -> Void = {}
     var tryAgain: () -> Void = {}
     var connectAll: (String) -> Void = { _ in }
-    var connectRest: (String) -> Void = { _ in }
+    /// The slug and the vendors the card offers a Re-login for (not ticked in the confirm).
+    var connectRest: (String, [CompanyVendor]) -> Void = { _, _ in }
     var relogin: (String, [CompanyVendor]) -> Void = { _, _ in }
     /// **Invite colleagues**: the company's Invite page.
     var invite: (String) -> Void = { _ in }
@@ -108,7 +109,7 @@ struct CompaniesZone: View {
             }
             Spacer(minLength: Spacing.regular)
             ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
-                cardButton(action, slug: card.slug)
+                cardButton(action, card: card)
             }
         }
         .padding(Spacing.medium)
@@ -117,11 +118,16 @@ struct CompaniesZone: View {
     }
 
     @ViewBuilder
-    private func cardButton(_ action: CompanyCard.Action, slug: String) -> some View {
+    private func cardButton(_ action: CompanyCard.Action, card: CompanyCard) -> some View {
+        let slug = card.slug
         let button = Button(action.title) {
             switch action {
             case .connectAll: actions.connectAll(slug)
-            case .connectRest: actions.connectRest(slug)
+            case .connectRest:
+                let relogin = card.actions.flatMap { action -> [CompanyVendor] in
+                    if case .relogin(let vendors) = action { vendors } else { [] }
+                }
+                actions.connectRest(slug, relogin)
             case .relogin(let vendors): actions.relogin(slug, vendors)
             case .invite: actions.invite(slug)
             }

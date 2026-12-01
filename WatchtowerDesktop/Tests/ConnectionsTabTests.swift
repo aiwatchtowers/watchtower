@@ -468,7 +468,7 @@ final class ConnectionsTabTests: XCTestCase {
             portBusy: false, loading: false)
         var rest: [String] = []
         var actions = CompaniesZoneActions()
-        actions.connectRest = { rest.append($0) }
+        actions.connectRest = { slug, _ in rest.append(slug) }
         let model = CompaniesZoneModel { nil }
         let view = ConnectionsOverviewContent(
             summaries: [ConnectionSummary(service: .slack, accounts: [account("acme", ok: true)], blocked: false)],

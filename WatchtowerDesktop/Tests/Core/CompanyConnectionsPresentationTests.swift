@@ -223,6 +223,7 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
         let card = zone(companies: [acme], accounts: [a]).body.cards[0]
         XCTAssertEqual(card.problemLine, "Google: Re-login needed — Acme changed its app")
         XCTAssertEqual(card.actions, [.relogin([.google]), .connectRest, .invite])
+        XCTAssertEqual(card.missingLine?.contains("Gmail"), false, "Google is the Re-login's, not Connect the rest's")
         // The bundle dropped the vendor: the row asks for the new link, the card has no Re-login for it.
         let noGoogle = CompanyRef(slug: "acme", name: "Acme", vendors: [.slack: ""])
         XCTAssertNil(zone(companies: [noGoogle], accounts: [a]).body.cards[0].problemLine)
