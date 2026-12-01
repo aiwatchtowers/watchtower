@@ -40,6 +40,9 @@ type fakeJiraWriter struct {
 	assigned          []string
 	updates           []jira.IssueUpdate
 	searches          []string
+	// customFields is extra JSON members (`"customfield_N":…,`) GetIssue
+	// returns among the issue's fields.
+	customFields string
 	// onWrite runs inside every write call, before it returns — the seam a
 	// test needs to break a table the executor touches after the write.
 	onWrite func()
@@ -79,7 +82,7 @@ func (f *fakeJiraWriter) GetIssue(_ context.Context, key string) (jira.Issue, er
 	var issue jira.Issue
 	err := json.Unmarshal([]byte(`{"id":"1","key":"`+key+`","fields":{"summary":"Fix login","issuetype":{"name":"Task"},`+
 		`"status":{"name":"`+status+`","statusCategory":{"key":"`+category+`"}},"priority":{"name":"High"},`+
-		`"labels":["backend"],"duedate":"2026-10-01","assignee":`+assignee+`,"resolutiondate":`+resolutionDate+`,"statuscategorychangedate":`+categoryChanged+`,`+
+		f.customFields+`"labels":["backend"],"duedate":"2026-10-01","assignee":`+assignee+`,"resolutiondate":`+resolutionDate+`,"statuscategorychangedate":`+categoryChanged+`,`+
 		`"created":"2026-09-04T10:00:00.000+0000","updated":"2026-09-26T10:00:00.000+0000"}}`), &issue)
 	return issue, err
 }
@@ -449,6 +452,29 @@ func TestJiraIssueWrite_MirrorRefreshKeepsSyncerColumns(t *testing.T) {
 	// never the raw Jira key ("indeterminate") the fake's fixture carries —
 	// otherwise the briefing's status_category filter drops the issue.
 	assert.Equal(t, "in_progress", row.StatusCategory)
+}
+
+// The refresh keeps the issue's customfield_* members in raw_json, so the
+// Personal Data Reporting lookup (instr(raw_json, <account id>)) still finds
+// a person named only in a picker field after a write.
+func TestJiraIssueWrite_MirrorRefreshKeepsCustomFieldsInRawJSON(t *testing.T) {
+	d := openDB(t)
+	accountID := seedJira(t, d)
+	seedIssueRow(t, d, accountID, "ABC-7")
+	fake := &fakeJiraWriter{customFields: `"customfield_400":{"accountId":"acme-qa","displayName":"Quinn"},`}
+	tool := NewAddJiraComment(writeFactory(fake))
+	raw := json.RawMessage(`{"key":"ABC-7","body":"x","reason":"r"}`)
+	_, err := tool.Execute(context.Background(), d, Call{Args: normalized(t, tool, d, raw)})
+	require.NoError(t, err)
+
+	row, err := d.GetJiraIssue(accountID, "ABC-7")
+	require.NoError(t, err)
+	var payload struct {
+		Fields map[string]json.RawMessage `json:"fields"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(row.RawJSON), &payload))
+	assert.JSONEq(t, `{"accountId":"acme-qa","displayName":"Quinn"}`, string(payload.Fields["customfield_400"]))
+	assert.Contains(t, row.RawJSON, `"acme-qa"`)
 }
 
 func TestJiraIssueWrite_MirrorFailureWarnsOnASuccessfulResult(t *testing.T) {

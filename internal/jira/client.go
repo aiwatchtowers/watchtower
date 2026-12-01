@@ -439,10 +439,10 @@ func (c *Client) SearchIssues(ctx context.Context, jql string, maxResults int, n
 	return c.searchIssues(ctx, jql, maxResults, nextPageToken)
 }
 
-// syncSearchFields is the issue sync's fields parameter: every navigable
-// field (custom fields included, in Issue.CustomFields) except comments
-// (getIssueComments fetches them), worklogs and attachments, the heaviest
-// parts of a payload the sync does not read.
+// syncSearchFields is the fields parameter of the issue sync and GetIssue:
+// every navigable field (custom fields included, in Issue.CustomFields)
+// except comments (getIssueComments fetches them), worklogs and
+// attachments, the heaviest parts of a payload the sync does not read.
 const syncSearchFields = "*navigable,-comment,-worklog,-attachment"
 
 // searchIssues runs one page of the enhanced search with syncSearchFields
@@ -539,15 +539,6 @@ func (c *Client) issueCurrentKey(ctx context.Context, key string) (string, error
 		return "", fmt.Errorf("looking up issue %s: response carried no key", key)
 	}
 	return out.Key, nil
-}
-
-// searchFields lists the standard issue fields GetIssue requests (the issue
-// sync asks for syncSearchFields instead, custom fields included).
-var searchFields = []string{
-	"summary", "description", "issuetype", "status", "assignee", "reporter",
-	"priority", "created", "updated", "duedate", "labels", "components",
-	"issuelinks", "sprint", "epic", "parent", "resolutiondate", "fixVersions",
-	"statuscategorychangedate",
 }
 
 // getIssueComments fetches every comment on an issue, paginating with
