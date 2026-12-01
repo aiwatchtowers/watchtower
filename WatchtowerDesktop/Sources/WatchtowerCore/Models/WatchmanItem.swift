@@ -19,11 +19,11 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// read without the join counts it as there.
     package var sessionExists: Bool
     package var targetID: Int64
-    /// `ask`, `review_doc`, `check`, `handover`, `permission`, `review_code`, `guard`, `stall`.
+    /// `ask`, `review_doc`, `check`, `handover`, `permission`, `review_code`, `guard`, `stall`, `merge`, `relevance`, `drive` (00214).
     package var kind: String
-    /// `queued`, `deciding`, `done`.
+    /// `queued`, `deciding`, `waiting_fix`, `done`.
     package var state: String
-    /// `''`, `answered`, `handed`, `parked`, `owner_first`, `approved`, `changes`, `superseded`.
+    /// `''`, `answered`, `handed`, `parked`, `owner_first`, `approved`, `changes`, `superseded`, `merged`, `deferred_to_end`, `overridden`.
     package var outcome: String
     package var question: String
     package var choice: String
@@ -50,6 +50,14 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var ownerDoneAt: Date?
     /// The owner's correction reached a session (typed, or a new session).
     package var correctionSentAt: Date?
+    /// Merge items (00214): the PR head the review approved.
+    package var approvedHead: String
+    /// Merge items: why the PR was sent back for a fix, and the head it was
+    /// asked at.
+    package var fixReason: String
+    package var fixHead: String
+    /// Merge items: fix requests so far (at most 3).
+    package var fixRequests: Int
 
     package init(
         id: Int64,
@@ -79,7 +87,11 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         feedbackText: String = "",
         checkDoneAt: Date? = nil,
         ownerDoneAt: Date? = nil,
-        correctionSentAt: Date? = nil
+        correctionSentAt: Date? = nil,
+        approvedHead: String = "",
+        fixReason: String = "",
+        fixHead: String = "",
+        fixRequests: Int = 0
     ) {
         self.id = id
         self.workbenchID = workbenchID
@@ -109,6 +121,10 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.checkDoneAt = checkDoneAt
         self.ownerDoneAt = ownerDoneAt
         self.correctionSentAt = correctionSentAt
+        self.approvedHead = approvedHead
+        self.fixReason = fixReason
+        self.fixHead = fixHead
+        self.fixRequests = fixRequests
     }
 
     package init(row: Row) throws {
@@ -145,6 +161,10 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         checkDoneAt = AutomationDates.parse(row["check_done_at"])
         ownerDoneAt = AutomationDates.parse(row["owner_done_at"])
         correctionSentAt = AutomationDates.parse(row["correction_sent_at"])
+        approvedHead = row["approved_head"] ?? ""
+        fixReason = row["fix_reason"] ?? ""
+        fixHead = row["fix_head"] ?? ""
+        fixRequests = row["fix_requests"] ?? 0
     }
 
     /// Malformed `precedent_ids` JSON is logged once per launch (never its

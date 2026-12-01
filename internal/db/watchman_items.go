@@ -43,6 +43,10 @@ type WatchmanItem struct {
 	FeedbackText        string
 	FeedbackAt          *time.Time
 	CheckDoneAt         *time.Time
+	// Merge items (00214): the PR head the review approved, why and at which
+	// head a fix was requested, and how many fixes were requested so far.
+	ApprovedHead, FixReason, FixHead string
+	FixRequests                      int
 }
 
 // WatchmanOutcome is what a finished item records.
@@ -66,7 +70,8 @@ const (
 	watchmanItemCols     = `id, workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, attempts,
 		lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category,
 		unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at,
-		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0)`
+		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0),
+		approved_head, fix_reason, fix_head, fix_requests`
 )
 
 func wmNullTime(t *time.Time) any {
@@ -103,7 +108,8 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 	if err := sc.Scan(&it.ID, &it.WorkbenchID, &sess, &tgt, &it.Kind, &it.RefKind, &it.RefID, &it.State, &it.Outcome, &it.Attempts,
 		&lease, &notBefore, &it.Question, &it.Choice, &it.Rationale, &prec, &it.Confidence, &it.Importance, &it.Category,
 		&unsure, &it.ParkReason, &it.Delivery, &round, &it.CostUSD, &it.Error, &created, &decided,
-		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves); err != nil {
+		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves,
+		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests); err != nil {
 		return nil, err
 	}
 	it.SessionID, it.TargetID, it.RoundID = sess.Int64, tgt.Int64, round.Int64

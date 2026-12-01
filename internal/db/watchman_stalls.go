@@ -30,6 +30,8 @@ type WatchmanStallRow struct {
 	// LastDelivery is how the last counted ping went: "submitted" or
 	// "typed" ("" = none since the last reset).
 	LastDelivery string
+	// RestartedFrom is the session a stall restart replaced (00214); 0 = none.
+	RestartedFrom int64
 }
 
 // wmStallTime keeps the stall stamps' nanoseconds, so a stop and the ping
@@ -59,9 +61,9 @@ func (db *DB) WatchmanStall(sessionID int64) (*WatchmanStallRow, error) {
 	r := WatchmanStallRow{SessionID: sessionID}
 	var stopped string
 	var lastPing, parked sql.NullString
-	err := db.QueryRow(`SELECT stopped_at, pings, last_ping_at, head, asks_seen, parked_at, last_delivery
+	err := db.QueryRow(`SELECT stopped_at, pings, last_ping_at, head, asks_seen, parked_at, last_delivery, restarted_from
 		FROM watchman_stalls WHERE session_id = ?`, sessionID).
-		Scan(&stopped, &r.Pings, &lastPing, &r.Head, &r.AsksSeen, &parked, &r.LastDelivery)
+		Scan(&stopped, &r.Pings, &lastPing, &r.Head, &r.AsksSeen, &parked, &r.LastDelivery, &r.RestartedFrom)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -90,13 +92,14 @@ func (db *DB) UpsertWatchmanStall(row WatchmanStallRow) error {
 
 func upsertWatchmanStall(ex sqlExecer, row WatchmanStallRow) error {
 	_, err := ex.Exec(`INSERT INTO watchman_stalls (session_id, stopped_at, pings, last_ping_at, head, asks_seen, parked_at,
-			last_delivery)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			last_delivery, restarted_from)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET stopped_at = excluded.stopped_at, pings = excluded.pings,
 			last_ping_at = excluded.last_ping_at, head = excluded.head, asks_seen = excluded.asks_seen,
-			parked_at = excluded.parked_at, last_delivery = excluded.last_delivery`,
+			parked_at = excluded.parked_at, last_delivery = excluded.last_delivery,
+			restarted_from = excluded.restarted_from`,
 		row.SessionID, wmStallTime(row.StoppedAt), row.Pings, wmStallNullTime(row.LastPingAt), row.Head, row.AsksSeen,
-		wmStallNullTime(row.ParkedAt), row.LastDelivery)
+		wmStallNullTime(row.ParkedAt), row.LastDelivery, row.RestartedFrom)
 	return err //nolint:wrapcheck // the callers name the session
 }
 

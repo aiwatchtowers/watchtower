@@ -16,7 +16,8 @@ package enum WatchmanJournalQueries {
         ts.id IS NOT NULL AS session_exists, i.target_id, i.kind, i.state, i.outcome,
         i.question, i.choice, i.rationale, i.precedent_ids, i.confidence, i.category, i.unsure, i.park_reason,
         i.delivery, i.error, i.cost_usd, i.created_at, i.decided_at, i.feedback, i.feedback_text, i.check_done_at,
-        i.owner_done_at, i.correction_sent_at
+        i.owner_done_at, i.correction_sent_at,
+        i.approved_head, i.fix_reason, i.fix_head, i.fix_requests
         """
 
     /// The newest `limit` nights that have an item, newest first. A night
