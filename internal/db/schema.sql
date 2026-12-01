@@ -1072,6 +1072,10 @@ CREATE TABLE IF NOT EXISTS jira_sync_state (
     project_key TEXT NOT NULL, last_synced_at TEXT NOT NULL DEFAULT '',
     issues_synced INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
     last_error_at TEXT NOT NULL DEFAULT '',
+    -- One-time field refetch (00213): cursor = last Jira issue id rewritten;
+    -- pending = 1 until a page comes back empty.
+    fields_refetch_after_id INTEGER NOT NULL DEFAULT 0,
+    fields_refetch_pending INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, project_key)
 );
 

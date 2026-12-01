@@ -787,6 +787,24 @@ type JiraSyncState struct {
 	IssuesSynced int
 	LastError    string
 	LastErrorAt  string
+	// FieldsRefetchAfterID is the one-time field refetch's cursor: the last
+	// Jira issue id whose custom fields were rewritten (00213).
+	FieldsRefetchAfterID int64
+	// FieldsRefetchPending is true until the refetch walked the project.
+	FieldsRefetchPending bool
+}
+
+// JiraFieldRefetch is one project the one-time field refetch still has to
+// walk, from the issue id after AfterID.
+type JiraFieldRefetch struct {
+	ProjectKey string
+	AfterID    int64
+}
+
+// JiraIssueFieldsUpdate is the refetch's rewrite of one stored issue: its
+// custom_fields_json and raw_json, nothing else.
+type JiraIssueFieldsUpdate struct {
+	Key, CustomFieldsJSON, RawJSON string
 }
 
 // JiraRelease represents a Jira fix version (release) stored locally.

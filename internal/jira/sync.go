@@ -228,6 +228,16 @@ func (s *Syncer) sync(ctx context.Context) (int, error) {
 		return total, err
 	}
 
+	// The one-time field refetch (refetch.go) runs after the normal pass, so
+	// it never delays it; only a lost account fails the sync.
+	if err := s.refetchFields(ctx); err != nil {
+		if accountLost(err) {
+			s.logger.Printf("account lost (grant revoked or client rejected) during field refetch, aborting sync: %v", err)
+			return total, err
+		}
+		s.logger.Printf("field refetch stopped for this pass (resumes from its cursor): %v", err)
+	}
+
 	// Check if board configs changed since last analysis and optionally auto-refresh.
 	if s.boardAnalyzer != nil {
 		results, err := s.boardAnalyzer.CheckAndRefreshProfiles(ctx, s.autoRefresh)
@@ -876,19 +886,7 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 		}
 	}
 
-	// Every custom field by name; a user picker's people go under
-	// db.CustomFieldPeopleKey, keyed like the field.
-	customFieldsMap, pickerPeople := buildCustomFields(issue.CustomFields, issueFieldNames(names, issue.Names), s.storedFieldNames)
-	if len(pickerPeople) > 0 {
-		customFieldsMap[db.CustomFieldPeopleKey] = pickerPeople
-	}
-
-	var customFieldsJSON string
-	if len(customFieldsMap) > 0 {
-		if b, err := json.Marshal(customFieldsMap); err == nil {
-			customFieldsJSON = string(b)
-		}
-	}
+	customFieldsJSON := s.customFieldsJSON(issue, names)
 
 	statusCatChanged := ""
 	if f.StatusCategoryChanged != nil {
@@ -958,6 +956,25 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 	}
 
 	return dbIssue, links
+}
+
+// customFieldsJSON is issue's custom_fields_json: every custom field by name
+// (names, the issue's own, storedFieldNames, else the id), a user picker's
+// people under db.CustomFieldPeopleKey keyed like the field; "" when none.
+// convertIssue and the field refetch share it.
+func (s *Syncer) customFieldsJSON(issue Issue, names map[string]string) string {
+	customFieldsMap, pickerPeople := buildCustomFields(issue.CustomFields, issueFieldNames(names, issue.Names), s.storedFieldNames)
+	if len(pickerPeople) > 0 {
+		customFieldsMap[db.CustomFieldPeopleKey] = pickerPeople
+	}
+	if len(customFieldsMap) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(customFieldsMap)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // ensureUserMap creates a user map entry if it doesn't exist, and refreshes
