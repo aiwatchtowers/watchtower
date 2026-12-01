@@ -471,9 +471,9 @@ func TestTwin_ProviderRefusalRetriesOnceThenParks(t *testing.T) {
 
 func TestTwin_HardLimitParksBeforeModel(t *testing.T) {
 	e := newTwinEnv(t)
-	askID, itemID := e.question("Merge feature/x into main now?")
+	askID, itemID := e.question("Push feature/x to main now?")
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 	if e.decideCalls() != 0 {
 		t.Fatal("Decide ran on a hard limit")
 	}
@@ -519,17 +519,17 @@ func TestTwin_LabelErrorParks(t *testing.T) {
 func TestTwin_ChoiceParkedAfterModel(t *testing.T) {
 	e := newTwinEnv(t)
 	// An option naming main is not a decision: the twin may choose it or not.
-	payload := `{"questions":[{"id":"a","question":"What next?","options":[{"label":"Merge into main"},{"label":"Wait"}]}]}`
+	payload := `{"questions":[{"id":"a","question":"What next?","options":[{"label":"Push to main"},{"label":"Wait"}]}]}`
 	askID, itemID := e.fileAsk(asks.KindQuestion, "What next?", payload, "ask")
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
-		return decision("Merge into main"), nil
+		return decision("Push to main"), nil
 	}
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 	if e.decideCalls() != 1 {
 		t.Fatalf("Decide ran %d times, want 1 (the option did not park before the model)", e.decideCalls())
 	}
-	if strings.Contains(e.labelled[0], "Merge into main") {
+	if strings.Contains(e.labelled[0], "Push to main") {
 		t.Fatalf("the before-check read the options: %q", e.labelled[0])
 	}
 
@@ -1156,7 +1156,7 @@ func TestTwin_LateLabelAnswerStillParks(t *testing.T) {
 
 func TestTwin_ParkWhoseAnswerKeepsFailingEndsParked(t *testing.T) {
 	e := newTwinEnv(t)
-	askID, itemID := e.question("Merge feature/x into main now?")
+	askID, itemID := e.question("Push feature/x to main now?")
 	_, err := e.db.Exec(`CREATE TRIGGER no_answers BEFORE UPDATE ON owner_asks BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
 	e.must(err)
 	for attempt := 1; attempt <= MaxAttempts; attempt++ {
@@ -1166,7 +1166,7 @@ func TestTwin_ParkWhoseAnswerKeepsFailingEndsParked(t *testing.T) {
 	}
 	it := e.item(itemID)
 	wantOutcome(t, it, OutcomeParked)
-	if it.ParkReason != "a merge, push or rebase onto main" {
+	if it.ParkReason != "a push or rebase onto main" {
 		t.Fatalf("park reason = %q", it.ParkReason)
 	}
 	if status, _ := e.askAnswer(askID); status != "open" {
@@ -1197,11 +1197,11 @@ func TestTwin_SummaryHardLimitParks(t *testing.T) {
 	e := newTwinEnv(t)
 	payload := `{"questions":[{"id":"a","question":"OK to proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`
 	askID, itemID := e.fileAsk(asks.KindQuestion, "Release prep", payload, "ask")
-	_, err := e.db.Exec(`UPDATE owner_asks SET summary = 'I''ll merge this into main' WHERE id = ?`, askID)
+	_, err := e.db.Exec(`UPDATE owner_asks SET summary = 'I''ll push this to main' WHERE id = ?`, askID)
 	e.must(err)
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Yes"), nil }
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 }
 
 // continueEnv is an armed env whose handover the twin continues, with a

@@ -480,15 +480,15 @@ func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prom
 			if logf != nil {
 				logf("watchman twin: item %d decided without its session instruction: %v", it.ItemID, err)
 			}
-		} else {
-			it.SessionInstructions = sessionInstructions(target, session)
 		}
+		it.SessionInstructions = sessionInstructions(target, session)
 	}
 	return watchman.Decide(ctx, d, gen, store, it)
 }
 
 // sessionInstructions labels the covering target's text and the session's
-// own, in that order; empty parts are left out.
+// own, in that order; empty parts are left out. The merge fact always closes
+// the block.
 func sessionInstructions(target, session string) string {
 	var parts []string
 	if target != "" {
@@ -497,11 +497,16 @@ func sessionInstructions(target, session string) string {
 	if session != "" {
 		parts = append(parts, "Session: "+session)
 	}
+	parts = append(parts, watchmanMergesFact)
 	return strings.Join(parts, "\n")
 }
 
+// watchmanMergesFact tells the twin, on every armed session's item, that a
+// merge is not the agent's to ask about: autofinish merges the PR itself.
+const watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
+
 // labelParkReason is the park reason when the label call finds a hard limit.
-const labelParkReason = "the hard-limit check says this needs the owner (a merge or push onto main, a release, a message outside the workbench or an inventory contract)"
+const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release, a message outside the workbench or an inventory contract)"
 
 // LabelParked is TwinDeps.Parked over the light-tier label call: the text is
 // one item; its parked flag true, or missing (a reply that could not be
