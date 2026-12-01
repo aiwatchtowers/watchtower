@@ -41,8 +41,8 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
 
     func testZoneForPrivateUserIsOneInvitingLine() {
         let state = zone()
-        XCTAssertEqual(state.body, .empty("Using Watchtower at work? Connect with your company's link or code, "
-            + "or set it up for your company."))
+        XCTAssertEqual(state.body, .empty("Joining your company's Watchtower? Ask your admin for the invitation, "
+            + "or paste the code from Slack."))
         XCTAssertNil(state.setup)
         XCTAssertNil(state.portBusy)
         XCTAssertNil(state.problem)
@@ -501,8 +501,11 @@ final class CompanyConnectionsPresentationTests: XCTestCase {
     func testStringsEqualMockCopy() {
         XCTAssertEqual(Pres.companiesTitle, "Companies")
         XCTAssertEqual(Pres.companiesLoading, "Reading company setups…")
-        XCTAssertEqual(Pres.companiesEmpty, "Using Watchtower at work? Connect with your company's link or code, "
-            + "or set it up for your company.")
+        XCTAssertEqual(Pres.companiesEmpty, "Joining your company's Watchtower? Ask your admin for the invitation, "
+            + "or paste the code from Slack.")
+        XCTAssertEqual(Pres.codeCaption, "Your company's admin sends an invitation with this code. It is also on the "
+            + "About page of Watchtower's app in your company's Slack: in Slack, open **Apps** in the sidebar "
+            + "(or search for Watchtower) → the app → **About**.")
         XCTAssertEqual(Pres.codeInvalid, "That is not a Watchtower company code. Copy it again from the Slack app's About page "
             + "or from your admin.")
         XCTAssertEqual(Pres.groupShared, "Watchtower's shared app")

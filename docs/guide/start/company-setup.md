@@ -74,6 +74,22 @@ action: nav:connections
 
 A service you cancelled shows **Not connected** with **Connect** in its company group. Opening the same link again only offers what is not connected yet. Your company may also set the company through your Mac's profile: its card then shows **Managed by your organization** and **Connect all**.
 
+## Where to find the code
+<!-- learn: none -->
+
+Your admin sends an invitation with the code in it. The same code sits on the About page of Watchtower's app in your company's Slack: in Slack, open **Apps** in the sidebar (or search for Watchtower), open the app, then its **About** tab. Paste it under **Connections → Companies → Connect with a company code**; the field's caption says the same.
+
+## Invite colleagues
+<!-- learn: none -->
+
+Press **Invite colleagues** on a company's card in **Connections**. It opens the company's page with what a colleague needs:
+
+- **Invitation**: a ready message with a download line for Watchtower, the connect link and the code. Press **Copy invitation** and send it in Slack or by mail. When this Mac knows your company's Slack app, the message ends with a line that opens the app in Slack.
+- **Connect link** and **Connect code**, each with **Copy**.
+- **Configuration profile for IT** with **Save…**, for an admin who rolls the company out through Macs' profiles.
+
+The invitation holds the company's app ids, never anyone's sign-in. A company set by your organization's profile has the button too.
+
 ## When your company changes an app
 
 A link that changes a stored company's apps never applies on its own. Watchtower shows **<company>'s link changes its apps** with each change, and **Keep current** is the default. **Replace** stores the new apps; the changed services' accounts show "Re-login needed — <company> changed its app" with **Re-login** (a service the new link drops offers **Paste a company code** instead).

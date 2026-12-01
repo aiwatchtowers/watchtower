@@ -316,8 +316,12 @@ package enum CompanyConnectionsPresentation {
 
     package static let companiesTitle = "Companies"
     package static let companiesLoading = "Reading company setups…"
-    package static let companiesEmpty = "Using Watchtower at work? Connect with your company's link or code, "
-        + "or set it up for your company."
+    package static let companiesEmpty = "Joining your company's Watchtower? Ask your admin for the invitation, "
+        + "or paste the code from Slack."
+    /// Under the code field; `**…**` is Markdown the view renders bold.
+    package static let codeCaption = "Your company's admin sends an invitation with this code. It is also on the "
+        + "About page of Watchtower's app in your company's Slack: in Slack, open **Apps** in the sidebar "
+        + "(or search for Watchtower) → the app → **About**."
     package static let portBusyLine = "Company links cannot reach Watchtower: port 18551 is busy. "
         + "Paste the company code here instead."
     package static let codePlaceholder = "Company code"
