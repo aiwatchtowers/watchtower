@@ -886,6 +886,68 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
         XCTAssertNil(vm.startNotice[p])
         XCTAssertEqual(runner.createdNames, [])
     }
+
+    // MARK: - Overlapping starts and the start notice (board #1190), Swift path
+
+    /// Holds the first session list read (a start's read right after its
+    /// row goes on screen, before its placement turn) until resumed.
+    private func holdFirstSessionsRead(_ vm: WorkbenchesViewModel) -> () -> CheckedContinuation<Void, Never>? {
+        var gate: CheckedContinuation<Void, Never>?
+        var held = false
+        let db = pool
+        vm.readWorkbenchSessions = { projectID in
+            if !held {
+                held = true
+                await withCheckedContinuation { gate = $0 }
+            }
+            return try await db?.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: projectID) } ?? []
+        }
+        return { gate }
+    }
+
+    func testASlowFallbackStartKeepsItsLineBesideALaterQuietStartOnTheSwiftPath() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        runner.setCreateReply(#"{"workbench_id":1,"created":false,"refused":"unborn","refused_detail":""}"#)
+        let vm = await makeVM(runner)
+        let gate = holdFirstSessionsRead(vm)
+        let slow = Task { await vm.newSession(projectID: p, worktree: .worktree) }
+        let deadline = Date().addingTimeInterval(5)
+        while gate() == nil {
+            guard Date() < deadline else { return XCTFail("the slow start never reached its list read") }
+            await Task.yield()
+        }
+
+        await vm.newSession(projectID: p, worktree: .folder)
+        XCTAssertNil(vm.startNotice[p])
+
+        gate()?.resume()
+        await slow.value
+        let rows = try await started(p)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn", "the fallback is never silent")
+    }
+
+    func testASlowQuietStartLeavesALaterFallbackLineOnTheSwiftPath() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        runner.setCreateReply(#"{"workbench_id":1,"created":false,"refused":"unborn","refused_detail":""}"#)
+        let vm = await makeVM(runner)
+        let gate = holdFirstSessionsRead(vm)
+        let slow = Task { await vm.newSession(projectID: p, worktree: .folder) }
+        let deadline = Date().addingTimeInterval(5)
+        while gate() == nil {
+            guard Date() < deadline else { return XCTFail("the slow start never reached its list read") }
+            await Task.yield()
+        }
+
+        await vm.newSession(projectID: p, worktree: .worktree)
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn")
+
+        gate()?.resume()
+        await slow.value
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn", "a quiet slow start clears nothing")
+    }
 }
 
 @MainActor
