@@ -63,7 +63,7 @@ struct InboxTuningCard: Identifiable {
             // The folder and the move in the shared card's words, each title quoted.
             let summary = MacAgentActionCard.summaryLines(for: action)
             kindLine = summary.first ?? ""
-            // Zero past cards says so outright: only the automation moves.
+            // Zero past cards says so outright, as the snapshot it is.
             lines = route.pastCards == 0
                 ? [InboxTuningTexts.moveWithoutPastCards(automation: route.automation)]
                 : Array(summary.dropFirst().prefix(1))
@@ -248,8 +248,9 @@ struct InboxTuningProposalCard: View {
             // cards share the panel, and a screen has one prominent action.
             Button(InboxTuningTexts.accept) { onPress(.accept) }.buttonStyle(.kitSecondary)
         case .openDraft:
-            // The save's one way forward, as on the Inbox's save pane.
-            Button(InboxTuningTexts.openDraft) { onPress(.openDraft) }.buttonStyle(.kitPrimary)
+            // Secondary, like Accept: the panel may hold several save cards,
+            // and a screen has one prominent action (style guide).
+            Button(InboxTuningTexts.openDraft) { onPress(.openDraft) }.buttonStyle(.kitSecondary)
         case .decline:
             Button(InboxTuningTexts.decline) { onPress(.decline) }.buttonStyle(.kitSecondary)
         case .retry:

@@ -53,12 +53,18 @@ final class InboxTuningChat: TuningTurnPanel {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let feedRevision: (@MainActor () -> Int)?
     @ObservationIgnored private var closed = false
-    /// Counts the reads started: a read that lands after a newer one began
-    /// is dropped, so reads overlapping on feeds never go back in time.
-    @ObservationIgnored private var reads = 0
-    /// Test seam: awaited between a read and its result being taken, so a
-    /// test can land a feed while a read is in flight.
-    @ObservationIgnored var readLanded: (@MainActor () async -> Void)?
+    /// The read on its way (the `InboxFeedLoader.readUntilClean` shape):
+    /// one at a time, so a read never lands over a newer one.
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    /// A re-read was asked for while `reading` ran: it reads once more when
+    /// done, however many asks came meanwhile.
+    @ObservationIgnored private(set) var rereadPending = false
+    /// The reads that finished (tests count them).
+    @ObservationIgnored private(set) var readsDone = 0
+    /// Test-only hook: awaited between a read and its result being taken, so
+    /// a test can land a feed (or fail the read) while a read is in flight.
+    /// Production never sets it.
+    @ObservationIgnored var readLanded: (@MainActor () async throws -> Void)?
     @ObservationIgnored private var catalogObserver: NSObjectProtocol?
 
     init(
@@ -142,19 +148,42 @@ final class InboxTuningChat: TuningTurnPanel {
 
     /// Re-reads the recent list, the figures and the shown conversation's
     /// proposals; a proposal drawn before and missing now is kept as gone.
+    /// Asked for while a read runs, it reads once more after that one and
+    /// returns when the cards are as new as the ask (feeds, turn ends and
+    /// decisions all coalesce here).
     func refreshCards() async {
+        if let reading {
+            rereadPending = true
+            await reading.value
+            return
+        }
+        let task = Task { await readUntilClean() }
+        reading = task
+        await task.value
+    }
+
+    /// The read on its way, if any (tests await it).
+    var pendingRead: Task<Void, Never>? { reading }
+
+    private func readUntilClean() async {
+        repeat {
+            rereadPending = false
+            await readOnce()
+            readsDone += 1
+        } while rereadPending
+        reading = nil
+    }
+
+    private func readOnce() async {
         let conversationID = self.conversationID
         let now = self.now()
-        reads += 1
-        let read = reads
         do {
             let (rows, recent, figures) = try await dbPool.read { db in
                 (try AgentActionQueries.fetchByConversation(db, conversationID: conversationID),
                  try InboxTuningChatSurface.recent(db),
                  try InboxTuningChatSurface.figures(db, now: now))
             }
-            await readLanded?()
-            guard read == reads else { return }
+            try await readLanded?()
             self.recent = recent
             self.figures = figures
             // A switch meanwhile: the rows read belong to another conversation.
@@ -168,6 +197,10 @@ final class InboxTuningChat: TuningTurnPanel {
             }
             loadError = nil
         } catch {
+            // A newer read follows (asked for meanwhile) or the conversation
+            // changed: this failure is not the panel's state, never shown
+            // over the cards the next read brings.
+            guard !rereadPending, conversationID == self.conversationID else { return }
             loadError = InboxTuningTexts.cardsReadFailed(error.localizedDescription)
         }
     }
@@ -242,8 +275,8 @@ final class InboxTuningChat: TuningTurnPanel {
     /// Re-reads the cards on every new Inbox feed while open: a decision or
     /// a delete made on the phone, in Needs approval or by the CLI reaches
     /// the feed, and so this panel, with no click here. The next watch is
-    /// armed before the read awaits, so a feed landing meanwhile starts its
-    /// own read (the older one's result is then dropped).
+    /// armed before the read awaits, so a feed landing meanwhile asks for one
+    /// more read (`refreshCards` coalesces them).
     private func watchFeed() {
         guard let feedRevision, !closed else { return }
         withObservationTracking {

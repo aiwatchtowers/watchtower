@@ -163,19 +163,16 @@ enum InboxTuningChatSurface {
         }
     }
 
+    /// The shared block (`AgentToolsContract.actionsSinceLastTurnBlock`)
+    /// with each dismissed failure said as `dismissed`.
     static func outcomesText(_ rows: [AgentAction]) -> String? {
-        guard !rows.isEmpty else { return nil }
-        let lines = rows.map { row -> String in
-            let dismissed = row.status == "failed" && !row.dismissedAt.isEmpty
-            var line = "- #\(row.id) \(row.tool): \(dismissed ? "dismissed" : row.status)"
-            if row.status == "applied", !row.resultJSON.isEmpty {
-                line += " — \(row.resultJSON)"
-            } else if !row.error.isEmpty {
-                line += " — \(row.error)"
-            }
-            return line
+        guard var block = AgentToolsContract.actionsSinceLastTurnBlock(rows) else { return nil }
+        for row in rows where row.status == "failed" && !row.dismissedAt.isEmpty {
+            // The id and tool end in a space or ":", so "#12" never matches "#123".
+            block = block.replacingOccurrences(of: "- #\(row.id) \(row.tool): failed",
+                                               with: "- #\(row.id) \(row.tool): dismissed")
         }
-        return "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n" + lines.joined(separator: "\n")
+        return block
     }
 
     // MARK: - Prompt
@@ -283,9 +280,10 @@ enum InboxTuningTexts {
     /// route lines): “Work” / “Release”.
     static func quotedPath(_ path: [String]) -> String { path.map { "“\($0)”" }.joined(separator: " / ") }
 
-    /// A route whose automation has no open past cards.
+    /// A route whose automation had no open past cards when it was proposed
+    /// (the count is Go's snapshot then, never taken again on apply).
     static func moveWithoutPastCards(automation: String) -> String {
-        "Move “\(automation)” here; no past cards move"
+        "Move “\(automation)” here (no open past cards when proposed)"
     }
 
     static func moved(automation: String, path: [String]) -> String {

@@ -249,14 +249,15 @@ final class InboxTuningPanelTests: XCTestCase {
                        "Moved “A” to “Work” / “Release / 2”", "a title holding \" / \" stays one")
     }
 
-    /// No open past cards: the card says outright that none move, the path still quoted.
+    /// No open past cards when proposed: the card says so as the snapshot it
+    /// is (not recounted on apply), the path still quoted.
     func testRouteWithoutPastCardsSaysNoneMove() async throws {
         let chat = try await chat()
         let none = Self.routeArgs.replacingOccurrences(of: #""past_cards":6"#, with: #""past_cards":0"#)
         let id = try await propose(chat, args: none)
         let card = try card(panel(chat, vm: inbox()), id)
         XCTAssertNoThrow(try card.find(text: "Folder · “Release acme 2.0”"))
-        XCTAssertNoThrow(try card.find(text: "Move “Release acme 2.0 — status” here; no past cards move"))
+        XCTAssertNoThrow(try card.find(text: "Move “Release acme 2.0 — status” here (no open past cards when proposed)"))
     }
 
     func testAcceptSendsApproveOnly() async throws {
@@ -422,12 +423,14 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertTrue(followed)
     }
 
-    /// A feed that lands while a read is in flight starts its own read: the
-    /// older read's result is dropped, and the card shows the newer state.
+    /// A feed that lands while a read is in flight asks for one more read:
+    /// the held read lands, then the second one, and the card shows the newer
+    /// state — checked on the reads themselves, with no extra read here.
     func testFeedDuringAnInFlightReadIsNotMissed() async throws {
         let vm = inbox()
         let chat = try await chat(feed: vm)
         let id = try await propose(chat)
+        let before = chat.readsDone
         var held: CheckedContinuation<Void, Never>?
         var first = true
         chat.readLanded = {
@@ -438,16 +441,79 @@ final class InboxTuningPanelTests: XCTestCase {
         vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
         let inFlight = await eventually { held != nil }
         XCTAssertTrue(inFlight, "the first read is held after it read 'pending'")
+        let reading = try XCTUnwrap(chat.pendingRead)
         try await pool.write { db in
             try db.execute(sql: "UPDATE agent_actions SET status = 'rejected' WHERE id = ?", arguments: [id])
         }
         vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
-        let followed = await eventually { chat.actions.first?.status == "rejected" }
-        XCTAssertTrue(followed, "the second feed's read landed")
+        let asked = await eventually { chat.rereadPending }
+        XCTAssertTrue(asked, "the second feed asked for another read while the first ran")
+        XCTAssertEqual(chat.actions.first?.status, "pending", "nothing landed yet")
         held?.resume()
-        await Task.yield()
+        await reading.value
+        XCTAssertEqual(chat.readsDone, before + 2, "the held read, then exactly one more")
+        XCTAssertEqual(chat.actions.first?.status, "rejected")
+        XCTAssertNil(chat.pendingRead)
+    }
+
+    /// Feeds keep arriving during every read: the reads coalesce, each one
+    /// lands, and the cards follow.
+    func testSteadyFeedsStillUpdateTheCards() async throws {
+        let vm = inbox()
+        let chat = try await chat(feed: vm)
+        let id = try await propose(chat)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE agent_actions SET status = 'rejected' WHERE id = ?", arguments: [id])
+        }
+        var landed = 0
+        chat.readLanded = {
+            landed += 1
+            guard landed <= 4 else { return }
+            vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+            _ = await eventually { chat.rereadPending }
+        }
+        let before = chat.readsDone
+        vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+        let started = await eventually { chat.pendingRead != nil }
+        XCTAssertTrue(started)
+        await chat.pendingRead?.value
+        XCTAssertEqual(chat.readsDone, before + 5, "one read per feed that came in during the last")
+        XCTAssertEqual(chat.actions.first?.status, "rejected", "every read landed")
+    }
+
+    /// A read that fails while a newer one was asked for never shows its
+    /// error over the cards that newer read brings.
+    func testOlderFailedReadLeavesNoErrorOverNewerCards() async throws {
+        struct Locked: LocalizedError { var errorDescription: String? { "database is locked" } }
+        let vm = inbox()
+        let chat = try await chat(feed: vm)
+        let id = try await propose(chat)
+        var held: CheckedContinuation<Void, Never>?
+        var first = true
+        chat.readLanded = {
+            guard first else { return }
+            first = false
+            await withCheckedContinuation { held = $0 }
+            throw Locked()
+        }
+        vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+        let inFlight = await eventually { held != nil }
+        XCTAssertTrue(inFlight)
+        let reading = try XCTUnwrap(chat.pendingRead)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE agent_actions SET status = 'rejected' WHERE id = ?", arguments: [id])
+        }
+        vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+        _ = await eventually { chat.rereadPending }
+        held?.resume()
+        await reading.value
+        XCTAssertNil(chat.loadError, "the failed read was not the newest")
+        XCTAssertEqual(chat.actions.first?.status, "rejected")
+
+        // Alone, a failed read does say so.
+        chat.readLanded = { throw Locked() }
         await chat.refreshCards()
-        XCTAssertEqual(chat.actions.first?.status, "rejected", "the held, older read never wins")
+        XCTAssertEqual(chat.loadError, InboxTuningTexts.cardsReadFailed("database is locked"))
     }
 
     /// Two panels on one conversation share its engine: closing the one
