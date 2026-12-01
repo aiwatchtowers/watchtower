@@ -36,6 +36,7 @@ struct ActionStripView: View {
                     onEnable: enableReactionCommands,
                     onOpenSettings: openReactionDictionary,
                     onOpen: open,
+                    makeTuneChat: { folderID in try await appState.makeInboxTuningChat(folderID: folderID) },
                     onOpenAutomationRun: { runID in appState.openAutomationRun(runID: runID) },
                     onOpenAutomation: { id in appState.openAutomationRun(automationID: id, runID: nil) },
                     onCardAction: { command in Task { await appState.perform(command) } },
@@ -71,6 +72,10 @@ struct ActionStripView: View {
                     watchmanJournal: appState.watchmanJournal,
                     watchmanDaemon: appState.watchmanCenter?.daemon ?? .unknown,
                     watchmanLearning: appState.watchmanCenter?.lastStatus?.learningPercents ?? [:],
+                    onOpenAISettings: {
+                        appState.settingsTab = .system
+                        appState.openSettingsWindow?()
+                    },
                     backgroundAIPaused: !appState.backgroundAI.isAllowed
                 )
                 // ⌥⌘S (the Workbench menu's panel item) hides or shows the list here.
@@ -194,6 +199,9 @@ struct ActionStripActionsView: View {
     let onEnable: () -> Void
     let onOpenSettings: () -> Void
     let onOpen: (AgentActionDestination) -> Void
+    /// Builds the Tune panel's chat for the folder open (`AppState.makeInboxTuningChat`);
+    /// nil (tests, shots) draws no Tune icon.
+    var makeTuneChat: InboxTuningPanelHost.MakeChat?
     /// An automation row's label (run id) and an output card's automation
     /// line: open that automation's card with the run expanded. Nil (tests)
     /// renders them as plain text.
@@ -259,6 +267,8 @@ struct ActionStripActionsView: View {
     var watchmanDaemon: WatchmanDaemonState = .unknown
     /// `watchman status`'s learning percent of each workbench still learning.
     var watchmanLearning: [Int64: Int] = [:]
+    /// The Tune panel's Open Settings (no tools): Settings → System → AI.
+    var onOpenAISettings: () -> Void = {}
     /// `AppState.backgroundAI` reads paused (Home's "Background AI is paused").
     var backgroundAIPaused = false
 
@@ -266,6 +276,9 @@ struct ActionStripActionsView: View {
     /// open row; settable at init so a design shot can open one.
     @State var aux: InboxAuxPane?
     @State var ideasRow: InboxIdeasRow?
+    /// The Tune panel is open in the card pane's place (spec §2, §4);
+    /// settable at init so a design shot can open it.
+    @State var tuneOpen = false
     @State private var newIdea = InboxNewIdeaDraft()
     @Environment(\.markdownNavScreens) private var navScreens
     @State private var backfillRange = InboxIdeaBackfillRange(from: Date(), to: Date())
@@ -297,15 +310,24 @@ struct ActionStripActionsView: View {
                         .panelSurface()
                     PanelResizeHandle(width: $listWidth, liveWidth: $liveListWidth, range: Self.listPanelWidth.range)
                 }
-                inbox
-                    .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
+                Group {
+                    // Tune takes the card pane's place while open; the
+                    // selection stays, so closing it shows the card again.
+                    if tuneOpen, let makeTuneChat {
+                        tunePanel(makeTuneChat)
+                    } else {
+                        inbox
+                    }
+                }
+                .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         // The owner picked a row or a filter (a click, Open, Reply…): the
-        // card replaces what the header opened in the pane.
+        // card replaces what the header (or Tune) opened in the pane.
         .onChange(of: vm.ownerPicks) { _, _ in
             aux = nil
             ideasRow = nil
+            tuneOpen = false
         }
     }
 
@@ -335,9 +357,20 @@ struct ActionStripActionsView: View {
         }
     }
 
+    /// The Tune panel (spec §4) on the session view's dark surface, for the
+    /// folder open when it opened.
+    private func tunePanel(_ make: @escaping InboxTuningPanelHost.MakeChat) -> some View {
+        InboxTuningPanelHost(folderID: vm.folderMenu.selectedFolderID, makeChat: make, vm: vm,
+                             onClose: { tuneOpen = false }, onOpenSaveDraft: onOpenSaveDraft,
+                             onOpenSettings: onOpenAISettings)
+            .detailBackground()
+    }
+
     private var inbox: some View {
         InboxCardPane(vm: vm, title: paneTitle, showsStatusBar: aux == nil && (vm.selectedCard != nil || vm.selectedCardGone),
-                      showsCardControls: aux == nil, onCardAction: onCardAction, statusExtra: statusExtra) {
+                      showsCardControls: aux == nil,
+                      tune: makeTuneChat == nil ? nil : (isOpen: tuneOpen, toggle: { tuneOpen.toggle() }),
+                      onCardAction: onCardAction, statusExtra: statusExtra) {
             VStack(spacing: 0) {
                 // The feed's line (mockup §7): over the kept list, or alone before
                 // the first list, where "Loading the Inbox…" stands in for it.

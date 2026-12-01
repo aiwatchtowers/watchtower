@@ -735,6 +735,7 @@ enum DesignShotFixtures {
         SpecReviewShotFixtures.cleanUp()
         InboxShotFixtures.cleanUp()
         InboxListShotFixtures.cleanUp()
+        InboxTuneShotFixtures.cleanUp()
         OneInboxShotFixtures.cleanUp()
         AutomationShotFixtures.cleanUp()
         BuiltinShotFixtures.cleanUp()

@@ -21,6 +21,19 @@ extension AppState {
         return chat
     }
 
+    /// The Inbox's Tune panel (spec 2026-11-28 §4), on the newest Tune
+    /// conversation (one started in `folderID` on first use); nil while the
+    /// database is not open.
+    func makeInboxTuningChat(folderID: Int64) async throws -> InboxTuningChat? {
+        guard let pool = databaseManager?.dbPool else { return nil }
+        let conversation = try await InboxTuningChatSurface.latestOrNewConversation(
+            dbPool: pool, writes: chatWrites, folderID: folderID)
+        let chat = InboxTuningChat(folderID: folderID, conversation: conversation, dbPool: pool, writes: chatWrites,
+                                   center: embeddedChatCenter)
+        await chat.refreshCards()
+        return chat
+    }
+
     /// What a removed workbench takes with it: its code questions and
     /// usages, its review, its tuning panel and the panel's chat engines.
     func wireWorkbenchRemoved(_ vm: WorkbenchesViewModel) {

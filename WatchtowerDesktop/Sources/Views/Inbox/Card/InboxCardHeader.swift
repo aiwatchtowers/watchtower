@@ -11,7 +11,7 @@ struct InboxCardHeader: View {
     let vm: ActionStripViewModel
     let title: String
     /// The Tune panel's toggle and whether it is open; nil draws no Tune
-    /// icon (Task 19 builds the panel and passes it).
+    /// icon (no chat to make: tests, shots).
     var tune: (isOpen: Bool, toggle: () -> Void)?
     /// A card is on screen: segments and ⋯. Off while the list's header
     /// opened Learned Rules, Assistant Profile or the cheat sheet.
