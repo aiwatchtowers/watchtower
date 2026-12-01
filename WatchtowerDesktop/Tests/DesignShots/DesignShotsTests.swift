@@ -353,6 +353,14 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompanyInviteShots.shots + CompanySetupShotFixtures.shots.filter { touched.contains($0.name) })
     }
 
+    /// The hints for joining a company (#2510): the empty zone's line and
+    /// the code field's caption.
+    func testCompanyJoinHintShotsRender() throws {
+        let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
+                                  "company-overview-codeOpen-narrow", "company-overview-codePaste"]
+        try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
     private func shotsDir() throws -> URL {
         guard let outputDir = ProcessInfo.processInfo.environment["DESKTOP_SHOTS_DIR"]

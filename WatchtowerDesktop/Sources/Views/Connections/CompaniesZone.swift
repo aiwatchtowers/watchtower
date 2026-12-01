@@ -175,6 +175,10 @@ struct CompaniesZone: View {
         }
     }
 
+    private var codeCaption: AttributedString {
+        (try? AttributedString(markdown: Pres.codeCaption)) ?? AttributedString(Pres.codeCaption)
+    }
+
     private var codeField: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             if let busy = state.portBusy {
@@ -192,6 +196,7 @@ struct CompaniesZone: View {
                     .disabled(model.pasting || flowBusy
                         || model.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            Text(codeCaption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error = model.codeError {
                 Text(error).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
             }
