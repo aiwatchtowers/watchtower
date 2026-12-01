@@ -67,6 +67,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxBuilderBShotFixtures.shots)
     }
 
+    /// Jira board search and filters alone (spec 2026-12-01 §2).
+    func testJiraBoardSearchShotsRender() throws {
+        try renderShots(JiraBoardSearchShotFixtures.shots)
+    }
+
     func testReviewerShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("branch-review-reviewer") })
     }

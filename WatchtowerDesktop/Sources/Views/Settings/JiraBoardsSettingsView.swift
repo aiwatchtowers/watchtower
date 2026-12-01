@@ -8,6 +8,14 @@ struct JiraBoardsSettingsView: View {
     @Environment(AppState.self) private var appState
     var onSelectBoard: (JiraBoard) -> Void = { _ in }
     @State private var boards: [JiraBoard] = []
+    /// The enabled sites: the site menu and the site name on a row.
+    @State private var sites: [JiraAccount] = []
+    @State private var filter = JiraBoardFilter()
+    /// The selection as of the last load, filter change or appear — what the
+    /// list orders and filters by, so ticking a box neither moves nor hides
+    /// the row under the cursor. The DB observation a toggle triggers does
+    /// not refresh it.
+    @State private var pinned: Set<String> = []
     @State private var observationTask: Task<Void, Never>?
     @State private var toggleError: String?
 
@@ -21,16 +29,35 @@ struct JiraBoardsSettingsView: View {
     private var analysisCenter: JiraBoardAnalysisCenter { .shared }
     private static let log = Logger(subsystem: "com.watchtower.desktop", category: "jira-boards")
 
+    init(onSelectBoard: @escaping (JiraBoard) -> Void = { _ in }) {
+        self.onSelectBoard = onSelectBoard
+    }
+
+    /// A list already loaded (design shots): with no database in the
+    /// environment nothing replaces it.
+    init(boards: [JiraBoard], sites: [JiraAccount], filter: JiraBoardFilter) {
+        _boards = State(initialValue: boards)
+        _sites = State(initialValue: sites)
+        _filter = State(initialValue: filter)
+        _pinned = State(initialValue: JiraBoardPicker.selected(boards))
+    }
+
     var body: some View {
         SettingsSection(title: "Boards") {
             if boards.isEmpty {
                 Text("No boards synced yet")
                     .foregroundStyle(.secondary)
             } else {
-                // Keyed on rowID, not id: raw board ids collide across
-                // connected sites (migration 00049).
-                ForEach(boards, id: \.rowID) { board in
-                    boardRow(board)
+                JiraBoardFilterBar(filter: $filter, sites: sites)
+                let shown = filter.apply(boards, pinned: pinned)
+                if shown.isEmpty {
+                    JiraBoardNoMatchRow(query: filter.query) { filter = JiraBoardFilter() }
+                } else {
+                    // Keyed on rowID, not id: raw board ids collide across
+                    // connected sites (migration 00049).
+                    ForEach(shown, id: \.rowID) { board in
+                        boardRow(board)
+                    }
                 }
             }
 
@@ -52,6 +79,7 @@ struct JiraBoardsSettingsView: View {
             }
         }
         .onAppear {
+            repin()
             startObserving()
             syncManager.onComplete = { [self] in
                 if let db = appState.databaseManager {
@@ -67,7 +95,21 @@ struct JiraBoardsSettingsView: View {
                 loadBoards(db: db)
             }
         }
+        .onChange(of: filter) { repin() }
         .onDisappear { observationTask?.cancel() }
+    }
+
+    /// The site name shows on a row only when the list spans several sites.
+    static func showsSiteColumn(filter: JiraBoardFilter, siteCount: Int) -> Bool {
+        filter.accountID == nil && siteCount > 1
+    }
+
+    private func repin() {
+        pinned = JiraBoardPicker.selected(boards)
+    }
+
+    private func siteName(_ board: JiraBoard) -> String? {
+        sites.first { Int64($0.id) == board.accountID }?.displayName
     }
 
     private func boardRow(_ board: JiraBoard) -> some View {
@@ -80,6 +122,12 @@ struct JiraBoardsSettingsView: View {
                         Text(board.projectKey)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if Self.showsSiteColumn(filter: filter, siteCount: sites.count), let site = siteName(board) {
+                            Text(site)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                         Text(board.boardType)
                             .font(.caption2)
                             .padding(.horizontal, 6)
@@ -259,7 +307,7 @@ struct JiraBoardsSettingsView: View {
         }
 
         // Optimistically update local state so the toggle reflects immediately
-        if let idx = boards.firstIndex(where: { $0.id == board.id }) {
+        if let idx = boards.firstIndex(where: { $0.rowID == board.rowID }) {
             boards[idx].isSelected = selected
         }
 
@@ -294,7 +342,7 @@ struct JiraBoardsSettingsView: View {
                 ) ?? ""
                 await MainActor.run {
                     // Revert optimistic update on failure
-                    if let idx = boards.firstIndex(where: { $0.id == board.id }) {
+                    if let idx = boards.firstIndex(where: { $0.rowID == board.rowID }) {
                         boards[idx].isSelected = !selected
                     }
                     toggleError = stderr.isEmpty
@@ -336,13 +384,20 @@ struct JiraBoardsSettingsView: View {
         }
     }
 
+    /// Reads the boards and the sites, then re-pins the selection: a load
+    /// is one of the moments the list may reorder.
     private func loadBoards(db: DatabaseManager) {
         Task {
             let result = try? await db.dbPool.read { db in
-                try JiraQueries.fetchAllBoards(db)
+                (try JiraQueries.fetchAllBoards(db), try JiraAccountQueries.fetchAll(db))
             }
-            if let result {
-                boards = result
+            if let (loaded, accounts) = result {
+                boards = loaded
+                sites = JiraBoardPicker.sites(accounts, before: nil)
+                if let id = filter.accountID, !sites.contains(where: { Int64($0.id) == id }) {
+                    filter.accountID = nil
+                }
+                repin()
             }
         }
     }
