@@ -177,7 +177,8 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 		}
 		return err
 	}
-	if err := refuseLoginDuringPurge(database, "slack", id); err != nil {
+	checkedAt, err := refuseLoginDuringPurge(database, "slack", id)
+	if err != nil {
 		return err
 	}
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
@@ -231,13 +232,17 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 			return err
 		}
 		// Last, still under the lock: a purge that started since the
-		// refusal above refuses it, and its token delete waits for this
-		// lock, so the file saved above goes too (#2521).
-		if err := recordLoginOK(database, "slack", id); err != nil {
+		// refusal above refuses it (#2521). Its token delete may already
+		// have run (it precedes FinishAccountPurge), so the refused login
+		// deletes the file it saved itself.
+		if err := recordLoginOK(database, "slack", id, checkedAt); err != nil {
 			if errors.Is(err, errLoginDuringPurge) {
+				if delErr := store.Delete(); delErr != nil {
+					err = errors.Join(err, fmt.Errorf("removing the token of slack account %d: %w", id, delErr))
+				}
 				return err
 			}
-			fmt.Fprintf(warnOut, "warning: failed to record auth state: %v\n", err)
+			fmt.Fprintf(warnOut, "warning: %v\n", err)
 		}
 		return nil
 	})
@@ -558,7 +563,7 @@ func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, g
 		return id, identity, false, nil
 	}
 	// Early, before the lock wait; writeSlackGrant checks again under it.
-	if err := refuseLoginDuringPurge(database, "slack", row); err != nil {
+	if _, err := refuseLoginDuringPurge(database, "slack", row); err != nil {
 		return 0, slackIdentity{}, false, err
 	}
 	g := slackconnect.Grant{AccessToken: grant.AccessToken, ExpiresIn: int64(grant.ExpiresIn), ClientID: clientID,

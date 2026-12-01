@@ -580,7 +580,8 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		}
 	}
 
-	if err := refuseLoginDuringPurge(database, "jira", accountID); err != nil {
+	checkedAt, err := refuseLoginDuringPurge(database, "jira", accountID)
+	if err != nil {
 		rollback()
 		return jira.CloudResource{}, err
 	}
@@ -606,11 +607,8 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	// is retried on the next daemon start (wireJiraSyncers' lazy fill).
 	client := jira.NewClient(site.ID, jiraCfg, store)
 	jiraConnectOwner(cmd.Context(), cmd.ErrOrStderr(), database, accountID, client)
-	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID); err != nil {
-		if errors.Is(err, errLoginDuringPurge) {
-			return jira.CloudResource{}, err
-		}
-		return jira.CloudResource{}, fmt.Errorf("recording auth state: %w", err)
+	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID, checkedAt); err != nil {
+		return jira.CloudResource{}, err
 	}
 	return site, nil
 }

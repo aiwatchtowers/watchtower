@@ -400,14 +400,15 @@ func sameWorkspaceAccount(accounts []db.LinearAccount, newID int64, orgID string
 // client file under the token lock, then the row's company, status, label,
 // workspace and owner.
 func reviveLinearAccount(ctx context.Context, cfg *config.Config, database *db.DB, a db.LinearAccount, token *linear.Token, label string, viewer linear.Viewer, tie linearTie) error {
-	if err := refuseLoginDuringPurge(database, "linear", a.ID); err != nil {
+	checkedAt, err := refuseLoginDuringPurge(database, "linear", a.ID)
+	if err != nil {
 		return err
 	}
 	tieRow := func() error { return database.SetAccountCompany("linear", a.ID, tie.slug) }
 	if err := saveLinearTokenLocked(ctx, cfg.WorkspaceDir(), a.ID, token, tie.client, tieRow); err != nil {
 		return err
 	}
-	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", a.ID); err != nil {
+	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", a.ID, checkedAt); err != nil {
 		return err
 	}
 	if err := database.SetLinearAccountEnabled(a.ID, true); err != nil {
@@ -586,7 +587,8 @@ func relinkLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 		return fmt.Errorf("this login is for workspace %s, but account %d is %s; run 'watchtower linear add' to connect another workspace",
 			viewer.OrgName, account.ID, account.OrgName)
 	}
-	if err := refuseLoginDuringPurge(database, "linear", account.ID); err != nil {
+	checkedAt, err := refuseLoginDuringPurge(database, "linear", account.ID)
+	if err != nil {
 		return err
 	}
 	if err := saveLinearTokenLocked(ctx, cfg.WorkspaceDir(), account.ID, token, client, nil); err != nil {
@@ -599,7 +601,7 @@ func relinkLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 	if err := database.SetLinearAccountOwner(account.ID, viewer.UserID, viewer.Email, viewer.Name); err != nil {
 		return err
 	}
-	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", account.ID); err != nil {
+	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", account.ID, checkedAt); err != nil {
 		return err
 	}
 	if err := enableLinearPhase(); err != nil {
