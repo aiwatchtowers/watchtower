@@ -19,7 +19,7 @@
 - Refetch: `project = X AND id > <cursor> ORDER BY id ASC`, 100 per page, at most 20 pages per account per pass; rewrites only `custom_fields_json` and `raw_json` of existing rows; never touches `last_synced_at`, `updated_at`, status, comment counts; never inserts.
 - Migration sets `fields_refetch_pending = 1` only on rows existing at migration time; new rows default 0.
 - Jira pages: Accounts, Boards, People, Sync. Slack pages: Workspaces, Reaction commands. Picker only when a service has more than one page (Jira: only once a site is connected). Selected page in memory only.
-- Board filter: case-insensitive substring over name and project key; All / Selected; site filter shown with more than one site; selected first, then name (localized case-insensitive).
+- Board filter: case-insensitive substring over name and project key; All / Selected; site filter shown with more than one site; selected first, then name (localized case-insensitive). "Selected" for ordering and for the Selected filter is a **pinned snapshot** taken when the list loads, the filter changes or the view appears — ticking a box never moves or hides a row under the cursor.
 - Empty filter result copy: `No boards match "<text>".` with a **Clear** button.
 - New Desktop UI uses `KitSegmentedPicker` and `SearchField` (`Views/Common/SearchField.swift`); follow `docs/design/desktop-style-guide.md`.
 - Public repo: sample data only (`acme`, `example.com`).
@@ -45,6 +45,7 @@ Each has its test in the owning task below.
 - Create: `internal/jira/customfields.go` (pure key/value building), `internal/jira/customfields_test.go`
 - Modify tests: `internal/jira/sync_custom_fields_test.go`, fakes matching the search query in `fields_test.go`, `deletions_test.go`, `sync_status_category_test.go`
 - Test: `internal/db/atlassian_people_test.go` (picker-only person found/erased under a name key)
+- Modify: `internal/db/schema.sql` — the `jira_issues.custom_fields_json` column gets a comment `-- custom field name → readable value; "_people" holds picker account ids` (schema.sql is injected into the chat's AI prompt, so this is the chat's description of the column); regenerate golden + Swift test schema
 - Docs: `docs/features/jira-custom-fields.md` (new "Every field stored" section at the top), `docs/features/README.md` summary line
 
 **Interfaces:**
@@ -74,11 +75,11 @@ Each has its test in the owning task below.
 
 **Interfaces:**
 - Consumes: Task 1's `searchIssues`, `buildCustomFields`, `convertIssue`.
-- Produces: `func (db *DB) JiraFieldRefetchPending(accountID int64) ([]JiraFieldRefetch, error)` with `type JiraFieldRefetch struct{ ProjectKey string; AfterID int64 }`; `func (db *DB) SetJiraFieldRefetchCursor(accountID int64, projectKey string, afterID int64) error`; `func (db *DB) FinishJiraFieldRefetch(accountID int64, projectKey string) error`; `func (db *DB) UpdateJiraIssueCustomFields(accountID int64, rows []JiraIssueFieldsUpdate) (int, error)` with `type JiraIssueFieldsUpdate struct{ Key, CustomFieldsJSON, RawJSON string }` (UPDATE only, by `account_id, key`); `func (s *Syncer) refetchFields(ctx context.Context) error`; `const refetchPagesPerPass = 20`.
+- Produces: `func (db *DB) JiraFieldRefetchPending(accountID int64) ([]JiraFieldRefetch, error)` — only projects of the account's **selected** boards (`jira_boards.is_selected = 1`, same `account_id`); a deselected board's project stays pending and is walked if the board is selected again with `type JiraFieldRefetch struct{ ProjectKey string; AfterID int64 }`; `func (db *DB) SetJiraFieldRefetchCursor(accountID int64, projectKey string, afterID int64) error`; `func (db *DB) FinishJiraFieldRefetch(accountID int64, projectKey string) error`; `func (db *DB) UpdateJiraIssueCustomFields(accountID int64, rows []JiraIssueFieldsUpdate) (int, error)` with `type JiraIssueFieldsUpdate struct{ Key, CustomFieldsJSON, RawJSON string }` (UPDATE only, by `account_id, key`); `func (s *Syncer) refetchFields(ctx context.Context) error`; `const refetchPagesPerPass = 20`.
 
 - [ ] **Step 1: Migration** `00213_jira_fields_refetch.sql`: Up adds `fields_refetch_after_id INTEGER NOT NULL DEFAULT 0`, `fields_refetch_pending INTEGER NOT NULL DEFAULT 0` to `jira_sync_state`, then `UPDATE jira_sync_state SET fields_refetch_pending = 1;` Down drops both columns. Mirror in `schema.sql`; regenerate golden and Swift test schema.
-- [ ] **Step 2: DB tests** in `jira_refetch_test.go`: `TestJiraFieldRefetch_MigrationMarksExistingRowsOnly` (row existing before 00213 → pending; row inserted after via `UpdateJiraSyncState` → not pending); `TestJiraFieldRefetch_CursorAndFinish`; `TestUpdateJiraIssueCustomFields_UpdatesOnlyExistingRows` (unknown key → 0 rows, no insert; other columns and `updated_at` unchanged). Run `go test ./internal/db -run 'TestJiraFieldRefetch|TestUpdateJiraIssueCustomFields'` → FAIL, implement, → PASS.
-- [ ] **Step 3: Refetch tests** in `refetch_test.go` with the package's fake Jira server: `TestRefetch_RewritesStoredIssuesAndFinishes`; `TestRefetch_ResumesFromCursorAfterStop` (stop after page 1 via cancelled ctx → next call requests `id > <last id of page 1>`); `TestRefetch_429KeepsCursor` (429 on page 2 → cursor = page 1's last id, pending stays, `Sync` returns no error); `TestRefetch_PageCapPerPass` (25 pages available → 20 fetched, pending stays); `TestRefetch_NoInsertsNoWatermarkNoUpdatedAt` (issue missing locally not inserted; `last_synced_at`, `updated_at`, `JiraIssueMarks` unchanged → no automation event); `TestRefetch_NewProjectNotWalked`; `TestRefetch_401IsAccountLost` (returns the `accountLost` error like other phases).
+- [ ] **Step 2: DB tests** in `jira_refetch_test.go`: `TestJiraFieldRefetch_MigrationMarksExistingRowsOnly` (row existing before 00213 → pending; row inserted after via `UpdateJiraSyncState` → not pending); `TestJiraFieldRefetch_CursorAndFinish`; `TestJiraFieldRefetch_PendingOnlyForSelectedBoards` (pending row whose board is deselected → not returned); `TestUpdateJiraIssueCustomFields_UpdatesOnlyExistingRows` (unknown key → 0 rows, no insert; other columns and `updated_at` unchanged). Run `go test ./internal/db -run 'TestJiraFieldRefetch|TestUpdateJiraIssueCustomFields'` → FAIL, implement, → PASS.
+- [ ] **Step 3: Refetch tests** in `refetch_test.go` with the package's fake Jira server: `TestRefetch_RewritesStoredIssuesAndFinishes`; `TestRefetch_ResumesFromCursorAfterStop` (stop after page 1 via cancelled ctx → next call requests `id > <last id of page 1>`); `TestRefetch_429KeepsCursor` (fake answers 429 with `Retry-After: 0` on every page-2 call, as `client_more_test.go` does, so the client's retries do not wait on wall-clock → cursor = page 1's last id, pending stays, `Sync` returns no error); `TestRefetch_5xxKeepsCursor` (500 on page 2, same expectations); `TestRefetch_DBWriteErrorKeepsCursor` (`UpdateJiraIssueCustomFields` fails via a closed/readonly handle seam → cursor not advanced past the failed page, error logged, `Sync` returns no error); `TestRefetch_ThenPDREraseRemovesPickerPeople` (after refetch writes `_people` under a field name, the PDR erase removes that person); `TestRefetch_PDREraseCASMissRetries` (erase reads the old value, refetch rewrites, erase's CAS misses → next erase run removes the person); `TestRefetch_PageCapPerPass` (25 pages available → 20 fetched, pending stays); `TestRefetch_NoInsertsNoWatermarkNoUpdatedAt` (issue missing locally not inserted; `last_synced_at`, `updated_at`, `JiraIssueMarks` unchanged → no automation event); `TestRefetch_NewProjectNotWalked`; `TestRefetch_401IsAccountLost` (returns the `accountLost` error like other phases).
 - [ ] **Step 4:** `go test ./internal/jira -run TestRefetch_` → FAIL.
 - [ ] **Step 5: Implement `refetchFields`:** for each pending project, pages of `searchIssues` with the cursor JQL; build rows with `convertIssue` (only its `CustomFieldsJSON`/`RawJSON` used); `UpdateJiraIssueCustomFields`; store the page's last numeric issue id; an empty page → `FinishJiraFieldRefetch`; stop at the page budget shared across projects. Call it from `sync` after `syncHistory`; a non-`accountLost` error is logged, not returned.
 - [ ] **Step 6:** `go test ./internal/jira ./internal/db ./internal/daemon` → PASS; `make lint-diff`; commit `feat(jira): one-time resumable refetch of stored issues' fields`.
@@ -91,9 +92,9 @@ Each has its test in the owning task below.
 - Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/JiraBoardFilter.swift`, `WatchtowerDesktop/Tests/Core/JiraBoardFilterTests.swift`
 
 **Interfaces:**
-- Produces: `package struct JiraBoardFilter: Equatable { package var query: String; package var selectedOnly: Bool; package var accountID: Int64? ; package init(...) ; package func apply(_ boards: [JiraBoard], isSelected: (JiraBoard) -> Bool) -> [JiraBoard] }` — `isSelected` lets the choice sheet pass its unsaved `chosen` set.
+- Produces: `package struct JiraBoardFilter: Equatable { package var query: String; package var selectedOnly: Bool; package var accountID: Int64? ; package init(...) ; package func apply(_ boards: [JiraBoard], pinned: Set<String>) -> [JiraBoard] }` — `pinned` is the rowID snapshot of selected boards (see Global Constraints); the caller retakes it on load, on a filter change and on appear, never on a toggle.
 
-- [ ] **Step 1: Tests:** `testMatchesNameAndKeyCaseInsensitive` (`"plat"` matches name "ACME Platform" and key `PLAT`); `testTrimsQuery` (`"  plat "`); `testSelectedOnly`; `testSiteFilter`; `testSelectedFirstThenName`; `testEmptyQueryReturnsAll`.
+- [ ] **Step 1: Tests:** `testMatchesNameAndKeyCaseInsensitive` (`"plat"` matches name "ACME Platform" and key `PLAT`); `testTrimsQuery` (`"  plat "`); `testSelectedOnly`; `testSiteFilter`; `testSelectedFirstThenName`; `testOrderUsesPinnedSnapshotNotLiveSelection` (a board ticked after the snapshot keeps its place and stays visible under Selected until the snapshot is retaken); `testEmptyQueryReturnsAll`.
 - [ ] **Step 2:** `make test-swift FILTER=JiraBoardFilterTests` → FAIL.
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** same command → PASS; `make lint-swift`; commit `feat(desktop): JiraBoardFilter`.
@@ -105,7 +106,7 @@ Each has its test in the owning task below.
 **Files:**
 - Create: `WatchtowerDesktop/Sources/Views/Settings/JiraBoardFilterBar.swift` (search field + All/Selected `KitSegmentedPicker` + site `Menu`, `No boards match` row)
 - Modify: `Views/Settings/JiraBoardsSettingsView.swift`, `Views/Settings/JiraBoardChoiceView.swift`
-- Test: `WatchtowerDesktop/Tests/JiraBoardFilterBarTests.swift`; design shots `jira-boards-search`, `jira-boards-no-match` in `DesignShotCatalog`
+- Test: `WatchtowerDesktop/Tests/JiraBoardFilterBarTests.swift`; design shots `jira-boards-search`, `jira-boards-no-match`, `jira-board-choice-search` (the add-account sheet) in `DesignShotCatalog`
 - Docs: `docs/guide/connect/jira.md` board-choice step (per `WRITING.md`), `go test ./docs/guide`
 
 **Interfaces:**
@@ -114,8 +115,8 @@ Each has its test in the owning task below.
 
 - [ ] **Step 1: Tests:** `testNoMatchCopy` (`No boards match "zzz".`); `testSiteMenuHiddenWithOneSite`; `testBoardsViewShowsSiteNameOnlyForAllSites` (pure helper `JiraBoardsSettingsView.showsSiteColumn(filter:siteCount:)`).
 - [ ] **Step 2:** `make test-swift FILTER=JiraBoardFilterBarTests` → FAIL.
-- [ ] **Step 3:** build the bar; in `JiraBoardsSettingsView` replace per-site grouping by `filter.apply(boards) { $0.isSelected }`; in `JiraBoardChoiceView` apply with `{ chosen.contains($0.rowID) }`, keep Save semantics untouched.
-- [ ] **Step 4:** same command → PASS; `make desktop-shots DESKTOP_SHOTS=<tmp dir>` and look at both shots; `make lint-swift`; commit `feat(desktop): search and filter Jira boards`.
+- [ ] **Step 3:** build the bar; in `JiraBoardsSettingsView` replace per-site grouping by `filter.apply(boards, pinned: pinned)` with `pinned` taken from `isSelected` on load, filter change and appear (not on the DB observation a toggle triggers); in `JiraBoardChoiceView` `pinned` = `chosen` at load and on filter change; keep Save semantics untouched.
+- [ ] **Step 4:** same command → PASS; `make desktop-shots DESKTOP_SHOTS=<tmp dir>` and look at all three shots; `make lint-swift`; commit `feat(desktop): search and filter Jira boards`.
 
 ### Task 5: Pages per connection (Jira, Slack)
 
