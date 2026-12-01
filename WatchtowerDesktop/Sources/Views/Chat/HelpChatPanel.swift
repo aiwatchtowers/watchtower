@@ -20,7 +20,8 @@ struct HelpChatPanel: View {
                     .padding(.horizontal, Spacing.medium)
             }
             if !chatVM.composer.queued.isEmpty {
-                QueuedMessagesView(messages: chatVM.composer.queued, caption: chatVM.composer.queueCaption, onEdit: { chatVM.composer.editQueued($0) },
+                QueuedMessagesView(messages: chatVM.composer.queued, caption: chatVM.composer.queueCaption,
+                                   onEdit: { chatVM.composer.editQueued($0) },
                                    onRemove: { chatVM.composer.removeQueued($0) })
             }
             // Refusals and the queue's lines, as the main chat's composer shows them.
