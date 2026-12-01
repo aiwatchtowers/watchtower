@@ -80,6 +80,12 @@ final class WatchmanJournalCopyTests: XCTestCase {
                        "Waits for the last task")
         XCTAssertEqual(Copy.outcome(WatchmanItem(id: 4, kind: "relevance", outcome: "overridden", createdAt: created)),
                        "Reopened after Watchman closed it")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 6, kind: "relevance", outcome: "answered", choice: "done", createdAt: created)),
+                       "Closed the task — marked done")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 7, kind: "relevance", outcome: "answered", choice: "obsolete",
+                                                 createdAt: created)), "Closed the task — obsolete")
+        XCTAssertEqual(Copy.meta(WatchmanItem(id: 8, kind: "relevance", category: "relevance", createdAt: created)),
+                       "Task check")
         XCTAssertEqual(Copy.meta(WatchmanItem(id: 5, kind: "merge", confidence: "high", category: "", createdAt: created)),
                        "confidence high · Merge")
         XCTAssertEqual([Copy.undo, Copy.undone], ["Undo", "You reopened this task — Watchman will not close it again"])

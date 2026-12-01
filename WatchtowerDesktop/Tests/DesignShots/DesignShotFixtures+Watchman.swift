@@ -209,19 +209,18 @@ private enum JournalFixture {
     static let merged = item(
         1840, "2026-11-17T04:40:00Z", session: 4, kind: "merge", outcome: "merged",
         question: "Merge PR #12 feature/store-window", choice: "PR #12 into main",
-        rationale: "Approved at 04:31, every check green, merged at the approved commit.",
-        category: "merge", unsure: false)
+        rationale: "Approved at 04:31, every check green, merged at the approved commit.", unsure: false)
     /// A task Watchman closed as already done; the owner can Undo.
     static let relevance = item(
         1841, "2026-11-17T05:05:00Z", target: 31, kind: "relevance", outcome: "answered",
-        question: "Task #31 Rename the window title is done already", choice: "todo",
+        question: "Task #31 Rename the window title is done already", choice: "done",
         rationale: "main already renames the title (1f3a9c2); nothing is left to do.",
-        category: "relevance", unsure: true)
+        unsure: true)
     /// A target stopped at the day's cap of automatic starts.
     static let driveCap = item(
         1842, "2026-11-17T06:50:00Z", session: 0, target: 40, kind: "drive", outcome: "parked",
         question: "Target #40 Store window per workbench",
-        category: "drive", unsure: false,
+        unsure: false,
         parkReason: "the target keeps restarting — last cause: the session ended without a finish")
     static let deciding = item(
         1835, "2026-11-17T02:58:00Z", state: "deciding", outcome: "", question: "Store window per workbench?")
@@ -258,7 +257,7 @@ private enum JournalFixture {
         "2026-11-16T12:00:00Z", waiting: [parked], checks: [check],
         decided: [unsure1, unsure2] + sure.map { var item = $0; item.unsure = true; return item })
     static let mergeNight = night("2026-11-16T12:00:00Z", decided: [merged])
-    static let relevanceNight = night("2026-11-16T12:00:00Z", decided: [relevance])
+    static let relevanceNight = night("2026-11-16T12:00:00Z", decided: [{ var item = relevance; item.undoable = true; return item }()])
     static let drivePark = night("2026-11-16T12:00:00Z", waiting: [driveCap], decided: [])
     /// Tonight, still running.
     static let liveNight = night("2026-11-16T12:00:00Z", waiting: [parked], decided: [unsure1] + sure,

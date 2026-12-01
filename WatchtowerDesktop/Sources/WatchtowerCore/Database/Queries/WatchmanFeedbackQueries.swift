@@ -74,31 +74,49 @@ package enum WatchmanFeedbackQueries {
         return db.changesCount > 0
     }
 
-    /// Undo on a relevance close: the leaf Watchman closed (`done` or
-    /// `dismissed`) goes back to the status it had (the item's `choice`) as
-    /// the owner's own write, and Watchman never closes it again
-    /// (`watchman_relevance.owner_kept`). One transaction; false (nothing
-    /// written) when the item is not a relevance close, was undone or
-    /// overridden already, or the leaf is no longer in the closed state (the
-    /// owner or the agent moved it since: they win). The item is marked with
-    /// `owner_done_at`, not `feedback`: its CHECK takes only ok/corrected
-    /// and learning reads feedback as a precedent.
+    /// Whether Undo may reopen the leaf of relevance item `i` (an alias of
+    /// `watchman_items`): the item is a finished close not overridden or
+    /// undone, the leaf still has the status Watchman closed it with, Watchman
+    /// still may close it (`owner_kept = 0`), and the leaf's newest status
+    /// history row is Watchman's own close (nobody, agent or owner, moved it
+    /// since). The journal reads it per item and `undoRelevance` re-checks it.
+    package static func undoEligibleSQL(_ i: String) -> String {
+        """
+        (\(i).kind = 'relevance' AND \(i).ref_kind = 'target' AND \(i).state = 'done'
+         AND \(i).outcome != 'overridden' AND \(i).owner_done_at IS NULL
+         AND EXISTS (SELECT 1 FROM watchman_relevance r JOIN targets t ON t.id = r.target_id
+                     WHERE r.target_id = \(i).ref_id AND r.owner_kept = 0 AND r.closed_status != ''
+                       AND t.status = r.closed_status
+                       AND (SELECT h.to_status || '/' || h.actor FROM target_status_history h
+                            WHERE h.target_id = t.id ORDER BY h.id DESC LIMIT 1) = r.closed_status || '/system'))
+        """
+    }
+
+    /// Undo on a relevance close: the leaf goes back to the status it held
+    /// right before Watchman's close (the `from_status` of that history row;
+    /// `todo` when it has none) as the owner's own write, with the leaf's
+    /// progress and its ancestors' recomputed as Go's `SetTargetStatusOwnerTx`
+    /// does; Watchman never closes it again (`watchman_relevance.owner_kept`).
+    /// One transaction. False, nothing written, when `undoEligibleSQL` does
+    /// not hold (the owner or the agent moved the leaf since, it is gone, the
+    /// item was undone or overridden). The item is marked with
+    /// `owner_done_at`, not `feedback`: its CHECK takes only ok/corrected and
+    /// learning reads feedback as a precedent.
     @discardableResult
     package static func undoRelevance(_ db: Database, itemID: Int64, now: Date = Date()) throws -> Bool {
         var wrote = false
         try db.inSavepoint {
-            guard let row = try Row.fetchOne(db, sql: """
-                SELECT ref_id, choice FROM watchman_items
-                WHERE id = ? AND kind = 'relevance' AND ref_kind = 'target' AND state = 'done'
-                  AND outcome != 'overridden' AND owner_done_at IS NULL AND choice != ''
+            guard let leaf = try Int64.fetchOne(db, sql: """
+                SELECT i.ref_id FROM watchman_items i WHERE i.id = ? AND \(undoEligibleSQL("i"))
                 """, arguments: [itemID]) else { return .commit }
-            let leaf: Int64 = row["ref_id"]
-            let previous: String = row["choice"]
+            let previous = try String.fetchOne(db, sql: """
+                SELECT from_status FROM target_status_history WHERE target_id = ? ORDER BY id DESC LIMIT 1
+                """, arguments: [leaf]) ?? "todo"
             try db.execute(sql: """
-                UPDATE targets SET status = ?, status_actor = 'owner'
-                WHERE id = ? AND status IN ('done', 'dismissed')
+                UPDATE targets SET status = ?, status_actor = 'owner', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                WHERE id = ?
                 """, arguments: [previous, leaf])
-            guard db.changesCount > 0 else { return .commit }
+            try TargetQueries.applyStatusProgress(db, id: Int(leaf), status: previous)
             try db.execute(sql: "UPDATE watchman_relevance SET owner_kept = 1 WHERE target_id = ?", arguments: [leaf])
             try db.execute(sql: "UPDATE watchman_items SET owner_done_at = ? WHERE id = ?",
                            arguments: [AutomationDates.format(now), itemID])

@@ -163,7 +163,7 @@ package enum WatchmanJournalCopy {
     package static func meta(_ item: WatchmanItem) -> String {
         var parts: [String] = []
         if !item.confidence.isEmpty { parts.append("confidence \(item.confidence)") }
-        parts.append(item.category.isEmpty ? kindName(item.kind) : item.category)
+        parts.append(item.category.isEmpty || item.category == item.kind ? kindName(item.kind) : item.category)
         return parts.joined(separator: " · ")
     }
 
@@ -188,7 +188,11 @@ package enum WatchmanJournalCopy {
 
     /// A task check that closed a task: what it was before.
     private static func closedTask(_ item: WatchmanItem) -> String {
-        item.choice.isEmpty ? "Closed the task" : "Closed the task — it was \(item.choice)"
+        switch item.choice {
+        case "done": "Closed the task — marked done"
+        case "obsolete": "Closed the task — obsolete"
+        default: "Closed the task"
+        }
     }
 
     package static func kindName(_ kind: String) -> String {

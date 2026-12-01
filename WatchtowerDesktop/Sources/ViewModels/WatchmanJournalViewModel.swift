@@ -384,7 +384,8 @@ final class WatchmanJournalViewModel {
             sureLines: sure.map(sureLine),
             ownerFirst: night.ownerFirst.map(ownerFirstLine),
             decidedCount: night.decided.count,
-            decidedSummary: WatchmanJournalCopy.decidedSummary(unsure: unsure.count, sure: sure.count),
+            decidedSummary: WatchmanJournalCopy.decidedSummary(unsure: night.decided.filter(\.unsure).count,
+                                                               sure: night.decided.filter { !$0.unsure }.count),
             checks: night.checks.map(checkLine)
         )
     }

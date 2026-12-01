@@ -60,6 +60,8 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var fixRequests: Int
     /// Merge items: when the latest fix was requested (the 6 h wait counts from it).
     package var fixRequestedAt: Date?
+    /// Undo may reopen this relevance close's task (`WatchmanFeedbackQueries.undoEligibleSQL`), as read.
+    package var undoable: Bool
 
     package init(
         id: Int64,
@@ -94,7 +96,8 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         fixReason: String = "",
         fixHead: String = "",
         fixRequests: Int = 0,
-        fixRequestedAt: Date? = nil
+        fixRequestedAt: Date? = nil,
+        undoable: Bool = false
     ) {
         self.id = id
         self.workbenchID = workbenchID
@@ -129,6 +132,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.fixHead = fixHead
         self.fixRequests = fixRequests
         self.fixRequestedAt = fixRequestedAt
+        self.undoable = undoable
     }
 
     package init(row: Row) throws {
@@ -170,6 +174,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         fixHead = row["fix_head"] ?? ""
         fixRequests = row["fix_requests"] ?? 0
         fixRequestedAt = AutomationDates.parse(row["fix_requested_at"])
+        undoable = (row["undo_ok"] as Int64? ?? 0) != 0
     }
 
     /// Malformed `precedent_ids` JSON is logged once per launch (never its
@@ -237,11 +242,8 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// no OK or Correct….
     package var isAutofinish: Bool { kind == "merge" || kind == "relevance" || kind == "drive" }
 
-    /// Undo is offered on a task Watchman closed and the owner has not reopened
-    /// (nor the agent: `overridden`).
-    package var canUndo: Bool {
-        kind == "relevance" && state == "done" && outcome != "overridden" && ownerDoneAt == nil && !choice.isEmpty
-    }
+    /// Undo is offered on a task Watchman closed that nobody has moved since.
+    package var canUndo: Bool { kind == "relevance" && undoable }
 
     /// A check Watchman passed on that nobody has run since.
     package var isCheckNobodyRan: Bool {
