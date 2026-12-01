@@ -38,7 +38,7 @@ func newSpareFixture(t *testing.T, dir string, ready bool) *spareFixture {
 	t.Helper()
 	f := &spareFixture{dir: dir, rec: &recorder{}}
 	ctx := context.Background()
-	built, err := BuildSpare(ctx, f.options(), spareWB)
+	built, err := BuildSpare(ctx, f.options(), spareWB, nil)
 	require.NoError(t, err, "%+v", built)
 	require.True(t, built.Created)
 	if ready {
@@ -298,7 +298,7 @@ func TestSPARE13_ClaimFailingAtOrAfterMove(t *testing.T) {
 	t.Run("spare branch delete fails", func(t *testing.T) {
 		dir := newRepo(t)
 		f := newSpareFixture(t, dir, true)
-		f.rec.fail = "branch -D"
+		f.rec.fail = "update-ref -d"
 		res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
 		require.True(t, ok)
 		assert.True(t, res.Created, "%+v", res)
@@ -310,7 +310,7 @@ func TestSPARE13_ClaimFailingAtOrAfterMove(t *testing.T) {
 		_, state, err := FindSpare(ctx, f.options(), spareWB)
 		require.NoError(t, err)
 		assert.Equal(t, SpareNone, state)
-		built, err := BuildSpare(ctx, f.options(), spareWB)
+		built, err := BuildSpare(ctx, f.options(), spareWB, nil)
 		require.NoError(t, err, "%+v", built)
 		assert.Equal(t, "wt/spare-7", gitIn(t, built.Path, "branch", "--show-current"))
 		f.noForce(t)
@@ -349,7 +349,7 @@ func TestSPARE14_BuildRefusesWithoutACommit(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	gitIn(t, dir, "init", "-q", "-b", "main")
-	res, err := BuildSpare(context.Background(), options(dir, &recorder{}), spareWB)
+	res, err := BuildSpare(context.Background(), options(dir, &recorder{}), spareWB, nil)
 	require.Error(t, err)
 	assert.Equal(t, RefusedUnborn, res.Refused)
 }
@@ -504,8 +504,137 @@ func TestSPARE14_BuildKeepsAnUnreachableLeftoverBranch(t *testing.T) {
 	commit(t, wt, "only.txt", "only here\n", "only")
 	gitIn(t, dir, "worktree", "remove", wt)
 	gitIn(t, dir, "branch", "-q", "-D", "tmp")
-	_, err := BuildSpare(ctx, options(dir, &recorder{}), spareWB)
+	_, err := BuildSpare(ctx, options(dir, &recorder{}), spareWB, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "wt/spare-7")
 	assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+}
+
+func TestSPARE17_IncludeNeverWritesThroughASymlinkedFolder(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	writeFile(t, outside, "cfg.env", "outside\n")
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "linked")))
+	writeFile(t, dir, ".gitignore", "cfg.env\n")
+	writeFile(t, dir, ".worktreeinclude", "linked/cfg.env\n")
+	gitIn(t, dir, "add", "linked", ".gitignore", ".worktreeinclude")
+	gitIn(t, dir, "commit", "-q", "-m", "linked")
+	// The home folder holds a real folder there; the commit, a symlink out.
+	require.NoError(t, os.Remove(filepath.Join(dir, "linked")))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "linked"), 0o755))
+	writeFile(t, filepath.Join(dir, "linked"), "cfg.env", "home\n")
+
+	f := newSpareFixture(t, dir, true)
+	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	require.True(t, ok)
+	require.True(t, res.Created, "%+v", res)
+	require.Len(t, res.IncludeWarnings, 1, "%+v", res)
+	assert.Contains(t, res.IncludeWarnings[0], "linked/cfg.env")
+	assert.Equal(t, "outside\n", readFile(t, outside, "cfg.env"), "nothing outside the worktree changes")
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+	f.noForce(t)
+}
+
+func TestSPARE14_BuildRefusesAHeldLeftoverBranch(t *testing.T) {
+	dir := newRepo(t)
+	gitIn(t, dir, "branch", "wt/spare-7")
+	_, err := BuildSpare(context.Background(), options(dir, &recorder{}), spareWB, []string{"wt/spare-7"})
+	require.ErrorIs(t, err, ErrSpareHeld)
+	assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+	assert.NoDirExists(t, sparePath(t, dir))
+}
+
+func TestSPARE18_BranchMovedSinceTheCheckIsKept(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	feature := gitIn(t, dir, "rev-parse", "feature")
+	f.rec.before = func(args []string) {
+		if len(args) > 0 && args[0] == "update-ref" {
+			gitIn(t, dir, "update-ref", "refs/heads/wt/spare-7", feature)
+		}
+	}
+	err := RepairSpare(ctx, f.options(), spareWB, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "wt/spare-7")
+	assert.NoDirExists(t, sparePath(t, dir), "the worktree went; its moved branch did not")
+	assert.Equal(t, feature, gitIn(t, dir, "rev-parse", "wt/spare-7"))
+	f.noForce(t)
+}
+
+func TestSPARE18_CheckedOutBranchIsKept(t *testing.T) {
+	dir := newRepo(t)
+	gitIn(t, dir, "branch", "wt/spare-7")
+	other := addWorktree(t, dir, "holder", "main")
+	gitIn(t, other, "switch", "-q", "wt/spare-7")
+	_, err := BuildSpare(context.Background(), options(dir, &recorder{}), spareWB, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "checked out")
+	assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+}
+
+func TestSPARE04_ReplacementCloneIsBroken(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, true)
+	spare := sparePath(t, dir)
+	require.NoError(t, os.RemoveAll(spare))
+	gitIn(t, dir, "clone", "-q", dir, spare)
+	_, state, err := FindSpare(ctx, f.options(), spareWB)
+	require.NoError(t, err)
+	assert.Equal(t, SpareBroken, state)
+	_, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	assert.False(t, ok)
+	assert.False(t, f.rec.ran("checkout"))
+	require.Error(t, RepairSpare(ctx, f.options(), spareWB, nil))
+	assert.DirExists(t, filepath.Join(spare, ".git"), "the clone is left alone")
+	f.noForce(t)
+}
+
+func TestSPARE04_IgnoredJudgeStopsOnADoneContext(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "cache"), 0o755))
+	writeFile(t, filepath.Join(root, "cache"), "a.bin", "a")
+	writeFile(t, root, "b.bin", "b")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := spareJudge{root: root, source: root}.walk(ctx, "cache/")
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = sameBytes(ctx, filepath.Join(root, "b.bin"), filepath.Join(root, "b.bin"))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestSPARE04_IncludeMatchGitDoesNotIgnoreIsWork(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	commit(t, dir, ".gitignore", "notes.txt\n", "ignore")
+	commit(t, dir, ".worktreeinclude", "notes.txt\n", "include")
+	writeFile(t, dir, "notes.txt", "same\n")
+	f := newSpareFixture(t, dir, false)
+	require.Equal(t, "same\n", readFile(t, sparePath(t, dir), "notes.txt"))
+	writeFile(t, dir, ".gitignore", "") // the home folder no longer ignores it: the include would not copy it
+	err := RepairSpare(ctx, f.options(), spareWB, nil)
+	require.ErrorIs(t, err, ErrSpareDirty)
+	assert.Contains(t, err.Error(), "notes.txt")
+	assert.DirExists(t, sparePath(t, dir))
+	f.noForce(t)
+}
+
+func TestSPARE04_IgnoredSymlinkIsWork(t *testing.T) {
+	ctx := context.Background()
+	dir := includeRepo(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, ".env")))
+	require.NoError(t, os.Symlink("/etc/hosts", filepath.Join(dir, ".env")))
+	f := newSpareFixture(t, dir, false)
+	target, err := os.Readlink(filepath.Join(sparePath(t, dir), ".env"))
+	require.NoError(t, err)
+	require.Equal(t, "/etc/hosts", target)
+	err = RepairSpare(ctx, f.options(), spareWB, nil)
+	require.ErrorIs(t, err, ErrSpareDirty)
+	assert.Contains(t, err.Error(), ".env")
+	f.noForce(t)
 }

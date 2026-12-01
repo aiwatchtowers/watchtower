@@ -73,57 +73,121 @@ var (
 // .worktreeinclude matches and git ignores (spec §6). It never fails the
 // create: what could not be copied is a warning. An existing path at dest
 // is left alone, or with replace (a spare's claim, #2544: the main work
-// tree's copy may have changed since the build) removed and copied again.
+// tree's copy may have changed since the build) replaced. A path below an
+// ancestor in dest that is not a real directory (a symlink a checkout put
+// there) is skipped with a warning: nothing is written or removed outside
+// dest. Each copy is made in a fresh temporary folder beside its target and
+// renamed into place; the old copy is moved into that folder and removed
+// with it, through an os.Root on the target's parent.
 func includeInto(ctx context.Context, r *repo, p paths, dest string, replace bool) (included, warnings []string) {
 	included, warnings = []string{}, []string{}
-	list := filepath.Join(p.topLevel, includeFile)
-	if _, err := os.Stat(list); err != nil {
-		return included, warnings
-	}
-	tr := &repo{o: Options{Folder: p.topLevel, Run: r.o.Run, Locate: r.o.Locate}, bin: r.bin}
-	matched, err := tr.lsIgnored(ctx, "--exclude-from="+list)
+	list, err := r.includePaths(ctx, p.topLevel)
 	if err != nil {
-		return included, []string{clip("reading " + includeFile + ": " + gitError(err))}
-	}
-	ignored, err := tr.lsIgnored(ctx, "--exclude-standard")
-	if err != nil {
-		return included, []string{clip("reading the ignored files: " + gitError(err))}
+		return included, []string{err.Error()}
 	}
 	var budget int64
-	for _, rel := range intersectCovered(matched, ignored) {
+	for _, rel := range list {
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		src, dst := filepath.Join(p.topLevel, clean), filepath.Join(dest, clean)
-		if _, err := os.Lstat(dst); err == nil {
-			if !replace {
-				continue
-			}
-			if err := os.RemoveAll(dst); err != nil {
-				warnings = append(warnings, clip("not copied again: "+rel+": "+err.Error()))
-				continue
-			}
+		if bad := notRealDirBelow(dest, filepath.Dir(clean)); bad != "" {
+			warnings = append(warnings, clip("not copied: "+rel+": "+filepath.ToSlash(bad)+" is not a folder of the worktree"))
+			continue
+		}
+		_, statErr := os.Lstat(dst)
+		exists := statErr == nil
+		if exists && !replace {
+			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			warnings = append(warnings, clip("not copied: "+rel+": "+err.Error()))
 			continue
 		}
-		err := cloneFile(src, dst)
-		if errors.Is(err, errCloneUnsupported) {
-			size, sizeErr := treeSize(src)
-			if sizeErr != nil || budget+size > copyFallbackLimit {
-				warnings = append(warnings, fmt.Sprintf("not copied: %s (%s, the volume does not support clones)", rel, humanSize(size)))
-				continue
-			}
-			budget += size
-			err = copyTree(src, dst)
-		}
-		if err != nil {
-			_ = os.RemoveAll(dst) // dst did not exist before this call
+		if size, err := copyInPlace(src, dst, exists, &budget); errors.Is(err, errCloneUnsupported) {
+			warnings = append(warnings, fmt.Sprintf("not copied: %s (%s, the volume does not support clones)", rel, humanSize(size)))
+			continue
+		} else if err != nil {
 			warnings = append(warnings, clip("not copied: "+rel+": "+err.Error()))
 			continue
 		}
 		included = append(included, rel)
 	}
 	return included, warnings
+}
+
+// includePaths is what the include copies from the work tree at top: the
+// paths .worktreeinclude matches that git ignores (none without the file).
+// The spare's repair judges ignored files by the same list.
+func (r *repo) includePaths(ctx context.Context, top string) ([]string, error) {
+	list := filepath.Join(top, includeFile)
+	if _, err := os.Stat(list); err != nil {
+		return nil, nil //nolint:nilerr // no include file: nothing to copy
+	}
+	tr := r.in(top)
+	matched, err := tr.lsIgnored(ctx, "--exclude-from="+list)
+	if err != nil {
+		return nil, errors.New(clip("reading " + includeFile + ": " + gitError(err)))
+	}
+	ignored, err := tr.lsIgnored(ctx, "--exclude-standard")
+	if err != nil {
+		return nil, errors.New(clip("reading the ignored files: " + gitError(err)))
+	}
+	return intersectCovered(matched, ignored), nil
+}
+
+// notRealDirBelow is the first existing ancestor (relative to root, from
+// the top) of dir that is not a real directory — a symlink, a file — or "".
+func notRealDirBelow(root, dir string) string {
+	if dir == "." {
+		return ""
+	}
+	cum := ""
+	for part := range strings.SplitSeq(dir, string(filepath.Separator)) {
+		cum = filepath.Join(cum, part)
+		info, err := os.Lstat(filepath.Join(root, cum))
+		if errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		if err != nil || !info.IsDir() {
+			return cum
+		}
+	}
+	return ""
+}
+
+// copyInPlace copies src to dst through a temporary folder beside dst (see
+// includeInto); exists says dst is there to replace. errCloneUnsupported
+// with the size = the fallback copy is over its budget.
+func copyInPlace(src, dst string, exists bool, budget *int64) (size int64, err error) {
+	parent, base := filepath.Dir(dst), filepath.Base(dst)
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	tmp, err := os.MkdirTemp(parent, ".watchtower-include-")
+	if err != nil {
+		return 0, err
+	}
+	tmpName := filepath.Base(tmp)
+	defer func() { _ = root.RemoveAll(tmpName) }() // our own temporary folder: best effort
+	target := filepath.Join(tmp, base)
+	err = cloneFile(src, target)
+	if errors.Is(err, errCloneUnsupported) {
+		var sizeErr error
+		size, sizeErr = treeSize(src)
+		if sizeErr != nil || *budget+size > copyFallbackLimit {
+			return size, errCloneUnsupported
+		}
+		*budget += size
+		err = copyTree(src, target)
+	}
+	if err == nil && exists {
+		err = root.Rename(base, filepath.Join(tmpName, "old"))
+	}
+	if err == nil {
+		err = root.Rename(filepath.Join(tmpName, base), base)
+	}
+	return 0, err
 }
 
 // lsIgnored lists untracked ignored paths under the given exclude rule,
