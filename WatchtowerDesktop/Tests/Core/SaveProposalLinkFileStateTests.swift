@@ -47,6 +47,7 @@ final class SaveProposalLinkFileStateTests: XCTestCase {
     }
 
     func testAnUnreadableFileIsNotAbsent() throws {
+        try XCTSkipIf(geteuid() == 0, "root reads a mode-0 file")
         try Data("x".utf8).write(to: URL(fileURLWithPath: path("locked.md")))
         XCTAssertEqual(chmod(path("locked.md"), 0), 0)
         defer { chmod(path("locked.md"), 0o600) }

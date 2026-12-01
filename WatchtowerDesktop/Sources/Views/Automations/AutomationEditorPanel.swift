@@ -536,7 +536,7 @@ struct AutomationEditorPanel: View {
             // A built-in: the save never touches on/off (its feature keys).
             whenLanded(key) {
                 if action == .confirm {
-                    await editor.confirmShown(key, plan: checked, turnOn: false)
+                    await editor.confirmShown(key, plan: checked, switching: .keep)
                     return
                 }
                 let landed = await editor.commit(key, plan: checked, turnOn: false, setsEnabled: false)
@@ -556,9 +556,11 @@ struct AutomationEditorPanel: View {
             case .saveTurnedOff:
                 landed = await editor.commit(key, plan: checked, turnOn: false)
             case .confirmAndTurnOn:
-                await editor.confirmShown(key, plan: checked, turnOn: true)
-            case .confirmTurnedOff, .confirm:
-                await editor.confirmShown(key, plan: checked, turnOn: false)
+                await editor.confirmShown(key, plan: checked, switching: .enable)
+            case .confirmTurnedOff:
+                await editor.confirmShown(key, plan: checked, switching: .disable)
+            case .confirm:
+                await editor.confirmShown(key, plan: checked, switching: .keep)
             case .save:
                 landed = await editor.commit(key, plan: checked, turnOn: false, setsEnabled: false)
             }

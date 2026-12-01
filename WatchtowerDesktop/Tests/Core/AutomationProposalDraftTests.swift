@@ -13,8 +13,15 @@ private final class ProposalDraftRunner: CLIRunnerProtocol, @unchecked Sendable 
         lock.withLock { handlers[subcommand] = handler }
     }
 
+    private var inputs: [(sub: String, text: String)] = []
+
     func calls(_ subcommand: String) -> [[String]] {
         lock.withLock { log.filter { $0.count > 1 && $0[1] == subcommand } }
+    }
+
+    /// The stdin text of each call of `subcommand`, in order.
+    func stdins(_ subcommand: String) -> [String] {
+        lock.withLock { inputs.filter { $0.sub == subcommand }.map(\.text) }
     }
 
     func run(args: [String]) async throws -> Data {
@@ -26,8 +33,9 @@ private final class ProposalDraftRunner: CLIRunnerProtocol, @unchecked Sendable 
         return try await handler?(args) ?? Data()
     }
 
-    func run(args: [String], stdin _: Data) async throws -> Data {
-        try await run(args: args)
+    func run(args: [String], stdin: Data) async throws -> Data {
+        lock.withLock { inputs.append((args.count > 1 ? args[1] : "", String(bytes: stdin, encoding: .utf8) ?? "")) }
+        return try await run(args: args)
     }
 }
 
@@ -298,7 +306,7 @@ final class AutomationProposalDraftTests: XCTestCase {
         let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
         XCTAssertEqual(editor.drafts[7]?.buffer.isDirty, false)
 
-        await editor.confirmShown(7, plan: plan, turnOn: true)
+        await editor.confirmShown(7, plan: plan, switching: .enable)
 
         XCTAssertEqual(editor.confirmations[7], .done)
         XCTAssertEqual(runner.calls("confirm").count, 1)
@@ -314,7 +322,7 @@ final class AutomationProposalDraftTests: XCTestCase {
         let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
         files[Self.editPath] = .regular(contentHash: "c-now")
 
-        await editor.confirmShown(7, plan: plan, turnOn: true)
+        await editor.confirmShown(7, plan: plan, switching: .enable)
 
         XCTAssertEqual(editor.confirmations[7], .failed(AutomationEditorCenter.proposalChanged))
         XCTAssertEqual(runner.calls("confirm"), [])
@@ -331,7 +339,7 @@ final class AutomationProposalDraftTests: XCTestCase {
                                       startText: AutomationEditFixtures.recipe)
         XCTAssertEqual(editor.drafts[7]?.buffer.isDirty, false)
 
-        await editor.confirmShown(7, plan: plan, turnOn: false)
+        await editor.confirmShown(7, plan: plan, switching: .keep)
 
         XCTAssertEqual(runner.calls("confirm"), [], "the index's text is not confirmed")
         XCTAssertEqual(runner.calls("save").compactMap(expectedHash), ["c-proposed"])
@@ -474,11 +482,84 @@ final class AutomationProposalDraftTests: XCTestCase {
         }
         let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
 
-        await editor.confirmShown(7, plan: plan, turnOn: false)
+        await editor.confirmShown(7, plan: plan, switching: .keep)
 
         XCTAssertEqual(probes.results, [true], "reached the confirm, busy, and B's link refused there")
         XCTAssertEqual(editor.confirmations[7], .done)
         XCTAssertEqual(runner.calls("settle-draft").map { $0[2] }, ["41"], "A's confirm settles A")
+    }
+
+    /// An edit still in the page's debounce when Save is pressed is taken in
+    /// by the flush — the page is not read-only then — and those bytes are
+    /// checked again (AUTO-06), never the old bytes saved; the next press
+    /// saves them.
+    func testAnEditPendingAtThePressIsTakenInNotDropped() async throws {
+        let editor = makeEditor()
+        let probes = Probes()
+        let plan = try await openEdit(editor, link: editLink)
+        let buffer = try XCTUnwrap(editor.drafts[7]?.buffer)
+        let edited = Self.proposedText + "Typed just before Save.\n"
+        buffer.flushPending = {
+            probes.results.append(editor.saving[7] != .saving && editor.confirmations[7] != .confirming)
+            buffer.pageSent(text: edited, base: buffer.textRevision)
+        }
+
+        let first = await editor.commit(7, plan: plan, turnOn: true)
+
+        XCTAssertFalse(probes.results.isEmpty, "the press flushed the page")
+        XCTAssertEqual(probes.results.filter { !$0 }, [], "every flush ran while the page was still editable")
+        XCTAssertNil(first, "checked again, not saved")
+        XCTAssertEqual(runner.calls("save"), [], "the old bytes are never saved")
+        XCTAssertEqual(runner.stdins("validate").last, edited, "the pending edit is what is checked")
+
+        buffer.flushPending = nil
+        guard case let .review(again) = editor.saving[7] else {
+            return XCTFail("expected the edited bytes checked, got \(String(describing: editor.saving[7]))")
+        }
+        await editor.commit(7, plan: again, turnOn: true)
+        XCTAssertEqual(runner.stdins("save"), [edited], "the saved bytes include the pending edit")
+    }
+
+    /// An unlinked press is reserved too: a proposal opened during its flush
+    /// (Save or Confirm) is refused.
+    func testAProposalOpenedDuringAnUnlinkedPressIsRefused() async throws {
+        let editor = makeEditor()
+        let probes = Probes()
+        let link = editLink
+        var plan = try await openEdit(editor, link: nil)
+        editor.drafts[7]?.buffer.flushPending = {
+            probes.results.append(!editor.linkProposal(link, for: .existing(7, startText: link.recipeText)))
+        }
+        await editor.commit(7, plan: plan, turnOn: true)
+        XCTAssertEqual(probes.results, [true], "refused during an unlinked save's flush")
+
+        setUpRunner()
+        let confirming = makeEditor()
+        plan = try await openEdit(confirming, link: nil, startText: AutomationEditFixtures.recipe)
+        confirming.drafts[7]?.buffer.flushPending = {
+            probes.results.append(!confirming.linkProposal(link, for: .existing(7, startText: link.recipeText)))
+        }
+        await confirming.confirmShown(7, plan: plan, switching: .keep)
+        XCTAssertEqual(probes.results, [true, true], "refused during an unlinked confirm's flush")
+        XCTAssertNil(confirming.pendingEditProposals[7])
+    }
+
+    /// A confirm saved instead keeps the press's switch intent:
+    /// **Confirm Turned Off** disables first, **Confirm and Turn On** enables
+    /// after the save.
+    func testConfirmSavedInsteadFollowsTheSwitchIntent() async throws {
+        for (switching, disables, enables) in [(AutomationEditorCenter.SwitchIntent.disable, 1, 0), (.enable, 0, 1)] {
+            setUpRunner()
+            let editor = makeEditor()
+            let plan = try await openEdit(editor, link: sameTextLink, loadedHash: "c-index",
+                                          startText: AutomationEditFixtures.recipe)
+
+            await editor.confirmShown(7, plan: plan, switching: switching)
+
+            XCTAssertEqual(runner.calls("save").count, 1, "\(switching)")
+            XCTAssertEqual(runner.calls("disable").count, disables, "\(switching)")
+            XCTAssertEqual(runner.calls("enable").count, enables, "\(switching)")
+        }
     }
 
     /// The press is busy from its first line: a proposal B opened while the
@@ -510,7 +591,7 @@ final class AutomationProposalDraftTests: XCTestCase {
             probes.results.append(!editor.linkProposal(other, for: .existing(7, startText: other.recipeText)))
         }
 
-        await editor.confirmShown(7, plan: plan, turnOn: false)
+        await editor.confirmShown(7, plan: plan, switching: .keep)
 
         XCTAssertEqual(probes.results, [true], "the flush ran, and B's link was refused there")
         XCTAssertEqual(runner.calls("settle-draft").map { $0[2] }, ["41"])
@@ -532,7 +613,7 @@ final class AutomationProposalDraftTests: XCTestCase {
         }
         let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
 
-        await editor.confirmShown(7, plan: plan, turnOn: false)
+        await editor.confirmShown(7, plan: plan, switching: .keep)
 
         XCTAssertEqual(probes.results, [true], "still confirming while the settle ran; B refused")
         XCTAssertEqual(editor.confirmations[7], .done, "published once the settle is done")
@@ -549,7 +630,7 @@ final class AutomationProposalDraftTests: XCTestCase {
             let plan = try await openEdit(editor, link: sameTextLink, loadedHash: "c-index",
                                           startText: AutomationEditFixtures.recipe)
 
-            await editor.confirmShown(7, plan: plan, turnOn: false)
+            await editor.confirmShown(7, plan: plan, switching: .keep)
 
             XCTAssertEqual(runner.calls("save").count, 1, "saved instead (save fails: \(saveFails))")
             XCTAssertEqual(runner.calls("disable"), [], "never switched off (save fails: \(saveFails))")

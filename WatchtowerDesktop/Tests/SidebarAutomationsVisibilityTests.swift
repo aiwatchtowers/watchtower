@@ -253,7 +253,8 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
         let id = try await manager.dbPool.write { try TestDatabase.insertAutomation($0) }
         let center = try XCTUnwrap(appState.automationEditorCenter)
         let seen = OpenProbe()
-        runner.setOnConfirm {
+        runner.setOnConfirm { [weak appState, weak center] in
+            guard let appState, let center else { return }
             let before = appState.automationsViewModel?.panel
             appState.openSaveProposalDraft(Self.editProposal())
             seen.ran = true

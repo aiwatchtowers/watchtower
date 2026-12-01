@@ -130,6 +130,11 @@ package final class AutomationEditorCenter {
     /// A step asked for a new draft whose key is not known yet (its chat
     /// opens first), by the draft's context id; `claimPendingStep` moves it.
     @ObservationIgnored private var pendingSteps: [String: AutomationEditorStep] = [:]
+    /// Keys a Save or Confirm press holds from its first line to its end
+    /// (`commit`, `confirmShown`): a second press is ignored and no proposal
+    /// is linked meanwhile. Apart from `.saving`/`.confirming`, which make
+    /// the page read-only only once the page's pending edit is taken in.
+    @ObservationIgnored private var pressing: Set<Int64> = []
     /// The `save_automation` proposal each draft was opened from, by draft
     /// key (`linkProposal`): its save expects the proposal's file and then
     /// settles the proposal. Dropped with the draft, after the save, and by
@@ -517,23 +522,25 @@ package final class AutomationEditorCenter {
     /// press decides on this value, never on that.
     @discardableResult
     package func commit(_ key: Int64, plan: AutomationSavePlan, turnOn: Bool, setsEnabled: Bool = true) async -> Int64? {
-        guard saving[key] != .saving, saving[key] != .validating, let draft = drafts[key] else { return nil }
-        // A proposal's draft: the link this press saves and settles is taken
-        // now, and the draft is busy before the first wait, so no other
-        // proposal is linked and no text adopted meanwhile.
-        let entry = saving[key]
+        guard saving[key] != .saving, saving[key] != .validating, !pressing.contains(key),
+              let draft = drafts[key] else { return nil }
+        // The press is reserved before its first wait, linked or not: no
+        // proposal is linked to this draft until it ends. The page stays
+        // editable through the flush (only `.saving` makes it read-only), so
+        // an edit typed just before the press is taken in, never dropped.
+        pressing.insert(key)
+        defer { pressing.remove(key) }
+        // A proposal's draft: the link this press saves and settles is the
+        // one linked now.
         let proposal = proposals[key]
-        if proposal != nil { saving[key] = .saving }
-        return await performCommit(key, draft: draft, entry: entry, plan: plan, turnOn: turnOn,
-                                   setsEnabled: setsEnabled, proposal: proposal)
+        return await performCommit(key, draft: draft, plan: plan, turnOn: turnOn, setsEnabled: setsEnabled,
+                                   proposal: proposal)
     }
 
-    /// `commit` past its busy check: `entry` is the save state the press
-    /// found (its checked plan), `proposal` the link it took.
+    /// `commit` once reserved: `proposal` is the link the press took.
     private func performCommit(
         _ key: Int64,
         draft: AutomationFormModel,
-        entry: SaveState?,
         plan: AutomationSavePlan,
         turnOn: Bool,
         setsEnabled: Bool,
@@ -541,18 +548,16 @@ package final class AutomationEditorCenter {
     ) async -> Int64? {
         await draft.buffer.flush()
         let text = draft.renderedText()
-        // An unlinked press reads its state after the flush, as it always did.
-        let state = proposal == nil ? saving[key] : entry
-        guard case let .review(checked) = state, checked.validated.approvalHash == plan.validated.approvalHash,
+        guard case let .review(checked) = saving[key], checked.validated.approvalHash == plan.validated.approvalHash,
               plan.validated.showsAllFields, validatedTexts[key] == text else {
-            if proposal != nil { saving[key] = entry }
             await check(key)
             return nil
         }
         let isNew = Self.isNewDraft(key)
         // A proposal's file is read (off the main actor) before the disable
-        // below touches the automation.
+        // below touches the automation; busy (read-only) from here on.
         if let proposal {
+            saving[key] = .saving
             if let refusal = await proposalFileCheck(proposal).refusal {
                 saving[key] = .failed(refusal)
                 return nil
@@ -638,35 +643,46 @@ package final class AutomationEditorCenter {
         }
     }
 
+    /// What a **Confirm** press does to the automation's on/off switch.
+    package enum SwitchIntent: Equatable, Sendable {
+        /// **Confirm**: the switch stays as it is.
+        case keep
+        /// **Confirm and Turn On**.
+        case enable
+        /// **Confirm Turned Off**: switched off (a save of the text disables first).
+        case disable
+    }
+
     /// The panel's **Confirm** family for unchanged bytes: confirms the hash
     /// the panel showed, then turns it on when `turnOn`. A draft with edits
     /// is checked, not confirmed.
-    package func confirmShown(_ id: Int64, plan: AutomationSavePlan, turnOn: Bool) async {
+    package func confirmShown(_ id: Int64, plan: AutomationSavePlan, switching: SwitchIntent) async {
         // Only a screen that showed every hashed field confirms (AUTO-06).
         guard plan.validated.showsAllFields else {
             saving[id] = .failed(AutomationDraftFooter.cantShowAllHint)
             return
         }
-        // A proposal's draft: confirming it is the proposal's save. Its link
-        // is taken now and the automation is busy before the first wait, so
-        // no other proposal is linked until this press has settled.
+        guard confirmations[id] != .confirming, saving[id] != .saving, !pressing.contains(id) else { return }
+        // Reserved before the first wait, linked or not: no proposal is linked
+        // until this press has settled. The page stays editable through the
+        // flush; `.confirming` (read-only) starts after it.
+        pressing.insert(id)
+        defer { pressing.remove(id) }
+        // A proposal's draft: confirming it is the proposal's save, with the
+        // link taken now.
         let link = proposals[id]
-        if link != nil {
-            guard confirmations[id] != .confirming, saving[id] != .saving else { return }
-            confirmations[id] = .confirming
-        }
         if let form = drafts[id] {
             await form.buffer.flush()
             guard !form.buffer.isDirty else {
-                if link != nil { confirmations[id] = nil }
                 await check(id)
                 return
             }
         }
         guard let link else {
-            await confirmForeign(id, shownHash: plan.validated.approvalHash, enable: turnOn)
+            await confirmForeign(id, shownHash: plan.validated.approvalHash, enable: switching == .enable)
             return
         }
+        confirmations[id] = .confirming
         let file = await proposalFileCheck(link)
         if let refusal = file.refusal {
             confirmations[id] = .failed(refusal)
@@ -674,22 +690,21 @@ package final class AutomationEditorCenter {
         }
         // Confirming confirms the indexed text, which is the proposal's only
         // when it is the file on disk; otherwise the text is saved (guarded),
-        // with the confirm's switch intent: a plain Confirm never disables.
+        // with the press's switch intent: **Confirm** keeps the switch,
+        // **Confirm Turned Off** disables first, **Confirm and Turn On** enables.
         guard let draft = drafts[id] else {
             confirmations[id] = nil
             return
         }
         guard draft.buffer.baseContentHash == file.diskHash else {
-            let entry = saving[id]
-            saving[id] = .saving
             confirmations[id] = nil
-            await performCommit(id, draft: draft, entry: entry, plan: plan, turnOn: turnOn, setsEnabled: turnOn,
-                                proposal: link)
+            await performCommit(id, draft: draft, plan: plan, turnOn: switching == .enable,
+                                setsEnabled: switching != .keep, proposal: link)
             return
         }
         let contentHash = draft.buffer.baseContentHash
         guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: plan.validated.approvalHash,
-                                                                  enable: turnOn) else { return }
+                                                                  enable: switching == .enable) else { return }
         // Busy (`.confirming`) until the settle is done: only then is the
         // outcome published.
         let notSettled = await settleProposal(id, link: link, savedID: id, contentHash: contentHash)
@@ -907,7 +922,7 @@ package final class AutomationEditorCenter {
     package func linkProposal(_ link: SaveProposalLink, for target: AutomationEditorTarget) -> Bool {
         switch target {
         case let .existing(id, _):
-            guard saving[id] != .saving, confirmations[id] != .confirming else { return false }
+            guard saving[id] != .saving, confirmations[id] != .confirming, !pressing.contains(id) else { return false }
             pendingEditProposals[id] = link
         case let .newDraft(contextID, _, _):
             pendingNewProposals[contextID] = link
