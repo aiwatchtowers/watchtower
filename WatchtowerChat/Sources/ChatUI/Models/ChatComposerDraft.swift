@@ -30,10 +30,10 @@ public struct ChatComposerDraft: Equatable {
 
     /// This draft ahead of `later`: texts joined by a blank line (empty ones left out), quotes, files and mentions in
     /// order (a mention once), and `later`'s skill when it has one.
-    public func followed(by later: ChatComposerDraft) -> ChatComposerDraft {
+    public func followed(by later: Self) -> Self {
         let texts = [text, later.text].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var seen = Set<String>()
-        return ChatComposerDraft(
+        return Self(
             text: texts.joined(separator: "\n\n"),
             quotes: quotes + later.quotes,
             attachments: attachments + later.attachments,
