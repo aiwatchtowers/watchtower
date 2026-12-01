@@ -481,6 +481,21 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertEqual(composer.line, ChatComposerModel.queueReturnedLine)
     }
 
+    /// The chat is left between the queue deciding to send and the send running: nothing goes.
+    func testLeavingBeforeTheScheduledSendRunsSendsNothing() async {
+        startTurn()
+        await queue("Later")
+        var returned: [ChatComposerDraft] = []
+        composer.onLateReturn = { returned.append($0) }
+        endTurn()
+        composer.leave()
+        await settle()
+        XCTAssertTrue(turnRequests().isEmpty)
+        XCTAssertEqual(composer.draft, "Later")
+        XCTAssertEqual(returned.map(\.text), ["Later"])
+        XCTAssertTrue(composer.queued.isEmpty)
+    }
+
     // MARK: - Back to the field
 
     func testOwnerStopPutsTheQueueBackAheadOfTheTypedText() async {

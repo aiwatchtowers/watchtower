@@ -410,6 +410,15 @@ public final class ChatComposerModel {
     /// queue goes back to the field.
     private func sendHead() async {
         guard let head = queued.first, head.isSending, let conversationID = conversation.conversationID else { return }
+        // The chat was left between the check and this task: nothing goes; the message goes to the kept draft.
+        guard !hasLeft else {
+            queued.removeFirst()
+            var unsent = head
+            unsent.isSending = false
+            restore([unsent])
+            onLateReturn?(unsent.draft)
+            return
+        }
         // Something changed between the check and this task (another device started a turn): wait for it.
         guard !conversation.isTurnRunning, conversation.reachability == .connected, hold == nil, !isSending else {
             queued[0].isSending = false
