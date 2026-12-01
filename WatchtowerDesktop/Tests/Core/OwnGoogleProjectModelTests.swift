@@ -95,12 +95,39 @@ final class OwnGoogleProjectModelTests: XCTestCase {
     /// Go's own refusals (a re-tie the grant does not cover, a running purge)
     /// and an unclassified failure say what happened, never "download the
     /// JSON again", which is about a refused client only.
+    /// A row's **Use my own Google project** moves that row (#2519): its id
+    /// goes to `google add --account`; the detail's action (no row) and a
+    /// later plain open carry none.
+    func testAccountGoesToConnectArgs() async throws {
+        let ok = FakeCLILineStream.Reply(lines: [#"{"result":"ok","account_id":4,"email":"bob@example.org"}"#])
+        let (m, cli) = model([ok, ok])
+        m.open(accountID: 4)
+        XCTAssertEqual(m.accountID, 4)
+        dropped(m)
+        await m.connect()
+        let moved = try XCTUnwrap(cli.invocations.first)
+        XCTAssertEqual(moved.args, ["google", "add", "--app-return", "--calendar", "--gmail",
+                                    "--client-id", "5678-own.apps.googleusercontent.com", "--client-secret-stdin",
+                                    "--json", "--account", "4"])
+
+        m.finish()
+        XCTAssertNil(m.accountID, "Done empties the page")
+        m.open(accountID: 4)
+        m.open()
+        XCTAssertNil(m.accountID, "opening without a row drops the earlier row")
+        dropped(m)
+        await m.connect()
+        let plain = try XCTUnwrap(cli.invocations.last)
+        XCTAssertFalse(plain.args.contains("--account"))
+    }
+
     func testRefusalsNotAboutTheClient() async {
         let narrow = "the new sign-in lacks a service the account syncs: run again with --calendar --gmail"
         let (m, _) = model([
             .init(lines: [#"{"result":"rejected","code":"grant_too_narrow","message":"\#(narrow)"}"#]),
             .init(lines: [#"{"result":"rejected","code":"purge_running","message":"its data is being deleted"}"#]),
-            .init(lines: [#"{"result":"rejected","message":"could not read the Gmail address"}"#])
+            .init(lines: [#"{"result":"rejected","message":"could not read the Gmail address"}"#]),
+            .init(lines: [#"{"result":"rejected","code":"other_login","message":"sign in as carol@example.org"}"#])
         ])
         dropped(m)
         await m.connect()
@@ -109,6 +136,8 @@ final class OwnGoogleProjectModelTests: XCTestCase {
         XCTAssertEqual(m.status, .problem("Could not connect your Google project: its data is being deleted."))
         await m.connect()
         XCTAssertEqual(m.status, .problem("Could not connect your Google project: could not read the Gmail address."))
+        await m.connect()
+        XCTAssertEqual(m.status, .problem("Could not connect your Google project: sign in as carol@example.org."))
     }
 
     func testRejectedClient() async {

@@ -432,7 +432,8 @@ package enum CompanyConnectionsPresentation {
         accounts: [AccountRef],
         portBusy: Bool,
         loading: Bool,
-        listError: String? = nil
+        listError: String? = nil,
+        policy: ManagedPolicy = .none
     ) -> CompaniesZoneState {
         if loading {
             return CompaniesZoneState(setup: nil, portBusy: nil, body: .loading(companiesLoading), problem: nil, actions: [])
@@ -458,7 +459,7 @@ package enum CompanyConnectionsPresentation {
         if shown.isEmpty, setup == nil {
             return CompaniesZoneState(setup: nil, portBusy: busy, body: .empty(companiesEmpty), problem: nil, actions: actions)
         }
-        let cards = shown.map { card($0, accounts: accounts) }
+        let cards = shown.map { card($0, accounts: accounts, policy: policy) }
         return CompaniesZoneState(setup: setup, portBusy: busy, body: .cards(cards), problem: problem, actions: actions)
     }
 
@@ -473,7 +474,7 @@ package enum CompanyConnectionsPresentation {
         }
     }
 
-    private static func card(_ company: CompanyRef, accounts: [AccountRef]) -> CompanyCard {
+    private static func card(_ company: CompanyRef, accounts: [AccountRef], policy: ManagedPolicy) -> CompanyCard {
         let vendors = CompanyVendor.allCases.filter { company.vendors[$0] != nil }
         let tied = accounts.filter { $0.companySlug == company.slug }
         // Connected = an ok account, as `company inspect` counts it (the connect sheet's rows).
@@ -487,8 +488,12 @@ package enum CompanyConnectionsPresentation {
         // A vendor that refused the client the bundle still carries (ask #1987) stays Not connected, but
         // Connect the rest would only start the same refused sign-in: its row offers the new link instead.
         let refused = missing.filter { v in tied.contains { $0.vendor == v && refusesBundleClient($0, company) } }
-        // Connect all / Connect the rest only when it has something to start ticked.
-        let startable = missing.filter { !refused.contains($0) }
+        // Connect all / Connect the rest only when it has something to start ticked: neither a refused
+        // vendor nor one the organization's policy forbids (the sheet shows "Blocked by your organization"
+        // and unticks it from `company inspect`'s `forbidden`).
+        let startable = missing.filter {
+            !refused.contains($0) && policy.sourceAllowed(PolicySourceMap.policySource(for: $0))
+        }
         let nothingYet = company.forced && connected.isEmpty
 
         let line = nothingYet ? "Set up by your organization · nothing connected yet"

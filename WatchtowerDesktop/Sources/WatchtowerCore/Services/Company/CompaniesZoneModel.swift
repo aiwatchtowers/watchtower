@@ -52,11 +52,12 @@ package final class CompaniesZoneModel {
         self.makeStreamer = makeStreamer
     }
 
-    /// The zone over `accounts` (every vendor's rows).
-    package func zone(accounts: [AccountRef], portBusy: Bool) -> CompaniesZoneState {
+    /// The zone over `accounts` (every vendor's rows); `policy` keeps a
+    /// card from offering Connect for vendors it forbids.
+    package func zone(accounts: [AccountRef], portBusy: Bool, policy: ManagedPolicy = .none) -> CompaniesZoneState {
         CompanyConnectionsPresentation.zone(
             companies: companies, errors: errors, draft: draft, accounts: accounts,
-            portBusy: portBusy, loading: !hasRead, listError: listError)
+            portBusy: portBusy, loading: !hasRead, listError: listError, policy: policy)
     }
 
     // MARK: - Reading

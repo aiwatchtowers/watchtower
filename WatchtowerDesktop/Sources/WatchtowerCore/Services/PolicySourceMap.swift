@@ -20,6 +20,18 @@ package enum PolicySourceMap {
         }
     }
 
+    /// A company bundle's vendor's source, as Go's `companyVendorPolicySource`
+    /// (`cmd/company.go`) names it: Atlassian is Jira, Microsoft is IMAP.
+    package static func policySource(for vendor: CompanyVendor) -> String {
+        switch vendor {
+        case .slack: "slack"
+        case .google: "google"
+        case .atlassian: "jira"
+        case .microsoft: "imap"
+        case .linear: "linear"
+        }
+    }
+
     /// Whether `policy` lets the account kind be connected and synced.
     package static func allowed(_ kind: String, policy: ManagedPolicy) -> Bool {
         policySource(forAccountKind: kind).map(policy.sourceAllowed) ?? true

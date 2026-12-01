@@ -420,7 +420,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		return classifySignInError(cmd.Context(), err), nil
 	}
 	// Refusals of the grant come before anything is stored.
-	if _, err := googleCompanyGrantRow(database, grant); err != nil {
+	if _, err := googleCompanyGrantRow(database, grant, 0); err != nil {
 		return refusedGrant(err)
 	}
 	domain := googleWorkspaceDomain(grant.result.email)
@@ -432,7 +432,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	if err := storeCompanyCheck(store, database, p); err != nil {
 		return companyCheckResult{}, err
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "")
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", 0)
 	if err != nil {
 		return companyCheckResult{}, err
 	}
@@ -454,6 +454,10 @@ func refusedGrant(err error) (companyCheckResult, error) {
 		return companyCheckResult{Result: checkRejected, Code: "grant_too_narrow", Message: err.Error()}, nil
 	case errors.Is(err, errLoginDuringPurge):
 		return companyCheckResult{Result: checkRejected, Code: "purge_running", Message: err.Error()}, nil
+	case errors.Is(err, errGrantOtherLogin):
+		return companyCheckResult{Result: checkRejected, Code: "other_login", Message: err.Error()}, nil
+	case errors.Is(err, errGrantAccountExists):
+		return companyCheckResult{Result: checkRejected, Code: "account_exists", Message: err.Error()}, nil
 	}
 	return companyCheckResult{}, err
 }

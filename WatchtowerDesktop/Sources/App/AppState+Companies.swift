@@ -59,9 +59,11 @@ extension AppState {
         }
     }
 
-    /// The overview's zone over the live accounts and the listener's port.
+    /// The overview's zone over the live accounts, the listener's port and
+    /// the organization's policy.
     var companiesZoneState: CompaniesZoneState {
-        companiesZone.zone(accounts: companyAccountRefs, portBusy: slackConnectListener?.state == .portBusy)
+        companiesZone.zone(accounts: companyAccountRefs, portBusy: slackConnectListener?.state == .portBusy,
+                           policy: managedPolicy.policy)
     }
 
     /// `vendor`'s §4.2 sections; Google's own-project group follows Go's
@@ -170,7 +172,8 @@ extension AppState {
         case .pasteNewToken:
             openAtlassianTokenReplace(accountID: account.accountID)
         case .useOwnGoogle:
-            ownGoogleProject.open()
+            // The row's own sign-in moves that row (#2519: a Calendar-only row has no address to match).
+            ownGoogleProject.open(accountID: account.vendor == .google ? account.accountID : nil)
         }
     }
 

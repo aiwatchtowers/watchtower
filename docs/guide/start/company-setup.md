@@ -82,7 +82,7 @@ If the company rotated a secret without a new link, the next refresh fails: the 
 
 ## The Companies zone
 
-The top of **Connections** lists each stored company as a card: how many of its services are connected, what is not, and **Connect the rest**. While a setup is in progress, its first row says where you stopped. Each service's detail then groups its accounts by company, then your own Google project, API tokens or keys, Watchtower's shared app, and **Other accounts**.
+The top of **Connections** lists each stored company as a card: how many of its services are connected, what is not, and **Connect the rest**. The card hides **Connect the rest** (or **Connect all**) when nothing missing can start: a service that refused the app the company still has offers the new link on its row instead, and one your organization blocks stays off. While a setup is in progress, its first row says where you stopped. Each service's detail then groups its accounts by company, then your own Google project, API tokens or keys, Watchtower's shared app, and **Other accounts**.
 
 ## When it doesn't work
 

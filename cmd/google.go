@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -82,6 +84,7 @@ func init() {
 	googleAddCmd.Flags().Bool("no-open", false, "print the authorize URL instead of opening a browser")
 	googleAddCmd.Flags().Bool("app-return", false, "bring the Watchtower app back to the front when done")
 	googleAddCmd.Flags().Bool("json", false, "with --client-id: end with one JSON result line (ok|rejected|network|cancelled, the account and its address)")
+	googleAddCmd.Flags().Int64("account", 0, "with --client-id: move this existing account onto your own Google project (the sign-in must be its Google login)")
 
 	googleCmd.AddCommand(googleLoginCmd)
 	googleCmd.AddCommand(googleAddCmd)
@@ -172,6 +175,15 @@ func runGoogleAdd(cmd *cobra.Command, _ []string) error {
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON && clientID == "" {
 		return usageError("--json is for --client-id (your own Google project)")
 	}
+	accountID, _ := cmd.Flags().GetInt64("account")
+	if cmd.Flags().Changed("account") {
+		if clientID == "" {
+			return usageError("--account is for --client-id (moving that account onto your own Google project)")
+		}
+		if accountID <= 0 {
+			return usageError("--account needs an account id (see 'watchtower google accounts')")
+		}
+	}
 	// The company's client comes first: an unknown company fails here,
 	// before any row, seed or browser.
 	slug, _ := cmd.Flags().GetString("company")
@@ -226,7 +238,16 @@ func runGoogleAdd(cmd *cobra.Command, _ []string) error {
 		return addGoogleAccountForCompany(cmd, cfg, database, companyClient, slug, label, wantCalendar, wantGmail)
 	}
 	if ownClient != nil {
-		return addOwnGoogleProject(cmd, cfg, database, ownClient, label, wantCalendar, wantGmail)
+		// The account to move must exist: checked before the browser opens.
+		if accountID != 0 {
+			if _, err := database.GetGoogleAccount(accountID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("google account %d not found (see 'watchtower google accounts')", accountID)
+				}
+				return err
+			}
+		}
+		return addOwnGoogleProject(cmd, cfg, database, ownClient, label, accountID, wantCalendar, wantGmail)
 	}
 
 	id, err := database.CreateGoogleAccount(db.GoogleAccount{Label: label})
@@ -242,13 +263,15 @@ func runGoogleAdd(cmd *cobra.Command, _ []string) error {
 // (company.SavePersonal) once the consent succeeded and the row's checks
 // passed (googleCompanyGrantRow): a cancelled consent or a refused re-tie
 // stores nothing. A failure after it (the token write) leaves the bundle,
-// which the next add of the same client reuses.
+// which the next add of the same client reuses. accountID (--account, #2519)
+// names the row to move instead of finding it by address: a Calendar-only
+// row has no address on record.
 //
 // With --json (the Desktop's own-project page, #1887 C4) a failed sign-in or
 // a refused re-tie is a result line in `company check`'s shape (rejected
 // with the vendor's code, network, cancelled) and exit 0, as a success is
 // (ok, the account and its address); any other failure stays an error.
-func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB, g *companybundle.Google, label string, wantCalendar, wantGmail bool) error {
+func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB, g *companybundle.Google, label string, accountID int64, wantCalendar, wantGmail bool) error {
 	asJSON, _ := cmd.Flags().GetBool("json")
 	grant, err := googleCompanyConsent(cmd, g, wantCalendar, wantGmail)
 	if err != nil {
@@ -257,7 +280,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 		}
 		return err
 	}
-	if _, err := googleCompanyGrantRow(database, grant); err != nil {
+	if _, err := googleCompanyGrantRow(database, grant, accountID); err != nil {
 		if res, rerr := refusedGrant(err); asJSON && rerr == nil {
 			return writeCompanyResult(cmd, res, nil)
 		}
@@ -271,7 +294,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return fmt.Errorf("saving your own Google project: %w", err)
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID)
 	if err != nil || !asJSON {
 		return err
 	}
@@ -660,7 +683,7 @@ func addGoogleAccountForCompany(cmd *cobra.Command, cfg *config.Config, database
 	if err != nil {
 		return err
 	}
-	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label)
+	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, 0)
 	return err
 }
 
@@ -699,10 +722,11 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 }
 
 // recordGoogleCompanyGrant lands grant on the row of the same Google user
-// (re-tied to slug) or on a new row tied to slug, and returns the row.
-func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string) (int64, error) {
+// (accountID when not 0, see googleCompanyGrantRow; re-tied to slug) or on
+// a new row tied to slug, and returns the row.
+func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID int64) (int64, error) {
 	r := grant.result
-	id, err := googleCompanyGrantRow(database, grant)
+	id, err := googleCompanyGrantRow(database, grant, accountID)
 	if err != nil {
 		return 0, err
 	}
@@ -745,35 +769,75 @@ func googleGrantCoversRow(database *db.DB, id int64, calGranted, gmGranted bool)
 	return nil
 }
 
-// googleCompanyGrantRow is the row a company's Google grant lands on: the
-// first account of the same Gmail address, or 0 for a new row. A grant that
-// cannot replace that row's (it lacks a service the row syncs —
-// errGrantTooNarrow — or the row's purge is running) is refused. It writes
-// nothing.
-func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant) (int64, error) {
+// errGrantOtherLogin is a grant signed in as another Google login than the
+// account it was asked to move (--account) has on record.
+var errGrantOtherLogin = errors.New("the sign-in is another Google login")
+
+// errGrantAccountExists is a grant for --account whose address another
+// account already holds: landing it would make two rows of one login.
+var errGrantAccountExists = errors.New("another account already holds this Google login")
+
+// googleCompanyGrantRow is the row a company's Google grant lands on:
+// accountID when not 0 (`google add --client-id --account`, #2519 — its
+// address on record, if any, must be the grant's, and no other row may hold
+// that address), else the first account of the same Gmail address, or 0 for
+// a new row. A grant that cannot replace that row's (it lacks a service the
+// row syncs — errGrantTooNarrow — or the row's purge is running) is refused.
+// It writes nothing.
+func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID int64) (int64, error) {
 	r := grant.result
-	if r.email == "" {
+	if accountID == 0 && r.email == "" {
 		return 0, nil
 	}
 	accounts, err := database.ListGoogleAccounts()
 	if err != nil {
 		return 0, fmt.Errorf("listing accounts: %w", err)
 	}
-	for _, a := range accounts {
-		if !strings.EqualFold(a.Email, r.email) {
-			continue
-		}
-		// The new grant replaces the row's: it must cover every service the
-		// row syncs, or re-tying would silently switch one off.
-		if err := googleGrantCoversRow(database, a.ID, r.calEnabled, r.gmEnabled); err != nil {
+	id := accountID
+	if id != 0 {
+		if err := googleGrantFitsAccount(database, accounts, id, r.email); err != nil {
 			return 0, err
 		}
-		if err := refuseLoginDuringPurge(database, "google", a.ID); err != nil {
-			return 0, err
+	} else {
+		for _, a := range accounts {
+			if strings.EqualFold(a.Email, r.email) {
+				id = a.ID
+				break
+			}
 		}
-		return a.ID, nil
+		if id == 0 {
+			return 0, nil
+		}
 	}
-	return 0, nil
+	// The new grant replaces the row's: it must cover every service the row
+	// syncs, or re-tying would silently switch one off.
+	if err := googleGrantCoversRow(database, id, r.calEnabled, r.gmEnabled); err != nil {
+		return 0, err
+	}
+	if err := refuseLoginDuringPurge(database, "google", id); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// googleGrantFitsAccount refuses landing a grant for address email on
+// account id when the row has another address on record (errGrantOtherLogin)
+// or another row already holds email (errGrantAccountExists).
+func googleGrantFitsAccount(database *db.DB, accounts []db.GoogleAccount, id int64, email string) error {
+	acct, err := database.GetGoogleAccount(id)
+	if err != nil {
+		return fmt.Errorf("loading account %d: %w", id, err)
+	}
+	if acct.Email != "" && !strings.EqualFold(acct.Email, email) {
+		return fmt.Errorf("%w: google account %d is %s, the sign-in was %s; sign in as %s",
+			errGrantOtherLogin, id, acct.Email, cmp.Or(email, "an unknown address"), acct.Email)
+	}
+	for _, a := range accounts {
+		if a.ID != id && email != "" && strings.EqualFold(a.Email, email) {
+			return fmt.Errorf("%w: %s is google account %d; move that account instead", errGrantAccountExists, email, a.ID)
+		}
+	}
+	return nil
 }
 
 // googleConnectResult is what one consent asked for and what it granted.

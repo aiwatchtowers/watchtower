@@ -3427,3 +3427,14 @@ Entry format:
 - rule-gap (candidate, dim 8): *a change that hides a row kind from a Settings list greps every per-row surface drawn for it (purge line, Re-login, status text) and the guide/inventory text naming them, and lists each as moved, dropped (with an inventory note) or kept.*
 - rule-gap (candidate, dim 6): *a pair of CLI verbs that serve the same page (`company share` / `company profile`) resolve their subject the same way, forced overlay included; a test for the forced case covers each verb.*
 - outcome: TBD
+
+## 2026-12-01 — fix/2519-slack-add-restores-hidden — verdict: changes-needed
+
+- contested: whether the purge race (prosecutor F2, codex C2) is new. The PKCE twin `writeSlackGrant` has the same TOCTOU (the purge runner's `StartAccountPurge` never takes the Slack token lock), but it writes `ok` (which stamps `access_ok_at` and so fails the start guard) inside the lock, a few statements after the recheck. `signInSlackAccount` writes `ok` after the lock and after `BackfillClientIDs`, and a removed Slack row has a zero lease, so its purge is due on the very next daemon pass. Held as major for the widened window; whole-flow atomicity goes to Needs human as pre-existing. [6/8]
+- contested: C1 (`PrimaryCalendarAccount` trusts `is_primary` on a row whose `account_id` belongs to whichever account synced it first, while `is_primary` is overwritten by every sync). Confirmed against `UpsertCalendar`'s ON CONFLICT clause. The case is narrow (two Calendar-only rows, one subscribed to the other's primary), but the result is a token written onto another person's row. Held as major. [6/9]
+- false-positive: C6 (old installs with a visible row and a hidden row for one team) cut to a nit. The workspace is still listed in Connections, so the guide's "connect it again" sentence never applies to that user. [8]
+- miss: no lane checked whether the new hidden-row entry path clears or keeps per-row ties that `remove` leaves behind (`company_slug`). Only codex (C4) traced it, and the PKCE twin with slug "" has the same gap. [8]
+- weak-dimension: 6. The restore path reused the Re-login writer (`signInSlackAccount`, `ok` best-effort after the lock), where the twin it claims to mirror (`writeSlackGrant`) writes `ok` + enable under the lock and returns their errors.
+- rule-gap (candidate, dim 6/8): *a path that brings back a hidden/removed row copies the write order and error handling of the existing restore twin (state flip + enable under the same lock, errors returned), not of a plain re-login; a best-effort `ok` write is wrong once `ok` is what cancels a purge.*
+- rule-gap (candidate, dim 6): *a lookup keyed on a column of a shared-keyspace row (`calendar_calendars`, first-owner-wins `account_id`) checks that every column it reads has the same owner semantics as `account_id`.*
+- outcome: TBD
