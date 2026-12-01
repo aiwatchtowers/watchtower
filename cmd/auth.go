@@ -305,11 +305,12 @@ func refuseAuthLoginOffBuiltinApp(configPath string) error {
 // (auth.Login, client id signInClientID) onto acct when acct is on another
 // app it must sign in again through (slackmode.Relogin connect or move):
 // saving the build's token would overwrite that app's client id and
-// rotating token. A removed row, or one with no client id yet, is open.
+// rotating token. A hidden row (removed or purged: its token is gone,
+// slackRowHidden), or one with no client id yet, is open.
 // The auth login preflight and connectSlackAccount (under the token lock,
 // on the account it actually writes) both apply it.
 func slackBuiltinSignInRefusal(acct db.SlackAccount, signInClientID string) error {
-	if acct.Status == "removed" || acct.ClientID == "" || acct.ClientID == signInClientID {
+	if slackRowHidden(acct.Status) || acct.ClientID == "" || acct.ClientID == signInClientID {
 		return nil
 	}
 	switch slackmode.Relogin(acct, auth.RetiredSharedClientID, slackBuiltinClientID()) {

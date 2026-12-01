@@ -152,29 +152,38 @@ func resolveSlackIdentity(ctx context.Context, accessToken string) (slackIdentit
 // sign-in that brings a moved account back to its home team rewinds its
 // search watermark first (rewindMovedSlackAccount).
 func connectSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, grant *auth.OAuthResult, isNewRow bool, clientID string, warnOut io.Writer) (slackIdentity, error) {
-	accessToken := grant.AccessToken
-	identity, err := resolveSlackIdentity(ctx, accessToken)
+	identity, err := resolveSlackIdentity(ctx, grant.AccessToken)
 	if err != nil {
 		if isNewRow {
 			rollbackSlackAccount(database, id, warnOut)
 		}
 		return slackIdentity{}, fmt.Errorf("resolving slack identity: %w", err)
 	}
+	if err := signInSlackAccount(ctx, cfg, database, id, grant, identity, isNewRow, clientID, warnOut); err != nil {
+		return slackIdentity{}, err
+	}
+	return identity, nil
+}
+
+// signInSlackAccount is connectSlackAccount once the grant's identity is
+// known: every check and write after the identity call.
+func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, grant *auth.OAuthResult, identity slackIdentity, isNewRow bool, clientID string, warnOut io.Writer) error {
+	accessToken := grant.AccessToken
 	moved, err := checkSlackLoginTeam(database, id, identity, isNewRow)
 	if err != nil {
 		if isNewRow {
 			rollbackSlackAccount(database, id, warnOut)
 		}
-		return slackIdentity{}, err
+		return err
 	}
 	if err := refuseLoginDuringPurge(database, "slack", id); err != nil {
-		return slackIdentity{}, err
+		return err
 	}
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
 	if !isNewRow {
 		// Before the lock wait; checked again under the lock below.
 		if err := refuseSlackBuiltinSignIn(database, store, id, clientID); err != nil {
-			return slackIdentity{}, err
+			return err
 		}
 	}
 
@@ -188,6 +197,11 @@ func connectSlackAccount(ctx context.Context, cfg *config.Config, database *db.D
 		if !isNewRow {
 			// A connect flow may have moved the account to a company app since.
 			if err := refuseSlackBuiltinSignIn(database, store, id, clientID); err != nil {
+				return err
+			}
+			// Right before the first write: a purge that started since the
+			// check above would delete what this writes (PURGE-02).
+			if err := refuseLoginDuringPurge(database, "slack", id); err != nil {
 				return err
 			}
 		}
@@ -226,7 +240,7 @@ func connectSlackAccount(ctx context.Context, cfg *config.Config, database *db.D
 		if isNewRow {
 			rollbackSlackAccount(database, id, warnOut)
 		}
-		return slackIdentity{}, err
+		return err
 	}
 	// A17: other rows still without a client id get one at every connect.
 	if _, err := slackmode.BackfillClientIDs(database); err != nil {
@@ -242,7 +256,7 @@ func connectSlackAccount(ctx context.Context, cfg *config.Config, database *db.D
 		fmt.Fprintf(warnOut, "warning: Slack did not grant %s, so sending from the assistant will not work for this "+
 			"workspace; the Slack app's user scopes (or the workspace admin) must allow it first\n", watchtowerslack.SendScope)
 	}
-	return identity, nil
+	return nil
 }
 
 // refuseSlackBuiltinSignIn is slackBuiltinSignInRefusal on account id: a
@@ -479,18 +493,73 @@ func runSlackAdd(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	id, err := database.CreateSlackAccount(db.SlackAccount{Label: label})
-	if err != nil {
-		return fmt.Errorf("creating account: %w", err)
-	}
-
-	identity, err := connectSlackAccount(cmd.Context(), cfg, database, id, result, true, clientID, cmd.ErrOrStderr())
+	id, identity, restored, err := addSlackAccount(cmd.Context(), cfg, database, result, clientID, label, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
 
 	printSlackConnectionResult(out, id, identity)
+	if restored {
+		fmt.Fprintln(out, "This workspace was connected before as the same Slack user: its account and kept data are back.")
+	}
 	return nil
+}
+
+// addSlackAccount stores an Add Slack Workspace grant (#2519). The grant's
+// identity is resolved first; a hidden row (removed or purged, slackRowHidden)
+// of the same team signed in as the same Slack user comes back — the rule of
+// the PKCE connect flow (teamRowForConnect, #2508): the id and kept data stay,
+// the row is `ok` and enabled again, and the `ok` write stamps access_ok_at,
+// which cancels its scheduled purge on the next pass (PURGE-01, adding it
+// back). label, when set, renames it. Otherwise a new row is created as
+// before (a visible row of the team refuses it, refuseDuplicateSlackTeam;
+// a hidden row of another user is left alone). restored reports the first
+// case. A failure on a restored row leaves it hidden (no rollback: its data
+// is the owner's); a crash after its `ok` write and before the enable leaves
+// it listed but disabled, which Enable fixes.
+func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, grant *auth.OAuthResult, clientID, label string, warn io.Writer) (id int64, identity slackIdentity, restored bool, err error) {
+	identity, err = resolveSlackIdentity(ctx, grant.AccessToken)
+	if err != nil {
+		return 0, slackIdentity{}, false, fmt.Errorf("resolving slack identity: %w", err)
+	}
+	row, err := teamRowForConnect(database, identity.TeamID, 0, identity.UserID)
+	if err != nil {
+		return 0, slackIdentity{}, false, err
+	}
+	if row != 0 {
+		acct, err := database.GetSlackAccount(row)
+		if err != nil {
+			return 0, slackIdentity{}, false, err
+		}
+		restored = slackRowHidden(acct.Status)
+	}
+	if !restored {
+		// Before the row: a refused add leaves no rolled-back row behind.
+		if err := refuseDuplicateSlackTeam(database, 0, identity); err != nil {
+			return 0, slackIdentity{}, false, err
+		}
+		id, err = database.CreateSlackAccount(db.SlackAccount{Label: label})
+		if err != nil {
+			return 0, slackIdentity{}, false, fmt.Errorf("creating account: %w", err)
+		}
+		if err := signInSlackAccount(ctx, cfg, database, id, grant, identity, true, clientID, warn); err != nil {
+			return 0, slackIdentity{}, false, err
+		}
+		return id, identity, false, nil
+	}
+	if err := signInSlackAccount(ctx, cfg, database, row, grant, identity, false, clientID, warn); err != nil {
+		return 0, slackIdentity{}, false, err
+	}
+	// The `ok` write keeps a removed row disabled (a purged one it re-enables).
+	if err := database.SetSlackAccountEnabled(row, true); err != nil {
+		return 0, slackIdentity{}, false, err
+	}
+	if label != "" {
+		if err := database.RenameAccount("slack_accounts", row, label); err != nil {
+			fmt.Fprintf(warn, "warning: %v\n", err)
+		}
+	}
+	return row, identity, true, nil
 }
 
 func runSlackLogin(cmd *cobra.Command, _ []string) error {
