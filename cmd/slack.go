@@ -177,8 +177,9 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 		}
 		return err
 	}
-	// Before the lock wait; checked again under the lock below.
-	if _, err := refuseLoginDuringPurge(database, "slack", id); err != nil {
+	// Before the lock wait; checked again under the lock below, since then.
+	since, err := refuseLoginDuringPurge(database, "slack", id)
+	if err != nil {
 		return err
 	}
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
@@ -202,12 +203,11 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 				return err
 			}
 		}
-		// Right before the first write (#2521): a purge that ran to its end
-		// while this login waited deleted its token before this lock, so
-		// this sign-in revives the account; one that starts after this check
-		// refuses the ok below. A stale login never refuses itself after
-		// overwriting a newer login's token.
-		checkedAt, err := refuseLoginDuringPurge(database, "slack", id)
+		// Right before the first write (#2521): a purge that started since
+		// the check above — even one that ran to its end while this login
+		// waited — refuses it before it writes anything (a newer login's
+		// token stays); one that starts after this refuses the ok below.
+		checkedAt, err := refuseLoginDuringPurgeSince(database, "slack", id, since)
 		if err != nil {
 			return err
 		}
@@ -572,12 +572,13 @@ func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, g
 		return id, identity, false, nil
 	}
 	// Early, before the lock wait; writeSlackGrant checks again under it.
-	if _, err := refuseLoginDuringPurge(database, "slack", row); err != nil {
+	since, err := refuseLoginDuringPurge(database, "slack", row)
+	if err != nil {
 		return 0, slackIdentity{}, false, err
 	}
 	g := slackconnect.Grant{AccessToken: grant.AccessToken, ExpiresIn: int64(grant.ExpiresIn), ClientID: clientID,
 		TeamID: identity.TeamID, TeamName: identity.TeamName, UserID: identity.UserID, Scope: grant.Scope}
-	if _, err := writeSlackGrant(ctx, cfg, database, row, identity, g, "", warn); err != nil {
+	if _, err := writeSlackGrant(ctx, cfg, database, row, identity, g, "", since, warn); err != nil {
 		return 0, slackIdentity{}, false, err
 	}
 	if acct.CompanySlug != "" {

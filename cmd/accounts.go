@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -260,10 +261,20 @@ func sourceCommandKey(c *cobra.Command) string {
 
 func init() { cobra.OnInitialize(applySourceGuards) }
 
+// A login and a purge of one account (PURGE-02, #2521): every login checks
+// for a purge before its first write (refuseLoginDuringPurge, the user-facing
+// refusal) and keeps that check's clock as its checkedAt. A source with a
+// token lock (Slack, Jira, Linear) makes every network call — identity,
+// /myself, the viewer — before the lock and from the grant in memory, then in
+// one lock hold (lockedLogin; Slack in its own sign-in functions) checks
+// again since checkedAt, saves the sign-in files, writes the conditional ok
+// (recordLoginOK) and, refused, deletes what it saved — still under the
+// lock, so they are its own. A stale login is refused before it saves, and
+// a newer login's token is never touched. Google has no lock: its refused
+// login deletes its files only while they still hold its token.
+
 // refuseLoginDuringPurge returns errLoginDuringPurge when the account's purge
-// is running, else the database's clock at the check (checkedAt). Every login
-// path calls it before its first write and hands checkedAt to its ok write
-// (recordLoginOK), which refuses a purge that started since (#2521).
+// is running, else the database's clock at the check (checkedAt).
 func refuseLoginDuringPurge(database *db.DB, source string, accountID int64) (checkedAt string, err error) {
 	return refuseLoginDuringPurgeSince(database, source, accountID, "")
 }
@@ -280,28 +291,29 @@ func refuseLoginDuringPurgeSince(database *db.DB, source string, accountID int64
 	if refused {
 		return "", fmt.Errorf("%s account %d: %w", source, accountID, errLoginDuringPurge)
 	}
-	afterLoginPurgeCheck(source, accountID)
 	if since != "" {
-		return since, nil
+		checkedAt = since
 	}
-	return checkedAt, nil
+	return afterLoginPurgeCheck(source, accountID, checkedAt), nil
 }
 
-// afterLoginPurgeCheck runs after a login's purge check passed; tests start
-// (or run) a purge there (#2521).
-var afterLoginPurgeCheck = func(string, int64) {}
+// afterLoginPurgeCheck runs after a login's purge check passed and returns
+// the login's checkedAt; tests start (or run) a purge there, or move the
+// check earlier (#2521).
+var afterLoginPurgeCheck = func(_ string, _ int64, checkedAt string) string { return checkedAt }
 
 // recordLoginOK writes a login's auth state ok (access_ok_at now) in one
 // statement only while no purge of the account is running or started at or
-// after checkedAt, its first purge check's clock ("" for a new row: none
-// running), through db.SetAccountLoginOK. A refusal is errLoginDuringPurge —
-// never a login that reports the data kept while a purge deletes it
-// (#2521); any other failure is wrapped. The refused login's sign-in files
-// are its caller's to drop: Slack deletes its token under the token lock it
-// has held since saving it, the other sources through
-// recordLoginOKOrDropFiles.
+// after checkedAt ("" for a new row: none running), through
+// db.SetAccountLoginOK; loginOKError maps its result.
 func recordLoginOK(database *db.DB, source string, accountID int64, checkedAt string) error {
-	err := database.SetAccountLoginOK(source, accountID, checkedAt)
+	return loginOKError(source, accountID, database.SetAccountLoginOK(source, accountID, checkedAt))
+}
+
+// loginOKError maps a conditional ok write's error: a purge's refusal is
+// errLoginDuringPurge — never a login that reports the data kept while a
+// purge deletes it (#2521) —, any other failure is wrapped.
+func loginOKError(source string, accountID int64, err error) error {
 	switch {
 	case err == nil:
 		return nil
@@ -312,33 +324,40 @@ func recordLoginOK(database *db.DB, source string, accountID int64, checkedAt st
 	}
 }
 
-// recordLoginOKOrDropFiles is recordLoginOK for a login that saved its
-// sign-in files before it and has let go of the token lock since (Google,
-// Jira, Linear): on a refusal it deletes them as the purge does
-// (purge.DeleteSignInFiles), since they may have landed after the purge's
-// own delete — but only while ours reports the token file still holds what
-// this login wrote (compare-and-delete, under the Jira/Linear token lock;
-// Google has none), so a refused login never deletes another login's
-// files. ours treats a missing or unreadable file as not this login's.
-func recordLoginOKOrDropFiles(ctx context.Context, workspaceDir string, database *db.DB, source string, accountID int64, checkedAt string, ours func() bool) error {
-	err := recordLoginOK(database, source, accountID, checkedAt)
-	if !errors.Is(err, errLoginDuringPurge) {
+// lockedLogin is a Jira or Linear login's one token-lock hold: the purge
+// check since checkedAt, save (the sign-in files and any row writes that
+// belong with them), the conditional ok, and on a refusal drop (deleting
+// what save wrote), all under lock. Network calls belong before it.
+func lockedLogin(ctx context.Context, lock func(context.Context) (func(), error), database *db.DB, source string, accountID int64, checkedAt string, save, drop func() error) error {
+	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	unlock, err := lock(lockCtx)
+	if err != nil {
+		return fmt.Errorf("saving token: %w", err)
+	}
+	defer unlock()
+	if checkedAt, err = refuseLoginDuringPurgeSince(database, source, accountID, checkedAt); err != nil {
 		return err
 	}
-	keep := func() bool { return !ours() }
-	if delErr := purge.DeleteSignInFiles(ctx, workspaceDir, source, accountID, keep); delErr != nil {
-		err = errors.Join(err, delErr)
+	if err := save(); err != nil {
+		return err
+	}
+	err = recordLoginOK(database, source, accountID, checkedAt)
+	if errors.Is(err, errLoginDuringPurge) {
+		if dropErr := drop(); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("removing the sign-in files of %s account %d: %w", source, accountID, dropErr))
+		}
 	}
 	return err
 }
 
-// refuseSlackConnectDuringPurge is refuseLoginDuringPurge for a Slack
+// refuseSlackConnectDuringPurge is refuseLoginDuringPurgeSince for a Slack
 // connect flow (the pane's PKCE connect and the company chain, #2508): its
 // refusal names the workspace and the wait, since the connect re-binds the
 // team's row whatever its status and waiting is the way out. The CLI login
 // paths keep refuseLoginDuringPurge's pointer to `accounts purges` (PURGE-02).
-func refuseSlackConnectDuringPurge(database *db.DB, accountID int64) (checkedAt string, err error) {
-	checkedAt, err = refuseLoginDuringPurge(database, "slack", accountID)
+func refuseSlackConnectDuringPurge(database *db.DB, accountID int64, since string) (checkedAt string, err error) {
+	checkedAt, err = refuseLoginDuringPurgeSince(database, "slack", accountID, since)
 	if !errors.Is(err, errLoginDuringPurge) {
 		return checkedAt, err
 	}

@@ -257,8 +257,16 @@ func saveLinearTokenLocked(ctx context.Context, workspaceDir string, accountID i
 		return fmt.Errorf("saving token: %w", err)
 	}
 	defer unlock()
+	return saveLinearToken(workspaceDir, accountID, token, client, tieRow)
+}
+
+// saveLinearToken is saveLinearTokenLocked's work; the caller holds the
+// account's token lock.
+func saveLinearToken(workspaceDir string, accountID int64, token *linear.Token, client *oauthclient.Client, tieRow func() error) error {
+	store := linear.NewTokenStore(workspaceDir, accountID)
 	clients := oauthclient.NewStore(workspaceDir, linearClientVendor, accountID)
 	prev, hadPrev, prevErr := clients.Load()
+	var err error
 	if client != nil {
 		err = clients.Save(*client)
 	} else {
@@ -395,14 +403,16 @@ func sameWorkspaceAccount(accounts []db.LinearAccount, newID int64, orgID string
 	return db.LinearAccount{}, false
 }
 
-// linearTokenIs reports whether account id's token file still holds token
-// (a missing or unreadable file does not): a refused login drops only the
-// files it wrote (#2521).
-func linearTokenIs(workspaceDir string, id int64, token *linear.Token) func() bool {
-	return func() bool {
-		t, err := linear.NewTokenStore(workspaceDir, id).Load()
-		return err == nil && t != nil && t.AccessToken == token.AccessToken
+// lockedLinearLogin is a Linear re-login's one token-lock hold (lockedLogin): the
+// purge check since checkedAt, the client file and token (and tieRow, when
+// set), the conditional ok; a refusal deletes both files.
+func lockedLinearLogin(ctx context.Context, workspaceDir string, database *db.DB, id int64, checkedAt string, token *linear.Token, client *oauthclient.Client, tieRow func() error) error {
+	store := linear.NewTokenStore(workspaceDir, id)
+	save := func() error { return saveLinearToken(workspaceDir, id, token, client, tieRow) }
+	drop := func() error {
+		return errors.Join(store.Delete(), oauthclient.NewStore(workspaceDir, linearClientVendor, id).Delete())
 	}
+	return lockedLogin(ctx, store.Lock, database, "linear", id, checkedAt, save, drop)
 }
 
 // reviveLinearAccount moves a fresh sign-in onto the existing account a of
@@ -415,11 +425,7 @@ func reviveLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 		return err
 	}
 	tieRow := func() error { return database.SetAccountCompany("linear", a.ID, tie.slug) }
-	if err := saveLinearTokenLocked(ctx, cfg.WorkspaceDir(), a.ID, token, tie.client, tieRow); err != nil {
-		return err
-	}
-	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", a.ID, checkedAt,
-		linearTokenIs(cfg.WorkspaceDir(), a.ID, token)); err != nil {
+	if err := lockedLinearLogin(ctx, cfg.WorkspaceDir(), database, a.ID, checkedAt, token, tie.client, tieRow); err != nil {
 		return err
 	}
 	if err := database.SetLinearAccountEnabled(a.ID, true); err != nil {
@@ -602,7 +608,7 @@ func relinkLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 	if err != nil {
 		return err
 	}
-	if err := saveLinearTokenLocked(ctx, cfg.WorkspaceDir(), account.ID, token, client, nil); err != nil {
+	if err := lockedLinearLogin(ctx, cfg.WorkspaceDir(), database, account.ID, checkedAt, token, client, nil); err != nil {
 		return err
 	}
 	// A renamed workspace (name or URL key) is picked up on every re-login.
@@ -610,10 +616,6 @@ func relinkLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 		return err
 	}
 	if err := database.SetLinearAccountOwner(account.ID, viewer.UserID, viewer.Email, viewer.Name); err != nil {
-		return err
-	}
-	if err := recordLoginOKOrDropFiles(ctx, cfg.WorkspaceDir(), database, "linear", account.ID, checkedAt,
-		linearTokenIs(cfg.WorkspaceDir(), account.ID, token)); err != nil {
 		return err
 	}
 	if err := enableLinearPhase(); err != nil {

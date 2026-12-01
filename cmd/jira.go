@@ -569,49 +569,58 @@ func rollbackNewJiraAccount(cfg *config.Config, database *db.DB, accountID int64
 // jiraConnectOwner is recordJiraOwner; a var so connect tests make no /myself call.
 var jiraConnectOwner = recordJiraOwner
 
+// grantMyself answers /myself with a grant's access token in memory: a
+// connect asks before its locked write and never through the token store,
+// whose client could refresh and save a token first (#2521).
+type grantMyself struct{ accessToken, cloudID string }
+
+func (g grantMyself) GetMyself(ctx context.Context) (jira.Myself, error) {
+	return jiraFetchMyself(ctx, g.accessToken, g.cloudID)
+}
+
 // connectJiraAccount finishes an OAuth flow for accountID on the chosen
-// site: records the site on the row, saves the token to the account's
-// store, and marks the account ok. On any failure for a newly created row
+// site: records the connecting person (/myself from the grant in memory,
+// best effort), then in one token-lock hold (lockedLogin) records the site
+// on the row, saves the client record and the token, and marks the account
+// ok — a purge since since, the caller's first purge check ("" for none),
+// refuses it and the saved files go. On any failure for a newly created row
 // the account is rolled back (rollbackNewJiraAccount).
-func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, jiraCfg jira.JiraOAuthConfig, recordClient bool, token *jira.OAuthToken, site jira.CloudResource, isNewRow bool) (jira.CloudResource, error) {
+func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, jiraCfg jira.JiraOAuthConfig, recordClient bool, token *jira.OAuthToken, site jira.CloudResource, isNewRow bool, since string) (jira.CloudResource, error) {
 	rollback := func() {
 		if isNewRow {
 			rollbackNewJiraAccount(cfg, database, accountID)
 		}
 	}
 
-	checkedAt, err := refuseLoginDuringPurge(database, "jira", accountID)
+	checkedAt, err := refuseLoginDuringPurgeSince(database, "jira", accountID, since)
 	if err != nil {
-		rollback()
-		return jira.CloudResource{}, err
-	}
-	if err := database.UpdateJiraAccountConnection(accountID, site.ID, site.URL, site.Name); err != nil {
-		rollback()
-		return jira.CloudResource{}, fmt.Errorf("recording site: %w", err)
-	}
-	store := jira.NewTokenStore(cfg.WorkspaceDir(), accountID)
-	// Under the token lock, so a daemon refresh of the previous grant that is
-	// in flight cannot write it back over this new one. A tied account's
-	// client record (recordClient) changes in the same critical section: a
-	// refresh never pairs one grant with the other grant's client.
-	var beforeSave func() (func(), error)
-	if recordClient {
-		beforeSave = func() (func(), error) { return replaceJiraAccountClient(cfg.WorkspaceDir(), accountID, jiraCfg) }
-	}
-	if err := saveJiraTokenLocked(cmd.Context(), store, token, beforeSave); err != nil {
 		rollback()
 		return jira.CloudResource{}, err
 	}
 	// Best effort: a /myself failure (e.g. a scope or a flaky network) must
 	// never fail the connect itself — recordJiraOwner warns and the identity
 	// is retried on the next daemon start (wireJiraSyncers' lazy fill).
-	client := jira.NewClient(site.ID, jiraCfg, store)
-	jiraConnectOwner(cmd.Context(), cmd.ErrOrStderr(), database, accountID, client)
-	if err := recordLoginOKOrDropFiles(cmd.Context(), cfg.WorkspaceDir(), database, "jira", accountID, checkedAt,
-		func() bool {
-			t, err := store.Load()
-			return err == nil && t != nil && t.AccessToken == token.AccessToken
-		}); err != nil {
+	jiraConnectOwner(cmd.Context(), cmd.ErrOrStderr(), database, accountID, grantMyself{token.AccessToken, site.ID})
+	store := jira.NewTokenStore(cfg.WorkspaceDir(), accountID)
+	// Under the token lock, so a daemon refresh of the previous grant that is
+	// in flight cannot write it back over this new one. A tied account's
+	// client record (recordClient) changes in the same critical section: a
+	// refresh never pairs one grant with the other grant's client.
+	save := func() error {
+		if err := database.UpdateJiraAccountConnection(accountID, site.ID, site.URL, site.Name); err != nil {
+			return fmt.Errorf("recording site: %w", err)
+		}
+		var beforeSave func() (func(), error)
+		if recordClient {
+			beforeSave = func() (func(), error) { return replaceJiraAccountClient(cfg.WorkspaceDir(), accountID, jiraCfg) }
+		}
+		return saveJiraToken(store, token, beforeSave)
+	}
+	drop := func() error {
+		return errors.Join(store.Delete(), oauthclient.NewStore(cfg.WorkspaceDir(), jiraClientVendor, accountID).Delete())
+	}
+	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", accountID, checkedAt, save, drop); err != nil {
+		rollback()
 		return jira.CloudResource{}, err
 	}
 	return site, nil
@@ -902,7 +911,7 @@ func addJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB, tar
 	if err != nil {
 		return fmt.Errorf("creating jira account: %w", err)
 	}
-	site, err := connectJiraAccount(cmd, cfg, database, accountID, target.OAuth, target.Slug != "", token, chosen, true)
+	site, err := connectJiraAccount(cmd, cfg, database, accountID, target.OAuth, target.Slug != "", token, chosen, true, "")
 	if err != nil {
 		return err
 	}
@@ -1062,7 +1071,7 @@ func runJiraLogin(cmd *cobra.Command, _ []string) error {
 		}
 		return err
 	}
-	site, err := connectJiraAccount(cmd, cfg, database, accountID, jiraCfg, account.CompanySlug != "", token, chosen, isNewRow)
+	site, err := connectJiraAccount(cmd, cfg, database, accountID, jiraCfg, account.CompanySlug != "", token, chosen, isNewRow, "")
 	if err != nil {
 		return err
 	}
@@ -2350,19 +2359,13 @@ func ownerJiraFeaturesRole(database *db.DB, fallback string) string {
 	return fallback
 }
 
-// saveJiraTokenLocked saves a freshly consented token under the account's
-// cross-process token lock (jira.TokenStore.Lock). beforeSave, when set,
-// runs in the same critical section; its undo runs if the token save fails.
-func saveJiraTokenLocked(ctx context.Context, store *jira.TokenStore, token *jira.OAuthToken, beforeSave func() (undo func(), err error)) error {
-	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	unlock, err := store.Lock(lockCtx)
-	if err != nil {
-		return fmt.Errorf("saving token: %w", err)
-	}
-	defer unlock()
+// saveJiraToken saves token to store, with beforeSave (when not nil) run
+// first — the tied account's client record — and undone when the save
+// fails. The caller holds the token lock.
+func saveJiraToken(store *jira.TokenStore, token *jira.OAuthToken, beforeSave func() (undo func(), err error)) error {
 	undo := func() {}
 	if beforeSave != nil {
+		var err error
 		if undo, err = beforeSave(); err != nil {
 			return fmt.Errorf("saving the account's Atlassian client: %w", err)
 		}

@@ -331,7 +331,7 @@ func TestCompanyJiraAccountRow_MatchesOAuthRowOnSite(t *testing.T) {
 	}
 	require.NoError(t, database.SetJiraAccountRemoved(3))
 
-	id, err := companyJiraGrantRow(t.TempDir(), database, "557058:aaaa", "cloud-acme", &jira.OAuthToken{}, io.Discard)
+	id, _, err := companyJiraGrantRow(t.TempDir(), database, "557058:aaaa", "cloud-acme", &jira.OAuthToken{}, io.Discard)
 	require.NoError(t, err)
 	assert.Zero(t, id, "a new row")
 }

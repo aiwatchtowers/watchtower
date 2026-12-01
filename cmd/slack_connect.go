@@ -175,9 +175,10 @@ func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db
 	if err != nil {
 		return 0, "", err
 	}
+	var since string // this login's first purge check of the row
 	if id != 0 {
 		// Early, before the network; checked again under the lock.
-		if _, err := refuseSlackConnectDuringPurge(database, id); err != nil {
+		if since, err = refuseSlackConnectDuringPurge(database, id, ""); err != nil {
 			return 0, "", err
 		}
 	}
@@ -198,11 +199,11 @@ func writeConnectedAccount(ctx context.Context, cfg *config.Config, database *db
 			return writeNewSlackAccount(ctx, cfg, database, identity, g, t.CompanySlug, warn)
 		}
 		// Early for the hidden row too; checked again under the lock.
-		if _, err := refuseSlackConnectDuringPurge(database, id); err != nil {
+		if since, err = refuseSlackConnectDuringPurge(database, id, ""); err != nil {
 			return 0, "", err
 		}
 	}
-	reboundFrom, err = writeSlackGrant(ctx, cfg, database, id, identity, g, t.CompanySlug, warn)
+	reboundFrom, err = writeSlackGrant(ctx, cfg, database, id, identity, g, t.CompanySlug, since, warn)
 	if err != nil {
 		return 0, "", err
 	}
@@ -321,8 +322,9 @@ func writeNewSlackAccount(ctx context.Context, cfg *config.Config, database *db.
 // writeSlackGrant checks the grant's identity against existing account id
 // and, when it may be stored, writes the token file and then the row under
 // the account's token lock; a slug other than "" then ties the row to that
-// company.
-func writeSlackGrant(ctx context.Context, cfg *config.Config, database *db.DB, id int64, identity slackIdentity, g slackconnect.Grant, slug string, warn io.Writer) (string, error) {
+// company. since is the caller's first purge check of the row: the check
+// under the lock and the ok hold every purge since then against this login.
+func writeSlackGrant(ctx context.Context, cfg *config.Config, database *db.DB, id int64, identity slackIdentity, g slackconnect.Grant, slug, since string, warn io.Writer) (string, error) {
 	moved, err := checkSlackLoginTeam(database, id, identity, false)
 	if err != nil {
 		return "", err
@@ -339,9 +341,9 @@ func writeSlackGrant(ctx context.Context, cfg *config.Config, database *db.DB, i
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
 	var reboundFrom string
 	err = withSlackTokenLock(ctx, store, func() error {
-		// Right before the first write: a purge that started while the grant
-		// was checked would delete what this writes (PURGE-02).
-		checkedAt, err := refuseSlackConnectDuringPurge(database, id)
+		// Right before the first write: a purge that started since this
+		// login's first check would delete what this writes (PURGE-02).
+		checkedAt, err := refuseSlackConnectDuringPurge(database, id, since)
 		if err != nil {
 			return err
 		}

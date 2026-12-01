@@ -99,12 +99,33 @@ func (db *DB) LoginPurgeCheck(source string, accountID int64, since string) (ref
 // running purge stays possible (FinishAccountPurge keeps an account whose
 // access came back). A missing row is an error.
 func (db *DB) SetAccountLoginOK(source string, id int64, checkedAt string) error {
+	return db.setLoginOK(source, id, checkedAt, "")
+}
+
+// SetGoogleAccountLoginOK is SetAccountLoginOK for a Google login that also
+// records its connection — the address and the granted services, as
+// UpdateGoogleAccountConnection does — in the same statement: a refused
+// login writes none of it, a written one all of it (#2521). The automatic
+// label is filled after, best effort.
+func (db *DB) SetGoogleAccountLoginOK(id int64, checkedAt, email string, calendarEnabled, gmailEnabled bool) error {
+	if err := db.setLoginOK("google", id, checkedAt, `, email = ?6, calendar_enabled = ?7, gmail_enabled = ?8`,
+		email, calendarEnabled, gmailEnabled); err != nil {
+		return err
+	}
+	db.fillAccountLabelBestEffort("google_accounts", id, MailAccountLabel(email, ""))
+	return nil
+}
+
+// setLoginOK is SetAccountLoginOK with extraSet, a constant SQL fragment
+// appended to the SET list whose parameters (?6 on) are extraArgs.
+func (db *DB) setLoginOK(source string, id int64, checkedAt, extraSet string, extraArgs ...any) error {
 	table, err := accountTable(source)
 	if err != nil {
 		return err
 	}
-	res, err := db.Exec(`UPDATE `+table+` SET `+authStateSetSQL+authStateExtraSet[source]+authStateWhereSQL+`
-		AND NOT EXISTS (`+loginPurgeBlocksSQL+`)`, "ok", "", id, source, checkedAt)
+	args := append([]any{"ok", "", id, source, checkedAt}, extraArgs...)
+	res, err := db.Exec(`UPDATE `+table+` SET `+authStateSetSQL+authStateExtraSet[source]+extraSet+authStateWhereSQL+`
+		AND NOT EXISTS (`+loginPurgeBlocksSQL+`)`, args...)
 	if err != nil {
 		return fmt.Errorf("setting %s account %d ok: %w", source, id, err)
 	}

@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/gmail"
 	"watchtower/internal/oauthpage"
 	"watchtower/internal/policy"
+	"watchtower/internal/purge"
 
 	"github.com/spf13/cobra"
 )
@@ -284,6 +285,11 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 		return err
 	}
 	if accountID, err = googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, accountID, cmd.ErrOrStderr()); err != nil {
+		// A stopped command (SIGTERM) is the cancelled result line; a
+		// database error stays the command's.
+		if asJSON && cmd.Context().Err() != nil {
+			return writeCompanyResult(cmd, classifySignInError(cmd.Context(), err), nil)
+		}
 		return err
 	}
 	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, "")
@@ -969,23 +975,27 @@ type googleConnectResult struct {
 // owner turned off in Settings comes back on (owner decision 2026-10-14).
 // The account is connected once the row is written, so a failed switch write
 // is a warning, not a failed connect (the Calendar tab offers Turn On
-// Calendar Sync). checkedAt is the login's first purge check ("" for a new
-// row): a purge running or started since refuses the ok with
-// errLoginDuringPurge before the connection is written — the row stays as
-// the purge left it — and drops the token files while they still hold token
-// (#2521).
+// Calendar Sync). The connection and the ok are one conditional statement
+// (db.SetGoogleAccountLoginOK; checkedAt is the login's first purge check,
+// "" for a new row): a purge running or started since refuses it with
+// errLoginDuringPurge, writing nothing, and the token files go while they
+// still hold token — Google has no token lock, so the compare guards a
+// newer login's files (#2521).
 func recordGoogleConnection(out, errOut io.Writer, configPath string, cfg *config.Config, database *db.DB, accountID int64, token *calendar.OAuthToken, checkedAt string, r googleConnectResult) error {
 	// A login always clears a Re-login mark; a check relies on it to clear
 	// its own Replace mark.
-	ours := func() bool {
-		t, err := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), accountID).Load()
-		return err == nil && t != nil && token != nil && t.AccessToken == token.AccessToken
+	err := loginOKError("google", accountID, database.SetGoogleAccountLoginOK(accountID, checkedAt, r.email, r.calEnabled, r.gmEnabled))
+	if errors.Is(err, errLoginDuringPurge) {
+		notOurs := func() bool {
+			t, lerr := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), accountID).Load()
+			return lerr != nil || t == nil || token == nil || t.AccessToken != token.AccessToken
+		}
+		if delErr := purge.DeleteSignInFiles(context.Background(), cfg.WorkspaceDir(), "google", accountID, notOurs); delErr != nil {
+			err = errors.Join(err, delErr)
+		}
 	}
-	if err := recordLoginOKOrDropFiles(context.Background(), cfg.WorkspaceDir(), database, "google", accountID, checkedAt, ours); err != nil {
+	if err != nil {
 		return err
-	}
-	if err := database.UpdateGoogleAccountConnection(accountID, r.email, r.calEnabled, r.gmEnabled); err != nil {
-		return fmt.Errorf("recording connection: %w", err)
 	}
 
 	printGoogleConnectionResult(out, r.wantCalendar, r.wantGmail, r.calEnabled, r.gmEnabled, accountID)

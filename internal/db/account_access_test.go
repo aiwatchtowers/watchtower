@@ -374,3 +374,35 @@ func TestLoginPurgeCheck_ClockAndRunning(t *testing.T) {
 		t.Fatalf("LoginPurgeCheck after the start = %v %v, want running", running, err)
 	}
 }
+
+// A Google login's ok and its connection are one statement: refused, none
+// of it is written; written, all of it (#2521).
+func TestSetGoogleAccountLoginOK_OneStatement(t *testing.T) {
+	d := OpenTestDB(t)
+	mustExecAll(t, d, `INSERT INTO google_accounts (id, email, status, gmail_enabled, calendar_enabled) VALUES (1, '', 'purged', 0, 0)`)
+	id := scheduleRevokedPurge(t, d, "google")
+	mustExecAll(t, d, `UPDATE account_purges SET state = 'running', started_at = '2026-06-01T00:00:00Z' WHERE id = `+itoa(id))
+
+	err := d.SetGoogleAccountLoginOK(1, "", "a@example.com", true, true)
+	if !errors.Is(err, ErrLoginDuringPurge) {
+		t.Fatalf("SetGoogleAccountLoginOK = %v, want ErrLoginDuringPurge", err)
+	}
+	a, err := d.GetGoogleAccount(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != "purged" || a.Email != "" || a.GmailEnabled || a.CalendarEnabled {
+		t.Fatalf("refused write changed the row: %+v", a)
+	}
+
+	mustExecAll(t, d, `UPDATE account_purges SET state = 'done' WHERE id = `+itoa(id))
+	if err := d.SetGoogleAccountLoginOK(1, "2026-06-02T00:00:00Z", "a@example.com", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if a, err = d.GetGoogleAccount(1); err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != "ok" || a.Email != "a@example.com" || !a.CalendarEnabled || a.GmailEnabled {
+		t.Fatalf("row = %+v, want ok with the connection", a)
+	}
+}
