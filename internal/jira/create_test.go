@@ -147,7 +147,7 @@ func TestCreateIssue_RetriesWithFullBodyAfterRefresh(t *testing.T) {
 func TestGetIssue_FetchesByKey(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/rest/api/3/issue/ABC-7", r.URL.Path)
-		assert.Contains(t, r.URL.Query().Get("fields"), "summary")
+		assert.Equal(t, syncSearchFields, r.URL.Query().Get("fields"))
 		_, _ = w.Write([]byte(`{"id":"10001","key":"ABC-7","fields":{"summary":"Fix login","issuetype":{"name":"Task"},"status":{"name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"created":"2026-09-04T10:00:00.000+0000","updated":"2026-09-04T10:00:00.000+0000"}}`))
 	}))
 	defer srv.Close()
@@ -155,6 +155,22 @@ func TestGetIssue_FetchesByKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Fix login", issue.Fields.Summary)
 	assert.Equal(t, "Task", issue.Fields.IssueType.Name)
+}
+
+// GetIssue asks for the issue sync's field set, so the write tools' mirror
+// refresh stores a raw_json that keeps the customfield_* members (the
+// Personal Data Reporting lookup finds picker-only people there).
+func TestGetIssue_RequestsTheSyncFieldSetAndKeepsCustomFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "*navigable,-comment,-worklog,-attachment", r.URL.Query().Get("fields"))
+		_, _ = w.Write([]byte(`{"id":"10001","key":"ABC-7","fields":{"summary":"Fix login","customfield_400":{"accountId":"acme-qa","displayName":"Quinn"}}}`))
+	}))
+	defer srv.Close()
+	issue, err := makeTestClient(t, srv.URL).GetIssue(context.Background(), "ABC-7")
+	require.NoError(t, err)
+	raw, err := json.Marshal(issue)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"customfield_400":{"accountId":"acme-qa","displayName":"Quinn"}`)
 }
 
 func TestADFDocument_ParagraphsAndText(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -46,6 +47,10 @@ type Syncer struct {
 	OnProgress       func(SyncProgress) // optional progress callback
 	firstSyncFrom    time.Time          // set by Sync when it was the account's first; see FirstSyncFrom
 	reached          bool               // set by Sync when a project's issue search succeeded; see ReachedSource
+	// storedFieldNames is jira_custom_fields' id → name, the names convertIssue
+	// falls back to when a page carries none for a field. loadFieldNames
+	// refreshes it before each issue search, off the reader goroutine.
+	storedFieldNames map[string]string
 
 	deletionsDueAt map[string]time.Time            // project key → earliest next CheckDeletedIssues; in memory per daemon run
 	deletionsKept  map[string]map[string]time.Time // project key → missing keys Jira still returned → when last confirmed
@@ -221,6 +226,16 @@ func (s *Syncer) sync(ctx context.Context) (int, error) {
 	if err := s.syncHistory(ctx); err != nil {
 		s.logger.Printf("history sync aborted: %v", err)
 		return total, err
+	}
+
+	// The one-time field refetch (refetch.go) runs after the normal pass, so
+	// it never delays it; only a lost account fails the sync.
+	if err := s.refetchFields(ctx); err != nil {
+		if accountLost(err) {
+			s.logger.Printf("account lost (grant revoked or client rejected) during field refetch, aborting sync: %s", refetchLogText(err))
+			return total, err
+		}
+		s.logger.Printf("field refetch stopped for this pass (resumes from its cursor): %s", refetchLogText(err))
 	}
 
 	// Check if board configs changed since last analysis and optionally auto-refresh.
@@ -528,6 +543,7 @@ func (s *Syncer) InitialLoad(ctx context.Context) (int, error) {
 type fetchedPage struct {
 	issues []Issue
 	isLast bool
+	names  map[string]string // the page's field id → name (expand=names)
 }
 
 // syncWithJQL fetches issues matching the JQL and upserts them into the database.
@@ -549,19 +565,25 @@ func (s *Syncer) syncWithJQL(ctx context.Context, jql string, boardID int) (int,
 	pageCh := make(chan fetchedPage, 2) // buffer 2 pages ahead
 	fetchErr := make(chan error, 1)
 
-	// Request the board's mapped custom fields too (convertIssue reads them).
-	// Read once per pass, so a map written since the last pass (board analysis,
-	// `jira boards map`) takes effect, and before the reader starts: DB access
-	// stays off the reader goroutine. A failed read fails the board rather than
-	// syncing it without the fields, which would overwrite stored story points
-	// and custom field values with empty ones.
+	// The board's field map gives roles (story points, planned end) and
+	// jira_custom_fields gives the names a page without a names map falls
+	// back to. Both are read once per pass, so a map written since the last
+	// pass (board analysis, `jira boards map`) takes effect, and before the
+	// reader starts: DB access stays off the reader goroutine. A failed read
+	// fails the board rather than syncing it without them, which would
+	// overwrite stored story points or rename stored custom field keys.
 	fieldMap, err := s.db.GetJiraBoardFieldMap(s.accountID, boardID)
 	if err != nil {
 		return 0, nil, fmt.Errorf("loading field map for board %d: %w", boardID, err)
 	}
-	extraFields := make([]string, 0, len(fieldMap))
+	if err := s.loadFieldNames(); err != nil {
+		return 0, nil, err
+	}
+	// *navigable may leave out a non-navigable field the board maps to a
+	// role, so the mapped ids are requested by name as well.
+	mappedFields := make([]string, 0, len(fieldMap))
 	for _, fm := range fieldMap {
-		extraFields = append(extraFields, fm.FieldID)
+		mappedFields = append(mappedFields, fm.FieldID)
 	}
 
 	// Reader: fetch pages from Jira API using cursor-based pagination (no DB access).
@@ -569,14 +591,14 @@ func (s *Syncer) syncWithJQL(ctx context.Context, jql string, boardID int) (int,
 		defer close(pageCh)
 		nextToken := ""
 		for {
-			result, err := s.client.searchIssues(ctx, jql, maxResults, nextToken, extraFields)
+			result, err := s.client.searchIssues(ctx, jql, maxResults, nextToken, mappedFields...)
 			if err != nil {
 				fetchErr <- fmt.Errorf("searching issues: %w", err)
 				return
 			}
 
 			if len(result.Issues) > 0 {
-				pageCh <- fetchedPage{issues: result.Issues, isLast: result.IsLast}
+				pageCh <- fetchedPage{issues: result.Issues, isLast: result.IsLast, names: result.Names}
 			}
 
 			if result.IsLast || len(result.Issues) == 0 || result.NextPageToken == "" {
@@ -591,7 +613,7 @@ func (s *Syncer) syncWithJQL(ctx context.Context, jql string, boardID int) (int,
 	var changedKeys []string
 	var writeErr error // the first failed batch write
 	for page := range pageCh {
-		dbIssues, dbLinks := s.prepareIssueBatch(ctx, page.issues, boardID, fieldMap)
+		dbIssues, dbLinks := s.prepareIssueBatch(ctx, page.issues, boardID, fieldMap, page.names)
 
 		if err := s.db.UpsertJiraIssueBatch(dbIssues, dbLinks); err != nil {
 			// A lost batch is a project failure: returning it (below) keeps
@@ -698,13 +720,43 @@ func (s *Syncer) syncComments(ctx context.Context, changedKeys []string) error {
 	return storeErr
 }
 
+// issueFieldNames is the page's names map with the issue's own (a response
+// that returns expand=names per issue) laid over it.
+func issueFieldNames(page, issue map[string]string) map[string]string {
+	if len(issue) == 0 {
+		return page
+	}
+	if len(page) == 0 {
+		return issue
+	}
+	merged := maps.Clone(page)
+	maps.Copy(merged, issue)
+	return merged
+}
+
+// loadFieldNames reads the account's stored custom field names into
+// storedFieldNames (convertIssue's fallback when a page has no names map).
+func (s *Syncer) loadFieldNames() error {
+	fields, err := s.db.GetJiraCustomFields(s.accountID)
+	if err != nil {
+		return fmt.Errorf("loading custom field names: %w", err)
+	}
+	names := make(map[string]string, len(fields))
+	for _, f := range fields {
+		names[f.ID] = f.Name
+	}
+	s.storedFieldNames = names
+	return nil
+}
+
 // prepareIssueBatch converts API issues to DB records without writing to the database.
-func (s *Syncer) prepareIssueBatch(ctx context.Context, issues []Issue, boardID int, fieldMap []db.JiraBoardFieldMap) ([]db.JiraIssue, []db.JiraIssueLink) {
+// names maps custom field ids to their names (see convertIssue).
+func (s *Syncer) prepareIssueBatch(ctx context.Context, issues []Issue, boardID int, fieldMap []db.JiraBoardFieldMap, names map[string]string) ([]db.JiraIssue, []db.JiraIssueLink) {
 	dbIssues := make([]db.JiraIssue, 0, len(issues))
 	var dbLinks []db.JiraIssueLink
 
 	for _, issue := range issues {
-		dbIssue, links := s.convertIssue(ctx, issue, boardID, fieldMap)
+		dbIssue, links := s.convertIssue(ctx, issue, boardID, fieldMap, names)
 		dbIssues = append(dbIssues, dbIssue)
 		dbLinks = append(dbLinks, links...)
 	}
@@ -712,9 +764,12 @@ func (s *Syncer) prepareIssueBatch(ctx context.Context, issues []Issue, boardID 
 }
 
 // convertIssue converts a Jira API issue to DB records without writing to the
-// database. fieldMap is the board's custom field mapping; its fields' values
-// come from issue.CustomFields.
-func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fieldMap []db.JiraBoardFieldMap) (db.JiraIssue, []db.JiraIssueLink) {
+// database. Every non-empty value in issue.CustomFields lands in
+// custom_fields_json under its name from issue.Names or names (the page's
+// expand=names map), else storedFieldNames, else its id (buildCustomFields); fieldMap,
+// the board's custom field mapping, adds the roles on top: story_points fills
+// its column, planned_end an empty due date.
+func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fieldMap []db.JiraBoardFieldMap, names map[string]string) (db.JiraIssue, []db.JiraIssueLink) {
 	f := issue.Fields
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -800,15 +855,11 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 
 	rawJSON, _ := json.Marshal(issue)
 
-	// Extract the board's mapped custom field values.
+	// Roles from the board's field map.
 	var storyPoints *float64
-	customFieldsMap := make(map[string]any)
-	pickerPeople := make(map[string][]db.CustomFieldPerson)
-	nonPickerRoles := make(map[string]bool)
-
 	for _, fm := range fieldMap {
 		rawVal, ok := issue.CustomFields[fm.FieldID]
-		if !ok || string(rawVal) == "null" || fm.Role == db.CustomFieldPeopleKey {
+		if !ok || string(rawVal) == "null" {
 			continue
 		}
 
@@ -832,43 +883,10 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 					}
 				}
 			}
-		default:
-			// For other roles, extract a display value.
-			var val any
-			if err := json.Unmarshal(rawVal, &val); err == nil {
-				displayVal := extractDisplayValue(val)
-				if displayVal != "" {
-					customFieldsMap[fm.Role] = displayVal
-				}
-				// A user picker keeps its people's account ids too, so
-				// Personal Data Reporting can report and erase them. Fields
-				// sharing a role merge their people, and the role's display
-				// value is then the merged names (what the erase rebuilds).
-				// A role that also holds a non-picker value keeps no people
-				// (either order): the erase must never rewrite that text.
-				switch people := customFieldUsers(val); {
-				case len(people) > 0 && !nonPickerRoles[fm.Role]:
-					pickerPeople[fm.Role] = mergeCustomFieldPeople(pickerPeople[fm.Role], people)
-					if names := customFieldPeopleNames(pickerPeople[fm.Role]); names != "" {
-						customFieldsMap[fm.Role] = names
-					}
-				case len(people) == 0 && displayVal != "":
-					nonPickerRoles[fm.Role] = true
-					delete(pickerPeople, fm.Role)
-				}
-			}
 		}
-	}
-	if len(pickerPeople) > 0 {
-		customFieldsMap[db.CustomFieldPeopleKey] = pickerPeople
 	}
 
-	var customFieldsJSON string
-	if len(customFieldsMap) > 0 {
-		if b, err := json.Marshal(customFieldsMap); err == nil {
-			customFieldsJSON = string(b)
-		}
-	}
+	customFieldsJSON := s.customFieldsJSON(issue, names)
 
 	statusCatChanged := ""
 	if f.StatusCategoryChanged != nil {
@@ -938,6 +956,25 @@ func (s *Syncer) convertIssue(ctx context.Context, issue Issue, boardID int, fie
 	}
 
 	return dbIssue, links
+}
+
+// customFieldsJSON is issue's custom_fields_json: every custom field by name
+// (names, the issue's own, storedFieldNames, else the id), a user picker's
+// people under db.CustomFieldPeopleKey keyed like the field; "" when none.
+// convertIssue and the field refetch share it.
+func (s *Syncer) customFieldsJSON(issue Issue, names map[string]string) string {
+	customFieldsMap, pickerPeople := buildCustomFields(issue.CustomFields, issueFieldNames(names, issue.Names), s.storedFieldNames)
+	if len(pickerPeople) > 0 {
+		customFieldsMap[db.CustomFieldPeopleKey] = pickerPeople
+	}
+	if len(customFieldsMap) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(customFieldsMap)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // ensureUserMap creates a user map entry if it doesn't exist, and refreshes
@@ -1227,22 +1264,6 @@ func customFieldUsers(val any) []db.CustomFieldPerson {
 		}
 	}
 	return out
-}
-
-// mergeCustomFieldPeople appends add to list, skipping an account id
-// already listed.
-func mergeCustomFieldPeople(list, add []db.CustomFieldPerson) []db.CustomFieldPerson {
-	seen := make(map[string]bool, len(list))
-	for _, p := range list {
-		seen[p.ID] = true
-	}
-	for _, p := range add {
-		if !seen[p.ID] {
-			seen[p.ID] = true
-			list = append(list, p)
-		}
-	}
-	return list
 }
 
 // customFieldPeopleNames joins the non-empty names of people by ", ".

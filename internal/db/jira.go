@@ -625,13 +625,93 @@ func (db *DB) RecordJiraSyncError(accountID int64, projectKey, lastError, lastEr
 	return nil
 }
 
+// JiraFieldRefetchPending lists, by project key, the account's projects the
+// one-time field refetch (00213) has not finished, with their cursors. Only
+// projects of the account's selected boards are listed: a deselected board's
+// project stays pending and is walked again once the board is selected.
+func (db *DB) JiraFieldRefetchPending(accountID int64) ([]JiraFieldRefetch, error) {
+	rows, err := db.Query(`SELECT project_key, fields_refetch_after_id FROM jira_sync_state
+		WHERE account_id = ? AND fields_refetch_pending = 1
+		  AND project_key IN (SELECT project_key FROM jira_boards WHERE account_id = ? AND is_selected = 1)
+		ORDER BY project_key`, accountID, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("querying pending jira field refetches for account %d: %w", accountID, err)
+	}
+	defer rows.Close()
+	var out []JiraFieldRefetch
+	for rows.Next() {
+		var r JiraFieldRefetch
+		if err := rows.Scan(&r.ProjectKey, &r.AfterID); err != nil {
+			return nil, fmt.Errorf("scanning pending jira field refetch: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SetJiraFieldRefetchCursor stores the last issue id the field refetch of one
+// project rewrote, so the next pass resumes after it.
+func (db *DB) SetJiraFieldRefetchCursor(accountID int64, projectKey string, afterID int64) error {
+	if _, err := db.Exec(`UPDATE jira_sync_state SET fields_refetch_after_id = ? WHERE account_id = ? AND project_key = ?`,
+		afterID, accountID, projectKey); err != nil {
+		return fmt.Errorf("storing jira field refetch cursor %s: %w", projectKey, err)
+	}
+	return nil
+}
+
+// FinishJiraFieldRefetch clears one project's pending field refetch.
+func (db *DB) FinishJiraFieldRefetch(accountID int64, projectKey string) error {
+	if _, err := db.Exec(`UPDATE jira_sync_state SET fields_refetch_pending = 0 WHERE account_id = ? AND project_key = ?`,
+		accountID, projectKey); err != nil {
+		return fmt.Errorf("finishing jira field refetch %s: %w", projectKey, err)
+	}
+	return nil
+}
+
+// UpdateJiraIssueCustomFields rewrites custom_fields_json and raw_json of the
+// account's stored issues named in rows, in one transaction, and returns how
+// many rows it changed. It never inserts and touches no other column
+// (updated_at, synced_at, status and the rest stay), so the rewrite moves no
+// sync watermark and raises no automation event.
+func (db *DB) UpdateJiraIssueCustomFields(accountID int64, rows []JiraIssueFieldsUpdate) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	updated := 0
+	err := db.WithTx(func(tx *sql.Tx) error {
+		stmt, err := tx.Prepare(`UPDATE jira_issues SET custom_fields_json = ?, raw_json = ? WHERE account_id = ? AND key = ?`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, r := range rows {
+			res, err := stmt.Exec(r.CustomFieldsJSON, r.RawJSON, accountID, r.Key)
+			if err != nil {
+				return fmt.Errorf("issue %s: %w", r.Key, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("issue %s: %w", r.Key, err)
+			}
+			updated += int(n)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("updating jira issue custom fields: %w", err)
+	}
+	return updated, nil
+}
+
 // GetJiraSyncState returns the sync state for a Jira project on one account.
 func (db *DB) GetJiraSyncState(accountID int64, projectKey string) (*JiraSyncState, error) {
-	row := db.QueryRow(`SELECT account_id, project_key, last_synced_at, issues_synced, last_error, last_error_at
+	row := db.QueryRow(`SELECT account_id, project_key, last_synced_at, issues_synced, last_error, last_error_at,
+		fields_refetch_after_id, fields_refetch_pending
 		FROM jira_sync_state WHERE account_id = ? AND project_key = ?`, accountID, projectKey)
 
 	var s JiraSyncState
-	err := row.Scan(&s.AccountID, &s.ProjectKey, &s.LastSyncedAt, &s.IssuesSynced, &s.LastError, &s.LastErrorAt)
+	err := row.Scan(&s.AccountID, &s.ProjectKey, &s.LastSyncedAt, &s.IssuesSynced, &s.LastError, &s.LastErrorAt,
+		&s.FieldsRefetchAfterID, &s.FieldsRefetchPending)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -691,7 +771,8 @@ func (db *DB) OwnerActiveJiraProjects() ([]string, error) {
 
 // GetJiraSyncStates returns all Jira sync states across every account.
 func (db *DB) GetJiraSyncStates() ([]JiraSyncState, error) {
-	rows, err := db.Query(`SELECT account_id, project_key, last_synced_at, issues_synced, last_error, last_error_at FROM jira_sync_state ORDER BY account_id, project_key`)
+	rows, err := db.Query(`SELECT account_id, project_key, last_synced_at, issues_synced, last_error, last_error_at,
+		fields_refetch_after_id, fields_refetch_pending FROM jira_sync_state ORDER BY account_id, project_key`)
 	if err != nil {
 		return nil, fmt.Errorf("querying jira sync states: %w", err)
 	}
@@ -700,7 +781,8 @@ func (db *DB) GetJiraSyncStates() ([]JiraSyncState, error) {
 	var states []JiraSyncState
 	for rows.Next() {
 		var s JiraSyncState
-		if err := rows.Scan(&s.AccountID, &s.ProjectKey, &s.LastSyncedAt, &s.IssuesSynced, &s.LastError, &s.LastErrorAt); err != nil {
+		if err := rows.Scan(&s.AccountID, &s.ProjectKey, &s.LastSyncedAt, &s.IssuesSynced, &s.LastError, &s.LastErrorAt,
+			&s.FieldsRefetchAfterID, &s.FieldsRefetchPending); err != nil {
 			return nil, fmt.Errorf("scanning jira sync state: %w", err)
 		}
 		states = append(states, s)
