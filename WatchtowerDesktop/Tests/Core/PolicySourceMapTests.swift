@@ -19,6 +19,16 @@ struct PolicySourceMapTests {
         }
     }
 
+    @Test("every company vendor maps to Go's companyVendorPolicySource")
+    func everyCompanyVendorMaps() {
+        let want: [CompanyVendor: String] = [
+            .slack: "slack", .google: "google", .atlassian: "jira", .microsoft: "imap", .linear: "linear"
+        ]
+        for vendor in CompanyVendor.allCases {
+            #expect(PolicySourceMap.policySource(for: vendor) == want[vendor], "\(vendor)")
+        }
+    }
+
     @Test("allowed follows AllowedSources; no source is never blocked")
     func allowedFollowsPolicy() {
         let p = ManagedPolicy.normalize(["AllowedSources": ["slack"]])
