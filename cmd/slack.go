@@ -246,13 +246,18 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 	if err := database.SetSlackAccountAuthState(id, "ok", ""); err != nil {
 		fmt.Fprintf(warnOut, "warning: failed to record auth state: %v\n", err)
 	}
-	if grant.Scope != "" && !(&watchtowerslack.Token{Scope: grant.Scope}).HasScope(watchtowerslack.SendScope) {
-		// Signing in again will not change this: the Slack app (or the
-		// workspace admin) does not allow the send permission yet.
-		fmt.Fprintf(warnOut, "warning: Slack did not grant %s, so sending from the assistant will not work for this "+
+	warnSlackSendScope(grant.Scope, warnOut)
+	return nil
+}
+
+// warnSlackSendScope warns on warn when a grant's recorded scope lacks the
+// send scope. Signing in again will not change this: the Slack app (or the
+// workspace admin) does not allow the send permission yet.
+func warnSlackSendScope(scope string, warn io.Writer) {
+	if scope != "" && !(&watchtowerslack.Token{Scope: scope}).HasScope(watchtowerslack.SendScope) {
+		fmt.Fprintf(warn, "warning: Slack did not grant %s, so sending from the assistant will not work for this "+
 			"workspace; the Slack app's user scopes (or the workspace admin) must allow it first\n", watchtowerslack.SendScope)
 	}
-	return nil
 }
 
 // refuseSlackBuiltinSignIn is slackBuiltinSignInRefusal on account id: a
@@ -509,9 +514,12 @@ func runSlackAdd(cmd *cobra.Command, _ []string) error {
 // file, the row and `ok` plus the enable under that lock, every failure
 // returned. The id and kept data stay; the `ok` write stamps access_ok_at,
 // which cancels its scheduled purge on the next pass (PURGE-01, adding it
-// back). The row's company tie goes first: the build's app is not that
-// company's (a failure after it leaves an untied hidden row, which a company
-// connect ties again). label, when set, renames it. restored reports this
+// back). Then the row's company tie goes: the build's app is not that
+// company's (a crash between the two leaves a row tied to a company but
+// signed in through the build's app; Re-login then offers the company's
+// sign-in). Two sign-ins racing for the row are the same Slack user's: the
+// token lock orders their writes and the later one wins. label, when set,
+// renames it. restored reports this
 // case. Otherwise a new row is created as before (a visible row of the team
 // refuses it, refuseDuplicateSlackTeam; a hidden row of another user is left
 // alone).
@@ -548,17 +556,18 @@ func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, g
 	if err := refuseLoginDuringPurge(database, "slack", row); err != nil {
 		return 0, slackIdentity{}, false, err
 	}
-	if acct.CompanySlug != "" {
-		if err := database.SetAccountCompany("slack", row, ""); err != nil {
-			return 0, slackIdentity{}, false, err
-		}
-	}
 	g := slackconnect.Grant{AccessToken: grant.AccessToken, ExpiresIn: int64(grant.ExpiresIn), ClientID: clientID,
 		TeamID: identity.TeamID, TeamName: identity.TeamName, UserID: identity.UserID, Scope: grant.Scope}
 	if _, err := writeSlackGrant(ctx, cfg, database, row, identity, g, "", warn); err != nil {
 		return 0, slackIdentity{}, false, err
 	}
+	if acct.CompanySlug != "" {
+		if err := database.SetAccountCompany("slack", row, ""); err != nil {
+			return 0, slackIdentity{}, false, err
+		}
+	}
 	afterSlackConnect(database, identity.TeamID, warn)
+	warnSlackSendScope(grant.Scope, warn)
 	if label != "" {
 		if err := database.RenameAccount("slack_accounts", row, label); err != nil {
 			fmt.Fprintf(warn, "warning: %v\n", err)

@@ -100,8 +100,9 @@ func TestAddSlackAccount_RestoresPurgedRowOfCompanyApp(t *testing.T) {
 	hidden := hiddenSlackRow(t, database, "U0OWNER", "purged", "999.company")
 	require.NoError(t, database.SetAccountCompany("slack", hidden, "acme"))
 
+	var warn bytes.Buffer
 	id, _, restored, err := addSlackAccount(context.Background(), cfg, database,
-		&auth.OAuthResult{AccessToken: "xoxp-new"}, "111.222", "Work", &bytes.Buffer{})
+		&auth.OAuthResult{AccessToken: "xoxp-new", Scope: "channels:read"}, "111.222", "Work", &warn)
 	require.NoError(t, err)
 	assert.True(t, restored)
 	assert.Equal(t, hidden, id)
@@ -112,6 +113,7 @@ func TestAddSlackAccount_RestoresPurgedRowOfCompanyApp(t *testing.T) {
 	assert.Equal(t, "111.222", acct.ClientID)
 	assert.Equal(t, "Work", acct.Label, "--label renames the restored row")
 	assert.Empty(t, acct.CompanySlug, "the build's app is not the company's: the tie goes")
+	assert.Contains(t, warn.String(), "did not grant chat:write", "a restore warns about the send scope as an add does")
 }
 
 // A restore whose `ok` write fails is an error, never a restore: the row
