@@ -73,22 +73,27 @@ var (
 
 // includeStagePrefix names the staging folders includeInto makes at a
 // worktree's root (makeStage: the prefix and includeStageHex hex digits);
-// includeStageExcludeLine (in info/exclude, anchored to the root and
-// folders only) keeps a leftover one — a killed process — out of git
-// status, and the spare's repair treats one as disposable (isStageName).
+// includeStageExcludeLine (in info/exclude: anchored to the root, folders
+// only, exactly that name format — no wider than isStageName) keeps a
+// leftover one — a killed process — out of git status, and the spare's
+// repair treats one as disposable (isStageName).
 const (
-	includeStagePrefix      = ".watchtower-include-"
-	includeStageHex         = 16
-	includeStageExcludeLine = "/.watchtower-include-*/"
+	includeStagePrefix = ".watchtower-include-"
+	includeStageHex    = 16
 )
 
-// isStageName: name is exactly what makeStage generates.
+var includeStageExcludeLine = "/" + includeStagePrefix + strings.Repeat("[0-9a-f]", includeStageHex) + "/"
+
+// isStageName: name has the format makeStage generates — exactly what
+// includeStageExcludeLine matches. Upper-case hex is accepted too: with
+// core.ignoreCase (macOS) git's match ignores case, and the judge must
+// never call a folder git hides anything but disposable or work.
 func isStageName(name string) bool {
 	suffix, ok := strings.CutPrefix(name, includeStagePrefix)
 	if !ok || len(suffix) != includeStageHex {
 		return false
 	}
-	for _, c := range suffix {
+	for _, c := range strings.ToLower(suffix) {
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
