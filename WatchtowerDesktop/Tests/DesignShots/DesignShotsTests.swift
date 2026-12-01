@@ -90,6 +90,14 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
     }
 
+    /// The journal's autofinish cards: a merge, a task check with Undo, a
+    /// target's start-cap park.
+    func testWatchmanAutofinishShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park"].contains($0.name)
+        })
+    }
+
     /// The coach's pull-request states (spec 2026-11-19 §4.6).
     func testCoachRepoPRsShotsRender() throws {
         try renderShots(CoachRepoPRsShotFixtures.shots)

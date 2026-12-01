@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS watchman_relevance (
     reason        TEXT NOT NULL DEFAULT '',
     commits       TEXT NOT NULL DEFAULT '',
     closed_status TEXT NOT NULL DEFAULT '',
+    closed_history_id INTEGER NOT NULL DEFAULT 0,  -- the target_status_history row Watchman's close wrote; Undo only reverses that row
     owner_kept    INTEGER NOT NULL DEFAULT 0,  -- 1: the owner reopened the leaf; Watchman never closes it again
     checked_at    TEXT NOT NULL
 );

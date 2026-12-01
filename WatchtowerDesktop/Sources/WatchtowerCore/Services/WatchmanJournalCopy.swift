@@ -163,7 +163,7 @@ package enum WatchmanJournalCopy {
     package static func meta(_ item: WatchmanItem) -> String {
         var parts: [String] = []
         if !item.confidence.isEmpty { parts.append("confidence \(item.confidence)") }
-        parts.append(item.category.isEmpty ? kindName(item.kind) : item.category)
+        parts.append(item.category.isEmpty || item.category == item.kind ? kindName(item.kind) : item.category)
         return parts.joined(separator: " · ")
     }
 
@@ -176,8 +176,22 @@ package enum WatchmanJournalCopy {
         case "superseded": return superseded
         case "approved": return "Approved the review round"
         case "changes": return "Asked for changes in the review round"
+        case "merged": return item.choice.isEmpty ? "Merged" : "Merged \(item.choice)"
+        case "deferred_to_end": return "Waits for the last task"
+        case "overridden": return "Reopened after Watchman closed it"
         case "parked", "handed": return waitingReason(item)
-        default: return "Answered in the session"
+        default:
+            if item.kind == "relevance" { return closedTask(item) }
+            return item.kind == "drive" ? "Target finished" : "Answered in the session"
+        }
+    }
+
+    /// A task check that closed a task: what it was before.
+    private static func closedTask(_ item: WatchmanItem) -> String {
+        switch item.choice {
+        case "done": "Closed the task — marked done"
+        case "obsolete": "Closed the task — obsolete"
+        default: "Closed the task"
         }
     }
 
@@ -190,6 +204,9 @@ package enum WatchmanJournalCopy {
         case "handover": "handover"
         case "check": "check"
         case "guard": "finish"
+        case "merge": "Merge"
+        case "relevance": "Task check"
+        case "drive": "Target"
         default: kind
         }
     }
@@ -207,6 +224,9 @@ package enum WatchmanJournalCopy {
     package static let openSession = "Open session"
     package static let markDone = "Mark done"
     package static let okGiven = "You marked this OK — Watchman learns from it"
+    package static let undo = "Undo"
+    /// The card's line once the owner reopened a task Watchman closed.
+    package static let undone = "You reopened this task — Watchman will not close it again"
     package static let sending = "Sending your correction…"
 
     /// The card's line once the owner corrected it.

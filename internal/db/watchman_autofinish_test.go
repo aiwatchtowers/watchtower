@@ -386,12 +386,13 @@ func TestWatchmanRelevance_RoundTrip(t *testing.T) {
 
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	require.NoError(t, d.PutWatchmanRelevance(WatchmanRelevance{TargetID: tid, MainHead: "h1", Verdict: "done_already",
-		Reason: "landed", Commits: "abc123", ClosedStatus: "done", CheckedAt: at}))
+		Reason: "landed", Commits: "abc123", ClosedStatus: "done", ClosedHistoryID: 7, CheckedAt: at}))
 	r, err = d.WatchmanRelevanceFor(tid)
 	require.NoError(t, err)
 	require.NotNil(t, r)
 	assert.Equal(t, "done_already", r.Verdict)
 	assert.Equal(t, "done", r.ClosedStatus)
+	assert.Equal(t, int64(7), r.ClosedHistoryID)
 	assert.True(t, r.CheckedAt.Equal(at))
 	assert.False(t, r.OwnerKept)
 
