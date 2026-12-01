@@ -16,10 +16,12 @@ const (
 // unwrapMateEnvelope returns the content with the envelope's lead line and
 // caution paragraph dropped, so the teammate messages read as notices. System
 // reminders are dropped first (an envelope inside a reminder goes with it).
-// Only a real envelope is unwrapped: the first non-empty text starts with the
-// lead and a teammate message follows it; the caution is dropped only where it
-// follows a close tag, and only its own paragraph — text after it stays. Any
-// other content, or a reminder crossing a block boundary, is returned as is.
+// Only a whole envelope is unwrapped: the first non-empty text starts with the
+// lead, a teammate message follows it, and a caution, if any, is the last
+// paragraph and follows the last close tag (in its block, or as the next
+// block). Anything else — text after the caution, a reminder crossing a block
+// boundary — is returned as is, so nothing is dropped or put in a teammate's
+// mouth.
 func unwrapMateEnvelope(c userContent) userContent {
 	joined := strings.Join(c.texts, "\n")
 	if !strings.Contains(joined, mateEnvelopeLead) {
@@ -32,11 +34,13 @@ func unwrapMateEnvelope(c userContent) userContent {
 	if strings.Join(texts, "\n") != reminderRe.ReplaceAllString(joined, "") {
 		return c
 	}
-	first := -1
+	first, last := -1, -1
 	for i, t := range texts {
 		if strings.TrimSpace(t) != "" {
-			first = i
-			break
+			if first < 0 {
+				first = i
+			}
+			last = i
 		}
 	}
 	if first < 0 {
@@ -50,11 +54,10 @@ func unwrapMateEnvelope(c userContent) userContent {
 	if !strings.HasPrefix(strings.TrimSpace(strings.Join(texts[first:], "\n")), mateOpen) {
 		return c
 	}
-	for i := len(texts) - 1; i >= first; i-- {
-		if cut, ok := dropCaution(texts[i], i > first && endsWithClose(texts[first:i])); ok {
-			texts[i] = cut
-			break
-		}
+	if cut, ok := dropCaution(texts[last], last > first && endsWithClose(texts[first:last])); ok {
+		texts[last] = cut
+	} else if !endsWithClose(texts[first : last+1]) {
+		return c // a caution not at the end, or other text after the messages
 	}
 	out := c
 	out.texts = texts
@@ -71,27 +74,22 @@ func endsWithClose(texts []string) bool {
 	return false
 }
 
-// dropCaution removes the caution paragraph (up to the next blank line or the
-// end) from text when it follows a close tag in text, or starts text and
-// afterClose says the previous block ended with one. The text before and after
-// the paragraph is kept.
+// dropCaution removes a trailing caution paragraph from text: one that follows
+// the last close tag in text, or starts text when afterClose says the previous
+// block ended with one, and has nothing after it but its own paragraph's text
+// (no blank line, then more).
 func dropCaution(text string, afterClose bool) (string, bool) {
-	for from := 0; ; {
-		i := strings.Index(text[from:], mateEnvelopeCaution)
-		if i < 0 {
-			return text, false
-		}
-		i += from
-		before := strings.TrimSpace(text[:i])
-		if (before == "" && afterClose) || strings.HasSuffix(before, mateClose) {
-			after := ""
-			if j := strings.Index(text[i:], "\n\n"); j >= 0 {
-				after = text[i+j:]
-			}
-			return strings.TrimSpace(before + after), true
-		}
-		from = i + len(mateEnvelopeCaution)
+	trimmed := strings.TrimSpace(text)
+	before, tail := "", trimmed
+	if i := strings.LastIndex(trimmed, mateClose); i >= 0 {
+		before, tail = trimmed[:i+len(mateClose)], strings.TrimSpace(trimmed[i+len(mateClose):])
+	} else if !afterClose {
+		return text, false
 	}
+	if !strings.HasPrefix(tail, mateEnvelopeCaution) || strings.Contains(tail, "\n\n") {
+		return text, false
+	}
+	return before, true
 }
 
 // splitMates splits a trimmed text made of several sibling teammate messages
