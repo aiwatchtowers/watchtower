@@ -97,12 +97,12 @@ struct ChatFeedBlankProbe: ViewModifier {
     static func event(from last: Trigger?, lastEvent: Event = .appear, to trigger: Trigger) -> Event {
         guard let last else { return .appear }
         if last.activations != trigger.activations { return .active }
+        // Only a change between two known conversations is a switch (a new chat adopts its id while still empty).
+        if last.conversation != nil, last.conversation != trigger.conversation { return .switched }
         // An empty feed was never checked: its messages arriving carry the event that left it empty (a feed whose
         // key is its first message id only gets one once messages arrive).
         if !last.hasMessages, trigger.hasMessages { return lastEvent == .appear ? .loaded : lastEvent }
-        // A plain feed also lands here when "Load earlier" prepends; only the label is off (the reader is scrolling).
-        // Only a change between two known conversations is a switch (a new chat adopts its id while still empty).
-        return last.conversation != nil && last.conversation != trigger.conversation ? .switched : .loaded
+        return .loaded
     }
 
     private func check(_ event: Event) {

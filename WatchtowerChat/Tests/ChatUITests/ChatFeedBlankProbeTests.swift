@@ -49,6 +49,10 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: nil, hasMessages: false, activations: 0),
                                                 to: Trigger(conversation: 9, hasMessages: false, activations: 0)),
                        .loaded)
+        // From an empty conversation straight to a populated one.
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: 7, hasMessages: false, activations: 0),
+                                                to: Trigger(conversation: 8, hasMessages: true, activations: 0)),
+                       .switched)
         // A switch to a conversation still loading: its messages arriving are still the switch.
         let emptyB = Trigger(conversation: 8, hasMessages: false, activations: 0)
         XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: emptyB), .switched)
