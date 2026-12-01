@@ -214,6 +214,29 @@ func TestWatchmanSessionLeaves(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.EqualValues(t, leafB, got[0].ID, "a session started for that folder finds it")
 
+	// NULL is the home folder on both sides.
+	home, err := d.HomeFolderID(context.Background(), wb)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE targets SET workbench_folder_id = NULL WHERE id = ?`, leafB)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, home, sess)
+	require.NoError(t, err)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
+	require.NoError(t, err)
+	require.Len(t, got, 2, "a session with the real home id finds leaves with no folder")
+	_, err = d.Exec(`UPDATE terminal_sessions SET workbench_folder_id = NULL WHERE id = ?`, sess)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, home, leafB)
+	require.NoError(t, err)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
+	require.NoError(t, err)
+	require.Len(t, got, 2, "a session with no folder finds leaves with the explicit home id")
+	_, err = d.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, other, leafB)
+	require.NoError(t, err)
+	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
+	require.NoError(t, err)
+	require.Len(t, got, 1, "another repo stays excluded")
+
 	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, leafC, sess)
 	require.NoError(t, err)
 	got, err = d.WatchmanSessionLeaves(context.Background(), sess, "wt/x")
@@ -298,15 +321,15 @@ func TestCountWatchmanStarts_Window(t *testing.T) {
 	tid := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "task")
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	since := now.Add(-24 * time.Hour)
-	ctx := context.Background()
 	var ids []int64
 	for _, c := range []struct {
 		cause string
 		ago   time.Duration
 	}{{"drive", 30 * time.Hour}, {"fix", 3 * time.Hour}, {"restart", time.Hour}} {
-		id, ok, err := d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: c.cause, StartedAt: now.Add(-c.ago)}, 10, since)
+		res, err := d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, ?, ?)`, tid, c.cause, wmTime(now.Add(-c.ago)))
 		require.NoError(t, err)
-		require.True(t, ok)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
 		ids = append(ids, id)
 	}
 	n, err := d.CountWatchmanStarts(tid, since)
@@ -347,6 +370,9 @@ func TestClaimWatchmanStart_CapAndZeroTime(t *testing.T) {
 
 	_, ok, err = d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: "fix"}, 10, since)
 	require.Error(t, err, "a zero StartedAt would dodge the window")
+	assert.False(t, ok)
+	_, ok, err = d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: "fix", StartedAt: since.Add(-time.Second)}, 10, since)
+	require.Error(t, err, "a start before the window is never counted")
 	assert.False(t, ok)
 }
 

@@ -158,11 +158,14 @@ type WatchmanStart struct {
 // the claim and the start still counts against the daily cap. The count of
 // the target's starts since `since` and the insert run in one write
 // transaction: with limit starts already counted nothing is inserted and ok is
-// false. A zero StartedAt is an error (it would sort before every window).
+// false. A StartedAt before `since` (a zero one included) is an error: the count would never see the row.
 // The returned id goes to MarkWatchmanStartOK once a session exists.
 func (db *DB) ClaimWatchmanStart(ctx context.Context, s WatchmanStart, limit int, since time.Time) (id int64, ok bool, err error) {
 	if s.StartedAt.IsZero() {
 		return 0, false, fmt.Errorf("claiming a watchman start on target %d: StartedAt is zero", s.TargetID)
+	}
+	if s.StartedAt.Before(since) {
+		return 0, false, fmt.Errorf("claiming a watchman start on target %d: StartedAt %s is before the window %s", s.TargetID, wmTime(s.StartedAt), wmTime(since))
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -286,11 +289,20 @@ func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch
 	if !bound.Valid {
 		return nil, nil
 	}
+	// NULL is the home folder on both sides: a CLI-started session carries the
+	// home folder's real id, a target with no folder stores NULL.
+	home, err := db.HomeFolderID(ctx, project.Int64)
+	if err != nil && !errors.Is(err, ErrWorkbenchNotFound) {
+		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", project.Int64, err)
+	}
+	if !folder.Valid {
+		folder = sql.NullInt64{Int64: home, Valid: true}
+	}
 	rows, err := db.QueryContext(ctx, ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
 		AND `+watchmanLeafSQL+`
 		AND (id = ?1 OR (status IN ('in_progress','in_review') AND ?3 != '' AND `+trimmedBranch+` = ?3
-			AND COALESCE(workbench_folder_id, 0) = ?4))
-		ORDER BY id`, bound.Int64, project.Int64, strings.TrimSpace(branch), folder.Int64)
+			AND COALESCE(workbench_folder_id, ?5) = ?4))
+		ORDER BY id`, bound.Int64, project.Int64, strings.TrimSpace(branch), folder.Int64, home)
 	if err != nil {
 		return nil, fmt.Errorf("reading the leaves of session %d: %w", sessionID, err)
 	}
