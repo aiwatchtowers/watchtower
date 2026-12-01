@@ -209,11 +209,11 @@ func TestLeafStartCursor_Persists(t *testing.T) {
 	starts, err = d.WatchmanLeafStarts(starts[0].HistoryID)
 	require.NoError(t, err)
 	assert.Empty(t, starts)
-	max, err := d.MaxTargetStatusHistoryID()
+	maxID, err := d.MaxTargetStatusHistoryID()
 	require.NoError(t, err)
 	var want int64
 	require.NoError(t, d.QueryRow(`SELECT MAX(id) FROM target_status_history`).Scan(&want))
-	assert.Equal(t, want, max)
+	assert.Equal(t, want, maxID)
 }
 
 func TestWatchmanOpenLeaves_SkipsBlockedAskedAndParents(t *testing.T) {
