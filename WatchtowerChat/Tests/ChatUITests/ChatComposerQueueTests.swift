@@ -607,6 +607,58 @@ final class ChatComposerQueueTests: XCTestCase {
         await until(composer.queued.isEmpty, "sent once the hold cleared")
     }
 
+    func testRemovingAQueuedMessageDiscardsEachOfItsFiles() async {
+        client.respond { _ in .applied(.attachment(id: 41)) }
+        await composer.attach(.path("/tmp/a.txt"))
+        client.respond { _ in .applied(.attachment(id: 42)) }
+        await composer.attach(.path("/tmp/b.txt"))
+        startTurn()
+        await queue("Two files")
+        composer.removeQueued(composer.queued[0].id)
+        await until(client.ops.filter { if case .attachDiscard = $0 { true } else { false } }.count == 2, "discarded")
+        XCTAssertTrue(client.ops.contains(.attachDiscard(conversationID: 7, attachmentID: 41)))
+        XCTAssertTrue(client.ops.contains(.attachDiscard(conversationID: 7, attachmentID: 42)))
+    }
+
+    /// A queued message comes back ahead of the field: its text, quote, file and mention first; a mention in both
+    /// once; the field's own skill wins over the message's.
+    func testAReturnedMessageMergesAheadOfTheFieldAndTheFieldsSkillWins() async {
+        client.respond { _ in .applied(.attachment(id: 41)) }
+        await composer.attach(.path("/tmp/a.txt"))
+        startTurn()
+        let anna = ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")
+        let bob = ChatCompose.Mention(kind: "person", id: "U2", label: "Bob")
+        composer.draft = "Ask @Anna"
+        composer.mentions = [anna]
+        composer.quotes = [ChatQuoteDraft(quote: "first", comment: "")]
+        composer.skill = "review"
+        await composer.send()
+        client.respond { _ in .applied(.attachment(id: 42)) }
+        await composer.attach(.path("/tmp/b.txt"))
+        composer.draft = "and @Bob and @Anna"
+        composer.mentions = [bob, anna]
+        composer.quotes = [ChatQuoteDraft(quote: "second", comment: "")]
+        composer.skill = "summarise"
+
+        composer.editQueued(composer.queued[0].id)
+
+        XCTAssertEqual(composer.draft, "Ask @Anna\n\nand @Bob and @Anna")
+        XCTAssertEqual(composer.quotes.map(\.quote), ["first", "second"])
+        XCTAssertEqual(composer.attachments.map(\.id), [41, 42])
+        XCTAssertEqual(composer.mentions, [anna, bob])
+        XCTAssertEqual(composer.skill, "summarise")
+    }
+
+    func testAQueuedSendKeepsItsScreenContext() async {
+        startTurn()
+        composer.draft = "How do I add a source?"
+        await composer.send(screenContext: "Tab: connections")
+        client.respond { _ in Self.started(6) }
+        endTurn()
+        await until(composer.queued.isEmpty, "sent")
+        XCTAssertEqual(turnRequests().first?.screenContext, "Tab: connections")
+    }
+
     // MARK: - Remove and edit
 
     func testRemoveAndEditQueuedMessages() async {
