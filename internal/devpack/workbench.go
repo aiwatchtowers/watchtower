@@ -598,7 +598,7 @@ func registerWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions, legacy
 	// pre-rename registration can be there to remove: a new folder tries the
 	// plain add first.
 	tryAdd := o.NewFolder && !legacyFolder
-	if main, linked := MainCheckout(o.Folder); linked {
+	if main, linked := MainCheckout(o.Folder); linked && !relativeClaudeConfigDir() {
 		st := o.mainRegistration(main)
 		if st.exact {
 			return true, false, nil

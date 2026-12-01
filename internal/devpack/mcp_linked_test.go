@@ -289,3 +289,66 @@ func TestRelativeClaudeConfigDirSkipsTheFastPath(t *testing.T) {
 		t.Fatalf("absolute: %q", got)
 	}
 }
+
+func TestRelativeClaudeConfigDirKeepsTheFolderUnredirected(t *testing.T) {
+	_, wt := linkedWorktree(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "rel/dir")
+	f := newFakeClaude()
+	o := workbenchOpts(wt, f)
+	o.NewFolder = true
+	if _, err := InstallWorkbench(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) == 0 || f.calls[0][0] != wt {
+		t.Fatalf("today's behaviour: claude runs in the worktree folder %s, got %v", wt, f.calls)
+	}
+}
+
+func TestLegacyClaudeConfigFileMakesTheConfigUnknown(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if got := claudeConfigPath(); got != filepath.Join(home, ".claude.json") {
+		t.Fatalf("no legacy file: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(home, ".claude", ".config.json")
+	if err := os.WriteFile(legacy, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := claudeConfigPath(); got == "" {
+		t.Fatal("an empty legacy file is ignored")
+	}
+	if err := os.WriteFile(legacy, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := claudeConfigPath(); got != "" {
+		t.Fatalf("a non-empty legacy file may be the active config: %q", got)
+	}
+}
+
+func TestMainCheckoutBacklinkThroughASymlinkThenDotDot(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	admin := filepath.Join(main, ".git", "worktrees", "s1")
+	// <admin>/link -> the worktree's parent's child, so "link/../.." differs lexically from the OS walk.
+	deepDir := filepath.Join(filepath.Dir(wt), "deep", "er")
+	if err := os.MkdirAll(deepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(deepDir, filepath.Join(admin, "link")); err != nil {
+		t.Fatal(err)
+	}
+	// link/../s1/.git: the OS resolves link first, then "..", landing in deep/.
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(deepDir), "s1x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rel := "link/../../s1/.git"
+	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, linked := MainCheckout(wt); !linked || got != main {
+		t.Fatalf("symlink then ..: %q %v", got, linked)
+	}
+}

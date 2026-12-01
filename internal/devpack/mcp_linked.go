@@ -28,14 +28,35 @@ func ClaudeUserConfigPath() string {
 	return filepath.Join(home, ".claude.json")
 }
 
-// claudeConfigPath is the seam tests point at a temp file. A relative
-// CLAUDE_CONFIG_DIR is resolved against the claude process's cwd, not ours,
-// so the file cannot be identified and the fast path is skipped.
+// relativeClaudeConfigDir reports a CLAUDE_CONFIG_DIR that is relative: claude
+// resolves it against its own cwd, so the folder's registration cannot be
+// told to be the main checkout's.
+func relativeClaudeConfigDir() bool {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	return dir != "" && !filepath.IsAbs(dir)
+}
+
+// claudeConfigPath is the seam tests point at a temp file. The file cannot be
+// identified (so the fast path is skipped) for a relative CLAUDE_CONFIG_DIR,
+// or when a non-empty legacy `.config.json` in the config dir may be the one
+// claude uses instead.
 var claudeConfigPath = func() string {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" && !filepath.IsAbs(dir) {
+	if relativeClaudeConfigDir() {
 		return ""
 	}
-	return ClaudeUserConfigPath()
+	path := ClaudeUserConfigPath()
+	if path == "" {
+		return ""
+	}
+	legacy := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".config.json")
+	if os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+		home, _ := os.UserHomeDir()
+		legacy = filepath.Join(home, ".claude", ".config.json")
+	}
+	if info, err := os.Stat(legacy); err == nil && info.Size() > 0 {
+		return ""
+	}
+	return path
 }
 
 // MainCheckout reports whether folder lies in a linked git worktree and, when
@@ -88,15 +109,11 @@ func pointsBack(adminDir, top string) bool {
 	}
 	got := strings.TrimSpace(string(b))
 	if !filepath.IsAbs(got) { // worktree.useRelativePaths: relative to the admin dir
-		got = filepath.Join(adminDir, got)
+		got = adminDir + string(filepath.Separator) + got // uncleaned: a symlink before ".." resolves as the OS does
 	}
-	got, want := filepath.Clean(got), filepath.Join(top, ".git")
-	if got == want {
-		return true
-	}
-	g, gErr := filepath.EvalSymlinks(got)
-	w, wErr := filepath.EvalSymlinks(want)
-	return gErr == nil && wErr == nil && g == w
+	a, aErr := os.Stat(got)
+	w, wErr := os.Stat(filepath.Join(top, ".git"))
+	return aErr == nil && wErr == nil && os.SameFile(a, w)
 }
 
 // linkedAdminDir returns the admin dir a worktree's `.git` file points at;
