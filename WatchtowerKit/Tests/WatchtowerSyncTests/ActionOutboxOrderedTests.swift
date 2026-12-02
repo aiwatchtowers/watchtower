@@ -406,6 +406,29 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(try pending(phone, one.id)?.reason, .agentBusy)
     }
 
+    /// #2583: a reason-less `held` (work past the hub's deadline, #2572) records no `echoStatus`, yet the row reads
+    /// answered: the hub has it. A later echo keeps the first answer's time.
+    func testAHeldOrReceivedEchoMarksTheRowAnswered() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone)
+        _ = try await phone.outbox.flush()
+        XCTAssertFalse(try XCTUnwrap(pending(phone, one.id)).hubAnswered, "sent, no answer yet")
+
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .held))
+        let held = try XCTUnwrap(pending(phone, one.id))
+        XCTAssertNil(held.echoStatus)
+        XCTAssertTrue(held.hubAnswered)
+        XCTAssertEqual(held.answeredAt, base)
+
+        phone.advance(by: 60)
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .received))
+        XCTAssertEqual(try pending(phone, one.id)?.answeredAt, base)
+
+        let two = try await insert(phone)
+        try await phone.outbox.applyEcho(echo(two.id, seq: 2, status: .received))
+        XCTAssertTrue(try XCTUnwrap(pending(phone, two.id)).hubAnswered)
+    }
+
     func testAnyEchoOfAQueuedRowMakesItSent() async throws {
         let phone = try await makePhone()
         let one = try await insert(phone)
