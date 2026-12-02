@@ -223,3 +223,12 @@ public struct PendingAction: Equatable, Identifiable {
     public let delivery: Delivery?
     public let undeliveredReason: UndeliveredReason?
 }
+
+public extension PendingAction {
+    /// The hub's own sentence on a failed row; nil when the echo carried none (stored as
+    /// `ActionOutbox.noMessageFallback`) or an empty one, so a screen shows its own text for the reason (#2570).
+    var hubMessage: String? {
+        guard let errorMessage, !errorMessage.isEmpty, errorMessage != ActionOutbox.noMessageFallback else { return nil }
+        return errorMessage
+    }
+}

@@ -32,7 +32,7 @@ enum InboxActSettlement: Equatable, Sendable {
         if isUndelivered(row) {
             return .notDelivered(sentence: InboxPhoneText.notDelivered(hub: hubName))
         }
-        let sentence = row.errorMessage.flatMap { $0.isEmpty ? nil : $0 } ?? InboxPhoneText.refusedFallback
+        let sentence = BoardWriteText.failure(row, fallback: InboxPhoneText.refusedFallback)
         return .refused(code: code(row.reason, result: row.result), sentence: sentence)
     }
 

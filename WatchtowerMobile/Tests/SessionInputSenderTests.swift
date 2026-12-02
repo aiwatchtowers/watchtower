@@ -12,7 +12,9 @@ final class SessionInputSenderTests: XCTestCase {
     private let now = Date()
     private static let hubMessage = "Codex sessions can't take messages from the phone yet. Type it on the tower."
 
-    private func failedRow(reasonOnTheWire reason: String) async throws -> SessionInputModel.LineRow.State? {
+    private func failedRow(
+        reasonOnTheWire reason: String, status: String = "failed", message: String? = hubMessage
+    ) async throws -> SessionInputModel.LineRow.State? {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
         let inputs = SessionInputSender.sending(through: outbox, store: store)
@@ -23,9 +25,9 @@ final class SessionInputSenderTests: XCTestCase {
         var wire = try XCTUnwrap(
             JSONSerialization.jsonObject(with: RelayCoder.makeEncoder().encode(sent)) as? [String: Any]
         )
-        wire["status"] = "failed"
+        wire["status"] = status
         wire["reason"] = reason
-        wire["error_message"] = Self.hubMessage
+        wire["error_message"] = message
         let echo = try RelayCoder.makeDecoder().decode(
             ActionRequestPayload.self, from: JSONSerialization.data(withJSONObject: wire)
         )
@@ -50,5 +52,14 @@ final class SessionInputSenderTests: XCTestCase {
 
         let known = try await failedRow(reasonOnTheWire: "not_supported")
         XCTAssertEqual(known, .failed(Self.hubMessage))
+    }
+
+    /// #2570: an echo without a message reads as its reason, never as the outbox's "(no message)" placeholder.
+    func testFailedRowWithoutAMessageShowsItsReason() async throws {
+        let expired = try await failedRow(reasonOnTheWire: "expired", status: "expired", message: nil)
+        XCTAssertEqual(expired, .failed(BoardWriteText.expired))
+
+        let other = try await failedRow(reasonOnTheWire: "not_found", message: nil)
+        XCTAssertEqual(other, .failed(SessionInputModel.lineFailed))
     }
 }

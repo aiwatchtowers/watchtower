@@ -9,6 +9,25 @@ enum BoardWriteText {
     static let sending = "Sending…"
     /// Shown when the Mac refused a change without saying why.
     static let genericFailure = "Your tower could not make this change"
+    static let expired = "Your tower did not get this in time — send it again"
+    static let unsupported = "Your tower's Watchtower can't do this yet — update it"
+    static let writeFailed = "Your tower could not save this"
+
+    /// A failed action's sentence when the hub sent none (#2570): one for the reason it ended on, nil for a reason
+    /// the screen words itself.
+    static func reasonText(_ reason: ActionReason?) -> String? {
+        switch reason {
+        case .expired?: expired
+        case .unsupportedInPOC?: unsupported
+        case .writeFailed?: writeFailed
+        default: nil
+        }
+    }
+
+    /// A failed action's sentence: the hub's own, else the reason's, else `fallback`.
+    static func failure(_ row: PendingAction, fallback: String) -> String {
+        row.hubMessage ?? reasonText(row.reason) ?? fallback
+    }
 
     /// Why a write could not even be queued.
     static func sendError(_ error: Error) -> String {
@@ -102,8 +121,7 @@ struct BoardWriteRow: Equatable, Identifiable {
                 state = .conflict(prompt: "Changed on your tower to \(label(current)) — apply anyway?")
                 conflictCurrent = current
             } else {
-                let message = pending.errorMessage.flatMap { $0.isEmpty || $0 == ActionOutbox.noMessageFallback ? nil : $0 }
-                state = .failed(message ?? BoardWriteText.genericFailure)
+                state = .failed(pending.hubMessage ?? BoardWriteText.genericFailure)
                 conflictCurrent = nil
             }
         }

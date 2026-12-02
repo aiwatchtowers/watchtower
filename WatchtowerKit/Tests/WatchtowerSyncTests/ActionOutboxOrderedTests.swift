@@ -437,6 +437,7 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(settled.delivery, .settled)
         XCTAssertEqual(settled.state, .failed)
         XCTAssertEqual(settled.errorMessage, ActionOutbox.noMessageFallback)
+        XCTAssertNil(settled.hubMessage, "the fallback is no sentence of the hub's (#2570)")
 
         var legacy = echo("legacy", seq: 1, status: .applied)
         legacy.actionSeq = nil

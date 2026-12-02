@@ -334,7 +334,7 @@ struct SessionInputModel: Equatable {
         let state: LineRow.State
         switch (row.state, row.echoStatus) {
         case (.failed, _):
-            state = .failed(row.errorMessage ?? BoardWriteText.waitingForMac)
+            state = .failed(BoardWriteText.failure(row, fallback: lineFailed))
         case (.pending, .held?):
             state = .held(heldText(row.reason))
         case (.pending, .received?):
@@ -344,6 +344,9 @@ struct SessionInputModel: Equatable {
         }
         return LineRow(text: text, state: state, pending: row)
     }
+
+    /// A refused line or Finish whose echo named no reason the phone words.
+    static let lineFailed = "Your tower could not take this"
 
     /// Why the Mac holds a line (spec §6.6).
     static func heldText(_ reason: ActionReason?) -> String {
