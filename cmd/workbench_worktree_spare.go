@@ -67,9 +67,9 @@ var (
 	// read again.
 	sparePlacementWaiting func()
 	spareAfterMark        func()
-	// spareAfterHomeCheck runs after the post-mark home check, while the
-	// run still holds its flock (a test seam for a claim landing then).
-	spareAfterHomeCheck func()
+	// spareRoundDone runs at the end of a round's work, while the round
+	// still holds the flock (a test seam for a start asking then).
+	spareRoundDone func()
 )
 
 func init() {
@@ -166,40 +166,83 @@ var (
 
 func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 	dbPath := cfg.DBPath()
+	var warnings []error
+	for round := 1; round <= spareRounds; round++ {
+		again, err := prepareRound(ctx, cfg, dbPath, id)
+		if errors.Is(err, errSpareReadyInstallFailed) {
+			warnings = append(warnings, err) // ready: reported, and the run goes on
+			err = nil
+		}
+		if err != nil || !again {
+			return errors.Join(append(warnings, err)...)
+		}
+	}
+	return errors.Join(warnings...)
+}
+
+// spareRounds bounds the rounds of one prep process; a start after that
+// spawns a new one.
+const spareRounds = 3
+
+// prepareRound is one round of the one-builder pattern with a pending
+// request (spec §4 "one builder"): a start touches the pending file and then
+// spawns a prep (requestSpare). A prep that finds the flock held exits —
+// the holder sees the pending file once it lets the flock go and goes round
+// again (again); one that gets the flock takes the request (removes the
+// file), prepares the spare, and lets the flock go. A spare removed or
+// claimed with no start asking is not rebuilt until a start asks.
+func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int64) (again bool, err error) {
 	unlock, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, id))
 	if err != nil {
-		return err //nolint:wrapcheck // fsutil names the lock file
+		return false, err //nolint:wrapcheck // fsutil names the lock file
 	}
 	if !ok {
-		return nil // another prep builds it
+		return false, nil // the holder takes the request
 	}
-	defer unlock()
-	if err := spareDelay(ctx); err != nil {
-		return err
+	if err := os.Remove(sparePendingPath(dbPath, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		unlock()
+		return false, fmt.Errorf("taking the spare request: %w", err)
 	}
-	spareLowerPriority()
-	database, err := db.Open(dbPath)
-	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
-	}
-	defer database.Close()
-	// A claim of the spare this run just marked, while the run still held the
-	// one-builder flock, made that start's own prep exit on it: this run
-	// builds the next one itself, once (after the same delay).
-	for round := 1; ; round++ {
-		claimed, err := prepareOnce(ctx, cfg, database, id)
-		if err != nil || !claimed || round == spareRounds {
-			return err
-		}
+	err = func() error {
+		defer unlock()
 		if err := spareDelay(ctx); err != nil {
 			return err
 		}
+		spareLowerPriority()
+		database, err := db.Open(dbPath)
+		if err != nil {
+			return fmt.Errorf("opening database: %w", err)
+		}
+		defer database.Close()
+		err = prepareOnce(ctx, cfg, database, id)
+		if spareRoundDone != nil {
+			spareRoundDone()
+		}
+		return err
+	}()
+	if err != nil && !errors.Is(err, errSpareReadyInstallFailed) {
+		return false, err
 	}
+	_, statErr := os.Stat(sparePendingPath(dbPath, id))
+	return statErr == nil, err
 }
 
-// spareRounds bounds the builds of one prep run: the spare, plus one more
-// when a start claimed it before the run let its flock go.
-const spareRounds = 2
+// sparePendingPath is the workbench's pending spare request beside its
+// one-builder lock: a start touches it before it spawns a prep.
+func sparePendingPath(dbPath string, workbenchID int64) string {
+	return dbPath + ".spare-" + strconv.FormatInt(workbenchID, 10) + ".pending"
+}
+
+// requestSpare is sessionstart's PrepareSpare: it touches the pending
+// request, then spawns the prep.
+func requestSpare(dbPath string, workbenchID int64, workspace string) {
+	if f, err := os.OpenFile(sparePendingPath(dbPath, workbenchID), os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
+		log.Printf("workbench %d: the spare worktree request was not recorded: %v", workbenchID, err)
+	} else {
+		_ = f.Close()
+	}
+	workbenchSpareSpawn(workbenchID, workspace)
+}
 
 // spareDelay waits spareStartDelay (0 in tests), so a build never competes
 // with the Claude start it follows.
@@ -216,32 +259,31 @@ func spareDelay(ctx context.Context) error {
 }
 
 // prepareOnce makes the spare ready once (the run's description is
-// runWorkbenchWorktreeSpare's); claimed: it was marked and is gone again
-// already — a start claimed it.
-func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id int64) (claimed bool, err error) {
+// runWorkbenchWorktreeSpare's).
+func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id int64) error {
 	dbPath := cfg.DBPath()
 	wb, err := database.GetWorkbench(id)
 	if err != nil {
-		return false, err //nolint:wrapcheck // db names the workbench
+		return err //nolint:wrapcheck // db names the workbench
 	}
 	if info, err := os.Stat(wb.FolderPath); err != nil || !info.IsDir() {
-		return false, nil //nolint:nilerr // the folder is gone: nothing to prepare
+		return nil //nolint:nilerr // the folder is gone: nothing to prepare
 	}
 	home := wb.FolderPath
 	o := workbenchgit.Options{Folder: home, Run: spareGitRun}
 	if st := workbenchgit.ReadStatus(ctx, o); !st.GitAvailable || !st.Git || !st.StatusOK || st.Unborn {
-		return false, nil
+		return nil
 	}
 	cwd, err := spareToInstall(ctx, dbPath, database, o, id)
 	if err != nil || cwd == "" {
-		return false, err
+		return err
 	}
 	claudeErr, codexErr, err := spareInstall(ctx, cfg, database, id, home, cwd)
 	if ownerGone(err) {
-		return false, errors.Join(err, repairSpare(ctx, database, o, id))
+		return errors.Join(err, repairSpare(ctx, database, o, id))
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if spareBeforeMark != nil {
 		spareBeforeMark()
@@ -281,29 +323,21 @@ func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id in
 		// spare marked for a folder no longer home is removed.
 		gone, err = spareHomeAfterMark(ctx, cfg, database, id, home)
 	}
-	if gone == nil && err == nil && cleanErr == nil && codexErr == nil {
-		if spareAfterHomeCheck != nil {
-			spareAfterHomeCheck()
-		}
-		if _, state, ferr := workbenchgit.FindSpare(ctx, o, id); ferr == nil && state == workbenchgit.SpareNone {
-			claimed = true
-		}
-	}
 	switch {
 	case gone != nil:
-		return false, errors.Join(gone, repairSpare(ctx, database, o, id))
+		return errors.Join(gone, repairSpare(ctx, database, o, id))
 	case errors.Is(err, workbenchgit.ErrWorktreesBusy):
-		return false, fmt.Errorf("not marked ready, the next prep marks it: %w", err)
+		return fmt.Errorf("not marked ready, the next prep marks it: %w", err)
 	case err != nil:
-		return false, err
+		return err
 	case cleanErr != nil:
-		return false, fmt.Errorf("not marked ready: %w", cleanErr)
+		return fmt.Errorf("not marked ready: %w", cleanErr)
 	case codexErr != nil:
-		return false, fmt.Errorf("not marked ready, the next prep tries again: codex's install failed: %w", codexErr)
+		return fmt.Errorf("not marked ready, the next prep tries again: codex's install failed: %w", codexErr)
 	case claudeErr != nil:
-		return false, fmt.Errorf("%w: %w", errSpareReadyInstallFailed, claudeErr)
+		return fmt.Errorf("%w: %w", errSpareReadyInstallFailed, claudeErr)
 	}
-	return claimed, nil
+	return nil
 }
 
 // spareToInstall is the folder the prep installs in: an unmarked spare (an

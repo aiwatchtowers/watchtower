@@ -404,6 +404,7 @@ func TestSparePrepGetsTheStartsWorkspace(t *testing.T) {
 	sessionStartDeps(cfg, database).PrepareSpare(3)
 	require.NoError(t, database.Close())
 	assert.Equal(t, "test", got)
+	assert.FileExists(t, sparePendingPath(cfg.DBPath(), 3), "the request is recorded before the spawn")
 	assert.Equal(t, []string{"workbench", "worktree", "spare", "--workbench", "3", "--config", flagConfig, "--workspace", "test"},
 		spareSpawnArgs(3, "test"))
 }
@@ -587,51 +588,58 @@ func TestSpareMarkedForAnOldHomeIsRemovedAfterTheMark(t *testing.T) {
 	assert.Empty(t, strings.TrimSpace(gitOut(t, f.folder, "branch", "--list", "wt/spare-"+f.idArg)))
 }
 
-// A start claims the spare right after this run marked it, while the run
-// still holds the one-builder flock (that start's own prep exits on it): the
-// same run builds the next spare, once.
-func TestSparePrepBuildsAgainWhenItsSpareIsClaimedBeforeItEnds(t *testing.T) {
+// A start that claims the spare and asks for the next one while a prep
+// holds the flock (its own prep exits on the flock): the holder sees the
+// pending request once it lets the flock go and goes round again.
+func TestSparePrepRunsAgainForAStartThatAskedWhileItBuilt(t *testing.T) {
 	f := newWorktreeFixture(t)
+	dbPath := f.dbPath(t)
 	rec := recordSpareGit(t)
-	claims := 0
-	spareAfterHomeCheck = func() {
-		claims++
-		if claims > 2 {
+	rounds := 0
+	spareRoundDone = func() {
+		rounds++
+		if rounds > 1 {
 			return
 		}
-		res, ok := workbenchgit.ClaimSpare(context.Background(), workbenchgit.Options{Folder: f.folder}, f.id,
-			"s"+strconv.Itoa(claims), nil)
+		res, ok := workbenchgit.ClaimSpare(context.Background(), workbenchgit.Options{Folder: f.folder}, f.id, "s1", nil)
 		require.True(t, ok)
 		require.True(t, res.Created, "%+v", res)
+		spawned := false
+		prev := workbenchSpareSpawn
+		workbenchSpareSpawn = func(int64, string) {
+			spawned = true
+			_, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, f.id))
+			require.NoError(t, err)
+			assert.False(t, ok, "the start's own prep finds the flock held and exits")
+		}
+		requestSpare(dbPath, f.id, "test")
+		workbenchSpareSpawn = prev
+		assert.True(t, spawned)
 	}
-	t.Cleanup(func() { spareAfterHomeCheck = nil })
+	t.Cleanup(func() { spareRoundDone = nil })
 	assert.Empty(t, runSpare(t, f.idArg))
-	assert.Equal(t, 2, claims, "two rounds at most")
-	assert.Equal(t, 2, rec.count("worktree", "add"), "one more build, not more")
+	assert.Equal(t, 2, rounds)
+	assert.Equal(t, 2, rec.count("worktree", "add"))
 	_, state := spareState(t, f.folder, f.id)
-	assert.Equal(t, workbenchgit.SpareNone, state, "the bound: the second claim waits for the next start's prep")
-
-	claims = 2 // no more claims
-	assert.Empty(t, runSpare(t, f.idArg))
-	_, state = spareState(t, f.folder, f.id)
-	assert.Equal(t, workbenchgit.SpareReady, state)
+	assert.Equal(t, workbenchgit.SpareReady, state, "a new spare for the next start")
+	assert.NoFileExists(t, sparePendingPath(dbPath, f.id), "the request was taken")
 }
 
-// One claim inside the window: the same run leaves a new ready spare.
-func TestSparePrepLeavesAReadySpareAfterOneClaimInTheWindow(t *testing.T) {
+// No start asking: one round. A spare the owner removes meanwhile is not
+// rebuilt until a start asks (spec §8: the next start rebuilds it).
+func TestSparePrepRunsOnceWithoutARequest(t *testing.T) {
 	f := newWorktreeFixture(t)
-	claimed := false
-	spareAfterHomeCheck = func() {
-		if claimed {
-			return
-		}
-		claimed = true
-		_, ok := workbenchgit.ClaimSpare(context.Background(), workbenchgit.Options{Folder: f.folder}, f.id, "s1", nil)
-		require.True(t, ok)
+	rounds := 0
+	spareRoundDone = func() {
+		rounds++
+		path, state := spareState(t, f.folder, f.id)
+		require.Equal(t, workbenchgit.SpareReady, state)
+		gitOut(t, f.folder, "worktree", "unlock", path) // the owner's Clean Up
+		gitOut(t, f.folder, "worktree", "remove", path)
 	}
-	t.Cleanup(func() { spareAfterHomeCheck = nil })
+	t.Cleanup(func() { spareRoundDone = nil })
 	assert.Empty(t, runSpare(t, f.idArg))
+	assert.Equal(t, 1, rounds)
 	_, state := spareState(t, f.folder, f.id)
-	assert.Equal(t, workbenchgit.SpareReady, state, "a new spare was built by the same run")
-	assert.DirExists(t, filepath.Join(f.folder, ".claude", "worktrees", "s1"))
+	assert.Equal(t, workbenchgit.SpareNone, state, "not rebuilt without a start asking")
 }

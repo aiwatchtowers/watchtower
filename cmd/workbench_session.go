@@ -433,7 +433,7 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 	}
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles
-	d.PrepareSpare = func(workbenchID int64) { workbenchSpareSpawn(workbenchID, cfg.ActiveWorkspace) }
+	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }
 	d.Reinstall = sessionReinstall(cfg)
 	return d
 }

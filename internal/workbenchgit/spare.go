@@ -282,6 +282,10 @@ func BuildSpare(ctx context.Context, o Options, workbenchID int64, held []string
 	if !res.Created {
 		return res, fmt.Errorf("building the spare: %s", res.Error)
 	}
+	if res.cwdRefused {
+		// Left unlocked: the next prep's repair removes it.
+		return res, fmt.Errorf("building the spare: %s", res.Warning)
+	}
 	return res, nil
 }
 

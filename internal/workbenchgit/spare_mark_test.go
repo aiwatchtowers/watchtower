@@ -170,9 +170,11 @@ func TestSpareReusableCwdOfASubfolderWorkbench(t *testing.T) {
 }
 
 // A committed symlink where the workbench folder is (the owner turned it
-// into a real folder, uncommitted): the spare's component is a symlink, so
-// it is not reused, and nothing is created through it.
-func TestSpareReusableNeverFollowsASymlinkedComponent(t *testing.T) {
+// into a real folder, uncommitted): the spare's build fails rather than make
+// the session folder through the link, it is not reused, and nothing is
+// created outside the spare. CreateWorktree starts the session at the
+// worktree's top instead, with a warning.
+func TestSymlinkedWorkbenchFolderIsNeverFollowed(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
 	outside := t.TempDir()
@@ -182,16 +184,22 @@ func TestSpareReusableNeverFollowsASymlinkedComponent(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(dir, "sub")))
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub", "inner"), 0o755))
 	o := options(filepath.Join(dir, "sub", "inner"), &recorder{})
+
 	_, err := BuildSpare(ctx, o, spareWB, nil)
-	require.NoError(t, err)
-	before, err := os.ReadDir(outside)
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "sub is not a folder")
 	_, ok, err := SpareReusable(ctx, o, spareWB, nil)
 	require.NoError(t, err)
 	assert.False(t, ok)
+
+	res := CreateWorktree(ctx, o, WorktreeRequest{Slug: "s"})
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, res.Path, res.Cwd, "the session starts at the worktree's top")
+	assert.Contains(t, res.Warning, "the session starts at its top")
+
 	after, err := os.ReadDir(outside)
 	require.NoError(t, err)
-	assert.Equal(t, len(before), len(after), "nothing created outside the spare")
+	assert.Empty(t, after, "nothing created outside the worktrees")
 }
 
 func TestShowPrefixKeepsSpaces(t *testing.T) {
