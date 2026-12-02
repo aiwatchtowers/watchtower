@@ -314,8 +314,14 @@ design-gallery:
 # make mobile-archive on its own is dark (no relay origin): it is the build for
 # App Store review. MOBILE_ARCHIVE_SETTINGS is empty here; only
 # mobile-testflight fills it, with the staging origin (ask #1156).
-MOBILE_ARCHIVE := build/WatchtowerMobile.xcarchive
-MOBILE_EXPORT := build/WatchtowerMobile-export
+# MOBILE_OUT is where the archive and its exports go (default build/). /release
+# points it outside build/ (e.g. build-mobile/), because make app, running at
+# the same time, swaps build.next/ into build/ at its end and would move a
+# TestFlight archive there away mid-upload. MOBILE_NO_EXPORT=1 skips the local
+# .ipa export (mobile-testflight sets it: its upload export signs the same way).
+MOBILE_OUT ?= build
+MOBILE_ARCHIVE := $(MOBILE_OUT)/WatchtowerMobile.xcarchive
+MOBILE_EXPORT := $(MOBILE_OUT)/WatchtowerMobile-export
 ifndef MOBILE_BUILD_NUMBER
 MOBILE_BUILD_NUMBER := $(shell date -u +%s)
 endif
@@ -344,10 +350,10 @@ mobile-archive:
 		-archivePath $(MOBILE_ARCHIVE) $(MOBILE_ARCHIVE_AUTH) \
 		CURRENT_PROJECT_VERSION=$(MOBILE_BUILD_NUMBER) MARKETING_VERSION=$(MOBILE_VERSION) \
 		$(MOBILE_ARCHIVE_SETTINGS)
-	xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
+	$(if $(MOBILE_NO_EXPORT),,xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
 		-exportOptionsPlist WatchtowerMobile/ExportOptions.plist \
-		-exportPath $(MOBILE_EXPORT) $(MOBILE_ARCHIVE_AUTH)
-	@echo "Archived $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)): $(MOBILE_EXPORT)"
+		-exportPath $(MOBILE_EXPORT) $(MOBILE_ARCHIVE_AUTH))
+	@echo "Archived $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)): $(if $(MOBILE_NO_EXPORT),$(MOBILE_ARCHIVE),$(MOBILE_EXPORT))"
 
 # Archive and upload to App Store Connect; the build then shows up in
 # TestFlight once Apple has processed it. Authenticates with an App Store
@@ -405,14 +411,13 @@ mobile-testflight:
 	@if [ -z "$(SKIP_CLOUDKIT_CHECK)" ]; then bash scripts/cloudkit-schema-check.sh; fi
 	origin=$$(bash scripts/testflight-relay-origin.sh "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_DARK)") && \
 	$(MAKE) mobile-archive MOBILE_BUILD_NUMBER=$(MOBILE_BUILD_NUMBER) MOBILE_VERSION=$(MOBILE_VERSION) MOBILE_ARCHIVE_AUTH='$(ASC_AUTH)' \
-		MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=$$origin"
-	cp WatchtowerMobile/ExportOptions.plist build/ExportOptions-upload.plist
-	plutil -replace destination -string upload build/ExportOptions-upload.plist
+		MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=$$origin" MOBILE_NO_EXPORT=1
+	cp WatchtowerMobile/ExportOptions.plist $(MOBILE_OUT)/ExportOptions-upload.plist
+	plutil -replace destination -string upload $(MOBILE_OUT)/ExportOptions-upload.plist
 	xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
-		-exportOptionsPlist build/ExportOptions-upload.plist \
+		-exportOptionsPlist $(MOBILE_OUT)/ExportOptions-upload.plist \
 		-exportPath $(MOBILE_EXPORT)-upload $(ASC_AUTH)
 	@echo "Uploaded $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)); it appears in TestFlight after processing."
-	@echo "The .ipa is in build/WatchtowerMobile-export: upload it with Xcode Organizer or Transporter."
 
 # The suites that spawn child processes, on a one-thread Swift concurrency
 # pool: a blocking pipe read or waitUntilExit on a pool thread (instead of

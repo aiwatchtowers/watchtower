@@ -4,6 +4,7 @@ build/
 WatchtowerMobile/DerivedData/
 build.next/
 build.old/
+build-mobile/
 WatchtowerDesktop/.build/
 WatchtowerChatText/.build/
 WatchtowerInterface/.build/
