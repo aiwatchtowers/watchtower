@@ -42,7 +42,7 @@ public enum ActionOutboxError: Error, Equatable {
 /// flush at a time, `resend_from`/`skip_to`, and Not delivered after a permanent refusal or 24 h without an answer.
 public actor ActionOutbox {
     /// Overlay error text for actions the desktop never echoed.
-    static let silentPendingMessage =
+    public static let silentPendingMessage =
         "No response from your Mac — the action may not have been applied."
     /// Overlay error text for a failed echo that carried no message.
     public static let noMessageFallback = "Failed on the desktop (no message)"

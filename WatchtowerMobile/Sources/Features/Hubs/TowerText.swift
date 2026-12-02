@@ -22,6 +22,23 @@ enum TowerText {
     static func label(_ hubName: String) -> String { hubName.isEmpty ? title : hubName }
 }
 
+/// Why this phone's stored `device_grant` record did not read (#2574): what it may do is unknown, so screens say so
+/// instead of "not allowed" (which sends the owner to allow what is already allowed).
+enum GrantProblem: Equatable {
+    /// The keybox did not open, or its grant did not decode.
+    case unreadable
+    /// The tower writes a newer envelope format than this build opens: only updating the app helps.
+    case newerFormat
+
+    /// The screens' line, naming the hub (`HeartbeatPayload.macName`; "your tower" without one).
+    func text(_ hubName: String) -> String {
+        switch self {
+        case .unreadable: "Couldn't read this phone's permissions from \(TowerText.name(hubName))."
+        case .newerFormat: SettingsViewModel.newerFormatNotice
+        }
+    }
+}
+
 /// Pairing (Welcome, Scan, The tower doesn't show up): the phone does not
 /// know yet what it links to, so these say once what a tower is and give the
 /// step for both kinds.

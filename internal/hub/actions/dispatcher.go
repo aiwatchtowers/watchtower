@@ -73,14 +73,18 @@ var sessionRequestKinds = []string{
 
 // Request is one action handed to a handler: the authenticated sender, this
 // hub's id, the action's plain record name (a-<device>-<action_seq>, or a
-// legacy action's action-<uuid>), the decoded payload and when the hub read
-// it.
+// legacy action's action-<uuid>), the decoded payload, when the hub read it
+// and the link it came under.
 type Request struct {
 	Device     secure.ID
 	Hub        secure.ID
 	RecordName string
 	Action     wire.ActionRequest
 	ReceivedAt time.Time
+	// LinkedAt is the sender's link the action came under (zero: not
+	// known); a late echo of it is refused under another link (a re-link
+	// restarts the record names).
+	LinkedAt time.Time
 }
 
 // Outcome is a handler's answer, echoed to the phone: Status is a wire

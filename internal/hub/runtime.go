@@ -459,6 +459,11 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		h.followAccount(st)
 	}
 	h.applyGate()
+	if h.wiring != nil {
+		// Late echoes of work running past its deadline only once the gate
+		// says whether the hub may write (#2572).
+		h.wiring.handlers.StartRunning()
+	}
 
 	hctx, cancel := context.WithCancel(context.Background())
 	h.ctx, h.cancel = hctx, cancel

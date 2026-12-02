@@ -296,7 +296,7 @@ func wiringRig(t *testing.T, o Options) (*hubRuntime, *wiring) {
 	if o.Dir == "" {
 		o.Dir = t.TempDir()
 	}
-	h := &hubRuntime{sup: &supervisor{o: o}, st: st, kr: kr}
+	h := &hubRuntime{sup: &supervisor{o: o, running: o.running}, st: st, kr: kr}
 	late := func(context.Context, actions.Request, actions.Outcome) error { return nil }
 	w, err := h.buildWiring(o, st, policy.MobileWorkbenchOnly, actions.NewDispatcher(), late)
 	if err != nil {

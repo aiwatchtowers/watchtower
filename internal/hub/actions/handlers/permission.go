@@ -226,7 +226,7 @@ func (h *Handlers) applySessionInterrupt(ctx context.Context, r actions.Request)
 		return failed(reasonNotWorking, notWorkingMessage)
 	}
 	if h.d.Clock().Sub(r.Action.CreatedAt.Time) > InterruptMaxAge {
-		return actions.Outcome{Status: wire.StatusExpired, Reason: reasonExpired}
+		return actions.Outcome{Status: wire.StatusExpired, Reason: reasonExpired, Message: actions.FallbackMessage(reasonExpired)}
 	}
 	pending, err := h.hasPendingRequest(ctx, sessionID)
 	if err != nil {

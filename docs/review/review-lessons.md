@@ -3473,3 +3473,32 @@ Entry format:
 - weak-dimension: 7. The tests cover only the live happy shapes. No test feeds the split blocks or an unknown JSON type, which are the ones that lose data.
 - rule-gap (candidate, dim 6/9): *a parser that strips harness wrapper text cuts exactly the wrapper (a known paragraph), never "everything after a marker", and a test puts trailing text after the wrapper. A reader of a structured body maps only the types it knows and keeps the raw body for the rest.*
 - outcome: TBD
+
+## 2026-12-01 — fix/chat-feed-blank-on-open (#2543: `ChatFeedBlankProbe` logs a feed that shows none of its rows 1.5 s after appear/switch/activation; per-row `.global` frames via `ChatFeedRowFramesKey`; 6 files +309/−1; panel: prosecutor (11) + codex (5); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: F3/C4, always-on per-row frame publishing. Kept always-on (scoped to `ChatFeedView`) rather than "measure only while a check is pending": toggling the measurement re-renders every row at the trigger and could cure the very blank the probe hunts. The reverse risk (the added per-row `GeometryReader` background itself shifts lazy layout and hides the bug) cannot be settled by reading and went to Needs human. [5/9]
+- contested: F5 vs C2. Codex's version is the decisive one: `SessionFeedWindow.range` slides its lower bound on every append past 120 while following, so `firstMessageID` in the task id restarts the check on each append and a Workchat with appends < 1.5 s apart never logs at all. A diagnostic probe whose trigger is reset by the traffic it observes is silent exactly where it is needed. [6]
+- false-positive: none dismissed outright; F10/C5 (stale `messageCount`) cut to a nit. [7]
+- miss: only codex traced the trigger through `SessionFeedWindow` (C2) and the covered-pane path (C3); the prosecutor saw the mislabel but not the lost checks. [6]
+- weak-dimension: 7. The wiring test orders a window on screen (rule 2 of Tests) and spins on wall clock; no case drives `.active` or a real blank.
+- rule-gap (candidate, dim 6/9): *a diagnostic probe keyed on a view's data (a `.task(id:)` over a first/last id) is checked against every producer that changes that key without the user event it means to catch (paging windows, trims, streaming appends); its key is the user event, not a derived value.*
+- rule-gap (candidate, Swift/Desktop): *app-activation triggers in ChatUI use `onAppActivation` (macOS `didBecomeActiveNotification`), never `@Environment(\.scenePhase)`, which on macOS does not change on an app switch.*
+- outcome: TBD
+
+## 2026-12-02 — fix/workbench-shell-followups (umbrella: #1189 shell rows placed from `folder_path`, PROJ-11 owner-approved; #1190 start-notice rule `beginStart`/`setStartNotice`; 12 files +545/−44; panel: prosecutor (4) + codex (none, read-only) + code-reviewer + pr-test-analyzer + silent-failure-hunter; judge verified by reading) — verdict: changes-needed
+
+- contested: whether "the latest start clears when it has nothing to say" is acceptable. The code follows the stated rule exactly, but the placement lock runs starts in start order, so in the usual order (earlier start finishes first) a quiet or failed latest start erases the earlier start's "Started in the folder" line. The fix only covers the rarer reverse order, and the v1 limit names only unattended starts. Held as major: the doc has to say so and a test has to pin it. Clearing only the lines shown when the start began goes to Needs human. [6/8]
+- false-positive: silent-failure-hunter MED-3 (`try?` around Go's start-row read) and LOW-5 (the notice is written before the `wasDeleted` throw). Both were already on main, so they are not regressions. LOW-6 (an old DB without `agent_cwd`) leaves shells as unplaced as they were before. [9]
+- miss: none of the lanes missed anything. Three lanes (prosecutor, silent-failure-hunter, test-analyzer) found the same finish-order hole on their own, and code-reviewer saw it but left it below its threshold.
+- weak-dimension: 7. Every race test holds the EARLIER start so that it finishes last, which is the one order the rule handles. Nobody wrote the natural order.
+- rule-gap (candidate, dim 6/7): *a "latest writer wins" fix for out-of-order async completions has a test for each finish order (earlier-first and later-first) and for a latest start that fails; when a serialising lock makes earlier-first the usual order, that order is the main case and needs its own test.*
+
+## 2026-12-02 — fix/2551-command-state (umbrella final, ade889ce8 vs origin/main: #2570 failure messages, #2571 Now refusals, #2572 deadline → held → late echo + running_actions 00020, #2573 late_echoes 00019, #2574 phone grant problems, #2576 overlay timing / StartStage.unconfirmed; panel: prosecutor (8) only — codex timed out at 590 s, pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: approve
+
+- contested: whether stale feature-note lines (F2 plain expiry "carries none", F6 "Your Mac restarted…" vs the code's "Your tower restarted…") should block. Held as minor/nit: no behaviour is wrong, each target converged alone, and the mismatches are text-only. [8]
+- false-positive: none; all eight prosecutor findings held when read against the code.
+- miss: none found by a second lane, because there was none; an umbrella final with one lane cannot show what a cross-lane review would have caught. [all]
+- weak-dimension: 8 (docs). Six targets, each reviewed to convergence, still left four doc gaps between them (#2570 contract unrecorded, #2571 Now states, #2574 grantProblem/noteKeyRefusal, a stale #2570 expiry line). Per-target reviews check the target's own note and miss notes that a sibling target's change makes stale.
+- rule-gap (candidate, dim 8): *an umbrella final greps every feature note the umbrella's targets touch for each new public name (types, reasons, message constants) and for every quoted user-facing string, and checks them against the code.*
+- rule-gap (candidate, dim 3): *one store keys a time the same way as its sibling stores: a zero `time.Time` goes through the shared helper (`linkMillis`), never a raw `UnixMilli()` (running_actions vs late_echoes, F8).*
+- outcome: TBD

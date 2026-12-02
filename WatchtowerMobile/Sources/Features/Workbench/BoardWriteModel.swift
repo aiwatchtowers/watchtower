@@ -102,8 +102,7 @@ struct BoardWriteRow: Equatable, Identifiable {
                 state = .conflict(prompt: "Changed on your tower to \(label(current)) — apply anyway?")
                 conflictCurrent = current
             } else {
-                let message = pending.errorMessage.flatMap { $0.isEmpty || $0 == ActionOutbox.noMessageFallback ? nil : $0 }
-                state = .failed(message ?? BoardWriteText.genericFailure)
+                state = .failed(pending.hubMessage ?? BoardWriteText.genericFailure)
                 conflictCurrent = nil
             }
         }
