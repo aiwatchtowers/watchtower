@@ -90,6 +90,11 @@ struct WorkbenchReplicaSnapshot: Equatable {
             } catch KeyStoreError.locked, SecureTransportError.keysUnavailable {
                 // The record is fine, its answer just cannot be read now; the store counted the refusal, so the
                 // decode cache keeps nothing from this read and the next one (unlocked) reads the grant.
+            } catch let error as KeyStoreError {
+                // A keychain item that cannot be read (corrupt, unexpected, no entitlement): this record's answer is
+                // unknown, and the rest of the snapshot still reads.
+                logger.error("device_grant keys unreadable: \(String(describing: error), privacy: .public)")
+                problem = problem ?? .unreadable
             }
         }
         return (grants, problem)
