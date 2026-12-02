@@ -72,24 +72,23 @@ A helper the agent starts in its own worktree is a lane, counted at the end: **�
 
 ### What cleanup removes
 
-Cleanup is Watchtower's own command, since auto mode blocks an agent's `git worktree remove`. A session's cleanup removes only what it created, never work:
+Cleanup is Watchtower's own command, since auto mode blocks an agent's `git worktree remove`. A session's own cleanup removes only what that session created, never work:
 
-- A worktree is kept when it has uncommitted or untracked changes, holds ignored files that are not build caches, is locked (unless merged and idle 3 days), is in use by a process or session, or its HEAD is in neither the default branch nor any remote ref.
+- A worktree is kept when it has uncommitted or untracked changes, holds ignored files that are not build caches, is locked (unless merged and idle 3 days), is in use by a process or another session, or its HEAD is in neither the default branch nor any remote ref.
 - A branch is kept when it is the default branch, is checked out anywhere, or has commits not pushed.
 
-A kept item shows its reason. Nothing is forced. **Spare worktree for new sessions** is never ticked.
+A kept item shows its reason. Nothing is forced.
 
 ### What a delete cleans up
 
 Once a deleted session's **Undo** bar goes away, the merged or pushed worktrees and branches it and its agents created are removed without asking. The panel reads **Cleaning up 2 sessions…**, then a notice such as **Cleaned up “Fix login flow”: removed 3 worktrees and 12 branches (~2.1 GB).** shows for six seconds.
 
 - Kept on purpose, and named in the notice: uncommitted changes, unsaved ignored files, unpushed commits, a locked worktree (unless merged and idle 3 days), a git operation in progress, and branches when the default branch is unknown ("default branch unknown"). The session still goes.
-- Deleting a **workbench** removes its spare, a worktree kept ready for the next new session, unless it has changes or a session holds it. A session's cleanup keeps it.
 - If Claude Code's subagent records are unreadable, the notice says **Could not read the subagent records of “T” — check the Clean Up screen.**
 - Never touched and not mentioned: what the session did not create (the main folder, the default branch, an older worktree), a worktree an agent made in a folder of its own, or a branch made in the main folder. Remove those on the Clean Up screen.
-- If something could not be removed (a process runs in a worktree, git refused, the cleanup failed), the session returns in **▸ N finished** with an orange line such as **Not fully cleaned: 1 worktree — a process is running in it.** Click it for its report and **Cleanup** section. Hover it, or use its **⋯** menu:
+- If something could not be removed (a process runs in a worktree, git refused, the cleanup failed), the session comes back in **▸ N finished** with an orange line such as **Not fully cleaned: 1 worktree — a process is running in it.** Click it for its report and **Cleanup** section. Hover it, or use its **⋯** menu in a narrow panel:
   - **Clean Up Again** runs the cleanup again; the row reads **Cleaning up…** and goes once nothing is left.
-  - **Delete Anyway** deletes the session now; what stayed remains on disk and on the Clean Up screen.
+  - **Delete Anyway** deletes the session now; what was not removed stays on disk and on the Clean Up screen.
   - **Show in Clean Up** opens the Clean Up screen for this session.
 
 ### What a finished session cleans up on its own
@@ -106,11 +105,11 @@ changed: Idle worktrees outside any session now clean up too, locked merged ones
 action: nav:projects
 -->
 
-Within an hour of a session's finish, the daemon removes its merged or pushed worktrees and branches; it stops no process. One that ends without **finish_session** counts as finished after 24 hours idle. It retries hourly for 14 days. A session Watchtower put in a worktree cleans it up once it exits on its own.
+Within an hour of a session's finish, the daemon removes its merged or pushed worktrees and branches; it stops no process. One that ends without **finish_session** counts as finished after 24 hours idle. It retries hourly for 14 days. A session Watchtower put in a worktree cleans it up as soon as it exits on its own.
 
-Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no session uses and nothing touched for 3 days is checked hourly and removed only when every cleanup check passes (a workbench folder or a locked branch with no commits of its own stays), at most 20 per repository an hour. A locked merged worktree goes too, unlocked just before removal and relocked if that fails. Half-removed ones are left for Clean Up.
+Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no session uses and nothing touched for 3 days is checked hourly and removed only when every cleanup check passes (a workbench folder, or a locked branch with no commits of its own, stays), at most 20 per repository an hour. A locked merged worktree goes too: it is unlocked just before removal and relocked if that fails. Half-removed ones are left to the Clean Up screen.
 
-A kept worktree loses only its build folders (`.build`, `DerivedData` and the like): a locked one, or one the sweep above looks at, after 3 idle days; one kept only for work, at its session's end unless a process runs in it. A language server (`gopls`, `clangd`) does not keep a worktree, any other process does.
+A kept worktree loses only its build folders (`.build`, `DerivedData` and the like): a locked one, or one the sweep above looks at, after 3 idle days; one kept only for work at its session's end, unless a process runs in it. A language server such as `gopls` or `clangd` does not keep a worktree; any other running process does.
 
 ## Using it
 <!-- learn
@@ -136,18 +135,18 @@ since: 0.29.8
 action: nav:projects
 -->
 - Deleting a session (**Delete…**, the ✕ or ⌘⌫) cleans it up once its **Undo** bar goes away ([What a delete cleans up](#what-a-delete-cleans-up)).
-- **Clean Up…** in the row menu, or **Clean Up Old Worktrees…** in the title row's **…** menu, opens the **Clean Up** screen; you can leave it while it runs. From a row it shows that session's items under a "Session: …" chip (✕ widens it); from the menu, every worktree and branch, with an owner hint.
-- Nothing is ticked at first. Tick rows, **⇧-click** a range, or choose **Select All That Can Go** (⌘A, except in the search box); Esc clears the ticks. Narrow the list with search, **All / Worktrees / Branches / Leftovers**, an age, an owner and **Merged only**. A worktree's row includes its branch when that can go too.
-- **Clean Up Old Worktrees…** also lists, under **Not worktrees**, folders and files in `.claude/worktrees/` that git does not know, with their size; a session's Clean Up does not. Only you remove them, a tick each; **Select All That Can Go** skips them. A **former worktree** lost its git record, so its changes can't be checked; an **interrupted removal** is one a cleanup began. A link, a folder with its own git data, or one in use or changed in the last hour is kept.
-- **Clean Up…** waits until every row is checked, asks once, then removes in the background: rows leave as they go, a bar reports "Freed ~X · removed …", and kept rows fold away with a reason.
-- Close it with **Clean Up ✕** or by picking a session.
-- Past 1 GB of removable worktrees, a banner "Old worktrees use ~N GB." appears once, after 30 seconds; its **Clean Up…** opens the screen.
+- **Clean Up…** in the row menu, or **Clean Up Old Worktrees…** in the title row's **…** menu, opens the **Clean Up** screen; you can leave it while a cleanup runs. From a row it shows that session's worktrees and branches under a "Session: …" chip; its ✕ widens it to the whole repository. From the menu it lists every worktree and branch, with an owner hint.
+- Nothing is ticked at first. Tick rows, **⇧-click** for a range, or choose **Select All That Can Go** (⌘A, except in the search box); Esc clears the ticks. Narrow the list with search, **All / Worktrees / Branches / Leftovers**, an age, an owner and **Merged only**. A worktree's row includes its branch when that can go too.
+- **Clean Up Old Worktrees…** also lists, under **Not worktrees**, folders and files in `.claude/worktrees/` that git does not know, with their size; a session's Clean Up does not. Only you remove them, a tick each: **Select All That Can Go** skips them. A **former worktree** lost its git record, so its uncommitted changes can't be checked; an **interrupted removal** is one a cleanup began. A link, a folder with its own git data, one in use or one changed in the last hour is kept.
+- **Clean Up…** waits until every row is checked, asks once, then removes in the background: rows leave as they go, a bar reports "Freed ~X · removed …", and kept rows fold away with their reason.
+- Close it with **Clean Up ✕** or by picking a session. One cleanup runs per workbench at a time.
+- Once removable worktrees exceed 1 GB, a banner "Old worktrees use ~N GB." appears once, after 30 seconds on the page; its **Clean Up…** opens the screen.
 
 ## When it's empty or wrong
 
-- **Something is "kept".** Its reason is next to it: changes, unpushed commits, a running process. Fix that and run cleanup again.
-- **A deleted session reads "Not fully cleaned: …".** Fix what it names, then **Clean Up Again**, or **Delete Anyway** to keep files ([What a delete cleans up](#what-a-delete-cleans-up)).
-- **A deleted workbench says "Kept n worktree(s) with work in them".** They stay on disk: work in them, or a session still holds them.
+- **Something is "kept".** Its reason is next to it, often uncommitted changes, unpushed commits or a running process. Fix that and run cleanup again.
+- **A deleted session reads "Not fully cleaned: …".** Fix what it names, then **Clean Up Again**, or **Delete Anyway** to keep the files ([What a delete cleans up](#what-a-delete-cleans-up)).
+- **A deleted workbench says "Kept n worktree(s) with work in them".** Work or a session keeps them.
 
 ## Related
 

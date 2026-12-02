@@ -60,6 +60,6 @@ func TestSPARE_DeleteSaysWhenGitIsMissing(t *testing.T) {
 	require.Len(t, got.Notes, 1)
 	assert.Contains(t, got.Notes[0], "git is not available")
 	// A folder that is no repository is silent.
-	got = DeleteSpare(context.Background(), Options{Folder: t.TempDir()}, spareWB, nil)
+	got = DeleteSpare(context.Background(), Options{Folder: t.TempDir(), Locate: func() (string, bool) { return "", false }}, spareWB, nil)
 	assert.Empty(t, got.Notes)
 }

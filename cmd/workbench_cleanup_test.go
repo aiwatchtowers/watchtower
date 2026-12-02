@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1106,4 +1107,41 @@ func TestSPARE06_UnreadableHeldBranchesLeaveTheSpareNamed(t *testing.T) {
 	assert.Equal(t, spare, got.Kept)
 	require.Len(t, got.Notes, 1)
 	assert.Contains(t, got.Notes[0], "db busy")
+
+	// With no spare on disk the note is still there and nothing is kept.
+	require.NoError(t, os.RemoveAll(spare))
+	got = removeWorkbenchSpare(context.Background(), filepath.Join(f.base, "w.db"), p, nil, errors.New("db busy"))
+	assert.Empty(t, got.Kept)
+	require.Len(t, got.Notes, 1)
+}
+
+// A spare carrying the workbench's own install (the files-only install the
+// prep makes) is clean while the shared exclude lines are there: delete
+// removes the spare before it takes them out, with the real uninstall.
+func TestSPARE06_DeleteRemovesAnInstalledSpareBeforeTheExcludesGo(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	f := newCleanupFixture(t)
+	prevExe := workbenchExecutable
+	workbenchExecutable = func() (string, error) { return "/usr/local/bin/watchtower", nil }
+	t.Cleanup(func() { workbenchExecutable = prevExe })
+	p, err := f.database.GetWorkbench(f.wb)
+	require.NoError(t, err)
+	spare := f.spare(f.wb)
+	var out bytes.Buffer
+	require.NoError(t, runWorkbenchInstall(context.Background(), &out, p), out.String())
+	inSpare := *p
+	inSpare.FolderPath = spare
+	require.NoError(t, runWorkbenchInstall(context.Background(), &out, &inSpare), out.String())
+	require.FileExists(t, filepath.Join(spare, ".claude", "settings.local.json"))
+
+	res, raw := func() (deleted2, string) {
+		o, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, o)
+		var r deleted2
+		require.NoError(t, json.Unmarshal([]byte(o), &r), o)
+		return r, o
+	}()
+	assert.NoDirExists(t, spare, raw)
+	assert.Empty(t, res.KeptWorktrees)
+	assert.Empty(t, res.CleanupNotes)
 }

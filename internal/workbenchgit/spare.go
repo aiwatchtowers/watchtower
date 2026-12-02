@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -563,6 +564,10 @@ type SpareRemoval struct {
 // directory is still there, and a branch that stayed is a note.
 func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []string) SpareRemoval {
 	var out SpareRemoval
+	// A plain folder has no spare, whether or not git is installed.
+	if !gitbin.InsideRepository(o.Folder) {
+		return out
+	}
 	err := repairSpare(ctx, o, workbenchID, held, true)
 	switch {
 	case err == nil, errors.Is(err, errNotRepository):
@@ -575,8 +580,15 @@ func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	if r, p, oerr := openPaths(ctx, o); oerr == nil {
 		if e, eerr := r.spareEntry(ctx, p.topLevel, workbenchID); eerr == nil {
 			verified = true
-			if _, serr := os.Lstat(e.path); e.found && serr == nil {
-				out.Kept = e.path
+			if e.found {
+				// Only a confirmed absence is "gone"; any other stat error
+				// leaves the state unknown.
+				switch _, serr := os.Lstat(e.path); {
+				case serr == nil:
+					out.Kept = e.path
+				case !errors.Is(serr, fs.ErrNotExist):
+					verified = false
+				}
 			}
 		}
 	}
