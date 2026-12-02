@@ -290,21 +290,36 @@ func TurnLockPathFor(dbFile string, conv int64) (string, error) {
 	return TurnLockPath(filepath.Dir(resolved), conv), nil
 }
 
-// NewestEmbeddedReplyID is the id of conversation conv's newest reply row
-// (0 with none): a composed Retry's --expect-reply check, under the turn
-// lock. "Newest" is the chat's own order, created_at then id — the order
-// the Mac reads an embedded chat's rows in (ChatMessageQueries
-// .fetchByConversation), so both sides name the same reply. It reads ids
-// only.
-func NewestEmbeddedReplyID(ctx context.Context, d *db.DB, conv int64) (int64, error) {
-	var id int64
-	err := d.QueryRowContext(ctx, `SELECT id FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'
-		ORDER BY created_at DESC, id DESC LIMIT 1`, conv).Scan(&id)
+// TuneNewestReply is an Inbox Tune chat's newest reply, two ways: the last
+// in the chat's own order (created_at, then id — the order the Mac reads
+// an embedded chat's rows in, ChatMessageQueries.fetchByConversation) and
+// the highest id (the last written). 0 = no reply.
+type TuneNewestReply struct {
+	ByOrder int64
+	MaxID   int64
+}
+
+// NewestTuneReply reads conversation conv's newest reply for a composed
+// Retry's --expect-reply check, under the turn lock, in one statement: the
+// chat's existence and its replies come from one snapshot, so a delete
+// cannot fall between them. found is false when the conversation is gone or
+// is not an Inbox Tune chat; a Tune chat with no reply is found with zeros.
+// It reads ids only.
+func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewestReply, found bool, err error) {
+	var contextType sql.NullString
+	err = d.QueryRowContext(ctx, `SELECT c.context_type,
+		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'
+			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 0),
+		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'), 0)
+		FROM chat_conversations c WHERE c.id = ?`, conv).Scan(&contextType, &newest.ByOrder, &newest.MaxID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return TuneNewestReply{}, false, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("looking up the newest reply of %d: %w", conv, err)
+		return TuneNewestReply{}, false, fmt.Errorf("looking up the newest reply of %d: %w", conv, err)
 	}
-	return id, nil
+	if contextType.String != tuneContextType {
+		return TuneNewestReply{}, false, nil
+	}
+	return newest, true, nil
 }

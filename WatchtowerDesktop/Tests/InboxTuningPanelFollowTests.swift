@@ -71,11 +71,12 @@ extension InboxTuningPanelTests {
         chat.engine.retry()
         XCTAssertTrue(chat.engine.isQueued)
         try phoneError(chat.conversationID, ask: "From the phone", turnID: "hub-1")
+        let looked = chat.readsDone
         gate.release(blocker)
         await chat.engine.finished()
-        // The fan-out tells the panel on a task of its own: a bounded number
-        // of main-actor turns, no clock (a missing re-look fails, not hangs).
-        for _ in 0..<500 where !(chat.engine.canRetry && !chat.engine.isBusy) { await Task.yield() }
+        // The fan-out tells the panel on a task of its own; its re-look ends
+        // with a read of the cards.
+        await chat.untilReadsDone(looked + 1)
         XCTAssertTrue(chat.engine.canRetry)
         XCTAssertFalse(chat.engine.isBusy)
         XCTAssertEqual(ai.calls.count, 1, "the stale Retry never ran")
@@ -159,6 +160,10 @@ extension InboxTuningPanelTests {
         lockA.release()
         lockB.release()
         ai.releasePersistStart()
+        await chat.engine.started()
+        ai.emit(.text("ok"), .turnComplete("ok"), .done)
+        ai.finish()
+        _ = await eventually { !chat.engine.isStreaming }
         await chat.engine.finished()
     }
 }
@@ -200,8 +205,7 @@ extension InboxTuningPanelTests {
         let before = chat.readsDone
         gate.release(blocker)
         await chat.engine.finished()
-        for _ in 0..<500 where chat.readsDone == before { await Task.yield() }
-        XCTAssertGreaterThan(chat.readsDone, before, "the panel looked again")
+        await chat.untilReadsDone(before + 1)
         XCTAssertTrue(chat.foreignTurn, "the phone's child holds the lock")
         let last = try XCTUnwrap(chat.engine.messages.last)
         XCTAssertFalse(EmbeddedChatFeed<EmptyView>.offersRetry(engine: chat.engine, messageID: last.id,
@@ -243,6 +247,39 @@ extension InboxTuningPanelTests {
         XCTAssertTrue(chat.foreignTurn, "the phone's turn still holds X's lock")
         lock.release()
         ai.releasePersistStart()
+        await chat.engine.started()
+        ai.emit(.text("ok"), .turnComplete("ok"), .done)
+        ai.finish()
+        _ = await eventually { !chat.engine.isStreaming }
         await chat.engine.finished()
+    }
+
+    /// A panel opened again on the shared center while its chat's Mac send
+    /// is starting behind the phone's turn: the phone's turn shows running.
+    func testReopenedPanelKeepsThePhoneRunningBehindAStartingSend() async throws {
+        let ai = ScriptedAIService()
+        let shared = center(ai)
+        let first = try await chat(ai, center: shared)
+        let conv = first.conversationID
+        let lock = try TestTurnLock(dbPath: dbPath, conversationID: conv)
+        try phoneTurn(conv, ask: "From the phone", reply: "Half")
+        first.followTurns()
+        XCTAssertTrue(first.foreignTurn)
+        ai.holdPersistStart()
+        XCTAssertTrue(first.engine.send("From the Mac"))
+        XCTAssertTrue(first.engine.isStarting)
+        first.close()
+
+        let second = try await chat(ai, center: shared)
+        XCTAssertTrue(second.engine === first.engine, "the same engine, kept by the center")
+        XCTAssertTrue(second.engine.isStarting)
+        XCTAssertTrue(second.foreignTurn, "the phone's turn still holds the lock")
+        lock.release()
+        ai.releasePersistStart()
+        await second.engine.started()
+        ai.emit(.text("ok"), .turnComplete("ok"), .done)
+        ai.finish()
+        _ = await eventually { !second.engine.isStreaming }
+        await second.engine.finished()
     }
 }

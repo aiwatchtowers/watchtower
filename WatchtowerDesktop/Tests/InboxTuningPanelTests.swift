@@ -44,7 +44,7 @@ final class InboxTuningPanelTests: XCTestCase {
 
     /// Engines as the app's factory wires them: the remember hook is the
     /// production one (`EmbeddedChatEngineFactory.ownerMessageHandler`).
-    private func center(
+    func center(
         _ ai: ScriptedAIService, remember: RememberCenter? = nil, gate: EmbeddedStreamGate? = nil
     ) -> EmbeddedChatCenter {
         let pool = self.pool

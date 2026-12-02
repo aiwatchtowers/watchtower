@@ -87,6 +87,9 @@ final class InboxTuningChat {
     @ObservationIgnored private(set) var rereadPending = false
     /// Test-only reading: the reads that published (cards or the error).
     @ObservationIgnored private(set) var readsDone = 0
+    /// Test-only: callers of `untilReadsDone`, each resumed once that many
+    /// reads published.
+    @ObservationIgnored private var readCountWaiters: [(count: Int, resume: CheckedContinuation<Void, Never>)] = []
     /// The reads started; an awaited ask waits for the one after it.
     @ObservationIgnored private var readsStarted = 0
     /// Awaited asks: each resumes once a read at or after its own publishes.
@@ -134,6 +137,9 @@ final class InboxTuningChat {
         let tools = decideTools()
         toolsAvailable = tools
         engine = center.engine(for: Self.spec(conversation, tools: tools, center: center))
+        // The holder the shared engine saw last (another panel's look): a
+        // send starting behind the phone's turn keeps it.
+        foreignTurn = engine.turnHeldElsewhere
         center.markShown(engine.spec.key)
         attach(engine)
         catalogObserver = NotificationCenter.default.addObserver(
@@ -218,6 +224,13 @@ final class InboxTuningChat {
         reading = Task { await readUntilClean() }
     }
 
+    /// Test-only: returns once `count` reads have published (a panel's
+    /// re-look after a turn ends reads its cards), with no clock.
+    func untilReadsDone(_ count: Int) async {
+        guard readsDone < count else { return }
+        await withCheckedContinuation { readCountWaiters.append((count, $0)) }
+    }
+
     /// Test-only reading: the read loop on its way, if any.
     var pendingRead: Task<Void, Never>? { reading }
 
@@ -233,6 +246,9 @@ final class InboxTuningChat {
             let read = readsStarted
             if await readOnce() {
                 readsDone += 1
+                let reached = readCountWaiters.filter { $0.count <= readsDone }
+                readCountWaiters.removeAll { $0.count <= readsDone }
+                reached.forEach { $0.resume.resume() }
                 let ready = waiters.filter { $0.read <= read }
                 waiters.removeAll { $0.read <= read }
                 ready.forEach { $0.resume.resume() }

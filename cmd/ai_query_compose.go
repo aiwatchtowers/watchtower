@@ -40,9 +40,9 @@ var aiFlagCompose string
 // device's newer turn. 0 = no check.
 var aiFlagExpectReply int64
 
-// newestReplyID reads the conversation's newest reply id for the
+// newestTuneReply reads the conversation's newest reply for the
 // --expect-reply check; tests swap it to fail the lookup.
-var newestReplyID = chatstore.NewestEmbeddedReplyID
+var newestTuneReply = chatstore.NewestTuneReply
 
 // composeLockWait is how long a composed turn waits for its conversation's
 // turn lock before it answers conversation_busy: a probe holds the lock for
@@ -159,12 +159,14 @@ func composeLocked(ctx context.Context, database *db.DB, text string) (*composed
 			Reason: chat.ReasonTurnExists, Message: "This turn is already in the conversation."}}
 	}
 	if aiFlagExpectReply != 0 {
-		// A chat deleted while this child waited is gone, not stale.
-		if _, err := inboxtune.Folder(ctx, database, aiFlagConversation); err != nil {
-			return nil, fmt.Errorf("--compose: %w", err)
+		// One read: a chat deleted while this child waited is gone
+		// (not_found), never stale; a reply written later than the expected
+		// one, by either order, makes the Retry stale.
+		newest, found, err := newestTuneReply(ctx, database, aiFlagConversation)
+		if err == nil && !found {
+			return nil, fmt.Errorf("--compose: %w", inboxtune.ErrNotATuneChat)
 		}
-		newest, err := newestReplyID(ctx, database, aiFlagConversation)
-		if err != nil || newest != aiFlagExpectReply {
+		if err != nil || newest.ByOrder != aiFlagExpectReply || newest.MaxID != aiFlagExpectReply {
 			if err != nil {
 				stderrLogf("compose: conversation %d: looking up the newest reply: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
 			}

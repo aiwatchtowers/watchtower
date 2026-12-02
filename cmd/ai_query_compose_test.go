@@ -953,9 +953,11 @@ func TestQueryCompose_ExpectReplyLookupFailureIsStale(t *testing.T) {
 	composeGlobals(t, conv, "t2", nil)
 	aiFlagExpectReply = 5
 	t.Cleanup(func() { aiFlagExpectReply = 0 })
-	saved := newestReplyID
-	newestReplyID = func(context.Context, *db.DB, int64) (int64, error) { return 0, errors.New("disk I/O error") }
-	t.Cleanup(func() { newestReplyID = saved })
+	saved := newestTuneReply
+	newestTuneReply = func(context.Context, *db.DB, int64) (chatstore.TuneNewestReply, bool, error) {
+		return chatstore.TuneNewestReply{}, false, errors.New("disk I/O error")
+	}
+	t.Cleanup(func() { newestTuneReply = saved })
 	turn, err := beginCompose(dbPath, "Hi")
 	require.Nil(t, turn)
 	var refusal *composeRefusal
@@ -966,4 +968,25 @@ func TestQueryCompose_ExpectReplyLookupFailureIsStale(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(dir, conv))
 	require.NoError(t, err)
 	assert.False(t, held, "the lock is let go")
+}
+
+// TestQueryCompose_ExpectedReplyMustAlsoBeTheLastWritten: a reply written
+// later with an earlier created_at (a clock that went back) does not hide
+// behind the expected one: the expected reply must be both the newest in
+// the chat's order and the highest id, or the Retry is stale.
+func TestQueryCompose_ExpectedReplyMustAlsoBeTheLastWritten(t *testing.T) {
+	e := newComposeEnv(t, false)
+	var expected int64
+	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'Hi', 1, 'mac-1')`, e.conv)
+	require.NoError(t, err)
+	require.NoError(t, e.d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'assistant', '', 'error', 10, 'mac-1') RETURNING id`, e.conv).Scan(&expected))
+	_, err = e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'assistant', 'Phone answer', 5, 'hub-1')`, e.conv)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "Hi", nil, ""), e.args(e.conv, "t2", "--expect-reply", fmt.Sprint(expected))...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%v", eventTypes(evs))
+	assert.Equal(t, chat.ReasonStaleRetry, ev.Reason)
+	assert.Equal(t, 3, rowCount(t, e.d, e.conv), "nothing written")
 }
