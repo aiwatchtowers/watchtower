@@ -193,6 +193,11 @@ type Options struct {
 	// (unified chat T17): the providers, their pair and capability rows and
 	// the routing status, read on every build. nil leaves `routing` out.
 	ChatRouting func(context.Context) *chatengine.RoutingCatalog
+	// Tune (nil = no Inbox Tune on the phone) runs the Tune chat's turns:
+	// the daemon's binary and config (cmd/sync.go); the hub serves the
+	// tune_* kinds and the tune_feed record only with it, under MobileSync
+	// allowed, beside the chat.
+	Tune *TuneOptions
 	// Tower is the daemon's tower (the socket's): the phone Inbox's feed
 	// (inbox.feed) and writes (inbox.act, as the hub) go through it. nil =
 	// no Inbox on the phone and no inbox capability in the heartbeat.

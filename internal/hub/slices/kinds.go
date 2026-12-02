@@ -29,6 +29,9 @@ const (
 	KindInboxFolder   Kind = "inbox_folder"
 	KindInboxCard     Kind = "inbox_card"
 	KindInboxBriefDay Kind = "inbox_brief_day"
+	// KindTuneFeed is one watched Inbox Tune chat (#2427, ask #1997):
+	// published like chat_feed, only while the phone watches it.
+	KindTuneFeed Kind = "tune_feed"
 )
 
 // AllKinds is the Kit's SliceKind.allCases, in its order. A new Kit kind is
@@ -39,20 +42,21 @@ var AllKinds = []Kind{
 	"slack_account", "google_account", "jira_account", KindHeartbeat, KindDeviceGrant, "recording_job",
 	"workbench", "workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 	"session_timeline", KindAskAlert, "permission_request", KindSessionChat, KindChatList, KindChatFeed,
-	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay,
+	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
 }
 
 // UrgentKinds is what the owner waits for at once (the Swift hub's
 // urgentKinds): a cycle diffs them before every other kind.
-var UrgentKinds = []Kind{"owner_ask", KindAskAlert, KindDeviceGrant, "permission_request", KindSessionChat, KindChatFeed}
+var UrgentKinds = []Kind{"owner_ask", KindAskAlert, KindDeviceGrant, "permission_request", KindSessionChat, KindChatFeed, KindTuneFeed}
 
 // UnlinkedKinds is all a cycle publishes while no phone is linked: the link
 // flow's answer.
 var UnlinkedKinds = []Kind{KindDeviceGrant}
 
 // nearLiveKinds are the urgent kinds a cycle diffs after the ask kinds: the
-// session chat and the AI chat's feed, which change while a turn runs.
-var nearLiveKinds = []Kind{KindSessionChat, KindChatFeed}
+// session chat and the AI chat's and the Inbox Tune chat's feeds, which
+// change while a turn runs.
+var nearLiveKinds = []Kind{KindSessionChat, KindChatFeed, KindTuneFeed}
 
 // publishOrder is the order a cycle diffs kinds in (the Swift publishOrder):
 // the urgent kinds in AllKinds order with the near-live chats after the ask

@@ -226,6 +226,9 @@ func TestNudgeTableCoversEveryRegisteredKind(t *testing.T) {
 	for k := range e.h.chatKinds() {
 		registered = append(registered, k)
 	}
+	for k := range e.h.tuneKinds() {
+		registered = append(registered, k)
+	}
 	for _, k := range registered {
 		if n, ok := NudgeTable[k]; !ok || (len(n) == 0) != EchoOnlyKinds[k] {
 			t.Fatalf("%s: nudge %v, echo-only %v", k, n, EchoOnlyKinds[k])

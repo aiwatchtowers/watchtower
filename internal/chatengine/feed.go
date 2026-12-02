@@ -67,7 +67,7 @@ type Overlay interface {
 func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, live Overlay) (Feed, error) {
 	var out Feed
 	err := readTx(ctx, d, func(tx *sql.Tx) error {
-		meta, leaf, ok, err := chatFeedConversationTx(ctx, tx, conv, now)
+		meta, leaf, ok, err := chatFeedConversationTx(ctx, tx, conv, "", now)
 		if err != nil {
 			return err
 		}
@@ -276,6 +276,11 @@ type FeedMessage struct {
 	// liveSince is the conversation's live_slack_since, kept so a refit
 	// after a record cut builds the marks the same way.
 	liveSince *int64
+	// recorded: the owner message's remember mark comes from the recorded
+	// outcome (remember, "" = none recorded), never from its text, and it
+	// has no knowledge mark (an Inbox Tune chat, ReadTuneFeed).
+	recorded bool
+	remember string
 }
 
 type FeedArtifact struct {
@@ -319,9 +324,10 @@ type Feed struct {
 }
 
 // chatFeedConversationTx is the feed's conversation meta and its leaf; ok
-// is false when the conversation is gone or is not a main chat (spec §1). The lease is shown only while
-// its heartbeat is less than 60 s old.
-func chatFeedConversationTx(ctx context.Context, tx *sql.Tx, conv int64, now time.Time) (FeedConversation, sql.NullInt64, bool, error) {
+// is false when the conversation is gone or is not of contextType ("" = a
+// main chat, spec §1; "inbox_tuning" = an Inbox Tune chat, ReadTuneFeed).
+// The lease is shown only while its heartbeat is less than 60 s old.
+func chatFeedConversationTx(ctx context.Context, tx *sql.Tx, conv int64, contextType string, now time.Time) (FeedConversation, sql.NullInt64, bool, error) {
 	var (
 		c                       FeedConversation
 		leaf, projectID, slack  sql.NullInt64
@@ -336,7 +342,7 @@ SELECT c.id, c.title, c.active_leaf_message_id, c.project_id, p.name, c.routing_
 FROM chat_conversations c
 LEFT JOIN chat_projects p ON p.id = c.project_id
 LEFT JOIN chat_turn_leases l ON l.conversation_id = c.id
-WHERE c.id = ? AND c.context_type IS NULL`, conv).Scan(&c.ID, &c.Title, &leaf, &projectID, &project, &mode, &provider, &mdl,
+WHERE c.id = ? AND (c.context_type = ? OR (? = '' AND c.context_type IS NULL))`, conv, contextType, contextType).Scan(&c.ID, &c.Title, &leaf, &projectID, &project, &mode, &provider, &mdl,
 		&c.ActualProvider, &c.ActualModel, &c.RoutingReason, &slack, &leaseOwner, &leaseTurnID, &heartbeat)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, leaf, false, nil

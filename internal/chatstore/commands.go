@@ -293,7 +293,7 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 	if rerr := RemoveConversationFiles(filesRoot(ctx, c.DB), q.ConversationID); rerr != nil {
 		log.Printf("chat.delete: chat %d deleted, its attachment folder was not removed", q.ConversationID)
 	}
-	if q.ContextType == tuneContextType {
+	if q.ContextType == TuneContextType {
 		removeTurnLock(ctx, c.DB, q.ConversationID)
 	}
 	return out, nil
@@ -480,9 +480,10 @@ func dbFile(ctx context.Context, d *db.DB) string {
 	return file
 }
 
-// tuneContextType is inboxtune.ContextType: only an Inbox Tune chat has a
-// turn lock file (chatstore cannot import inboxtune).
-const tuneContextType = "inbox_tuning"
+// TuneContextType is inboxtune.ContextType, the context of an Inbox Tune
+// chat: only such a chat has a turn lock file, and the hub's Tune kinds and
+// tune_feed act on it alone (neither can import inboxtune).
+const TuneContextType = "inbox_tuning"
 
 // removeTurnLock removes a deleted Tune chat's turn lock file, after the
 // delete committed: a composed turn started later is refused by

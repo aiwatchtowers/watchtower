@@ -1,0 +1,106 @@
+{
+  "actions": [
+    {
+      "name": "start in the open folder, reusing the newest Tune chat",
+      "kind": "tune_start",
+      "params": {"folder_id": 7, "new": false, "client_key": "8F1C2B3A-0000-4000-8000-000000000001"},
+      "result_keys": ["conversation_id"]
+    },
+    {
+      "name": "send a message",
+      "kind": "tune_turn",
+      "params": {"conversation_id": 1, "text": "Why is this card in Needs reply?", "client_key": "8F1C2B3A-0000-4000-8000-000000000002"},
+      "result_keys": ["already", "conversation_id", "owner_message_id", "turn_id"]
+    },
+    {
+      "name": "stop the phone's own reply",
+      "kind": "tune_cancel",
+      "params": {"conversation_id": 1, "turn_id": "hub-8F1C2B3A-0000-4000-8000-000000000002"},
+      "result_keys": ["already"]
+    },
+    {
+      "name": "watch the open sheet",
+      "kind": "tune_feed_request",
+      "params": {"conversation_id": 1, "purpose": "open"},
+      "result_keys": []
+    }
+  ],
+  "tune_feed": {
+    "feed": {
+      "conversation": {
+        "id": 1,
+        "title": "Why is this card in Needs reply?",
+        "routing": {"mode": "auto"},
+        "actual_provider": "",
+        "actual_model": "",
+        "routing_reason": ""
+      },
+      "messages": [
+        {
+          "id": 1,
+          "role": "user",
+          "text": "remember: keep replies short",
+          "text_cut": false,
+          "status": "complete",
+          "created_at": 1764496800,
+          "siblings": {"index": 1, "count": 1},
+          "attachments": [],
+          "steps": [],
+          "parts": [
+            {
+              "kind": "text",
+              "payload": {"text": "remember: keep replies short", "text_cut": false},
+              "fallback": {"text": "remember: keep replies short", "actions": []}
+            },
+            {
+              "kind": "remember_mark",
+              "payload": {"rule": "keep replies short", "outcome": "added"},
+              "fallback": {"text": "Remembered for all chats: keep replies short", "actions": []}
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "role": "assistant",
+          "text": "Noted. I proposed a rule for the noisy channel.",
+          "text_cut": false,
+          "status": "complete",
+          "created_at": 1764496805,
+          "siblings": {"index": 1, "count": 1},
+          "attachments": [],
+          "steps": [{"name": "inbox_overview", "ok": true, "summary": "Read the Inbox", "sources": []}],
+          "parts": [
+            {
+              "kind": "text",
+              "payload": {"text": "Noted. I proposed a rule for the noisy channel.", "text_cut": false},
+              "fallback": {"text": "Noted. I proposed a rule for the noisy channel.", "actions": []}
+            },
+            {
+              "kind": "steps",
+              "payload": {"steps": [{"name": "inbox_overview", "ok": true, "summary": "Read the Inbox"}]},
+              "fallback": {"text": "Steps:\n- Read the Inbox (done)", "actions": []}
+            }
+          ]
+        }
+      ],
+      "has_more": false,
+      "artifacts": [],
+      "actions": []
+    },
+    "running": true,
+    "stoppable": true,
+    "turn_id": "hub-8F1C2B3A-0000-4000-8000-000000000002",
+    "started_by": "AAAAAAAA-0000-4000-8000-0000000000A1",
+    "proposals": [
+      {"action_id": 1, "tool": "propose_inbox_route", "status": "pending", "message_id": 2}
+    ],
+    "notice": "Your Mac could not save the end of this reply",
+    "more": false
+  },
+  "refusal": {
+    "kind": "tune_turn",
+    "status": "failed",
+    "reason": "conversation_busy",
+    "message": "This chat is already answering. Wait for it or stop it."
+  }
+}
