@@ -136,13 +136,25 @@ func (p *Processor) decideLate(ctx context.Context, r Request, o Outcome) (mailb
 	if err != nil {
 		return mailbox{}, err
 	}
+	if p.beforeLateDecide != nil {
+		p.beforeLateDecide()
+	}
 	if err := p.decide(ctx, b, func(tx *sql.Tx) error {
+		// Read again under the write lock: another processor (a hub whose
+		// writer outlived its stop) may have decided it since.
+		phase, _, now, err := state.PhaseTx(tx, key)
+		if err != nil {
+			return err
+		}
+		if prev, ok := decodeStored(now); phase != state.PhaseDone || !ok || prev.Status != wire.StatusHeld {
+			return ErrNotDecided
+		}
 		if err := state.MarkDone(tx, key, ledgerOutcome(o), stored, nil, p.cfg.Clock()); err != nil {
 			return err
 		}
 		return state.Enqueue(tx, q.control(b.queue))
 	}); err != nil {
-		if errors.Is(err, errRelinked) {
+		if errors.Is(err, errRelinked) || errors.Is(err, ErrNotDecided) {
 			return mailbox{}, ErrNotDecided
 		}
 		return mailbox{}, err

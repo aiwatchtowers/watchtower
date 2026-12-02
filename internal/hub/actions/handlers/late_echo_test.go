@@ -312,7 +312,8 @@ func TestStopRunningWaitsForTheEchoBeingWritten(t *testing.T) {
 	})
 }
 
-// A write that hangs holds the hub's stop at most stopRunningWait.
+// A write that hangs holds the hub's stop at most stopRunningWait, one
+// deadline for both writers.
 func TestStopRunningWaitsAtMostItsBoundForAHungEcho(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		le := newLineEnv(t)
@@ -327,7 +328,7 @@ func TestStopRunningWaitsAtMostItsBoundForAHungEcho(t *testing.T) {
 
 		start := time.Now()
 		le.h.StopRunning()
-		if took := time.Since(start); took > 2*stopRunningWait {
+		if took := time.Since(start); took > stopRunningWait {
 			t.Fatalf("StopRunning took %v", took)
 		}
 		close(release)
@@ -444,4 +445,74 @@ func TestAnOwedEchoWaitsForAPhoneWithNoMailbox(t *testing.T) {
 	if e := rw.phone.Echoes[seq]; e.Status != wire.StatusApplied {
 		t.Fatalf("echo %+v, want applied", e)
 	}
+}
+
+// runningAction keeps a session_start as running past its deadline.
+func (le *lineEnv) runningAction(h *Handlers) actions.Request {
+	le.t.Helper()
+	r := le.action("session_start", nil, nil, le.device)
+	if err := h.saveRunning(r); err != nil {
+		le.t.Fatal(err)
+	}
+	return r
+}
+
+// A running action's late echo that fails while its hub stays attached is
+// tried again on a DeliverHeld pass once its backoff ends — not only at the
+// next start.
+func TestARunningActionsFailedEchoIsRetriedWhileAttached(t *testing.T) {
+	le := newLineEnv(t)
+	r := le.runningAction(le.h)
+	le.echoes.failWith(errEchoNotWritten)
+	le.h.d.Running.lateEcho(r, actions.Outcome{Status: wire.StatusApplied})
+	le.echoes.failWith(nil)
+
+	pass(le.h)
+	le.h.d.Running.Wait()
+	wantEchoes(t, le, r) // in its backoff
+	le.clock.advance(echoRetryFirst)
+	pass(le.h)
+	le.h.d.Running.Wait()
+
+	wantEchoes(t, le, r, "applied")
+	if n := le.runningRows(); n != 0 {
+		t.Fatalf("%d running rows after the echo", n)
+	}
+	pass(le.h)
+	le.h.d.Running.Wait()
+	wantEchoes(t, le, r, "applied")
+}
+
+// A running action's echo still hung past the stop bound blocks nothing:
+// the next hub starts and settles a dead process's leftover row at once.
+func TestAHungRunningEchoPastTheStopBlocksNoStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := newLineEnv(t)
+		le.running = NewRunning()
+		le.h = le.register()
+		hung := le.runningAction(le.h)
+		release := make(chan struct{})
+		s := le.running
+		s.mu.Lock()
+		s.echo = func(ctx context.Context, r actions.Request, o actions.Outcome) error {
+			if r.RecordName == hung.RecordName {
+				<-release
+			}
+			return le.echoes.add(ctx, r, o)
+		}
+		s.mu.Unlock()
+		go s.lateEcho(hung, actions.Outcome{Status: wire.StatusApplied})
+		synctest.Wait()
+		le.h.StopRunning() // returns at its bound
+		leftover := le.runningAction(le.h)
+
+		after := le.register()
+		after.d.Running.Wait()
+		wantEchoes(t, le, leftover, "failed:"+reasonOutcomeUnknown)
+		wantEchoes(t, le, hung)
+
+		close(release)
+		synctest.Wait()
+		wantEchoes(t, le, hung, "applied")
+	})
 }

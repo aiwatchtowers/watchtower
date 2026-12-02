@@ -617,13 +617,14 @@ func (h *Handlers) startEchoes() {
 }
 
 // stopEchoes detaches the writer (StopRunning, before the processor stops)
-// and waits for it, at most stopRunningWait (as for the running actions'
-// writer): it ends after the echo it is writing, and the rest stay owed for
-// the next hub. A write still under way past that bound may overlap the
-// next hub's writer on that row: a final echo is decided once (the ledger
-// refuses the second, whose row then goes), a held one is only rewritten
-// with the same outcome, and a row id is never reused (AUTOINCREMENT).
-func (h *Handlers) stopEchoes() {
+// and returns a channel closed once it has ended (after the echo it is
+// writing; the rest stay owed for the next hub). StopRunning bounds the wait
+// (stopRunningWait). A write still under way past it may overlap the next
+// hub's writer on that row: a final echo is decided once (the ledger refuses
+// the second, re-read inside its decision, whose row then goes), a held one
+// is only rewritten with the same outcome, and a row id is never reused
+// (AUTOINCREMENT).
+func (h *Handlers) stopEchoes() <-chan struct{} {
 	s := &h.lines
 	s.mu.Lock()
 	s.attached = false
@@ -633,13 +634,7 @@ func (h *Handlers) stopEchoes() {
 		s.pending.Wait()
 		close(drained)
 	}()
-	t := time.NewTimer(stopRunningWait)
-	defer t.Stop()
-	select {
-	case <-drained:
-	case <-t.C:
-		log.Printf("hub handlers: a held line's late echo still being written at the hub's stop: left to the next hub")
-	}
+	return drained
 }
 
 // oweKick has a newly owed echo written (its table read even while the
@@ -717,12 +712,17 @@ func (s *lineState) noteFailure(id int64, now time.Time) {
 	}
 	r := s.retries[id]
 	r.fails++
-	wait := echoRetryMax
-	if r.fails < 20 {
-		wait = min(echoRetryFirst<<(r.fails-1), echoRetryMax)
-	}
-	r.next = now.Add(wait)
+	r.next = now.Add(retryWait(r.fails))
 	s.retries[id] = r
+}
+
+// retryWait is the backoff after fails failed writes of a late echo (the
+// held lines' and the running actions').
+func retryWait(fails int) time.Duration {
+	if fails >= 20 {
+		return echoRetryMax
+	}
+	return min(echoRetryFirst<<max(fails-1, 0), echoRetryMax)
 }
 
 func (s *lineState) forgetRetry(id int64) {

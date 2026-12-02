@@ -243,6 +243,7 @@ func TestAFailedRowReadKeepsTheEndedOutcomes(t *testing.T) {
 			t.Fatal(err)
 		}
 		le.register()
+		le.running.Wait() // the start settles its rows in the background
 
 		got := le.echoes.of(req)
 		if len(got) != 1 || got[0].Status != wire.StatusApplied {
