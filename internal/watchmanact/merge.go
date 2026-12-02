@@ -100,6 +100,13 @@ func notInUmbrellaLine(umbrella string) string {
 	return fmt.Sprintf("The approved branch is not merged into %s yet. Run the gate, merge it into %s locally, push the umbrella, finish the session.", umbrella, umbrella)
 }
 
+// fixLine is a fix request typed into a live session. The "Watchman: "
+// prefix makes the session feed read it as Watchtower's words, so it never
+// becomes an owner precedent (WATCHMAN-03) or an owner line in a restart.
+func fixLine(reason, branch string) string {
+	return "Watchman: " + reason + " " + fixSuffix(branch)
+}
+
 // fixSuffix closes every fix request.
 func fixSuffix(branch string) string {
 	return fmt.Sprintf("Fix it on branch %s, push, then finish_session.", branch)
@@ -1127,7 +1134,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 		return
 	}
 	if !delivered && j.it.SessionID != 0 {
-		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(p.branch)) {
+		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, fixLine(reason, p.branch)) {
 		case askanswer.DeliverySubmitted, askanswer.DeliveryTyped, askanswer.DeliveryHeld:
 			delivered = true
 		case askanswer.DeliveryCannotType:

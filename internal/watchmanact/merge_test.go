@@ -357,7 +357,7 @@ func TestMerge_RedCIRequestsFix(t *testing.T) {
 		t.Fatalf("item = %+v, want waiting for a fix naming the failed check", it)
 	}
 	lines := e.lines()
-	if len(lines) != 1 || lines[0] != it.FixReason+" "+fixSuffix("task/export") {
+	if len(lines) != 1 || lines[0] != fixLine(it.FixReason, "task/export") {
 		t.Fatalf("lines = %q", lines)
 	}
 	e.wantNoMerge()
@@ -371,7 +371,7 @@ func TestMerge_ConflictRequestsFix(t *testing.T) {
 	if it.State != "waiting_fix" || it.FixReason != conflictLine("main") {
 		t.Fatalf("item = %+v", it)
 	}
-	if l := e.lines(); len(l) != 1 || l[0] != "The PR conflicts with main. Merge main into the branch, resolve, push, finish the session; Watchman reviews and merges again. Fix it on branch task/export, push, then finish_session." {
+	if l := e.lines(); len(l) != 1 || l[0] != "Watchman: The PR conflicts with main. Merge main into the branch, resolve, push, finish the session; Watchman reviews and merges again. Fix it on branch task/export, push, then finish_session." {
 		t.Fatalf("lines = %q", l)
 	}
 	e.wantNoMerge()
@@ -752,7 +752,7 @@ func TestMerge_TaskBranchNotInUmbrellaFixRequest(t *testing.T) {
 	if it.State != "waiting_fix" || it.FixReason != notInUmbrellaLine("feature/x") || it.FixHead != "h1" {
 		t.Fatalf("item = %+v", it)
 	}
-	if l := e.lines(); len(l) != 1 || !strings.HasPrefix(l[0], "The approved branch is not merged into feature/x yet.") {
+	if l := e.lines(); len(l) != 1 || !strings.HasPrefix(l[0], "Watchman: The approved branch is not merged into feature/x yet.") {
 		t.Fatalf("lines = %q", l)
 	}
 	// The agent merges it: the next look records the merge.

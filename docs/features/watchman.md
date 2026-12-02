@@ -193,7 +193,7 @@ Spec: `docs/superpowers/specs/2026-12-01-watchman-autofinish-design.md` (approve
 
 ### Fix requests
 
-A conflict, red CI or a branch not in its umbrella is a line typed into the session (`Answerer`, the PROJ-12 gates), waiting up to 6 h for the head to move. At most 3 fix requests per branch (across its merge items since it last merged); the next parks (`the PR could not be fixed: …`). With no live session, or one that cannot take typing, the fix goes to a **fix session** through the start path; a session-only arming or a session that cannot type parks at once.
+A conflict, red CI or a branch not in its umbrella is a line typed into the session (`Answerer`, the PROJ-12 gates), waiting up to 6 h for the head to move. Every line Watchman types into a session (fix request, closed-task note, stall ping) starts `Watchman: `; the session feed reads that prefix as a Watchtower line (`via: watchman`), so it never becomes an owner precedent or an owner line in a restart brief. At most 3 fix requests per branch (across its merge items since it last merged); the next parks (`the PR could not be fixed: …`). With no live session, or one that cannot take typing, the fix goes to a **fix session** through the start path; a session-only arming or a session that cannot type parks at once.
 
 ### One start path (`starts.go`)
 

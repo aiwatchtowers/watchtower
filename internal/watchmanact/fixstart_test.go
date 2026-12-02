@@ -177,7 +177,7 @@ func TestMerge_FixRequestDeliveredToLiveSession(t *testing.T) {
 	e.port.mu.Unlock()
 	e.run()
 	assert.Empty(t, e.briefs, "a live session takes the line; nothing starts")
-	assert.Equal(t, []string{conflictLine("main") + " " + fixSuffix("task/export")}, e.lines())
+	assert.Equal(t, []string{fixLine(conflictLine("main"), "task/export")}, e.lines())
 	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
 }
 
