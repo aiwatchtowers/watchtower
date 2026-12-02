@@ -137,36 +137,71 @@ final class NowWiringTests: XCTestCase {
 
     func testARefusedAnswerSaysWhyInsteadOfNotDelivered() throws {
         let invalid = try answer([answerRow("r1", ask: 109, state: .failed, delivery: .settled, refusal: .invalidAnswer, message: "X")])
-        XCTAssertEqual(invalid, .refused("X", retryRowID: nil), "the hub's message, and a resend would be refused again")
+        XCTAssertEqual(invalid, .refused("X", rowID: "r1", canRetry: false), "the hub's message, and a resend would be refused again")
         XCTAssertEqual(invalid.statusText, "X")
         XCTAssertEqual(invalid.statusTone, .red)
         XCTAssertNil(invalid.retryRowID)
+        XCTAssertEqual(invalid.dismissRowID, "r1", "Dismiss is the next step, as on the ask form")
+        XCTAssertEqual(NowAnswer.dismissTitle, "Dismiss")
         XCTAssertEqual(try answer([answerRow("r2", ask: 109, state: .failed, delivery: .settled, refusal: .deviceNotAllowed,
                                              message: ActionOutbox.noMessageFallback)]),
-                       .refused(AskText.genericFailure, retryRowID: nil), "no message: the ask form's generic text")
-        XCTAssertEqual(try answer([answerRow("r3", ask: 109, state: .failed, delivery: nil, refusal: .wrongHub, message: "Y")]),
-                       .refused("Y", retryRowID: nil), "a legacy row with the hub's reason is a refusal too")
+                       .refused(AskText.genericFailure, rowID: "r2", canRetry: false), "no message: the ask form's generic text")
+        XCTAssertEqual(try answer([answerRow("r3", ask: 109, state: .failed, delivery: .settled, refusal: .cannotType, message: "")]),
+                       .refused(AskText.genericFailure, rowID: "r3", canRetry: false), "an empty message: the generic text")
+        XCTAssertEqual(try answer([answerRow("r4", ask: 109, state: .failed, delivery: nil, refusal: .wrongHub, message: "Y")]),
+                       .refused("Y", rowID: "r4", canRetry: false), "a legacy row with the hub's reason is a refusal too")
+    }
+
+    func testALegacyEchoWithAnUnreadableReasonShowsItsMessageAndRetry() throws {
+        let echoed = try answer([answerRow("l", ask: 109, state: .failed, delivery: nil, message: "X")])
+        XCTAssertEqual(echoed, .refused("X", rowID: "l", canRetry: true))
+        XCTAssertEqual(echoed.retryRowID, "l")
+        XCTAssertNil(echoed.dismissRowID)
+        let swept = answerRow("s", ask: 109, state: .failed, delivery: nil, message: ActionOutbox.silentPendingMessage)
+        XCTAssertEqual(try answer([swept]), .notDelivered(rowID: "s"), "the local 24 h sweep's row never reached the hub")
     }
 
     func testAnAnswerToAClosedAskReadsLikeTheFormWithoutRetry() throws {
         let ask = try XCTUnwrap(try demoSnapshot(now: now).asks.first { $0.id == 109 })
         let notOpen = try answer([answerRow("n", ask: 109, state: .failed, delivery: .settled, refusal: .askNotOpen, message: "gone")])
-        XCTAssertEqual(notOpen, .refused(AskText.notOpen(ask), retryRowID: nil))
+        XCTAssertEqual(notOpen, .refused(AskText.notOpen(ask), rowID: "n", canRetry: false))
         XCTAssertNil(notOpen.retryRowID)
+        XCTAssertEqual(notOpen.dismissRowID, "n")
     }
 
-    func testAnExpiredOrUnknownOutcomeShowsTheReasonAndRetry() throws {
+    func testATransientRefusalShowsTheReasonAndRetry() throws {
         let expired = try answer([answerRow("e", ask: 109, state: .failed, delivery: .settled, refusal: .expired, message: "Expired")])
-        XCTAssertEqual(expired, .refused("Expired", retryRowID: "e"))
+        XCTAssertEqual(expired, .refused("Expired", rowID: "e", canRetry: true))
         XCTAssertEqual(expired.retryRowID, "e")
+        XCTAssertNil(expired.dismissRowID)
         XCTAssertEqual(try answer([answerRow("u", ask: 109, state: .failed, delivery: .settled, refusal: .outcomeUnknown)]),
-                       .refused(AskText.genericFailure, retryRowID: "u"))
+                       .refused(AskText.genericFailure, rowID: "u", canRetry: true))
         XCTAssertEqual(try answer([answerRow("w", ask: 109, state: .failed, delivery: .settled, refusal: .writeFailed, message: "W")]),
-                       .refused("W", retryRowID: "w"))
+                       .refused("W", rowID: "w", canRetry: true))
+        XCTAssertEqual(try answer([answerRow("c", ask: 109, state: .failed, delivery: .settled, refusal: .conflict, message: "C")]),
+                       .refused("C", rowID: "c", canRetry: true), "another answer to the ask was being saved")
         XCTAssertEqual(try answer([answerRow("s", ask: 109, state: .failed, delivery: .settled, message: "Z")]),
-                       .refused("Z", retryRowID: "s"), "a failure without a known reason may be worth one more try")
-        XCTAssertEqual(try answer([answerRow("d", ask: 109, state: .failed, delivery: .undelivered, reason: .noAnswer)]).retryRowID, "d",
-                       "a truly undelivered answer keeps Not delivered and Retry")
+                       .refused("Z", rowID: "s", canRetry: true), "a failure without a known reason may be worth one more try")
+        XCTAssertEqual(try answer([answerRow("d", ask: 109, state: .failed, delivery: .undelivered, reason: .noAnswer)]),
+                       .notDelivered(rowID: "d"), "a truly undelivered answer keeps Not delivered and Retry")
+    }
+
+    func testANewerPendingAnswerHidesAnOlderRefusal() throws {
+        XCTAssertEqual(try answer([
+            answerRow("old", ask: 109, state: .failed, delivery: .settled, refusal: .invalidAnswer, message: "X"),
+            answerRow("new", ask: 109, state: .pending, delivery: .sent)
+        ]), .sending(NowAnswer.sendingText))
+    }
+
+    func testARefusalCarriesItsTones() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.pending = [answerRow("a1", ask: 109, state: .failed, delivery: .settled, refusal: .invalidAnswer, message: "X")]
+        let refused = NowModel(snapshot: snapshot, linked: true, now: now)
+        XCTAssertTrue(refused.toneUses.contains { $0.element == "now answer ask(109) refused" && $0.tone == .red })
+        XCTAssertTrue(refused.toneUses.contains { $0.element == "now answer ask(109) dismiss" && $0.tone == .accent })
+        snapshot.pending = [answerRow("a2", ask: 109, state: .failed, delivery: .settled, refusal: .expired, message: "E")]
+        let retryable = NowModel(snapshot: snapshot, linked: true, now: now)
+        XCTAssertTrue(retryable.toneUses.contains { $0.element == "now answer ask(109) retry" && $0.tone == .accent })
     }
 
     func testAQueuedAnswerSaysWhereItStands() throws {

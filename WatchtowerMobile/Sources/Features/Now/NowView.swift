@@ -185,7 +185,9 @@ struct NowView: View {
         } else {
             VStack(spacing: Spacing.regular) {
                 ForEach(model.waitingForYou) { row in
-                    NowWaitingCard(row: row, isRetrying: isRetrying(row.answer), onPick: { pick(row, $0) }, onRetry: { retry(row.answer) })
+                    NowWaitingCard(
+                        row: row, isRetrying: isRetrying(row.answer), onPick: { pick(row, $0) },
+                        onRetry: { retry(row.answer) }, onDismiss: { dismiss(row.answer) })
                 }
             }
             if model.waitingMore > 0 {
@@ -228,8 +230,9 @@ struct NowView: View {
         return retrying.contains(rowID)
     }
 
-    /// **Retry** on an undelivered answer, or on a refusal a resend can get past: the outbox writes it again at the end of the queue (the Not delivered
-    /// list's path); a second press while it runs does nothing, a failure says why in the alert.
+    /// **Retry** on an undelivered answer, or on a refusal a resend can get past: the outbox writes it again at the end
+    /// of the queue (the Not delivered list's path); a second press while it runs does nothing, a failure says why in
+    /// the alert.
     private func retry(_ answer: NowAnswer) {
         guard let rowID = answer.retryRowID, retrying.insert(rowID).inserted else { return }
         let session = env.activeSession
@@ -240,6 +243,18 @@ struct NowView: View {
                 answerError = NotDeliveredModel.retryErrorText(error)
             }
             retrying.remove(rowID)
+        }
+    }
+
+    /// **Dismiss** on a refusal a resend cannot help: the row goes (the ask form's Dismiss, the draft stays), so the
+    /// ask's options come back; a failure says why in the alert.
+    private func dismiss(_ answer: NowAnswer) {
+        guard let rowID = answer.dismissRowID,
+              let row = replica.snapshot.pending.first(where: { $0.id == rowID }) else { return }
+        do {
+            try env.askAnswerer.dismiss(row)
+        } catch {
+            answerError = error.localizedDescription
         }
     }
 
@@ -522,12 +537,14 @@ private struct NowRowLink: View {
 }
 
 /// One Waiting-for-you card (mockup 1, #1785): the row, then its answer line — the quick answers as wrapping chips,
-/// one **Answer…** chip, or where the answer already sent stands ("Answer not delivered · Retry").
+/// one **Answer…** chip, or where the answer already sent stands ("Answer not delivered · Retry", or the tower's
+/// refusal with Retry or Dismiss).
 private struct NowWaitingCard: View {
     let row: NowWaitingRow
     let isRetrying: Bool
     let onPick: (InlineAskOption) -> Void
     let onRetry: () -> Void
+    let onDismiss: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
@@ -570,8 +587,8 @@ private struct NowWaitingCard: View {
         case .notDelivered, .refused:
             HStack(spacing: Spacing.regular) {
                 Text(row.answer.statusText ?? "").font(TypeScale.meta).foregroundStyle(row.answer.statusTone.color)
+                Text("·").font(TypeScale.meta).foregroundStyle(.tertiary).accessibilityHidden(true)
                 if row.answer.retryRowID != nil {
-                    Text("·").font(TypeScale.meta).foregroundStyle(.tertiary).accessibilityHidden(true)
                     Button(NowAnswer.retryTitle, action: onRetry)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(isRetrying ? PhoneTone.secondary.color : PhoneTone.accent.color)
@@ -579,6 +596,13 @@ private struct NowWaitingCard: View {
                         .contentShape(Rectangle())
                         .buttonStyle(.plain)
                         .disabled(isRetrying)
+                } else {
+                    Button(NowAnswer.dismissTitle, action: onDismiss)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PhoneTone.accent.color)
+                        .frame(minHeight: PhoneMetrics.minTouch)
+                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                 }
             }
             .frame(minHeight: PhoneMetrics.minTouch)
