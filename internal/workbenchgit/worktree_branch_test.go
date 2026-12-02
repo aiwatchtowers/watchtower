@@ -33,6 +33,19 @@ func TestBranchWorktree_TracksTheRemoteBranch(t *testing.T) {
 	assert.Equal(t, "origin/feature", strings.TrimSpace(gitIn(t, res.Path, "rev-parse", "--abbrev-ref", "feature@{upstream}")))
 }
 
+// A single-branch clone has no fetch refspec covering origin/feature (the
+// caller fetched it explicitly): the worktree is still made on the branch.
+func TestBranchWorktree_SingleBranchClone(t *testing.T) {
+	origin := newRepo(t)
+	clone := filepath.Join(t.TempDir(), "clone")
+	gitIn(t, filepath.Dir(clone), "clone", "-q", "--single-branch", "--branch", "main", origin, clone)
+	gitIn(t, clone, "fetch", "-q", "origin", "feature:refs/remotes/origin/feature")
+	res := BranchWorktree(context.Background(), Options{Folder: clone}, "feature")
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, "feature", strings.TrimSpace(gitIn(t, res.Path, "branch", "--show-current")))
+	assert.Equal(t, strings.TrimSpace(gitIn(t, origin, "rev-parse", "feature")), res.Base)
+}
+
 func TestBranchSlug(t *testing.T) {
 	assert.Equal(t, "br-feature-x", BranchSlug("feature/X"))
 	assert.Len(t, BranchSlug(strings.Repeat("a", 80)), maxSlug)

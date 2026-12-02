@@ -971,16 +971,20 @@ func prFate(pr *PRInfo, head string, since time.Time) (cur *PRInfo, moved bool) 
 }
 
 // finishMerged finishes the item merged with the PR it reads as MERGED;
-// rationale is the merge commit, or mergedBySomeoneElse.
+// rationale is the merge commit, or mergedBySomeoneElse. Only the PR cases
+// (no umbrella, the umbrella's final PR) come here, and both merge into the
+// default branch: a PR merged into another base (retargeted, then merged by
+// the owner) parks the item — a terminal cause, never requeued on the same
+// head, so the drive step does not read the same MERGED PR again and again.
 func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, rationale string) {
+	if pr.BaseRef != p.def {
+		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
+		return
+	}
 	o := j.outcome(OutcomeMerged)
 	o.Choice = fmt.Sprintf("PR #%d into %s", pr.Number, pr.BaseRef)
 	o.Rationale = rationale
-	into := intoMain
-	if pr.BaseRef != p.def {
-		into = intoUmbrella
-	}
-	j.finishMerge(ctx, p, o, into)
+	j.finishMerge(ctx, p, o, intoMain)
 }
 
 // foundMergedRationale is the rationale of a PR found MERGED: the merge

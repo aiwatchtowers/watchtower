@@ -1626,3 +1626,36 @@ func TestDrive_FinalMergedElsewhereDoesNotFinish(t *testing.T) {
 		})
 	}
 }
+
+// The umbrella's final PR merged by the owner into another base than the
+// default branch parks the final item on its first pass (no silent "merged",
+// so no requeue on the same head): the next drive pass queues nothing and
+// the merge step never reads that PR again.
+func TestDrive_FinalPRMergedIntoAnotherBaseParksOnce(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	pr := openPR("h1")
+	pr.State, pr.BaseRef, pr.MergedAt = "MERGED", "release", e.now().UTC().Format(time.RFC3339)
+	e.gh.mu.Lock()
+	e.gh.pr = pr
+	e.gh.mu.Unlock()
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	require.Equal(t, 1, e.run(), "one merge pass")
+	it := e.finalItem()
+	wantOutcome(t, *it, OutcomeParked)
+	assert.Equal(t, wrongBaseReason("release", "main"), it.ParkReason)
+	assert.Empty(t, e.gh.mergeCalls())
+
+	for range 3 {
+		e.advance(driveLookEvery)
+		e.drive()
+		assert.Zero(t, e.run(), "nothing queued again")
+	}
+	again := e.finalItem()
+	assert.Equal(t, it.ID, again.ID)
+	wantOutcome(t, *again, OutcomeParked)
+	assert.Empty(t, e.finishedEntries(), "not in the default branch")
+}
