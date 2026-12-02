@@ -617,3 +617,52 @@ func TestCompanyCheckGoogle_DuplicateAddressRows_LandsOnMatchedRow(t *testing.T)
 	require.NoError(t, err)
 	assert.Len(t, accounts, 2, "no row added")
 }
+
+// A row found by the grant's address must still hold that address under the
+// lock: a concurrent `google login --account` that signed the row in to a
+// Calendar-only account (clearing its address) after every check before the
+// lock refuses the stale grant as other_login, and that login's token stays.
+func TestCompanyCheckGoogle_AddressClearedBeforeLockedSave_OtherLoginNewerKept(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	store := calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)
+	onLoginPurgeCheck(t, "google", id, 3, func() {
+		_, err := h.database.Exec(`UPDATE google_accounts SET email = '', gmail_enabled = 0 WHERE id = ?`, id)
+		require.NoError(t, err)
+		require.NoError(t, store.Save(&calendar.OAuthToken{AccessToken: "newer", RefreshToken: "r"}))
+	})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "other_login", res.Code)
+	tok, err := store.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "newer", tok.AccessToken, "the newer login's token stays")
+	acct, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.Empty(t, acct.Email, "the newer login's row stays as it left it")
+}
+
+// Inside the hold the row's existence is checked before the purge check: a
+// row removed (with a purge running on it) before the lock is the removed-row
+// result line, not purge_running — the purge's ledger row outlives the row.
+func TestCompanyCheckGoogle_RemovedRowWithRunningPurge_IsGone(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	// Check 2 is the last one before the lock.
+	onLoginPurgeCheck(t, "google", id, 2, func() {
+		startRunningPurge(t, h.database, "google", id)
+		_, err := removeGoogleAccount(context.Background(), h.cfg, h.database, id, io.Discard)
+		require.NoError(t, err)
+	})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Empty(t, res.Code)
+	assert.Contains(t, res.Message, "removed during the sign-in")
+	assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()))
+}

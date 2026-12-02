@@ -337,7 +337,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return fmt.Errorf("saving your own Google project: %w", err)
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, matched, checkedAt)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, matched, accountID == 0 && matched != 0, checkedAt)
 	if err != nil {
 		// A late refusal (a purge started since the check above) is the
 		// same result line; the bundle saved above stays (#2521).
@@ -769,7 +769,7 @@ func addGoogleAccountForCompany(cmd *cobra.Command, cfg *config.Config, database
 	if err != nil {
 		return err
 	}
-	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, grant.since)
+	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, false, grant.since)
 	return err
 }
 
@@ -829,18 +829,20 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 // earlier purge check of the row ("" for none): the row's check and ok write
 // hold every purge that started since then against this login (#2521).
 // A caller whose earlier pass found the row by the grant's address passes
-// that row as accountID, so it stays the row: removed since, the grant is
-// refused (errGoogleAccountGone), never landed on a new row in its place.
-// The checks here answer early; the last word on the row's identity is
-// lockedGoogleLogin's, under the token lock right before the save
-// (googleGrantRowIdentity, #2559).
-func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID int64, since string) (int64, error) {
+// that row as accountID with byAddress, so it stays the row: removed since,
+// the grant is refused (errGoogleAccountGone), never landed on a new row in
+// its place. A row found by address (here or by the caller) must still hold
+// that address under the lock. The checks here answer early; the last word
+// on the row's identity is lockedGoogleLogin's, under the token lock right
+// before the save (googleGrantRowIdentity, #2559).
+func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID int64, byAddress bool, since string) (int64, error) {
 	r := grant.result
 	id, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
 	if err != nil {
 		return 0, err
 	}
-	login := googleLogin{cfg: grant.cfg, token: grant.token, recordClient: true, newRow: id == 0, fitsEmail: true}
+	byAddress = byAddress || (accountID == 0 && id != 0)
+	login := googleLogin{cfg: grant.cfg, token: grant.token, recordClient: true, newRow: id == 0, fitsEmail: true, byAddress: byAddress}
 	if login.newRow {
 		if id, err = database.CreateGoogleAccount(db.GoogleAccount{Label: label, ClientID: grant.cfg.ClientID, CompanySlug: slug}); err != nil {
 			return 0, fmt.Errorf("creating account: %w", err)
@@ -933,17 +935,27 @@ func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID 
 }
 
 // googleGrantRowIdentity is a Google login's row-identity decision, made in
-// its token-lock hold right before the save (lockedGoogleLogin, #2559): the
-// row must exist (errGoogleAccountGone) and, with fitsEmail, still fit the
-// grant's address — googleGrantFitsAccount: another address on record is
-// errGrantOtherLogin, another row holding the address is
-// errGrantAccountExists; a Calendar-only row with no address passes. The
-// checks a grant makes before the lock only answer early; a login that
+// its token-lock hold right before the save (lockedGoogleLogin, #2559),
+// after the row's existence and purge checks. With fitsEmail the row must
+// still fit the grant's address: a row found by that address (byAddress)
+// must still hold it — cleared or changed since by another login is
+// errGrantOtherLogin —; a named or picked row follows googleGrantFitsAccount.
+// The checks a grant makes before the lock only answer early; a login that
 // changed the row in between is caught here.
-func googleGrantRowIdentity(database *db.DB, id int64, email string, fitsEmail bool) error {
+func googleGrantRowIdentity(database *db.DB, id int64, email string, fitsEmail, byAddress bool) error {
 	if !fitsEmail {
-		_, err := loadGrantRow(database, id)
-		return err
+		return nil
+	}
+	if byAddress {
+		acct, err := loadGrantRow(database, id)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(acct.Email, email) {
+			return fmt.Errorf("%w: google account %d no longer holds %s (another sign-in changed it); try again",
+				errGrantOtherLogin, id, email)
+		}
+		return nil
 	}
 	accounts, err := database.ListGoogleAccounts()
 	if err != nil {
@@ -1116,6 +1128,10 @@ type googleLogin struct {
 	// which lands on the row its address names. A Re-login of a known row
 	// (connectGoogleAccount) only needs the row to exist.
 	fitsEmail bool
+	// byAddress: the row was found by the grant's address (not named, nor
+	// the Calendar-only row googleGrantCalendarRow picked): under the lock
+	// it must still hold that address (errGrantOtherLogin otherwise).
+	byAddress bool
 }
 
 // errGoogleAccountGone is a login whose row was removed (`google remove`)
@@ -1191,10 +1207,15 @@ func lockedGoogleLogin(ctx context.Context, workspaceDir string, database *db.DB
 		}
 		return err
 	}
+	// Exists → purge check → fit → save: a removed row is "gone", not a
+	// purge refusal (its ledger row outlives it).
+	if _, err := loadGrantRow(database, accountID); err != nil {
+		return undo(err)
+	}
 	if checkedAt, err = refuseLoginDuringPurgeSince(database, "google", accountID, checkedAt); err != nil {
 		return undo(err)
 	}
-	if err := googleGrantRowIdentity(database, accountID, r.email, l.fitsEmail); err != nil {
+	if err := googleGrantRowIdentity(database, accountID, r.email, l.fitsEmail, l.byAddress); err != nil {
 		return undo(err)
 	}
 	if err := saveGoogleGrant(workspaceDir, accountID, l.cfg, l.recordClient, l.token); err != nil {
