@@ -13,7 +13,7 @@ final class HubTransportTests: XCTestCase {
 
     func testFeedAssembledFromRecords() throws {
         var feed = DemoSeed.Inbox.feed(now: now)
-        feed.more = [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42)]
+        feed.more = [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42, group: "", waiting: 0)]
         var records = try FakeInboxHub.records(feed)
         // The replica holds records in no order of the feed's, and a record this build cannot read is skipped.
         records.folders.reverse()
@@ -24,12 +24,12 @@ final class HubTransportTests: XCTestCase {
 
         XCTAssertEqual(assembled.folders.map(\.id), feed.folders.sorted { ($0.position, $0.id) < ($1.position, $1.id) }.map(\.id))
         XCTAssertEqual(assembled.cards.map(\.id), feed.cards.map(\.id), "each folder's card_ids: the feed's own order")
-        XCTAssertEqual(assembled.more, [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42)])
+        XCTAssertEqual(assembled.more, [FolderMore(folderID: DemoSeed.Inbox.releaseID, count: 42, group: "", waiting: 0)])
         let approvals = { (cards: [InboxCard]) in cards.filter { $0.folderID == DemoSeed.Inbox.approvalsID }.map(\.id) }
         XCTAssertEqual(approvals(assembled.cards), approvals(feed.cards), "Needs approval lists as the feed does")
 
-        // An older hub's folders list no card ids: inboxfeed.Limit's order — Needs approval's open entries, the
-        // pinned card, then newest first.
+        // An older hub's folders list no card ids: the transport falls back to its own order — Needs approval's
+        // open entries, the pinned card, then newest first (not the feed's Limit tiers).
         let unpositioned = InboxRecords(folders: try records.folders.map { payload in
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
             object["card_ids"] = nil
@@ -41,12 +41,26 @@ final class HubTransportTests: XCTestCase {
         XCTAssertEqual(Array(fallback.dropFirst(5).map(\.stamp)), fallback.dropFirst(5).map(\.stamp).sorted(by: >))
 
         let root = InboxRootModel(feed: assembled, platform: .phone)
-        XCTAssertEqual(root.badge, 5, "Needs approval's 2 and Waiting for me's 3")
+        XCTAssertEqual(root.badge, 7, "Needs approval's 4 and Waiting for me's 3")
         XCTAssertEqual(
             InboxFolderModel(feed: assembled, folderID: DemoSeed.Inbox.releaseID, platform: .phone, hidden: InboxHiddenRows(), now: now)
                 .olderLine,
             InboxText.olderCards(42)
         )
+    }
+
+    /// Ruling C6: a folder record's `more_waiting` (Go's `inboxFolderRecord.MoreWaiting`, the waiting cards the
+    /// limit cut) reaches `FolderMore.waiting`, which the phone's "N more waiting — open on the Mac" reads.
+    func testFolderRecordMoreWaitingBecomesFolderMoreWaiting() throws {
+        let folder = { (extra: String) in
+            Data((#"{"id": 1, "kind": "root", "slug": "inbox", "title": "Inbox", "icon": "", "position": 0, "hidden": false, "#
+                + #""own_hidden": false, "count": 3, "waiting": 1, "card_ids": []"# + extra + "}").utf8)
+        }
+        let cut = try HubTransport.assemble(InboxRecords(folders: [folder(#", "more": 9, "more_waiting": 4"#)], cards: []))
+        XCTAssertEqual(cut.more, [FolderMore(folderID: 1, count: 9, group: "", waiting: 4)])
+        let older = try HubTransport.assemble(InboxRecords(folders: [folder(#", "more": 9"#)], cards: []))
+        XCTAssertEqual(older.more, [FolderMore(folderID: 1, count: 9, group: "", waiting: 0)], "an older hub sends no more_waiting")
+        XCTAssertNil(try HubTransport.assemble(InboxRecords(folders: [folder("")], cards: [])).more)
     }
 
     func testActEnqueuesInboxActWithTheRequestJSON() async throws {

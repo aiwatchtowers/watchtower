@@ -44,22 +44,17 @@ package struct InboxFolderListContent: Equatable, Sendable {
     package let folderTitle: String
     package var rows: [InboxFolderListRow]
     package var selection: String?
-    /// A failed folder read: the previous list stays under today's strip
-    /// error line.
-    package var readError: String?
 
     package init(
         folderKind: InboxFolderKind,
         folderTitle: String,
         rows: [InboxFolderListRow] = [],
-        selection: String? = nil,
-        readError: String? = nil
+        selection: String? = nil
     ) {
         self.folderKind = folderKind
         self.folderTitle = folderTitle
         self.rows = rows
         self.selection = selection
-        self.readError = readError
     }
 
     /// The `EmptyStateCopyTable` key of the empty folder (spec "The Inbox

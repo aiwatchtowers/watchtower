@@ -193,9 +193,10 @@ func replyTool(trigger, permalink, channelID string) string {
 
 // refFacts are a document's row refs as the feed sends them, each once,
 // in document order: shown (open), waits, Reply, link and the row buttons'
-// facts. Closed refs stay
+// facts, and the row's own title and subtitle (texts; none for the
+// Messages card). Closed refs stay
 // listed; the screen models hide their rows by Open.
-func (st refState) refFacts(refs []ref) []api.RefFacts {
+func (st refState) refFacts(refs []ref, texts map[ref]rowText) []api.RefFacts {
 	out := []api.RefFacts{}
 	seen := map[ref]bool{}
 	for _, r := range refs {
@@ -205,6 +206,7 @@ func (st refState) refFacts(refs []ref) []api.RefFacts {
 		seen[r] = true
 		f := st.rows[r]
 		f.Kind, f.ID, f.Open, f.Waits, f.Link = r.Kind, r.ID, st.shown[r], st.waits[r], st.links[r]
+		f.Title, f.Subtitle = texts[r].Title, texts[r].Subtitle
 		if r.Kind == api.RefInboxItem {
 			f.Reply, f.ReplyWaiting = st.reply[r.ID], st.replyWaiting[r.ID]
 		}

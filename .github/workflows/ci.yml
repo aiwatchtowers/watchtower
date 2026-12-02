@@ -152,7 +152,7 @@ jobs:
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
               - 'internal/{aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,ideas,inbox,inboxfeed,instructions,jira,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman}/testdata/**'
-              - 'internal/hub/{identity,secure,transport/cloudkit}/testdata/**'
+              - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/tower/api/testdata/**'
               - 'internal/db/schema.sql'
               - 'internal/chat/{artifacts_examples,questions_contract}.md'

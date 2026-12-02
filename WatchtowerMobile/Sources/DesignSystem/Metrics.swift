@@ -48,6 +48,8 @@ enum PhoneMetrics {
     static let timelineDot: CGFloat = 8
     /// A centred message's one button (iPhone chat mockups 1b, 1e, 1h).
     static let gateButton: CGFloat = 240
+    /// The Tune sheet's proposals strip: it scrolls past this height, so the feed keeps its room.
+    static let tuneProposals: CGFloat = 240
     /// A loading bar where a row will be (iPhone chat mockup 1c `.skel`).
     static let skeletonBar: CGFloat = 11
     /// An image tile in an owner's chat bubble (iPhone chat mockup 2b `.thumb`).

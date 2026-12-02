@@ -154,9 +154,4 @@ extension LearnCard {
     package var guideURL: URL? {
         page.isEmpty ? nil : GuideLinks.url(path: page, anchor: anchor)
     }
-
-    /// Ask about this: the popup's composer text.
-    package var askPrompt: String {
-        "How do I use \(title)?"
-    }
 }

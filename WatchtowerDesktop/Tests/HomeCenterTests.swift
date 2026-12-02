@@ -55,7 +55,7 @@ final class HomeCenterTests: XCTestCase {
     ) -> HomeCenter {
         let center = HomeCenter(readiness: readiness ?? ReadinessCenter(environment: FakeReadinessEnvironment()),
                                 environment: environment ?? FakeHomeEnvironment(),
-                                store: GettingReadyStore(defaults: defaults), performer: FakeHomeFeedPerformer())
+                                store: GettingReadyStore(defaults: defaults))
         center.tickSleep = { _ in await ticks.sleep() }
         return center
     }
@@ -89,13 +89,6 @@ final class HomeCenterTests: XCTestCase {
         try pool.write { db in
             try TestDatabase.insertTarget(db, text: text, level: "day", periodStart: today, periodEnd: today,
                                           dueDate: today)
-        }
-    }
-
-    /// A Slack mention a minute old: one feed row.
-    private func insertMention(_ pool: DatabasePool) throws {
-        try pool.write { db in
-            try TestDatabase.insertInboxItem(db)
         }
     }
 
@@ -139,7 +132,7 @@ final class HomeCenterTests: XCTestCase {
         XCTAssertEqual(center.snapshot?.linksFailed, false)
     }
 
-    func testInsertingATargetAddsAFeedRow() async throws {
+    func testInsertingATargetAddsItToTheBrief() async throws {
         let pool = try makePool()
         let center = makeCenter(defaults: try makeDefaults())
         center.beginReading(pool: pool)
@@ -147,57 +140,53 @@ final class HomeCenterTests: XCTestCase {
         await waitUntil(center) { $0 != nil }
 
         try insertTargetDueToday(pool)
-        await waitUntil(center) { $0?.feed.waiting.count == 1 }
-        XCTAssertEqual(center.snapshot?.feed.waiting.first?.kind, .target)
+        await waitUntil(center) { $0?.feed.due.count == 1 }
+        XCTAssertEqual(center.snapshot?.feed.due.first?.title, "Ship the feature")
     }
 
-    func testFeedIsInTheSnapshot() async throws {
-        let pool = try makePool()
-        try insertMention(pool)
-        let center = makeCenter(defaults: try makeDefaults())
-        center.beginReading(pool: pool)
-        defer { center.endReading() }
-        await waitUntil(center) { $0 != nil }
-        XCTAssertEqual(center.snapshot?.feed.waiting.count, 1)
-        XCTAssertEqual(center.snapshot?.feed.waiting.first?.kind, .slack)
-    }
-
-    /// Attention detection off: no inbox row, and a failed inbox read is not
-    /// named either; the other sources still show.
-    func testInboxRowsFollowAttentionDetection() async throws {
-        let pool = try makePool()
-        try insertMention(pool)
-        try insertTargetDueToday(pool)
-        let environment = FakeHomeEnvironment()
-        environment.feedSourcesAllowed = [.reminders, .proposals, .targets, .calendar]
-        let center = makeCenter(environment: environment, defaults: try makeDefaults())
-        center.beginReading(pool: pool)
-        defer { center.endReading() }
-        await waitUntil(center) { $0 != nil }
-        XCTAssertEqual(center.snapshot?.feed.waiting.map(\.kind), [.target])
-        let reads = center.todayReads
-
-        environment.feedSourcesAllowed.insert(.inbox)
-        await waitUntil(center) { $0?.feed.waiting.count == 2 }
-        XCTAssertEqual(center.todayReads, reads, "a source change rebuilds from the last read")
-    }
-
+    /// The Calendar tab hidden: no calendar row, and a failed calendar read
+    /// is not named either; the targets still show; a source change
+    /// rebuilds from the last read.
     func testDisallowedSourceFailureIsNotNamed() async throws {
         let pool = try makePool()
+        try insertTargetDueToday(pool)
         try await pool.write { db in
             try db.execute(sql: "PRAGMA foreign_keys = OFF")
-            try db.execute(sql: "DROP TABLE inbox_items")
-            try db.execute(sql: "CREATE TABLE inbox_items (x INTEGER)")
+            try db.execute(sql: "DROP TABLE calendar_events")
+            try db.execute(sql: "CREATE TABLE calendar_events (x INTEGER)")
         }
         let environment = FakeHomeEnvironment()
         let center = makeCenter(environment: environment, defaults: try makeDefaults())
         center.beginReading(pool: pool)
         defer { center.endReading() }
         await waitUntil(center) { $0 != nil }
-        XCTAssertEqual(center.snapshot?.feed.failed, [.inbox])
+        XCTAssertEqual(center.snapshot?.feed.failed, [.calendar])
+        let reads = center.todayReads
 
-        environment.feedSourcesAllowed.remove(.inbox)
+        environment.feedSourcesAllowed.remove(.calendar)
         await waitUntil(center) { $0?.feed.failed.isEmpty == true }
+        XCTAssertEqual(center.snapshot?.feed.due.count, 1)
+        XCTAssertEqual(center.todayReads, reads, "a source change rebuilds from the last read")
+    }
+
+    /// Watchman's tile: off with no `watchman_workbenches` row (Turn On),
+    /// on once a workbench has one.
+    func testWatchmanOffUntilAWorkbenchHasIt() async throws {
+        let pool = try makePool()
+        let center = makeCenter(defaults: try makeDefaults())
+        center.beginReading(pool: pool)
+        defer { center.endReading() }
+        await waitUntil(center) { $0 != nil }
+        XCTAssertEqual(center.snapshot?.watchmanOff, true)
+
+        try await pool.write { db in
+            let workbench = try TestDatabase.insertWorkbench(db)
+            try db.execute(
+                sql: "INSERT INTO watchman_workbenches (workbench_id, enabled_at) VALUES (?, '2026-01-01T00:00:00Z')",
+                arguments: [workbench])
+        }
+        await center.rereadNow()
+        XCTAssertEqual(center.snapshot?.watchmanOff, false)
     }
 
     /// The coach CLI writes from another process, which the ValueObservation
@@ -394,7 +383,7 @@ final class HomeCenterTests: XCTestCase {
 
         // A feed write re-reads the feed.
         try insertTargetDueToday(pool)
-        await waitUntil(center) { $0?.feed.waiting.count == 1 }
+        await waitUntil(center) { $0?.feed.due.count == 1 }
         XCTAssertGreaterThan(center.todayReads, reads)
     }
 
@@ -542,8 +531,8 @@ final class HomeCenterTests: XCTestCase {
         let witness = makeCenter(defaults: try makeDefaults())
         witness.beginReading(pool: pool)
         defer { witness.endReading() }
-        await waitUntil(witness) { $0?.feed.waiting.count == 1 }
-        XCTAssertEqual(center.snapshot?.feed.waiting.count, 0)
+        await waitUntil(witness) { $0?.feed.due.count == 1 }
+        XCTAssertEqual(center.snapshot?.feed.due.count, 0)
         XCTAssertEqual(center.todayReads, reads)
     }
 
@@ -557,9 +546,9 @@ final class HomeCenterTests: XCTestCase {
         let reads = center.todayReads
 
         try insertTargetDueToday(pool, text: "First")
-        await waitUntil(center) { $0?.feed.waiting.count == 1 }
+        await waitUntil(center) { $0?.feed.due.count == 1 }
         try insertTargetDueToday(pool, text: "Second")
-        await waitUntil(center) { $0?.feed.waiting.count == 2 }
+        await waitUntil(center) { $0?.feed.due.count == 2 }
         XCTAssertEqual(center.todayReads, reads + 2)
     }
 
@@ -604,17 +593,14 @@ final class HomeCenterTests: XCTestCase {
         }
     }
 
-    /// Inbox rows only while attention detection is on, calendar rows only
-    /// while the Calendar tab is visible; reminders, proposals, automation
-    /// outputs and targets always.
-    func testFeedSourcesFollowAttentionDetectionAndCalendar() {
+    /// Calendar rows only while the Calendar tab is visible; targets always.
+    func testFeedSourcesFollowTheCalendar() {
         let appState = AppState.isolated()
-        let always: Set<FeedSource> = [.reminders, .proposals, .automations, .targets]
         let rows: [(ConnectedSources, Set<String>, Set<FeedSource>)] = [
-            (.all, [], always.union([.inbox, .calendar])),
-            (.all, ["secretary-inbox"], always.union([.calendar])),
-            (ConnectedSources(slack: true), [], always.union([.inbox])),
-            (.none, ["secretary-inbox"], always)
+            (.all, [], [.targets, .calendar]),
+            (.all, ["secretary-inbox"], [.targets, .calendar]),
+            (ConnectedSources(slack: true), [], [.targets]),
+            (.none, [], [.targets])
         ]
         for (connected, disabled, expected) in rows {
             appState.featureVisibility.connectedSources = connected

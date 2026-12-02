@@ -29,6 +29,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
     case actions, selection, inputs, display, containers, artifacts
     // Patterns
     case settings, panels, popover
+    case paneChrome = "pane-chrome"
 
     public var id: String { rawValue }
 
@@ -36,7 +37,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         switch self {
         case .colours, .spacing, .radius, .strokes, .typography, .icons, .motion: .foundations
         case .actions, .selection, .inputs, .display, .containers, .artifacts: .components
-        case .settings, .panels, .popover: .patterns
+        case .settings, .panels, .popover, .paneChrome: .patterns
         }
     }
 
@@ -58,6 +59,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .settings: "Settings"
         case .panels: "Panels"
         case .popover: "Popover"
+        case .paneChrome: "Pane header & strip"
         }
     }
 
@@ -81,6 +83,8 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .settings: "A settings block of a new window: sections on soft cards, switches trailing."
         case .panels: "Main content beside a resizable side panel, and a panel of tab rows."
         case .popover: "A popover's body over the system material, with a field and its one action."
+        case .paneChrome: "The title row and the slim strip on top of a pane: the Workbench session view's, "
+            + "reused by the Inbox's card pane."
         }
     }
 
@@ -113,6 +117,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .panels: ["PanelSplit", "PanelSplitWidth", "PanelResizeHandle", "panelSurface", "panelTab",
                        "panelListStyle", "workspaceListStyle", "clearPlainList"]
         case .popover: ["popoverSurface"]
+        case .paneChrome: ["KitPaneHeader", "KitPaneStrip", "KitStripToggle"]
         }
     }
 
@@ -149,6 +154,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .settings: SettingsPatternPage()
         case .panels: PanelsPage()
         case .popover: PopoverPage()
+        case .paneChrome: PaneChromePage()
         }
     }
 }

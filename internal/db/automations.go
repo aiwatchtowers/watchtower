@@ -649,6 +649,9 @@ type AutomationSave struct {
 // LatestAppliedAutomationSave is the newest applied save_automation whose
 // pinned args name path and scope ("personal" | "workbench:<id>") and, when
 // approvalHash is not "", pinned that approval hash; nil when there is none.
+// A proposal the owner settled by saving an edited draft (`actions
+// settle-draft`, result `edited: true`) never counts: its pinned text is not
+// what was saved.
 func (db *DB) LatestAppliedAutomationSave(path, scope, approvalHash string) (*AutomationSave, error) {
 	var s AutomationSave
 	err := db.QueryRow(`SELECT COALESCE(json_extract(args_json, '$.recipe_text'), ''), applied_at
@@ -656,6 +659,7 @@ func (db *DB) LatestAppliedAutomationSave(path, scope, approvalHash string) (*Au
 		WHERE tool = 'save_automation' AND status = 'applied' AND json_valid(args_json)
 		  AND json_extract(args_json, '$.path') = ? AND json_extract(args_json, '$.scope') = ?
 		  AND (? = '' OR json_extract(args_json, '$.approval_hash') = ?)
+		  AND NOT (json_valid(result_json) AND COALESCE(json_extract(result_json, '$.edited'), 0) = 1)
 		ORDER BY applied_at DESC, id DESC LIMIT 1`, path, scope, approvalHash, approvalHash).
 		Scan(&s.RecipeText, &s.AppliedAt)
 	if errors.Is(err, sql.ErrNoRows) {

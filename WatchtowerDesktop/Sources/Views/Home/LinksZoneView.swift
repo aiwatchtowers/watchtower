@@ -1,52 +1,52 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Home's links zone: Briefing, Catch-Up, Day plan and Digests — the ones
-/// whose tab is visible — each with a short status on the right ("ready
-/// 08:12", "new recap" highlighted, "2 of 6 done"). A failed read says so;
-/// the rows still open their tabs.
+/// Home's links line (Inbox redesign spec §5, C4): under the tiles, one
+/// quiet line — Briefing · Day plan · Catch-Up · Digests, the ones whose tab
+/// is visible, then Learn Watchtower, which opens the full card list (See
+/// all). A link's status ("ready 08:12", "new recap") is its tooltip. A
+/// failed read says so; the links still open their tabs.
 struct LinksZoneView: View {
     let links: [HomeLinkRow]
     let failed: Bool
+    /// nil leaves Learn Watchtower out (its catalog failed or is empty).
+    var learn: LearnSelection?
+    var learnActions: LearnZoneActions = .none
     let onLink: (HomeLink) -> Void
+    @State private var showsLearn = false
+
+    static let learnTitle = "Learn Watchtower"
 
     var body: some View {
-        HomeZone(title: "Links") {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            HStack(spacing: Spacing.small) {
+                ForEach(Array(links.enumerated()), id: \.offset) { index, row in
+                    if index > 0 { separator }
+                    Button(row.title) { onLink(row.link) }
+                        .help(row.status ?? "")
+                }
+                if learn != nil {
+                    if !links.isEmpty { separator }
+                    Button(Self.learnTitle) { showsLearn = true }
+                }
+            }
+            .buttonStyle(.kitQuiet)
+            .controlSize(.small)
             if failed {
                 HomeZoneErrorLine(zone: "the links")
             }
-            ForEach(Array(links.enumerated()), id: \.offset) { _, row in
-                linkRow(row)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(isPresented: $showsLearn) {
+            if let learn {
+                LearnAllSheet(selection: learn, actions: learnActions) { showsLearn = false }
             }
         }
     }
 
-    private func linkRow(_ row: HomeLinkRow) -> some View {
-        Button { onLink(row.link) } label: {
-            HStack(spacing: Spacing.regular) {
-                Image(systemName: Self.symbol(row.kind))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                Text(row.title)
-                Spacer(minLength: Spacing.regular)
-                if let status = row.status {
-                    Text(status)
-                        .font(.caption.weight(row.highlighted ? .semibold : .regular))
-                        .foregroundStyle(row.highlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                }
-            }
-            .kitRow(isSelected: false)
-        }
-        .buttonStyle(.plain)
-    }
-
-    static func symbol(_ kind: HomeLinkKind) -> String {
-        switch kind {
-        case .briefing: "sun.max"
-        case .catchUp: "arrow.counterclockwise"
-        case .dayPlan: "checklist"
-        case .digests: "list.bullet"
-        }
+    private var separator: some View {
+        Text("·")
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
     }
 }

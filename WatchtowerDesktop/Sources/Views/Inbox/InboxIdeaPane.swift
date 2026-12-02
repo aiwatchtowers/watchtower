@@ -4,7 +4,7 @@ import WatchtowerCore
 /// The Inbox's idea card (spec §6.3): `IdeaDetailPane` over the
 /// AppState-owned `IdeasViewModel`, whose writes are today's verdict writes
 /// (IDEA-04 resurfacing respects them). After each write the Inbox list
-/// re-reads (`onChange`), so an approved idea leaves Needs your decision at
+/// re-reads (`onChange`), so an approved idea leaves Waiting for you at
 /// once instead of on the next poll. **Make a Task** converts the idea and
 /// opens the new target (`onMadeTask`).
 struct InboxIdeaPane: View {

@@ -46,19 +46,11 @@ enum LearnShotFixtures {
         card("voices", "Teach it voices", "Name speakers once; they're known next time.", .meetings, level: .power)
     ]
 
-    static func selection(allSeen: Bool = false) -> LearnSelection {
-        var seen: [String: LearnSeenHow] = ["digests": .gotIt, "dictation-old": .gotIt, "record": .inUse]
-        if allSeen { cards.forEach { seen[$0.id] = .gotIt } }
+    static func selection() -> LearnSelection {
+        let seen: [String: LearnSeenHow] = ["digests": .gotIt, "dictation-old": .gotIt, "record": .inUse]
         return LearnSelector.select(LearnSelectorInput(
             catalog: LearnCatalog(cards: cards), seen: seen, metRequirements: [],
             goals: [.workCommunication, .meetings], newAfter: LearnVersion(major: 0, minor: 24, patch: 0)))
-    }
-
-    /// The right column's zone on its own, at the column's width.
-    static func zone(allSeen: Bool = false) -> some View {
-        LearnZoneView(selection: selection(allSeen: allSeen), actions: .none)
-            .frame(width: 400)
-            .padding(Spacing.page)
     }
 
     static func sheet() -> some View {

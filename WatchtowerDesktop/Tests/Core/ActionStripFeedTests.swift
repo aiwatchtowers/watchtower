@@ -27,11 +27,12 @@ final class ActionStripFeedTests: XCTestCase {
         _ id: Int64,
         _ kind: FolderKind,
         count: Int,
+        waiting: Int = 0,
         parent: Int64? = nil,
         hidden: Bool = false
     ) -> Folder {
         Folder(id: id, kind: kind, slug: "f\(id)", title: "Folder \(id)", icon: "", parentID: parent, position: Int(id),
-               hidden: hidden, ownHidden: hidden, count: count, waiting: 0)
+               hidden: hidden, ownHidden: hidden, count: count, waiting: waiting)
     }
 
     private func artifact(
@@ -43,14 +44,14 @@ final class ActionStripFeedTests: XCTestCase {
         refs: [RefFacts] = []
     ) -> Card {
         Card(id: "o\(id)", folderID: folder, cardKind: .artifact, title: title, sourceLine: "Mail summary", preview: "",
-             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false,
+             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false, waiting: 0, group: .today,
              automation: CardAutomation(id: 1, name: "Mail summary", builtinID: "", runID: runID),
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: [], refFacts: refs)
     }
 
     private func waitingRef(_ id: Int64) -> RefFacts {
         RefFacts(kind: .inboxItem, id: id, open: true, waits: true, reply: false, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
     }
 
     /// Two outputs in GRDB (the records), a VM over them with a loader on
@@ -181,9 +182,9 @@ final class ActionStripFeedTests: XCTestCase {
         let root = vm.folderMenu.tree.root.id
         let feed = Feed(v: 1, builtAt: "2026-10-02T10:00:00Z", folders: [
             folder(root, .root, count: 2),
-            folder(900, .approvals, count: 3, parent: root),
-            folder(901, .owner, count: 4, parent: root),
-            folder(902, .owner, count: 7, parent: root, hidden: true)
+            folder(900, .approvals, count: 3, waiting: 3, parent: root),
+            folder(901, .owner, count: 4, waiting: 1, parent: root),
+            folder(902, .owner, count: 7, waiting: 5, parent: root, hidden: true)
         ], cards: [])
         transport.answer(feed)
 
@@ -191,8 +192,9 @@ final class ActionStripFeedTests: XCTestCase {
         await settle(vm)
         defer { vm.setOnScreen(false) }
 
-        XCTAssertEqual(vm.towerBadge, InboxRootModel(feed: feed, platform: .mac).countBadge)
-        XCTAssertEqual(vm.towerBadge, 9, "the Mac badge is the visible folders' counts summed")
+        XCTAssertEqual(vm.towerBadge, InboxRootModel(feed: feed, platform: .mac).badge)
+        XCTAssertEqual(vm.towerBadge, ActionStripViewModel.sidebarBadge(feed))
+        XCTAssertEqual(vm.towerBadge, 4, "the Mac badge is the visible folders' waiting summed, never their counts")
         XCTAssertEqual(vm.folderMenu.snapshot.counts[root], 2, "the menu's counts are the feed's")
         XCTAssertEqual(vm.folderMenu.snapshot.counts[901], 4)
     }

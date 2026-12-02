@@ -65,7 +65,7 @@ private final class MenuRunner: CLIRunnerProtocol, @unchecked Sendable {
 /// The Inbox's artifact ⋯ and Needs approval's ⋯ (plan B Task 14): each
 /// entry goes through the Automations tab's own verb (one busy guard, one
 /// Delete cleanup), a failure shows on the artifact header as that press's
-/// own, and **+ New Artifact…** routes the saved automation to its folder.
+/// own, and **+ New Automation** routes the saved automation to its folder.
 @MainActor
 final class InboxArtifactMenuTests: XCTestCase {
     private var pool: DatabasePool!
@@ -485,7 +485,7 @@ final class InboxArtifactMenuTests: XCTestCase {
                        InboxFolderMenuRefusal(folderID: ids.release, message: "folders nest at most 3 deep"))
     }
 
-    // MARK: - + New Artifact…
+    // MARK: - + New Automation
 
     /// The view model wired as the app wires it: the route through the
     /// folder menu at its read revision.
@@ -505,7 +505,7 @@ final class InboxArtifactMenuTests: XCTestCase {
         await vm.draftSaved(contextID: contextID, conversationID: 77, automationID: automationID)
     }
 
-    func testNewArtifactRoutesSavedAutomationToCurrentFolder() async {
+    func testNewAutomationRoutesSavedAutomationToCurrentFolder() async {
         wireRoute()
         let route = InboxArtifactMenuModel.newArtifactRoute(folderMenu.tree, selected: ids.release)
         XCTAssertEqual(route, InboxNewArtifactRoute(folderID: ids.release, title: "Release"))
@@ -520,7 +520,7 @@ final class InboxArtifactMenuTests: XCTestCase {
 
     /// The route goes last: the draft row left, the chat moved and the
     /// card opened before the route call is sent.
-    func testNewArtifactRouteIsSentAfterTheCardOpened() async {
+    func testNewAutomationRouteIsSentAfterTheCardOpened() async {
         wireRoute()
         vm.showNew(AutomationNewFlow(route: InboxNewArtifactRoute(folderID: ids.release, title: "Release")))
         vm.showEditor(.newDraft(contextID: "draft-e", scope: .personal, startText: nil),
@@ -535,7 +535,7 @@ final class InboxArtifactMenuTests: XCTestCase {
         XCTAssertEqual(vm.panel, .card(ids.owner))
     }
 
-    func testNewArtifactFromRootSendsNoRoute() async {
+    func testNewAutomationFromRootSendsNoRoute() async {
         wireRoute()
         XCTAssertNil(InboxArtifactMenuModel.newArtifactRoute(folderMenu.tree, selected: ids.root))
         XCTAssertNil(InboxArtifactMenuModel.newArtifactRoute(folderMenu.tree, selected: ids.approvals))
@@ -544,7 +544,7 @@ final class InboxArtifactMenuTests: XCTestCase {
         XCTAssertTrue(runner.invocations.isEmpty)
     }
 
-    func testNewArtifactCancelledSendsNoRoute() async {
+    func testNewAutomationCancelledSendsNoRoute() async {
         wireRoute()
         vm.showNew(AutomationNewFlow(route: InboxNewArtifactRoute(folderID: ids.release, title: "Release")))
         vm.select(nil) // the New flow left before a draft started
@@ -552,7 +552,7 @@ final class InboxArtifactMenuTests: XCTestCase {
         XCTAssertTrue(runner.invocations.isEmpty)
     }
 
-    /// + New Artifact… from Release, then an older draft row opened
+    /// + New Automation from Release, then an older draft row opened
     /// instead of a fresh start: its save sends no route.
     func testResumedDraftFromTheNewPanelSendsNoRoute() async {
         wireRoute()
@@ -622,7 +622,7 @@ final class InboxArtifactMenuTests: XCTestCase {
     }
 
     /// A New flow's draft discarded: its folder goes with it.
-    func testDiscardedNewArtifactDraftDropsItsRoute() async {
+    func testDiscardedNewAutomationDraftDropsItsRoute() async {
         vm.showEditor(.newDraft(contextID: "draft-f", scope: .personal, startText: nil),
                       route: InboxNewArtifactRoute(folderID: ids.release, title: "Release"))
         XCTAssertEqual(vm.newDraftRoutes.keys.sorted(), ["draft-f"])
@@ -630,7 +630,7 @@ final class InboxArtifactMenuTests: XCTestCase {
         XCTAssertTrue(vm.newDraftRoutes.isEmpty)
     }
 
-    func testNewArtifactRouteConflictShowsTryAgain() async {
+    func testNewAutomationRouteConflictShowsTryAgain() async {
         wireRoute()
         runner.on("route") { _ in throw Self.failure("the Inbox menu changed (revision 8, expected 7)") }
         vm.showNew(AutomationNewFlow(route: InboxNewArtifactRoute(folderID: ids.release, title: "Release")))

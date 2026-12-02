@@ -18,6 +18,7 @@ const (
 	toolConnectorCall   = "claude_ai_connector_call"
 	toolConfluenceEdit  = "edit_confluence_page"
 	toolBriefContext    = "brief_context"
+	toolInboxRoute      = "propose_inbox_route"
 	automationRunCtx    = "automation_run"
 	defaultProposalLine = "Assistant proposal"
 )
@@ -45,6 +46,7 @@ var toolTitles = map[string]string{
 	"edit_confluence_page":     "Edit a Confluence page",
 	"send_slack_message":       "Send to Slack",
 	"claude_ai_connector_call": "Use a claude.ai connector",
+	toolInboxRoute:             "Move to a folder",
 }
 
 // ToolTitle is a tool's human name (AgentActionCardView.title(for:)).
@@ -198,6 +200,8 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 			lines = append(lines, v)
 		}
 		return lines, true
+	case toolInboxRoute:
+		return inboxRouteLines(args, argOr, nonEmpty), true
 	case toolBriefContext:
 		if v, ok := stringValue(result["summary"]); ok {
 			return []string{v}, true
@@ -208,6 +212,45 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 		return []string{argsJSON}, true
 	}
 	return nil, false
+}
+
+// inboxRouteLines are a propose_inbox_route proposal's lines
+// (ActionSummaryLines.inboxRouteSummaryLines) from the args Go pinned when
+// it was proposed (internal/inboxtune): the folder, new or existing, by its
+// path, each title quoted (“Work” / “Release”: two folders of one title
+// read apart, and a title holding " / " or curly quotes stays one,
+// QuoteTitle; its title on a row without a path), the automation and how
+// many of its open cards move, and the reason.
+func inboxRouteLines(args map[string]any, argOr func(string, string) string, nonEmpty func(string) (string, bool)) []string {
+	var quoted []string
+	if path, ok := args["folder_path"].([]any); ok {
+		for _, p := range path {
+			if t, ok := p.(string); ok {
+				quoted = append(quoted, QuoteTitle(t))
+			}
+		}
+	}
+	if len(quoted) == 0 {
+		quoted = []string{QuoteTitle(argOr("folder_title", "?"))}
+	}
+	where := strings.Join(quoted, " / ")
+	folder := "Folder · " + where
+	if _, ok := nonEmpty("new_folder_title"); ok {
+		folder = "New folder · " + where
+	}
+	move := "Move “" + argOr("automation_name", "?") + "” here"
+	switch n := argOr("past_cards", "0"); n {
+	case "0":
+	case "1":
+		move += ", with its 1 past card"
+	default:
+		move += ", with its " + n + " past cards"
+	}
+	lines := []string{folder, move}
+	if v, ok := nonEmpty("reason"); ok {
+		lines = append(lines, "Why: "+v)
+	}
+	return lines
 }
 
 // issueWriteLines are the existing-issue Jira and the Linear writes' lines
@@ -771,4 +814,17 @@ func groupThousands(n int64) string {
 		return "-" + b.String()
 	}
 	return b.String()
+}
+
+// titleQuotes keeps a title one folder and tells titles apart: its own
+// backslashes and straight quotes are escaped (\\, \"), then its curly
+// quotes made straight, so they never read as the quotes around it.
+var titleQuotes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "“", `"`, "”", `"`)
+
+// QuoteTitle is a folder title as a path words it: in curly quotes, its own
+// quotes as titleQuotes words them (`A” / “B` is one folder, not two, and
+// `Team “A”` and `Team "A"` stay apart). Swift's
+// ActionSummaryLines.quoteTitle is its twin.
+func QuoteTitle(title string) string {
+	return "“" + titleQuotes.Replace(title) + "”"
 }

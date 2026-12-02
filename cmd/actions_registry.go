@@ -3,11 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/config"
 	"watchtower/internal/confluence"
 	"watchtower/internal/db"
+	"watchtower/internal/features"
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
 	watchtowerslack "watchtower/internal/slack"
@@ -256,6 +259,15 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	deps := tuningDeps(cfg)
 	regTools = append(regTools, tuning.ReadTools(deps)...)
 	regTools = append(regTools, tuning.ProposalTools(deps)...)
+	// The inbox Tune chat's tools (spec 2026-11-28-inbox-redesign-design §4):
+	// the inbox_tuning surface only. Its writes are save_automation and
+	// propose_inbox_route, both AlwaysAsk pending proposals (plan P8,
+	// FOLDER-02).
+	regTools = append(regTools, inboxtune.ReadTools(inboxtune.Deps{
+		Now:              time.Now,
+		DisabledFeatures: func() []string { return features.DisabledIDs(cfg) },
+	})...)
+	regTools = append(regTools, inboxtune.RouteTool())
 	for _, t := range regTools {
 		if err := reg.Register(t); err != nil {
 			panic("tool registry: " + err.Error())

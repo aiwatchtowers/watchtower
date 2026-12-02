@@ -669,7 +669,7 @@ func duplicateKey(err error, key string) error {
 // characters, only while the conversation has no title of any source.
 func setPrefixTitleTx(tx *sql.Tx, conv int64, text string) error {
 	_, err := tx.Exec(`UPDATE chat_conversations SET title = ? WHERE id = ? AND title_source = 'prefix' AND title = ''`,
-		prefixGraphemes(text, 80), conv)
+		chat.PrefixGraphemes(text, 80), conv)
 	if err != nil {
 		return fmt.Errorf("setting the prefix title: %w", err)
 	}

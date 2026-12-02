@@ -16,6 +16,9 @@ package struct InboxFolderRow: Identifiable, Equatable, Sendable {
     package let depth: Int
     /// The folder's own count (not its children's); 0 draws none.
     package let count: Int
+    /// Of those, the ones that wait on the owner (the feed's
+    /// `Folder.waiting`): drawn first, in the accent; 0 draws `count`.
+    package let waiting: Int
     package var hidden: Bool
     package var isExpanded: Bool
 
@@ -26,6 +29,7 @@ package struct InboxFolderRow: Identifiable, Equatable, Sendable {
         icon: String,
         depth: Int,
         count: Int,
+        waiting: Int = 0,
         hidden: Bool = false,
         isExpanded: Bool = true
     ) {
@@ -35,6 +39,7 @@ package struct InboxFolderRow: Identifiable, Equatable, Sendable {
         self.icon = icon
         self.depth = depth
         self.count = count
+        self.waiting = waiting
         self.hidden = hidden
         self.isExpanded = isExpanded
     }

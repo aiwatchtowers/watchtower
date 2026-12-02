@@ -7,6 +7,7 @@
 package inboxlegacy
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -245,6 +246,49 @@ func joinNonEmpty(sep string, parts ...string) string {
 		}
 	}
 	return strings.Join(kept, sep)
+}
+
+// BoundFacts are facts as far as doc (Project's document) draws them: a
+// plan_item fact only for a row the document lists — Project cuts each list
+// to its caps —, its title and subtitle clipped as the row's are; any other
+// fact as it was. The phone acts only on drawn rows, so a record never
+// carries facts past the caps (an oversized plan would push it over the
+// record budget). A document that does not read keeps no plan_item fact.
+func BoundFacts(doc string, facts []api.RefFacts) []api.RefFacts {
+	var read struct {
+		Blocks []struct {
+			Rows []struct {
+				Ref *struct {
+					Kind string `json:"kind"`
+					ID   int64  `json:"id"`
+				} `json:"ref"`
+			} `json:"rows"`
+		} `json:"blocks"`
+	}
+	drawn := map[int64]bool{}
+	if json.Unmarshal([]byte(doc), &read) == nil {
+		for _, b := range read.Blocks {
+			for _, r := range b.Rows {
+				if r.Ref != nil && r.Ref.Kind == string(api.RefPlanItem) {
+					drawn[r.Ref.ID] = true
+				}
+			}
+		}
+	}
+	out := make([]api.RefFacts, 0, len(facts))
+	for _, f := range facts {
+		if f.Kind != api.RefPlanItem {
+			out = append(out, f)
+			continue
+		}
+		if !drawn[f.ID] {
+			continue
+		}
+		f.Title = clip(f.Title, blocks.MaxRowTitleChars)
+		f.Subtitle = clip(f.Subtitle, blocks.MaxRowSubtitleChars)
+		out = append(out, f)
+	}
+	return out
 }
 
 // clip is s trimmed and cut to at most n characters, the last one an

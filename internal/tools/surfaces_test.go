@@ -21,10 +21,19 @@ func TestChatSurfaces_MatchSharedFixture(t *testing.T) {
 }
 
 func TestKnownChatSurface(t *testing.T) {
-	for _, s := range []string{"main", "target", "automation_editor"} {
+	for _, s := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
 		assert.True(t, tools.KnownChatSurface(s), s)
 	}
 	for _, s := range []string{"automation", "inbox", "project", "tuning", "nope", ""} {
 		assert.False(t, tools.KnownChatSurface(s), s)
 	}
+}
+
+// The chat surfaces and their order are pinned: the inbox Tune chat
+// (spec 2026-11-28-inbox-redesign-design §4) comes last; the retired
+// Analytics tuning chat (#1135) is gone from the list.
+func TestChatSurfaces_PinnedOrder(t *testing.T) {
+	assert.Equal(t, []string{"main", "target", "automation_editor", "inbox_tuning"}, tools.ChatSurfaces())
+	assert.Equal(t, "inbox_tuning", tools.SurfaceInboxTuning)
+	assert.True(t, tools.KnownChatSurface(tools.SurfaceInboxTuning))
 }

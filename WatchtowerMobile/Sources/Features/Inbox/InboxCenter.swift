@@ -6,20 +6,23 @@ import WatchtowerInterface
 import WatchtowerKit
 import WatchtowerSync
 
-/// What the Inbox reads off the replica besides the feed: the two kinds' versions (a publish moves them) and the
+/// What the Inbox reads off the replica besides the feed: the three kinds' versions (a publish moves them) and the
 /// `inbox_act` rows still in the outbox or failed there.
 struct InboxReplicaSnapshot: Equatable {
     var folderVersion: Int64 = 0
     var cardVersion: Int64 = 0
     /// Every `inbox_act` row the replica holds.
     var actions: [PendingAction] = []
+    /// `inbox_brief_day`: the past brief days the brief's History opens.
+    var briefDayVersion: Int64 = 0
 
     nonisolated static func read(from db: Database, store: ReplicaStore) throws -> Self {
-        let versions = try store.kindVersions([.inboxFolder, .inboxCard], from: db)
+        let versions = try store.kindVersions([.inboxFolder, .inboxCard, .inboxBriefDay], from: db)
         return Self(
             folderVersion: versions[.inboxFolder] ?? 0,
             cardVersion: versions[.inboxCard] ?? 0,
-            actions: try store.pendingActions(from: db).filter { $0.action.kind == .inboxAct }
+            actions: try store.pendingActions(from: db).filter { $0.action.kind == .inboxAct },
+            briefDayVersion: versions[.inboxBriefDay] ?? 0
         )
     }
 }
@@ -73,7 +76,8 @@ enum InboxRowState: Equatable {
 ///   press on its way, then from the replica's `inbox_act` rows (queued: busy; failed: the hub's sentence and
 ///   Retry, kept across a relaunch until Retry, Refresh or an `ok` on the row), then from the client's answer (a
 ///   local failure). `ok` hides its row or card, also when it lands with no press waiting (the client gave up, or
-///   a relaunch); `unknown` is never sent again — a second tap does nothing until Refresh.
+///   a relaunch); a mark-read stays pressed until a feed that differs lands; `unknown` is never sent again — a
+///   second tap does nothing until Refresh.
 @MainActor
 @Observable
 final class InboxCenter {
@@ -81,6 +85,9 @@ final class InboxCenter {
     nonisolated static let feedRequest = FeedRequest(limit: 300, clip: true)
 
     private(set) var feed: Feed?
+    /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date: read off the main actor at
+    /// start and whenever that kind's version moves, never with the feed.
+    private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
     /// The presses on their way, by key.
     private(set) var inflight: [String: ActRequest] = [:]
@@ -92,6 +99,18 @@ final class InboxCenter {
     private(set) var outbox = InboxOutboxModel()
     /// The screenshot tour's row states.
     private(set) var tourRows: [String: InboxRowState] = [:]
+    /// A mark-read the hub applied (not `already`), shown pressed on its row until its own card settles it: read,
+    /// gone, or redrawn (a new `contentHash`); after two card publishes that still draw it unread the hub wins, as
+    /// `InboxHiddenRows` does. A change to any other card leaves it.
+    private(set) var awaitingFeed: [String: AwaitingRead] = [:]
+
+    struct AwaitingRead: Equatable {
+        let request: ActRequest
+        /// The version it marked.
+        let contentHash: String
+        /// Card publishes that still drew it unread since.
+        var publishes = 0
+    }
 
     struct Answer: Equatable {
         let request: ActRequest
@@ -115,11 +134,35 @@ final class InboxCenter {
     @ObservationIgnored private var settled: Set<String> = []
     /// Feeds applied so far (tests wait on it).
     @ObservationIgnored private(set) var reads = 0
+    /// Brief-day reads applied so far (tests wait on it), and the newest one started.
+    @ObservationIgnored private(set) var briefDayReads = 0
+    @ObservationIgnored private var briefDayGeneration = 0
+    /// The last brief-day read failed: the next feed read or Refresh tries again (one retry at a time).
+    @ObservationIgnored private var briefDaysFailed = false
+    /// Brief-day reads on their way (superseded ones included); a retry asked meanwhile waits for the last.
+    @ObservationIgnored private(set) var briefDayReading = 0
+    @ObservationIgnored private var briefDayRetryPending = false
+    /// The generation of the retry on its way: it answers every retry asked meanwhile while the read it makes is
+    /// still the newest (a version change supersedes it, and an ask after that waits for the last read).
+    @ObservationIgnored private var briefDayRetrying: Int?
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "InboxCenter")
 
-    init(transport: HubTransport, clock: any Clock<Duration> = ContinuousClock()) {
+    /// `link` is the client's way to the hub, `transport` itself unless a test drops it.
+    init(transport: HubTransport, clock: any Clock<Duration> = ContinuousClock(), link: (any TowerTransport)? = nil) {
         self.transport = transport
-        client = TowerClient(transport: transport, clock: clock, restartDaemon: nil, startDaemon: nil)
+        client = TowerClient(transport: link ?? transport, clock: clock, restartDaemon: nil, startDaemon: nil)
+    }
+
+    /// A card of the feed, or a past brief day the hub keeps (`brief-<date>`).
+    func card(_ id: String) -> InboxCard? {
+        if let card = feed?.cards.first(where: { $0.id == id }) { return card }
+        return InboxBriefHistory.date(of: id).flatMap { briefDays[$0] }
+    }
+
+    /// The Needs approval card of agent action `actionID` (its decision target `a<id>`), while the Inbox shows it: one
+    /// this phone decided (hidden on its `ok`) is gone, so it is never offered live again.
+    func approvalCard(actionID: Int64) -> InboxCard? {
+        feed?.cards.first { InboxApprovalModel.target(of: $0) == "a\(actionID)" && !hidden.isHidden(card: $0) }
     }
 
     /// The tab's badge: the shown folders' `waiting` (ask #1349), while the hub publishes the Inbox (`inbox` on);
@@ -138,6 +181,7 @@ final class InboxCenter {
     func rowState(_ row: String) -> InboxRowState? {
         if let tour = tourRows[row] { return tour }
         if let request = inflight.values.first(where: { InboxPress.row(of: $0) == row }) { return .busy(request) }
+        if let wait = awaitingFeed[row] { return .busy(wait.request) }
         if let newest = actions.filter({ InboxPress.row(of: $0) == row }).max(by: { $0.createdAt < $1.createdAt }),
            let request = InboxPress.request(of: newest) {
             switch newest.state {
@@ -167,6 +211,7 @@ final class InboxCenter {
     /// unknown) land here too.
     func start() {
         guard tasks.isEmpty else { return }
+        tasks.append(Task { [weak self] in await self?.reloadBriefDays() })
         let client = client
         tasks.append(Task { [weak self] in
             for await _ in await client.watch(.inboxWatch) {
@@ -197,25 +242,123 @@ final class InboxCenter {
         }
     }
 
-    /// Didn't confirm's Refresh: the unconfirmed presses forgotten (the owner looks first, then may press again),
-    /// and the feed again.
-    func refresh() async {
-        answered = answered.filter { $0.value.state != .unknown }
-        for row in actions where row.state == .failed && row.reason == .outcomeUnknown {
+    /// The past brief days, read off the main actor, because their version moved (or at start): this read
+    /// supersedes any on its way — only the newest applies, whichever ends first. A read that fails keeps the days
+    /// as they were and is tried again on the next feed read or Refresh; a read that finds none deletes them.
+    func reloadBriefDays() async {
+        briefDayGeneration += 1
+        await runBriefDayRead(generation: beginBriefDayRead())
+    }
+
+    /// After a failed read, the feed reads (and Refresh) share one retry, and a retry supersedes nothing. Asked
+    /// while a read is on its way — a superseded one included —, it is kept and runs when the last read ends.
+    private func retryBriefDays() {
+        guard briefDaysFailed, briefDayRetrying != briefDayGeneration else { return }
+        guard briefDayReading == 0 else {
+            briefDayRetryPending = true
+            return
+        }
+        // Claimed now, on the main actor: the feed reads of this same turn find it running.
+        let generation = beginBriefDayRead()
+        briefDayRetrying = generation
+        Task { [weak self] in await self?.runBriefDayRead(generation: generation, retry: true) }
+    }
+
+    /// One more brief-day read on its way; the generation it reads for.
+    private func beginBriefDayRead() -> Int {
+        briefDayReading += 1
+        return briefDayGeneration
+    }
+
+    /// Reads, then ends the read on every path (`readBriefDays` cannot fail out of it); the last read to end runs a
+    /// retry asked meanwhile.
+    private func runBriefDayRead(generation: Int, retry: Bool = false) async {
+        await readBriefDays(generation: generation)
+        if retry, briefDayRetrying == generation { briefDayRetrying = nil }
+        briefDayReading -= 1
+        if briefDayReading == 0, briefDayRetryPending {
+            briefDayRetryPending = false
+            retryBriefDays()
+        }
+    }
+
+    private func readBriefDays(generation: Int) async {
+        let transport = transport
+        let result: Result<[String: InboxCard], Error> = await Task.detached {
+            do {
+                return .success(try await transport.briefDays())
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        guard generation == briefDayGeneration else { return }
+        briefDayReads += 1
+        switch result {
+        case let .success(days):
+            briefDays = days
+            briefDaysFailed = false
+        case let .failure(error):
+            // Logged once per streak of failures, not on every retry.
+            if !briefDaysFailed {
+                Self.logger.error("inbox brief days not read: \(String(describing: type(of: error)), privacy: .public)")
+            }
+            briefDaysFailed = true
+        }
+    }
+
+    /// Didn't confirm's Refresh (also a row's, while a press on it seems stuck): the unconfirmed presses forgotten
+    /// (the owner looks first, then may press again), a read's wait dropped, and the feed again.
+    /// Refresh, always a row's own (`InboxRowRecovery.refresh`, a card's Didn't confirm banner, a ref row's Didn't
+    /// confirm): the unconfirmed presses and read waits of `rows` alone forgotten — never another row's Didn't
+    /// confirm, which a second press could then send unchecked —, then the feed again.
+    func refresh(rows: [String]) async {
+        let rows = Set(rows)
+        await refresh { rows.contains($0) }
+    }
+
+    private func refresh(where forgets: (String) -> Bool) async {
+        answered = answered.filter { $0.value.state != .unknown || !forgets(InboxPress.row(of: $0.value.request)) }
+        awaitingFeed = awaitingFeed.filter { !forgets($0.key) }
+        let unknown = actions.filter { row in
+            row.state == .failed && row.reason == .outcomeUnknown && InboxPress.row(of: row).map(forgets) ?? false
+        }
+        for row in unknown {
             dismissRow(row.id)
         }
-        actions.removeAll { $0.state == .failed && $0.reason == .outcomeUnknown }
+        actions.removeAll { row in unknown.contains { $0.id == row.id } }
+        retryBriefDays()
         await reload()
     }
 
     /// A feed as read. A card publish since the last one counts once toward the optimistic hide.
     func apply(_ feed: Feed) {
         reads += 1
-        if unseenPublishes > 0 {
+        let published = unseenPublishes > 0
+        if published {
             hidden.observe(feed: feed)
             unseenPublishes = 0
         }
+        settleReads(feed, published: published)
         self.feed = feed
+        retryBriefDays()
+    }
+
+    /// Each awaited read against `feed`: settled when its card reads as read, is gone or was redrawn; counted when
+    /// `published` (a card publish) still draws it unread, and dropped at the second.
+    private func settleReads(_ feed: Feed, published: Bool) {
+        for (row, wait) in awaitingFeed {
+            let card = feed.cards.first { $0.id == wait.request.target }
+            guard let card, card.unread, card.contentHash == wait.contentHash else {
+                awaitingFeed[row] = nil
+                continue
+            }
+            guard published else { continue }
+            if wait.publishes + 1 >= InboxHiddenRows.maxFeeds {
+                awaitingFeed[row] = nil
+            } else {
+                awaitingFeed[row]?.publishes += 1
+            }
+        }
     }
 
     /// The hub published the cards: the watch re-reads, and the next feed counts toward the hide.
@@ -252,8 +395,8 @@ final class InboxCenter {
         let outcome: TowerActOutcome<RawJSON> = await client.act(.inboxAct, key: key, params: request)
         inflight[key] = nil
         switch outcome {
-        case .ok:
-            succeeded(probe)
+        case let .ok(result):
+            succeeded(probe, already: InboxPress.already(result.data))
         case let .refused(refusal):
             answer(key, probe, .refused(refusal.sentence))
         case .unknown:
@@ -301,14 +444,22 @@ final class InboxCenter {
     }
 
     /// An `ok`: the row's earlier failures go (from the replica too), and a hiding verb hides it.
-    private func succeeded(_ request: ActRequest) {
+    private func succeeded(_ request: ActRequest, already: Bool) {
         let row = InboxPress.row(of: request)
         answered = answered.filter { InboxPress.row(of: $0.value.request) != row }
         for failed in actions where failed.state == .failed && InboxPress.row(of: failed) == row {
             dismissRow(failed.id)
         }
         actions.removeAll { $0.state == .failed && InboxPress.row(of: $0) == row }
-        if InboxPress.hides(request) { hidden.hideOnOK(row) }
+        // A recipe's artifact decided through its proposal (`a<id>` on the wire, `o<id>` drawn) hides with it:
+        // `InboxHiddenRows.isHidden(card:)` resolves the card through its target, feed read or not.
+        if InboxPress.hides(request) {
+            hidden.hideOnOK(row)
+        } else if request.verb == .read, !already, let card = feed?.cards.first(where: { $0.id == request.target }), card.unread,
+                  card.contentHash == request.params.contentHash {
+            // Only on the version it marked: a card redrawn before the answer is a new row, not this press's.
+            awaitingFeed[row] = AwaitingRead(request: request, contentHash: card.contentHash)
+        }
     }
 
     // MARK: - The replica
@@ -351,6 +502,9 @@ final class InboxCenter {
         } else if value.folderVersion != previous.folderVersion {
             transport.published()
         }
+        if value.briefDayVersion != previous.briefDayVersion {
+            Task { [weak self] in await self?.reloadBriefDays() }
+        }
         actions = value.actions
         outbox = InboxOutboxModel(
             queued: value.actions.filter { $0.state == .pending },
@@ -371,7 +525,7 @@ final class InboxCenter {
         transport.settle(actionID: action.id, .applied(result: result))
         if let request = InboxPress.request(params: action.params),
            !inflight.values.contains(where: { $0.requestID == request.requestID }) {
-            succeeded(request)
+            succeeded(request, already: InboxPress.already(result))
         }
     }
 
@@ -384,10 +538,13 @@ final class InboxCenter {
     // MARK: - The screenshot tour
 
     /// A feed and row states as the tour shows them, with no hub behind them.
-    func showForTour(feed: Feed?, rows: [String: InboxRowState] = [:], outbox: InboxOutboxModel = InboxOutboxModel()) {
+    func showForTour(
+        feed: Feed?, rows: [String: InboxRowState] = [:], outbox: InboxOutboxModel = InboxOutboxModel(), briefDays: [String: InboxCard] = [:]
+    ) {
         self.feed = feed
         tourRows = rows
         self.outbox = outbox
+        self.briefDays = briefDays
     }
 
     /// A center over nothing: the tour's and the previews'.
@@ -428,6 +585,12 @@ enum InboxPress {
 
     static func row(of action: PendingAction) -> String? {
         request(of: action).map(row(of:))
+    }
+
+    /// The act's result says it was so already (`ActResult.already`): nothing changed, nothing to wait for.
+    static func already(_ result: Data?) -> Bool {
+        guard let result else { return false }
+        return (try? JSONDecoder().decode(ActResult.self, from: result))?.already == true
     }
 
     static func hides(_ request: ActRequest) -> Bool {

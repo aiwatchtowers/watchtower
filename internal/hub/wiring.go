@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/inboxfeed"
+	"watchtower/internal/policy"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/tower"
@@ -100,6 +101,9 @@ type wiring struct {
 	// workbench_only).
 	chatTimer *chatTimer
 	chatPush  *chatPushWatch
+	// tune runs the Inbox Tune chat's turns (nil = no Tune: Options.Tune
+	// unset, not MobileSync allowed, or no database file).
+	tune *tuneRunner
 	// bg is the chat's background work (turn-end pushes, approved actions'
 	// applies), started only through spawn: bgClosed, set under bgMu at
 	// close, refuses new work so no Add ever races the close's Wait. An
@@ -232,6 +236,18 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if w.chat != nil {
 		chatReader = w.chat
 	}
+	var tune *sources.TuneFeedOptions
+	if o.Tune != nil && mode == policy.MobileAllowed && dbPath != "" {
+		w.tune = newTuneRunner(tuneRunnerConfig{
+			Exe: o.Tune.Exe, Workspace: o.Tune.Workspace, Config: o.Tune.Config, DBPath: dbPath, Provider: o.Tune.Provider,
+			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock,
+		})
+		tune = &sources.TuneFeedOptions{
+			Available: func() bool { on, _ := h.chatAvailable(); return on },
+			LockPath:  w.tune.lockPath,
+			Turns:     w.tune,
+		}
+	}
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
@@ -246,6 +262,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatEngine:     chatReader,
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
+		Tune:           tune,
 	})
 	if err != nil {
 		w.close()
@@ -266,6 +283,9 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		w.chatTimer = &chatTimer{
 			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
 			available: h.chatAvailable, now: clock, publish: h.publishSoon,
+		}
+		if w.tune != nil {
+			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
@@ -585,6 +605,11 @@ func (w *wiring) close() {
 		w.chat.OnChange(func(int64) {})
 		w.chat.OnTurnEnd(func(int64, string, string) {})
 	}
+	// The Tune children get SIGTERM (their replies end partial); their
+	// readers are background work the stop waits for.
+	if w.tune != nil {
+		w.tune.close()
+	}
 	w.stopBackground(chatBackgroundBudget)
 	if w.handlers != nil {
 		// Before the processor goes: work still running is handed to the
@@ -638,13 +663,16 @@ func pruneRecordingJobs(o Options, st *state.Store) {
 
 // towerInboxFeed is the phone Inbox's feed: inbox.feed through the daemon's
 // tower, as the Mac reads it (the same registration, its feature switches
-// included); nil without a tower.
+// included), for the root feed and for each past brief day (Folder and Day,
+// inbox_brief_day); nil without a tower. The tower reads at its own clock.
 func towerInboxFeed(t *tower.Tower) sources.InboxFeed {
 	if t == nil {
 		return nil
 	}
 	return func(ctx context.Context, o inboxfeed.Options) (api.Feed, error) {
-		params, err := json.Marshal(api.FeedRequest{Limit: o.Limit, Clip: o.Clip, OmitMacOnly: o.OmitMacOnly})
+		params, err := json.Marshal(api.FeedRequest{
+			Folder: o.Folder, Limit: o.Limit, Clip: o.Clip, OmitMacOnly: o.OmitMacOnly, Day: o.Day,
+		})
 		if err != nil {
 			return api.Feed{}, err
 		}

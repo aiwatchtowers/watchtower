@@ -327,7 +327,7 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   `InboxFilter` and its `emptyCopyKey` with them, and the `inboxAutomations` key.
   The table is keyed by a `SidebarDestination.rawValue`, an Inbox folder's
   key (`InboxFolderListContent.emptyCopyKey`: root → `inbox`, "Your Inbox is
-  empty" with **New Artifact…**; an owner folder → `inboxFolder`, "Nothing in
+  empty" with **New Automation…**; an owner folder → `inboxFolder`, "Nothing in
   {folder} yet"; Needs approval → `inboxApprovals`) or a root legacy list's
   `InboxLegacyList.emptyCopyKey` (Track my threads → `tracks`, Idea finder →
   `ideas`, Messages → `inboxMessages`). The day half's first-run copy is the
@@ -563,6 +563,17 @@ opens the Connections tab on the source (`ConnectionService(readinessSource:)`;
 a source naming several opens the overview). While the first sync runs,
 its line (Catch-Up's) shows on top of the cards.
 
+### Home H2 (Inbox redesign, 2026-11-30, #2427)
+
+Spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §5 (D4, D5, D9; owner asks #1882, #1890, #1898). **This amends ask #432's layout: its "fills the whole width" stays, its two columns (feed left at about 60/40, side column right) are replaced by rows.** Everything below about the feed zone, `HomeSideColumn` and `HomeColumnsLayout` on Home is history; `HomeColumnsLayout` still lays out `ProjectDetailView`.
+
+- **Rows** (`HomeRowsLayout`, `Views/Home/HomeRowsLayout.swift`): row one is **Waiting for you** and **Daily brief** at 3 : 2, as tall as the taller of the two; row two is three equal tiles of one height (`HomeTile.minHeight` 150 pt): Workbench (left out when it has nothing and no coach note), Watchman and Today in numbers (shown once the first read lands); then the links line (Briefing · Day plan · Catch-Up · Digests, and **Learn Watchtower**, which presents `LearnAllSheet`: the zone of three cards is gone, `LearnSelection.home` is no longer drawn). Getting ready and the banners stay above row one. Below `HomeContent.twoColumnWidth` (900 pt) every child stacks in the same order.
+- **Waiting for you** (`HomeWaitingZoneView`, `HomeWaitingModel`, `Services/HomeInboxCenter.swift`) reads the Inbox feed under the `all` filter: Go's waiting group, the same data as the badge, never `HomeFeedQueries.openMessageRows`. Up to five rows (`HomeWaitingPress`: Approve at the digest the row showed, Done on a reminder, Reply or the thread row's own press, else Review, which opens the card), then **N more ›**; **Inbox ›** opens the Inbox as the owner left it, the others on All without overwriting the saved filter. A save_automation row and any approval the Inbox gate does not offer shows **Review**, not Approve. No rows: "All clear — nothing waits for you."; a failed read: "Couldn't read the Inbox." with Retry (failed ≠ all-clear, PROJ-01).
+- **Daily brief** (`HomeBriefZoneView`): today's brief card (meetings with times, urgent, due today and overdue targets) with **Whole brief ›**, which opens the card and marks it read; before it exists, `FeatureReadiness`'s line then the calendar's meetings and the targets read directly with `HomeFeedQueries`; failed parts show "Couldn't read today's plan." with Retry, never an empty day. Home draws no conflict mark: the feed carries none for the plan.
+- **Gone from Home** (C3): the NOW line, the 72-hour feed, **N more** paging and the Done/Hide hover buttons on `inbox_items` rows (attention detection feeds Catch Up only since the demolition); Waiting for you's buttons press `inbox.act`.
+- **Sidebar** (D1, `SidebarDestination.rootItems`): Home, Inbox, Targets, Workbench, Automations, Calendar; FOCUS is Catch Up alone; a stale `inbox` id in `sidebar.hiddenItems` is ignored. The Inbox badge is `InboxRootModel.badge`, the waiting count.
+- Tests: `HomeViewTests` (the rows, `HomeRowsLayout`), `HomeWaitingInboxTests`, `HomeLinkTests`; design shots `home-*`.
+
 ### Today cards (retired 2026-10-19, #717)
 
 The Today cards (Since you were away, Briefing, Agents waiting, the
@@ -576,111 +587,20 @@ feed's "Nothing is waiting for you." is the one all-clear.
 Home but stays and stays guarded (PROJ-01 case in
 `WorkbenchTargetExclusionTests`).
 
-### Feed (2026-10-19, #717)
+### Feed (2026-10-19, #717; retired by Home H2, 2026-11-30, #2427)
 
 Board #717, spec `docs/superpowers/specs/2026-10-19-home-zones-design.md`
-§§3–5, PR 1. The Next meeting, Waiting on you and My targets cards are gone
-from Today; one feed replaces them, on the left of a two-column Home (the
-Workbench, links and numbers zones on the right; one column below 900 pt
-content width). No migration, no AI, no daemon phase.
-
-- **Read** — `HomeFeedQueries.read`
-  (`WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/HomeFeedQueries.swift`)
-  runs in `HomeCenter.reread`'s one `pool.read` beside `HomeQueries.workbench`
-  and `HomeLinksQueries.read`, each source on its own: a throw is logged and puts
-  the source in `HomeFeedData.failed`; a missing table reads as no content.
-  Observed tables: `HomeFeedQueries.observedTables`.
-- **Sources.**
-  - Inbox (`inboxRows`): `status = 'pending'`, `item_class = 'actionable'`,
-    `archived_at IS NULL` (as the briefing's `ListActionableOpen`), trigger in
-    mention/dm/thread_reply/reaction/jira_assigned/jira_comment_mention/
-    linear_assigned/linear_comment_mention/email_received,
-    `MAX(created_at, mentioned_at)` within 72 h (`windowHours`), not snoozed
-    (`snooze_until = ''` or elapsed), newest first, `LIMIT 200` (`rowLimit`).
-    `read_at` never hides a row: a read row stays and renders secondary;
-    `priority` is not used. A `jira_*` row whose key has no live
-    `jira_issues` row (`is_deleted = 0`) is left out (2026-10-22): an issue
-    deleted at the source (`db.DeleteJiraIssues`, SRCDEL) leaves its inbox
-    item pending with blank text, and its link would lead nowhere.
-  - Due reminders (`ReminderQueries.fetchDue`), proposals/failed actions
-    (`AgentActionQueries.awaitingOwner`, workbench rows excluded there), and
-    own targets overdue or due today (`dueTargets`: `project_id IS NULL` —
-    PROJ-01 — `ownership = 'mine'`, open statuses; no in-progress arm). Both
-    read up to the same 200 rows as the inbox: the builder caps what shows,
-    so a target due later today (last by `due_date`) still reaches the part
-    below NOW.
-  - Automation inbox outputs (2026-10-20, ask #444):
-    `AutomationQueries.fetchInboxOutputs(since:limit:)` — `kind = 'inbox'`,
-    `read_at` and `dismissed_at` NULL (the Inbox strip's "From your
-    automations" cards), `created_at` within the same 72 h, newest first,
-    `LIMIT 200`. Source `.automations`, tables `automation_outputs` +
-    `automations`. A row shows the output's title (or "Automation output"),
-    the automation's name as the place, the body, chip "Automation"; a click
-    opens its Inbox card with its buttons (`HomeLink.inboxOutput` →
-    `ActionStripViewModel.select(.output)`, which marks it read, so it leaves
-    the feed), or its run in the Automations tab (`openAutomationRun`) while
-    the Inbox's view model is not built yet (the Inbox has no source gate
-    since C1) — since #449 (2026-10-22). `includeRead: false`: an opened note is not shown.
-    The `needs-approval` built-in's cards never show here
-    (`excludingAutomation:` its id from `InboxFolderQueries.needsApproval`,
-    applied before the cap; APPROVAL-01, board #1072): the Inbox draws them
-    only through the open approvals, which Home lists as proposals, so a card
-    of a closed approval never reaches the feed.
-  - Calendar (`events`): today and the next 4 days through
-    `isShownEvent` — no all-day, no `cancelled`, none the owner
-    declined (attendee email equal to the event's `accountEmail`,
-    `responseStatus == "declined"`); prep ids only for events still to start
-    today and the next day's.
-- **Build** — `HomeFeedBuilder.feed`
-  (`Sources/WatchtowerCore/Services/HomeFeedBuilder.swift`) is pure. Above
-  NOW: kind order Slack (mention/dm/thread/reaction) → Jira/Linear (one
-  `.jira` kind, chip "Linear" for Linear) → proposal → automation output →
-  reminder → target → email (`FeedKind`), newest first within a kind, 7 rows
-  (`waitingLimit`) and `hiddenWaiting` for the rows past the limit. The
-  feed pages in place (`HomeCenter.feedLimit`, `pageFeed(more:)`): "N more"
-  shows up to 50 rows (`expandedLimit`), each "Show N more" 50 more, and
-  "Show less" goes back to seven; N is what the next page adds
-  (`nextPageCount`), never every row left. A backlog laid out in full pinned
-  the main thread, and Inbox lists none of the Slack, Jira, email or target
-  rows, so paging keeps them reachable. Down to seven rows or fewer (Done,
-  Hide, a read) the page state collapses again. An inbox row opens its
-  permalink; one without an absolute permalink (empty, no scheme) opens
-  Catch-Up. NOW carries `HH:mm`. Below: the ongoing meeting, then later
-  today by time — meetings (the first says "in N min" under 60 min, "now"
-  under one), timed targets and later reminders.
-  Next day: the first of the next 3 days (`nextDayHorizonDays`) with events,
-  meetings only, at most 3, titled "Tomorrow" or the weekday; it also rolls
-  over at midnight because the day is computed from `now`.
-- **Allowed sources** — `AppState.homeFeedSourcesAllowed`
-  (`AppState+Home.swift`): inbox follows Attention detection's feature,
-  calendar follows the Calendar tab's visibility; reminders, proposals,
-  automation outputs (Automations is always on) and targets are always allowed. `HomeCenter.makeFeed` empties a source
-  Home may not show and drops its failure too.
-- **Done / Hide** — `HomeCenter.act` hides the row at once
-  (`hiddenRefs`), then runs `LiveHomeFeedPerformer.perform`
-  (`Sources/Services/HomeFeedActions.swift`): inbox rows through the CLI,
-  `watchtower inbox resolve|dismiss <id>` with a 30 s timeout (`cliTimeout`;
-  a timeout is an error like any other) — the only non-GRDB write, a writer
-  in inbox-pulse's terms, owner ask #408; reminders through
-  `ReminderQueries.markDone` / `snooze`, targets through
-  `TargetQueries.updateStatus(done)` / `snooze(untilInstant:)` — Hide snoozes
-  to tomorrow 09:00 local. A reminder stores that instant as RFC 3339 UTC; a
-  target stores it as a UTC `yyyy-MM-ddTHH:mm` minute, the form Go's
-  `UnsnoozeExpiredTargets` compares against (a bare date would come back at
-  00:00 UTC, the same evening west of UTC). Automation outputs through
-  `AutomationQueries.markOutputDone` (Done, writes `done_at`) / `dismissOutput` (Hide — no
-  snooze, the output is dismissed as in Inbox), both only at the content hash
-  the feed drew; an output closed elsewhere, or a living card rewritten since
-  it was drawn, matches no row: the row comes back without an error and the
-  feed is read again. Proposals and events have no
-  action: `HomeCenter.act` ignores them (`FeedRef.hasActions`). A failure un-hides the
-  row and stores the message in `feedErrors` (a second press clears it). An
-  item already gone (Go's resolve/dismiss exit 0 on a missing row;
-  `RowNotFoundError`, `TargetNotFoundError`) is success. No CLI is an error
-  (`HomeFeedActionError.cliUnavailable`), not a silent no-op.
-- **Failed source is never the all-clear** — `HomeFeed.failed` names it and
-  the view says so; an empty feed with a failed source never reads as nothing
-  waiting.
+§§3–5. Home's 72-hour feed — the left column of the two-column Home, its
+NOW line, **N more** paging and the Done/Hide hover buttons — is gone since
+Home H2 (above); `LiveHomeFeedPerformer` and `Services/HomeFeedActions.swift`
+were deleted with it, so Home no longer runs `watchtower inbox
+resolve|dismiss`: Waiting for you's buttons press `inbox.act`. What stays:
+`HomeFeedQueries.read` (`WatchtowerCore/Database/Queries/HomeFeedQueries.swift`,
+in `HomeCenter`'s read) still reads the Daily brief's calendar and targets,
+and its `openMessageRows` / `messageRows` serve the Inbox its message rows
+(open actionable messages, not snoozed, a `jira_*` row only while its issue
+is live in `jira_issues`); `HomeFeedBuilder` still builds the day's due
+items and meetings, and its `dayString` keys the action strip's day plan. A failed read is still never the all-clear (PROJ-01).
 
 ### Workbench, links, numbers (2026-10-19, #717)
 
@@ -690,7 +610,7 @@ right column of `HomeContent` (`Sources/Views/Home/HomeView.swift`) is
 out when empty; numbers show once their first read lands. Two columns from
 900 pt content width (`HomeContent.twoColumnWidth`), else one column in the order
 feed, Workbench, links, numbers. The two columns fill the whole window, split
-about 60/40 (`HomeColumnsLayout`, the mockup's 1.55 : 1; owner, ask #432) — no
+about 60/40 (`HomeColumnsLayout`, the mockup's 1.55 : 1; owner, ask #432; replaced by H2's rows, #2427, see above) — no
 page width cap. The one layout picks two columns or the stack by the width
 it is offered, so the feed and the side column are built once (no
 `ViewThatFits` over both arrangements). No migration, no AI, no daemon

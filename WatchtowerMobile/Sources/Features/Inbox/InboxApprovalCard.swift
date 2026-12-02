@@ -47,16 +47,41 @@ struct InboxApprovalCard: View {
         if card.card.cardKind == .reminder {
             InboxReminderCard(center: center, card: card, now: now, timeZone: timeZone)
         } else {
-            AgentActionCard(
-                action: ChatAgentAction(inboxCard: card.card),
-                services: Self.services(center: center, card: card.card, grants: grants, hubAway: hubAway, hubName: hubName,
-                                        now: now, host: host),
-                contextLabel: card.sourceLine.isEmpty ? nil : card.sourceLine,
-                offersRetry: card.card.approval?.superseded != true
-            )
-            .environment(\.chatUIStyle, PhoneChatStyle())
-            .environment(\.chatHostText, .phone(hubName))
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                AgentActionCard(
+                    action: ChatAgentAction(inboxCard: card.card),
+                    services: Self.services(center: center, card: card.card, grants: grants, hubAway: hubAway, hubName: hubName,
+                                            now: now, host: host),
+                    contextLabel: card.sourceLine.isEmpty ? nil : card.sourceLine,
+                    offersRetry: card.card.approval?.superseded != true
+                )
+                .environment(\.chatUIStyle, PhoneChatStyle())
+                .environment(\.chatHostText, .phone(hubName))
+                // Didn't confirm (the card's own line) is left only by reading the Inbox again; nothing is re-sent.
+                if Self.offersRefresh(center: center, card: card.card) {
+                    Button(InboxText.refresh) { Task { await center.refresh(rows: Self.refreshRows(card.card)) } }
+                        .buttonStyle(PhoneArtifactButtonStyle(primary: false))
+                }
+            }
         }
+    }
+
+    /// The row a decision's press state lives on: the proposal `a<id>` the act names (a recipe's artifact is drawn
+    /// as `o<id>`), else the card's id.
+    static func pressRow(_ card: InboxCard) -> String {
+        InboxApprovalModel.target(of: card) ?? card.id
+    }
+
+    /// The rows the decision's Refresh forgets: its proposal's alone, never another row's Didn't confirm.
+    static func refreshRows(_ card: InboxCard) -> [String] {
+        InboxApprovalModel.target(of: card).map { [$0] } ?? []
+    }
+
+    /// Refresh under a decision whose press the hub could not confirm. None on a card with no decision target (an
+    /// older tower's recipe card): nothing but Run now is pressed there, and its banner carries the Refresh.
+    static func offersRefresh(center: InboxCenter, card: InboxCard) -> Bool {
+        guard let target = InboxApprovalModel.target(of: card) else { return false }
+        return center.rowState(target) == .unknown
     }
 
     /// The shared card's services on a Needs approval entry (§12.3): Approve (pinned to the digest drawn) and Reject,
@@ -68,9 +93,15 @@ struct InboxApprovalCard: View {
     ) -> ChatApprovalServices {
         let model = InboxApprovalModel(card: card, platform: .phone, grants: grants, now: now)
         let press: (ApprovalVerb) -> Void = { verb in
-            Task { await center.press { model.request(verb, requestID: $0) } }
+            // A recipe's card from an older tower names no proposal: the tower would refuse it.
+            guard let probe = model.request(verb, requestID: "") else { return }
+            Task { await center.press { ActRequest(requestID: $0, target: probe.target, verb: probe.verb, params: probe.params) } }
         }
+        let row = pressRow(card)
         let targetRow = model.targetRow
+        // Without a proposal to name nothing is offered as live: no Retry, Dismiss or Try again (the state's note
+        // says to update the tower instead).
+        let decidable = model.target != nil
         return ChatApprovalServices(
             decide: { _, answer in
                 switch answer {
@@ -81,11 +112,11 @@ struct InboxApprovalCard: View {
                 }
             },
             state: { _ in
-                InboxApprovalState.make(card: card, rowState: center.rowState(card.id), grants: grants, hubAway: hubAway,
+                InboxApprovalState.make(card: card, rowState: center.rowState(row), grants: grants, hubAway: hubAway,
                                         hubName: hubName, now: now, host: host)
             },
-            retry: { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } },
-            dismiss: { _ in if grants.permissions { press(.dismiss) } },
+            retry: decidable ? { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } } : nil,
+            dismiss: decidable ? { _ in if grants.permissions { press(.dismiss) } } : nil,
             sessionHoldsCall: InboxApprovalState.sessionHolds,
             title: { _ in InboxApprovalState.title(card) },
             details: { _ in
@@ -94,10 +125,10 @@ struct InboxApprovalCard: View {
                 }
             },
             decisionOverride: { _ in
-                InboxTargetRow.view(targetRow, canRetry: grants.permissions, host: host) { press(.retry) }
+                decidable ? InboxTargetRow.view(targetRow, canRetry: grants.permissions, host: host) { press(.retry) } : nil
             },
             resend: { _ in
-                if case let .refused(_, retry)? = center.rowState(card.id) {
+                if case let .refused(_, retry)? = center.rowState(row) {
                     Task { await center.retry(retry) }
                 }
             }
@@ -173,6 +204,12 @@ struct InboxReminderCard: View {
         return InboxText.reminderLine(at: at, timeZone: timeZone)
     }
 
+    /// The reminder's press was not delivered or could not be confirmed: its recovery (`PhoneRefRowActions.retry`)
+    /// is its one button.
+    static func offersOnlyItsRecovery(_ state: InboxRowState?) -> Bool {
+        state == .unknown || state?.isUndelivered == true
+    }
+
     private func reminderButtons(_ row: InboxRefRowModel) -> some View {
         let actions = InboxRefRowActions(center: center, card: card, now: now, onReply: { _ in }, openURL: { openURL($0) })
         let drawn = actions(ArtifactRef(kind: .reminder, id: row.facts.id))
@@ -181,8 +218,9 @@ struct InboxReminderCard: View {
                 Text(error).font(TypeScale.meta).foregroundStyle(PhoneTone.red.color)
             }
             FlowRow(spacing: Spacing.regular, lineSpacing: Spacing.regular) {
-                if center.rowState(row.key)?.isUndelivered == true, let retry = drawn.retry {
-                    // Not delivered: its named Retry is the reminder's one action.
+                if Self.offersOnlyItsRecovery(center.rowState(row.key)), let retry = drawn.retry {
+                    // Not delivered: its named Retry; unconfirmed: its Refresh — the reminder's one action, Done and
+                    // Snooze would send nothing.
                     Button(retry.title, action: retry.action).buttonStyle(PhoneArtifactButtonStyle(primary: true))
                 } else {
                     ForEach(Array(row.menu.enumerated()), id: \.offset) { offset, verb in

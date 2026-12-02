@@ -6,16 +6,22 @@ import "encoding/json"
 // change is not additive.
 const FeedVersion = 1
 
-// FeedRequest asks for the Inbox feed (inbox.feed). It carries no time
-// zone: the feed is zone-free, and grouping and every displayed time happen
-// in the client's screen models.
+// FeedRequest asks for the Inbox feed (inbox.feed). Every stamp the feed
+// carries is UTC and every displayed time is the client's to format; TZ is
+// the client's zone only for the day each card's Group is read against.
 type FeedRequest struct {
 	// Folder narrows the cards to one folder; every folder is still sent.
 	Folder *int64 `json:"folder,omitempty"`
-	// Limit caps the cards (the phone sends 300; 0 = none): Needs approval
-	// and Waiting for me first, then the rest newest first, the cut counted
-	// per folder in Feed.More.
+	// Limit caps the cards (the phone sends 300; 0 = none): the waiting
+	// cards first, then today's, then the earlier ones, each newest first;
+	// the cut counted per folder in Feed.More. A waiting card is never cut
+	// while a card that does not wait is kept.
 	Limit int `json:"limit,omitempty"`
+	// EarlierLimit caps the earlier cards (Card.Group "earlier") before
+	// Limit counts the cards (0 = none): the newest EarlierLimit stay, the
+	// rest are counted in Feed.More with Group "earlier". The Mac and the
+	// phone send 0 and fold on the client.
+	EarlierLimit int `json:"earlier_limit,omitempty"`
 	// Clip clips each card's body to 16 KB on a rune boundary.
 	Clip bool `json:"clip,omitempty"`
 	// OmitMacOnly leaves out the cards only the Mac has a pane for
@@ -26,6 +32,14 @@ type FeedRequest struct {
 	// route to an older, read day): it is listed in the root while it has a
 	// briefing or a day plan, as today's and the unread days are. "" = none.
 	Day string `json:"day,omitempty"`
+	// TZ is the client's zone (an IANA name such as "Europe/Berlin"): the
+	// day Card.Group calls today. "" or a name the tower does not know =
+	// the tower's own zone.
+	TZ string `json:"tz,omitempty"`
+	// HistoryBefore ("2006-01-02") asks for the brief card's next History
+	// page (LegacySection.HistoryMore): the days strictly before it. "" =
+	// the first page, the days before the root brief card's own.
+	HistoryBefore string `json:"history_before,omitempty"`
 }
 
 // Feed is the Inbox as one read-only snapshot: every folder with its counts
@@ -37,7 +51,10 @@ type Feed struct {
 	BuiltAt string   `json:"built_at"`
 	Folders []Folder `json:"folders"`
 	Cards   []Card   `json:"cards"`
-	// More counts, per folder, the cards Limit left out.
+	// More counts, per folder and group, the cards Limit and the earlier
+	// fold left out: a folder appears at most once per FolderMore.Group
+	// (the fold's "earlier" entries first, then Limit's ""), so a reader
+	// sums a folder's entries.
 	More []FolderMore `json:"more,omitempty"`
 }
 
@@ -81,10 +98,19 @@ type Folder struct {
 	Waiting int `json:"waiting"`
 }
 
-// FolderMore is how many of a folder's cards FeedRequest.Limit left out.
+// FolderMore is how many of a folder's cards FeedRequest.Limit (or
+// FeedRequest.EarlierLimit's fold) left out; one entry per folder per
+// Group.
 type FolderMore struct {
 	FolderID int64 `json:"folder_id"`
 	Count    int   `json:"count"`
+	// Group is "" for Limit's cut and "earlier" for EarlierLimit's fold.
+	// Omitted when "" (swift:"zero": a payload without it decodes as "").
+	Group string `json:"group,omitempty" swift:"zero"`
+	// Waiting is the cut cards' Card.Waiting summed: rows, not cards, the
+	// unit of Folder.Waiting, so the kept cards' Waiting plus it is the
+	// folder's Waiting ("N more waiting"). Omitted when 0.
+	Waiting int `json:"waiting,omitempty" swift:"zero"`
 }
 
 // CardKind is what a card shows.
@@ -103,6 +129,23 @@ const (
 func (CardKind) EnumValues() []string {
 	return []string{"artifact", "approval_native", "reminder", "notice", "legacy"}
 }
+
+// CardGroup is the part of a list a card is drawn in (Card.Group).
+type CardGroup string
+
+// The card groups, in root order.
+const (
+	// GroupWaiting: the card waits on the owner (Card.Waiting > 0).
+	GroupWaiting CardGroup = "waiting"
+	// GroupToday: nothing waits and its Stamp falls on the client's today.
+	GroupToday CardGroup = "today"
+	// GroupEarlier: everything else (an older, a later or an unreadable
+	// Stamp).
+	GroupEarlier CardGroup = "earlier"
+)
+
+// EnumValues lists every CardGroup.
+func (CardGroup) EnumValues() []string { return []string{"waiting", "today", "earlier"} }
 
 // Card is one entry of a folder's list.
 type Card struct {
@@ -127,7 +170,18 @@ type Card struct {
 	Priority string `json:"priority"`
 	// Pinned is set on a card listed before the timed ones (Waiting for me
 	// while it has rows that wait on the owner).
-	Pinned     bool            `json:"pinned"`
+	Pinned bool `json:"pinned"`
+	// Waiting is the card's share of its folder's Waiting: 1 for an open
+	// approval or a due reminder, an artifact's rows whose record waits on
+	// the owner, 0 for every other card. The folder's cards sum to it.
+	// Omitted when 0; swift:"zero" keeps it non-optional in Swift with a
+	// missing key read as 0, so a card from a tower that predates it decodes.
+	Waiting int `json:"waiting,omitempty" swift:"zero"`
+	// Group is where the card is drawn: waiting while Waiting > 0, else
+	// today when its Stamp falls on the client's today (FeedRequest.TZ),
+	// else earlier. Tolerant as Waiting is: a missing key decodes as ""
+	// (Swift .unknown("")).
+	Group      CardGroup       `json:"group,omitempty" swift:"zero"`
 	Automation *CardAutomation `json:"automation,omitempty"`
 	// Blocks is the stored block document, or "" for a markdown card.
 	Blocks string `json:"blocks"`
@@ -236,6 +290,11 @@ type RefFacts struct {
 	LinkedTargetID int64  `json:"linked_target_id"`
 	IdeaKind       string `json:"idea_kind"`
 	IdeaStatus     string `json:"idea_status"`
+	// The row's own words from the block document (a waiting thread row's
+	// "Colleague A · #release-acme" and its first line); "" for the
+	// Messages card's items and for an older payload.
+	Title    string `json:"title,omitempty" swift:"zero"`
+	Subtitle string `json:"subtitle,omitempty" swift:"zero"`
 }
 
 // Approval is an approval card's proposal.
@@ -294,6 +353,12 @@ type Approval struct {
 	// (tools.SlackSendNeedsWorkspace): the phone offers no Approve even
 	// when its display args were clipped. Additive and optional on the wire.
 	NeedsWorkspace bool `json:"needs_workspace,omitempty"`
+	// ActionID is the proposal's agent_actions id on the needs-approval
+	// recipe's artifact (o<id>) that carries it: the card an approval act
+	// names is a<ActionID>, since the tower decides only a<id> cards. 0
+	// (omitted) on a native card, whose own id is a<id>, and from an older
+	// tower; a client then draws no decision on a recipe's card.
+	ActionID int64 `json:"action_id,omitempty"`
 }
 
 // DiffKind is one diff line's kind.
@@ -342,6 +407,31 @@ type LegacySection struct {
 	// Attention is a Morning brief day's attention list (the briefing's
 	// attention items, in order); empty for the other kinds.
 	Attention []LegacyAttention `json:"attention"`
+	// History is the root brief card's past days, newest first, at most
+	// 30 (a page: FeedRequest.HistoryBefore), never the card's own date;
+	// empty on every other card. A missing key decodes as empty.
+	History []BriefDay `json:"history"`
+	// HistoryMore is set while a page older than History exists
+	// ("Older…"). A missing key decodes as false.
+	HistoryMore bool `json:"history_more,omitempty" swift:"zero"`
+	// DayTitle is a Morning brief day card's own day in one line, the
+	// title its BriefDay carries in History once the day is past ("3
+	// meetings · 1 urgent", "Your day"); "" on every other card. Omitted
+	// when "" (swift:"zero": a payload without it decodes as "").
+	DayTitle string `json:"day_title,omitempty" swift:"zero"`
+}
+
+// BriefDay is one past day of the brief card's History: it opens through
+// FeedRequest.Day.
+type BriefDay struct {
+	Date string `json:"date"`
+	// Stamp is the day's briefing time (else its plan's, else the date's
+	// first instant in the client's zone), UTC.
+	Stamp  string `json:"stamp"`
+	Unread bool   `json:"unread"`
+	// Title is the day's one-line summary, "3 meetings · 1 urgent" (the
+	// plan's time blocks, the high attention items), or "Your day".
+	Title string `json:"title"`
 }
 
 // LegacyAttention is one attention item of a Morning brief (the briefing's

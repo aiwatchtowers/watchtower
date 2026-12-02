@@ -380,65 +380,6 @@ final class DayPlanViewModelTowerTests: XCTestCase {
     }
 }
 
-// MARK: - Home
-
-@MainActor
-final class HomeActionsTowerTests: XCTestCase {
-    /// Go's refusal is thrown with its sentence, which Home shows on the row.
-    func testRefusalShowsTheSentenceAndRetry() async throws {
-        let tower = FakeScreenTower()
-        let sentence = "Couldn't change the status: the database is busy."
-        tower.next(.targetsSetStatus, .refused(sentence))
-        tower.next(.targetsSetStatus, .ok(#"{"rolled_up":[]}"#))
-        let performer = LiveHomeFeedPerformer(runner: nil, tower: tower)
-
-        do {
-            try await performer.perform(.done, on: .target(4), contentHash: "", now: Date(), calendar: .current)
-            XCTFail("a refusal is thrown")
-        } catch {
-            XCTAssertEqual(error.localizedDescription, sentence)
-        }
-        // Done again is the row's Retry: the press is sent once more.
-        let written = try await performer.perform(.done, on: .target(4), contentHash: "", now: Date(), calendar: .current)
-
-        XCTAssertTrue(written)
-        XCTAssertEqual(tower.calls(.targetsSetStatus).count, 2)
-    }
-
-    func testRetryAfterNoAnswerResendsTheSameRequestID() async throws {
-        let tower = FakeScreenTower()
-        tower.next(.remindersDone, .failed(TowerText.daemonDown))
-        let performer = LiveHomeFeedPerformer(runner: nil, tower: tower)
-
-        do {
-            try await performer.perform(.done, on: .reminder(3), contentHash: "", now: Date(), calendar: .current)
-            XCTFail("no answer is a failure")
-        } catch {
-            XCTAssertEqual(error.localizedDescription, TowerText.daemonDown)
-        }
-        try await performer.perform(.done, on: .reminder(3), contentHash: "", now: Date(), calendar: .current)
-
-        let ids = requestIDs(tower, .remindersDone)
-        XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(ids.first, ids.last, "Done again re-sends the same request_id")
-    }
-
-    /// Home re-reads after an answered press (`HomeCenter.act`): an output
-    /// card Go closed leaves the feed; one Go found rewritten (`already`)
-    /// comes back for the re-read to show.
-    func testRefreshesAfterOK() async throws {
-        let tower = FakeScreenTower()
-        tower.next(.outputsDone, .ok(#"{"already":true}"#))
-        let performer = LiveHomeFeedPerformer(runner: nil, tower: tower)
-
-        let rewritten = try await performer.perform(.done, on: .output(1), contentHash: "h1", now: Date(), calendar: .current)
-        let closed = try await performer.perform(.done, on: .output(2), contentHash: "h2", now: Date(), calendar: .current)
-
-        XCTAssertFalse(rewritten, "nothing written: the row comes back and is read again")
-        XCTAssertTrue(closed)
-    }
-}
-
 // MARK: - Catch-Up
 
 @MainActor

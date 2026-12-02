@@ -222,6 +222,12 @@ type Handlers struct {
 	releaseHooks func()
 	// chatWG tracks the chat work run after an answer (chatAsync).
 	chatWG sync.WaitGroup
+	// tuneMu guards the Tune kinds' state for the hub's life: each
+	// conversation's turn lock (tune_turn runs one at a time per chat) and
+	// the conversation each tune_start client key was answered with.
+	tuneMu     sync.Mutex
+	tuneConvs  map[int64]*sync.Mutex
+	tuneStarts map[string]int64
 }
 
 // Register adds every handler kind of this plan to d and returns the set;
@@ -279,6 +285,9 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	reg("session_report_request", h.sessionReportRequest)
 	reg("session_chat_request", h.sessionChatRequest)
 	for kind, fn := range h.chatKinds() {
+		reg(kind, fn)
+	}
+	for kind, fn := range h.tuneKinds() {
 		reg(kind, fn)
 	}
 	// chat_attachment, like recording_upload, is no action kind: the

@@ -11,15 +11,13 @@ struct OwnerAskClosedButton: View {
     /// The automation runs' closed asks (`sessionID` nil).
     var automations = false
     let count: Int
+    /// Before the button ("Outside the app"); empty on a session row.
+    var title = ""
 
     var body: some View {
-        Button {
+        PanelFoldButton(title: title, count: count, unit: ClosedAskListCopy.entryUnit, isFolded: true) {
             Task { await vm.showClosedList(projectID: projectID, sessionID: sessionID, automations: automations) }
-        } label: {
-            Text(ClosedAskListCopy.entryLabel(count)).font(.caption2)
         }
-        .buttonStyle(.kitQuiet)
-        .foregroundStyle(.secondary)
         .help(ClosedAskListCopy.buttonHelp)
     }
 }

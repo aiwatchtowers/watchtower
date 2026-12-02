@@ -1,0 +1,88 @@
+{
+  "actions": [],
+  "blocks": "{\"v\":1,\"blocks\":[{\"type\":\"heading\",\"text\":\"Plan · 1 of 2\",\"level\":2},{\"type\":\"list\",\"rows\":[{\"title\":\"✓ Standup\",\"actions\":[],\"ref\":{\"kind\":\"plan_item\",\"id\":401}},{\"title\":\"Sign off the checklist\",\"actions\":[],\"ref\":{\"kind\":\"plan_item\",\"id\":402}}],\"empty\":\"Nothing here\"}]}",
+  "body": "",
+  "body_clipped": false,
+  "card_kind": "legacy",
+  "content_hash": "",
+  "folder_id": 1,
+  "group": "earlier",
+  "id": "brief-2026-11-15",
+  "legacy": {
+    "attention": [],
+    "day_title": "1 meeting",
+    "history": [],
+    "items": [
+      {
+        "date": "2026-11-15",
+        "done": true,
+        "end": "",
+        "high": false,
+        "id": 401,
+        "preview": "",
+        "ref_kind": "plan_item",
+        "stamp": "2026-11-15T09:30:00Z",
+        "stopped": false,
+        "subtitle": "",
+        "title": "Standup",
+        "unread": false
+      },
+      {
+        "date": "2026-11-15",
+        "done": false,
+        "end": "",
+        "high": false,
+        "id": 402,
+        "preview": "",
+        "ref_kind": "plan_item",
+        "stamp": "",
+        "stopped": false,
+        "subtitle": "",
+        "title": "Sign off the checklist",
+        "unread": false
+      }
+    ],
+    "kind": "morning_brief"
+  },
+  "link": "",
+  "living": false,
+  "pinned": false,
+  "preview": "",
+  "priority": "medium",
+  "ref_facts": [
+    {
+      "custom": false,
+      "id": 401,
+      "idea_kind": "",
+      "idea_status": "",
+      "kind": "plan_item",
+      "link": "",
+      "linked_target_id": 0,
+      "open": true,
+      "reply": false,
+      "reply_waiting": false,
+      "title": "Standup",
+      "trigger_type": "",
+      "waits": false
+    },
+    {
+      "custom": false,
+      "id": 402,
+      "idea_kind": "",
+      "idea_status": "",
+      "kind": "plan_item",
+      "link": "",
+      "linked_target_id": 0,
+      "open": true,
+      "reply": false,
+      "reply_waiting": false,
+      "title": "Sign off the checklist",
+      "trigger_type": "",
+      "waits": false
+    }
+  ],
+  "source_line": "Your day · Sun 15 Nov",
+  "stamp": "2026-11-15T06:00:00Z",
+  "title": "Morning brief",
+  "unread": true
+}

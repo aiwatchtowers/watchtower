@@ -67,6 +67,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxBuilderBShotFixtures.shots)
     }
 
+    /// The Inbox's list, card pane and "Inbox ⌄" menu (#2427, mockup §1–§3, §7).
+    func testInboxListShotsRender() throws {
+        try renderShots(InboxListShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)
@@ -88,6 +93,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter {
             ["workchat-hold-caption", "settings-notifications-idle-caption"].contains($0.name)
         })
+    }
+
+    /// Home's shots alone (H2, Inbox redesign Task 15).
+    func testHomeShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("home-") })
     }
 
     /// The tuning session panel's four states (spec 2026-11-28 §2.3).

@@ -68,10 +68,12 @@ package enum KeyboardShortcutCatalog {
             Entry("⌘Return / ⌃Return", "Send a comment, or save the text you are editing (target comments)"),
             Entry("Esc", "Cancel editing")
         ]),
-        Area("Inbox", [
-            Entry("↑ / ↓", "Move between cards"),
-            Entry("Esc", "Close the card"),
-            Entry("⌘Return", "Create (new idea)")
+        Area("Inbox", note: "The arrows, ⌘Return and Space work while the list has the keyboard: when it first opens, and after a click on a row.", [
+            Entry("↑ / ↓", "Open the card above or below; it is marked read"),
+            Entry("⌘Return", "Press the selected card's main button as shown, such as Approve or Done; Create in a new idea"),
+            Entry("Space", "Mark the selected card read (a read card stays read)"),
+            Entry("⌥⌘S", "Show or hide the list panel"),
+            Entry("Esc", "Close the card or the Tune panel")
         ]),
         Area("Workbench", note: "The Workbench menu lists most of these; ⌘1–⌘9 and ⌘[ are in the View menu.", [
             Entry("⌘T", "New session"),

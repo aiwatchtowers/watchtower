@@ -198,20 +198,82 @@ func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Tim
 // already dismissed is a no-op; any other row (another tool or reason, one
 // still open) is ErrBadTransition, ErrNotFound when it is gone.
 func (r *Registry) DismissSessionCall(id int64) error {
+	_, err := r.dismissSessionCall(id)
+	return err
+}
+
+// dismissSessionCall is DismissSessionCall, true when this call stamped
+// dismissed_at (false: it was already stamped, by another call too).
+func (r *Registry) dismissSessionCall(id int64) (bool, error) {
 	row, err := r.db.GetAgentAction(id)
 	if err != nil {
-		return fmt.Errorf("reading action #%d: %w", id, err)
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
 	}
 	if row == nil {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
 	if !r.sessionApplied(row.Tool) || row.Status != "failed" || row.Error != sessionEndedWhileRunning {
-		return fmt.Errorf("%w: #%d is not a chat-session call whose outcome is unknown", ErrBadTransition, id)
+		return false, fmt.Errorf("%w: #%d is not a chat-session call whose outcome is unknown", ErrBadTransition, id)
 	}
-	if _, err := r.db.DismissAgentAction(id, sessionEndedWhileRunning); err != nil {
-		return fmt.Errorf("dismissing action #%d: %w", id, err)
+	stamped, err := r.db.DismissAgentAction(id, sessionEndedWhileRunning)
+	if err != nil {
+		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
 	}
-	return nil
+	return stamped, nil
+}
+
+// DismissFailed is the owner's acknowledgement of a failed row of a NoRetry
+// tool (propose_inbox_route): nothing runs such a row again, so this stamps
+// its dismissed_at and it leaves what waits on the owner. The status and
+// error stay. A row already dismissed is a no-op; any other row (a tool
+// that retries, a row not failed) is ErrBadTransition, ErrNotFound when it
+// is gone.
+func (r *Registry) DismissFailed(id int64) error {
+	_, err := r.dismissFailed(id)
+	return err
+}
+
+// dismissFailed is DismissFailed, true when this call stamped dismissed_at
+// (false: it was already stamped, by another call too).
+func (r *Registry) dismissFailed(id int64) (bool, error) {
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row == nil {
+		return false, ErrNotFound
+	}
+	t, ok := r.Get(row.Tool)
+	if !ok || !t.NoRetry || row.Status != "failed" {
+		return false, fmt.Errorf("%w: #%d is not a failed row of a tool that is never retried", ErrBadTransition, id)
+	}
+	if row.DismissedAt != "" {
+		return false, nil
+	}
+	stamped, err := r.db.DismissAgentAction(id, row.Error)
+	if err != nil {
+		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
+	}
+	return stamped, nil
+}
+
+// Dismiss is the owner's one Dismiss of an approval row: a failed NoRetry
+// row (DismissFailed), else a session call whose outcome is unknown
+// (DismissSessionCall), which refuses any other row. True when this call
+// stamped dismissed_at; false when it was already dismissed (a concurrent
+// Dismiss included, or a row that moved on meanwhile: the caller re-reads).
+func (r *Registry) Dismiss(id int64) (bool, error) {
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row == nil {
+		return false, ErrNotFound
+	}
+	if t, ok := r.Get(row.Tool); ok && t.NoRetry {
+		return r.dismissFailed(id)
+	}
+	return r.dismissSessionCall(id)
 }
 
 // sessionApplied reports whether name is a registered AppliedBySession tool.

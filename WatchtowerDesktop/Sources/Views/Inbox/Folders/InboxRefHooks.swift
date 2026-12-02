@@ -289,6 +289,9 @@ struct InboxRowActionHandler {
             await self.action(again, id: ref.id)
             return
         }
+        // The very request that failed, when the strip kept it (same key and
+        // request_id); else the press again through its own handler.
+        if await vm.replayFailure(ref.selection) { return }
         guard let failed = vm.rowErrors[ref.selection]?.press, failed != .retryFailedPress else { return }
         await press(failed, on: ref)
     }

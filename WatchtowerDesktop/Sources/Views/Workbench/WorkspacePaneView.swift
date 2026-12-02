@@ -73,15 +73,11 @@ struct WorkspacePaneView: View {
     /// (spec 2026-10-20 §3) — same fonts, control size, paddings and icon
     /// buttons.
     private var header: some View {
-        HStack(spacing: Spacing.regular) {
+        KitPaneStrip {
             picker
-            Spacer(minLength: Spacing.small)
+        } trailing: {
             WorkspacePaneButtons(vm: vm, project: project, pane: pane, isExpanded: isExpanded)
         }
-        .font(.caption)
-        .controlSize(.small)
-        .padding(.horizontal, Spacing.regular)
-        .padding(.vertical, Spacing.tight)
     }
 
     private var picker: some View {
