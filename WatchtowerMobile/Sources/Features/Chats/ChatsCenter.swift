@@ -109,13 +109,14 @@ struct ChatsSnapshot: Equatable {
         guard let newest = pending.filter({ ChatsCenter.chatKinds.contains($0.action.kind) }).max(by: { $0.createdAt < $1.createdAt }),
               newest.state == .failed, newest.reason == .deviceNotAllowed
         else { return nil }
-        return newest.errorMessage ?? ""
+        return newest.hubMessage ?? ""
     }
 
     nonisolated static func failures(in pending: [PendingAction]) -> [String: ChatActionFailure] {
         var failures: [String: ChatActionFailure] = [:]
         for row in pending where row.state == .failed && ChatsCenter.chatKinds.contains(row.action.kind) {
-            failures[row.id] = ChatActionFailure(reason: row.reason, message: row.errorMessage ?? "")
+            // No sentence of the hub's: the reason's, else empty for the chat's own line.
+            failures[row.id] = ChatActionFailure(reason: row.reason, message: row.hubMessage ?? row.reason?.failureText ?? "")
         }
         return failures
     }

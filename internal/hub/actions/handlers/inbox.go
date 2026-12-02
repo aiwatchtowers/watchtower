@@ -79,15 +79,20 @@ func (h *Handlers) applyInboxAct(ctx context.Context, r actions.Request) actions
 		var result map[string]any
 		if len(resp.Result) > 0 {
 			if err := json.Unmarshal(resp.Result, &result); err != nil {
-				return failed(reasonWriteFailed, "")
+				// The tower did it: unknown to the phone, never a refusal to retry.
+				return failed(reasonOutcomeUnknown, inboxUnknownMsg)
 			}
 		}
 		return applied(result)
 	case api.StatusRefused:
 		if resp.Refusal == nil {
-			return failed(reasonNotSupported, "")
+			return failed(reasonNotSupported, actions.RefusedMessage)
 		}
-		o := failed(refusalReason(resp.Refusal.Code), resp.Refusal.Sentence)
+		sentence := resp.Refusal.Sentence
+		if sentence == "" {
+			sentence = actions.RefusedMessage
+		}
+		o := failed(refusalReason(resp.Refusal.Code), sentence)
 		o.Result = map[string]any{"code": string(resp.Refusal.Code)}
 		return o
 	default:
