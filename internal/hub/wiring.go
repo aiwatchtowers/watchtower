@@ -255,6 +255,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	deps := handlerDeps(o, st, set, watches, h.kr, port, lateEcho)
 	if h.sup != nil {
 		deps.Running = h.sup.running
+		deps.Unfinished = h.sup.unfinished
 	}
 	deps.Chat = h.chatDeps(o, w, dbPath)
 	if set.ChatWatches != nil {

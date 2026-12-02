@@ -463,17 +463,13 @@ func (h *Handlers) deliverHeldLines(ctx context.Context) {
 		case res.final != nil:
 			_ = h.finishLine(l, res.claimed, *res.final) // logged; the row stays for the next pass
 		default:
-			ow, err := h.sealOwed(l.req, heldOutcome(res.held))
-			var changed bool
-			if err == nil {
-				changed, err = h.reholdLine(l.req.RecordName, res.held, res.claimed, res.run, res.launch, ow)
-			}
+			changed, err := h.reholdLine(l.req, res.held, res.claimed, res.run, res.launch)
 			if err != nil {
 				log.Printf("hub handlers: a held line of session %d was not updated", l.sessionID)
 				continue
 			}
 			if changed {
-				h.kickEchoes()
+				h.oweKick()
 			}
 		}
 	}

@@ -200,6 +200,9 @@ type Deps struct {
 	// Running is the actions running past their deadline (withLateOutcome),
 	// shared by every hub of the process; nil = a set of this hub's own.
 	Running *Running
+	// Unfinished is the typed phone lines whose end was not stored, shared
+	// by every hub of the process; nil = a set of this hub's own.
+	Unfinished *Unfinished
 	// Tower is the daemon's tower the phone Inbox's inbox_act calls
 	// (inbox.act, as the Mac does over the socket); nil = this hub has no
 	// Inbox, and inbox_act is refused not_supported.
@@ -243,6 +246,9 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	}
 	if deps.Running == nil {
 		deps.Running = NewRunning()
+	}
+	if deps.Unfinished == nil {
+		deps.Unfinished = NewUnfinished()
 	}
 	if deps.Answerer == nil {
 		ad := askanswer.Deps{DB: deps.DB, Sessions: deps.Sessions, Clock: deps.Clock}

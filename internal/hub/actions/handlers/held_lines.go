@@ -34,9 +34,10 @@ const heldActionLabel = "held_session_lines.action"
 // each session, and the writer of the owed late echoes (late_echoes):
 // attached while the runtime lets it write (StartRunning … StopRunning),
 // echoing while it runs, again when it must sweep once more, pending until
-// it is done; retries is each failed row's backoff, and unfinished the
-// typed lines whose end was not stored (finished again on the next pass,
-// never typed again).
+// it is done; retries is each failed row's backoff (forgotten with its
+// row); idleUntil is when the next sweep must read the table again (every
+// row left in its backoff, or none left), and dirty that an echo was owed
+// since the last sweep began (it reads at once).
 type lineState struct {
 	mu         sync.Mutex
 	delivering map[int64]bool
@@ -46,7 +47,8 @@ type lineState struct {
 	again      bool
 	pending    sync.WaitGroup
 	retries    map[int64]echoRetry
-	unfinished map[string]unfinishedLine
+	idleUntil  time.Time
+	dirty      bool
 	// tries counts the first tries still running, a deadline's answer
 	// included (they run on past it).
 	tries sync.WaitGroup
@@ -223,7 +225,7 @@ func (h *Handlers) heldLines() ([]heldLine, error) {
 			if err != nil {
 				log.Printf("hub handlers: an unreadable held line of session %d was not removed", r.session)
 			} else if removed && ow != nil {
-				h.kickEchoes()
+				h.oweKick()
 			}
 			continue
 		}
@@ -304,12 +306,16 @@ func (h *Handlers) claimHeld(record string) (bool, error) {
 // claimed is whether this try marked it typing (it is unmarked); an
 // unclaimed try never touches a row another try is typing. An unpinned line
 // is pinned to run/launch when they are known. changed reports a new reason,
-// whose echo (ow) is owed in the same transaction.
-func (h *Handlers) reholdLine(record, reason string, claimed bool, run uint64, launch string, ow *owed) (changed bool, err error) {
+// whose echo is owed in the same transaction (sealed only then). When that
+// echo does not seal the row is only unmarked (never left typing) and keeps
+// its old reason, so the next try owes the change again.
+func (h *Handlers) reholdLine(req actions.Request, reason string, claimed bool, run uint64, launch string) (changed bool, err error) {
 	r, err := i64(run)
 	if err != nil {
 		return false, err
 	}
+	record := req.RecordName
+	var sealErr error
 	err = h.d.Store.WithTx(context.Background(), func(tx *sql.Tx) error {
 		var old string
 		var typing bool
@@ -324,6 +330,14 @@ func (h *Handlers) reholdLine(record, reason string, claimed bool, run uint64, l
 			return nil
 		}
 		changed = old != reason
+		var ow *owed
+		if changed {
+			if ow, sealErr = h.sealOwed(req, heldOutcome(reason)); sealErr != nil {
+				changed = false
+				_, err = tx.Exec(`UPDATE held_session_lines SET typing = 0 WHERE record_name = ?`, record)
+				return err
+			}
+		}
 		_, err = tx.Exec(`UPDATE held_session_lines SET reason = ?, typing = 0,
 			run = CASE WHEN launch = '' AND ? != '' THEN ? ELSE run END,
 			launch = CASE WHEN launch = '' THEN ? ELSE launch END
@@ -335,6 +349,9 @@ func (h *Handlers) reholdLine(record, reason string, claimed bool, run uint64, l
 	})
 	if err != nil {
 		return false, fmt.Errorf("updating a held line: %w", err)
+	}
+	if sealErr != nil {
+		log.Printf("hub handlers: a held line's new reason was not kept: %v", sealErr)
 	}
 	return changed, nil
 }
@@ -371,56 +388,83 @@ type unfinishedLine struct {
 	o actions.Outcome
 }
 
+// Unfinished is the typed phone lines whose end was not stored (#2573: the
+// echo did not seal, the sidecar was busy): their row stays marked typing,
+// so they are never typed again, and their known outcome waits here to be
+// stored. It is shared by every hub the process starts (the supervisor's),
+// so a hub restarted in the same process still echoes that outcome; only a
+// process stop answers such a line outcome_unknown.
+type Unfinished struct {
+	mu sync.Mutex
+	m  map[string]unfinishedLine
+}
+
+// NewUnfinished is an empty set.
+func NewUnfinished() *Unfinished { return &Unfinished{m: map[string]unfinishedLine{}} }
+
+func (u *Unfinished) keep(l heldLine, o actions.Outcome) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.m[l.req.RecordName] = unfinishedLine{l, o}
+}
+
+func (u *Unfinished) forget(record string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.m, record)
+}
+
+func (u *Unfinished) outcome(record string) (actions.Outcome, bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	x, ok := u.m[record]
+	return x.o, ok
+}
+
+func (u *Unfinished) all() []unfinishedLine {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	out := make([]unfinishedLine, 0, len(u.m))
+	for _, x := range u.m {
+		out = append(out, x)
+	}
+	return out
+}
+
 // finishLine ends a held line: out of the sidecar, its outcome owed in the
 // same transaction and echoed late. Nothing is echoed when the row was
 // already gone (another try or a cancel finished it). When the end is not
 // stored (the echo does not seal, the sidecar is busy) the row stays: an
 // untyped line's next try or read ends it again; a line this try typed
 // (claimed) stays marked typing, so it is never typed again, and its known
-// outcome is kept in memory and stored on the next pass (a process stop
-// before that answers it outcome_unknown at the next start).
+// outcome is kept in the process's Unfinished and stored on the next pass
+// or hub start (only a process stop before that answers it outcome_unknown).
 func (h *Handlers) finishLine(l heldLine, claimed bool, o actions.Outcome) error {
 	ow, err := h.sealOwed(l.req, o)
 	removed := false
 	if err == nil {
 		removed, err = h.removeHeld(l.req.RecordName, claimed, ow)
 	}
-	s := &h.lines
 	if err != nil {
 		log.Printf("hub handlers: a held line of session %d was not removed: %v", l.sessionID, err)
 		if claimed {
-			s.mu.Lock()
-			if s.unfinished == nil {
-				s.unfinished = map[string]unfinishedLine{}
-			}
-			s.unfinished[l.req.RecordName] = unfinishedLine{l, o}
-			s.mu.Unlock()
+			h.d.Unfinished.keep(l, o)
 		}
 		return err
 	}
 	if claimed {
-		s.mu.Lock()
-		delete(s.unfinished, l.req.RecordName)
-		s.mu.Unlock()
+		h.d.Unfinished.forget(l.req.RecordName)
 	}
 	if removed {
-		h.kickEchoes()
+		h.oweKick()
 	}
 	return nil
 }
 
 // finishUnfinished stores the end of every typed line finishLine could not
-// (it removes only the row this hub marked typing: the line is never typed
-// again).
+// (it removes only the row marked typing: the line is never typed again).
 func (h *Handlers) finishUnfinished() {
-	s := &h.lines
-	s.mu.Lock()
-	todo := make([]unfinishedLine, 0, len(s.unfinished))
-	for _, u := range s.unfinished {
-		todo = append(todo, u)
-	}
-	s.mu.Unlock()
-	for _, u := range todo {
+	for _, u := range h.d.Unfinished.all() {
 		_ = h.finishLine(u.l, true, u.o) // logged and kept on failure
 	}
 }
@@ -439,7 +483,12 @@ func (h *Handlers) startHeldLines() {
 	for _, l := range rows {
 		switch {
 		case l.typing:
-			_ = h.finishLine(l, true, failed(reasonOutcomeUnknown, restartedTypingMessage))
+			// A line this process typed keeps its known outcome.
+			o, ok := h.d.Unfinished.outcome(l.req.RecordName)
+			if !ok {
+				o = failed(reasonOutcomeUnknown, restartedTypingMessage)
+			}
+			_ = h.finishLine(l, true, o)
 		case h.standingFailure(l.phone()) != "":
 			_ = h.finishLine(l, false, h.lineFailure(h.standingFailure(l.phone()), l.req.Device))
 		}
@@ -578,6 +627,13 @@ func (h *Handlers) stopEchoes() {
 	s.pending.Wait()
 }
 
+// oweKick has a newly owed echo written (its table read even while the
+// older rows are all in their backoff).
+func (h *Handlers) oweKick() {
+	h.lines.owedNew()
+	h.kickEchoes()
+}
+
 // kickEchoes has the owed late echoes written while the writer is attached:
 // on a goroutine of its own, never inside a dispatch (the processor's pass
 // lock is not re-entrant), so one lands after the pass that echoed held.
@@ -660,6 +716,72 @@ func (s *lineState) forgetRetry(id int64) {
 	delete(s.retries, id)
 }
 
+// owedNew marks a new owed echo: the next sweep reads the table even while
+// every row it saw was in its backoff.
+func (s *lineState) owedNew() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dirty = true
+}
+
+// sweepNeeded is false while every owed row is in its backoff (or none is
+// owed) and nothing new was owed since: the kick skips the read.
+func (s *lineState) sweepNeeded(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dirty && now.Before(s.idleUntil) {
+		return false
+	}
+	s.dirty = false
+	return true
+}
+
+func (s *lineState) sweptUntil(t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.idleUntil = t
+}
+
+// idleEnd is when a sweep that left the rows left must read again: never
+// (until a new echo is owed) when none is left, the earliest backoff end
+// when each is in its backoff, else at once.
+func (s *lineState) idleEnd(left map[int64]bool) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(left) == 0 {
+		return time.Unix(1<<62, 0)
+	}
+	var end time.Time
+	for id := range left {
+		r, ok := s.retries[id]
+		if !ok {
+			return time.Time{}
+		}
+		if end.IsZero() || r.next.Before(end) {
+			end = r.next
+		}
+	}
+	return end
+}
+
+// keepRetriesOf forgets the backoff of every row not in ids.
+func (s *lineState) keepRetriesOf(ids []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.retries) == 0 {
+		return
+	}
+	keep := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		keep[id] = true
+	}
+	for id := range s.retries {
+		if !keep[id] {
+			delete(s.retries, id)
+		}
+	}
+}
+
 func (s *lineState) isAttached() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -681,6 +803,10 @@ func (h *Handlers) writeOwed() {
 		link   int64
 		echo   []byte
 	}
+	s := &h.lines
+	if !s.sweepNeeded(h.d.Clock()) {
+		return
+	}
 	var rows []row
 	err := h.d.Store.ReadTx(context.Background(), func(tx *sql.Tx) error {
 		rs, err := tx.Query(`SELECT id, record_name, linked_at, echo FROM late_echoes ORDER BY id`)
@@ -699,9 +825,18 @@ func (h *Handlers) writeOwed() {
 	})
 	if err != nil {
 		log.Printf("hub handlers: owed late echoes not read")
+		s.sweptUntil(time.Time{})
 		return
 	}
-	s := &h.lines
+	ids := make([]int64, len(rows))
+	left := make(map[int64]bool, len(rows))
+	for i, r := range rows {
+		ids[i] = r.id
+		left[r.id] = true
+	}
+	// Rows replaced (oweTx) or gone take their backoff with them.
+	s.keepRetriesOf(ids)
+	defer func() { s.sweptUntil(s.idleEnd(left)) }()
 	for _, r := range rows {
 		if !s.isAttached() {
 			return
@@ -738,6 +873,7 @@ func (h *Handlers) writeOwed() {
 			log.Printf("hub handlers: a written late echo was not removed")
 			continue
 		}
+		delete(left, r.id)
 		s.forgetRetry(r.id)
 	}
 }

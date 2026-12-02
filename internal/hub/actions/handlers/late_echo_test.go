@@ -166,6 +166,53 @@ func TestATypedLineWhoseEndIsNotStoredIsFinishedOnTheNextPass(t *testing.T) {
 	}
 }
 
+// A typed line whose end is not stored keeps its known outcome across a hub
+// restart in the same process (not outcome_unknown).
+func TestATypedLineWhoseEndIsNotStoredKeepsItsOutcomeAcrossAHubRestart(t *testing.T) {
+	le := newLineEnv(t)
+	le.unfinished = NewUnfinished()
+	le.h = le.register()
+	sid, line := le.heldLine("Typed before the restart")
+	le.setState(sid, "stopped")
+	le.sealer.failNextSeal(errors.New("keyring not available"))
+	pass(le.h)
+	wantPastes(t, le, "Typed before the restart")
+	wantEchoes(t, le, line)
+
+	after := le.register()
+	settled(after)
+
+	wantEchoes(t, le, line, "applied:submitted")
+	wantPastes(t, le, "Typed before the restart")
+	if n := le.heldRowsOf(after); n != 0 {
+		t.Fatalf("%d held lines after the restart", n)
+	}
+}
+
+// A try that claimed a line and was held again (the prompt has text) never
+// leaves it marked typing when its new reason's echo does not seal: the row
+// is unmarked, keeps its old reason, and the next try owes the change.
+func TestAHoldWhoseEchoDoesNotSealStillUnmarksTheLine(t *testing.T) {
+	le := newLineEnv(t)
+	sid, line := le.heldLine("Held again")
+	le.setState(sid, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverHeld, Reason: inputReasonPromptHasText})
+	le.sealer.failNextSeal(errors.New("keyring not available"))
+
+	pass(le.h)
+	rows, err := le.h.heldLines()
+	if err != nil || len(rows) != 1 || rows[0].typing || rows[0].reason != inputReasonAgentBusy {
+		t.Fatalf("held rows %+v %v, want one unmarked with its old reason", rows, err)
+	}
+	wantEchoes(t, le, line)
+
+	pass(le.h)
+	wantEchoes(t, le, line, "held:"+inputReasonPromptHasText)
+	wantOutcome(t, le.send(le.h, le.cancel(line)), wire.StatusApplied, "")
+	settled(le.h)
+	wantEchoes(t, le, line, "held:"+inputReasonPromptHasText, "cancelled:cancelled")
+}
+
 // A held line's new reason is owed in the transaction that stores it: a stop
 // before its write still echoes it after the restart.
 func TestANewHeldReasonOwedAtAStopIsEchoedAfterTheRestart(t *testing.T) {
@@ -205,6 +252,9 @@ func TestANewerOwedEchoReplacesTheOlderOne(t *testing.T) {
 	pass(le.h)
 	wantEchoes(t, le, line, "applied:submitted")
 	le.wantOwed(0)
+	if n := len(le.h.lines.retries); n != 0 {
+		t.Fatalf("%d backoffs kept for rows that went", n)
+	}
 }
 
 // Nothing is written before StartRunning (the runtime's write gate) nor
@@ -329,7 +379,7 @@ func TestAnOwedEchoOfAnEarlierLinkIsRefused(t *testing.T) {
 	if err := rw.le.store.WithTx(context.Background(), func(tx *sql.Tx) error { return oweTx(tx, ow) }); err != nil {
 		t.Fatal(err)
 	}
-	rw.h.kickEchoes()
+	rw.h.oweKick()
 	settled(rw.h)
 	rw.settle()
 

@@ -238,7 +238,9 @@ type lineEnv struct {
 	// running, when set, is shared by every (re)start: one process; nil
 	// gives each start its own (a process restart).
 	running *Running
-	wb      int64
+	// unfinished, when set, is shared by every (re)start, as running is.
+	unfinished *Unfinished
+	wb         int64
 }
 
 func newLineEnv(t *testing.T) *lineEnv {
@@ -268,6 +270,7 @@ func (le *lineEnv) registerWith(sealer LocalSealer) *Handlers {
 		DesktopHost: func() bool { return le.desktop },
 		Clipboard:   func(s string) error { le.clip = append(le.clip, s); return nil },
 		Clock:       le.clock.Now, LateEcho: le.echoes.add, Timeout: le.timeout, Running: le.running,
+		Unfinished: le.unfinished,
 	}
 	if sealer != nil {
 		d.Sealer = sealer
