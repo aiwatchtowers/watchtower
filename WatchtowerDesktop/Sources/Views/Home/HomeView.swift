@@ -10,19 +10,28 @@ struct HomeView: View {
 
     var body: some View {
         TimelineView(.everyMinute) { context in
+            // One calendar for the page and today's brief, so both agree on "today".
+            let calendar = Calendar.current
             HomeContent(
                 snapshot: appState.homeCenter.snapshot,
                 today: context.date,
-                calendar: .current,
-                feedErrors: appState.homeCenter.feedErrors,
+                calendar: calendar,
                 digestsTurnOn: appState.digestsTurnOnState,
                 onLink: { appState.openHomeLink($0) },
                 onDecideCoach: { await appState.decideCoachProposal(id: $0, accept: $1) },
                 onOpenCoach: { appState.openCoachInAnalytics(workbench: $0) },
                 onHideGettingReady: { appState.homeCenter.hideGettingReady() },
                 onAsk: { appState.toggleHelpChat() },
-                onAct: { await appState.homeCenter.act($0, on: $1) },
-                onPage: { appState.homeCenter.pageFeed(more: $0) },
+                inbox: appState.homeInbox.state(now: context.date),
+                onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
+                onOpenInbox: { appState.openInboxFromHome($0) },
+                onRetryInbox: { Task { await appState.homeInbox.retry() } },
+                brief: HomeBriefState(
+                    brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
+                    briefFailed: appState.homeInbox.readFailed,
+                    readiness: HomeBriefZoneView.readinessLine(
+                        appState.readinessCenter.readiness[.briefing], briefingHour: appState.readinessCenter.briefingHour)),
+                onRetryBrief: { parts in appState.retryHomeBrief(parts) },
                 onReconnect: { appState.openAccountConnection(source: $0) },
                 purges: appState.accountPurgeCenter?.openRows ?? [],
                 learn: appState.learnCenter.zone,
@@ -32,36 +41,47 @@ struct HomeView: View {
                 onAllowBackgroundAI: { appState.presentBackgroundAIConsent() },
                 backgroundAI: HomeBackgroundAICard.make(appState.backgroundAI)
             )
+            // Waiting for you reads on arrival and each minute Home shows.
+            .task(id: context.date) { await appState.homeInbox.refresh() }
         }
         .task { await appState.homeCenter.refreshAISpend() }
     }
 }
 
-/// Home's page: header, Getting ready, then two columns — the feed on the
-/// left, Workbench, links and numbers on the right — or one column below
-/// `twoColumnWidth`. No `@Environment(AppState.self)`: values and closures
-/// only, so ViewInspector can drive it.
+/// Home's page (H2, Inbox redesign spec §5): header, banners, Getting
+/// ready, then row 1 — Waiting for you and Brief of the day at 3 : 2 — the
+/// tiles (Workbench, Watchman, Numbers) of one height, then one quiet line
+/// of links (C4); every row stacks in that order below `twoColumnWidth`. No
+/// `@Environment(AppState.self)`: values and closures only, so
+/// ViewInspector can drive it.
 struct HomeContent: View {
     /// nil until the first read.
     let snapshot: HomeSnapshot?
     let today: Date
     /// The calendar the feed was built with; its zone formats the feed's times.
     let calendar: Calendar
-    /// A feed Done / Hide that failed, by row.
-    let feedErrors: [FeedRef: String]
     let digestsTurnOn: DigestsTurnOnState
     let onLink: (HomeLink) -> Void
     let onDecideCoach: (Int64, Bool) async -> String?
     let onOpenCoach: (Int64) -> Void
     let onHideGettingReady: () -> Void
     let onAsk: () -> Void
-    let onAct: (FeedAction, FeedRef) async -> Void
-    /// true: the next page of the feed; false: back to the first seven.
-    let onPage: (Bool) -> Void
+    /// Waiting for you: the Inbox feed's waiting rows (`HomeInboxCenter`).
+    let inbox: HomeWaitingState
+    /// A row's own press (`HomeInboxCenter.press`).
+    let onInboxAct: (HomeWaitingRow) -> Void
+    /// Where a Waiting for you press opens the Inbox.
+    let onOpenInbox: (HomeInboxDestination) -> Void
+    let onRetryInbox: () -> Void
+    /// Brief of the day: today's brief from the Inbox feed, its read state
+    /// and the readiness line before it.
+    let brief: HomeBriefState
+    /// Retry for the Brief of the day reads that failed.
+    let onRetryBrief: (Set<HomeBriefPart>) -> Void
     /// Open account purges (board #601): the red banner above Getting ready.
     let purges: [AccountPurge]
     let onReconnect: (String) -> Void
-    /// The Learn zone; nil hides it (catalog failed or empty).
+    /// The links line's Learn Watchtower; nil leaves it out (catalog failed or empty).
     let learn: LearnSelection?
     let learnActions: LearnZoneActions
     let coachNote: String?
@@ -76,15 +96,18 @@ struct HomeContent: View {
         snapshot: HomeSnapshot?,
         today: Date,
         calendar: Calendar = .current,
-        feedErrors: [FeedRef: String] = [:],
         digestsTurnOn: DigestsTurnOnState = .idle,
         onLink: @escaping (HomeLink) -> Void,
         onDecideCoach: @escaping (Int64, Bool) async -> String? = { _, _ in nil },
         onOpenCoach: @escaping (Int64) -> Void = { _ in },
         onHideGettingReady: @escaping () -> Void,
         onAsk: @escaping () -> Void = {},
-        onAct: @escaping (FeedAction, FeedRef) async -> Void = { _, _ in },
-        onPage: @escaping (Bool) -> Void = { _ in },
+        inbox: HomeWaitingState = HomeWaitingState(),
+        onInboxAct: @escaping (HomeWaitingRow) -> Void = { _ in },
+        onOpenInbox: @escaping (HomeInboxDestination) -> Void = { _ in },
+        onRetryInbox: @escaping () -> Void = {},
+        brief: HomeBriefState = HomeBriefState(),
+        onRetryBrief: @escaping (Set<HomeBriefPart>) -> Void = { _ in },
         onReconnect: @escaping (String) -> Void = { _ in },
         purges: [AccountPurge] = [],
         learn: LearnSelection? = nil,
@@ -103,9 +126,12 @@ struct HomeContent: View {
         self.coachNote = coachNote
         self.onReconnect = onReconnect
         self.calendar = calendar
-        self.feedErrors = feedErrors
-        self.onAct = onAct
-        self.onPage = onPage
+        self.inbox = inbox
+        self.onInboxAct = onInboxAct
+        self.onOpenInbox = onOpenInbox
+        self.onRetryInbox = onRetryInbox
+        self.brief = brief
+        self.onRetryBrief = onRetryBrief
         self.onDecideCoach = onDecideCoach
         self.onOpenCoach = onOpenCoach
         self.snapshot = snapshot
@@ -130,7 +156,7 @@ struct HomeContent: View {
                     GettingReadyZoneView(
                         zone: snapshot.gettingReady, firstSync: snapshot.firstSync,
                         digestsTurnOn: digestsTurnOn, onLink: onLink, onHide: onHideGettingReady)
-                    columns(snapshot)
+                    rows(snapshot)
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity)
@@ -146,19 +172,43 @@ struct HomeContent: View {
         .navigationTitle("Home")
     }
 
-    /// The feed and the right column side by side across the whole width
-    /// when the content is at least `twoColumnWidth` wide, else one column:
-    /// feed first. One layout picks by width, so each column is built once
-    /// (a `ViewThatFits` over both arrangements built the feed twice).
-    private func columns(_ snapshot: HomeSnapshot) -> some View {
-        HomeColumnsLayout(spacing: Spacing.page) {
-            FeedZoneView(
-                feed: snapshot.feed, errors: feedErrors, onLink: onLink, onAct: onAct, onPage: onPage, now: today,
-                calendar: calendar)
-            HomeSideColumn(
-                snapshot: snapshot, onLink: onLink, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach, learn: learn,
-                learnActions: learnActions, coachNote: coachNote, aiSpend: aiSpend)
+    /// Row 1 (Waiting for you, Brief of the day at 3 : 2, one height), the
+    /// three tiles in equal shares and one height (Watchman's always: its
+    /// night, a quiet night or Turn On), then the links line across the
+    /// width. Each row picks by width (`HomeRowsLayout`), so every zone is
+    /// built once.
+    private func rows(_ snapshot: HomeSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.page) {
+            HomeRowsLayout(shares: [3, 2], spacing: Spacing.page) {
+                HomeWaitingZoneView(state: inbox, onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
+                HomeBriefZoneView(
+                    feed: snapshot.feed, state: brief, onLink: onLink, onOpenBrief: { onOpenInbox(.card($0)) },
+                    onRetry: onRetryBrief, calendar: calendar)
+            }
+            HomeRowsLayout(spacing: Spacing.page) {
+                if Self.showsWorkbench(snapshot, coachNote: coachNote) {
+                    WorkbenchZoneView(
+                        blocks: snapshot.workbench, coach: snapshot.coach, failed: snapshot.workbenchFailed,
+                        onLink: onLink, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach,
+                        coachNote: coachNote)
+                }
+                WatchmanHomeRow(
+                    counts: snapshot.watchman, off: snapshot.watchmanOff,
+                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) })
+                if let numbers = snapshot.numbers {
+                    NumbersZoneView(numbers: numbers, aiSpend: aiSpend, onLink: onLink)
+                }
+            }
+            if !snapshot.links.isEmpty || learn != nil {
+                LinksZoneView(
+                    links: snapshot.links, failed: snapshot.linksFailed, learn: learn, learnActions: learnActions,
+                    onLink: onLink)
+            }
         }
+    }
+
+    private static func showsWorkbench(_ snapshot: HomeSnapshot, coachNote: String?) -> Bool {
+        snapshot.showsWorkbench || coachNote != nil
     }
 
     /// The content width two columns start at (spec §3).
@@ -230,47 +280,11 @@ struct HomeBackgroundAICardView: View {
     }
 }
 
-/// Home's right column: Watchman's row, the Workbench zone, the links zone,
-/// today in numbers and Learn Watchtower, in that order; a zone with nothing to show
-/// is left out (numbers show once their first read lands).
-struct HomeSideColumn: View {
-    let snapshot: HomeSnapshot
-    let onLink: (HomeLink) -> Void
-    let onDecideCoach: (Int64, Bool) async -> String?
-    let onOpenCoach: (Int64) -> Void
-    var learn: LearnSelection?
-    var learnActions: LearnZoneActions = .none
-    var coachNote: String?
-    var aiSpend: HomeAISpend = .unavailable
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.page) {
-            if let watchman = snapshot.watchman {
-                WatchmanHomeRow(counts: watchman) { onLink(.watchmanJournal) }
-            }
-            if snapshot.showsWorkbench || coachNote != nil {
-                WorkbenchZoneView(
-                    blocks: snapshot.workbench, coach: snapshot.coach, failed: snapshot.workbenchFailed,
-                    onLink: onLink, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach,
-                    coachNote: coachNote)
-            }
-            if !snapshot.links.isEmpty {
-                LinksZoneView(links: snapshot.links, failed: snapshot.linksFailed, onLink: onLink)
-            }
-            if let numbers = snapshot.numbers {
-                NumbersZoneView(numbers: numbers, aiSpend: aiSpend, onLink: onLink)
-            }
-            if let learn {
-                LearnZoneView(selection: learn, actions: learnActions)
-            }
-        }
-    }
-}
-
-/// The feed and the right column side by side, split about 60/40 (the
-/// mockup's 1.55 : 1) across the whole width when it is at least
-/// `HomeContent.twoColumnWidth`; each column is as tall as its own content.
-/// Narrower, the two stack in one column, feed first, `spacing` apart.
+/// Two columns side by side, split about 60/40 (1.55 : 1) across the whole
+/// width when it is at least `HomeContent.twoColumnWidth`; each column is as
+/// tall as its own content. Narrower, the two stack in one column, the
+/// first first, `spacing` apart. `ProjectDetailView` lays out with it; Home
+/// uses `HomeRowsLayout` (H2).
 struct HomeColumnsLayout: Layout {
     static let feedShare: CGFloat = 1.55 / 2.55
     var spacing: CGFloat
@@ -346,6 +360,8 @@ struct HomeZone<Trailing: View, Content: View>: View {
     let title: String
     /// After the title: "49", "6 of 11 ready"; nil shows the title alone.
     var detail: String?
+    /// A tile's floor (`HomeTile.minHeight`); nil: as tall as its content.
+    var minHeight: CGFloat?
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
 
@@ -365,15 +381,22 @@ struct HomeZone<Trailing: View, Content: View>: View {
         }
         .padding(.vertical, Spacing.medium)
         .padding(.horizontal, Spacing.small)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        // As tall as its row when the row is taller (`HomeRowsLayout`).
+        .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .topLeading)
         .card()
     }
 }
 
 extension HomeZone where Trailing == EmptyView {
-    init(title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title: title, detail: detail, trailing: { EmptyView() }, content: content)
+    init(title: String, detail: String? = nil, minHeight: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.init(title: title, detail: detail, minHeight: minHeight, trailing: { EmptyView() }, content: content)
     }
+}
+
+/// Home's tiles (Workbench, Watchman, Numbers; spec §5): one row height,
+/// never shorter than this.
+enum HomeTile {
+    static let minHeight: CGFloat = 150
 }
 
 /// "WAITING ON YOU · 49": the zone's title in small caps, then its detail.

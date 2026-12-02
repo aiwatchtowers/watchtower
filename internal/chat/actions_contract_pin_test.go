@@ -79,3 +79,38 @@ func TestActionsContract_AutomationEditorNamesOnlyDraftAndSave(t *testing.T) {
 	assert.NotContains(t, target, "draft_automation")
 	assert.NotContains(t, target, "save_automation")
 }
+
+// The inbox Tune chat's block (spec 2026-11-28-inbox-redesign-design §4) is
+// pinned to its own fixture, which Swift's AgentToolsContract reads too. It
+// names draft_automation and save_automation as its tools (C17: a save needs
+// a draft and its dry run), names its reads list_automation_runs included,
+// and promises no pre-approval: the surface is no trust place (P8).
+func TestActionsContract_InboxTuningGolden(t *testing.T) {
+	raw, err := os.ReadFile("testdata/actions_contract_inbox_tuning.txt")
+	require.NoError(t, err)
+	block := ActionsContract("inbox_tuning")
+	assert.Equal(t, strings.TrimSuffix(string(raw), "\n"), block)
+
+	var named []string
+	for line := range strings.SplitSeq(block, "\n") {
+		if name, _, ok := strings.Cut(strings.TrimPrefix(line, "- "), " — "); ok && strings.HasPrefix(line, "- ") {
+			named = append(named, name)
+		}
+	}
+	assert.Equal(t, []string{"draft_automation", "save_automation", "propose_inbox_route"}, named)
+	for _, read := range []string{"inbox_overview", "inbox_presses", "list_automations", "get_automation",
+		"list_automation_runs", "list_inbox_folders"} {
+		assert.Contains(t, block, read)
+	}
+	assert.Contains(t, block, "call draft_automation")
+	// FOLDER-02: a whole-automation move is a route proposal, the recipe
+	// folder only a per-card override, the Needs approval built-in fixed.
+	assert.Contains(t, block, "is a route move, not a recipe edit: propose it with propose_inbox_route")
+	assert.Contains(t, block, "leaves the card following the automation's route")
+	assert.Contains(t, block, "the Needs approval built-in: its route is fixed")
+	assert.NotContains(t, block, "You cannot propose one here yet")
+	assert.NotContains(t, block, "pre-approved", "inbox_tuning is no trust place")
+	for _, other := range []string{"Jira", "Confluence", "Slack", "watchtower-action", "propose_tuning_edit"} {
+		assert.NotContains(t, block, other)
+	}
+}

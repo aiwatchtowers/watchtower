@@ -11,7 +11,7 @@ final class DesignGalleryCatalogTests: XCTestCase {
         let expected: [CatalogSection: [CatalogPage]] = [
             .foundations: [.colours, .spacing, .radius, .strokes, .typography, .icons, .motion],
             .components: [.actions, .selection, .inputs, .display, .containers, .artifacts],
-            .patterns: [.settings, .panels, .popover]
+            .patterns: [.settings, .panels, .popover, .paneChrome]
         ]
         for section in CatalogSection.allCases {
             XCTAssertEqual(section.pages, expected[section], "\(section)")

@@ -296,4 +296,5 @@ func TestChatHistory_RefusesSpecReviewThreads(t *testing.T) {
 
 func TestChatHistory_RefusesTuningChats(t *testing.T) {
 	assertIsolatedChatRefused(t, "analytics_tuning")
+	assertIsolatedChatRefused(t, "inbox_tuning")
 }

@@ -3,9 +3,9 @@ import SwiftUI
 /// Where a `PanelSplit` keeps its panel's width: dragged within `range`,
 /// remembered under `key` across launches, `ideal` until first dragged.
 public struct PanelSplitWidth {
-    let key: String
-    let range: ClosedRange<Double>
-    let ideal: Double
+    public let key: String
+    public let range: ClosedRange<Double>
+    public let ideal: Double
 
     public init(key: String, range: ClosedRange<Double>, ideal: Double) {
         self.key = key

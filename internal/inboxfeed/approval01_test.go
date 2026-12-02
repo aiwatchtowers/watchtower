@@ -143,9 +143,14 @@ func TestApproval01_ClosedNeverDrawn(t *testing.T) {
 		approvalCardSeed(100, "action:1", "2026-11-06T09:04:00Z"),
 		"INSERT INTO reminders (id, message_ref, note, remind_at, status, created_at) " +
 			"VALUES (1, 'C1@1', 'call back', '2026-11-06T09:00:00Z', 'done', '2026-11-06T08:00:00Z')",
-		approvalCardSeed(101, "reminder:1", "2026-11-06T09:04:00Z")}, Options{})
+		approvalCardSeed(101, "reminder:1", "2026-11-06T09:04:00Z"),
+		// A failed row the owner dismissed is closed too, whatever its tool
+		// (owner-approved 2026-11-30, ask #1971).
+		actionSeed(2, "failed", "2026-11-06T09:00:00Z", "2026-11-06T09:02:00Z", ""),
+		"UPDATE agent_actions SET dismissed_at = '2026-11-06T09:05:00Z', error = 'the Inbox menu changed' WHERE id = 2",
+		approvalCardSeed(102, "action:2", "2026-11-06T09:06:00Z")}, Options{})
 	for _, c := range feed.Cards {
-		if c.ID == OutputCardID(100) || c.ID == OutputCardID(101) || strings.HasPrefix(c.ID, "a") ||
+		if c.ID == OutputCardID(100) || c.ID == OutputCardID(101) || c.ID == OutputCardID(102) || strings.HasPrefix(c.ID, "a") ||
 			strings.HasPrefix(c.ID, "r") {
 			t.Errorf("closed approval drawn: %s in folder %d", c.ID, c.FolderID)
 		}

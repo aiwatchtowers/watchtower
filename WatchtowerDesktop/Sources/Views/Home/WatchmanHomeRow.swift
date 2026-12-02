@@ -1,32 +1,58 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Home's Watchman row (spec §10): last night in one line; a click opens
-/// the journal in the Inbox.
+/// Home's Watchman tile (spec §5, §10), one height with the other tiles:
+/// last night in one line, which opens the journal in the Inbox; a quiet
+/// night says so. With Watchman off (on for no workbench) the tile is the
+/// Connections-style empty state: what it does and **Turn On**, which opens
+/// Settings → Profile → Watchman, where learning starts.
 struct WatchmanHomeRow: View {
-    let counts: WatchmanNightCounts
+    /// nil: nothing decided or parked last night (or tonight).
+    let counts: WatchmanNightCounts?
+    var off = false
     let onOpen: () -> Void
+    var onTurnOn: () -> Void = {}
+
+    static let offLine = "Watchman decides for the sessions you hand to it, and writes a journal each night."
+    static let quietLine = "Nothing to decide last night."
 
     var body: some View {
-        Button(action: onOpen) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                Image(systemName: WatchmanStyle.icon)
-                    .foregroundStyle(WatchmanJournalStyle.tone)
-                    .accessibilityHidden(true)
-                Text(WatchmanJournalCopy.homeRow(counts))
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Spacing.regular)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: IconSize.chevron, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+        HomeZone(title: "Watchman", minHeight: HomeTile.minHeight) {
+            if !off {
+                Button("Journal ›", action: onOpen)
             }
-            .padding(.horizontal, Spacing.medium)
-            .padding(.vertical, Spacing.regular)
-            .contentShape(Rectangle())
-            .card()
+        } content: {
+            if off {
+                VStack(alignment: .leading, spacing: Spacing.regular) {
+                    Text(Self.offLine)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Turn On", action: onTurnOn)
+                        .buttonStyle(.kitPrimary)
+                        .controlSize(.small)
+                }
+                .homeZoneInset()
+            } else if let counts {
+                Button(action: onOpen) {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                        Image(systemName: WatchmanStyle.icon)
+                            .foregroundStyle(WatchmanJournalStyle.tone)
+                            .accessibilityHidden(true)
+                        Text(WatchmanJournalCopy.homeRow(counts))
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .kitRow(isSelected: false)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(Self.quietLine)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .homeZoneInset()
+            }
         }
-        .buttonStyle(.plain)
     }
 }

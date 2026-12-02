@@ -91,6 +91,8 @@ type ChatEngine interface {
 // at is when the phone asked; the register adds the request's length.
 type ChatRequests interface {
 	WatchFeed(conv int64, purpose string, at time.Time)
+	// WatchTune is WatchFeed for an Inbox Tune chat's tune_feed record.
+	WatchTune(conv int64, purpose string, at time.Time)
 	RequestPage(conv, before int64, at time.Time)
 	RequestSearch(query string, at time.Time)
 }
@@ -111,6 +113,9 @@ type ChatDeps struct {
 	// (the hub's stop waits for it, bounded); false = the hub is stopping
 	// and work did not start. nil = the handlers' own tracking (WaitChat).
 	Spawn func(work func()) bool
+	// Tune runs the Inbox Tune chat's turns (tuneKinds); nil = this hub
+	// does not serve Tune and the tune_* kinds are refused not_supported.
+	Tune TuneRunner
 }
 
 // chatKinds are the chat action kinds and their handlers.

@@ -25,8 +25,6 @@ import (
 	"net"
 	"path/filepath"
 	"time"
-
-	"watchtower/internal/platform"
 )
 
 // FileName is the socket's name in the workspace directory, next to
@@ -98,9 +96,43 @@ func SocketPath(dbPath string) string {
 // VerifyPeer checks the pid serving the socket; tests replace it.
 var VerifyPeer = VerifyDesktop
 
+// idleConnWindow is how long Ask's connection may stay silent while its peer
+// is checked: the Desktop closes a connection that sends no line within 5 s
+// (OwnerConfirmServer.readTimeout), and a check under load can take longer.
+// Past it Ask dials again. A var so tests can force the redial.
+var idleConnWindow = 4 * time.Second
+
+// readPeerToken is ReadPeerToken; tests replace it.
+var readPeerToken = ReadPeerToken
+
+// dialPeer connects to the socket and reads the audit token of the process
+// serving it (its pid is the token's).
+func dialPeer(ctx context.Context, socketPath string) (net.Conn, PeerToken, error) {
+	var d net.Dialer
+	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	conn, err := d.DialContext(dialCtx, "unix", socketPath)
+	cancel()
+	if err != nil {
+		return nil, PeerToken{}, fmt.Errorf("%w: %v", ErrNoDesktop, err)
+	}
+	tok, err := readPeerToken(conn)
+	if err != nil {
+		_ = conn.Close()
+		return nil, PeerToken{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
+	}
+	if tok.PID() <= 0 {
+		_ = conn.Close()
+		return nil, PeerToken{}, fmt.Errorf("%w: no peer pid", ErrUntrustedPeer)
+	}
+	return conn, tok, nil
+}
+
 // Ask sends req to the Desktop on socketPath and waits for its reply until
 // ctx ends. ErrNoDesktop when nothing listens there; ErrUntrustedPeer when
-// the listener fails VerifyPeer — checked before the request is sent, so an
+// the listener fails VerifyPeer (ErrCheckDidNotFinish, not ErrUntrustedPeer,
+// when the check ran out of time; a check slower than the Desktop's idle
+// limit is followed by a second connection, which must be served by the
+// same process, by its audit token) — checked before the request is sent, so an
 // impostor never sees it and its answer is never read; ErrRequestTooLarge,
 // before dialing, when the request is over MaxRequestBytes.
 func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
@@ -108,24 +140,38 @@ func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	var d net.Dialer
-	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	conn, err := d.DialContext(dialCtx, "unix", socketPath)
-	cancel()
+	dialed := time.Now() // the Desktop's idle clock starts at the connect
+	conn, tok, err := dialPeer(ctx, socketPath)
 	if err != nil {
-		return Reply{}, fmt.Errorf("%w: %v", ErrNoDesktop, err)
+		return Reply{}, err
 	}
+	pid := tok.PID()
 	defer func() { _ = conn.Close() }()
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		return Reply{}, fmt.Errorf("%w: not a unix socket", ErrUntrustedPeer)
-	}
-	pid, err := platform.PeerPID(uc)
-	if err != nil {
-		return Reply{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
-	}
 	if err := VerifyPeer(ctx, pid); err != nil {
+		if errors.Is(err, ErrCheckDidNotFinish) {
+			return Reply{}, fmt.Errorf("checking that Watchtower Desktop answers: %w", err)
+		}
 		return Reply{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
+	}
+	if time.Since(dialed) > idleConnWindow {
+		// The Desktop may have closed a connection silent this long; ask
+		// on a new one, served by the very process just checked. On macOS
+		// the audit token carries the pid version, so a reused pid does not
+		// match; elsewhere it is the pid alone (and no peer is ever trusted
+		// there: VerifyDesktop has no code signing off darwin).
+		_ = conn.Close()
+		again, againTok, err := dialPeer(ctx, socketPath)
+		if err != nil {
+			if ctx.Err() != nil {
+				return Reply{}, fmt.Errorf("asking Watchtower Desktop again after the signature check: %w", ctx.Err())
+			}
+			return Reply{}, err
+		}
+		conn = again
+		if againTok != tok {
+			return Reply{}, fmt.Errorf("%w: the process answering changed during the signature check (pid %d, then %d)",
+				ErrUntrustedPeer, pid, againTok.PID())
+		}
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)

@@ -2,28 +2,27 @@ package inboxfeed
 
 import (
 	"sort"
-	"strings"
 	"unicode/utf8"
 
 	"watchtower/internal/tower/api"
 )
 
-// Limit keeps at most n of cards (n > 0): Needs approval's cards first
-// (those in approvalsFolder; on a tree without it, nil, the approval
-// entries the root lists: a<action>, r<reminder>, n<built-in move>), then
-// the pinned ones (Waiting for me), then the rest newest first by stamp. The kept cards stay in their list order; more
-// counts, per folder in first-seen order, the cards left out. Folders and
-// their counts are never cut: only cards past the cap leave.
-func Limit(cards []api.Card, approvalsFolder *int64, n int) (kept []api.Card, more []api.FolderMore) {
+// Limit keeps at most n of cards (n > 0) by tier: the waiting cards
+// (Waiting > 0) first, then today's, then the earlier ones, each tier
+// newest first by stamp — so a waiting card is never cut while a card that
+// does not wait is kept. The kept cards stay in their list order; more
+// counts, per folder in first-seen order, the cards left out and their
+// Waiting rows (FolderMore.Waiting). Folders and their counts are never
+// cut: only cards past the cap leave.
+func Limit(cards []api.Card, n int) (kept []api.Card, more []api.FolderMore) {
 	if n <= 0 || len(cards) <= n {
 		return cards, nil
 	}
 	tier := func(c api.Card) int {
 		switch {
-		case approvalsFolder != nil && c.FolderID == *approvalsFolder,
-			approvalsFolder == nil && isApprovalEntry(c):
+		case c.Waiting > 0:
 			return 0
-		case c.Pinned:
+		case c.Group == api.GroupToday:
 			return 1
 		}
 		return 2
@@ -43,36 +42,57 @@ func Limit(cards []api.Card, approvalsFolder *int64, n int) (kept []api.Card, mo
 	for _, i := range order[:n] {
 		keep[i] = true
 	}
-	cut := map[int64]int{}
-	var folders []int64
+	return cut(cards, keep, "")
+}
+
+// FoldEarlier keeps the newest n of cards' earlier ones (Card.Group
+// "earlier", nothing waiting) and every other card (n <= 0 = no cap): the
+// FeedRequest.EarlierLimit fold. The kept cards stay in their list order;
+// more counts, per folder in first-seen order, the earlier cards left out,
+// with Group "earlier".
+func FoldEarlier(cards []api.Card, n int) (kept []api.Card, more []api.FolderMore) {
+	if n <= 0 {
+		return cards, nil
+	}
+	var earlier []int
+	keep := make([]bool, len(cards))
+	for i, c := range cards {
+		if c.Waiting == 0 && c.Group == api.GroupEarlier {
+			earlier = append(earlier, i)
+			continue
+		}
+		keep[i] = true
+	}
+	if len(earlier) <= n {
+		return cards, nil
+	}
+	sort.SliceStable(earlier, func(i, j int) bool { return cards[earlier[i]].Stamp > cards[earlier[j]].Stamp })
+	for _, i := range earlier[:n] {
+		keep[i] = true
+	}
+	return cut(cards, keep, string(api.GroupEarlier))
+}
+
+// cut splits cards by keep: the kept ones in their list order, and per
+// folder in first-seen order the left-out ones' count and Waiting rows,
+// tagged group.
+func cut(cards []api.Card, keep []bool, group string) (kept []api.Card, more []api.FolderMore) {
+	at := map[int64]int{}
 	for i, c := range cards {
 		if keep[i] {
 			kept = append(kept, c)
 			continue
 		}
-		if cut[c.FolderID] == 0 {
-			folders = append(folders, c.FolderID)
+		j, ok := at[c.FolderID]
+		if !ok {
+			j = len(more)
+			at[c.FolderID] = j
+			more = append(more, api.FolderMore{FolderID: c.FolderID, Group: group})
 		}
-		cut[c.FolderID]++
-	}
-	for _, f := range folders {
-		more = append(more, api.FolderMore{FolderID: f, Count: cut[f]})
+		more[j].Count++
+		more[j].Waiting += c.Waiting
 	}
 	return kept, more
-}
-
-// isApprovalEntry reports whether c is one of Needs approval's own
-// entries: a native approval, a due reminder or a failed built-in move.
-func isApprovalEntry(c api.Card) bool {
-	switch c.CardKind {
-	case api.CardApprovalNative, api.CardReminder:
-		return true
-	case api.CardNotice:
-		return strings.HasPrefix(c.ID, "n")
-	case api.CardArtifact, api.CardLegacy:
-		return false
-	}
-	return false
 }
 
 // Clip cuts body to at most max bytes on a rune boundary; clipped reports

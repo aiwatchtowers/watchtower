@@ -78,36 +78,22 @@ final class GettingReadyStore {
 /// sync's `messages` writes must not rebuild the feed), each on its own GRDB
 /// observation (this process' writes) and both on a 30 s tick (the daemon's
 /// writes from another process, which an observation never sees, and the
-/// feed's NOW line); a readiness, live-session or environment change
-/// rebuilds from the last reads without touching the DB. It also runs the
-/// feed's Done / Hide: the row leaves at once and comes back with its error
-/// when the write fails.
+/// brief's meeting in progress); a readiness, live-session or environment
+/// change rebuilds from the last reads without touching the DB. It writes
+/// nothing but the Getting ready memory: Home's presses go through the
+/// Inbox (`HomeInboxCenter`) and the coach CLI.
 @MainActor
 @Observable
 final class HomeCenter {
     /// nil until the first read.
     private(set) var snapshot: HomeSnapshot?
-    /// The last failed Done / Hide per row, cleared by the next press on it
-    /// or once a read no longer returns the row.
-    private(set) var feedErrors: [FeedRef: String] = [:]
-    /// How many rows above NOW show: `HomeFeedBuilder.waitingLimit`
-    /// collapsed, raised a page at a time by "N more".
-    private(set) var feedLimit = HomeFeedBuilder.waitingLimit
-
     @ObservationIgnored private let readiness: ReadinessCenter
     @ObservationIgnored private let environment: any HomeEnvironment
     @ObservationIgnored private let store: GettingReadyStore
     @ObservationIgnored private let tickInterval: Duration
-    @ObservationIgnored private let performer: any HomeFeedPerforming
     /// Today's `usage llm` read behind the numbers' AI spend; not a DB read,
     /// so it runs only while Home is on screen (`refreshAISpend`).
     @ObservationIgnored private let spendUsage: LLMUsageViewModel
-    /// Rows the owner pressed Done / Hide on: left out of the feed while the
-    /// write runs, and after it until a read no longer returns them.
-    @ObservationIgnored private(set) var hiddenRefs: Set<FeedRef> = []
-    /// Rows whose write is still running: a second press does nothing, and a
-    /// read landing meanwhile keeps them hidden.
-    @ObservationIgnored private var acting: Set<FeedRef> = []
     /// The line under the Workbench zone's coach place after a proposal
     /// changed under the owner's press; cleared after 5 s. Held here, not in
     /// the row, because the re-read replaces or removes the row.
@@ -124,7 +110,7 @@ final class HomeCenter {
     /// The links read, landed with `data`.
     @ObservationIgnored private var linksData = HomeLinksData()
     /// Watchman's last night, landed with `data`.
-    @ObservationIgnored private var watchmanNight: WatchmanNightCounts?
+    @ObservationIgnored private var watchman = HomeWatchmanRead()
     /// The numbers read, on its own; nil until it first lands.
     @ObservationIgnored private var numbers: HomeNumbers?
     /// The pool `beginReading` reads, for `rereadNow`; nil while stopped.
@@ -158,14 +144,12 @@ final class HomeCenter {
         readiness: ReadinessCenter,
         environment: any HomeEnvironment,
         store: GettingReadyStore,
-        performer: any HomeFeedPerforming,
         tickInterval: Duration = .seconds(30),
         spendUsage: LLMUsageViewModel? = nil
     ) {
         self.readiness = readiness
         self.environment = environment
         self.store = store
-        self.performer = performer
         self.tickInterval = tickInterval
         self.spendUsage = spendUsage ?? LLMUsageViewModel(period: .today)
     }
@@ -258,7 +242,7 @@ final class HomeCenter {
         var value: HomeWorkbenchData
         var feedValue: HomeFeedData
         var linksValue: HomeLinksData
-        var watchmanValue: WatchmanNightCounts?
+        var watchmanValue: HomeWatchmanRead
         do {
             (value, feedValue, linksValue, watchmanValue) = try await pool.read { db in
                 (HomeQueries.workbench(db, lastOpened: lastOpened),
@@ -274,26 +258,29 @@ final class HomeCenter {
             feedValue.failed = Set(FeedSource.allCases)
             linksValue = linksData
             linksValue.failed = true
-            watchmanValue = watchmanNight
+            watchmanValue = watchman
         }
         guard generation == current, token > landedToken else { return }
         landedToken = token
         data = value
         feedData = feedValue
         linksData = linksValue
-        watchmanNight = watchmanValue
-        forgetGoneRows()
+        watchman = watchmanValue
         rebuildSnapshot()
     }
 
-    /// Watchman's row; a failed read leaves the row out (the journal says why).
-    nonisolated private static func watchmanNight(_ db: Database, now: Date, calendar: Calendar) -> WatchmanNightCounts? {
+    /// Watchman's tile: its night, and whether it is off (no workbench
+    /// learning or learned). A failed read leaves the night out (the journal
+    /// says why) and never reads as off, which would offer Turn On.
+    nonisolated private static func watchmanNight(_ db: Database, now: Date, calendar: Calendar) -> HomeWatchmanRead {
+        var read = HomeWatchmanRead()
         do {
-            return try WatchmanJournalQueries.homeNight(db, now: now, calendar: calendar)
+            read.night = try WatchmanJournalQueries.homeNight(db, now: now, calendar: calendar)
+            read.off = try !WatchmanJournalQueries.isOn(db)
         } catch {
             NSLog("HomeCenter: reading Watchman's night: %@", error.localizedDescription)
-            return nil
         }
+        return read
     }
 
     /// One numbers read. The pool failing marks every number failed ("—"),
@@ -315,79 +302,6 @@ final class HomeCenter {
         guard generation == current, token > numbersLandedToken else { return }
         numbersLandedToken = token
         numbers = value
-        rebuildSnapshot()
-    }
-
-    /// Drops the hidden refs and errors of rows the last read no longer
-    /// returns; a row still being written stays hidden.
-    private func forgetGoneRows() {
-        let hidden = hiddenRefs.filter { acting.contains($0) || Self.contains(feedData, $0) }
-        if hidden != hiddenRefs { hiddenRefs = hidden }
-        let errors = feedErrors.filter { Self.contains(feedData, $0.key) }
-        if errors != feedErrors { feedErrors = errors }
-    }
-
-    private static func contains(_ data: HomeFeedData, _ ref: FeedRef) -> Bool {
-        switch ref {
-        case .inbox(let id): data.inbox.contains { $0.item.id == id }
-        case .reminder(let id): (data.dueReminders + data.laterReminders).contains { $0.id == id }
-        case .proposal(let id): data.proposals.contains { $0.id == id }
-        case .output(let id): data.outputs.contains { $0.id == id }
-        case .target(let id): data.targets.contains { $0.id == id }
-        case .event(let id): data.events.contains { $0.id == id }
-        }
-    }
-
-    /// Done / Hide on a feed row: the row leaves the feed at once, then the
-    /// performer writes it. A failure brings the row back with the error's
-    /// text; a write that changed nothing (an automation card rewritten or
-    /// closed since it was drawn) brings it back without one and re-reads;
-    /// a success re-reads now (an inbox write comes from the CLI, which
-    /// the observation never sees) and the row's hidden mark goes once that
-    /// read no longer returns it. A second press while the write runs, or a
-    /// press on a kind without Done / Hide (`FeedRef.hasActions`), does
-    /// nothing.
-    func act(_ action: FeedAction, on ref: FeedRef) async {
-        guard ref.hasActions, !acting.contains(ref) else { return }
-        acting.insert(ref)
-        hiddenRefs.insert(ref)
-        feedErrors[ref] = nil
-        rebuildSnapshot()
-        let written: Bool
-        do {
-            written = try await performer.perform(action, on: ref, contentHash: drawnHash(ref),
-                                                  now: environment.now, calendar: environment.calendar)
-        } catch {
-            NSLog("HomeCenter: %@ on a feed row: %@", "\(action)", error.localizedDescription)
-            acting.remove(ref)
-            hiddenRefs.remove(ref)
-            feedErrors[ref] = error.localizedDescription
-            rebuildSnapshot()
-            return
-        }
-        acting.remove(ref)
-        if !written {
-            // The card changed (or closed) under the view: it shows as the
-            // re-read finds it, never hidden on a write that did not land.
-            hiddenRefs.remove(ref)
-            rebuildSnapshot()
-        }
-        await rereadNow()
-    }
-
-    /// An automation card's content hash as the feed drew it; `""` for every
-    /// other kind (and a row from before the blocks migration).
-    private func drawnHash(_ ref: FeedRef) -> String {
-        guard case .output(let id) = ref else { return "" }
-        return feedData.outputs.first { $0.id == id }?.contentHash ?? ""
-    }
-
-    /// "N more" shows the next page of rows above NOW; "Show less" goes back
-    /// to the first seven.
-    func pageFeed(more: Bool) {
-        let limit = more ? HomeFeedBuilder.nextLimit(after: feedLimit) : HomeFeedBuilder.waitingLimit
-        guard limit != feedLimit else { return }
-        feedLimit = limit
         rebuildSnapshot()
     }
 
@@ -424,8 +338,6 @@ final class HomeCenter {
         feedData = HomeFeedData()
         linksData = HomeLinksData()
         numbers = nil
-        hiddenRefs = acting
-        feedErrors = [:]
     }
 
     /// Rebuilds from the last reads and the current readiness, owner, allowed
@@ -499,7 +411,8 @@ final class HomeCenter {
             // A failure behind no visible link is not shown.
             linksFailed: linksData.failed && !links.isEmpty,
             numbers: numbers,
-            watchman: watchmanNight
+            watchman: watchman.night,
+            watchmanOff: watchman.off
         )
     }
 
@@ -507,33 +420,20 @@ final class HomeCenter {
     /// failure behind.
     private func makeFeed(_ data: HomeFeedData, sources: Set<FeedSource>, now: Date, calendar: Calendar) -> HomeFeed {
         var data = data
-        if !sources.contains(.inbox) { data.inbox = [] }
-        if !sources.contains(.reminders) {
-            data.dueReminders = []
-            data.laterReminders = []
-        }
-        if !sources.contains(.proposals) { data.proposals = [] }
-        if !sources.contains(.automations) { data.outputs = [] }
         if !sources.contains(.targets) { data.targets = [] }
         if !sources.contains(.calendar) {
             data.events = []
             data.prepEventIDs = []
         }
         data.failed.formIntersection(sources)
-        let feed = HomeFeedBuilder.feed(data, now: now, calendar: calendar, limit: feedLimit, hidden: hiddenRefs)
-        // Down to the collapsed seven (Done / Hide, a read): the list is
-        // collapsed again, so a later backlog starts folded and "Show less"
-        // never vanishes while the page state sticks. The feed itself is the
-        // same either way. Not while a Done / Hide is still running: a
-        // failed one brings its row back with the error, and that row must
-        // not land behind "N more"; the rebuild after the write decides.
-        if acting.isEmpty,
-           feed.waiting.count + feed.hiddenWaiting <= HomeFeedBuilder.waitingLimit,
-           feedLimit != HomeFeedBuilder.waitingLimit {
-            feedLimit = HomeFeedBuilder.waitingLimit
-        }
-        return feed
+        return HomeFeedBuilder.feed(data, now: now, calendar: calendar)
     }
+}
+
+/// Watchman's tile read: last night's counts, and whether Watchman is off.
+private struct HomeWatchmanRead {
+    var night: WatchmanNightCounts?
+    var off = false
 }
 
 /// Production environment: reads through to AppState, held weakly (AppState

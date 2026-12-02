@@ -1484,6 +1484,20 @@ func towerDisabledFeatures(start *config.Config, logger *log.Logger) func() []st
 	}
 }
 
+// daemonProvider is the configured AI provider id, read again at each call
+// (the owner switches providers while the daemon runs); a config that cannot
+// be read now is logged and the daemon's start config answers instead.
+func daemonProvider(start *config.Config, logger *log.Logger) func() string {
+	return func() string {
+		cfg, err := config.Load(flagConfig)
+		if err != nil {
+			logger.Printf("hub: reading the AI provider: %v (the start config is used)", err)
+			cfg = start
+		}
+		return cfg.AI.ConfiguredProviderID()
+	}
+}
+
 // startGoHub starts the Go hub beside the daemon when hub.Resolve says so
 // and logs whether it did; the returned func stops it and waits. Its cycle
 // tick is the daemon's poll interval; tw is the daemon's tower (the phone
@@ -1507,6 +1521,14 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.ChatTools = buildToolRegistry(cfg, database)
 	o.ChatEngine = eng
 	o.ChatRouting = chatRoutingCatalog(cfg)
+	// The Inbox Tune chat from the phone: each turn is this daemon's own
+	// binary as a composed `ai query` child, in the daemon's workspace, on
+	// its --config and the database the hub reads.
+	if exe, err := os.Executable(); err == nil {
+		o.Tune = &hub.TuneOptions{Exe: exe, Workspace: cfg.ActiveWorkspace, Config: flagConfig, Provider: daemonProvider(cfg, logger)}
+	} else {
+		logger.Printf("hub: no Inbox Tune on the phone (%s)", hub.Refusal(err))
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
 	if interval < time.Minute {

@@ -201,8 +201,6 @@ struct WorkbenchView: View {
 /// the Mac's caption and the time, rows split by hairlines; each opens its
 /// workchat.
 private struct SessionCard: View {
-    static let rowInsets = EdgeInsets(top: Spacing.regular, leading: 0, bottom: Spacing.regular, trailing: 0)
-
     let rows: [SessionRowModel]
 
     var body: some View {
@@ -212,18 +210,11 @@ private struct SessionCard: View {
                     CardRowDivider()
                 }
                 NavigationLink(value: SessionRoute(id: row.id)) {
-                    FlatRow(icon: row.icon, title: row.title, titleLineLimit: 1, insets: Self.rowInsets) {
-                        MetaLine(items: row.panelMetaItems)
-                    } trailing: {
-                        if let time = row.time {
-                            Text(time).font(TypeScale.time).foregroundStyle(.tertiary)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
+                    PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.panelMetaItems, time: row.time)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .card(padding: EdgeInsets(top: Spacing.tight, leading: Spacing.medium, bottom: Spacing.tight, trailing: Spacing.medium))
+        .card(padding: PhoneStateRow.plateInsets)
     }
 }

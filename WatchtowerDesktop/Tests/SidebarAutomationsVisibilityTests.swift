@@ -179,6 +179,124 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
         XCTAssertEqual(startText, "---\nname: Digest\n---\n")
     }
 
+    /// A `save_automation` proposal's **Open Draft** (ask #1985): the new
+    /// draft it opens carries the proposal (row, file, pinned hash, text),
+    /// handed to the editor under the draft's context id.
+    func testOpenSaveProposalDraftLinksTheProposal() throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let suite = "SidebarAutomationsVisibilityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let features = FeatureManagerService(runner: FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)))
+        let appState = AppState(onboardingDefaults: defaults, featureManager: features)
+        appState.wireAppDatabaseOverride = { _ in }
+        appState.databaseManager = manager
+        appState.completeOnboarding()
+        defer {
+            appState.automationsViewModel?.stop()
+            appState.stopSidebarCounts()
+        }
+        let args = #"{"slug":"digest","path":"/acme/automations/digest.md","is_new":true,"#
+            + #""existing_content_hash":"","recipe_text":"---\nname: Digest\n---\n"}"#
+        let model = SaveAutomationCardModel(action: AgentAction(row: Row([
+            "id": 41, "tool": "save_automation", "args_json": args, "reason": "r", "status": "pending", "turn_id": "t1"
+        ])))
+
+        appState.openSaveProposalDraft(model)
+
+        guard case let .editor(.newDraft(contextID, scope, startText)) = appState.automationsViewModel?.panel else {
+            return XCTFail("the editor opens on a new draft")
+        }
+        XCTAssertEqual(scope, .personal)
+        XCTAssertEqual(startText, "---\nname: Digest\n---\n")
+        XCTAssertEqual(appState.automationEditorCenter?.pendingNewProposals[contextID], model.proposalLink)
+        XCTAssertEqual(model.proposalLink.actionID, 41)
+    }
+
+    /// An edit proposal over a saved automation: **Open Draft** opens the
+    /// editor on it with the proposal's text and hands the editor the
+    /// proposal, installed once that text is adopted.
+    func testOpenSaveProposalDraftOverASavedAutomationLinksTheProposal() throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let appState = try makeAutomationsAppState(manager)
+        defer {
+            appState.automationsViewModel?.stop()
+            appState.stopSidebarCounts()
+        }
+        let id = try manager.dbPool.write { try TestDatabase.insertAutomation($0) }
+        let model = Self.editProposal()
+
+        appState.openSaveProposalDraft(model)
+
+        XCTAssertEqual(appState.automationsViewModel?.panel,
+                       .editor(.existing(id, startText: model.recipeText)))
+        XCTAssertEqual(appState.automationEditorCenter?.pendingEditProposals[id], model.proposalLink)
+    }
+
+    /// **Open Draft** while a confirm (or save) of that automation runs:
+    /// refused with a message, the editor not opened, nothing linked. The
+    /// press is made from inside the held confirm (no gate to wait on).
+    func testOpenSaveProposalDraftWhileTheAutomationIsBusyIsRefused() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let runner = ProbingConfirmRunner()
+        let appState = try makeAutomationsAppState(manager, runner: runner)
+        defer {
+            appState.automationsViewModel?.stop()
+            appState.stopSidebarCounts()
+        }
+        if appState.actionStripViewModel == nil {
+            appState.initActionStrip(dbPool: manager.dbPool, cliRunner: FakeCLIRunner(stdout: Data()))
+        }
+        let id = try await manager.dbPool.write { try TestDatabase.insertAutomation($0) }
+        let center = try XCTUnwrap(appState.automationEditorCenter)
+        let seen = OpenProbe()
+        runner.setOnConfirm { [weak appState, weak center] in
+            guard let appState, let center else { return }
+            let before = appState.automationsViewModel?.panel
+            appState.openSaveProposalDraft(Self.editProposal())
+            seen.ran = true
+            seen.error = appState.actionStripViewModel?.lastError
+            seen.panelUnchanged = appState.automationsViewModel?.panel == before
+            seen.linked = center.pendingEditProposals[id] != nil
+        }
+
+        await center.confirmForeign(id, shownHash: "h1")
+
+        XCTAssertTrue(seen.ran, "the open was pressed while the confirm ran")
+        XCTAssertEqual(seen.error, AutomationEditorCenter.proposalWhileSaving)
+        XCTAssertTrue(seen.panelUnchanged, "the editor is not opened")
+        XCTAssertFalse(seen.linked)
+    }
+
+    /// An AppState through onboarding, its Automations wired.
+    private func makeAutomationsAppState(
+        _ manager: DatabaseManager,
+        runner: (any CLIRunnerProtocol)? = nil
+    ) throws -> AppState {
+        let suite = "SidebarAutomationsVisibilityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let features = FeatureManagerService(runner: FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)))
+        let appState = AppState(onboardingDefaults: defaults, featureManager: features)
+        appState.automationsRunnerOverride = runner
+        appState.wireAppDatabaseOverride = { _ in }
+        appState.databaseManager = manager
+        appState.completeOnboarding()
+        return appState
+    }
+
+    /// A pending edit proposal of `TestDatabase.insertAutomation`'s file.
+    private static func editProposal() -> SaveAutomationCardModel {
+        let args = #"{"slug":"digest","path":"/tmp/acme/automations/digest.md","is_new":false,"#
+            + #""existing_content_hash":"c1","recipe_text":"---\nname: Digest\n---\nnew\n"}"#
+        return SaveAutomationCardModel(action: AgentAction(row: Row([
+            "id": 44, "tool": "save_automation", "args_json": args, "reason": "r", "status": "pending", "turn_id": "t1"
+        ])))
+    }
+
     /// One list (Built in, Personal, workbenches): the segmented section
     /// picker and the Reactions / Tracks sections are gone (C3), and the
     /// Slack pointer and the cheat sheet select the Reactions built-in.
@@ -227,4 +345,34 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
         XCTAssertEqual(appState.automationsViewModel?.panel, .card(id))
         XCTAssertEqual(ReactionCheatSheetView.editLabel, "Edit reaction commands in Automations…")
     }
+}
+
+/// What a press made inside a fake saw.
+@MainActor
+private final class OpenProbe {
+    var ran = false
+    var error: String?
+    var panelUnchanged = false
+    var linked = true
+}
+
+/// A CLI that runs `onConfirm` on the main actor while `automations
+/// confirm` is in flight; everything else answers empty.
+private final class ProbingConfirmRunner: CLIRunnerProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var onConfirm: (@MainActor @Sendable () -> Void)?
+
+    func setOnConfirm(_ probe: @escaping @MainActor @Sendable () -> Void) {
+        lock.withLock { onConfirm = probe }
+    }
+
+    func run(args: [String]) async throws -> Data {
+        if args.count > 1, args[1] == "confirm", let probe = lock.withLock({ onConfirm }) {
+            await probe()
+        }
+        return Data()
+    }
+
+    func run(args: [String], timeout _: TimeInterval) async throws -> Data { try await run(args: args) }
+    func run(args: [String], stdin _: Data) async throws -> Data { try await run(args: args) }
 }

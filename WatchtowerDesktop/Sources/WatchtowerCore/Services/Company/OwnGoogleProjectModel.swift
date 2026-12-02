@@ -282,9 +282,10 @@ package final class OwnGoogleProjectModel {
     /// Refusals that are not Google's verdict on the client: Go's own
     /// (the sign-in lacks a service the same address's row syncs, its purge
     /// runs, it is another login than the moved row's, another row holds its
-    /// address); their message says what to do, not "download the JSON again".
+    /// address, the account was removed during the sign-in); their message
+    /// says what to do, not "download the JSON again".
     private static let refusalsNotAboutTheClient: Set<String> = [
-        "grant_too_narrow", "purge_running", "other_login", "account_exists"
+        "grant_too_narrow", "purge_running", "other_login", "account_exists", "account_gone"
     ]
 
     private func apply(_ result: CompanyCheckResult) {

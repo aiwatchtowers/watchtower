@@ -20,8 +20,6 @@ struct WorkbenchHeaderControls: View {
     /// The ⋯ menu's Clean Up Old Worktrees…: the page opens the Clean Up
     /// screen on the whole workbench.
     let onCleanUpOldWorktrees: () -> Void
-    /// The tab under the pointer.
-    @State private var hoveredTab: String?
     @State private var showsWorktreeSetup = false
 
     var body: some View {
@@ -92,26 +90,16 @@ struct WorkbenchHeaderControls: View {
     private func tab(
         _ title: String, systemImage: String, isOn: Bool, help: String, set: @escaping (Bool) -> Void
     ) -> some View {
-        Toggle(isOn: Binding(get: { isOn }, set: set)) {
-            Label(title, systemImage: systemImage)
-        }
-        .toggleStyle(SegmentedToggleStyle(isHovered: hoveredTab == title) { inside in
-            if inside { hoveredTab = title } else if hoveredTab == title { hoveredTab = nil }
-        })
-        .help(help)
+        KitStripToggle(title, systemImage: systemImage, isOn: Binding(get: { isOn }, set: set), help: help)
     }
 
     /// **Clean Up ✕** / **Agent Settings ✕** beside the tabs while that
     /// page screen is open: ✕ closes it and the workspace shows as it was.
     private func screenCrumb(_ screen: WorkbenchPageScreen) -> some View {
-        Toggle(isOn: Binding(get: { true }, set: { if !$0 { vm.closePageScreen(projectID: project.id) } })) {
-            Label { Text("\(screen.title) ✕") } icon: { EmptyView() }
-        }
-        .toggleStyle(SegmentedToggleStyle(showsIcon: false, isHovered: hoveredTab == screen.title) { inside in
-            if inside { hoveredTab = screen.title } else if hoveredTab == screen.title { hoveredTab = nil }
-        })
-        .fixedSize()
-        .help("Close \(screen.title) and show the workspace")
+        KitStripToggle("\(screen.title) ✕",
+                       isOn: Binding(get: { true }, set: { if !$0 { vm.closePageScreen(projectID: project.id) } }),
+                       help: "Close \(screen.title) and show the workspace")
+            .fixedSize()
     }
 
     /// Analytics as a quiet icon (spec §1): on while the

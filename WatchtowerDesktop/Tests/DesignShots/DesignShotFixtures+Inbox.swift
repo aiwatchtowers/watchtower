@@ -35,18 +35,7 @@ enum InboxShotFixtures {
             // swiftlint:disable:next trailing_closure
             let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner(), clock: { now })
             await InboxShotFeed.listed(vm, tower)
-            vm.selection = .output(selected)
-            return AnyView(InboxSplitView(
-                vm: vm,
-                proposalCard: { action in
-                    MacAgentActionCard(action: action, inFlight: false, onApprove: {}, onReject: {}, onRetry: {})
-                },
-                onCardAction: { _ in }, onOpenAutomationRun: { _ in }, now: now,
-                // Labeled: two closure parameters precede it.
-                // swiftlint:disable:next trailing_closure
-                emptyList: { EmptyView() }
-            )
-            .environment(\.markdownNavScreens, ["home"]))
+            return await withRow(vm, card: "o\(selected)")
         } catch {
             XCTFail("inbox shot fixture failed: \(error)")
             return AnyView(Text("fixture failed: \(String(describing: error))").foregroundStyle(.red))
@@ -67,25 +56,24 @@ enum InboxShotFixtures {
             // swiftlint:disable:next trailing_closure
             let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner(), clock: { now })
             await InboxShotFeed.listed(vm, tower)
-            vm.selection = .proposal(selected)
-            return AnyView(InboxSplitView(
-                vm: vm,
-                proposalCard: { action in
-                    MacAgentActionCard(action: action, inFlight: false, onApprove: {}, onReject: {}, onRetry: {})
-                },
-                saveProposal: { action in
-                    SaveAutomationProposalPane(action: action, approval: vm.feedApproval(action.id),
-                                               onOpenDraft: { _ in }, onReject: {})
-                },
-                onCardAction: { _ in }, onOpenAutomationRun: { _ in }, now: now,
-                // Labeled: two closure parameters precede it.
-                // swiftlint:disable:next trailing_closure
-                emptyList: { EmptyView() }
-            ))
+            return await withRow(vm, card: "a\(selected)")
         } catch {
             XCTFail("inbox proposal shot fixture failed: \(error)")
             return AnyView(Text("fixture failed: \(String(describing: error))").foregroundStyle(.red))
         }
+    }
+
+    /// The Inbox with `card`'s row selected (as the automatic selection
+    /// would: no read mark), the card in the card pane.
+    private static func withRow(_ vm: ActionStripViewModel, card: String) async -> AnyView {
+        if let row = vm.listEntries.first(where: { $0.cardID == card }) {
+            await vm.selectListEntry(row.id, byOwner: false)
+        }
+        return AnyView(ActionStripActionsView(
+            vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, onOpenAutomationRun: { _ in }, now: now
+        )
+        .environment(\.markdownNavScreens, ["home"]))
     }
 
     /// The pane at its narrowest (420 pt) with four 40-character labels:

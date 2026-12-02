@@ -11,8 +11,9 @@ public struct InboxRootModel: Equatable, Sendable {
     /// approvals and open rows that wait on the owner; ask #1349). A folder
     /// under a hidden one is not shown and counts nothing.
     public let badge: Int
-    /// The Mac's sidebar badge: the sum of the shown folders' `count`
-    /// (`InboxFolderCounts.badge`).
+    /// The sum of the shown folders' `count` (`InboxFolderCounts.badge`).
+    /// Kept only for the All ⌄ menu's secondary numbers; the Mac's sidebar
+    /// badge moves to `badge` (Inbox redesign spec §2 "Sidebar").
     public let countBadge: Int
 
     public init(feed: Feed, platform: Platform) {

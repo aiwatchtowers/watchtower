@@ -26,7 +26,9 @@ package enum ClosedAskListCopy {
     package static let replacedByNewer = "replaced by a newer ask"
 
     /// The session row's and the stack's entry: "▸ 81 closed".
-    package static func entryLabel(_ count: Int) -> String { "▸ \(count) closed" }
+    /// The "▸ N closed" fold's unit (`PanelFoldButton`).
+    package static let entryUnit = "closed"
+    package static func entryLabel(_ count: Int) -> String { "▸ \(count) \(entryUnit)" }
     package static func scopeSession(_ title: String) -> String { "Session · \(title)" }
     package static func loadFailed(_ reason: String) -> String { "Could not load the closed asks: \(reason)" }
     /// A reload failed with a list on screen; `readAt` is the last good read, "HH:mm".

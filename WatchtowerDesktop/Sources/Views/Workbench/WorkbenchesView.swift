@@ -369,7 +369,7 @@ struct WorkbenchTitleRow<Controls: View>: View {
     @ViewBuilder let controls: () -> Controls
 
     var body: some View {
-        HStack(spacing: Spacing.cozy) {
+        KitPaneHeader {
             Button { vm.panelVisible.toggle() } label: {
                 Image(systemName: "sidebar.leading")
             }
@@ -394,13 +394,14 @@ struct WorkbenchTitleRow<Controls: View>: View {
                     title
                 }
             }
-            // The rest of the row, at a lower priority than the name: the
-            // name takes what it needs of what the controls leave, and only
-            // then do they spread. Their tabs are fixed in size, so a narrow
-            // window truncates the name first and never a tab.
-            HStack(spacing: Spacing.cozy) { controls() }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(-1)
+        } center: {
+            // The rest of the row, at a lower priority than the name (the
+            // header's center slot): the name takes what it needs of what
+            // the controls leave, and only then do they spread. Their tabs
+            // are fixed in size, so a narrow window truncates the name first
+            // and never a tab.
+            controls()
+        } trailing: {
             Button(action: openGoTo) {
                 HStack(spacing: Spacing.small) {
                     Image(systemName: "magnifyingglass")
@@ -413,8 +414,6 @@ struct WorkbenchTitleRow<Controls: View>: View {
             .fixedSize()
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, Spacing.medium)
-        .padding(.vertical, Spacing.regular)
         // A, with no field focused: "Waiting for you" takes the keyboard
         // (board #412); never under the open palette. Labelled: a trailing
         // closure would be `onKey`.

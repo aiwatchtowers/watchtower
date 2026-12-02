@@ -144,7 +144,7 @@ for good with its × (`sidebar_connect_row_dismissed`).
 
 **C1, the one Inbox (2026-10-22, board #861):** the Briefings, Day Plan,
 Tracks and Ideas destinations are gone; the root items are Home, Targets,
-Workbench, Automations and Calendar, and FOCUS is Catch-Up and Inbox. Their
+Workbench, Automations and Calendar, and FOCUS is Catch-Up and Inbox (since the Inbox redesign, #2427, the Inbox sits at the root under Home and FOCUS is Catch-Up alone). Their
 output is the Inbox's Day, Tracks and Ideas filters (since Inbox builder B the
 Morning brief, Track my threads and Idea finder root entries, see
 [inbox-folders.md](inbox-folders.md)), and the Inbox has no

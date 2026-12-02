@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/tools"
 )
@@ -309,8 +310,9 @@ func TestMCP_SurfaceFlagAcceptsAutomationEditor(t *testing.T) {
 }
 
 // Any surface value other than main, target, automation (the P6 agent()
-// server, routed to mcpAutomationOptions), and automation_editor is
-// refused before a server starts.
+// server, routed to mcpAutomationOptions), automation_editor and
+// inbox_tuning is refused before a server starts; the retired Analytics
+// tuning chat (#1135) is one of the refused.
 func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
@@ -319,7 +321,7 @@ func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor (or automation for an automation run's agent)", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning (or automation for an automation run's agent)", surface)
 	}
 }
 
@@ -330,6 +332,10 @@ func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
 		resetMCPFlags(t)
 		resetMCPChatBindingFlags(t)
 		mcpFlagChat, mcpFlagSurface = true, surface
+		if surface == tools.SurfaceInboxTuning {
+			// The inbox Tune chat must name its conversation and context type.
+			mcpFlagConversation, mcpFlagContextType = 7, inboxtune.ContextType
+		}
 		b, err := mcpChatBinding("t1", nil)
 		require.NoError(t, err, surface)
 		assert.False(t, b.DirectApply, surface)

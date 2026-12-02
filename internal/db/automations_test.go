@@ -760,6 +760,32 @@ func TestLatestAppliedAutomationSave_Filters(t *testing.T) {
 	}
 }
 
+// Ask #1985: a proposal settled from an edited draft did not save its pinned
+// text, so it is never read as the assistant's save; an unedited one is
+// (its pinned text is the saved bytes).
+func TestLatestAppliedAutomationSave_SkipsEditedDraftSettlements(t *testing.T) {
+	d := openTestDB(t)
+	insert := func(hash, result, appliedAt string) {
+		t.Helper()
+		args := `{"path":"/p/a.md","scope":"personal","approval_hash":"` + hash + `","recipe_text":"` + hash + `"}`
+		if _, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, status, result_json, applied_at)
+			VALUES ('save_automation', ?, 'applied', ?, ?)`, args, result, appliedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("h1", `{"automation_id":1}`, "2026-10-14T08:00:00Z")
+	insert("h2", `{"saved_from_draft":true,"edited":false}`, "2026-10-15T08:00:00Z")
+	insert("h3", `{"saved_from_draft":true,"edited":true}`, "2026-10-16T08:00:00Z")
+
+	got, err := d.LatestAppliedAutomationSave("/p/a.md", "personal", "")
+	if err != nil || got == nil || got.RecipeText != "h2" {
+		t.Fatalf("newest = %+v, %v; want the unedited settlement h2", got, err)
+	}
+	if got, err := d.LatestAppliedAutomationSave("/p/a.md", "personal", "h3"); err != nil || got != nil {
+		t.Errorf("edited settlement: got %+v, %v; want none", got, err)
+	}
+}
+
 // #584: the daemon's own disable records why and when; the owner's next
 // enable or disable clears both.
 func TestAutomationIndex_DisableRunawayRecordsReason(t *testing.T) {

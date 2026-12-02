@@ -29,6 +29,38 @@ final class AgentActionCardDecisionTests: XCTestCase {
                        "a superseded button row offers no Retry")
     }
 
+    /// A failed propose_inbox_route offers Dismiss, never Retry (FOLDER-02, Go `Tool.NoRetry`), beside "Ask Tune to
+    /// propose it again." — on the Mac and the phone alike (one shared rule); once dismissed it offers nothing. An
+    /// approved one whose apply never started still runs.
+    func testFailedRouteOffersDismissNotRetry() {
+        let failed = action(tool: "propose_inbox_route", error: "the Inbox menu changed — reload it and try again")
+        XCTAssertFalse(failed.canRetry)
+        XCTAssertTrue(failed.awaitsNoRetryDismissal)
+        XCTAssertEqual(AgentActionCard.settledOffer(for: failed), .dismiss)
+        XCTAssertEqual(AgentActionCard.settledRow(for: failed, services: wired, offersRetry: true, state: nil),
+                       .offer(.dismiss))
+        XCTAssertEqual(AgentActionCard.dismissNote(for: failed), "Ask Tune to propose it again.")
+        XCTAssertEqual(AgentActionCard.dismissNote(for: unknownOutcome), ConnectorCallProposal.dismissNote)
+        let phoneNoGrant = ChatApprovalState(showsButtons: true, canAnswer: true, line: nil,
+                                             settledNote: "Dismiss on the Mac")
+        XCTAssertEqual(AgentActionCard.settledRow(for: failed, services: wired, offersRetry: true, state: phoneNoGrant),
+                       .note("Dismiss on the Mac"))
+        let dismissed = action(tool: "propose_inbox_route", error: "x", dismissedAt: "2026-11-30T09:00:00Z")
+        XCTAssertEqual(AgentActionCard.settledOffer(for: dismissed), .none)
+        XCTAssertEqual(AgentActionCard.settledOffer(for: action(tool: "propose_inbox_route", status: "approved", error: "")),
+                       .retry)
+    }
+
+    /// ChatAgentAction.noRetryTools equals Go's `internal/tools/testdata/no_retry_tools.json` (the registry's
+    /// NoRetry tools, pinned in cmd), so the two never drift.
+    func testNoRetryToolsMatchGoFixture() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        let names = try JSONDecoder().decode(
+            [String].self, from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/no_retry_tools.json")))
+        XCTAssertEqual(ChatAgentAction.noRetryTools, Set(names))
+    }
+
     /// Dismiss only on a session call whose outcome is unknown, the one row Go dismisses (ask #1549 Q1 = A); an ordinary
     /// failed row never offers it, and a dismissed call stops offering it.
     func testDismissOnlyOnUnknownOutcome() {

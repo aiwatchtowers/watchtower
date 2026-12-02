@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -263,15 +262,15 @@ func init() { cobra.OnInitialize(applySourceGuards) }
 
 // A login and a purge of one account (PURGE-02, #2521): every login checks
 // for a purge before its first write (refuseLoginDuringPurge, the user-facing
-// refusal) and keeps that check's clock as its checkedAt. A source with a
-// token lock (Slack, Jira, Linear) makes every network call — identity,
-// /myself, the viewer — before the lock and from the grant in memory, then in
-// one lock hold (lockedLogin; Slack in its own sign-in functions) checks
-// again since checkedAt, saves the sign-in files, writes the conditional ok
+// refusal) and keeps that check's clock as its checkedAt. Every source has a
+// token lock (Slack, Jira, Linear; Google since #2559): a login makes every
+// network call — identity, /myself, the viewer, the Gmail address — before
+// the lock and from the grant in memory, then in one lock hold (lockedLogin,
+// lockedGoogleLogin; Slack in its own sign-in functions) checks again since
+// checkedAt, saves the sign-in files, writes the conditional ok
 // (recordLoginOK) and, refused, deletes what it saved — still under the
 // lock, so they are its own. A stale login is refused before it saves, and
-// a newer login's token is never touched. Google has no lock: its refused
-// login deletes its files only while they still hold its token.
+// a newer login's token is never touched.
 
 // refuseLoginDuringPurge returns errLoginDuringPurge when the account's purge
 // is running, else the database's clock at the check (checkedAt).
@@ -332,7 +331,7 @@ func loginOKError(source string, accountID int64, err error) error {
 // login's files and never land on a refusal — its error is the login's.
 // Network calls belong before it.
 func lockedLogin(ctx context.Context, lock func(context.Context) (func(), error), database *db.DB, source string, accountID int64, checkedAt string, save, drop, afterOK func() error) error {
-	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	lockCtx, cancel := context.WithTimeout(ctx, purge.TokenLockTimeout)
 	defer cancel()
 	unlock, err := lock(lockCtx)
 	if err != nil {

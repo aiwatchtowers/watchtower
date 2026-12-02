@@ -71,6 +71,9 @@ struct ChatErrorPayload: Decodable, Equatable {
 
 struct ChatRememberPayload: Decodable, Equatable {
     let rule: String
+    /// The outcome an Inbox Tune turn recorded (`added`, `already_present`, `too_long`, …); absent in the main chat,
+    /// where the mark means added.
+    let outcome: String?
 }
 
 struct ChatKnowledgePayload: Decodable, Equatable {

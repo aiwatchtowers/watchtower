@@ -144,6 +144,24 @@ func (db *DB) DeleteGoogleAccount(id int64) error {
 	return tx.Commit()
 }
 
+// DeleteUnconfirmedGoogleAccount deletes account id only while no ok was
+// ever written on it (access_ok_at empty), in one statement, and reports
+// whether it did: the rollback of a row a login just created (#2559). A
+// login whose ok lands first keeps the row; one whose ok comes after finds
+// the row gone. Its gmail_messages cascade; a row no ok confirmed has no
+// calendars to detach.
+func (db *DB) DeleteUnconfirmedGoogleAccount(id int64) (bool, error) {
+	res, err := db.Exec(`DELETE FROM google_accounts WHERE id = ? AND access_ok_at = ''`, id)
+	if err != nil {
+		return false, fmt.Errorf("deleting unconfirmed google account %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("deleting unconfirmed google account %d: %w", id, err)
+	}
+	return n > 0, nil
+}
+
 // SetGoogleAccountAuthState updates status/error telemetry for accountID.
 // status is one of "ok", "revoked", "error".
 // It also keeps the access facts (revoked_at, access_ok_at) and never writes

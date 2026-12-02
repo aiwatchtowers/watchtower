@@ -2736,6 +2736,13 @@ CREATE TABLE IF NOT EXISTS watchman_starts (
     replaces_session_id INTEGER NOT NULL DEFAULT 0,
     failed     INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS instruction_chat_outcomes (
+    message_id      INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL,
+    outcome         TEXT NOT NULL CHECK (outcome IN ('added','already_present','too_long','empty','not_owner_text','failed')),
+    line_id         INTEGER NULL,
+    added_at        TEXT NOT NULL
+);
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
        ji.summary AS title, ji.description_text, ji.status, ji.status_category,

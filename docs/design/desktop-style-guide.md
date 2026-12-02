@@ -8,7 +8,7 @@ The reference is the app's own good screens: Workbench, Calendar and AI Chat. A 
 
 - **Compact by default.** `.controlSize(.small)`, secondary text `.caption`.
 - **Panels, not pop-ups.** Detail opens in a resizable side panel (`PanelSplit`). A sheet is only for a short blocking flow: a confirmation, connecting an account, a one-field form. A popover is only a small picker anchored to its control.
-- **One readable column.** Long text and feeds keep a maximum width (Chat: 760 pt) and centre in wide windows. Exception: Home's two columns fill the window, about 60/40 (owner, ask #432).
+- **One readable column.** Long text and feeds keep a maximum width (Chat: 760 pt; the Inbox's card column: 640 pt, `InboxCardColumn.readableWidth`) and centre in wide windows. Exception: Home fills the window in rows, not columns (H2, owner asks #432 and #1890): **Waiting for you** and **Daily brief** at 3 : 2, then three equal tiles of one height (`HomeRowsLayout`, `HomeTile.minHeight`), stacking below 900 pt.
 - **Structure from space and fills, not lines.** Spacing and a section header separate sections; a soft card fill separates groups. A hairline separates panes, never rows. No `Divider()` between rows, never two in a row.
 - **Actions appear where they apply.** Row actions show on hover. At most one prominent action per screen.
 - **Empty, loading and error states** use `FeatureEmptyState`, `TabEmptyState` or `ContentAwareEmptyState` (see `docs/features/first-run.md`). Also shared and part of the kit: `SearchField`, `ResizeHandle`, `WriteErrorBanner`.
@@ -45,7 +45,10 @@ Shadows exist only on floating buttons (`FloatingButtonLabel`).
 | `.kitDestructive` | red bordered buttons | delete, discard; confirm first |
 | `.kitIcon(isOn:)` | icon buttons | header and toolbar icon buttons, toggled or not |
 | `KitSegmentedPicker` | `Picker` with `.segmented` | pick one of 2–5 values in the Workbench header's capsule with exactly one segment on: `KitSegmentedPicker(title: "Range", selection: $range, segments: [KitSegment(value: .day, title: "Day"), KitSegment(value: .week, title: "Week")])`. `title` is the group's VoiceOver label, not drawn |
-| `SegmentedToggleStyle` | — | the multi-toggle header style: a capsule of independent `Toggle`s via `.toggleStyle(SegmentedToggleStyle(...))` (the Workbench header's view buttons); you manage each state yourself |
+| `SegmentedToggleStyle` | — | the multi-toggle header style: a capsule of independent `Toggle`s via `.toggleStyle(SegmentedToggleStyle(...))`, managing each hover yourself; a new view toggle uses `KitStripToggle`, which wraps it |
+| `KitPaneHeader` | a hand-built title `HStack` on top of a pane | a pane's title row, the Workbench's (`WorkbenchTitleRow`) and the Inbox card pane's: `KitPaneHeader { name } center: { tabs } trailing: { … }`. The center slot sits at a lower layout priority than the leading one, so with `.fixedSize()` tabs and icons inside a narrow pane truncates the name first, never a tab. It sets no button style and draws no divider |
+| `KitPaneStrip` | a hand-built caption bar on top of a pane | the slim bar over a pane's working area (the Workbench session strip, the Inbox card pane's status bar): `KitPaneStrip { dot, crumbs } trailing: { toggles, buttons }`, caption text at the small control size. The pane puts a `Divider()` under it |
+| `KitStripToggle` | `Toggle` + `SegmentedToggleStyle` + a hover `@State` | one view toggle with its own hover: `KitStripToggle("Board", systemImage: "rectangle.split.3x1", isOn: $board, help: "Show the board")`. A row of them shares one `.segmentCapsule()`; a lone one wraps its own. A single exclusive choice is `KitSegmentedPicker` |
 | `Chip`, `CountBadge`, `OutlineTag` | hand-drawn capsules | status or priority chip; count badge; outlined tag. Four recipes kept apart on purpose (merging would change pixels) |
 | `MenuLabel` | default `Menu` chrome | the label of a menu or read-only value in a panel |
 | `SectionHeader` | bold `Text` plus `Divider()` | the title of a section, with optional count |
@@ -55,6 +58,7 @@ Shadows exist only on floating buttons (`FloatingButtonLabel`).
 | `SettingsSection`, `SettingRow` | `Form`, `LabeledContent`, bare `Toggle` | settings blocks of new windows; toggles become small switches |
 | `PanelSplit` (with `PanelSplitWidth`; `PanelResizeHandle` is its drag handle) | sheets and pop-ups for detail | main content plus a resizable side panel, side by side (not the Workbench's overlay panel) |
 | `panelSurface()`, `panelListStyle()`, `panelTab(isSelected:)` | stock list chrome | side-panel lists and tabs |
+| `PanelAskRow`, `PanelSessionRow` (with `PanelDot` / `PanelDotView`), `PanelFoldButton` (`Views/Shared/PanelRows`) | hand-built list rows and folds | the rows of a panel list, shared by the Workbench sessions panel and the Inbox list: a waiting row (kind symbol, title, meta, next step in its tint, context; its buttons only while selected), a session-style row (dot column, title, details line with a trailing slot) and a "▸ N closed" or "▸ N more threads" fold |
 | `detailBackground()` | a bare or window-coloured tab background | the root of a new tab: it sits on the detail surface |
 | `.popoverSurface()` | custom popover backgrounds | the body of a popover |
 | `FloatingButtonLabel` | one-off shadows | "Jump to latest" style floating buttons |

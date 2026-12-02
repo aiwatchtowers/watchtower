@@ -150,13 +150,22 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "cli zip: checksums.txt does not include the CLI zip"
         return
     fi
-    # Made after the app zip's notarization, before the checksums.
+    # Made after the notarization (the DMG, which carries the app and its CLI),
+    # before the checksums.
     local zip_line notary_line sum_line
     zip_line=$(grep -n '# BEGIN cli-zip' "$BUILD_APP" | cut -d: -f1)
-    notary_line=$(grep -n 'xcrun notarytool submit "\$ZIP_NAME"' "$BUILD_APP" | cut -d: -f1)
+    notary_line=$(grep -n 'xcrun notarytool submit "\$DMG_PATH"' "$BUILD_APP" | cut -d: -f1)
     sum_line=$(grep -n '^shasum -a 256' "$BUILD_APP" | cut -d: -f1)
     if [ "$zip_line" -le "$notary_line" ] || [ "$zip_line" -ge "$sum_line" ]; then
         note_fail "cli zip: block at line $zip_line is not between the notarization ($notary_line) and the checksums ($sum_line)"
+        return
+    fi
+    # The app ZIP (auto-update) is made from the stapled app.
+    local staple_line appzip_line
+    staple_line=$(grep -n 'xcrun stapler staple "\$APP_BUNDLE"' "$BUILD_APP" | cut -d: -f1)
+    appzip_line=$(grep -n 'ditto -c -k --keepParent "\$APP_NAME.app" "\$ZIP_NAME"' "$BUILD_APP" | cut -d: -f1)
+    if [ -z "$staple_line" ] || [ -z "$appzip_line" ] || [ "$appzip_line" -le "$staple_line" ]; then
+        note_fail "app zip: made at line '$appzip_line', not after the app is stapled (line '$staple_line')"
         return
     fi
     echo "ok: test_cli_zip_only_on_the_signed_branch"

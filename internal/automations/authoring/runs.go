@@ -46,7 +46,7 @@ func NewListAutomationRuns(d Deps) *tools.Tool {
 			"times, tokens and error. Open one with get_automation_run. " + runDataNote,
 		InputSchema: schema,
 		Access:      tools.AccessRead,
-		Surfaces:    []string{"main", tools.AutomationEditorSurface},
+		Surfaces:    []string{"main", tools.AutomationEditorSurface, tools.SurfaceInboxTuning},
 		Execute: func(_ context.Context, database *db.DB, call tools.Call) (any, error) {
 			return listAutomationRuns(runsDB(d, database), call)
 		},

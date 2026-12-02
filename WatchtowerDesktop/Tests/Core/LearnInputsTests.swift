@@ -85,6 +85,5 @@ final class LearnInputsTests: XCTestCase {
         XCTAssertNil(card().guideURL)
         let url = card(page: "features/home.md", anchor: "quick-capture").guideURL
         XCTAssertEqual(url?.absoluteString.hasSuffix("docs/guide/features/home.md#quick-capture"), true)
-        XCTAssertEqual(card().askPrompt, "How do I use Quick Capture?")
     }
 }

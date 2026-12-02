@@ -106,16 +106,17 @@ package enum EmptyStateCopyTable {
             icon: "calendar.day.timeline.left", title: "No day plan yet",
             landsHere: "Your day in time blocks, from the calendar, targets and the briefing. Once a day at or after {hour}.",
             feature: .dayPlan, primaryAction: .openBuiltin(id: "morning-brief", label: "Change the hour")),
-        // The Inbox's root folder (inbox builder B).
+        // The Inbox's root folder (inbox builder B); the button is the list
+        // header's "+" (New Automation, Inbox redesign).
         "inbox": EmptyStateCopy(
             icon: "tray", title: "Your Inbox is empty",
             landsHere: "Automations put what they make here.",
-            feature: .inbox, primaryAction: .tabAction(label: "New Artifact…")),
+            feature: .inbox, primaryAction: .tabAction(label: "New Automation…")),
         // An owner folder of the Inbox menu; `{folder}` is its title.
         "inboxFolder": EmptyStateCopy(
             icon: "folder", title: "Nothing in {folder} yet",
             landsHere: "Move an automation here from its ⋯ menu, or make a new one.",
-            feature: nil, primaryAction: .tabAction(label: "New Artifact…")),
+            feature: nil, primaryAction: .tabAction(label: "New Automation…")),
         // Needs approval: the title says it all.
         "inboxApprovals": EmptyStateCopy(
             icon: "checkmark.circle", title: "Nothing waits for your approval", landsHere: "",

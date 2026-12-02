@@ -36,6 +36,13 @@ public struct ArtifactView: View {
 /// none; the plain-text body with one line saying why for a newer version
 /// or a layout that can't be read. The card's own buttons follow.
 public struct ArtifactCardBody: View {
+    /// The card-level action drawn prominent: the first `primary` one among
+    /// the card's own actions (never a block's). `ArtifactActionsView` draws
+    /// it and the Inbox's ⌘↩ presses it, by this one rule.
+    public static func prominentIndex(_ cardActions: [ArtifactAction]) -> Int? {
+        cardActions.firstIndex(where: \.primary)
+    }
+
     let result: ArtifactDecodeResult
     /// The stored `body`: the markdown of a card without blocks, else Go's plain text.
     let text: String
@@ -400,7 +407,7 @@ struct ArtifactActionsView: View {
     let cardLevel: Bool
 
     var body: some View {
-        let prominent = cardLevel ? actions.firstIndex(where: \.primary) : nil
+        let prominent = cardLevel ? ArtifactCardBody.prominentIndex(actions) : nil
         HStack(spacing: Spacing.regular) {
             ForEach(Array(actions.enumerated()), id: \.offset) { offset, action in
                 ArtifactActionButton(action: action, index: firstIndex + offset, mode: mode,
