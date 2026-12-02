@@ -813,8 +813,12 @@ package final class AutomationEditorCenter {
     /// asks the owner to review again.
     /// Returns whether the confirm landed (its turn-on may still have failed).
     @discardableResult
-    package func confirmForeign(_ id: Int64, shownHash: String, enable: Bool = false,
-                                disable: Bool = false) async -> Bool {
+    package func confirmForeign(
+        _ id: Int64,
+        shownHash: String,
+        enable: Bool = false,
+        disable: Bool = false
+    ) async -> Bool {
         guard confirmations[id] != .confirming else { return false }
         confirmations[id] = .confirming
         return await performConfirm(id, shownHash: shownHash, enable: enable, disable: disable)
