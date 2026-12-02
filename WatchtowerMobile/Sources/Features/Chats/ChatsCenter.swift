@@ -70,6 +70,8 @@ struct ChatsSnapshot: Equatable {
     var feeds: [Int64: ChatFeedEntry] = [:]
     /// `chat_page` records by conversation, then by the message they come before.
     var pages: [Int64: [Int64: ChatPageEntry]] = [:]
+    /// `tune_feed` records by conversation: the watched Inbox Tune chats.
+    var tuneFeeds: [Int64: TuneFeed] = [:]
     /// The chat actions the hub refused, by action id.
     var failures: [String: ChatActionFailure] = [:]
     /// The chat actions still waiting in the outbox (no final echo yet), by action id.
@@ -88,9 +90,11 @@ struct ChatsSnapshot: Equatable {
             let decoded = try store.payloads(of: .chatSearch, from: db).compactMap { try? ChatSearch.decode(payload: $0) }
             return Dictionary(decoded.map { ($0.query, $0) }) { _, newer in newer }
         }
-        let seqs = try store.recordSeqs(of: .chatFeed, from: db).merging(try store.recordSeqs(of: .chatPage, from: db)) { $1 }
+        let seqs = try store.recordSeqs(of: .chatFeed, from: db)
+            .merging(try store.recordSeqs(of: .chatPage, from: db)) { $1 }
+            .merging(try store.recordSeqs(of: .tuneFeed, from: db)) { $1 }
         try records.refresh(seqs) { name in try store.payload(forRecordName: name, from: db) }
-        (snapshot.feeds, snapshot.pages) = records.decoded()
+        (snapshot.feeds, snapshot.pages, snapshot.tuneFeeds) = records.decoded()
         let pending = try store.pendingActions(from: db)
         snapshot.refusal = Self.refusal(in: pending)
         snapshot.failures = Self.failures(in: pending)
@@ -123,6 +127,7 @@ final class ChatRecordCache: @unchecked Sendable {
     private enum Entry {
         case feed(Int64, ChatFeedEntry)
         case page(Int64, Int64, ChatPageEntry)
+        case tune(Int64, TuneFeed)
         case undecodable
     }
 
@@ -165,22 +170,24 @@ final class ChatRecordCache: @unchecked Sendable {
         }
     }
 
-    func decoded() -> (feeds: [Int64: ChatFeedEntry], pages: [Int64: [Int64: ChatPageEntry]]) {
+    func decoded() -> (feeds: [Int64: ChatFeedEntry], pages: [Int64: [Int64: ChatPageEntry]], tunes: [Int64: TuneFeed]) {
         lock.withLock {
             var feeds: [Int64: ChatFeedEntry] = [:]
             var pages: [Int64: [Int64: ChatPageEntry]] = [:]
+            var tunes: [Int64: TuneFeed] = [:]
             for (_, value) in entries {
                 switch value.entry {
                 case let .feed(id, entry): feeds[id] = entry
                 case let .page(id, before, entry): pages[id, default: [:]][before] = entry
+                case let .tune(id, tune): tunes[id] = tune
                 case .undecodable: break
                 }
             }
-            return (feeds, pages)
+            return (feeds, pages, tunes)
         }
     }
 
-    /// `chat_feed-<conversation>` and `chat_page-<conversation>-<before>`.
+    /// `chat_feed-<conversation>`, `chat_page-<conversation>-<before>` and `tune_feed-<conversation>`.
     private static func decode(name: String, data: Data) -> Entry {
         let parts = name.split(separator: "-").dropFirst().compactMap { Int64($0) }
         if name.hasPrefix(SliceKind.chatFeed.rawValue + "-"), parts.count == 1, let feed = try? ChatFeed.decode(payload: data) {
@@ -188,6 +195,9 @@ final class ChatRecordCache: @unchecked Sendable {
         }
         if name.hasPrefix(SliceKind.chatPage.rawValue + "-"), parts.count == 2, let page = try? ChatPage.decode(payload: data) {
             return .page(parts[0], parts[1], ChatPageEntry(page: page, payload: data))
+        }
+        if name.hasPrefix(SliceKind.tuneFeed.rawValue + "-"), parts.count == 1, let tune = try? TuneFeed.decode(payload: data) {
+            return .tune(parts[0], tune)
         }
         return .undecodable
     }
@@ -202,7 +212,9 @@ final class ChatRecordCache: @unchecked Sendable {
 final class ChatsCenter {
     nonisolated static let chatKinds: Set<ActionKind> = [
         .chatNew, .chatTurn, .chatCancel, .chatFeedRequest, .chatPage, .chatSearch, .chatRead, .chatBranchSelect,
-        .chatManage, .chatActionAnswer, .chatEntitySearch, .chatSkillsList
+        .chatManage, .chatActionAnswer, .chatEntitySearch, .chatSkillsList,
+        // The Inbox Tune kinds go through the same sender, echoes and refusals (`TuneChatClient`).
+        .tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest
     ]
 
     private(set) var snapshot = ChatsSnapshot()
@@ -223,6 +235,8 @@ final class ChatsCenter {
     /// The replica the observation reads (`start`); the client reads a record from it before the first snapshot.
     @ObservationIgnored private var replica: ReplicaStore?
     @ObservationIgnored private var relayClient: RelayChatClient?
+    /// The open Tune sheets' clients (held weakly), told of every snapshot.
+    @ObservationIgnored private var tuneClients: [WeakTuneClient] = []
     @ObservationIgnored private var chatList: ChatListModel?
     /// The open screens' routing pills (held weakly), so every list update reaches their catalog.
     @ObservationIgnored private var routings: [WeakRouting] = []
@@ -265,6 +279,17 @@ final class ChatsCenter {
         let client = RelayChatClient(center: self, sender: sending, replica: replica, offline: copy, sleep: sleep)
         relayClient = client
         return client
+    }
+
+    /// The models of one Inbox Tune sheet: its client over the Tune kinds for `folderID`, sent from `deviceID` (this
+    /// phone, so Stop shows only for its own turn), and the conversation and composer on it. The conversation is
+    /// the newest Tune chat, which the sheet asks for with `prepareConversation` (`tune_start`, `new` false).
+    func tune(folderID: Int64, deviceID: String?) -> (TuneChatClient, ChatConversationModel, ChatComposerModel) {
+        let client = TuneChatClient(center: self, folderID: folderID, deviceID: deviceID, sleep: sleep)
+        tuneClients.removeAll { $0.client == nil }
+        tuneClients.append(WeakTuneClient(client: client))
+        let conversation = ChatConversationModel(client: client, conversationID: nil, clock: SleepClock(sleep: sleep))
+        return (client, conversation, ChatComposerModel(conversation: conversation))
     }
 
     /// The Chats list's model, kept with the hub so a delete waiting for its Undo survives the tab switch.
@@ -409,6 +434,8 @@ final class ChatsCenter {
         prefetch.feedsArrived(Set(value.feeds.filter { previous.feeds[$0.key] != $0.value }.keys))
         stepPrefetch()
         relayClient?.snapshotChanged()
+        tuneClients.removeAll { $0.client == nil }
+        tuneClients.forEach { $0.client?.snapshotChanged() }
     }
 
     /// An applied echo of any chat action (the session's one applied observer).
@@ -489,6 +516,11 @@ private struct SleepClock: ChatUIClock {
     func sleep(for duration: Duration) async throws {
         try await sleep(duration)
     }
+}
+
+/// An open Tune sheet's client, held weakly by the center.
+private struct WeakTuneClient {
+    weak var client: TuneChatClient?
 }
 
 /// A conversation screen's routing pill, held weakly by the center.

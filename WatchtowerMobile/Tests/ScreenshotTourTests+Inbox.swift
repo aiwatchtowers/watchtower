@@ -1,5 +1,8 @@
+import ChatWire
 import SwiftUI
 import WatchtowerInterface
+import WatchtowerKit
+import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -34,7 +37,8 @@ enum InboxTourFrames {
         ("R5 List swipes — Reply, Later", "inbox-list-swiped"),
         ("R5 List presses — going, refused", "inbox-list-pressed"),
         ("R5 Brief History", "inbox-brief-history"),
-        ("R5 Past brief day", "inbox-brief-day")
+        ("R5 Past brief day", "inbox-brief-day"),
+        ("C1 Tune sheet", "inbox-tune-sheet")
     ]
 }
 
@@ -187,6 +191,8 @@ extension ScreenshotTourTests {
         case "inbox-brief-history":
             frame.path = [.card(Seed.brief)]
             frame.shot.scrollsToHistory = true
+        case "inbox-tune-sheet":
+            frame.alone = AnyView(tuneSheet(inbox: center, inputs: frame.shot.inputs))
         case "inbox-brief-day":
             let day = Seed.briefHistory(now: now)[0].date
             frame.path = [.card(Seed.brief), .briefDay(day)]
@@ -194,5 +200,55 @@ extension ScreenshotTourTests {
             break
         }
         return frame
+    }
+}
+
+extension ScreenshotTourTests {
+    /// The Tune sheet over a tour center: a remembered rule, a reply that proposed a route, its Needs approval card
+    /// and a proposal the Mac already decided.
+    @MainActor
+    static func tuneSheet(inbox: InboxCenter, inputs: InboxInputs) -> InboxTuneSheet {
+        let chats = ChatsCenter(sender: ChatSender { _, _ in "tour" })
+        let at = inputs.now
+        let remember = ChatPart(
+            kind: ChatPartKind.rememberMark, payload: .object(["rule": .string("keep replies short"), "outcome": .string("added")]),
+            fallback: ChatPartFallback(text: "Remembered for all chats: keep replies short")
+        )
+        let owner = "remember: keep replies short. Why is the release thread in Needs reply?"
+        let messages = [
+            ChatFeed.Message(id: 1, role: "user", text: owner, createdAt: at.addingTimeInterval(-120), parts: [
+                ChatPart(kind: ChatPartKind.text, payload: .object(["text": .string(owner)]), fallback: ChatPartFallback(text: owner)),
+                remember
+            ]),
+            ChatFeed.Message(id: 2, role: "assistant", text: "It mentions you twice. I proposed a rule that files bot posts there under Release.",
+                             createdAt: at.addingTimeInterval(-90))
+        ]
+        let tune = TuneFeed(
+            feed: ChatFeed(conversation: .init(id: 3, title: "Tune"), messages: messages), running: false, stoppable: false,
+            turnID: nil, startedBy: nil,
+            proposals: [
+                TuneFeed.Proposal(actionID: 90, tool: "propose_inbox_route", status: "applied", messageID: 2),
+                TuneFeed.Proposal(actionID: 101, tool: "propose_inbox_route", status: "pending", messageID: 2)
+            ],
+            notice: nil, more: false
+        )
+        var snapshot = ChatsSnapshot()
+        snapshot.tuneFeeds[3] = tune
+        chats.apply(snapshot)
+        let gate = ChatsGateInputs(
+            heartbeat: HeartbeatPayload(
+                updatedAt: at, appVersion: "1.0", hubID: "hub", macName: DemoSeed.macName, flavor: .default, lastPublishAt: nil,
+                lastRelayAt: nil, relayBacklog: 0, accounts: [], enabledAt: at, ownerUser: "", sharing: .none, hubKind: nil,
+                capabilities: HeartbeatCapabilities(chat: "on", inboxTune: "on")
+            ),
+            route: .hostedRelay(macDeviceID: "mac"),
+            grant: DeviceGrant(deviceID: "phone", hubID: "hub", name: "iPhone", scope: .private, linked: true, typingAllowed: false,
+                               startSessionsAllowed: false, chatAllowed: true),
+            refusal: nil, list: nil, mac: .online
+        )
+        return InboxTuneSheet(
+            folderID: DemoSeed.Inbox.rootID, chats: chats, inbox: inbox, deviceID: "phone",
+            shot: InboxTuneShot(gate: gate, inbox: inputs, conversationID: 3)
+        )
     }
 }

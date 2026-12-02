@@ -139,9 +139,9 @@ final class DemoTourTests: XCTestCase {
             "inbox-card-menu", "inbox-card-unsupported", "inbox-legacy-brief", "inbox-legacy-tracks", "inbox-legacy-ideas",
             "inbox-loading", "inbox-empty", "inbox-empty-folder", "inbox-mac-away", "inbox-too-old", "inbox-policy",
             "inbox-didnt-confirm", "inbox-older-cards", "inbox-list-swiped", "inbox-list-pressed", "inbox-brief-history",
-            "inbox-brief-day"
+            "inbox-brief-day", "inbox-tune-sheet"
         ])
-        XCTAssertEqual(Set(InboxTourFrames.all.map(\.slug)).count, 27, "one shot per frame")
+        XCTAssertEqual(Set(InboxTourFrames.all.map(\.slug)).count, 28, "one shot per frame")
         // Each frame builds its own screen: a path, a state or a view of its own.
         let now = Date()
         for (_, slug) in InboxTourFrames.all where slug != "inbox-root" {

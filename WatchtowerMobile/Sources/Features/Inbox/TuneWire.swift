@@ -105,6 +105,34 @@ struct TuneFeed: SliceMirror {
     /// Older messages were cut to fit the record.
     let more: Bool
 
+    init(
+        feed: ChatFeed,
+        running: Bool,
+        stoppable: Bool,
+        turnID: String?,
+        startedBy: String?,
+        proposals: [Proposal],
+        notice: String?,
+        more: Bool
+    ) {
+        self.feed = feed
+        self.running = running
+        self.stoppable = stoppable
+        self.turnID = turnID
+        self.startedBy = startedBy
+        self.proposals = proposals
+        self.notice = notice
+        self.more = more
+    }
+
+    /// The running turn's id when it is the hub's and was sent from `deviceID`: only then does this phone show Stop (the hub
+    /// refuses any other phone's Stop with `not_permitted`).
+    func ownTurnID(deviceID: String?) -> String? {
+        guard stoppable, let turnID, !turnID.isEmpty, let deviceID, let startedBy,
+              startedBy.caseInsensitiveCompare(deviceID) == .orderedSame else { return nil }
+        return turnID
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         feed = try c.decode(ChatFeed.self, forKey: .feed)

@@ -66,6 +66,13 @@ public struct ChatPartRegistry {
         table[part.kind]?.render(part, context) ?? AnyView(FallbackPartView(fallback: part.fallback, actions: context.actions))
     }
 
+    /// The line a `remember_mark` part shows (the main chat's mark, or a Tune turn's recorded outcome); nil for any
+    /// other part or an unreadable payload. The phone's Tune sheet tests read it.
+    public static func rememberLine(_ part: ChatPart) -> String? {
+        guard part.kind == ChatPartKind.rememberMark, let payload = try? part.decodePayload(ChatRememberPayload.self) else { return nil }
+        return RememberMarkPartView.line(payload, fallback: part.fallback.text)
+    }
+
     /// The view type `view(for:context:)` draws for `part` (tests).
     public static func viewType(for part: ChatPart, context: ChatPartContext) -> Any.Type {
         guard let entry = table[part.kind], entry.render(part, context) != nil else { return FallbackPartView.self }
