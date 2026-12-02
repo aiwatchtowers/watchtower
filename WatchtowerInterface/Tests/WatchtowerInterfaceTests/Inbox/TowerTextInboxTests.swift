@@ -62,6 +62,7 @@ final class TowerTextInboxTests: XCTestCase {
         XCTAssertEqual(TowerText.approveOrReject, "Approve or reject")
         XCTAssertEqual(TowerText.replyStep, "Reply")
         XCTAssertEqual(TowerText.reviewTheEdit, "Review the edit")
+        XCTAssertEqual(TowerText.reviewStep, "Review")
         XCTAssertEqual(TowerText.approveNotNowOrReject, "Approve, not now or reject")
         XCTAssertEqual(TowerText.openStep, "Open")
         XCTAssertEqual(TowerText.moreWaitingNotShown, "More waiting items not shown — open on the Mac")

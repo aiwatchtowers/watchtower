@@ -191,6 +191,8 @@ public extension TowerText {
     static let approveOrReject = "Approve or reject"
     static let replyStep = "Reply"
     static let reviewTheEdit = "Review the edit"
+    /// A pending save_automation: its row opens the draft (Open Draft), never decides it.
+    static let reviewStep = "Review"
     /// An idea awaiting a verdict (a note has no Not now).
     static let approveNotNowOrReject = "Approve, not now or reject"
     /// A waiting row with no step of its own: open it to act.
