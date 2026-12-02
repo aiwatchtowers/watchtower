@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -156,6 +157,132 @@ func (r *repo) ownCheckout(ctx context.Context, p paths, path string) bool {
 	return sameFile(back, filepath.Join(path, ".git"))
 }
 
+// CheckSpareCheckout reports whether the workbench's spare in o.Folder's
+// repository may still be installed into at folder, the session folder the
+// build or SpareReusable derived: listed, unlocked, owned and built on
+// wt/spare-<id> and a checkout of its own (SpareUnmarked's test), its .git
+// naming its registered admin dir (gitFileNames), and folder the spare or a
+// real folder in it (realFolderIn: no symlinked component). The prep asks
+// it under the folder lock right before its installer writes.
+func CheckSpareCheckout(ctx context.Context, o Options, workbenchID int64, folder string) error {
+	r, p, err := openPaths(ctx, o)
+	if err != nil {
+		return err
+	}
+	e, err := r.spareEntry(ctx, p.topLevel, workbenchID)
+	if err != nil {
+		return err
+	}
+	if !e.found || e.locked || e.prunable || !spareBuiltOwned(p, e, workbenchID) || !r.ownCheckout(ctx, p, e.path) {
+		return fmt.Errorf("%s is no longer the spare's checkout", e.path)
+	}
+	admin, err := adminDirOf(p, e.path)
+	if err != nil {
+		return err
+	}
+	if err := gitFileNames(e.path, admin); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(e.path, folder)
+	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+		return fmt.Errorf("%s is not inside the spare %s", folder, e.path)
+	}
+	if rel != "." && !realFolderIn(e.path, filepath.ToSlash(rel)) {
+		return fmt.Errorf("%s is not a real folder in the spare", folder)
+	}
+	return nil
+}
+
+// CheckoutTop is the top level of the checkout holding folder; inside is
+// false (with no error) for a folder in no repository. Any other failure to
+// tell is the error.
+func CheckoutTop(ctx context.Context, folder string) (top string, inside bool, err error) {
+	if inside, err = insideRepository(folder); err != nil || !inside {
+		return "", false, err
+	}
+	_, p, err := openPaths(ctx, Options{Folder: folder})
+	if err != nil {
+		return "", false, err
+	}
+	return p.topLevel, true, nil
+}
+
+// HeldMissingFolder reports whether the checkout holding folder (an
+// existing ancestor of missing, a folder gone from disk) is the one that
+// held missing: missing — compared along folder's symlink-resolved path, as
+// git prints the top level — lies below its top level, and its HEAD tracks
+// a file strictly below it (a literal pathspec; a blob or a submodule at
+// missing itself is no evidence). top is that checkout's top level, "" for
+// a folder in no repository (held false, no error).
+func HeldMissingFolder(ctx context.Context, folder, missing string) (top string, held bool, err error) {
+	top, inside, err := CheckoutTop(ctx, folder)
+	if err != nil || !inside {
+		return "", false, err
+	}
+	resolved, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return top, false, err
+	}
+	tail, err := filepath.Rel(folder, missing)
+	if err != nil || !filepath.IsLocal(tail) {
+		return top, false, nil // missing is not below folder: not this checkout's
+	}
+	rel, err := filepath.Rel(top, filepath.Join(resolved, tail))
+	if err != nil || !filepath.IsLocal(rel) {
+		return top, false, nil // not below the top: not this checkout's
+	}
+	r, err := open(Options{Folder: top})
+	if err != nil {
+		return top, false, err
+	}
+	slash := filepath.ToSlash(rel)
+	out, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "-r", "-z", "HEAD", "--", slash)
+	if err != nil {
+		return top, false, err
+	}
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		meta, name, ok := strings.Cut(entry, "\t")
+		if f := strings.Fields(meta); ok && len(f) == 3 && f[1] == "blob" && strings.HasPrefix(name, slash+"/") {
+			return top, true, nil
+		}
+	}
+	return top, false, nil
+}
+
+// gitFileLimit bounds the read of a worktree's .git file (one gitdir line).
+const gitFileLimit = 4096
+
+// gitFileNames: the .git entry in the folder path is a regular file whose
+// "gitdir:" line names admin (os.SameFile) — the folder is still the
+// checkout registered there, not another one put in its place.
+func gitFileNames(path, admin string) error {
+	name := filepath.Join(path, ".git")
+	info, err := os.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("%s is no longer the spare's checkout: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is no longer the spare's checkout: its .git is not a file", path)
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return fmt.Errorf("%s is no longer the spare's checkout: %w", path, err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, gitFileLimit))
+	if err != nil {
+		return fmt.Errorf("%s is no longer the spare's checkout: %w", path, err)
+	}
+	dir, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir: ")
+	if ok && !filepath.IsAbs(dir) { // worktree.useRelativePaths
+		dir = filepath.Join(path, dir)
+	}
+	if !ok || !sameFile(dir, admin) {
+		return fmt.Errorf("%s is no longer the spare's checkout: its .git names another git dir", path)
+	}
+	return nil
+}
+
 // sameFile: a and b name the same file (os.SameFile); false when either
 // cannot be read.
 func sameFile(a, b string) bool {
@@ -213,7 +340,7 @@ func (r *repo) deleteIfReachable(ctx context.Context, b string) error {
 		return err
 	}
 	if slices.Contains(strings.Split(string(list), "\n"), "branch "+ref) {
-		return fmt.Errorf("the branch %s is checked out in a worktree, kept", b)
+		return keep(fmt.Errorf("the branch %s is checked out in a worktree, kept", b))
 	}
 	out, err := r.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
@@ -239,11 +366,11 @@ func (r *repo) deleteIfReachable(ctx context.Context, b string) error {
 		}
 	}
 	if !reachable {
-		return fmt.Errorf("the branch %s holds commits found nowhere else, kept", b)
+		return keep(fmt.Errorf("the branch %s holds commits found nowhere else, kept", b))
 	}
 	// --no-deref: a symbolic ref left at the name goes, never its target.
 	if _, err := r.git(ctx, "update-ref", "--no-deref", "-d", ref, tip); err != nil {
-		return fmt.Errorf("the branch %s is kept: %s", b, gitError(err))
+		return keep(fmt.Errorf("the branch %s is kept: %s", b, gitError(err)))
 	}
 	// Its config section (upstream, description) goes with it; none is fine.
 	if _, err := r.git(ctx, "config", "--remove-section", "branch."+b); err != nil && !strings.Contains(gitError(err), "no such section") {
@@ -275,6 +402,43 @@ func BuildSpare(ctx context.Context, o Options, workbenchID int64, held []string
 	return b.Populate(ctx)
 }
 
+// openForSpare is openForWorktree without its full-tree `git status`: a
+// build needs the repository's paths, the folder's HEAD (Base; none is
+// RefusedUnborn) and its prefix, and its caller (the prep) has read the
+// home folder's status already — one full scan per build. BaseBranch and
+// BaseDirty stay empty: nobody reads them off a spare's build.
+func openForSpare(ctx context.Context, o Options) (res WorktreeResult, r *repo, p paths, prefix string, ok bool) {
+	res = WorktreeResult{Included: []string{}, IncludeWarnings: []string{}}
+	r, p, available, _, err := probe(ctx, o)
+	switch {
+	case r == nil && !available:
+		res.Refused = RefusedGitUnavailable
+		return res, nil, p, "", false
+	case r == nil:
+		res.Refused = RefusedNotGit
+		return res, nil, p, "", false
+	case err != nil:
+		res.Refused, res.Error = RefusedGitFailed, gitError(err)
+		return res, nil, p, "", false
+	}
+	base, code, err := r.run(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	switch {
+	case code == 1:
+		res.Refused = RefusedUnborn
+		return res, nil, p, "", false
+	case err != nil:
+		res.Refused, res.Error = RefusedGitFailed, gitError(err)
+		return res, nil, p, "", false
+	}
+	pre, err := r.git(ctx, "rev-parse", "--show-prefix")
+	if err != nil {
+		res.Refused, res.Error = RefusedGitFailed, gitError(err)
+		return res, nil, p, "", false
+	}
+	res.Base = strings.TrimSpace(string(base))
+	return res, r, p, showPrefix(pre), true
+}
+
 // SpareBuild is a spare RegisterSpare registered; Populate writes its
 // files.
 type SpareBuild struct {
@@ -285,8 +449,9 @@ type SpareBuild struct {
 	res         WorktreeResult
 }
 
-// RegisterSpare is the first, short step of a build, all of it under the
-// repository's worktree lock: CreateWorktree's exclude lines, then — once
+// RegisterSpare is the first, short step of a build (the repository opened
+// by openForSpare, no full-tree status), all of it under the repository's
+// worktree lock: CreateWorktree's exclude lines, then — once
 // <top>/.claude and <top>/.claude/worktrees are real folders (made through
 // os.Root when missing; a symlink or file there refuses the build) — a
 // leftover wt/spare-<id> with no spare listed is deleted when
@@ -298,7 +463,7 @@ type SpareBuild struct {
 // spare. No file of the tree is written here (Populate).
 func RegisterSpare(ctx context.Context, o Options, workbenchID int64, held []string) (*SpareBuild, WorktreeResult, error) {
 	ctx = withSpareWork(ctx)
-	res, r, p, prefix, ok := openForWorktree(ctx, o)
+	res, r, p, prefix, ok := openForSpare(ctx, o)
 	if !ok {
 		return nil, res, fmt.Errorf("building the spare: refused %s %s", res.Refused, res.Error)
 	}
@@ -363,7 +528,8 @@ func RegisterSpare(ctx context.Context, o Options, workbenchID int64, held []str
 // read-tree -m -u HEAD` in the spare (no filter driver of the
 // repository's, no hook: withSpareWork; never `reset --hard`) writes its
 // files, then CreateWorktree's include copies and cwd (finishWorktree), and
-// last the marker turns "built". A failure leaves the marker "building" for
+// last the marker turns "built" — each write only while the spare folder's
+// .git still names its admin dir (gitFileNames). A failure leaves the marker "building" for
 // the next prep's repair. It does not mark the spare ready (SpareCleanHead
 // and LockSpareAt do). A refusal or a failed step is an error; a warning is
 // not.
@@ -385,11 +551,22 @@ func (b *SpareBuild) Populate(ctx context.Context) (WorktreeResult, error) {
 	if info, err := os.Lstat(res.Path); err != nil || !info.IsDir() {
 		return res, fmt.Errorf("building the spare: %s is not a folder", res.Path)
 	}
+	// The folder at the spare's path must still be the spare's own checkout
+	// (its .git file names this admin dir): a folder put in its place gets
+	// no file written into it. A refusal leaves the marker "building" for
+	// the repair, which leaves a tree that is not its own checkout in place.
+	if err := gitFileNames(res.Path, admin); err != nil {
+		return res, fmt.Errorf("building the spare: %w", err)
+	}
 	if _, err := b.r.in(res.Path).git(ctx, "--git-dir="+admin, "--work-tree="+res.Path, "read-tree", "-m", "-u", "HEAD"); err != nil {
 		res.Error = gitError(err)
 		return res, fmt.Errorf("building the spare: writing its files: %s", res.Error)
 	}
 	b.r.finishWorktree(ctx, b.p, &res, b.prefix, false)
+	// Again before the folder is marked built and handed to the installer.
+	if err := gitFileNames(res.Path, admin); err != nil {
+		return res, fmt.Errorf("building the spare: %w", err)
+	}
 	// Into the same admin dir the files were written for.
 	if err := writeSpareMarker(admin, b.workbenchID); err != nil {
 		return res, fmt.Errorf("building the spare: marking it built: %w", err)
@@ -497,9 +674,21 @@ func repairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 		}
 	}
 	var errs []error
-	if opt.OwnedBranchOnly && !owned && !r.branchRecorded(ctx, workbenchID) {
-		if _, code, _ := r.run(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branches[0]); code == 0 {
+	// Only the workbench's own spare seen on wt/spare-<id> vouches for that
+	// branch: an owned tree on a session branch (a claim that failed before
+	// its move) says nothing about who made wt/spare-<id>.
+	onSpareBranch := owned && e.branch == branches[0]
+	if opt.OwnedBranchOnly && !onSpareBranch && !r.branchRecorded(ctx, workbenchID) {
+		// Exit 1 is the one "absent"; any other failure is not taken for it.
+		switch _, code, err := r.run(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branches[0]); code {
+		case 0:
 			errs = append(errs, fmt.Errorf("%w: %s", ErrSpareBranchNotOurs, branches[0]))
+		case 1:
+		default:
+			if err == nil {
+				err = fmt.Errorf("git show-ref exited %d", code)
+			}
+			errs = append(errs, fmt.Errorf("reading the branch %s failed, left in place: %s", branches[0], gitError(err)))
 		}
 		branches = branches[1:]
 	}
@@ -527,7 +716,7 @@ var ErrSpareForeign = errors.New("the worktree at the spare's path is not Watcht
 func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, m spareMarker, workbenchID int64, prefix string) error {
 	if e.locked {
 		if e.reason != SpareReadyReason(workbenchID) && e.reason != gitInitializingLock {
-			return fmt.Errorf("the spare %s is locked by someone else (%q), left in place", e.path, e.reason)
+			return keep(fmt.Errorf("the spare %s is locked by someone else (%q), left in place", e.path, e.reason))
 		}
 		if _, err := r.git(ctx, "worktree", "unlock", e.path); err != nil {
 			return err
@@ -539,7 +728,7 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, m spareMa
 		return dropAdminEntry(p, e.path)
 	}
 	if !r.ownCheckout(ctx, p, e.path) {
-		return fmt.Errorf("the spare %s is not a checkout of its own (its .git is gone), left in place", e.path)
+		return keep(fmt.Errorf("the spare %s is not a checkout of its own (its .git is gone), left in place", e.path))
 	}
 	if m.building {
 		// Only the build wrote here and it never finished (a prep killed
@@ -713,6 +902,35 @@ type SpareRemoval struct {
 	Kept string
 	// Notes are plain sentences for the owner about what stayed and why.
 	Notes []string
+	// Err is set when something failed rather than was kept on purpose (a
+	// git removal that failed, an outcome that could not be verified); a
+	// spare or branch kept for its work, a hold or its owner is no Err.
+	Err error
+}
+
+// keptError marks a refusal that keeps something on purpose (work in it,
+// someone else's lock, a branch whose commits are found nowhere else): an
+// outcome, not a failure. Its text is the wrapped error's.
+type keptError struct{ error }
+
+func (k keptError) Unwrap() error { return k.error }
+
+func keep(err error) error { return keptError{err} }
+
+// keptOnly: every error joined in err is a kept outcome (keptError or one
+// of the sentinels that leave something in place).
+func keptOnly(err error) bool {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range j.Unwrap() {
+			if e != nil && !keptOnly(e) {
+				return false
+			}
+		}
+		return true
+	}
+	var k keptError
+	return errors.As(err, &k) || errors.Is(err, ErrSpareDirty) || errors.Is(err, ErrSpareHeld) ||
+		errors.Is(err, ErrSpareForeign) || errors.Is(err, ErrSpareBranchNotOurs) || errors.Is(err, ErrSpareBuilding)
 }
 
 // DeleteSpare removes the workbench's own spare for a workbench delete
@@ -735,6 +953,7 @@ func RetireSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	inside, werr := insideRepository(o.Folder)
 	if werr != nil {
 		out.Notes = append(out.Notes, "The workbench's spare worktree could not be checked: "+werr.Error()+".")
+		out.Err = werr
 		return out
 	}
 	if !inside {
@@ -746,6 +965,7 @@ func RetireSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 		return out
 	case errors.Is(err, gitbin.ErrUnavailable):
 		out.Notes = append(out.Notes, "The workbench's spare worktree could not be checked: git is not available.")
+		out.Err = err
 		return out
 	}
 	verified := false
@@ -763,6 +983,9 @@ func RetireSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 				}
 			}
 		}
+	}
+	if !verified || !keptOnly(err) {
+		out.Err = err
 	}
 	switch {
 	case errors.Is(err, ErrSpareForeign):
