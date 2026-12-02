@@ -65,6 +65,7 @@ var prNumberRE = regexp.MustCompile(`^PR #(\d+) into (\S+)$`)
 type driveMemo struct {
 	looked time.Time // the last look that read GitHub and wrote nothing
 	fails  int       // GitHub reads that failed in a row
+	def    string    // the repository's default branch as last read ("" = not read yet)
 }
 
 // Drive runs the drive step over every armed target. Failures are logged per
@@ -149,15 +150,18 @@ func TargetLive(ctx context.Context, database *db.DB, live func(ctx context.Cont
 }
 
 // finishTarget runs once every leaf is done or dismissed. A final merge
-// that landed last is journalled at once; anything that reads GitHub runs
-// at most once per driveLookEvery while it writes nothing.
+// that landed last in the default branch is journalled — at once when this
+// process already read that branch; anything that reads GitHub runs at most
+// once per driveLookEvery while it writes nothing. A final merge into any
+// other base never finishes the target.
 func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error {
 	merges, err := t.d.DB.WatchmanTargetMerges(ctx, a.TargetID)
 	if err != nil {
 		return err
 	}
 	last := lastMerge(merges)
-	if last != nil && last.RefKind == "target" && last.RefID == a.TargetID && last.Outcome == OutcomeMerged {
+	finalMerged := last != nil && last.RefKind == "target" && last.RefID == a.TargetID && last.Outcome == OutcomeMerged
+	if finalMerged && landedIn(*last, t.knownDefault(a.TargetID)) {
 		return t.journalFinished(ctx, a, merges, 0)
 	}
 	tg, err := t.d.DB.GetTargetByID(int(a.TargetID))
@@ -179,6 +183,11 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 	def, err := DefaultBranch(ctx, t.d.Run, dir)
 	if err != nil {
 		return t.readFailed(ctx, a, "the default branch", err)
+	}
+	t.noteDefault(a.TargetID, def)
+	if finalMerged && landedIn(*last, def) {
+		t.readOK(a.TargetID)
+		return t.journalFinished(ctx, a, merges, 0)
 	}
 	if branch == "" || branch == def {
 		// No umbrella: done once the last merge landed in the default branch.
@@ -669,6 +678,20 @@ func (t *Twin) noteLook(target int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.driveMemoOf(target).looked = t.d.Clock()
+}
+
+// knownDefault is the default branch this process last read for target's
+// repository ("" = none read yet).
+func (t *Twin) knownDefault(target int64) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.driveMemoOf(target).def
+}
+
+func (t *Twin) noteDefault(target int64, def string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.driveMemoOf(target).def = def
 }
 
 func (t *Twin) forgetLook(target int64) {

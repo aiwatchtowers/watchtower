@@ -73,7 +73,7 @@ func (e *driveEnv) advance(d time.Duration) {
 }
 
 func (e *driveEnv) armTarget(id int64) {
-	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: e.now(), ArmedBy: "cli"}))
 }
 
 func (e *driveEnv) disarmTarget() {
@@ -82,7 +82,7 @@ func (e *driveEnv) disarmTarget() {
 }
 
 func (e *driveEnv) finishSession(id int64) {
-	_, err := e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), id)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(e.now()), id)
 	e.must(err)
 	e.port.mu.Lock()
 	delete(e.port.live, id)
@@ -93,7 +93,7 @@ func (e *driveEnv) finishSession(id int64) {
 func (e *driveEnv) newSession(target int64) int64 {
 	e.t.Helper()
 	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?)`, e.wb, target, db.AgentStateStamp(time.Now()))
+		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?)`, e.wb, target, db.AgentStateStamp(e.now()))
 	e.must(err)
 	id, _ := res.LastInsertId()
 	e.port.mu.Lock()
@@ -352,12 +352,12 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 		id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99})
 		e.must(err)
 		_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, error = ?, decided_at = ? WHERE id = ?`, outcome, errText,
-			time.Now().UTC().Add(time.Minute).Format(time.RFC3339), id)
+			e.now().UTC().Add(time.Minute).Format(time.RFC3339), id)
 		e.must(err)
 		return id
 	}
 	markDone := func(e *driveEnv, id int64) {
-		_, err := e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), id)
+		_, err := e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE id = ?`, e.now().UTC().Format(time.RFC3339), id)
 		e.must(err)
 	}
 	t.Run("parked (its ask answered by the twin)", func(t *testing.T) {
@@ -380,7 +380,7 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 			handover(e, OutcomeAnswered, errText)
 			e.drive()
 			e.wantStarts()
-			later := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			later := e.now().UTC().Add(time.Hour).Format(time.RFC3339)
 			// A failed launch's leftover row (the agent never reported) is no
 			// replacement.
 			res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, created_at, finished_at)
@@ -390,7 +390,7 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 			e.drive()
 			e.wantStarts()
 			// The owner's real session since (it reported, then finished).
-			_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), leftover)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, db.AgentStateStamp(e.now()), leftover)
 			e.must(err)
 			e.drive()
 			e.wantStarts(e.group())
@@ -582,11 +582,11 @@ func TestDrive_UmbrellaReadFailuresParkOnce(t *testing.T) {
 // in the queue when it may resume — a push can have remedied its end, or a
 // Take back (not new commits) superseded it.
 func TestDrive_FinalMergeRequeued(t *testing.T) {
-	later := time.Now().Add(time.Hour)
-	earlier := time.Now().Add(-time.Hour) // before the target was armed
+	later := time.Hour
+	earlier := -time.Hour // before the target was armed
 	for _, c := range []struct {
 		name, outcome, head, park, errText string
-		decided                            time.Time
+		decided                            time.Duration // after the fixture clock's now
 		requeued                           bool
 	}{
 		{"deferred to the end", OutcomeDeferredToEnd, "h1", "", "", later, true},
@@ -604,7 +604,7 @@ func TestDrive_FinalMergeRequeued(t *testing.T) {
 			e.umbrella()
 			e.leaf("only", "done")
 			e.approveUmbrella("h1")
-			id := e.finalDone(c.outcome, c.head, c.park, c.errText, c.decided)
+			id := e.finalDone(c.outcome, c.head, c.park, c.errText, e.now().Add(c.decided))
 			e.drive()
 			it := e.finalItem()
 			require.Equal(t, id, it.ID)
@@ -669,7 +669,7 @@ func TestDrive_KeptFinalLookedAtSparingly(t *testing.T) {
 	e.umbrella()
 	e.leaf("only", "done")
 	e.approveUmbrella("h1")
-	e.finalDone(OutcomeParked, "h1", fixParkPrefix+"CI failed", "", time.Now().Add(-time.Minute))
+	e.finalDone(OutcomeParked, "h1", fixParkPrefix+"CI failed", "", e.now().Add(-time.Minute))
 	e.drive()
 	e.drive()
 	assert.Equal(t, 1, e.gh.called("gh api repos/{owner}/{repo}/git/ref/heads/"))
@@ -702,11 +702,11 @@ func TestDrive_OwnerMergedParkedFinalFinishes(t *testing.T) {
 			_, err = e.db.Exec(`UPDATE targets SET board_column_id = (SELECT id FROM workbench_board_columns WHERE title = ?) WHERE id = ?`, columnComplete, leaf)
 			e.must(err)
 			e.approveUmbrella("h1")
-			id := e.finalDone(OutcomeParked, "h1", park, "", time.Now().Add(time.Hour))
+			id := e.finalDone(OutcomeParked, "h1", park, "", e.now().Add(time.Hour))
 			e.drive()
 			assert.Empty(t, e.finishedEntries(), "still open")
 			pr := openPR("h1")
-			pr.Number, pr.State, pr.MergedAt = 12, "MERGED", time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339)
+			pr.Number, pr.State, pr.MergedAt = 12, "MERGED", e.now().UTC().Add(2*time.Hour).Format(time.RFC3339)
 			e.gh.mu.Lock()
 			e.gh.pr = pr
 			e.gh.noRemote = true
@@ -973,7 +973,7 @@ func TestDrive_VoidedApproval(t *testing.T) {
 			review(e, "session", e.session, "done", OutcomeChanges, 0)
 		}, false, true},
 		{"the final merge it superseded (same head)", func(e *driveEnv, _, _ int64) {
-			e.finalDone(OutcomeSuperseded, "h1", "", "", time.Now().Add(time.Hour))
+			e.finalDone(OutcomeSuperseded, "h1", "", "", e.now().Add(time.Hour))
 		}, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1059,14 +1059,14 @@ func TestDrive_OwnerMergeMustCoverCurrentHead(t *testing.T) {
 			e.leaf("first", "done")
 			late := e.leaf("late", "done")
 			e.approveUmbrella("h1")
-			e.finalDone(OutcomeParked, "h1", reasonNoCI, "", time.Now().Add(-time.Hour))
+			e.finalDone(OutcomeParked, "h1", reasonNoCI, "", e.now().Add(-time.Hour))
 			pr := openPR("h1")
-			pr.Number, pr.State, pr.MergedAt = 12, "MERGED", time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+			pr.Number, pr.State, pr.MergedAt = 12, "MERGED", e.now().UTC().Add(time.Minute).Format(time.RFC3339)
 			e.gh.pr = pr
 			if deleted {
 				e.gh.noRemote = true
 				id := e.mergeDone(late, OutcomeMerged, "task/late into feature/x")
-				_, err := e.db.Exec(`UPDATE watchman_items SET decided_at = ? WHERE id = ?`, time.Now().UTC().Add(time.Hour).Format(time.RFC3339), id)
+				_, err := e.db.Exec(`UPDATE watchman_items SET decided_at = ? WHERE id = ?`, e.now().UTC().Add(time.Hour).Format(time.RFC3339), id)
 				e.must(err)
 			} else {
 				e.setRemote("h2") // the late leaf landed on the umbrella after the merge
@@ -1090,7 +1090,7 @@ func TestDrive_LaterTaskMergeAfterUmbrellaLanding(t *testing.T) {
 	e.must(err)
 	e.mergeOf(e.session, b, OutcomeMerged, "task/b into feature/x", "task/b")
 	landedPR := openPR("h0") // PR #12 merged h0; the umbrella is at h1 since
-	landedPR.Number, landedPR.State, landedPR.MergedAt = 12, "MERGED", time.Now().UTC().Format(time.RFC3339)
+	landedPR.Number, landedPR.State, landedPR.MergedAt = 12, "MERGED", e.now().UTC().Format(time.RFC3339)
 	e.gh.byNumber = map[int]*prRaw{12: landedPR}
 	e.drive()
 	assert.Empty(t, e.finishedEntries())
@@ -1104,9 +1104,9 @@ func TestDrive_SettleSkippedWhenTakenBack(t *testing.T) {
 	e.umbrella()
 	e.leaf("only", "done")
 	e.approveUmbrella("h1")
-	e.finalDone(OutcomeParked, "h1", reasonNoCI, "", time.Now().Add(time.Hour))
+	e.finalDone(OutcomeParked, "h1", reasonNoCI, "", e.now().Add(time.Hour))
 	pr := openPR("h1")
-	pr.Number, pr.State, pr.MergedAt = 12, "MERGED", time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339)
+	pr.Number, pr.State, pr.MergedAt = 12, "MERGED", e.now().UTC().Add(2*time.Hour).Format(time.RFC3339)
 	e.gh.pr = pr
 	e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 		if strings.HasPrefix(strings.Join(args, " "), "pr list") {
@@ -1126,9 +1126,9 @@ func TestDrive_MarkedFinalLandedIsWatchmansMerge(t *testing.T) {
 	e.umbrella()
 	e.leaf("only", "done")
 	e.approveUmbrella("h1")
-	e.finalDone(OutcomeParked, "h1", reasonMergeStuck, mergeMark(12, e.now()), time.Now().Add(time.Hour))
+	e.finalDone(OutcomeParked, "h1", reasonMergeStuck, mergeMark(12, e.now()), e.now().Add(time.Hour))
 	pr := openPR("h1")
-	pr.Number, pr.State, pr.MergedAt = 12, "MERGED", time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339)
+	pr.Number, pr.State, pr.MergedAt = 12, "MERGED", e.now().UTC().Add(2*time.Hour).Format(time.RFC3339)
 	e.gh.pr = pr
 	e.drive()
 	e.wantFinished("PR #12")
@@ -1182,11 +1182,11 @@ func (e *mergeEnv) peerCall(leaf int64, state string, armed bool) (session, item
 		board_column_id = (SELECT id FROM workbench_board_columns WHERE title = ?) WHERE id = ?`, columnComplete, leaf)
 	e.must(err)
 	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Peer', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, leaf, db.AgentStateStamp(time.Now()))
+		VALUES (?, 'claude', 'Peer', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, leaf, db.AgentStateStamp(e.now()))
 	e.must(err)
 	session, _ = res.LastInsertId()
 	if armed {
-		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: e.now(), ArmedBy: "cli"}))
 	}
 	round := e.approvedRound(session, "h1")
 	item, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
@@ -1432,7 +1432,7 @@ func TestDrive_LandedUmbrellaFinishesDespiteLaterItems(t *testing.T) {
 			leaf := e.landedBoard()
 			b := e.leaf("b", "done")
 			e.approveUmbrella("h1")
-			final := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), time.Now().Add(time.Hour))
+			final := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), e.now().Add(time.Hour))
 			_, err := e.db.Exec(`UPDATE watchman_items SET choice = 'PR #7 into main', rationale = 'mc1' WHERE id = ?`, final)
 			e.must(err)
 			merged := c.mergedHead
@@ -1440,10 +1440,10 @@ func TestDrive_LandedUmbrellaFinishesDespiteLaterItems(t *testing.T) {
 				merged = "h1"
 			}
 			landedPR := openPR(merged) // what PR #7 merged
-			landedPR.State, landedPR.MergedAt = "MERGED", time.Now().UTC().Format(time.RFC3339)
+			landedPR.State, landedPR.MergedAt = "MERGED", e.now().UTC().Format(time.RFC3339)
 			e.gh.byNumber = map[int]*prRaw{7: landedPR}
 			late := e.mergeOf(e.session, b, c.later, c.choice, "task/b")
-			_, err = e.db.Exec(`UPDATE watchman_items SET decided_at = ? WHERE id = ?`, time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339), late)
+			_, err = e.db.Exec(`UPDATE watchman_items SET decided_at = ? WHERE id = ?`, e.now().UTC().Add(2*time.Hour).Format(time.RFC3339), late)
 			e.must(err)
 			e.gh.mu.Lock()
 			e.gh.noRemote = c.deleted
@@ -1501,9 +1501,9 @@ func TestDrive_OwnerClosedAndDeletedIsHisPark(t *testing.T) {
 	e.umbrella()
 	e.leaf("only", "done")
 	e.approveUmbrella("h1")
-	e.finalDone(OutcomeParked, "h1", reasonPRClosed, "", time.Now().Add(time.Hour))
+	e.finalDone(OutcomeParked, "h1", reasonPRClosed, "", e.now().Add(time.Hour))
 	pr := openPR("h1")
-	pr.State, pr.ClosedAt = "CLOSED", time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339)
+	pr.State, pr.ClosedAt = "CLOSED", e.now().UTC().Add(2*time.Hour).Format(time.RFC3339)
 	e.gh.mu.Lock()
 	e.gh.pr, e.gh.noRemote = pr, true
 	e.gh.mu.Unlock()
@@ -1527,15 +1527,15 @@ func TestDrive_NewerUmbrellaRoundAfterLandingKeepsItOpen(t *testing.T) {
 	e.umbrella()
 	e.landedBoard()
 	e.approveUmbrella("h1")
-	final := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), time.Now().Add(time.Hour))
+	final := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), e.now().Add(time.Hour))
 	_, err := e.db.Exec(`UPDATE watchman_items SET choice = 'PR #7 into main' WHERE id = ?`, final)
 	e.must(err)
 	landedPR := openPR("h1")
-	landedPR.State, landedPR.MergedAt = "MERGED", time.Now().UTC().Format(time.RFC3339)
+	landedPR.State, landedPR.MergedAt = "MERGED", e.now().UTC().Format(time.RFC3339)
 	e.gh.byNumber = map[int]*prRaw{7: landedPR}
 	later := e.mergeRef(e.session, e.target, 4242, OutcomeDeferredToEnd, "", "feature/x")
 	_, err = e.db.Exec(`UPDATE watchman_items SET approved_head = 'h2', decided_at = ? WHERE id = ?`,
-		time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339), later)
+		e.now().UTC().Add(2*time.Hour).Format(time.RFC3339), later)
 	e.must(err)
 	e.setRemote("h2")
 	e.drive()
@@ -1602,4 +1602,27 @@ func TestDrive_NewerApprovedHeadAfterLandingMergesIt(t *testing.T) {
 	require.Len(t, calls, 1)
 	assert.Contains(t, calls[0], "gh pr merge 8")
 	assert.Contains(t, calls[0], "--match-head-commit h2")
+}
+
+// A final item that merged its PR into another base than the default branch
+// (retargeted by hand) never finishes the target (P1-5); into the default
+// branch it does.
+func TestDrive_FinalMergedElsewhereDoesNotFinish(t *testing.T) {
+	for base, finished := range map[string]bool{"release": false, "main": true} {
+		t.Run(base, func(t *testing.T) {
+			e := newDriveEnv(t)
+			e.umbrella()
+			e.leaf("only", "done")
+			e.approveUmbrella("h1")
+			final := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), e.now().Add(time.Hour))
+			_, err := e.db.Exec(`UPDATE watchman_items SET choice = ? WHERE id = ?`, "PR #7 into "+base, final)
+			e.must(err)
+			e.drive()
+			if finished {
+				e.wantFinished("PR #7")
+			} else {
+				assert.Empty(t, e.finishedEntries())
+			}
+		})
+	}
 }

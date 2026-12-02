@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
@@ -2257,4 +2260,41 @@ func TestMerge_GateHonoursWatchmansOwnDismissal(t *testing.T) {
 		t.Fatalf("leaf %s, park reason %q, %d calls", tg.Status, it.ParkReason, m.calls)
 	}
 	m.wantNoMerge()
+}
+
+// Without an umbrella too, a merge call another item made on the branch's PR
+// and that is not settled blocks a second call: the PR is reconciled first
+// (F7).
+func TestMerge_NoUmbrellaWaitsForAnotherItemsMergeCall(t *testing.T) {
+	e := newMergeEnv(t)
+	peer, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+		RefKind: "round", RefID: 4242, Question: "task/export"})
+	e.must(err)
+	require.True(t, ok)
+	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, error = ?, approved_head = 'h1' WHERE id = ?`,
+		reasonMergeStuck, mergeMark(7, e.now()), peer)
+	e.must(err)
+	e.run()
+	e.wantQueued(e.itemID, ciDefer)
+	e.wantNoMerge()
+	assert.Equal(t, 1, e.gh.called("gh pr view 7"), "the peer's PR is read by its number")
+}
+
+// A leaf of the umbrella reopened while the merge pass read GitHub keeps the
+// umbrella out of main: the leaves are read again right before the merge
+// call is marked (P1-4).
+func TestMerge_UmbrellaLeafReopenedDuringThePassDefers(t *testing.T) {
+	e := newMergeEnv(t)
+	e.board()
+	_, _, other := e.umbrellaSession()
+	_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, other)
+	e.must(err)
+	e.gh.onList = func() {
+		_, err := e.db.Exec(`UPDATE targets SET status = 'todo' WHERE id = ?`, other)
+		e.must(err)
+	}
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeDeferredToEnd)
+	e.wantNoMerge()
+	assert.NotContains(t, e.full(e.itemID).Error, db.WatchmanMergeCallPrefix, "no merge-call mark")
 }

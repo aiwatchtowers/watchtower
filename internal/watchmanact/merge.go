@@ -248,18 +248,19 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
 			return
 		}
-		// A merge already called on the umbrella's PR by another of its items
-		// and not settled: never a second call; that PR is reconciled first.
-		calls, err := t.d.DB.WatchmanUnsettledMergeCalls(ctx, j.it.ID)
-		if err != nil {
-			j.fail(ctx, err)
-			return
-		}
-		if len(calls) > 0 {
-			j.reconcileOtherCall(ctx, p, calls[0])
-			return
-		}
 	case caseNoUmbrella:
+	}
+	// A merge already called on this branch's PR by another item (an
+	// umbrella's rounds and final item, or two Approves of one branch) and
+	// not settled: never a second call; that PR is reconciled first.
+	calls, err := t.d.DB.WatchmanUnsettledMergeCalls(ctx, j.it.ID)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if len(calls) > 0 {
+		j.reconcileOtherCall(ctx, p, calls[0])
+		return
 	}
 	j.mergePR(ctx, p)
 }
@@ -674,6 +675,20 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 			j.park(ctx, reasonPRClosed)
 		}
 		return
+	}
+	// The umbrella's leaves once more: the GitHub reads and the relevance
+	// wait above take time, and a leaf reopened meanwhile keeps the
+	// umbrella out of main.
+	if p.mergeCase() == caseUmbrella {
+		open, err := j.unfinishedBesidesMine(ctx, p)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if open > 0 {
+			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
+			return
+		}
 	}
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
 	mark := mergeMark(pr.Number, j.now())
@@ -1106,9 +1121,10 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 		return
 	}
 	// A merge item is one request cycle (a pushed head supersedes it and the
-	// new review queues a new item), so its own refusals and starts are this
-	// request's.
-	var since time.Time // zero: from the item's creation
+	// new review queues a new item; a requeued final item is stamped with a
+	// new created_at), so its own refusals and starts since this cycle
+	// began are this request's — never an earlier cycle's fix start.
+	since := j.it.CreatedAt
 	if j.it.FixRequestedAt != nil {
 		since = *j.it.FixRequestedAt
 	}

@@ -445,3 +445,20 @@ func TestMerge_FixRefusalStampThenStartThenCrashWaits(t *testing.T) {
 	require.NotNil(t, it.FixRequestedAt)
 	assert.True(t, it.FixRequestedAt.Equal(started), "the wait counts from the start, got %v", it.FixRequestedAt)
 }
+
+// A fix start made for an earlier cycle of the same item (a final item
+// requeued on a new head keeps its id) is not this request's: the request
+// starts its own fix session instead of reading that start as delivered.
+func TestMerge_EarlierCycleFixStartIsNotThisRequests(t *testing.T) {
+	e := newFixStartEnv(t)
+	it := e.full(e.itemID)
+	_, err := e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, item_id, session_id, started_at, ok) VALUES (?, ?, ?, 4242, ?, 1)`,
+		e.target, db.WatchmanStartFix, e.itemID, it.CreatedAt.Add(-time.Hour).UTC().Format(time.RFC3339))
+	e.must(err)
+	e.run()
+	require.Len(t, e.places, 1, "a fix session of its own")
+	got := e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", got.State)
+	require.NotNil(t, got.FixRequestedAt)
+	assert.False(t, got.FixRequestedAt.Before(it.CreatedAt), "the wait counts from this cycle's start")
+}
