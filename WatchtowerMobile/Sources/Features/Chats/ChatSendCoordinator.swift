@@ -42,16 +42,18 @@ final class ChatDraftStore {
         onChange?(conversation)
     }
 
-    /// An applied send's text and quotes leave the kept draft (what was typed after it stays), so a screen opened
-    /// later never offers them again.
-    func settle(sent: String, quotes: [String], conversation: Int64) {
+    /// An applied send's text and its quotes (by their ids) leave the kept draft; what was typed after it stays, and
+    /// so does another quote of the same passage. A screen opened after this does not offer them again; a main-chat
+    /// screen reopened while the send was on its way keeps the text it loaded (it does not follow the kept draft —
+    /// the Tune sheet does).
+    func settle(sent: String, quoteIDs: [UUID], conversation: Int64) {
         update(conversation) { draft in
             if draft.text == sent {
                 draft.text = ""
             } else if !sent.isEmpty, draft.text.hasPrefix(sent) {
                 draft.text = String(draft.text.dropFirst(sent.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            draft.quotes.removeAll { quotes.contains($0.quote) }
+            draft.quotes.removeAll { quoteIDs.contains($0.id) }
         }
     }
 
@@ -243,9 +245,9 @@ final class ChatSendCoordinator {
     @ObservationIgnored private let copy: ChatOfflineCopy
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let withdraw: ChatWithdraw
-    /// Whether a composer on screen is sending into the conversation: it settles its own field (and the view keeps
-    /// it); without one (the screen closed mid-send) an applied send settles the kept draft here.
-    @ObservationIgnored var ownsDraft: (Int64) -> Bool = { _ in false }
+    /// Whether the composer that made the send (by its client key) is still on screen: it settles its own field (and
+    /// the view keeps it); once it is gone (the screen closed mid-send) an applied send settles the kept draft here.
+    @ObservationIgnored var ownsDraft: (_ conversation: Int64, _ clientKey: String) -> Bool = { _, _ in false }
     /// Hears a send ending or a recovered one settling: what holds Send may have moved.
     @ObservationIgnored var onPendingChange: (() -> Void)?
     @ObservationIgnored private var waiters: [String: CheckedContinuation<Echo, Never>] = [:]
@@ -355,8 +357,8 @@ final class ChatSendCoordinator {
             }
             // A composer that keeps its own draft settles its field itself; once its screen closed, the kept copy of
             // what it sent (never a fixed answer's, which carries no draft) is settled here.
-            if !request.restoresDraft, let sent = request.draft, !ownsDraft(conversation) {
-                drafts.settle(sent: sent.text, quotes: sent.quotes.map(\.quote), conversation: conversation)
+            if !request.restoresDraft, let sent = request.draft, !ownsDraft(conversation, clientKey) {
+                drafts.settle(sent: sent.text, quoteIDs: sent.quotes.map(\.id), conversation: conversation)
             }
             return .applied(conversationID: conversation, result: result)
         case let .failed(failure):

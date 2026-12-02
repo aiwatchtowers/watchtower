@@ -563,7 +563,7 @@ final class InboxTuneSheetTests: XCTestCase {
         let sleeper: TickSleeper = sleeper
         let first = ChatsCenter(sender: recorder.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
         let (_, _, composer) = try await openedScreen(first)
-        _ = try await sendTurn(first, composer, "Move the noisy channel")
+        let firstSend = try await sendTurn(first, composer, "Move the noisy channel")
         let turn = RecordingChatSender.actionID(try turnIndex())
         try await pollBounded({ (try? copy.outgoing().sends.first?.turnActionID) == turn }, "kept")
 
@@ -588,6 +588,9 @@ final class InboxTuneSheetTests: XCTestCase {
         reopened.composer.draft = "Move the noisy channel now"
         reopened.keepDraft()
         XCTAssertNil(reopened.notice, "the next edit clears the reason")
+        // The killed run's own send: its refusal ends it.
+        first.apply(refused)
+        _ = try await finished(firstSend)
     }
 
     func testDecidedOnThisPhoneLeavesTheStrip() async throws {
@@ -803,7 +806,6 @@ final class InboxTuneSheetTests: XCTestCase {
         let made = session(center)
         try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneStart } }, "starting")
         made.composer.draft = "Hi"
-        made.keepDraft()
         center.receiveApplied(applied(1, .tuneStart, ["conversation_id": .integer(3)]))
         try await pollBounded({ made.conversation.conversationID == 3 }, "on the chat")
         XCTAssertEqual(made.composer.draft, "Hi", "what was typed while it opened stays")
@@ -818,9 +820,82 @@ final class InboxTuneSheetTests: XCTestCase {
         refuse(center, 1, .notSupported, "Chat is off on your Mac")
         try await pollBounded({ made.composer.line == "Chat is off on your Mac" }, "the reason shows")
         XCTAssertNil(made.composer.hold, "Send is the retry")
-        _ = Task { await made.composer.send() }
+        made.send()
         try await pollBounded({ self.recorder.sent.filter { $0.kind == .tuneStart }.count == 2 }, "the start goes again")
-        XCTAssertEqual(made.composer.draft, "Hi", "the field is kept")
+        XCTAssertEqual(made.composer.hold, "Opening the chat on your Mac…", "held again while it opens")
+        XCTAssertEqual(made.composer.draft, "Hi", "the field is untouched")
+        let second = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .tuneStart }) + 1
+        center.receiveApplied(applied(second, .tuneStart, ["conversation_id": .integer(3)]))
+        try await pollBounded({ made.conversation.conversationID == 3 && made.composer.hold == nil }, "open")
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(recorder.sent.contains { $0.kind == .tuneTurn }, "Send only opened the chat: the turn waits for the next Send")
+        XCTAssertEqual(made.composer.draft, "Hi")
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi", "kept with the chat before anything is sent")
+    }
+
+    func testANewStartIsNotTakenForTheFailedOne() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = session(center)
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneStart } }, "starting")
+        refuse(center, 1, .writeFailed, "Your Mac couldn't open the chat")
+        try await pollBounded({ made.composer.hold == nil }, "failed")
+        // The gate moves (the Mac came back): the session starts again on its own.
+        made.follow(Self.inputs(mac: .asleep(lastSeen: ChatFixture.now)))
+        made.follow(Self.inputs())
+        try await pollBounded({ self.recorder.sent.filter { $0.kind == .tuneStart }.count == 2 }, "started again")
+        XCTAssertEqual(made.composer.hold, "Opening the chat on your Mac…", "a new start holds Send again")
+    }
+
+    func testAKeptAndATypedDraftMergeWhenTheChatOpens() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.keepDraft(3, text: "Earlier words", quotes: [])
+        let made = session(center)
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneStart } }, "starting")
+        made.composer.draft = "Hi"
+        center.receiveApplied(applied(1, .tuneStart, ["conversation_id": .integer(3)]))
+        try await pollBounded({ made.conversation.conversationID == 3 }, "on the chat")
+        XCTAssertEqual(made.composer.draft, "Earlier words\n\nHi")
+        XCTAssertEqual(center.drafts.draft(3).text, "Earlier words\n\nHi")
+    }
+
+    func testABlockedSheetsSendSettlesTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        type(made, "Hi")
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ ((try? self.recorder.params(TuneTurnParams.self)) ?? []).count == 1 }, "sent")
+        made.follow(Self.inputs(grant: ChatFixture.grant(chat: false, device: Self.phone)))
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(3).text, "", "the blocked sheet shows no composer: the kept copy is settled")
+    }
+
+    func testACardAnswerWaitsForTheHoldWithNoNoticeOrField() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        type(first, "Hi")
+        let send = Task { await first.composer.send() }
+        try await pollBounded({ ((try? self.recorder.params(TuneTurnParams.self)) ?? []).count == 1 }, "sent")
+        first.setVisible(false)
+        let second = try await openedSession(center)
+        second.composer.draft = ""
+        second.feedContext(openURL: { _ in }, copy: { _ in }).partActions.sendFixedText("Yes")
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(try recorder.params(TuneTurnParams.self).count, 1, "nothing sent while held")
+        XCTAssertNil(second.composer.notice, "no notice for an answer never tried")
+        XCTAssertEqual(second.composer.draft, "", "and no text dropped into the field")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+    }
+
+    func testARefusedCardAnswerGoesIntoAnEmptyField() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        made.feedContext(openURL: { _ in }, copy: { _ in }).partActions.sendFixedText("Yes")
+        try await pollBounded({ ((try? self.recorder.params(TuneTurnParams.self)) ?? []).count == 1 }, "tried")
+        refuse(center, try turnIndex(), .conversationBusy, "This chat is already answering. Wait for it or stop it.")
+        try await pollBounded({ made.composer.draft == "Yes" }, "the answer is kept in the field")
+        XCTAssertEqual(made.composer.line, "This chat is already answering. Wait for it or stop it.")
     }
 
     func testTypingDuringAnInFlightTuneSendKeepsAllOfIt() async throws {
@@ -851,7 +926,7 @@ final class InboxTuneSheetTests: XCTestCase {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let first = try await openedSession(center)
         type(first, "Hi")
-        _ = Task { await first.composer.send() }
+        let firstSend = Task { await first.composer.send() }
         try await pollBounded({ ((try? self.recorder.params(TuneTurnParams.self)) ?? []).count == 1 }, "sent")
         first.setVisible(false)
         let second = try await openedSession(center)
@@ -859,6 +934,7 @@ final class InboxTuneSheetTests: XCTestCase {
         _ = try await finished(answer)
         XCTAssertEqual(try recorder.params(TuneTurnParams.self).count, 1, "no second turn while the first is on its way")
         center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(firstSend)
     }
 }
 

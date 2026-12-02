@@ -270,7 +270,7 @@ final class ChatsCenter {
         self.staging = staging
         prefetch = ChatPrefetcher(sender: sender, copy: copy, now: now, sleep: sleep)
         prefetch.onPatience = { [weak self] in self?.stepPrefetch() }
-        sending.ownsDraft = { [weak self] conversation in self?.hasLiveComposer(conversation) ?? false }
+        sending.ownsDraft = { [weak self] conversation, key in self?.hasLiveComposer(conversation, sending: key) ?? false }
         sending.onPendingChange = { [weak self] in self?.tuneSessions.forEach { $0.session?.updateHold() } }
     }
 
@@ -352,9 +352,10 @@ final class ChatsCenter {
         liveComposers.removeAll { $0.composer == nil || $0.composer === composer }
     }
 
-    /// A composer on screen is sending into `conversation`: it settles its own field when the send is applied.
-    func hasLiveComposer(_ conversation: Int64) -> Bool {
-        liveComposers.contains { $0.composer?.conversation.conversationID == conversation && $0.composer?.isSending == true }
+    /// The composer on screen that made the send `clientKey` into `conversation`: it settles its own field when the
+    /// send is applied.
+    func hasLiveComposer(_ conversation: Int64, sending clientKey: String) -> Bool {
+        liveComposers.contains { $0.composer?.conversation.conversationID == conversation && $0.composer?.inFlightKey == clientKey }
     }
 
     /// The composer's text and quotes, kept per conversation while the screen is away; the notice a relaunch left goes

@@ -438,4 +438,51 @@ final class ChatKeptDraftTests: XCTestCase {
         XCTAssertEqual(composer.draft, "Hi again", "the live composer settles its own field")
         XCTAssertEqual(center.drafts.draft(7).text, "Hi Hi again", "the coordinator leaves a live composer's draft to it")
     }
+
+    func testAnotherScreensCardAnswerDoesNotKeepASentDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = screen(center)
+        type(center, first, "Hi")
+        let send = try await send(first)
+        center.composerDisappeared(first)
+        // Reopened: a card answer of the new screen is on its way when the first send is applied.
+        let (_, second) = center.conversation(ChatRoute(id: 7))
+        center.composerAppeared(second)
+        let answer = Task { await second.sendFixed("Yes"); return true }
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 2 }, "answer sent")
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "", "the sent text is settled: its own composer is gone")
+        center.receiveApplied(applied(2))
+        try await finish(answer)
+    }
+
+    func testOnlyTheSentQuoteLeaves() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        composer.addQuote("the SSO deadline")
+        type(center, composer, "When?")
+        let send = try await send(composer)
+        composer.addQuote("the SSO deadline")
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes)
+        center.composerDisappeared(composer)
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).quotes.map(\.quote), ["the SSO deadline"], "a second quote of the passage, not sent, stays")
+    }
+
+    /// The conversation screen registers its composer while on screen (the kept draft's owner).
+    func testTheConversationScreenRegistersItsComposer() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerMobile
+            .appendingPathComponent("Sources/Features/Chats/ChatConversationView.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let appear = try XCTUnwrap(source.range(of: ".onAppear {"))
+        let disappear = try XCTUnwrap(source.range(of: ".onDisappear {"))
+        let appearBody = source[appear.upperBound...].prefix(200)
+        let disappearBody = source[disappear.upperBound...].prefix(200)
+        XCTAssertTrue(appearBody.contains("center.composerAppeared(composer)"))
+        XCTAssertTrue(disappearBody.contains("center.composerDisappeared(composer)"))
+    }
 }

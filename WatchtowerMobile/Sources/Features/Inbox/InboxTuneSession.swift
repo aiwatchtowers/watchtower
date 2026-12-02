@@ -53,12 +53,7 @@ final class InboxTuneSession: Identifiable {
     /// with its reason as `notice`), and Send is held while a send of it is still on its way.
     private func adopted(_ id: Int64) {
         // What was typed while the chat opened goes beside the kept draft (as a relaunch's restore merges), and is kept.
-        // A send that opened the chat keeps its field as it is (its own settle follows).
-        guard !composer.isSending else {
-            followed = composer.draft
-            updateHold()
-            return
-        }
+        // No send runs here: Send only ever starts the chat while it is not open (`send`).
         let typed = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let kept = center?.drafts.draft(id).text ?? ""
         let merged = typed.isEmpty ? kept : kept.isEmpty || kept == composer.draft ? composer.draft : kept + "\n\n" + composer.draft
@@ -83,13 +78,36 @@ final class InboxTuneSession: Identifiable {
         updateHold()
     }
 
-    /// Why Send waits: the hub away; the chat not open yet (nothing is sent before it is, so nothing can be lost
-    /// between `tune_start` and the turn); a send of this chat still on its way (`ChatsCenter.hold`, as the Chats
-    /// tab's) — never two of the same text.
+    /// Why Send waits: the hub away; the chat opening (`tune_start` on its way); a send of this chat still on its
+    /// way (`ChatsCenter.hold`, as the Chats tab's), so the same text never goes twice. After a refused or failed
+    /// start nothing holds: the composer's line says why, and Send starts the chat again (`send`) — it never sends
+    /// the turn then, so a turn goes out only through an open chat, kept in `chat_outgoing` before it is queued.
     var currentHold: String? {
         guard online else { return ChatText.waitingForHub(host) }
-        guard let id = conversation.conversationID else { return startFailed ? nil : ChatText.opening(host) }
+        guard let id = conversation.conversationID else { return startFailed && !starting ? nil : ChatText.opening(host) }
         return center?.hold(id, composerSending: composer.isSending, host: host)
+    }
+
+    /// The composer's Send: the turn while the chat is open, else only the chat's start again.
+    func send() {
+        guard conversation.conversationID != nil else {
+            startChat()
+            return
+        }
+        Task { await composer.send() }
+    }
+
+    /// `tune_start` for the newest Tune chat; one at a time.
+    private func startChat() {
+        guard !starting else { return }
+        starting = true
+        startFailed = false
+        updateHold()
+        Task {
+            startFailed = await composer.prepareConversation() == nil
+            starting = false
+            updateHold()
+        }
     }
 
     func updateHold() {
@@ -112,8 +130,13 @@ final class InboxTuneSession: Identifiable {
     func setVisible(_ visible: Bool) {
         self.visible = visible
         if visible, content == .chat { conversation.start() } else { conversation.stop() }
-        // While on screen the composer owns the chat's kept draft (it settles its own field after a send).
-        if visible { center?.composerAppeared(composer) } else { center?.composerDisappeared(composer) }
+        registerComposer()
+    }
+
+    /// While the chat is on screen its composer settles its own field after a send; otherwise (closed, or blocked
+    /// with no composer shown) an applied send settles the kept draft.
+    private func registerComposer() {
+        if visible, content == .chat { center?.composerAppeared(composer) } else { center?.composerDisappeared(composer) }
     }
 
     static func content(_ inputs: ChatsGateInputs) -> InboxTuneContent {
@@ -147,18 +170,14 @@ final class InboxTuneSession: Identifiable {
                 conversation.store = ChatFeedStore()
                 artifact = nil
             }
+            registerComposer()
         }
         client.setGate(gate, host: inputs.host)
         online = gate.online
         host = inputs.host
         updateHold()
-        guard content == .chat, gate.online, conversation.conversationID == nil, !starting else { return }
-        starting = true
-        Task {
-            startFailed = await composer.prepareConversation() == nil
-            starting = false
-            updateHold()
-        }
+        guard content == .chat, gate.online, conversation.conversationID == nil else { return }
+        startChat()
     }
 
     /// The feed's context: copy, links, artifacts and fixed answers — no regenerate, edit, quote, retry, continue,
@@ -166,7 +185,12 @@ final class InboxTuneSession: Identifiable {
     func feedContext(openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void) -> ChatFeedContext {
         let composer = composer
         var actions = ChatPartActions(
-            sendFixedText: { text in Task { await composer.sendFixed(text) } },
+            // A card's answer goes only when Send could: never queued behind a hold, never noted or put in the field
+            // without an attempt.
+            sendFixedText: { text in
+                guard composer.hold == nil else { return }
+                Task { await composer.sendFixed(text) }
+            },
             openURL: openURL,
             copy: copy
         )

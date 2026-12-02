@@ -418,9 +418,7 @@ final class RelayChatClient: ChatClient {
         // sends its text alone and leaves the staged files in the draft.
         let takesDraftFiles = request.draft != nil && (mode == .send || mode == .edit)
         let files = takesDraftFiles ? center?.drafts.draft(request.conversationID).attachments ?? [] : []
-        let draft = request.draft.map { draft in
-            ChatDraft(text: draft.text, quotes: draft.quotes.map { ChatQuoteDraft(quote: $0, comment: "") })
-        }
+        let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
             attachments: files, projectID: request.projectID, routing: request.routing, draft: draft,
@@ -586,6 +584,15 @@ final class RelayChatClient: ChatClient {
         default: "internal"
         }
         return .refused(code: code, message: message.isEmpty ? ChatSendCoordinator.couldNotSend : message)
+    }
+}
+
+extension ChatTurnDraft {
+    /// The sent quotes with the composer's ids (fresh ones from a producer that sent none), so a kept draft settles
+    /// and a refusal restores exactly those.
+    var quoteDrafts: [ChatQuoteDraft] {
+        let ids = quoteIDs.count == quotes.count ? quoteIDs : quotes.map { _ in UUID() }
+        return zip(quotes, ids).map { ChatQuoteDraft(quote: $0, comment: "", id: $1) }
     }
 }
 

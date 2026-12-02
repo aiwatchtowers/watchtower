@@ -264,7 +264,7 @@ final class TuneChatClient: ChatClient {
             return .refused(code: "conversation_busy", message: ChatText.waitingForHub(host))
         }
         // A fixed answer (a card's) carries no draft: nothing of the kept draft is settled by it.
-        let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quotes.map { ChatQuoteDraft(quote: $0, comment: "") }) }
+        let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, text: request.text, draft: draft, restoresDraft: false, tune: true
         )

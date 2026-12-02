@@ -176,7 +176,9 @@ struct InboxTuneSheet: View {
                     .padding(.horizontal, Spacing.large)
             }
             proposals(tune?.proposals ?? [], inputs: inputs)
-            ChatComposerView(model: session.composer, field: InboxTuneSession.fieldConfig)
+            // Labelled: a trailing closure would bind to `onAttach` (the paperclip), not to Send.
+            let send = { session.send() }
+            ChatComposerView(model: session.composer, field: InboxTuneSession.fieldConfig, onSend: send)
         }
         .onChange(of: session.composer.draft) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
