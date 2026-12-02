@@ -167,6 +167,42 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertTrue(book.reconcile(with: overtaken, now: t0.addingTimeInterval(2)).isEmpty)
     }
 
+    /// Verify round 2 (#2576): only the written field counts. A comment-count change of the card before the echo
+    /// is not an overtake: the overlay stays through the echo until the slice shows the status.
+    func testAnUnrelatedChangeBeforeTheEchoKeepsTheOverlay() throws {
+        let book = book()
+        status(book)
+        _ = book.reconcile(with: try replica(), now: t0)
+        let commented = try replica { targets in
+            let json = DemoSeed.JSON.target(415, workbench: DemoSeed.acmeID, [
+                "parent_id": 400, "text": "Archive Closed Targets Now", "status": "in_progress", "priority": "high",
+                "open_comments": 7
+            ])
+            let changed = try mirror(WorkbenchTarget.self, json)
+            targets = targets.map { $0.id == 415 ? changed : $0 }
+        }
+        XCTAssertEqual(book.reconcile(with: commented, now: t0.addingTimeInterval(1)).count, 1)
+        book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertEqual(book.reconcile(with: commented, now: t0.addingTimeInterval(3)).count, 1, "not overtaken: same status")
+        XCTAssertTrue(book.reconcile(with: try replica(targets: set(415, status: .inReview)), now: t0.addingTimeInterval(4)).isEmpty)
+    }
+
+    /// Status, then priority on one card: the status record is not an overtake of the priority write.
+    func testAPriorityWriteSurvivesTheStatusRecordBeforeItsEcho() throws {
+        let book = book()
+        status(book)
+        book.add(book.overlay(actionID: "p1", entityID: 415, expected: .priority(.low), createdAt: t0))
+        _ = book.reconcile(with: try replica(), now: t0)
+        let statusShown = try replica(targets: set(415, status: .inReview))
+        XCTAssertEqual(book.reconcile(with: statusShown, now: t0.addingTimeInterval(1)).map(\.actionID), ["p1"])
+        book.receiveEcho(echo("p1", .boardTargetPriority, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertEqual(book.reconcile(with: statusShown, now: t0.addingTimeInterval(3)).map(\.actionID), ["p1"])
+        let both = try replica { targets in
+            targets = targets.map { $0.id == 415 ? $0.overlaid(status: .inReview, priority: .low) : $0 }
+        }
+        XCTAssertTrue(book.reconcile(with: both, now: t0.addingTimeInterval(4)).isEmpty)
+    }
+
     // MARK: - Create and comment
 
     func testCreateMatchedByEchoTargetID() throws {

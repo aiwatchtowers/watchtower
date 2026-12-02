@@ -88,12 +88,12 @@ and the slice record (data zone) came first; the echo alone never clears an over
 | Case | Overlay goes when |
 |---|---|
 | Change of an existing entity | the replica's value equals the requested one |
-| Applied, but the value differs (overtaken) | the entity's next record after the echo, or 10 min after the echo (`appliedWait`: the tower made the change, so a late slice keeps it showing, #2576) |
+| Applied, but the value differs (overtaken) | after the echo, a value of the written field (status, priority, ask status, automation state and last run) other than the one the write was first judged against at the tap — also when that record came before the echo; other fields of the record never count. Else 10 min after the echo (`appliedWait`: the tower made the change, so a late slice keeps it showing, #2576) |
 | Create / comment, slice first | a record with the same title and parent (body and target) newer than the tap hides it; the echo's `target_id` / `comment_id` confirms the match |
 | Create / comment, echo first | the replica has a record with the echo's id |
 | Refused echo, or the save threw | at once; today's refusal line with Dismiss shows |
 | No echo, row still queued | caption "Waiting for your tower" while the heartbeat is stale; the overlay stays as long as its outbox row is pending (no timer): the row's echo, refusal or 24 h silent-pending sweep settles it (#2576) |
-| No echo, no queued row | 10 min after the tap (`expiry`): a withdrawn row, or a save that never landed |
+| No echo, no queued row | 10 min after the tap (`expiry`), and at least 30 s (`echoGrace`) after a pass found its queued row gone (the outbox drops an applied row before its echo reaches the book): a withdrawn row, or a save that never landed |
 
 Writes to one field (a target's status or priority, an ask's answer) are kept in tap order: the newest is shown, only
 the oldest is judged against the replica, and a newer write is never cleared while an older one is unsettled (so a

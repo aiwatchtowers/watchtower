@@ -30,12 +30,14 @@ struct PendingOverlay: Equatable, Identifiable {
     struct Echo: Equatable {
         let at: Date
         let createdID: Int64?
-        /// The entity's record when the echo came (an overlay not reconciled yet learns it at its next pass): a
-        /// later different record means the change was overtaken.
+        /// The written value the write was first judged against (an overlay not judged yet learns it at its next
+        /// pass): a different value after the echo means the change was overtaken.
         var baseline: Seen?
     }
 
-    /// An entity's record as one reconcile pass saw it; nil inside: the replica had none.
+    /// The value a change writes (a target's status or priority, an ask's status, an automation's state and last
+    /// run) as one reconcile pass saw it; nil inside: the replica had no record. Only that value, so an unrelated
+    /// change of the record (comments, progress, the other field) never reads as overtaken.
     struct Seen: Equatable {
         let record: AnyHashable?
     }
@@ -60,7 +62,7 @@ struct PendingOverlay: Equatable, Identifiable {
     /// The tap.
     let createdAt: Date
     var echo: Echo?
-    /// The entity's record when the write was first judged, about the tap (change kinds): the echo's baseline, so a
+    /// The entity's written value when the write was first judged, about the tap (change kinds): the echo's baseline, so a
     /// record that came before the echo and differs from it reads as overtaken.
     var seen: Seen?
     /// A create's or comment's same-content records that predate the tap, learnt at its first pass: only a newer
@@ -274,16 +276,18 @@ final class OverlayBook {
         switch overlay.expected {
         case let .status(status):
             let target = snapshot.targets.first { $0.id == overlay.entityID }
-            return change(&overlay, record: target, shows: target.map { $0.status == status } ?? true)
+            return change(&overlay, field: target?.status, shows: target.map { $0.status == status } ?? true)
         case let .priority(priority):
             let target = snapshot.targets.first { $0.id == overlay.entityID }
-            return change(&overlay, record: target, shows: target.map { $0.priority == priority } ?? true)
+            return change(&overlay, field: target?.priority, shows: target.map { $0.priority == priority } ?? true)
         case .askAnswer:
             let ask = snapshot.asks.first { $0.id == overlay.entityID }
-            return change(&overlay, record: ask, shows: ask.map { $0.status != .open } ?? true)
+            return change(&overlay, field: ask?.status, shows: ask.map { $0.status != .open } ?? true)
         case let .automationRun(workbenchID, lastRunAt):
             let automation = snapshot.workbench(workbenchID)?.automations?.first { $0.id == overlay.entityID }
-            return change(&overlay, record: automation, shows: automation.map { $0.state == .running || $0.lastRunAt != lastRunAt } ?? true)
+            return change(
+                &overlay, field: automation.map { [AnyHashable($0.state), AnyHashable($0.lastRunAt)] },
+                shows: automation.map { $0.state == .running || $0.lastRunAt != lastRunAt } ?? true)
         case let .create(workbenchID, parentID, title, _):
             let ids = snapshot.targets.map(\.id)
             let matches = snapshot.targets
@@ -298,12 +302,12 @@ final class OverlayBook {
         }
     }
 
-    /// A change of an existing entity: done once the replica shows it, or, after the echo, at a record other than
-    /// the one it was first judged against (overtaken, also when that record came before the echo); `appliedWait`
+    /// A change of an existing entity: done once the replica shows it, or, after the echo, at a written value other
+    /// than the one it was first judged against (overtaken, also when that record came before the echo); `appliedWait`
     /// is the deadline.
-    private static func change<Record: Hashable>(_ overlay: inout PendingOverlay, record: Record?, shows: Bool) -> State {
+    private static func change<Field: Hashable>(_ overlay: inout PendingOverlay, field: Field?, shows: Bool) -> State {
         guard !shows else { return .done }
-        let seen = PendingOverlay.Seen(record: record.map(AnyHashable.init))
+        let seen = PendingOverlay.Seen(record: field.map(AnyHashable.init))
         if overlay.seen == nil { overlay.seen = seen }
         if overlay.echo != nil {
             guard let baseline = overlay.echo?.baseline else {
