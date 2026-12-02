@@ -66,3 +66,4 @@ An artifact card opens a sheet: documents, tables and code as text, **Open in Ma
 
 - [iPhone](iphone.md) and [iPhone: Relay](iphone-relay.md)
 - [AI chat](ai-chat.md)
+- [Tune the Inbox](inbox-tune.md): the Inbox's Tune chat, not listed under **Chats**

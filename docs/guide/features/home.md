@@ -4,45 +4,38 @@ Home is the page Watchtower opens on. It shows what needs you right now and, on 
 
 ## Why use it
 
-After a meeting you want one answer: what is waiting for me? Home puts what needs you, then your meetings, in one feed, beside your agents' sessions, shortcuts and today's numbers.
+After a meeting you want one answer: what is waiting for me? Home puts what waits on you beside today's plan, then your agents, Watchman and the day's numbers.
 
 ## How it works
 
-Home only reads what the app produced, about every 30 seconds. The feed is on the left; on the right, top to bottom, are **Workbench**, **Links**, **Today in numbers** and **Learn Watchtower** (one column in a narrow window). A zone with nothing to show is left out.
+Home only reads what the app produced, about every 30 seconds. Row one holds **Waiting for you** and **Daily brief** across the whole width; row two holds the **Workbench**, **Watchman** and **Today in numbers** tiles, all one height. Under them runs one quiet line of links ending in **Learn Watchtower**. Below 900 points of width everything stacks in the same order.
 
-### The feed
+### Waiting for you
 <!-- learn
-id: home-feed
-title: Start the day from Home
-text: Home lists what waits on you above the **NOW** line and your meetings below it; **Done** or **Hide** clears a row.
+id: home-waiting
+title: See what waits on you from Home
+text: **Waiting for you** on Home shows what the Inbox holds for you, with a button on each row; **N more ›** opens the Inbox.
 area: communication
 level: basics
 kind: feature
-since: 0.24.0
+since: next
 action: nav:home
--->
-<!-- learn
-id: home-feed-more
-title: Page through what waits on you
-text: Press **N more** under the feed to see up to 50 waiting rows right on Home, and **Show 50 more** for the next ones.
-area: communication
-level: next
-kind: tip
-since: 0.25.0
-action: nav:home
+replaces: [home-feed, home-feed-more]
+changed: Home's feed became Waiting for you, the Inbox's own waiting list.
 -->
 
-Above a **NOW** line is everything that waits on you; below it, your meetings and what is still to come.
+**Waiting for you** is the Inbox's waiting group, the same rows the Inbox badge counts, and its number sits in the header. It shows up to five rows, each with one button:
 
-**Above NOW** are, from the last 72 hours: Slack mentions, direct messages, thread replies and reactions, then Jira and Linear items, proposals and failed actions from the assistant, automation notes, due reminders, your own targets that are overdue or due today, and email. Inbox rows follow its detection and snooze; a read one stays, dimmer; an automation note leaves once you open its card, and so does a Jira row whose issue was deleted. Newest first within each kind; seven rows show, **N more** opens up to 50, and **Show 50 more** the next 50. Workbench targets never appear.
+- **Approve** on an approval the row can show (any other, a new automation included, reads **Review**);
+- **Done** on a due reminder;
+- **Reply** on a message you can answer, or the row's own **Done** or verdict;
+- **Review** on anything else, which opens its card in the Inbox.
 
-**Below NOW** are the meeting in progress, then today's remaining meetings, reminders and timed targets in time order. The next meeting says how soon it starts ("in 25 min") and "Prep ready" when prep exists. Then the first of the next three days with meetings (**Tomorrow** or the weekday) shows up to three of them. All-day, cancelled and declined events are left out.
+**N more ›** and **Inbox ›** open the Inbox. With nothing waiting you see "All clear — nothing waits for you."; if the read failed, "Couldn't read the Inbox." with **Retry**, never "All clear". Meetings and targets are not here: they belong to the brief.
 
-### Done and Hide
+### Daily brief
 
-- **Done** resolves a row; **Hide** puts it away. A hidden reminder or target comes back tomorrow at 09:00; a hidden automation note is dismissed, as in Inbox. Proposals and meetings have no buttons: open them instead.
-- A row leaves at once; if the action fails it comes back with the error.
-- Click a row to open it: Slack, Jira and email open their source, an automation note its Inbox card, the rest Inbox, the target or the meeting.
+Today's brief shows its meetings with their times, **Urgent:** items, then **Due today:** and **Overdue:** targets. **Whole brief ›** opens it in the [Inbox](inbox.md) and marks it read. Before the brief exists you see when it comes ("Brief at 8:00 AM", or why it is off or not ready), then the meeting in progress, today's later meetings, the targets due and the next day with meetings, read straight from the calendar and targets. A failed read says "Couldn't read today's plan." with **Retry**, never an empty day. All-day, cancelled and declined events are left out.
 
 ### Workbench
 
@@ -50,16 +43,13 @@ The **Workbench** zone lists, per workbench, the agent sessions that need a look
 
 The last row may show **Coach suggests**, a change to your agent setup: **Accept**, **Decline** or **Open in Analytics** ([Agent coach](agent-coach.md)).
 
+### Watchman
+
+The **Watchman** tile shows last night's journal line and **Journal ›**, which opens it in the Inbox ([Watchman](watchman.md)). With Watchman off it says what Watchman does and offers **Turn On**; with a quiet night it says "Nothing to decide last night."
+
 ### Links
 
-The **Links** zone has up to four shortcuts, each shown while its tab (for the briefing and plan, the Inbox) is in the menu:
-
-- **Briefing** shows "ready 08:05" once today's briefing exists, else the latest one's weekday.
-- **Catch-Up** shows a highlighted "new recap" while a finished recap waits for **I'm caught up**.
-- **Day plan** shows "2 of 5 done" for today's plan.
-- **Digests** has no status.
-
-**Briefing** and **Day plan** open today's **Your day** card in the [Inbox](inbox.md).
+The line under the tiles has up to four shortcuts, each shown while its tab (for the briefing and plan, the Inbox) is in the menu: **Briefing**, **Day plan**, **Catch-Up** and **Digests**. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" while a finished recap waits for **I'm caught up**. **Briefing** and **Day plan** open today's **Your day** card in the [Inbox](inbox.md).
 
 ### Today in numbers
 
@@ -78,7 +68,7 @@ The **Links** zone has up to four shortcuts, each shown while its tab (for the b
 <!-- learn
 id: home-learn
 title: Learn a feature at a time
-text: The **Learn Watchtower** zone on Home shows three features to try; **Got it** brings the next ones.
+text: **Learn Watchtower**, the last link under Home's tiles, lists every feature card; **Got it** marks one seen.
 area: setup
 level: basics
 kind: feature
@@ -86,7 +76,7 @@ since: 0.25.0
 action: nav:home
 -->
 
-The last zone shows three cards about what Watchtower can do: this version's new ones first (marked **NEW IN** and the version), then your setup areas. Each has a button to try it, **Read more** and **Ask about this**. Its button, **Got it** or using the feature marks it seen; **See all →** lists every card, with **Show again**.
+The last link opens the full list of cards about what Watchtower can do: this version's new ones first (marked **NEW IN** and the version), then your setup areas. Each has **Got it** and one main button (**Read more**, or the card's own action). **Got it** or using the feature marks it seen; **Show again** brings it back.
 
 ### Data scheduled for deletion
 
@@ -94,7 +84,7 @@ When an account's data is scheduled for deletion ([Revoked access](../concepts/r
 
 ### The Getting ready zone
 
-On a new install a **Getting ready** zone sits above the columns, its header counting the ready ones ("6 of 11 ready"). Each feature on and not yet ready gets a status line, such as "Preparing now" or "Within ~15 min". Finished features share one **Ready** line; a name opens it. If the background sync has stopped for 30 seconds or more, unfinished features say "Watchtower isn't running"; the banner has **Start**.
+On a new install a **Getting ready** zone sits above the rows, its header counting the ready ones ("6 of 11 ready"). Each feature on and not yet ready gets a status line, such as "Preparing now" or "Within ~15 min". Finished features share one **Ready** line; a name opens it. If the background sync has stopped for 30 seconds or more, unfinished features say "Watchtower isn't running"; the banner has **Start**.
 
 While no account tells Watchtower who you are, the Inbox, Briefing and Day Plan lines say "Connect Slack, Google, Jira, Linear or an email account to get this" instead of a time, with **Open Connections**. A Jira site or Linear workspace that has not reported who you are yet shows "Waiting for your Jira identity…" (or Linear) instead.
 
@@ -109,9 +99,9 @@ When every feature is ready or retrying on its own, the zone shrinks to "Everyth
 
 ### The menu on the left
 
-The menu lists Home, Targets, Workbench, Automations and Calendar, then three collapsible sections:
+The menu lists Home, Inbox, Targets, Workbench, Automations and Calendar, then three collapsible sections:
 
-- **FOCUS**: Catch Up, Inbox (briefings, plans, tracks and ideas live in its root).
+- **FOCUS**: Catch Up (briefings, plans, tracks and ideas live in the Inbox's root).
 - **EXECUTION**: Project Map, Releases, Blockers, Workload.
 - **INSIGHTS**: Digests, People, Memory, Statistics.
 
@@ -120,7 +110,7 @@ Chats and the TOOLS (Connections, with a badge for services that need you, Usage
 - **⌘B** folds the menu into an icon rail and back; there each section is one icon with its tabs.
 - Right-click a tab for **Hide**; it moves to the section's **HIDDEN** list, where **Show** brings it back.
 - Until Slack, mail and Jira are connected, a quiet **+ Connect …** line at the bottom names what is missing, unless your company forbids it, and opens **Connections**. **×** hides it for good.
-- Badges show what waits: the Inbox's count, a recap.
+- Badges show what waits: the Inbox's waiting count, a recap.
 
 Home ends with "Stuck? Press **⌘/** to ask, or open the User Guide."; **⌘/** opens the [assistant over this tab](ai-chat.md).
 
@@ -129,10 +119,9 @@ Home ends with "Stuck? Press **⌘/** to ask, or open the User Guide."; **⌘/**
 - **No Getting ready zone.** It shows only while something is preparing or waiting for a source, and is gone after three days or once you hid it.
 - **A tab is missing from the menu.** Turn its feature on in Settings → Features and connect its source, or look under **HIDDEN**.
 - **A link or number is missing.** Its tab is hidden, or its feature or source is off.
-- **The feed has no Slack, Jira, Linear or email rows.** Inbox detection is off, or nothing arrived in the last 72 hours.
-- **No meetings below NOW.** Calendar isn't connected or its tab is hidden, or the events are all-day, cancelled or declined.
-- **No Learn Watchtower zone.** The cards couldn't be read; the next launch tries again.
-- **"Couldn't read … — see the log."** A zone (Workbench, the links, or a feed source) couldn't read the local database. Reopen the app; if it persists, check the app log.
+- **No meetings in Daily brief.** Calendar isn't connected, or the events are all-day, cancelled or declined.
+- **No Learn Watchtower link.** The cards couldn't be read; the next launch tries again.
+- **"Couldn't read … — see the log."** A tile or the links couldn't read the local database. If it persists, check the app log.
 
 A tab stays empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 
