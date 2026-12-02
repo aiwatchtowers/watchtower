@@ -327,7 +327,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 			return err
 		}
 		if skipped {
-			out, run = Outcome{Status: wire.StatusExpired, Reason: reasonExpired}, false
+			out, run = expiredOutcome(), false
 		}
 	}
 	if run {
@@ -348,7 +348,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 		// record in flight finish and commit, the next one waits, and the
 		// hub's stop stays bounded (the Go behaviour; ask #969 Q4 kept it).
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HandlerTimeout)
-		out = normalize(reg.handler(hctx, Request{Device: b.id, Hub: p.cfg.Keys.HubID(), RecordName: plain, Action: a, ReceivedAt: now}))
+		out = normalize(reg.handler(hctx, Request{Device: b.id, Hub: p.cfg.Keys.HubID(), RecordName: plain, Action: a, ReceivedAt: now, LinkedAt: b.linkedAt}))
 		cancel()
 	}
 	if _, err := out.result(); err != nil {
@@ -484,10 +484,13 @@ func (p *Processor) gate(b mailbox, a wire.ActionRequest, reg registration, regi
 		return Outcome{Status: wire.StatusExpired, Reason: reasonExpired, Message: clockAheadMessage}, false
 	}
 	if age > maxAge {
-		return Outcome{Status: wire.StatusExpired, Reason: reasonExpired}, false
+		return expiredOutcome(), false
 	}
-	if slices.Contains(RefusedKinds, a.Kind) || !registered {
-		return failed(reasonUnsupported, ""), false
+	if slices.Contains(RefusedKinds, a.Kind) {
+		return failed(reasonUnsupported, refusedKindMessage), false
+	}
+	if !registered {
+		return failed(reasonUnsupported, unsupportedMessage), false
 	}
 	return Outcome{}, true
 }

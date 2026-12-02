@@ -89,6 +89,9 @@ type Latency interface {
 type Processor struct {
 	cfg Config
 	mu  sync.Mutex
+	// beforeLateDecide (tests) runs between a late echo's first ledger read
+	// and its decision.
+	beforeLateDecide func()
 	// run is held shared by every pass and FlushControls, exclusively by
 	// Hygiene and by PauseFor (which only waits for the running ones).
 	run sync.RWMutex

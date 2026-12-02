@@ -499,6 +499,24 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(model.startCaption, SessionStartText.notAllowed(.mac))
     }
 
+    /// #2574: a grant record that did not read leaves Start off, but says the permissions could not be read instead
+    /// of sending the owner to allow what may already be allowed.
+    func testAnUnreadableGrantSaysSoInsteadOfNotAllowed() throws {
+        var unreadable = try snapshot(try TestPhone.replica(), grant: nil)
+        unreadable.grantProblem = .unreadable
+        let model = try form(400, unreadable)
+        XCTAssertFalse(model.canStart)
+        XCTAssertEqual(model.startCaption, "Couldn't read this phone's permissions from Acme Mac.", "names the hub")
+        XCTAssertEqual(
+            WorkbenchAutomationsModel(workbenchID: DemoSeed.acmeID, snapshot: unreadable, grant: nil, inFlight: [], now: now).notAllowed,
+            "Couldn't read this phone's permissions from Acme Mac."
+        )
+        unreadable.grantProblem = .newerFormat
+        XCTAssertEqual(try form(400, unreadable).startCaption, SettingsViewModel.newerFormatNotice)
+        unreadable.grantProblem = nil
+        XCTAssertEqual(try form(400, unreadable).startCaption, SessionStartText.notAllowed(.mac), "no record yet: not allowed")
+    }
+
     /// Bug 5 (design pass spec §3): with no target and a refused grant, the
     /// grant caption wins; a picked target on an allowed phone has none.
     func testTheGrantCaptionWinsOverTheMissingTarget() throws {
@@ -919,6 +937,90 @@ final class StartSheetWiringTests: XCTestCase {
         uses += try form(400, try snapshot(fixture.store), fixture.starter).toneUses
         XCTAssertFalse(uses.isEmpty)
         XCTAssertFalse(uses.contains { $0.tone == .orange }, "progress stages are not orange")
+    }
+
+    // MARK: - No session record after applied (#2576)
+
+    /// The starter stamps the applied echo with its clock: the record wait counts from there.
+    func testTheAppliedEchoStampsTheAttemptWithTheStartersClock() throws {
+        let appliedAt = now.addingTimeInterval(42)
+        let starter = SessionStarter(enqueue: { _, _, _ in "s1" }, remove: { _ in }, now: { appliedAt })
+        var action = ActionRequestPayload(
+            id: "s1", kind: .sessionStart, entityID: "400", params: try startParams(400).wireParams(),
+            createdAt: now, deviceID: DemoSeed.device.deviceID)
+        action.status = .applied
+        action.result = ["session_id": .integer(7)]
+        starter.receiveApplied(action)
+        XCTAssertEqual(starter.attempts[400]?.appliedAt, appliedAt)
+        XCTAssertEqual(starter.attempts[400]?.sessionID, 7)
+    }
+
+    /// An applied start whose session record never reaches the phone stops claiming "Starting" once
+    /// `StartStage.recordWait` passed: the sheet sends the owner to the tower (not a failure), and a late record
+    /// still opens the session.
+    func testAnAppliedStartWithNoRecordTurnsToCheckOnTheTower() throws {
+        let replica = try snapshot(try TestPhone.replica())
+        XCTAssertNil(replica.session(7))
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = 7
+
+        let before = now.addingTimeInterval(StartStage.recordWait - 1)
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: before), .starting(sessionID: 7))
+        let due = now.addingTimeInterval(StartStage.recordWait)
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: due), .unconfirmed(sessionID: 7))
+
+        let progress = try XCTUnwrap(StartProgressModel.of(targetID: 400, attempt: attempt, snapshot: replica, now: due))
+        XCTAssertNil(progress.failure, "not an error: the tower applied the start")
+        XCTAssertNil(progress.failedRow)
+        XCTAssertFalse(progress.isEnded)
+        XCTAssertNil(progress.openSessionID, "no record to open yet")
+        XCTAssertEqual(progress.notice, SessionStartText.checkOnTower)
+        XCTAssertEqual(progress.caption, SessionStartText.checkOnTower)
+        XCTAssertEqual(progress.steps.map(\.state), [.done, .done, .waiting], "nothing shows as in progress")
+        XCTAssertFalse(progress.toneUses.contains { $0.element.hasPrefix("start step Starting") })
+
+        var late = replica
+        late.sessions.append(try session(7, target: 400, ["live": true, "state_kind": "working"]))
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: late, now: due), .open(sessionID: 7))
+    }
+
+    /// Review #2576: a resume whose only record is the stopped one from before the start (no newer Mac state) also
+    /// turns to check-on-the-tower after the wait; a newer state still ends it.
+    func testAResumeWithOnlyItsOldRecordTurnsToCheckOnTheTower() throws {
+        let old = try mirror(TerminalSessionState.self, stoppedSessionJSON(16, at: now.addingTimeInterval(-1_200)))
+        var replica = try snapshot(try TestPhone.replica())
+        replica.sessions.removeAll { $0.id == 16 }
+        replica.sessions.append(old)
+        var attempt = StartAttempt(actionID: "s1", targetID: 416, params: try startParams(416, mode: .openExisting))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = 16
+        attempt.baseline = [16: old]
+
+        XCTAssertEqual(
+            StartStage.of(.target(416), attempt: attempt, snapshot: replica, now: now.addingTimeInterval(StartStage.recordWait - 1)),
+            .starting(sessionID: 16))
+        let due = now.addingTimeInterval(StartStage.recordWait)
+        XCTAssertEqual(StartStage.of(.target(416), attempt: attempt, snapshot: replica, now: due), .unconfirmed(sessionID: 16))
+
+        var exited = replica
+        exited.sessions.removeAll { $0.id == 16 }
+        exited.sessions.append(try mirror(TerminalSessionState.self, stoppedSessionJSON(16, at: now.addingTimeInterval(30), caption: "Exited")))
+        XCTAssertEqual(StartStage.of(.target(416), attempt: attempt, snapshot: exited, now: due), .ended(sessionID: 16))
+    }
+
+    /// An applied echo without a session id waits as long, then says the same.
+    func testAnAppliedStartWithoutASessionIDTurnsToCheckOnTheTower() throws {
+        let replica = try snapshot(try TestPhone.replica())
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        attempt.applied = true
+        attempt.appliedAt = now
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: now), .starting(sessionID: nil))
+        XCTAssertEqual(
+            StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: now.addingTimeInterval(StartStage.recordWait)),
+            .unconfirmed(sessionID: nil))
     }
 }
 

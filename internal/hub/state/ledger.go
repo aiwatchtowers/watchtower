@@ -89,8 +89,18 @@ func (s *Store) PruneLedger(cutoff time.Time) (int64, error) {
 // Phase is where record stands: "" (unknown), PhaseBegun or PhaseDone, with
 // a done record's outcome and stored echo.
 func (s *Store) Phase(record string) (phase, outcome string, echo []byte, err error) {
+	return phaseOf(s.db.QueryRow, record)
+}
+
+// PhaseTx is Phase inside the caller's transaction (a decision that must
+// see the ledger it writes over).
+func PhaseTx(tx *sql.Tx, record string) (phase, outcome string, echo []byte, err error) {
+	return phaseOf(tx.QueryRow, record)
+}
+
+func phaseOf(queryRow func(string, ...any) *sql.Row, record string) (phase, outcome string, echo []byte, err error) {
 	var o sql.NullString
-	err = s.db.QueryRow(`SELECT phase, outcome, echo FROM relay_processed WHERE record_name = ?`, record).
+	err = queryRow(`SELECT phase, outcome, echo FROM relay_processed WHERE record_name = ?`, record).
 		Scan(&phase, &o, &echo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil, nil

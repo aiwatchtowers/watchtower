@@ -886,6 +886,181 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
         XCTAssertNil(vm.startNotice[p])
         XCTAssertEqual(runner.createdNames, [])
     }
+
+    // MARK: - Overlapping starts and the start notice (board #1190), Swift path
+
+    /// Holds the first session list read (a start's read right after its
+    /// row goes on screen, before its placement turn) until resumed.
+    private func holdFirstSessionsRead(_ vm: WorkbenchesViewModel) -> () -> CheckedContinuation<Void, Never>? {
+        var gate: CheckedContinuation<Void, Never>?
+        var held = false
+        let db = pool
+        vm.readWorkbenchSessions = { projectID in
+            if !held {
+                held = true
+                await withCheckedContinuation { gate = $0 }
+            }
+            return try await db?.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: projectID) } ?? []
+        }
+        return { gate }
+    }
+
+    func testASlowFallbackStartKeepsItsLineBesideALaterQuietStartOnTheSwiftPath() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        runner.setCreateReply(#"{"workbench_id":1,"created":false,"refused":"unborn","refused_detail":""}"#)
+        let vm = await makeVM(runner)
+        let gate = holdFirstSessionsRead(vm)
+        let slow = Task { await vm.newSession(projectID: p, worktree: .worktree) }
+        let deadline = Date().addingTimeInterval(5)
+        while gate() == nil {
+            guard Date() < deadline else { return XCTFail("the slow start never reached its list read") }
+            await Task.yield()
+        }
+
+        await vm.newSession(projectID: p, worktree: .folder)
+        XCTAssertNil(vm.startNotice[p])
+
+        gate()?.resume()
+        await slow.value
+        let rows = try await started(p)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn", "the fallback is never silent")
+    }
+
+    func testASlowQuietStartLeavesALaterFallbackLineOnTheSwiftPath() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        runner.setCreateReply(#"{"workbench_id":1,"created":false,"refused":"unborn","refused_detail":""}"#)
+        let vm = await makeVM(runner)
+        let gate = holdFirstSessionsRead(vm)
+        let slow = Task { await vm.newSession(projectID: p, worktree: .folder) }
+        let deadline = Date().addingTimeInterval(5)
+        while gate() == nil {
+            guard Date() < deadline else { return XCTFail("the slow start never reached its list read") }
+            await Task.yield()
+        }
+
+        await vm.newSession(projectID: p, worktree: .worktree)
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn")
+
+        gate()?.resume()
+        await slow.value
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn", "a quiet slow start clears nothing")
+    }
+
+    /// Holds the first two session list reads (each start's read right after
+    /// its row goes on screen) until resumed, in the order they were reached.
+    private final class HeldReads {
+        var gates: [CheckedContinuation<Void, Never>] = []
+    }
+
+    /// Two starts held before their placement turns, then let go in start
+    /// order (the placement lock's usual order): the earlier one finishes
+    /// first, then the latest.
+    private func finishInStartOrder(
+        _ vm: WorkbenchesViewModel,
+        _ first: @escaping () async -> Void,
+        _ second: @escaping () async -> Void,
+        between: () async throws -> Void = {}
+    ) async throws {
+        let held = HeldReads()
+        var pending = 2
+        let db = pool
+        vm.readWorkbenchSessions = { projectID in
+            if pending > 0 {
+                pending -= 1
+                await withCheckedContinuation { held.gates.append($0) }
+            }
+            return try await db?.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: projectID) } ?? []
+        }
+        func reach(_ count: Int) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while held.gates.count < count {
+                guard Date() < deadline else {
+                    XCTFail("the starts never reached their list reads")
+                    throw CancellationError()
+                }
+                await Task.yield()
+            }
+        }
+        let earlier = Task { await first() }
+        try await reach(1)
+        let latest = Task { await second() }
+        try await reach(2)
+        held.gates[0].resume()
+        await earlier.value
+        try await between()
+        held.gates[1].resume()
+        await latest.value
+    }
+
+    func testASupersededFallbackLineSurvivesALatestQuietStartThatFinishesAfterItOnTheSwiftPath() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        runner.setCreateReply(#"{"workbench_id":1,"created":false,"refused":"unborn","refused_detail":""}"#)
+        let vm = await makeVM(runner)
+
+        try await finishInStartOrder(
+            vm,
+            { await vm.newSession(projectID: p, worktree: .worktree) },
+            { await vm.newSession(projectID: p, worktree: .folder) }
+        )
+
+        let rows = try await started(p)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn", "the fallback is never silent")
+    }
+
+    func testASupersededFallbackLineSurvivesALatestStartWhoseMoveFailedOnTheSwiftPath() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        runner.setCreateReply(#"{"workbench_id":1,"created":false,"refused":"unborn","refused_detail":""}"#)
+        let vm = await makeVM(runner)
+        let worktree = worktree
+
+        try await finishInStartOrder(
+            vm,
+            { await vm.newSession(projectID: p, worktree: .worktree) },
+            { await vm.newSession(projectID: p, worktree: .worktree) },
+            between: {
+                runner.setCreateReply(#"""
+                    {"workbench_id":1,"created":true,"path":"\#(worktree)","cwd":"\#(worktree)","branch":"wt/session-2",
+                     "base":"abc"}
+                    """#)
+                try await self.pool.write { db in
+                    try db.execute(sql: """
+                        CREATE TRIGGER fail_placed BEFORE UPDATE OF worktree_branch ON terminal_sessions
+                        WHEN NEW.worktree_branch IS NOT NULL BEGIN SELECT RAISE(ABORT, 'boom'); END
+                        """)
+                }
+            }
+        )
+
+        let error = try XCTUnwrap(vm.sessionActionErrors[p])
+        XCTAssertTrue(error.hasPrefix("Could not move the session into its worktree: "), error)
+        XCTAssertEqual(vm.startNotice[p], "Started in the folder: unborn")
+    }
+
+    func testALatestStartsPlaceNoticeAndItsSetupLineBothShow() async throws {
+        let p = try await workbench(setup: "make deps")
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        let missing = root.appendingPathComponent("acme/.claude/worktrees/missing").path
+        runner.setCreateReply(#"""
+            {"workbench_id":1,"created":true,"path":"\#(missing)","cwd":"\#(missing)","branch":"wt/missing",
+             "base":"abc","base_dirty":true}
+            """#)
+        let vm = await makeVM(runner)
+        try await liveRow(p, folder: acme)
+
+        await vm.newSession(projectID: p)
+
+        XCTAssertEqual(
+            vm.startNotice[p],
+            "The new worktree does not have the folder's uncommitted changes."
+                + " The worktree setup command did not run — run it in the terminal: make deps"
+        )
+    }
 }
 
 @MainActor

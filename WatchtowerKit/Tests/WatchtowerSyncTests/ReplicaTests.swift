@@ -460,6 +460,25 @@ final class ReplicaTests: XCTestCase {
         XCTAssertGreaterThan(ReplicaStore.keyRefusalCount, before)
     }
 
+    /// #2574: a single-record read refused for the keys throws `locked` and moves `keyRefusalCount` too, so a
+    /// decode cache keeps nothing it read while locked (the phone's grant would stay empty after the unlock).
+    func testASingleRecordReadRefusedForTheKeysCountsAKeyRefusal() throws {
+        let keys = try TestE2E.phoneStore()
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys))
+        let target = try dataRecord(kind: .target, id: "1", payload: try RowPayloadCoder.payload(from: targetRow(id: 1, text: "a")))
+        try store.apply(CloudChangeBatch(changed: [target], deletedRecordNames: [], newToken: CloudChangeToken(value: 1)))
+        try store.indexPending()
+        let name = SliceKind.target.recordName(id: "1")
+        XCTAssertNotNil(try store.reader.read { db in try store.payload(forRecordName: name, from: db) })
+
+        keys.isLocked = true
+        let before = ReplicaStore.keyRefusalCount
+        XCTAssertThrowsError(try store.reader.read { db in try store.payload(forRecordName: name, from: db) }) { error in
+            XCTAssertEqual(error as? KeyStoreError, .locked)
+        }
+        XCTAssertGreaterThan(ReplicaStore.keyRefusalCount, before)
+    }
+
     // MARK: - Reentrancy coalescing
 
     /// Transport whose `changes` blocks on an external gate and counts calls,

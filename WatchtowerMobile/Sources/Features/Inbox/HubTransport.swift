@@ -32,7 +32,10 @@ enum InboxActSettlement: Equatable, Sendable {
         if isUndelivered(row) {
             return .notDelivered(sentence: InboxPhoneText.notDelivered(hub: hubName))
         }
-        let sentence = row.errorMessage.flatMap { $0.isEmpty ? nil : $0 } ?? InboxPhoneText.refusedFallback
+        // A bare not_supported came from a tower refusal that named nothing: a refusal, not "can't do this".
+        let sentence = row.reason == .notSupported
+            ? row.hubMessage ?? InboxPhoneText.refusedFallback
+            : row.failureText(fallback: InboxPhoneText.refusedFallback)
         return .refused(code: code(row.reason, result: row.result), sentence: sentence)
     }
 

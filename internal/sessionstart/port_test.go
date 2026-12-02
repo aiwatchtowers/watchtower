@@ -241,6 +241,10 @@ func newRelay(t *testing.T, w *world, p *Port) *relay {
 		Store: st, Transport: fake, Sealer: secure.NewSealer(keys), Opener: secure.NewOpener(keys, keys), Keys: keys,
 		Dispatcher: disp, HubRelayID: relayHubID, Clock: time.Now,
 	})
+	// Late echoes (a held line's end) are written only while a hub is
+	// attached, as the runtime does once its write gate is set.
+	r.h.StartRunning()
+	t.Cleanup(r.h.StopRunning)
 	meta, err := keys.MetaKey()
 	require.NoError(t, err)
 	epoch, err := keys.CurrentEpoch()

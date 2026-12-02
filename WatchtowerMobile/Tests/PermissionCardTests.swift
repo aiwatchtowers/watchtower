@@ -97,6 +97,34 @@ final class PermissionCardTests: XCTestCase {
         XCTAssertEqual(noGrant.hint, .waitingForMac(.mac))
     }
 
+    /// #2574 review: with the grant record unreadable, the card's hint and the composer's typing hint say so (with
+    /// the hub's name) instead of "allow it on the Mac"; the workchat's access takes both from the replica.
+    func testAnUnreadableGrantIsTheHintNotWaitingForTheMac() throws {
+        var replica = try snapshot()
+        replica.grantProblem = .unreadable
+        replica.heartbeat = HeartbeatPayload(
+            updatedAt: now, appVersion: "1.0", hubID: "hub", macName: "Acme Mac", flavor: .default,
+            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now, ownerUser: "_user", sharing: .none
+        )
+        let hubName = "Acme Mac"
+        let session = try XCTUnwrap(replica.session(12))
+        let access = PermissionAccess(replica: replica, deviceID: DemoSeed.device.deviceID, requested: true, inFlight: [], sentRequestID: nil)
+        XCTAssertNil(access.grant)
+        let card = try XCTUnwrap(PermissionCardModel.card(for: session, in: replica, access: access, now: now))
+        XCTAssertEqual(card.hint, .grantProblem(.unreadable, hubName: hubName))
+        XCTAssertEqual(card.hint?.text, "Couldn't read this phone's permissions from Acme Mac.")
+        XCTAssertFalse(card.canAnswer)
+
+        let live = try acmeSession(31, [:])
+        var withLive = replica
+        withLive.sessions.append(live)
+        let input = SessionInputModel(session: live, snapshot: withLive, grant: nil, typingRequested: true, delivered: nil, now: now)
+        XCTAssertEqual(input.typingHint, .grantProblem(.unreadable, hubName: hubName))
+        withLive.grantProblem = nil
+        let plain = SessionInputModel(session: live, snapshot: withLive, grant: nil, typingRequested: true, delivered: nil, now: now)
+        XCTAssertEqual(plain.typingHint, .waitingForMac(TowerHost(withLive.heartbeat, device: nil)), "no problem: the usual wait")
+    }
+
     /// The bar's footer points at a card this phone may answer; with no
     /// card, or a read-only one, it keeps "Needs approval on the Mac".
     func testTheBarFooterPointsAtAnAnswerableCard() throws {

@@ -3496,3 +3496,21 @@ Entry format:
 - rule-gap (candidate, dim 6): *a guard that combines several DB facts (status, running ledger row, verify hold) reads them in one snapshot (one read-only tx, or the ledger before the account row), as `refreshPurgeHold` does; a sequence of separate queries around a concurrent finish is the tell.*
 - rule-gap (process): a lane loop that hits its round cap hands the umbrella review a list of the decision inputs it settled, so the final pass checks the rest instead of re-deriving them.
 - outcome: TBD
+
+## 2026-12-02 — fix/workbench-shell-followups (umbrella: #1189 shell rows placed from `folder_path`, PROJ-11 owner-approved; #1190 start-notice rule `beginStart`/`setStartNotice`; 12 files +545/−44; panel: prosecutor (4) + codex (none, read-only) + code-reviewer + pr-test-analyzer + silent-failure-hunter; judge verified by reading) — verdict: changes-needed
+
+- contested: whether "the latest start clears when it has nothing to say" is acceptable. The code follows the stated rule exactly, but the placement lock runs starts in start order, so in the usual order (earlier start finishes first) a quiet or failed latest start erases the earlier start's "Started in the folder" line. The fix only covers the rarer reverse order, and the v1 limit names only unattended starts. Held as major: the doc has to say so and a test has to pin it. Clearing only the lines shown when the start began goes to Needs human. [6/8]
+- false-positive: silent-failure-hunter MED-3 (`try?` around Go's start-row read) and LOW-5 (the notice is written before the `wasDeleted` throw). Both were already on main, so they are not regressions. LOW-6 (an old DB without `agent_cwd`) leaves shells as unplaced as they were before. [9]
+- miss: none of the lanes missed anything. Three lanes (prosecutor, silent-failure-hunter, test-analyzer) found the same finish-order hole on their own, and code-reviewer saw it but left it below its threshold.
+- weak-dimension: 7. Every race test holds the EARLIER start so that it finishes last, which is the one order the rule handles. Nobody wrote the natural order.
+- rule-gap (candidate, dim 6/7): *a "latest writer wins" fix for out-of-order async completions has a test for each finish order (earlier-first and later-first) and for a latest start that fails; when a serialising lock makes earlier-first the usual order, that order is the main case and needs its own test.*
+
+## 2026-12-02 — fix/2551-command-state (umbrella final, ade889ce8 vs origin/main: #2570 failure messages, #2571 Now refusals, #2572 deadline → held → late echo + running_actions 00020, #2573 late_echoes 00019, #2574 phone grant problems, #2576 overlay timing / StartStage.unconfirmed; panel: prosecutor (8) only — codex timed out at 590 s, pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: approve
+
+- contested: whether stale feature-note lines (F2 plain expiry "carries none", F6 "Your Mac restarted…" vs the code's "Your tower restarted…") should block. Held as minor/nit: no behaviour is wrong, each target converged alone, and the mismatches are text-only. [8]
+- false-positive: none; all eight prosecutor findings held when read against the code.
+- miss: none found by a second lane, because there was none; an umbrella final with one lane cannot show what a cross-lane review would have caught. [all]
+- weak-dimension: 8 (docs). Six targets, each reviewed to convergence, still left four doc gaps between them (#2570 contract unrecorded, #2571 Now states, #2574 grantProblem/noteKeyRefusal, a stale #2570 expiry line). Per-target reviews check the target's own note and miss notes that a sibling target's change makes stale.
+- rule-gap (candidate, dim 8): *an umbrella final greps every feature note the umbrella's targets touch for each new public name (types, reasons, message constants) and for every quoted user-facing string, and checks them against the code.*
+- rule-gap (candidate, dim 3): *one store keys a time the same way as its sibling stores: a zero `time.Time` goes through the shared helper (`linkMillis`), never a raw `UnixMilli()` (running_actions vs late_echoes, F8).*
+- outcome: TBD
