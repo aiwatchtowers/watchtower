@@ -73,8 +73,8 @@ final class InboxTuningChat {
     @ObservationIgnored private let backstopWait: @MainActor () async -> Void
     /// The backstop's loop while a foreign turn shows; nil otherwise.
     @ObservationIgnored private var backstop: Task<Void, Never>?
-    /// The conversation whose remember marks were read back already.
-    @ObservationIgnored private var marksRead: Int64?
+    /// The `remember:` messages with a mark each conversation showed.
+    @ObservationIgnored private var marksSeen: [Int64: Set<Int64>] = [:]
     /// Test-only reading: the backstop loop runs.
     var backstopRunning: Bool { backstop != nil }
     @ObservationIgnored private var closed = false
@@ -317,6 +317,8 @@ final class InboxTuningChat {
     // MARK: - Private
 
     private func show(_ conversation: InboxTuningChatSurface.Conversation) {
+        // Another conversation's holder is not this one's.
+        foreignTurn = false
         center.markHidden(engine.spec.key)
         conversationID = conversation.id
         contextID = conversation.contextID
@@ -394,21 +396,33 @@ final class InboxTuningChat {
         let newest = engine.messages.last { $0.message.isAssistant }?.id
         if engine.isStreaming || !held {
             foreignTurn = false
-        } else if !engine.isQueued, !engine.isStarting {
+        } else if !engine.isStarting {
+            // Idle, or queued for a slot (no child yet): a held lock with a
+            // newest reply that is not this engine's is another process's.
             foreignTurn = newest == nil || newest != engine.lastReplyID
         }
-        // (Queued or starting with the lock held: it may be this send's own
-        // child or the turn seen before, so what was seen is kept.)
+        // (Starting with the lock held: it may be this send's own child or
+        // the turn seen before, so what was seen is kept.)
         engine.setTurnHeldElsewhere(foreignTurn)
         engine.retryFromNewestReply()
+        followRememberMarks()
+        armBackstop()
+    }
+
+    /// The remember marks of the shown chat's `remember:` messages. The
+    /// first look at a conversation reads them back; on a later look, a
+    /// message that got its mark since is new, and an addition among them
+    /// tells an open Settings to reload. What each conversation showed is
+    /// kept across switches.
+    private func followRememberMarks() {
+        guard let remember else { return }
         let remembers = engine.messages.filter { item in
             item.message.isUser && RememberCommand.parse(ChatOwnerText.displayParts(item.message.text).body) != nil
         }
-        // The first look at a conversation reads its marks back; later
-        // looks see new turns, whose additions an open Settings reloads for.
-        remember?.loadOutcomes(messageIDs: remembers.map { $0.id }, announce: marksRead == conversationID)
-        marksRead = conversationID
-        armBackstop()
+        let ids = remembers.map { $0.id }
+        let seen = marksSeen[conversationID]
+        remember.loadOutcomes(messageIDs: ids, announcing: seen.map { Set(ids).subtracting($0) } ?? [])
+        marksSeen[conversationID, default: []].formUnion(ids.filter { remember.mark(for: $0) != nil })
     }
 
     /// While a foreign turn shows, looks again every `backstopInterval`: a

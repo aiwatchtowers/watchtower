@@ -289,3 +289,15 @@ func TurnLockPathFor(dbFile string, conv int64) (string, error) {
 	}
 	return TurnLockPath(filepath.Dir(resolved), conv), nil
 }
+
+// NewestEmbeddedReplyID is the id of conversation conv's newest reply row
+// (0 with none): a composed Retry's --expect-reply check, under the turn
+// lock. It reads ids only.
+func NewestEmbeddedReplyID(ctx context.Context, d *db.DB, conv int64) (int64, error) {
+	var id int64
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'`, conv).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("looking up the newest reply of %d: %w", conv, err)
+	}
+	return id, nil
+}

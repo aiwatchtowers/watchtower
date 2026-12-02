@@ -192,8 +192,9 @@ package final class EmbeddedChatEngine {
         let previousOwnerMessageAt: Date?
         /// A Retry's `ChatTurnInput.alreadyApplied`; empty for every other turn.
         var alreadyApplied: [ChatAppliedChange] = []
-        /// A Retry's: the reply it reruns, which must still be the newest
-        /// when the turn starts (it may wait for a slot meanwhile).
+        /// A composing surface's Retry: the reply it reruns, which must still
+        /// be the newest when the turn starts (it may wait for a slot); the
+        /// child checks it again under the turn lock (`--expect-reply`).
         var retriesReplyID: Int64?
 
         var promptText: String {
@@ -335,7 +336,8 @@ package final class EmbeddedChatEngine {
         guard canRetry, !isBusy, !turnHeldElsewhere, let last = lastRequest, spec.mayContinue() else { return }
         let request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
-                                  alreadyApplied: appliedBeforeFailure, retriesReplyID: lastReplyID)
+                                  alreadyApplied: appliedBeforeFailure,
+                                  retriesReplyID: spec.compose == nil ? nil : lastReplyID)
         guard !request.promptText.isEmpty else { return }
         start(request)
     }
@@ -425,6 +427,21 @@ package final class EmbeddedChatEngine {
                                   previousOwnerMessageAt: nil)
         lastReplyID = newest.id
         canRetry = true
+    }
+
+    /// A Retry refused as stale (a newer reply landed while it waited, seen
+    /// here or by the composed child under the turn lock, which then wrote
+    /// nothing): it goes, quietly, and the chat is read again — the newest
+    /// reply may offer its own Retry. The surface hears a turn that did not
+    /// start, so it looks at the chat again too.
+    private func dropStaleRetry() {
+        log("dropping a Retry: \(EmbeddedChatErrorClassifier.staleRetryReason)")
+        lastRequest = nil
+        canRetry = false
+        appliedBeforeFailure = []
+        refreshRows()
+        retryFromNewestReply()
+        onTurnFinished?(.notStarted(message: EmbeddedChatErrorClassifier.staleRetrySentence))
     }
 
     /// The panel's probe of the turn lock: whether another process runs a
@@ -530,17 +547,14 @@ package final class EmbeddedChatEngine {
     }
 
     private func begin(_ request: TurnRequest) {
-        if let expected = request.retriesReplyID {
+        if spec.compose != nil, let expected = request.retriesReplyID {
             refreshRows()
             if messages.last(where: { $0.message.isAssistant })?.id != expected {
-                // A newer reply landed while the Retry waited for a slot.
-                log("dropping a Retry: a newer reply landed")
+                // A newer reply landed while the Retry waited for a slot (a
+                // fast path: the child checks it again under the turn lock).
                 gate.release(request.slot)
                 queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
-                lastRequest = nil
-                canRetry = false
-                appliedBeforeFailure = []
-                onTurnDropped?()
+                dropStaleRetry()
                 return
             }
         }
@@ -568,7 +582,8 @@ package final class EmbeddedChatEngine {
         do {
             if let conversationID = store.persistedConversationID {
                 let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
-                                               ownerText: request.ownerText, compose: spec.compose)
+                                               ownerText: request.ownerText, compose: spec.compose,
+                                               expectReply: request.retriesReplyID)
                 let opened = StreamCursor(makeStream(request, turnID: turnID, options: options, persist: persist))
                 ids = try await opened.started()
                 cursor = opened
@@ -589,6 +604,10 @@ package final class EmbeddedChatEngine {
             }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
             hiddenTurnNotStarted = request.ownerText == nil
+            if EmbeddedChatErrorClassifier.isStaleRetry(error) {
+                dropStaleRetry()
+                return
+            }
             if EmbeddedChatErrorClassifier.isBusy(error) {
                 // Another device's turn holds the conversation (the Tune
                 // chat's turn lock): nothing was written, the text is back.

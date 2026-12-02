@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
+	"watchtower/internal/diagnostics"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/tools"
@@ -33,6 +34,12 @@ import (
 // inboxtune.ContextType.
 var aiFlagCompose string
 
+// aiFlagExpectReply is a composed Retry's reply (--expect-reply): checked
+// under the turn lock, a newer reply in the conversation refuses the turn
+// (chat.ReasonStaleRetry), so a Retry never reruns old text over another
+// device's newer turn. 0 = no check.
+var aiFlagExpectReply int64
+
 // composeLockWait is how long a composed turn waits for its conversation's
 // turn lock before it answers conversation_busy: a probe holds the lock for
 // microseconds. Tests set it through composeLockWaitEnv.
@@ -47,6 +54,9 @@ const composeBusyMessage = "A reply is already running in this chat. Wait for it
 // its own surface, and no folder to read.
 func checkQueryCompose(cmd *cobra.Command) error {
 	if aiFlagCompose == "" {
+		if cmd.Flags().Changed("expect-reply") {
+			return errors.New("--expect-reply needs --compose")
+		}
 		return nil
 	}
 	switch {
@@ -143,6 +153,16 @@ func composeLocked(ctx context.Context, database *db.DB, text string) (*composed
 	if exists {
 		return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonTurnExists, Message: "This turn is already in the conversation."}}
+	}
+	if aiFlagExpectReply != 0 {
+		newest, err := chatstore.NewestEmbeddedReplyID(ctx, database, aiFlagConversation)
+		if err != nil || newest != aiFlagExpectReply {
+			if err != nil {
+				stderrLogf("compose: conversation %d: looking up the newest reply: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+			}
+			return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+				Reason: chat.ReasonStaleRetry, Message: "A newer reply is in this chat, so this Retry no longer applies."}}
+		}
 	}
 	system, prompt, err := inboxtune.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
 		aiQueryOwnerText != nil, aiFlagTools == "chat", stderrLogf)

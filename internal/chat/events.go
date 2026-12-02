@@ -84,6 +84,11 @@ const (
 	// ReasonNotFound: the conversation is gone, or it is not an Inbox Tune
 	// chat; nothing was written.
 	ReasonNotFound = "not_found"
+	// ReasonStaleRetry: a Retry named the reply it reruns
+	// (--expect-reply) and, under the turn lock, a newer reply is in the
+	// conversation (another device's turn landed meanwhile), or the lookup
+	// failed; nothing was written.
+	ReasonStaleRetry = "stale_retry"
 )
 
 // Commands read from stdin.

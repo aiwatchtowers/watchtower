@@ -861,3 +861,56 @@ func TestQueryPersist_NonComposeTakesNoLock(t *testing.T) {
 	require.True(t, ok, "%v", eventTypes(evs))
 	assert.Equal(t, chat.StatusComplete, done.Status)
 }
+
+// TestQueryCompose_StaleRetryWritesNothing: a Retry names the reply it
+// reruns (--expect-reply). Checked under the conversation's turn lock, a
+// newer reply in the chat (another device's turn landed meanwhile) refuses
+// it: reason stale_retry on code internal, nothing written.
+func TestQueryCompose_StaleRetryWritesNothing(t *testing.T) {
+	e := newComposeEnv(t, false)
+	var failed int64
+	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'Hi', 1, 'mac-1')`, e.conv)
+	require.NoError(t, err)
+	require.NoError(t, e.d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'assistant', '', 'error', 2, 'mac-1') RETURNING id`, e.conv).Scan(&failed))
+	_, err = e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'From the phone', 3, 'hub-1'),
+		(?, 'assistant', 'Phone answer', 4, 'hub-1')`, e.conv, e.conv)
+	require.NoError(t, err)
+
+	evs := runQuery(t, query(t, "Hi", nil, ""), e.args(e.conv, "t2", "--expect-reply", fmt.Sprint(failed))...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%v", eventTypes(evs))
+	assert.Equal(t, chat.CodeInternal, ev.Code)
+	assert.Equal(t, chat.ReasonStaleRetry, ev.Reason)
+	assert.Equal(t, 4, rowCount(t, e.d, e.conv), "nothing written")
+}
+
+// TestQueryCompose_ExpectedReplyStillNewestStarts: the Retry's reply is
+// still the newest: the turn runs.
+func TestQueryCompose_ExpectedReplyStillNewestStarts(t *testing.T) {
+	e := newComposeEnv(t, false)
+	var failed int64
+	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'Hi', 1, 'mac-1')`, e.conv)
+	require.NoError(t, err)
+	require.NoError(t, e.d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'assistant', '', 'error', 2, 'mac-1') RETURNING id`, e.conv).Scan(&failed))
+	evs := runQuery(t, query(t, "Hi", nil, ""), e.args(e.conv, "t2", "--expect-reply", fmt.Sprint(failed))...)
+	_, ok := firstOf(evs, chat.EventStarted)
+	assert.True(t, ok, "%v", eventTypes(evs))
+}
+
+// TestQueryCompose_ExpectReplyNeedsCompose: --expect-reply is a composed
+// turn's check only.
+func TestQueryCompose_ExpectReplyNeedsCompose(t *testing.T) {
+	e := newComposeEnv(t, false)
+	var plain []string
+	for _, a := range e.args(e.conv, "t1", "--expect-reply", "5") {
+		if a != "--compose" && a != "inbox_tuning" {
+			plain = append(plain, a)
+		}
+	}
+	evs := runQuery(t, query(t, "Hi", nil, ""), plain...)
+	ev := refusedBeforeStart(t, e, evs)
+	assert.Contains(t, ev.Message, "--expect-reply needs --compose")
+}

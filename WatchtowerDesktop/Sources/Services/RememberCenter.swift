@@ -42,6 +42,8 @@ final class RememberCenter {
     /// reload its Instructions.
     private(set) var revision = 0
     private var marks: [Int64: RememberMark] = [:]
+    /// Composed additions already announced (`loadOutcomes`).
+    @ObservationIgnored private var announced: Set<Int64> = []
 
     @ObservationIgnored private let cli: any RememberCLI
     @ObservationIgnored var dbPool: DatabasePool?
@@ -125,18 +127,21 @@ final class RememberCenter {
     /// there, with no Undo. A mark already known is kept (an Undo stays
     /// undone); a message with neither row gets none.
     ///
-    /// `announce`: a newly seen addition bumps `revision` so an open
-    /// Settings reloads its Instructions; false when marks of a reopened
-    /// chat are read back.
-    func loadOutcomes(messageIDs: [Int64], announce: Bool) {
+    /// `announcing`: the messages new to the caller (a turn that just
+    /// started, or a panel's later look at a chat it showed before). Each of
+    /// them that reads as added bumps `revision` once, so an open Settings
+    /// reloads its Instructions; a read-back (an empty set) never does.
+    /// Which ids were announced is kept apart from the cached marks, so a
+    /// read-back by another panel never swallows a later notice.
+    func loadOutcomes(messageIDs: [Int64], announcing: Set<Int64>) {
         let ids = messageIDs.filter { marks[$0] == nil }
+        defer { announce(announcing) }
         guard !ids.isEmpty, let dbPool else { return }
         do {
             let (outcomes, lines) = try dbPool.read { db in
                 (try InstructionChatLineQueries.outcomes(db, ids: ids),
                  try InstructionChatLineQueries.forMessages(db, ids: ids))
             }
-            var added = false
             for id in ids {
                 let mark: RememberMark
                 if let outcome = outcomes[id] {
@@ -147,12 +152,22 @@ final class RememberCenter {
                     continue
                 }
                 marks[id] = mark
-                if case .remembered = mark { added = true }
             }
-            if announce, added { revision += 1 }
         } catch {
             NSLog("RememberCenter: reading the remember outcomes failed: %@", error.localizedDescription)
         }
+    }
+
+    /// Bumps `revision` once for the messages of `ids` that read as added
+    /// and were not announced before.
+    private func announce(_ ids: Set<Int64>) {
+        let added = ids.filter { id in
+            guard !announced.contains(id), case .remembered? = marks[id] else { return false }
+            return true
+        }
+        guard !added.isEmpty else { return }
+        announced.formUnion(added)
+        revision += 1
     }
 
     /// `failed`'s sentence: the composed turn could not store the line.

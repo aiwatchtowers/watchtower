@@ -323,7 +323,10 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
     /// stdin (`cmd/ai_query_compose.go`).
     package static func persistArgs(_ persist: ChatQueryPersist) -> [String] {
         var args = ["--persist", "--conversation", String(persist.conversationID), "--turn", persist.turnID]
-        if let compose = persist.compose, !compose.isEmpty { args += ["--compose", compose] }
+        if let compose = persist.compose, !compose.isEmpty {
+            args += ["--compose", compose]
+            if let expectReply = persist.expectReply { args += ["--expect-reply", String(expectReply)] }
+        }
         return args
     }
 

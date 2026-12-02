@@ -407,6 +407,7 @@ All four kinds live in their own `tuneKinds()` map, apart from `chatKinds()`, so
   - It spawns the child and waits for its `started` line (the handlers' deadline) before it answers.
   - At most **2** hub Tune children run at once. A third answers `conversation_busy` with "Your Mac is answering two Tune chats — try again in a moment".
   - **The turn id is checked under the lock.** A replacement hub can spawn a second child for the same key before the first child (an orphan of the old hub) commits. The flock serializes the two, but it does not dedupe them. So the composed child, once it holds the lock and before `BeginEmbedded`, looks for an owner or reply row with its `turn_id` in the conversation. If one exists, it writes nothing and emits `error` (code `internal`, reason `turn_exists`). The hub then answers `applied` with `already: true` from its own lookup (`TestQueryCompose_ExistingTurnIdWritesNothing`, `TestTuneTurn_RestartBeforeTheFirstCommitAnswersTheFirstTurn`).
+  - **A Retry's reply is checked under the lock too** (review t20b r2). The Mac's Retry passes `--expect-reply <reply id>` (valid only with `--compose`). Once the child holds the lock, a newer reply in the conversation (another device's turn landed while the Retry waited), or a failed lookup, makes it write nothing and emit `error` (code `internal`, reason `stale_retry`); the Mac drops that Retry and re-reads the chat (`TestQueryCompose_StaleRetryWritesNothing`). The hub never passes the flag.
   - **Busy, then re-check.** A replacement hub's child can wait out its 2 s on an orphan that has already committed the owner row for the same `turn_id`. So on a `conversation_busy` start the hub looks the `turn_id` up again before it answers. If the row is there, the answer is `applied` with `already: true`, never `conversation_busy` (`TestTuneTurn_BusyOnAnOrphanThatCommittedIsApplied`).
   - **An ambiguous start.** `beginQueryPersist` commits the owner and reply rows *before* it writes `started`, so a child can die in between. On any start that ends without `started`, the hub first looks up `turn_id = hub-<client_key>`. If the owner row exists, the turn did start: the answer is `applied` with that row (and `already: false`), and its reply stays `partial`, shown Stopped. Only with no row is it `write_failed`. So a resend never duplicates (`TestTuneTurn_StartCommittedThenChildDiedIsApplied`).
 - **`tune_cancel`** sends SIGTERM to the hub's own child. `ai query` treats SIGTERM as the owner's Stop: the reply ends `partial`.
@@ -594,7 +595,7 @@ Starting, sending, stopping and watching need the device's **`chat` grant**, thr
 | BGAI-02 | unchanged (gains `TestBGAI02_TuneChildIsOwner`) |
 | LIVE-01 | unchanged (allow-list entries, below) |
 | LLMTRANSPORT-01, FILES-01, FOLDER-02, APPROVAL-01, COACH-01 | unchanged |
-| v2 error codes | **unchanged**: no new code; `conversation_busy` and `turn_exists` are reasons on `internal` |
+| v2 error codes | **unchanged**: no new code; `conversation_busy`, `turn_exists`, `not_found` and `stale_retry` are reasons on `internal` |
 
 ### Guard tests the change reads (grep done)
 

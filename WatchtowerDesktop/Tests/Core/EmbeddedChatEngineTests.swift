@@ -1587,5 +1587,48 @@ extension EmbeddedChatEngineTests {
         }
         engine.refresh()
         XCTAssertTrue(engine.canRetry)
+        engine.retry()
+        await engine.started()
+        XCTAssertEqual(ai.calls.count, 2, "the target chat's Retry runs")
+        XCTAssertNil(ai.calls.last?.persist?.expectReply, "no --expect-reply outside a composing surface")
+    }
+
+    /// A composed Retry names the reply it reruns; the CLI checks it under
+    /// the turn lock and refuses a stale one (`stale_retry`, nothing
+    /// written): the Retry goes, with no error shown and no text moved.
+    func testStaleRetryRefusalDropsTheRetry() async throws {
+        let engine = makeEngine(spec: composedSpec())
+        engine.send("old question")
+        await engine.finished()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        expectTrue(await waitIdle(engine))
+        let failed = try XCTUnwrap(engine.messages.last?.id)
+        XCTAssertTrue(engine.canRetry)
+        var outcomes: [EmbeddedChatEngine.TurnOutcome] = []
+        engine.onTurnFinished = { outcomes.append($0) }
+
+        ai.persistStartSessionError = ChatSessionError(turnID: nil, code: .internalError, message: "stale",
+                                                       retryable: false, reason: "stale_retry")
+        ai.holdPersistStart()
+        engine.retry()
+        // The phone's turn lands after the Mac's own check and before its
+        // child takes the lock: only the child sees it.
+        await ai.untilCalls(2)
+        let conv = conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "from the phone",
+                                                   turnID: "hub-1")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "phone answer",
+                                                   turnID: "hub-1")
+        }
+        ai.releasePersistStart()
+        await engine.finished()
+        XCTAssertEqual(engine.messages.last?.message.text, "phone answer", "the chat is read again")
+        XCTAssertEqual(ai.calls.last?.persist?.expectReply, failed)
+        XCTAssertFalse(engine.canRetry, "the stale Retry is dropped")
+        XCTAssertNil(engine.bannerError)
+        XCTAssertEqual(engine.draft, "")
+        XCTAssertEqual(outcomes.count, 1)
+        if case .notStarted? = outcomes.first {} else { XCTFail("not started, got \(outcomes)") }
     }
 }

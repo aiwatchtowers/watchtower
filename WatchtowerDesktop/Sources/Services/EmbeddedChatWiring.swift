@@ -101,7 +101,7 @@ final class EmbeddedChatEngineFactory {
     ) -> (String, Int64, Int64) -> Void {
         if spec.compose != nil {
             return { _, _, messageID in
-                MainActor.assumeIsolated { remember()?.loadOutcomes(messageIDs: [messageID], announce: true) }
+                MainActor.assumeIsolated { remember()?.loadOutcomes(messageIDs: [messageID], announcing: [messageID]) }
             }
         }
         let savesKnowledge = savesKnowledge(contextType: spec.key.contextType)
