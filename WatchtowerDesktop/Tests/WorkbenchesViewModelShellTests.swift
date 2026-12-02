@@ -22,6 +22,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
     private var transports: [FakeSessionHostTransport] = []
     private var center: TerminalCenter!
     private var runner: ScriptedSessionStartRunner!
+    private var folderStatus: FolderStatusRunner!
     private var vm: WorkbenchesViewModel!
     private var projectID: Int64 = 0
     private var home: Int64 = 0
@@ -62,7 +63,8 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
                 """, arguments: [bench, sitePath])
             return (bench, home, db.lastInsertedRowID)
         }
-        runner = ScriptedSessionStartRunner(pool: pool)
+        folderStatus = FolderStatusRunner(workbenchID: projectID)
+        runner = ScriptedSessionStartRunner(pool: pool, base: folderStatus)
         vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults, terminalCenter: center)
         vm.now = { Date(timeIntervalSince1970: 1_760_000_000) }
         vm.goSessionStart = GoSessionStartWait(poll: .milliseconds(1), deadline: .seconds(5)) { [weak self] _ in
@@ -362,6 +364,101 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertEqual(third.workbenchFolderID, site)
     }
 
+    // MARK: - The shell's place (board #1189)
+
+    /// Answers `workbench git status --folder F` as Go does for a linked
+    /// worktree under `.claude/worktrees/`; every other call reads empty,
+    /// as with no base runner.
+    final class FolderStatusRunner: CLIRunnerProtocol, @unchecked Sendable {
+        private let lock = NSLock()
+        private var folders: [String] = []
+        let workbenchID: Int64
+
+        init(workbenchID: Int64) { self.workbenchID = workbenchID }
+
+        /// The folders `--folder` reads asked for, in order.
+        var folderReads: [String] { lock.withLock { folders } }
+
+        /// Runs when `integrate status` is read (a group's Work on it reads
+        /// it before its start begins).
+        var onStatus: (@Sendable () async -> Void)?
+
+        func run(args: [String]) async throws -> Data {
+            if args.starts(with: ["integrate", "status"]) { await onStatus?() }
+            guard let folder = args.firstIndex(of: "--folder").map({ args[$0 + 1] }) else { return Data() }
+            lock.withLock { folders.append(folder) }
+            let worktree = folder.contains("/.claude/worktrees/")
+            let name = worktree ? (folder as NSString).lastPathComponent : ""
+            return Data(#"""
+                {"workbench_id":\#(workbenchID),"git":true,"branch":"wt/\#(name)","status_ok":true,
+                 "folder_requested":"\#(folder)","folder_scope":"\#(worktree ? "worktree" : "main")",
+                 "folder_root":"\#(worktree ? folder : "")","worktree_name":"\#(name)"}
+                """#.utf8)
+        }
+    }
+
+    /// The page follows the workbench's places (its git watch does), with
+    /// the workbench listed for ⌘-click.
+    private func followPlaces() async {
+        _ = await vm.reload()
+        vm.selectedWorkbenchID = projectID
+        await vm.sessionPlaces.followWorkbench(projectID, folder: acme).value
+    }
+
+    func testAShellInTheContextAgentsWorktreeIsPlacedThereForCodeNavigation() async throws {
+        let worktree = root.appendingPathComponent("acme/.claude/worktrees/export", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        _ = try await contextSession(folderPath: worktree.path, folderID: nil)
+        await followPlaces()
+
+        await vm.newShell(projectID: projectID)
+        await vm.sessionPlaces.readsSettled()
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, worktree.path)
+        guard case let .worktree(name, placeRoot, _) = vm.sessionPlaces.currentPlace(sessionID: shell.id) else {
+            return XCTFail("the shell has the worktree's place, got \(vm.sessionPlaces.currentPlace(sessionID: shell.id))")
+        }
+        XCTAssertEqual(name, "export")
+        XCTAssertEqual(placeRoot.path, worktree.path)
+        XCTAssertFalse(vm.sessionPlaces.isPlaceStale(sessionID: shell.id))
+        XCTAssertEqual(vm.terminalLinkFolder(workbenchID: projectID, sessionID: shell.id), worktree.path,
+                       "⌘-clicked paths resolve in the worktree, not the main checkout")
+        let project = try XCTUnwrap(vm.summaries.first { $0.id == projectID }?.project)
+        XCTAssertFalse(vm.codeRoot(sessionID: shell.id, project: project).isMain)
+        XCTAssertEqual(folderStatus.folderReads, [worktree.path])
+    }
+
+    func testAShellInTheBenchFolderStaysOnTheMainCheckout() async throws {
+        await followPlaces()
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
+        await vm.sessionPlaces.readsSettled()
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, acme)
+        XCTAssertEqual(vm.sessionPlaces.currentPlace(sessionID: shell.id), .main)
+        XCTAssertFalse(vm.sessionPlaces.isPlaceStale(sessionID: shell.id))
+        XCTAssertEqual(vm.terminalLinkFolder(workbenchID: projectID, sessionID: shell.id), acme)
+        XCTAssertEqual(folderStatus.folderReads, [], "the bench folder itself needs no git read")
+    }
+
+    func testAShellWhoseContextWorktreeIsGoneKeepsNoStalePlace() async throws {
+        let gone = root.appendingPathComponent("acme/.claude/worktrees/export", isDirectory: true)
+        _ = try await contextSession(folderPath: gone.path, folderID: nil)
+        await followPlaces()
+
+        await vm.newShell(projectID: projectID)
+        await vm.sessionPlaces.readsSettled()
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, acme, "the bench root")
+        XCTAssertEqual(vm.sessionPlaces.currentPlace(sessionID: shell.id), .main, "not the gone worktree's place")
+        XCTAssertFalse(vm.sessionPlaces.isPlaceStale(sessionID: shell.id))
+        XCTAssertEqual(vm.terminalLinkFolder(workbenchID: projectID, sessionID: shell.id), acme)
+        XCTAssertEqual(folderStatus.folderReads, [])
+    }
+
     // MARK: - Start notices
 
     private func removeSite() async throws {
@@ -392,6 +489,423 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
 
         XCTAssertNil(vm.startNotice[projectID])
+    }
+
+    // MARK: - Overlapping starts and the start notice (board #1190)
+
+    /// Holds the next `count` session list reads — the last await of a
+    /// shell start and the first of a Go start before each writes its notice
+    /// — until the test resumes them, in the order they were reached.
+    private final class HeldReads {
+        var pending = 0
+        var gates: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private func holdSessionReads(_ count: Int) throws -> HeldReads {
+        let held = HeldReads()
+        held.pending = count
+        let db = try XCTUnwrap(pool)
+        vm.readWorkbenchSessions = { projectID in
+            if held.pending > 0 {
+                held.pending -= 1
+                await withCheckedContinuation { held.gates.append($0) }
+            }
+            return try await db.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: projectID) }
+        }
+        return held
+    }
+
+    private func yieldUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition() {
+            guard Date() < deadline else {
+                XCTFail("condition not met within 5 s", file: file, line: line)
+                throw CancellationError()
+            }
+            await Task.yield()
+        }
+    }
+
+    /// Go's wait lists every started row (not only the last, as `setUp`'s
+    /// does: an earlier start finishes after a later one here), and puts
+    /// `notices` on the rows Go starts, in start order, as Go's finish does.
+    private func goListsEveryStart(notices: [String?]) throws {
+        let runner = try XCTUnwrap(runner)
+        let pool = try XCTUnwrap(pool)
+        var written: Set<Int64> = []
+        vm.goSessionStart = GoSessionStartWait(poll: .milliseconds(1), deadline: .seconds(5)) { [weak self] _ in
+            guard let self else { return }
+            for (index, id) in runner.startedIDs.enumerated() {
+                if index < notices.count, let notice = notices[index], !written.contains(id) {
+                    written.insert(id)
+                    try? await pool.write { db in
+                        try db.execute(sql: "UPDATE terminal_sessions SET start_notice = ? WHERE id = ?",
+                                       arguments: [notice, id])
+                    }
+                }
+                if !control.listed.contains(where: { $0.row == id }) {
+                    control.listed.append(SessionHostSessionInfo(row: id, run: "run-\(id)", pid: 4242,
+                                                                 startedAtMs: 1_760_000_000_000, exited: false, code: nil))
+                }
+            }
+            await Task.yield()
+        }
+    }
+
+    private var leftTheBench: String { SessionStartPlacementPresentation.folderLeftTheBench(home: "acme", folder: "site") }
+
+    func testASlowShellStartLeavesALaterStartsNotice() async throws {
+        try await removeSite()
+        let held = try holdSessionReads(1)
+        let slow = Task { await self.vm.newShell(projectID: self.projectID, folder: .menu(folderID: self.home)) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench)
+
+        held.gates[0].resume()
+        await slow.value
+        let opened = try await shells()
+        XCTAssertEqual(opened.count, 2, "the slow start still opened its shell")
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench, "the later start's notice stays")
+    }
+
+    func testOfTwoOverlappingShellStartsTheLaterOnesNoticeShows() async throws {
+        try await removeSite()
+        let held = try holdSessionReads(2)
+        let first = Task { await self.vm.newShell(projectID: self.projectID, folder: .menu(folderID: self.home)) }
+        try await yieldUntil { held.gates.count == 1 }
+        let second = Task { await self.vm.newShell(projectID: self.projectID, folder: .menu(folderID: self.site)) }
+        try await yieldUntil { held.gates.count == 2 }
+
+        held.gates[0].resume()
+        await first.value
+        held.gates[1].resume()
+        await second.value
+
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench)
+    }
+
+    func testASlowAgentStartAddsItsLineAfterALaterStartsNotice() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", "Started in the folder: the second start"])
+        let held = try holdSessionReads(1)
+        let slow = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        await vm.newSession(projectID: projectID, agent: .claude)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the second start")
+
+        held.gates[0].resume()
+        await slow.value
+        XCTAssertEqual(runner.startedIDs.count, 2)
+        XCTAssertEqual(vm.startNotice[projectID],
+                       "Started in the folder: the second start Started in the folder: the first start",
+                       "the later start's notice stays, the slow start's line is added, never replaces it")
+    }
+
+    func testASlowAgentStartInAFolderThatLeftTheBenchStillSaysSoBesideALaterQuietShell() async throws {
+        try await removeSite()
+        try goListsEveryStart(notices: [])
+        let held = try holdSessionReads(1)
+        let slow = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude, folder: .menu(folderID: self.site)) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: home))
+        XCTAssertNil(vm.startNotice[projectID])
+
+        held.gates[0].resume()
+        await slow.value
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench,
+                       "the session started in home, not in site: never silently, even when a later start began")
+    }
+
+    func testASlowFallbackStartKeepsItsLineBesideALaterQuietStart() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", nil])
+        let held = try holdSessionReads(1)
+        let slow = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        await vm.newSession(projectID: projectID, agent: .claude)
+        XCTAssertNil(vm.startNotice[projectID])
+
+        held.gates[0].resume()
+        await slow.value
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+    }
+
+    func testASlowQuietStartLeavesALaterStartsNotice() async throws {
+        try goListsEveryStart(notices: [nil, "Started in the folder: the second start"])
+        let held = try holdSessionReads(1)
+        let slow = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        await vm.newSession(projectID: projectID, agent: .claude)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the second start")
+
+        held.gates[0].resume()
+        await slow.value
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the second start", "a quiet slow start clears nothing")
+    }
+
+    func testAnAutomationStartThatBecameLatestKeepsTheOwnersFallbackLine() async throws {
+        try await removeSite()
+        try goListsEveryStart(notices: [])
+        let held = try holdSessionReads(1)
+        let owners = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude, folder: .menu(folderID: self.site)) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        let projectID = projectID
+        let run = try await pool.write { db in
+            let automation = try TestDatabase.insertAutomation(db)
+            return try TestDatabase.insertAutomationRun(db, automationID: automation)
+        }
+        _ = try await vm.startAutomationSession(PendingSessionRequest(
+            stepID: 1, runID: run, automationID: 3, projectID: projectID, automationName: "Sweep", prompt: "sweep",
+            title: "Nightly sweep", agent: .claude
+        ))
+        XCTAssertNil(vm.startNotice[projectID])
+
+        held.gates[0].resume()
+        await owners.value
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench, "an automation start that finished first keeps the owner's later fallback line")
+    }
+
+    func testASupersededStartsLineAlreadyShownIsNotRepeated() async throws {
+        try await removeSite()
+        let held = try holdSessionReads(1)
+        let slow = Task { await self.vm.newShell(projectID: self.projectID, folder: .menu(folderID: self.site)) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        await vm.newShell(projectID: projectID, folder: .menu(folderID: site))
+        held.gates[0].resume()
+        await slow.value
+
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench)
+    }
+
+    /// Two starts of the workbench: the earlier (superseded) one's ticket and the later (latest) one's.
+    private func twoStarts() -> (superseded: Int, latest: Int) {
+        let superseded = vm.beginStart(projectID: projectID, ticket: vm.beginSwitch(projectID: projectID))
+        let latest = vm.beginStart(projectID: projectID, ticket: vm.beginSwitch(projectID: projectID))
+        return (superseded, latest)
+    }
+
+    func testASupersededLineInsideALongerShownLineIsStillAdded() {
+        let starts = twoStarts()
+        vm.setStartNotice("Started in the folder: unborn repository.", projectID: projectID, start: starts.latest)
+
+        vm.setStartNotice("Started in the folder: unborn", projectID: projectID, start: starts.superseded)
+
+        XCTAssertEqual(vm.startNotice[projectID],
+                       "Started in the folder: unborn repository. Started in the folder: unborn",
+                       "only a whole line already shown is left out")
+    }
+
+    func testASupersededCompositeNoticeAddsOnlyItsLinesNotShown() {
+        let starts = twoStarts()
+        vm.setStartNotice(leftTheBench, projectID: projectID, start: starts.latest)
+
+        vm.setStartNotice(leftTheBench, "Started in the folder: unborn", projectID: projectID, start: starts.superseded)
+
+        XCTAssertEqual(vm.startNotice[projectID], "\(leftTheBench) Started in the folder: unborn")
+    }
+
+    func testOfTwoOverlappingAgentStartsFinishingInStartOrderBothLinesShow() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", "Started in the folder: the second start"])
+        let held = try holdSessionReads(2)
+        let first = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+        let second = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 2 }
+
+        held.gates[0].resume()
+        await first.value
+        held.gates[1].resume()
+        await second.value
+
+        XCTAssertEqual(vm.startNotice[projectID],
+                       "Started in the folder: the first start Started in the folder: the second start",
+                       "the latest start replaces only what was shown when it began, the earlier start's line stays")
+    }
+
+    // MARK: Starts finishing in start order (the placement lock's usual order)
+
+    /// Starts the two held starts in order, then lets them finish in that
+    /// order: the earlier (superseded) one first, then the latest.
+    private func finishInStartOrder(_ first: @escaping () async -> Void, _ second: @escaping () async -> Void) async throws {
+        let held = try holdSessionReads(2)
+        let earlier = Task { await first() }
+        try await yieldUntil { held.gates.count == 1 }
+        let latest = Task { await second() }
+        try await yieldUntil { held.gates.count == 2 }
+        held.gates[0].resume()
+        await earlier.value
+        held.gates[1].resume()
+        await latest.value
+    }
+
+    func testASupersededFallbackLineSurvivesALatestQuietStartThatFinishesAfterIt() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", nil])
+
+        try await finishInStartOrder(
+            { await self.vm.newSession(projectID: self.projectID, agent: .claude) },
+            { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        )
+
+        XCTAssertEqual(runner.startedIDs.count, 2)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start",
+                       "the fallback is never silent: a quiet latest start clears only what was shown when it began")
+    }
+
+    func testASupersededAgentLineSurvivesALatestQuietShellThatFinishesAfterIt() async throws {
+        try await removeSite()
+        try goListsEveryStart(notices: [])
+
+        try await finishInStartOrder(
+            { await self.vm.newSession(projectID: self.projectID, agent: .claude, folder: .menu(folderID: self.site)) },
+            { await self.vm.newShell(projectID: self.projectID, folder: .menu(folderID: self.home)) }
+        )
+
+        let opened = try await shells()
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(vm.startNotice[projectID], leftTheBench)
+    }
+
+    func testASupersededLineSurvivesALatestStartWhoseMoveFailed() async throws {
+        let runner = try XCTUnwrap(runner)
+        let pool = try XCTUnwrap(pool)
+        let sentence = GoSessionStartContract.moveFailedPrefix + "boom — the worktree /tmp/acme/.claude/worktrees/session-2"
+            + " on wt/session-2 was kept."
+        var written: Set<Int64> = []
+        vm.goSessionStart = GoSessionStartWait(poll: .milliseconds(1), deadline: .seconds(5)) { [weak self] _ in
+            guard let self else { return }
+            for (index, id) in runner.startedIDs.enumerated() where !written.contains(id) {
+                written.insert(id)
+                if index == 0 {
+                    try? await pool.write { db in
+                        try db.execute(sql: "UPDATE terminal_sessions SET start_notice = ? WHERE id = ?",
+                                       arguments: ["Started in the folder: the first start", id])
+                    }
+                    control.listed.append(SessionHostSessionInfo(row: id, run: "run-\(id)", pid: 4242,
+                                                                 startedAtMs: 1_760_000_000_000, exited: false, code: nil))
+                } else {
+                    try? await pool.write { db in
+                        try db.execute(sql: """
+                            UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = '2026-11-01T10:00:00Z',
+                                agent_failed_at = '2026-11-01T10:00:00Z', agent_error = ?, start_notice = ? WHERE id = ?
+                            """, arguments: [String(sentence.prefix(60)), sentence, id])
+                    }
+                }
+            }
+            await Task.yield()
+        }
+
+        try await finishInStartOrder(
+            { await self.vm.newSession(projectID: self.projectID, agent: .claude) },
+            { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        )
+
+        XCTAssertEqual(vm.sessionErrors[projectID], sentence, "the failed move is reported")
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+    }
+
+    /// v1 limit, kept: a latest start clears the lines shown when it began,
+    /// so a quiet start that began after another start finished clears it.
+    func testAQuietStartThatBeganAfterAnotherFinishedClearsItsLine() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", nil])
+        await vm.newSession(projectID: projectID, agent: .claude)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+
+        await vm.newSession(projectID: projectID, agent: .claude)
+
+        XCTAssertNil(vm.startNotice[projectID])
+    }
+
+    func testARefusedStartLeavesTheStartInFlightTheLatest() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", nil])
+        await vm.newSession(projectID: projectID, agent: .claude)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+        let held = try holdSessionReads(1)
+        let inFlight = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+
+        vm.managedPolicy = { ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]]) }
+        await vm.newSession(projectID: projectID, agent: .codex)
+        XCTAssertNotNil(vm.sessionErrors[projectID], "the codex start was refused")
+
+        held.gates[0].resume()
+        await inFlight.value
+        XCTAssertNil(vm.startNotice[projectID], "the start in flight is still the latest: its quiet finish clears the notice")
+    }
+
+    func testADismissedNoticeShowsASupersededStartsLaterLine() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", "Started in the folder: the second start"])
+        let held = try holdSessionReads(1)
+        let slow = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+        await vm.newSession(projectID: projectID, agent: .claude)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the second start")
+
+        vm.startNotice[projectID] = nil // the panel's dismiss
+        held.gates[0].resume()
+        await slow.value
+
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+    }
+
+    /// Holds whoever waits on it until opened.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<Void, Never>?
+        var reached: Bool { lock.withLock { waiting != nil } }
+        func wait() async { await withCheckedContinuation { gate in lock.withLock { waiting = gate } } }
+        func open() { lock.withLock { waiting }?.resume() }
+    }
+
+    /// A later start suspended between its ticket and its begin (a group's
+    /// Work on it reads the workbench status first): a line an earlier start
+    /// shows in that gap was not shown when the later start was asked for,
+    /// so its quiet finish keeps it.
+    func testALineShownBetweenALaterStartsTicketAndItsBeginStays() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", nil])
+        let group = try await pool.write { [projectID] db -> Int64 in
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: projectID, text: "Group")
+            _ = try TestDatabase.insertWorkbenchTarget(db, projectID: projectID, text: "Leaf", parentID: group)
+            return group
+        }
+        let held = try holdSessionReads(1)
+        let earlier = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+        let gate = Gate()
+        folderStatus.onStatus = { await gate.wait() }
+        let later = Task { await self.vm.workOn(targetID: group, targetText: "Group", projectID: self.projectID) }
+        try await yieldUntil { gate.reached }
+
+        held.gates[0].resume()
+        await earlier.value
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+        gate.open()
+        await later.value
+
+        XCTAssertEqual(runner.startedIDs.count, 2)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start",
+                       "the later start was asked for before the line showed: its quiet finish keeps it")
+    }
+
+    func testTwoIdenticalSetupLinesShowOnce() {
+        let starts = twoStarts()
+        let setup = "The worktree setup command did not run — run it in the terminal: make deps"
+        vm.setStartNotice(setup, projectID: projectID, start: starts.superseded, appending: true)
+
+        vm.setStartNotice(setup, projectID: projectID, start: starts.latest, appending: true)
+
+        XCTAssertEqual(vm.startNotice[projectID], setup)
+    }
+
+    func testASingleAgentStartStillSetsItsNotice() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the only start"])
+        await vm.newSession(projectID: projectID, agent: .claude)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the only start")
     }
 
     // MARK: - Rules 5 and 7 on a workbench shell row
