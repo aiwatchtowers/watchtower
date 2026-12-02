@@ -597,7 +597,12 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	case CIGreen:
 	}
-	if park := j.t.stillWanted(ctx, j.it); park != "" {
+	park, err := j.t.stillWanted(ctx, j.it, p)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if park != "" {
 		j.park(ctx, park)
 		return
 	}
@@ -917,9 +922,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head stri
 	}
 }
 
-// stillWanted is the "task still wanted" check before a merge: a park
-// reason, or "" to merge. (The relevance check fills it in.)
-func (t *Twin) stillWanted(context.Context, db.WatchmanItem) string { return "" }
+// stillWanted is the "task still wanted" check before a merge (stillwanted.go).
 
 // deferFor puts the item back for d, its attempt unspent: it waits for the
 // agent, GitHub or CI.
@@ -1027,7 +1030,10 @@ func doneColumn(cols db.BoardColumns, name string) string {
 // closed in the finish's transaction): into is where it landed
 // (intoUmbrella or intoMain). The next steps of the target are asked for by
 // a wake.
-func (t *Twin) afterMerge(_ context.Context, _ db.WatchmanItem, _ string) {
+func (t *Twin) afterMerge(ctx context.Context, it db.WatchmanItem, into string) {
+	if into == intoMain {
+		t.sweepAfterMerge(ctx, it) // main moved: the armed target's open leaves
+	}
 	t.wake()
 }
 

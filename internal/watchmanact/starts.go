@@ -111,6 +111,9 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 	if ok, err := t.canStart(ctx, r); err != nil || !ok {
 		return false, err
 	}
+	// The target's open tasks are checked against main first (relevance);
+	// whatever it finds never stops the start.
+	t.SweepRelevance(ctx, r.TargetID)
 	now := t.d.Clock()
 	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now},
 		MaxStartsPerDay, now.Add(-startWindow))

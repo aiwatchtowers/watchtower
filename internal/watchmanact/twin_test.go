@@ -308,11 +308,12 @@ func TestTwin_WithdrawnAskDropsItem(t *testing.T) {
 
 func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		unarm func(e *twinEnv)
+		name        string
+		unarm       func(e *twinEnv)
+		unarmTarget func(e *relEnv)
 	}{
-		{"never armed", func(e *twinEnv) { e.disarm() }},
-		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }},
+		{"never armed", func(e *twinEnv) { e.disarm() }, func(e *relEnv) { e.disarmTarget() }},
+		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }, func(e *relEnv) { e.disarmTarget(); e.armTarget(); e.disarmTarget() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newTwinEnv(t)
@@ -339,6 +340,28 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				t.Fatalf("pinged an unarmed session (%d lines)", n)
 			}
 		})
+		// The relevance check (spec 2026-12-01-watchman-autofinish §3) neither
+		// fetches, reads main, calls the model nor closes a leaf of a target
+		// no armed target covers: not the sweep, not the leaf-start check.
+		t.Run(c.name+"/no relevance check", func(t *testing.T) {
+			e := newRelEnv(t)
+			leaf := e.leaf("Add the export", "")
+			started := e.startedLeaf("Add the import")
+			c.unarmTarget(e)
+			c.unarm(e.twinEnv)
+			e.sweep()
+			e.twin.CheckLeafStarts(context.Background())
+			if len(e.seq) != 0 || e.status(leaf) != "todo" || e.status(started) != "in_progress" || e.port.delivered() != 0 {
+				t.Fatalf("acted on an unarmed target: %q, leaves %s/%s, %d lines", e.seq, e.status(leaf), e.status(started), e.port.delivered())
+			}
+		})
+	}
+	// The control for the relevance rows: the same target, armed, is checked.
+	r := newRelEnv(t)
+	r.leaf("Add the export", "")
+	r.sweep()
+	if r.calls() != 1 {
+		t.Fatalf("armed target: %d relevance calls, want 1", r.calls())
 	}
 	// The control: the same stopped session, armed, is pinged.
 	e := newTwinEnv(t)

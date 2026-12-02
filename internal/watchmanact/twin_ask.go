@@ -469,6 +469,9 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		}
 		return
 	}
+	// An armed target's open tasks are checked against main before the
+	// session starts on it (none when only the session is armed).
+	t.SweepRelevance(ctx, it.TargetID)
 	brief := handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary)
 	_, err = t.d.StartSession(ctx, it.WorkbenchID, it.TargetID, brief)
 	switch {

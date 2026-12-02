@@ -22,6 +22,9 @@ type WatchmanTwin interface {
 	// CheckStalls is the stall watch's tick (spec 2026-11-21-watchman-tuning
 	// §4b): a stopped handed agent is pinged, at most 3 times, then parked.
 	CheckStalls(ctx context.Context)
+	// CheckLeafStarts checks the leaves of armed targets that moved to in
+	// progress against main (spec 2026-12-01-watchman-autofinish §3).
+	CheckLeafStarts(ctx context.Context)
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
@@ -59,6 +62,9 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 		PRBase:      watchmanact.GHPRBase(watchmanact.ExecRun),
 		Live:        live,
 		Wake:        d.wakeWatchmanTwin,
+		Relevance: func(ctx context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
+			return watchmanact.LiveRelevance(d.watchmanTwinGenerator(ctx), prompts.New(d.db, nil))(ctx, in)
+		},
 	})
 }
 
@@ -197,7 +203,9 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	if !read().Allowed() {
 		return
 	}
-	if n := d.watchmanTwin.RunOnce(aiconsent.WithAdmitted(ctx, "phase:watchman-twin")); n > 0 {
+	admitted := aiconsent.WithAdmitted(ctx, "phase:watchman-twin")
+	d.watchmanTwin.CheckLeafStarts(admitted)
+	if n := d.watchmanTwin.RunOnce(admitted); n > 0 {
 		d.logger.Printf("watchman twin: deciding %d items", n)
 	}
 }

@@ -1807,3 +1807,97 @@ func TestMerge_AuthorizationDenialIsARefusal(t *testing.T) {
 		t.Fatalf("merges %q", e.gh.mergeCalls())
 	}
 }
+
+// TestMerge_ObsoleteOrDismissedTaskParks: before the merge, the task must
+// still be wanted (spec 2026-12-01-watchman-autofinish §1 step 3, §3): the
+// owner dismissing the session's leaf, or putting it back to todo, after the
+// review parks; so does an obsolete verdict on main; done already merges.
+func TestMerge_ObsoleteOrDismissedTaskParks(t *testing.T) {
+	relevant := func(e *mergeEnv, v watchman.RelevanceVerdict) *int {
+		calls := 0
+		e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+			if name == "git" && len(args) > 0 && args[0] == "log" {
+				return []byte("abc1234 Remove the export\n"), nil
+			}
+			return e.gh.run(ctx, dir, name, args...)
+		}
+		e.twin.d.Relevance = func(context.Context, watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
+			calls++
+			return v, nil
+		}
+		return &calls
+	}
+	for _, to := range []string{"dismissed", "todo"} {
+		t.Run("owner moved the leaf to "+to, func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.must(e.db.WithTx(func(tx *sql.Tx) error {
+				if err := e.db.UpdateTargetStatusAsTx(tx, int(e.target), "in_review", db.ActorAgent); err != nil {
+					return err
+				}
+				return e.db.UpdateTargetStatusAsTx(tx, int(e.target), to, db.ActorOwner)
+			}))
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != "the owner changed the task after the review" {
+				t.Fatalf("park reason = %q", it.ParkReason)
+			}
+			e.wantNoMerge()
+		})
+	}
+	t.Run("an agent's move is not the owner's", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.must(e.db.WithTx(func(tx *sql.Tx) error {
+			if err := e.db.UpdateTargetStatusAsTx(tx, int(e.target), "in_review", db.ActorAgent); err != nil {
+				return err
+			}
+			return e.db.UpdateTargetStatusAsTx(tx, int(e.target), "todo", db.ActorAgent)
+		}))
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	})
+	t.Run("obsolete", func(t *testing.T) {
+		e := newMergeEnv(t)
+		calls := relevant(e, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}})
+		e.run()
+		it := e.item(e.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: the export was removed" || *calls != 1 {
+			t.Fatalf("park reason = %q, %d calls", it.ParkReason, *calls)
+		}
+		e.wantNoMerge()
+	})
+	t.Run("obsolete with no commit evidence merges", func(t *testing.T) {
+		e := newMergeEnv(t)
+		relevant(e, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"deadbee"}})
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	})
+	t.Run("done already merges", func(t *testing.T) {
+		e := newMergeEnv(t)
+		relevant(e, watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "landed", Commits: []string{"abc1234"}})
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	})
+	t.Run("a failed call merges", func(t *testing.T) {
+		e := newMergeEnv(t)
+		relevant(e, watchman.RelevanceVerdict{})
+		e.twin.d.Relevance = func(context.Context, watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
+			return watchman.RelevanceVerdict{}, errors.New("timeout")
+		}
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	})
+	t.Run("the owner keeps the leaf", func(t *testing.T) {
+		e := newMergeEnv(t)
+		calls := relevant(e, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}})
+		e.must(e.db.PutWatchmanRelevance(db.WatchmanRelevance{TargetID: e.target, MainHead: "old", Verdict: "current", CheckedAt: e.now()}))
+		_, err := e.db.SetWatchmanRelevanceOwnerKept(e.target)
+		e.must(err)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+		if *calls != 0 {
+			t.Fatalf("%d relevance calls on a kept leaf", *calls)
+		}
+	})
+}

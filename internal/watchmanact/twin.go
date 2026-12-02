@@ -85,6 +85,9 @@ type TwinDeps struct {
 	// After runs f once d has passed (nil = time.AfterFunc): the wake of an
 	// item put back until later.
 	After func(d time.Duration, f func())
+	// Relevance is the light-tier relevance call on one open leaf
+	// (LiveRelevance); nil turns the relevance check off.
+	Relevance func(ctx context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error)
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the

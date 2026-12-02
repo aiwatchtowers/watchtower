@@ -17,9 +17,9 @@ import (
 
 // fakeTwin counts the worker's passes.
 type fakeTwin struct {
-	runs, held, stalls atomic.Int32
-	waited             atomic.Bool
-	gen                atomic.Value // the routing generation the last pass saw
+	runs, held, stalls, starts atomic.Int32
+	waited                     atomic.Bool
+	gen                        atomic.Value // the routing generation the last pass saw
 }
 
 type routingGenKey struct{}
@@ -34,6 +34,9 @@ func (f *fakeTwin) RunOnce(ctx context.Context) int {
 func (f *fakeTwin) Wait()                       { f.waited.Store(true) }
 func (f *fakeTwin) DeliverHeld(context.Context) { f.held.Add(1) }
 func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
+func (f *fakeTwin) CheckLeafStarts(context.Context) {
+	f.starts.Add(1)
+}
 
 // A wait point's wake runs a pass at once — the scan queues what no writer
 // queued, then the lease — with no sync cycle; stopping waits for the items.
@@ -121,11 +124,13 @@ func TestWatchmanTwinPhase_PausedLeavesItemsQueued(t *testing.T) {
 
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(0), twin.runs.Load(), "nothing leased while paused")
+	require.Equal(t, int32(0), twin.starts.Load(), "no relevance check (a model call) while paused")
 	require.Equal(t, int32(1), twin.held.Load(), "held lines are still retried")
 
 	fc.set(consentAllowed)
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(1), twin.runs.Load())
+	require.Equal(t, int32(1), twin.starts.Load(), "the leaf-start check runs each allowed pass")
 }
 
 // The twin's own wake (a decision ended, an item came due) runs a pass on
