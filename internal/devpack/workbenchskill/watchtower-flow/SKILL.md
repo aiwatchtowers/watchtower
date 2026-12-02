@@ -53,4 +53,4 @@ Questions and decisions are asks, not comments. No progress chatter, no "startin
 
 The owner's own review is the diff reviewer's round: when one arrives `approved` (`Review round #N approved …`), the branch is accepted — finish it (PR and merge, targets `done`, cleanup, `finish_session`) without asking for another review.
 
-In a session handed to Watchman, do not merge the PR yourself: finish the session; Watchman merges it after its Approve and green CI, into the umbrella or main.
+In a session handed to Watchman, merge a task branch into its umbrella locally as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI.

@@ -131,6 +131,6 @@ func TestFlowSkill_ApprovedReviewRoundFinishesTheBranch(t *testing.T) {
 }
 
 func TestWorkbenchFlowSkill_WatchmanMergeRule(t *testing.T) {
-	rule := "In a session handed to Watchman, do not merge the PR yourself: finish the session; Watchman merges it after its Approve and green CI, into the umbrella or main."
+	rule := "In a session handed to Watchman, merge a task branch into its umbrella locally as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI."
 	assert.Contains(t, skillSection(t, string(mustFlow()), "What `in_review` means"), rule)
 }
