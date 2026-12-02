@@ -174,6 +174,7 @@ final class PhoneArtifactViewTests: XCTestCase {
         case let .actions(actions): actions.map(\.label)
         }
     }
+
     /// Two unconfirmed buttons: each Refresh sits with its own note, named by its button (on screen and for
     /// VoiceOver), so neither is mistaken for the other's; a lone one and a plain note stay as they are.
     func testEachRefreshStaysWithItsButtonsNote() {

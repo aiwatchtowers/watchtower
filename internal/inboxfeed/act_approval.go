@@ -388,11 +388,14 @@ func DismissAction(d *db.DB, reg *tools.Registry, id int64) (api.ActResult, erro
 		return api.ActResult{}, nil
 	}
 	// Not stamped by this call: a concurrent Dismiss landed first (already),
-	// or the row moved on meanwhile.
+	// the row is gone (not_found), or it moved on meanwhile (changed).
 	if row, err = d.GetAgentAction(id); err != nil {
 		return api.ActResult{}, err
 	}
-	if row != nil && row.DismissedAt != "" {
+	switch {
+	case row == nil:
+		return api.ActResult{}, &ActionRefusal{Code: api.CodeNotFound}
+	case row.DismissedAt != "":
 		return already, nil
 	}
 	return api.ActResult{}, &ActionRefusal{Code: api.CodeChanged}

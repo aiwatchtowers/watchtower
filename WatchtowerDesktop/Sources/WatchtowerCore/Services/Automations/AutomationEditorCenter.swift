@@ -62,6 +62,10 @@ package final class AutomationEditorCenter {
         "Confirmed, but not enabled: \(message)"
     }
 
+    nonisolated package static func confirmedNotDisabled(_ message: String) -> String {
+        "Confirmed, but not turned off: \(message)"
+    }
+
     nonisolated package static let changedOnDisk =
         "The recipe changed on disk since you opened it — reload it and review again."
     nonisolated package static func nameTaken(_ slug: String) -> String {
@@ -847,9 +851,6 @@ package final class AutomationEditorCenter {
     /// to publish.
     private func landConfirm(_ id: Int64, shownHash: String, enable: Bool, disable: Bool) async -> ConfirmLanding {
         do {
-            // **Confirm Turned Off**: switched off first, as a save of the
-            // text is (the card may have turned it on since the draft loaded).
-            if disable { try await cli.setEnabled(id, false) }
             try await cli.confirm(id, hash: shownHash)
         } catch {
             let message = Self.message(for: error)
@@ -859,6 +860,16 @@ package final class AutomationEditorCenter {
             return .refused
         }
         var turnOnFailure: String?
+        // **Confirm Turned Off**: switched off once the confirm (hash-checked)
+        // landed — a refused confirm leaves the switch as it was. The card
+        // may have turned it on since the draft loaded.
+        if disable {
+            do {
+                try await cli.setEnabled(id, false)
+            } catch {
+                turnOnFailure = Self.confirmedNotDisabled(Self.message(for: error))
+            }
+        }
         if enable {
             do {
                 try await cli.setEnabled(id, true)

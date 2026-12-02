@@ -11,11 +11,12 @@ package struct InboxTowerWrites: Sendable {
         /// It landed; `already` when it was a guarded no-op (nothing changed).
         case done(already: Bool)
         /// It did not land, or its tool failed: Go's sentence (or the
-        /// client's for no answer), shown on the row with Retry. `answered`
-        /// when Go said so (a refusal, a tool's error); false when no answer
-        /// came, so the press may have landed and a re-send keeps its params
-        /// (and so its request_id).
-        case failed(String, answered: Bool = false)
+        /// client's for no answer), shown on the row with Retry.
+        /// `mayHaveLanded` when no final answer came after it was sent (no
+        /// answer in time, Go's `unknown`, an unreadable answer); false when
+        /// Go refused it or its tool failed, and when it was never sent (no
+        /// daemon, another interface version, unencodable).
+        case failed(String, mayHaveLanded: Bool = false)
     }
 
     private let client: TowerClient
@@ -30,13 +31,22 @@ package struct InboxTowerWrites: Sendable {
         let outcome: TowerActOutcome<ActResult> = await client.act(.inboxAct, key: Self.key(target, verb, params)) {
             ActRequest(requestID: $0, target: target, verb: verb, params: params)
         }
+        return Self.outcome(outcome)
+    }
+
+    /// The client's answer as a row's outcome. A `down` failure may come after
+    /// the request went out (no answer in time), so it may have landed;
+    /// another version or an unencodable request never left the Mac.
+    package static func outcome(_ outcome: TowerActOutcome<ActResult>) -> Outcome {
         switch outcome {
         case .ok(let result):
-            if let error = result.error, !error.isEmpty { return .failed(error, answered: true) }
+            if let error = result.error, !error.isEmpty { return .failed(error) }
             return .done(already: result.already == true)
-        case .refused(let refusal): return .failed(refusal.sentence, answered: true)
-        case .unknown: return .failed(TowerText.didntConfirmMac)
-        case .failed(let failure): return .failed(failure.sentence)
+        case .refused(let refusal): return .failed(refusal.sentence)
+        case .unknown: return .failed(TowerText.didntConfirmMac, mayHaveLanded: true)
+        case .failed(let failure):
+            let sent = failure.kind == .down || failure.sentence == TowerText.unreadableAnswer
+            return .failed(failure.sentence, mayHaveLanded: sent)
         }
     }
 

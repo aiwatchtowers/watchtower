@@ -191,10 +191,12 @@ public enum ActionSummaryLines {
         return lines
     }
 
-    /// A folder title as a path words it: in curly quotes, its own curly quotes made straight (`A” / “B` is one
-    /// folder, not two). Go's `inboxfeed.QuoteTitle` is its twin.
+    /// A folder title as a path words it: in curly quotes, its own backslashes and straight quotes escaped (`\\`,
+    /// `\"`), then its curly quotes made straight (`A” / “B` is one folder, and `Team “A”` and `Team "A"` stay apart).
+    /// Go's `inboxfeed.QuoteTitle` is its twin.
     private static func quoteTitle(_ title: String) -> String {
-        "“" + title.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") + "”"
+        let escaped = title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "“" + escaped.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") + "”"
     }
 
     /// dismiss_tracks: the summary line and sample titles Go pinned at

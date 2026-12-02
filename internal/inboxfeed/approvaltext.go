@@ -816,13 +816,15 @@ func groupThousands(n int64) string {
 	return b.String()
 }
 
-// curlyToStraight turns a title's own curly quotes straight, so they never
-// read as the quotes around it.
-var curlyToStraight = strings.NewReplacer("“", "\"", "”", "\"")
+// titleQuotes keeps a title one folder and tells titles apart: its own
+// backslashes and straight quotes are escaped (\\, \"), then its curly
+// quotes made straight, so they never read as the quotes around it.
+var titleQuotes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "“", `"`, "”", `"`)
 
 // QuoteTitle is a folder title as a path words it: in curly quotes, its own
-// curly quotes made straight (`A” / “B` is one folder, not two). Swift's
+// quotes as titleQuotes words them (`A” / “B` is one folder, not two, and
+// `Team “A”` and `Team "A"` stay apart). Swift's
 // ActionSummaryLines.quoteTitle is its twin.
 func QuoteTitle(title string) string {
-	return "“" + curlyToStraight.Replace(title) + "”"
+	return "“" + titleQuotes.Replace(title) + "”"
 }

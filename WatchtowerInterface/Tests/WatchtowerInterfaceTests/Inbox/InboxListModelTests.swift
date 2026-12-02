@@ -403,6 +403,7 @@ final class InboxListModelTests: XCTestCase {
         let card = try Fix.approval("a6", folder: 1) { $0.tool = "save_automation" }
         let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [card])).groups.first?.entries.first)
         XCTAssertEqual(entry.nextStep, "Review")
+        XCTAssertFalse(entry.canDecideInline, "never decided from its row")
     }
 
     func testApprovalRowWords() throws {

@@ -486,19 +486,17 @@ package final class ActionStripViewModel {
             // Landed: its row leaving is this Mac's doing; failed: another hand's, later.
             if case .failed = outcome { settlePress(pressed, landed: false) } else { settlePress(pressed, landed: true) }
             await refresh()
-            if case let .failed(sentence, answered) = outcome {
+            if case let .failed(sentence, mayHaveLanded) = outcome {
                 let gone = item.map { !isOpenRecord($0) } ?? false
                 // A row's failure stays on its row only (mockup §7); a press
                 // with no row says it in the Inbox-wide line.
                 if let item, let press {
                     if !gone {
                         rowErrors[item] = InboxRowFailure(message: sentence, press: press)
-                        // Retry sends this very request again (same target and
-                        // params: the same key, so a request whose answer was
-                        // lost keeps its request_id), from the list or the card;
-                        // only a refused snooze is told again from then.
+                        // Retry sends this request again, from the list or the
+                        // card (`replayFailure`).
                         failedRequests[item] = FailedRequest(key: key, press: press, target: target, verb: verb,
-                                                             params: params, answered: answered)
+                                                             params: params, mayHaveLanded: mayHaveLanded)
                     }
                 } else if !gone {
                     lastError = sentence
@@ -911,30 +909,14 @@ package final class ActionStripViewModel {
         return rowErrors[record] != nil && failedRequests[record] != nil
     }
 
-    /// Sends `record`'s failed request again: as it was sent when no answer
-    /// came (the same request_id), with its snooze told again from now when
-    /// Go refused it. False when none is kept (the caller repeats its own press).
+    /// Sends `record`'s failed request again (`replayed`); false when none
+    /// is kept (the caller repeats its own press).
     package func replayFailure(_ record: InboxSelection) async -> Bool {
         guard rowErrors[record] != nil, let failed = failedRequests[record] else { return false }
         await towerWrite(failed.key, press: failed.press, target: failed.target, verb: failed.verb,
-                         params: failed.answered ? Self.freshened(failed.params, press: failed.press, now: clock())
-                             : failed.params)
+                         params: Self.replayed(failed.params, press: failed.press,
+                                               mayHaveLanded: failed.mayHaveLanded, now: clock()))
         return true
-    }
-
-    /// A snooze's end told again from `now` (a refused press replayed later
-    /// must not snooze into the past); every other request as it was.
-    nonisolated package static func freshened(_ params: ActParams, press: InboxRowPress, now: Date) -> ActParams {
-        var params = params
-        switch press {
-        case .snoozeHour:
-            params.until = ISO8601DateFormatter().string(from: now.addingTimeInterval(3600))
-        case let .snooze(duration):
-            if let until = snoozeDate(duration, now: now) { params.until = until }
-        default:
-            break
-        }
-        return params
     }
 
     /// A row's failed `inbox.act` request, kept with its `rowErrors` entry.
@@ -944,9 +926,8 @@ package final class ActionStripViewModel {
         let target: String
         let verb: ActVerb
         let params: ActParams
-        /// Go refused it: a replay is a new press. Unanswered, it may have
-        /// landed, so it is re-sent as it was (the same request_id).
-        let answered: Bool
+        /// Sent with no final answer (`Outcome.failed`): it may have landed.
+        let mayHaveLanded: Bool
     }
 
     @ObservationIgnored private var failedRequests: [InboxSelection: FailedRequest] = [:]

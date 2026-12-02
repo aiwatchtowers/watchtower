@@ -446,16 +446,85 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertGreaterThan(again, today, "after the retry's day")
         XCTAssertGreaterThan(again, first)
         // An hour's snooze likewise.
-        let later = ActionStripViewModel.freshened(ActParams(until: "2025-11-16T13:00:00Z"), press: .snoozeHour,
-                                                   now: clock.now)
+        let later = ActionStripViewModel.replayed(ActParams(until: "2025-11-16T13:00:00Z"), press: .snoozeHour,
+                                                  mayHaveLanded: false, now: clock.now)
         let laterUntil = try XCTUnwrap(later.until.flatMap { ISO8601DateFormatter().date(from: $0) })
         XCTAssertGreaterThan(laterUntil, clock.now)
     }
 
-    /// A snooze whose answer never came may have landed: its Retry, even
-    /// days later, re-sends the very request (the same `until`, so the same
-    /// request_id, which Go answers from its ledger) — never a second snooze.
+    /// A snooze whose answer never came may have landed: its Retry re-sends
+    /// the very request (the same `until`, so the same request_id, which Go
+    /// answers from its ledger) — never a second snooze — while that snooze
+    /// has not ended yet.
     func testUnansweredSnoozeReplaysTheSameRequest() async throws {
+        let rig = try await unansweredSnooze()
+        let tower = rig.tower
+        defer { rig.open.finish() }
+        rig.clock.now = InboxListFeeds.now.addingTimeInterval(3600)
+        try await retryAfterTheDrop(rig.vm, rig.towerClock)
+        XCTAssertEqual(tower.acts.count, 2)
+        XCTAssertEqual(tower.acts[1].params, tower.acts[0].params, "the same snooze")
+        XCTAssertEqual(tower.acts[1].requestID, tower.acts[0].requestID)
+    }
+
+    /// The same, retried once that snooze's day has come: a fresh end from now,
+    /// never a snooze into the past.
+    func testUnansweredSnoozeRetriedAfterItsEndIsToldAgain() async throws {
+        let rig = try await unansweredSnooze()
+        let (tower, clock) = (rig.tower, rig.clock)
+        defer { rig.open.finish() }
+        clock.now = InboxListFeeds.now.addingTimeInterval(3 * 86_400)
+        try await retryAfterTheDrop(rig.vm, rig.towerClock)
+        XCTAssertEqual(tower.acts.count, 2)
+        let first = try XCTUnwrap(tower.acts[0].params.until)
+        let again = try XCTUnwrap(tower.acts[1].params.until)
+        XCTAssertGreaterThan(again, HomeFeedBuilder.dayString(clock.now, calendar: .current))
+        XCTAssertGreaterThan(again, first)
+    }
+
+    /// The replay rule on its own: kept only when it may have landed and has
+    /// not ended; refused or never sent, a snooze is told again from now.
+    func testReplayKeepsOnlyALiveSnoozeThatMayHaveLanded() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2025-11-16T12:00:00Z"))
+        let hour = ActParams(until: "2025-11-16T12:30:00Z")
+        XCTAssertEqual(ActionStripViewModel.replayed(hour, press: .snoozeHour, mayHaveLanded: true, now: now), hour)
+        XCTAssertNotEqual(ActionStripViewModel.replayed(hour, press: .snoozeHour, mayHaveLanded: false, now: now), hour,
+                          "refused or never sent: a new press")
+        let ended = ActParams(until: "2025-11-16T12:00:00Z")
+        XCTAssertEqual(ActionStripViewModel.replayed(ended, press: .snoozeHour, mayHaveLanded: true, now: now).until,
+                       "2025-11-16T13:00:00Z", "an end at now is told again")
+        let done = ActParams(refKind: .inboxItem, refID: 1, refVerb: .resolve)
+        XCTAssertEqual(ActionStripViewModel.replayed(done, press: .done, mayHaveLanded: false, now: now), done)
+    }
+
+    /// Which failures may have landed: no answer in time, Go's `unknown` and
+    /// an unreadable answer may; a refusal, a tool's error and a request that
+    /// never left the Mac (another interface version) may not.
+    func testOnlyASentWriteWithNoFinalAnswerMayHaveLanded() {
+        func outcome(_ outcome: TowerActOutcome<ActResult>) -> InboxTowerWrites.Outcome {
+            InboxTowerWrites.outcome(outcome)
+        }
+        XCTAssertEqual(outcome(.failed(TowerFailure(kind: .down, sentence: "down"))),
+                       .failed("down", mayHaveLanded: true))
+        XCTAssertEqual(outcome(.failed(TowerFailure(kind: .refused, sentence: TowerText.unreadableAnswer))),
+                       .failed(TowerText.unreadableAnswer, mayHaveLanded: true))
+        XCTAssertEqual(outcome(.unknown), .failed(TowerText.didntConfirmMac, mayHaveLanded: true))
+        XCTAssertEqual(outcome(.failed(TowerFailure(kind: .version, sentence: "version"))), .failed("version"))
+        XCTAssertEqual(outcome(.refused(Refusal(code: .unsupported, sentence: "no"))), .failed("no"))
+        XCTAssertEqual(outcome(.ok(ActResult(error: "tool failed"))), .failed("tool failed"))
+    }
+
+    /// A snooze pressed through a write client on a test clock whose answer
+    /// never comes (the client gives up after `writeAnswerLimit`).
+    private struct UnansweredSnooze {
+        let vm: ActionStripViewModel
+        let tower: FeedCaseTransport
+        let clock: TestClock
+        let towerClock: TowerTestClock
+        let open: AsyncStream<Void>.Continuation
+    }
+
+    private func unansweredSnooze() async throws -> UnansweredSnooze {
         let clock = TestClock(InboxListFeeds.now)
         let (vm, tower) = try await following("desktop_folder_pane_reply_row") { clock.now }
         let towerClock = TowerTestClock()
@@ -463,24 +532,22 @@ final class InboxListPanelActionTests: XCTestCase {
             transport: tower, clock: towerClock, restartDaemon: nil, startDaemon: nil)))
         let (gate, open) = AsyncStream<Void>.makeStream()
         tower.actGate = { for await _ in gate { break } }
-        defer { open.finish() } // the lost call's transport task ends
         let press = Task { await vm.snoozeMessage(1, duration: "1d") }
         await waitForActs(tower, 1)
         await towerClock.waitForSleeper(at: TowerTiming.writeAnswerLimit)
-        towerClock.advance(by: TowerTiming.writeAnswerLimit) // no answer: the client gives up
+        towerClock.advance(by: TowerTiming.writeAnswerLimit)
         await press.value
         XCTAssertNotNil(vm.entryFailure("o1#inbox_item:1"), "the row keeps its Retry")
-
         tower.actGate = nil
-        clock.now = InboxListFeeds.now.addingTimeInterval(3 * 86_400)
+        return UnansweredSnooze(vm: vm, tower: tower, clock: clock, towerClock: towerClock, open: open)
+    }
+
+    /// Retry, once the client reconnected after its first wait from the drop.
+    private func retryAfterTheDrop(_ vm: ActionStripViewModel, _ towerClock: TowerTestClock) async throws {
         let retry = Task { await vm.retryThread("o1#inbox_item:1") }
-        // The client reconnects after its first wait from the drop.
         await towerClock.waitForSleeper(at: TowerTiming.writeAnswerLimit + TowerTiming.retryStart)
         towerClock.advance(by: TowerTiming.retryStart)
         await retry.value
-        XCTAssertEqual(tower.acts.count, 2)
-        XCTAssertEqual(tower.acts[1].params, tower.acts[0].params, "the same snooze, not one from the retry's day")
-        XCTAssertEqual(tower.acts[1].requestID, tower.acts[0].requestID)
     }
 
     /// The window back after midnight with the Inbox hidden reads nothing;
