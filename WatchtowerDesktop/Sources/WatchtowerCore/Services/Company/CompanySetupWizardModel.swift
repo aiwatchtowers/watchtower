@@ -1104,11 +1104,12 @@ package final class CompanySetupWizardModel {
         }
     }
 
-    /// A refused check's line. A code-less Google refusal is Watchtower's own
-    /// (the account it signed in for was removed meanwhile): its message, not a
-    /// verdict on the client.
+    /// A refused check's line. Google's `account_gone` is Watchtower's own
+    /// refusal (the account it signed in for was removed meanwhile): its
+    /// message, not a verdict on the client. A code-less refusal is the
+    /// vendor's verdict, with the message standing in for the code.
     private func refusedLine(_ v: CompanyVendor, _ result: CompanyCheckResult) -> String {
-        if v == .google, result.code.isEmpty, !result.message.isEmpty {
+        if v == .google, result.code == "account_gone", !result.message.isEmpty {
             return Self.notRecordedLine(result.message)
         }
         return Self.rejectedLine(v, code: result.code.isEmpty ? result.message : result.code,
