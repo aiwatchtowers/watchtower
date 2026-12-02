@@ -240,6 +240,7 @@ func TestVerifyDesktopCutShortIsNotAFailedCheck(t *testing.T) {
 	defer cancel()
 	go func() {
 		if f, err := os.Open(started); err == nil { // blocks until the -v call is running
+			_, _ = f.Read(make([]byte, 1)) // its echo is written: closing now cannot SIGPIPE it
 			_ = f.Close()
 		}
 		cancel()
@@ -250,13 +251,79 @@ func TestVerifyDesktopCutShortIsNotAFailedCheck(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+// codesign's own time limit ends the check as DeadlineExceeded, also when
+// the cut call is the CLI's own `-d` (its partial output proves nothing).
+func TestVerifyDesktopPastTheCodesignLimitDidNotFinish(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "codesign")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho 'code object is not signed at all' >&2\nexec sleep 600\n"), 0o700))
+	origPath, origLimit := codesignPath, codesignTimeout
+	t.Cleanup(func() { codesignPath, codesignTimeout = origPath, origLimit })
+	codesignPath, codesignTimeout = script, 50*time.Millisecond
+
+	err := VerifyDesktop(context.Background(), 4242)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCheckDidNotFinish)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotErrorIs(t, err, ErrDevBuild, "a cut-short -d is not an unsigned CLI")
+	assert.NotContains(t, err.Error(), "does not satisfy")
+}
+
+// A check slower than the Desktop's idle limit: the Desktop has closed the
+// first connection, so Ask sends the request on a second one served by the
+// same process.
+func TestAskAfterASlowCheckAsksOnANewConnection(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the peer pid is read on macOS only")
+	}
+	orig := idleConnWindow
+	t.Cleanup(func() { idleConnWindow = orig })
+	idleConnWindow = -1 // every check counts as slow
+
+	path := shortSocket(t)
+	l, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	got := make(chan Request, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() { _ = l.Close(); <-done })
+	go func() {
+		defer close(done)
+		first, err := l.Accept()
+		if err != nil {
+			return
+		}
+		_ = first.Close() // the Desktop's idle close
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		line, err := bufio.NewReader(c).ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var req Request
+		_ = json.Unmarshal(line, &req)
+		got <- req
+		_, _ = c.Write([]byte(`{"decision":"confirmed"}` + "\n"))
+	}()
+	seen := trustPeer(t, nil)
+
+	rep, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.NoError(t, err)
+	assert.Equal(t, Confirmed, rep.Decision)
+	assert.Equal(t, []string{"actions", "approve", "5"}, (<-got).Args)
+	assert.Equal(t, os.Getpid(), *seen)
+}
+
 // Ask refuses when the check did not finish, without the request reaching
 // the listener, and says so instead of ErrUntrustedPeer.
 func TestAskWhoseSignatureCheckDidNotFinishIsNotAnUntrustedPeer(t *testing.T) {
 	path := shortSocket(t)
 	got := make(chan Request, 1)
 	served := serveOnce(t, path, `{"decision":"confirmed"}`, got)
-	trustPeer(t, fmt.Errorf("%w: %w", ErrCheckDidNotFinish, context.DeadlineExceeded))
+	cut := fmt.Errorf("%w: %w", ErrCheckDidNotFinish, context.DeadlineExceeded)
+	trustPeer(t, cut) // what VerifyDesktop returns for a cut-short check, unwrapped
 
 	_, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
 	require.Error(t, err)
