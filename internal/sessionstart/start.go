@@ -28,6 +28,7 @@ import (
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionmsg"
+	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
 )
@@ -89,6 +90,16 @@ type Deps struct {
 	// just made (`workbench worktree create`'s install: the skill, the
 	// hooks and its own `claude mcp add`); nil installs nothing.
 	Integrate func(ctx context.Context, workbenchID int64, folder string, agent agentkind.Kind) error
+	// InstallFiles installs the workbench integration in a claimed spare
+	// (#2544): the files and hooks alone — the spare's prep registered the
+	// MCP server and trusted codex's hooks, so no claude or codex process
+	// runs on the click path. nil installs nothing.
+	InstallFiles func(ctx context.Context, workbenchID int64, folder string, agent agentkind.Kind) error
+	// PrepareSpare starts the build of the workbench's next spare worktree
+	// in the background (`workbench worktree spare`, detached, not waited
+	// for); called after an agent start of a git workbench whose launch
+	// passed. nil prepares none.
+	PrepareSpare func(workbenchID int64)
 	// Reinstall puts workbench workbenchID's integration in dir, a place a
 	// launch found installed for another workbench (EnsureInstall), after
 	// taking out the install of each of stale (ids whose workbench is
@@ -110,6 +121,9 @@ type Deps struct {
 	// host leases a session-host client (the port's own; nil = dial one
 	// per call).
 	host func(ctx context.Context) (*sessionhost.Client, func(error), error)
+	// gitRun runs the placement's git (nil = a real process); the tests'
+	// recorder.
+	gitRun workbenchcheck.Runner
 }
 
 func (d Deps) now() time.Time {
@@ -881,6 +895,19 @@ func (s *newStart) finish(ctx context.Context) error {
 		}
 	}
 	defer release()
+	// A start that waited on the lock while a workbench delete held it gets
+	// it after the row went: it must not make or claim a worktree nobody
+	// would clean up (PROJ-02).
+	var one int
+	err = s.d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
+		s.id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("Session #%d was deleted before it started.", s.id) //nolint:staticcheck // Swift's sentence, verbatim
+	}
+	if err != nil {
+		s.markFailed(ctx, "the session could not be read before its launch")
+		return fmt.Errorf("reading session %d: %w", s.id, err)
+	}
 	dir, placed, notice, err := s.place(ctx, c)
 	if err != nil {
 		hostErr = err
@@ -897,7 +924,6 @@ func (s *newStart) finish(ctx context.Context) error {
 	}
 	// Deleted (or its delete requested, #1716) while its place was decided:
 	// it never launches.
-	var one int
 	// Read past a cancelled ctx: the launch below then fails and is recorded.
 	err = s.d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
 		s.id).Scan(&one)
@@ -934,7 +960,37 @@ func (s *newStart) finish(ctx context.Context) error {
 		}
 		return fmt.Errorf("Session #%d was deleted before it started.", s.id) //nolint:staticcheck // Swift's sentence, verbatim
 	}
-	return watchLaunch(ctx, s.d, c, s.id, run, s.agent)
+	if err := watchLaunch(ctx, s.d, c, s.id, run, s.agent); err != nil {
+		return err
+	}
+	s.prepareSpare(placed)
+	return nil
+}
+
+// prepareSpare asks for the workbench's next spare once a start's launch
+// passed (#2544): a start in a worktree used one up, and a start in the
+// folder prepares it for the next start that needs a worktree. The spare is
+// the home folder's, so only a start there asks, and only when the folder
+// is in a git repository (no git runs here: a placed start, or a .git entry
+// in the folder or above it); the command finds a ready spare and does
+// nothing.
+func (s *newStart) prepareSpare(placed bool) {
+	if s.d.PrepareSpare == nil || !s.wb.home || (!placed && !inGitCheckout(s.wb.folder)) {
+		return
+	}
+	s.d.PrepareSpare(s.wb.id)
+}
+
+// inGitCheckout reports a .git entry in folder or one of its parents.
+func inGitCheckout(folder string) bool {
+	for dir := filepath.Clean(folder); ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		if filepath.Dir(dir) == dir {
+			return false
+		}
+	}
 }
 
 // setNotice records the start's line for the owner on the row (the
@@ -1004,7 +1060,7 @@ func (s *newStart) place(ctx context.Context, c *sessionhost.Client) (dir string
 			s.markFailed(ctx, "the session host could not be read")
 			return
 		}
-		o := workbenchgit.Options{Folder: s.wb.folder}
+		o := workbenchgit.Options{Folder: s.wb.folder, Run: s.d.gitRun}
 		var st *workbenchgit.Status
 		if WantsWorktree(occupied, s.choice) {
 			read := workbenchgit.ReadStatus(ctx, o)
@@ -1015,16 +1071,28 @@ func (s *newStart) place(ctx context.Context, c *sessionhost.Client) (dir string
 		if s.target != nil {
 			targetID, targetText = &s.target.id, s.target.text
 		}
+		// Only the home folder's starts claim the workbench's spare: it is a
+		// worktree of the home folder's repository.
+		var spareOf int64
+		if s.wb.home {
+			spareOf = s.wb.id
+		}
+		began := time.Now()
 		prep := Prepare(ctx, o, Place(occupied, s.choice, st), Slug(targetID, targetText, working+1), "",
-			s.d.DB.HeldWorktreeBranches)
+			s.d.DB.HeldWorktreeBranches, spareOf)
 		dir, notice = prep.Dir, prep.Notice
 		if prep.Worktree == nil {
 			return
 		}
-		if s.d.Integrate != nil {
+		install := s.d.Integrate
+		if prep.Claimed {
+			log.Printf("sessionstart: session %d: spare claimed in %d ms", s.id, time.Since(began).Milliseconds())
+			install = s.d.InstallFiles
+		}
+		if install != nil {
 			// The session runs without it (no hooks or board tools); logged
 			// by id and class only (FILES-01), named to the owner in the notice.
-			if ierr := s.d.Integrate(ctx, s.wb.id, prep.Dir, s.agent); ierr != nil {
+			if ierr := install(ctx, s.wb.id, prep.Dir, s.agent); ierr != nil {
 				log.Printf("sessionstart: session %d: worktree integration failed (%s)", s.id, errClass(ierr))
 				notice = WorktreeNotice(*prep.Worktree, logredact.Full(ierr))
 			}

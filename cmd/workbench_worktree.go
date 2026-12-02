@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -141,9 +140,6 @@ func runWorkbenchWorktreeEnsure(cmd *cobra.Command, _ []string) error {
 		res.Refused, res.RefusedDetail = refused, detail
 	} else {
 		res = workbenchgit.EnsureWorktree(ctx, o, workbenchWorktreeFlagPath, workbenchWorktreeFlagBranch)
-		if res.Created {
-			res.Cwd = sessionCwdIn(ctx, o, res.Path)
-		}
 	}
 	return writeWorktreeEnvelope(ctx, cmd, id, res, agent)
 }
@@ -185,20 +181,6 @@ func runWorkbenchWorktreeForget(cmd *cobra.Command, _ []string) error {
 	return writeJSON(cmd.OutOrStdout(), res)
 }
 
-// sessionCwdIn is the worktree top joined with the main folder's path below
-// its own top level (a workbench bound to a repository subfolder).
-func sessionCwdIn(ctx context.Context, main workbenchgit.Options, worktreeTop string) string {
-	top := workbenchgit.ReadStatus(ctx, main).TopLevel
-	if top == "" {
-		return worktreeTop
-	}
-	rel, err := filepath.Rel(top, main.Folder)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return worktreeTop
-	}
-	return filepath.Join(worktreeTop, rel)
-}
-
 // installWorktreeIntegration is `integrate claude-code` (and codex's skill
 // and hook trust, when codex is found and the worktree is not for claude —
 // that step starts codex's app-server) for the worktree folder, under the
@@ -213,12 +195,19 @@ func installWorktreeIntegration(ctx context.Context, id int64, folder string, ag
 // says it was just made (devpack's NewFolder); an existing place (the
 // launch backstop's reinstall) takes the full registration path.
 func installIntegration(ctx context.Context, id int64, folder string, agent agentkind.Kind, newFolder bool) error {
+	claudeErr, codexErr := installIntegrationParts(ctx, id, folder, agent, newFolder)
+	return errors.Join(claudeErr, codexErr)
+}
+
+// installIntegrationParts is installIntegration with the Claude install's
+// failure and codex's (skill copy, hook trust) apart.
+func installIntegrationParts(ctx context.Context, id int64, folder string, agent agentkind.Kind, newFolder bool) (claudeErr, codexErr error) {
 	o, err := workbenchSetupOptions(&db.Workbench{ID: id, FolderPath: folder})
 	if err != nil {
-		return err
+		return err, nil
 	}
 	o.NewFolder = newFolder
-	_, err = devpack.InstallWorkbench(ctx, o)
+	_, claudeErr = devpack.InstallWorkbench(ctx, o)
 	cfg, cfgErr := config.Load(flagConfig)
 	if cfgErr != nil {
 		cfg = &config.Config{}
@@ -230,10 +219,9 @@ func installIntegration(ctx context.Context, id int64, folder string, agent agen
 	if needsLaunchHookTrust && devpack.CodexFound(cfg, codexFindBinary) {
 		ctx, cancel := codexShutdownContext(ctx)
 		defer cancel()
-		_, codexErr := devpack.InstallCodex(ctx, o, codexAppServerFor(ctx, cfg, o))
-		err = errors.Join(err, codexErr)
+		_, codexErr = devpack.InstallCodex(ctx, o, codexAppServerFor(ctx, cfg, o))
 	}
-	return err
+	return claudeErr, codexErr //nolint:wrapcheck // devpack's own errors
 }
 
 func writeWorktreeEnvelope(ctx context.Context, cmd *cobra.Command, id int64, res workbenchgit.WorktreeResult, agent agentkind.Kind) error {

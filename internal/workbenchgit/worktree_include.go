@@ -133,6 +133,12 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 	for _, rel := range list {
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		src := filepath.Join(p.topLevel, clean)
+		if holds(src, dest) {
+			// `.claude/` included while worktrees live in .claude/worktrees:
+			// a copy would walk into its own output.
+			warnings = append(warnings, clip("not copied: "+rel+" (it holds the worktree)"))
+			continue
+		}
 		if err := realParents(root, clean); err != nil {
 			warnings = append(warnings, clip("not copied: "+rel+": "+err.Error()))
 			continue
@@ -387,6 +393,9 @@ func copyTree(src, dst string) (err error) {
 		if rel == srcBase {
 			return nil
 		}
+		if d.IsDir() && holds(filepath.Join(filepath.Dir(src), filepath.FromSlash(rel)), dst) {
+			return fs.SkipDir // never walk into the copy's own output
+		}
 		info, err := srcRoot.Lstat(rel)
 		if err != nil {
 			return err
@@ -438,4 +447,20 @@ func humanSize(n int64) string {
 		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	}
 	return fmt.Sprintf("%d bytes", n)
+}
+
+// holds reports whether path is dir or inside it, compared as real paths
+// (symlinks resolved where they exist) and, failing that, as cleaned ones.
+func holds(dir, path string) bool {
+	resolve := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		if r, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+			return filepath.Join(r, filepath.Base(p))
+		}
+		return filepath.Clean(p)
+	}
+	rel, err := filepath.Rel(resolve(dir), resolve(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

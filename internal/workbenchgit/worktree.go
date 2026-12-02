@@ -51,6 +51,10 @@ type WorktreeResult struct {
 	RefusedDetail   string   `json:"refused_detail"`
 	Error           string   `json:"error"`
 	Warning         string   `json:"warning"`
+
+	// cwdRefused: the workbench folder is no real folder in the worktree
+	// (a committed symlink on its path), so Cwd is the top (finishWorktree).
+	cwdRefused bool
 }
 
 // CreateWorktree checks out a new branch wt/<slug> from the folder's HEAD
@@ -124,7 +128,7 @@ func openForWorktree(ctx context.Context, o Options) (res WorktreeResult, r *rep
 		return res, nil, p, "", false
 	}
 	res.Base, res.BaseBranch, res.BaseDirty = strings.TrimSpace(string(base)), st.Branch, st.Dirty
-	return res, r, p, strings.TrimSuffix(strings.TrimSpace(string(pre)), "/"), true
+	return res, r, p, showPrefix(pre), true
 }
 
 // placeWorktree is `worktree add -b wt/<slug>` at <top>/.claude/worktrees/<slug>
@@ -152,22 +156,33 @@ func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, 
 	r.finishWorktree(ctx, p, res, prefix, false)
 }
 
-// finishWorktree marks res created, sets its cwd (made empty for a subfolder
-// workbench whose folder holds no committed file) and copies the
-// .worktreeinclude paths into it (replace: see includeInto).
+// finishWorktree marks res created, copies the .worktreeinclude paths into
+// it (replace: see includeInto) and then sets its cwd (made empty for a
+// subfolder workbench whose folder holds no committed or included file). The cwd's
+// folders are read and made under the worktree through os.Root, never
+// through a symlink: a component the commit holds as a symlink (or a file)
+// leaves the cwd at the worktree's top with a Warning, and cwdRefused set.
 func (r *repo) finishWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix string, replace bool) {
 	res.Created = true
-	res.Cwd = filepath.Join(res.Path, filepath.FromSlash(prefix))
-	if _, err := os.Lstat(res.Cwd); errors.Is(err, fs.ErrNotExist) {
-		// A subfolder workbench whose folder holds no committed file: the
-		// session still needs its cwd.
-		if mkErr := os.MkdirAll(res.Cwd, 0o755); mkErr != nil {
-			res.Warning = joinWarning(res.Warning, "creating the workbench folder "+prefix+": "+mkErr.Error())
-		} else {
+	res.Cwd = res.Path
+	// Includes first: a workbench folder that is itself an ignored, included
+	// folder (`local/`) is copied in whole, not skipped as an existing one.
+	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path, replace)
+	if prefix != "" {
+		created, err := realFolderUnder(res.Path, prefix)
+		switch {
+		case err != nil:
+			res.cwdRefused = true
+			res.Warning = joinWarning(res.Warning, "the workbench folder "+prefix+" is not a folder in the worktree ("+err.Error()+"); the session starts at its top")
+		case created:
+			res.Cwd = filepath.Join(res.Path, filepath.FromSlash(prefix))
+			// A subfolder workbench whose folder holds no committed file:
+			// the session still needs its cwd.
 			res.Warning = joinWarning(res.Warning, "the workbench folder "+prefix+" is not in the commit; created it empty")
+		default:
+			res.Cwd = filepath.Join(res.Path, filepath.FromSlash(prefix))
 		}
 	}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path, replace)
 }
 
 // joinWarning appends next to an earlier warning.
@@ -246,8 +261,9 @@ func ensureExcludeLine(commonDir, comment, line string) error {
 // branch — a resume after #535's cleanup removed it, or after the owner
 // deleted the directory (spec §7) — and copies the include paths again. An
 // existing directory at path is left alone (Created false, no error); a
-// missing branch is RefusedUnknownBranch. It writes nothing but the new
-// worktree: no remove, reset or checkout, and no force flag.
+// missing branch is RefusedUnknownBranch. Cwd is found as CreateWorktree's
+// (finishWorktree). It writes nothing but the new worktree: no remove,
+// reset or checkout, and no force flag.
 func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res WorktreeResult) {
 	res = WorktreeResult{Path: path, Branch: branch, Included: []string{}, IncludeWarnings: []string{}}
 	st, r := readStatus(ctx, o)
@@ -296,9 +312,17 @@ func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res Wo
 		res.Error = gitError(err)
 		return res
 	}
-	res.Created = true
 	p := paths{topLevel: st.TopLevel, gitDir: st.GitDir, commonDir: st.CommonDir}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, path, false)
+	// The session folder is found as a new worktree's is (finishWorktree:
+	// the workbench folder's path below the top, never through a symlink),
+	// so a restored worktree's session lands where it first did.
+	prefix := ""
+	if pre, err := r.git(ctx, "rev-parse", "--show-prefix"); err == nil {
+		prefix = showPrefix(pre)
+	} else {
+		res.Warning = joinWarning(res.Warning, "reading the workbench folder's place in the repository: "+gitError(err)+"; the session starts at the worktree's top")
+	}
+	r.finishWorktree(ctx, p, &res, prefix, false)
 	return res
 }
 
@@ -340,4 +364,35 @@ func WorktreeOrigin(topLevel, root, branch string) Origin {
 		return OriginPlaced
 	}
 	return OriginManual
+}
+
+// realFolderUnder makes sure every component of prefix (slash-separated)
+// is a real folder under root, making the missing ones, through os.Root:
+// nothing outside root is read or written, and a symlink or file component
+// is an error. created: at least one folder was made.
+func realFolderUnder(root, prefix string) (created bool, err error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = r.Close() }()
+	rel := ""
+	for part := range strings.SplitSeq(prefix, "/") {
+		rel = filepath.Join(rel, part)
+		info, err := r.Lstat(rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := r.Mkdir(rel, 0o755); err != nil {
+				return created, err
+			}
+			created = true
+			continue
+		}
+		if err != nil {
+			return created, err
+		}
+		if !info.IsDir() { // Lstat: a symlink is not a folder
+			return created, fmt.Errorf("%s is not a folder", filepath.ToSlash(rel))
+		}
+	}
+	return created, nil
 }

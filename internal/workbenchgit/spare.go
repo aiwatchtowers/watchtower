@@ -286,6 +286,10 @@ func BuildSpare(ctx context.Context, o Options, workbenchID int64, held []string
 	if !res.Created {
 		return res, fmt.Errorf("building the spare: %s", res.Error)
 	}
+	if res.cwdRefused {
+		// Left unlocked: the next prep's repair removes it.
+		return res, fmt.Errorf("building the spare: %s", res.Warning)
+	}
 	return res, nil
 }
 
@@ -346,7 +350,7 @@ func repairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	if err != nil {
 		return err
 	}
-	prefix := strings.TrimSuffix(strings.TrimSpace(string(pre)), "/")
+	prefix := showPrefix(pre)
 	unlock, err := LockWorktrees(ctx, p.commonDir)
 	if err != nil {
 		return err
