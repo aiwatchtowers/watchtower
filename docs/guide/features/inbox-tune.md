@@ -1,0 +1,65 @@
+# Tune the Inbox
+
+**Tune** is a chat beside your Inbox that changes what lands there. Tell it which cards you don't want, when they should come, or where they should go; it reads your Inbox and proposes the change. Nothing changes until you accept.
+
+## Why use it
+<!-- learn
+id: inbox-tune
+title: Tune the Inbox in a chat
+text: Press the Tune icon in the Inbox card's header and say what to change; accept the folder move or recipe it proposes.
+area: communication
+level: next
+kind: feature
+since: next
+action: nav:inbox
+-->
+
+Your Inbox fills with a status report you never open. Ask Tune "why do I never read these?". It sees how often you open, finish or dismiss each automation's cards, and proposes to run the report on Mondays only, or to move its cards to a folder you hide.
+
+## How it works
+
+Tune reads the cards your Inbox holds, the last 14 days of what you pressed on them, your automations, their runs and your folders. It can propose two changes, and both wait for you:
+
+- **A folder move**: an automation's cards, its open past cards included, go to a folder. Moving them to a hidden folder keeps them out of sight.
+- **A recipe edit**: an automation's schedule, filter or look. It never turns an automation off; that is your own switch.
+
+Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider; the tools need Claude or Codex. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
+
+Tune chats are not listed in **Chats**. The newest one opens each time; your iPhone opens the same chat.
+
+## Using it
+
+### On the Mac
+
+1. In the Inbox, press the Tune icon in the card's header (**Tune the Inbox**). The **Tune Inbox** panel takes the card's place; **Esc** or picking a row closes it.
+2. An empty chat shows your last 7 days, such as "Last 7 days: 42 cards, 30 opened, 12 never opened; noisiest: Morning brief", with up to four starters. Press one, or type in **Tell me what to change in the Inbox…**.
+3. A proposal shows as a card under the reply that made it:
+   - A folder move reads like "Move “Release notes” here, with its 6 past cards". **Accept** moves it; **Decline** closes it.
+   - A recipe edit shows the lines that change. **Open Draft** opens the recipe in the automation editor, where you can change it; your save marks the proposal done. **Decline** closes it.
+4. **New** starts another Tune chat; the picker in the title row reopens an earlier one.
+
+### On the iPhone
+
+In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet for the folder you are looking at. Type in **Tell me what to change…**; your Mac answers. A folder move shows its Needs approval card under the chat, with **Approve** and **Decline** (Approve needs **Answer permission prompts from this phone**; without it the card says **Approve on the Mac**). A recipe edit opens on the Mac with **Open Draft**.
+
+**Stop** shows only for a reply you started from this phone. A `remember:` line shows whether it was remembered or why not; there is no **Undo** on the phone.
+
+## When it's empty or wrong
+
+- **No Tune on the iPhone.** Tune shows only when your Mac runs an up-to-date Watchtower and this phone is allowed **Chat** (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
+- **"Tuning tools need Claude or Codex — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
+- **"A reply is already running in this chat. Wait for it or stop it."** The Mac or a phone is answering in this chat. Your text stays; send again when it ends.
+- **"Answering from your iPhone…"** A reply runs from your phone. The Mac has no **Stop** or **Retry** for it; it shows the answer when it ends.
+- **"Waiting for your Mac…"** on the iPhone. Your Mac is away; your text stays and goes when it answers. A reply that ends after you closed the sheet sends no notification; open Tune again to read it.
+- **"This reply runs on the Mac — stop it there".** Each device stops only the replies it started.
+- **"The recipe changed since this proposal. Decline it and ask the assistant for a new one."** The automation was edited after the proposal; nothing was saved.
+- **"This proposal is gone. It was removed before you decided."** It was deleted, for example with its automation.
+- **A proposal shows Declined or Moved.** It was decided elsewhere, in Needs approval or on your phone; the first decision wins.
+- **A folder move failed.** The folder changed meanwhile. Press **Dismiss** and ask again.
+- **"Couldn't open the Tune chat: …".** Press **Retry**, or **Close**.
+
+## Related
+
+[Inbox](inbox.md), [Automations](automations.md), [Safety for automations](automations-safety.md), [iPhone](iphone.md).
+
+For developers: [docs/features/tuning-chat.md](../../features/tuning-chat.md)
