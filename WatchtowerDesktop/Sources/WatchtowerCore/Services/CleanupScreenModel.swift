@@ -82,7 +82,7 @@ package struct CleanupFilters: Equatable, Sendable {
         }
     }
     package enum Owner: Equatable, Sendable {
-        case any, session, subagent, placed, manual
+        case any, session, subagent, placed, manual, spare
 
         func matches(_ origin: SessionCleanupOrigin) -> Bool {
             switch self {
@@ -91,6 +91,7 @@ package struct CleanupFilters: Equatable, Sendable {
             case .subagent: origin == .subagent
             case .placed: origin == .placed
             case .manual: origin == .manual
+            case .spare: origin == .spare
             }
         }
     }
@@ -860,6 +861,7 @@ package struct CleanupScreenModel {
             case .subagent: return "Subagent"
             case .placed: return "Session deleted"
             case .manual: return "Made by hand"
+            case .spare: return "Spare worktree for new sessions"
             case .session, .none: return Self.noOwner
             }
         }
