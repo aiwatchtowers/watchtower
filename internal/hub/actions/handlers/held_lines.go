@@ -617,14 +617,29 @@ func (h *Handlers) startEchoes() {
 }
 
 // stopEchoes detaches the writer (StopRunning, before the processor stops)
-// and waits for it: it ends after the echo it is writing, and the rest stay
-// owed for the next hub.
+// and waits for it, at most stopRunningWait (as for the running actions'
+// writer): it ends after the echo it is writing, and the rest stay owed for
+// the next hub. A write still under way past that bound may overlap the
+// next hub's writer on that row: a final echo is decided once (the ledger
+// refuses the second, whose row then goes), a held one is only rewritten
+// with the same outcome, and a row id is never reused (AUTOINCREMENT).
 func (h *Handlers) stopEchoes() {
 	s := &h.lines
 	s.mu.Lock()
 	s.attached = false
 	s.mu.Unlock()
-	s.pending.Wait()
+	drained := make(chan struct{})
+	go func() {
+		s.pending.Wait()
+		close(drained)
+	}()
+	t := time.NewTimer(stopRunningWait)
+	defer t.Stop()
+	select {
+	case <-drained:
+	case <-t.C:
+		log.Printf("hub handlers: a held line's late echo still being written at the hub's stop: left to the next hub")
+	}
 }
 
 // oweKick has a newly owed echo written (its table read even while the

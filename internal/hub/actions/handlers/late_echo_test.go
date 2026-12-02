@@ -312,6 +312,29 @@ func TestStopRunningWaitsForTheEchoBeingWritten(t *testing.T) {
 	})
 }
 
+// A write that hangs holds the hub's stop at most stopRunningWait.
+func TestStopRunningWaitsAtMostItsBoundForAHungEcho(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := newLineEnv(t)
+		_, line := le.heldLine("Hung")
+		release := make(chan struct{})
+		le.h.d.LateEcho = func(ctx context.Context, r actions.Request, o actions.Outcome) error {
+			<-release
+			return le.echoes.add(ctx, r, o)
+		}
+		le.send(le.h, le.cancel(line))
+		synctest.Wait()
+
+		start := time.Now()
+		le.h.StopRunning()
+		if took := time.Since(start); took > 2*stopRunningWait {
+			t.Fatalf("StopRunning took %v", took)
+		}
+		close(release)
+		settled(le.h)
+	})
+}
+
 // Through the real processor: an echo decided and queued whose owed row
 // outlived it (the hub stopped before removing it) is not echoed again — the
 // ledger refuses the second decision and the row goes. The echo's params are

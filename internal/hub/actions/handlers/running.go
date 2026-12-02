@@ -39,20 +39,30 @@ type lateOutcome struct {
 // deadline (#2572), shared by every hub the process starts (the
 // supervisor's), so a hub stopped and started again in the same process
 // hands the work over instead of answering it outcome_unknown. Late echoes
-// are written only while a hub is attached (Attach after its write gate,
-// Detach before its processor stops); work ending while none is kept in
-// memory for the next Attach.
+// are written only while a hub is attached (StartRunning after its write
+// gate, StopRunning before its processor stops); work ending while none is
+// kept in memory for the next StartRunning.
 type Running struct {
 	// write is held shared by a late echo's write and taken exclusively by
-	// Detach, which so waits for a write through the hub it detaches.
+	// StopRunning, which so waits (bounded) for a write through the hub it
+	// detaches.
 	write sync.RWMutex
 	mu    sync.Mutex
 	st    *state.Store
 	echo  func(context.Context, actions.Request, actions.Outcome) error
-	live  map[runKey]bool
-	done  map[runKey]lateOutcome
+	// gen counts the attaches: a write that failed through a hub detached
+	// since is tried again through the one attached now.
+	gen uint64
+	// live is the actions not yet decided in this process: from the
+	// deadline until their late echo was written or kept in done. A
+	// StartRunning leaves them alone.
+	live map[runKey]bool
+	done map[runKey]lateOutcome
 	// wg tracks the work run past its deadline and the late echoes.
 	wg sync.WaitGroup
+	// afterWork (tests) runs when work past its deadline ended, before its
+	// late echo.
+	afterWork func()
 }
 
 // NewRunning is an empty set with no hub attached.
@@ -62,6 +72,19 @@ func NewRunning() *Running {
 
 // Wait waits for the work and late echoes under way (tests).
 func (s *Running) Wait() { s.wg.Wait() }
+
+// Attached reports whether a hub writes the late echoes now.
+func (s *Running) Attached() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.echo != nil
+}
+
+// stopRunningWait bounds StopRunning's wait for a late echo being written
+// (up to actions.LateEchoWriteTimeout): the supervisor's loop waits for a
+// hub's stop. A write still under way keeps its action live, so the next
+// hub leaves it alone, and if it fails it is tried again through that hub.
+const stopRunningWait = 2 * time.Second
 
 // withLateOutcome is withTimeout for an action whose retry would do the work
 // twice (a session start, a board change, an automation run; #2572): once
@@ -90,16 +113,15 @@ func (h *Handlers) withLateOutcome(ctx context.Context, r actions.Request, name,
 		log.Printf("hub handlers: a %s past its deadline was not kept: %v", name, err)
 		return failed(reasonOutcomeUnknown, msg)
 	}
-	k := keyOf(r)
 	s.mu.Lock()
-	s.live[k] = true
+	s.live[keyOf(r)] = true
 	s.mu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		o := <-later
-		s.mu.Lock()
-		delete(s.live, k)
-		s.mu.Unlock()
+		if s.afterWork != nil {
+			s.afterWork()
+		}
 		s.lateEcho(r, o)
 	}()
 	return actions.Outcome{Status: wire.StatusHeld}
@@ -110,41 +132,58 @@ func (h *Handlers) withLateOutcome(ctx context.Context, r actions.Request, name,
 // apply that answered held never committed, the phone was re-linked or
 // removed, or another echo already replaced held) has nothing to replace
 // and forgets it too. With no hub attached, or when the write fails
-// otherwise, the outcome waits in memory for the next Attach (the row stays,
-// so a process stop answers it outcome_unknown). It runs on a goroutine of
-// its own, never inside a dispatch (the processor's lock is not re-entrant).
+// otherwise (and no other hub was attached since), the outcome waits in
+// memory for the next StartRunning (the row stays, so a process stop
+// answers it outcome_unknown). The action stays live until one of these is
+// decided: whether it is live, kept or being written is changed under one
+// lock, so a StartRunning never takes it for a dead process's. Never called
+// inside a dispatch (the processor's lock is not re-entrant).
 func (s *Running) lateEcho(r actions.Request, o actions.Outcome) {
+	k := keyOf(r)
 	s.write.RLock()
 	defer s.write.RUnlock()
-	s.mu.Lock()
-	echo, st := s.echo, s.st
-	if echo == nil {
-		s.done[keyOf(r)] = lateOutcome{r, o}
-	}
-	s.mu.Unlock()
-	if echo == nil {
-		return
-	}
-	err := echo(context.Background(), r, o)
-	if err != nil && !errors.Is(err, actions.ErrNotDecided) {
+	for {
+		s.mu.Lock()
+		echo, st, gen := s.echo, s.st, s.gen
+		if echo == nil {
+			delete(s.live, k)
+			s.done[k] = lateOutcome{r, o}
+			s.mu.Unlock()
+			return
+		}
+		s.live[k] = true
+		s.mu.Unlock()
+		err := echo(context.Background(), r, o)
+		if err == nil || errors.Is(err, actions.ErrNotDecided) {
+			if err := forgetRunning(st, k); err != nil {
+				log.Printf("hub handlers: a running action was not forgotten: %v", err)
+			}
+			s.mu.Lock()
+			delete(s.live, k)
+			s.mu.Unlock()
+			return
+		}
 		log.Printf("hub handlers: a running action's late echo was not written: %v", err)
 		s.mu.Lock()
-		s.done[keyOf(r)] = lateOutcome{r, o}
+		if s.echo != nil && s.gen != gen {
+			s.mu.Unlock()
+			continue // another hub was attached meanwhile: through it
+		}
+		delete(s.live, k)
+		s.done[k] = lateOutcome{r, o}
 		s.mu.Unlock()
 		return
-	}
-	if err := forgetRunning(st, keyOf(r)); err != nil {
-		log.Printf("hub handlers: a running action was not forgotten: %v", err)
 	}
 }
 
 // StartRunning attaches this hub as the writer of late echoes (the held
 // phone lines' owed ones included); the runtime
-// calls it once the hub may write (after its write gate is set). Every kept
-// row is then settled: work still alive in this process goes on (its echo
-// comes when it ends), work that ended while no hub was attached is echoed
-// with its own outcome, and the rest — work of a process that stopped — is
-// echoed outcome_unknown, never run again.
+// calls it once the hub may write (after its write gate is set), before its
+// passes run. Every kept row is then settled, here: work still live in this
+// process goes on (its echo comes when it ends), work that ended while no
+// hub was attached is echoed with its own outcome, and the rest — work of a
+// process that stopped — is echoed outcome_unknown, never run again. Rows
+// that cannot be read leave the kept outcomes for the next start.
 func (h *Handlers) StartRunning() {
 	// The held phone lines' owed late echoes start here too (#2573).
 	h.startEchoes()
@@ -152,48 +191,60 @@ func (h *Handlers) StartRunning() {
 		return
 	}
 	s := h.d.Running
+	reqs, err := runningActions(h.d.Store)
 	s.mu.Lock()
 	s.st, s.echo = h.d.Store, h.d.LateEcho
-	done := s.done
-	s.done = map[runKey]lateOutcome{}
-	live := make(map[runKey]bool, len(s.live))
-	for k := range s.live {
-		live[k] = true
-	}
-	s.mu.Unlock()
-	reqs, err := runningActions(h.d.Store)
+	s.gen++
 	if err != nil {
+		s.mu.Unlock()
 		log.Printf("hub handlers: running actions not read at start: %v", err)
 		return
 	}
+	var todo []lateOutcome
 	for _, r := range reqs {
 		k := keyOf(r)
-		if live[k] {
+		if s.live[k] {
 			continue
 		}
-		late, ok := done[k]
-		if !ok {
+		late, ok := s.done[k]
+		if ok {
+			delete(s.done, k)
+		} else {
 			late = lateOutcome{r, failed(reasonOutcomeUnknown, restartedRunningMessage)}
 		}
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			s.lateEcho(late.r, late.o)
-		}()
+		s.live[k] = true // ours to decide now
+		todo = append(todo, late)
+	}
+	s.mu.Unlock()
+	for _, late := range todo {
+		s.lateEcho(late.r, late.o)
 	}
 }
 
 // StopRunning detaches this hub's late-echo writers (the held phone lines'
-// included), waiting for a write through them already under way; the runtime calls it before its processor
-// stops. Work ending later waits for the next StartRunning.
+// included) and waits, at most stopRunningWait, for a write through them
+// already under way; the runtime
+// calls it before its processor stops. Work ending later waits for the next
+// StartRunning.
 func (h *Handlers) StopRunning() {
 	h.stopEchoes()
 	s := h.d.Running
 	s.mu.Lock()
 	s.echo = nil
 	s.mu.Unlock()
-	s.write.Lock()
-	s.write.Unlock() //nolint:staticcheck // an empty critical section: waits for the writes under way
+	drained := make(chan struct{})
+	go func() {
+		s.write.Lock()
+		s.write.Unlock() //nolint:staticcheck // an empty critical section: waits for the writes under way
+		close(drained)
+	}()
+	t := time.NewTimer(stopRunningWait)
+	defer t.Stop()
+	select {
+	case <-drained:
+	case <-t.C:
+		log.Printf("hub handlers: a late echo still being written at the hub's stop: left to the next hub")
+	}
 }
 
 // saveRunning keeps r as running past its deadline: its identity only.
