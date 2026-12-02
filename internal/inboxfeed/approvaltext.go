@@ -217,21 +217,21 @@ func waveTwoLines(tool string, args map[string]any, argsJSON string, result map[
 // inboxRouteLines are a propose_inbox_route proposal's lines
 // (ActionSummaryLines.inboxRouteSummaryLines) from the args Go pinned when
 // it was proposed (internal/inboxtune): the folder, new or existing, by its
-// path, each title quoted (“Work” / “Release”: two folders of one title read
-// apart, and a title holding " / " stays one; its title on a row without a
-// path), the automation and how many of its open cards move, and the
-// reason.
+// path, each title quoted (“Work” / “Release”: two folders of one title
+// read apart, and a title holding " / " or curly quotes stays one,
+// QuoteTitle; its title on a row without a path), the automation and how
+// many of its open cards move, and the reason.
 func inboxRouteLines(args map[string]any, argOr func(string, string) string, nonEmpty func(string) (string, bool)) []string {
 	var quoted []string
 	if path, ok := args["folder_path"].([]any); ok {
 		for _, p := range path {
 			if t, ok := p.(string); ok {
-				quoted = append(quoted, "“"+t+"”")
+				quoted = append(quoted, QuoteTitle(t))
 			}
 		}
 	}
 	if len(quoted) == 0 {
-		quoted = []string{"“" + argOr("folder_title", "?") + "”"}
+		quoted = []string{QuoteTitle(argOr("folder_title", "?"))}
 	}
 	where := strings.Join(quoted, " / ")
 	folder := "Folder · " + where
@@ -814,4 +814,15 @@ func groupThousands(n int64) string {
 		return "-" + b.String()
 	}
 	return b.String()
+}
+
+// curlyToStraight turns a title's own curly quotes straight, so they never
+// read as the quotes around it.
+var curlyToStraight = strings.NewReplacer("“", "\"", "”", "\"")
+
+// QuoteTitle is a folder title as a path words it: in curly quotes, its own
+// curly quotes made straight (`A” / “B` is one folder, not two). Swift's
+// ActionSummaryLines.quoteTitle is its twin.
+func QuoteTitle(title string) string {
+	return "“" + curlyToStraight.Replace(title) + "”"
 }

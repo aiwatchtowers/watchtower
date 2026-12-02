@@ -170,15 +170,15 @@ public enum ActionSummaryLines {
     }
 
     /// propose_inbox_route: the folder (new or existing) by its path, each title quoted (“Work” / “Release”: two
-    /// folders of one title read apart, and a title holding " / " stays one; its title on a row without a path), the
-    /// automation and how many of its open cards move, pinned by Go when it was proposed
+    /// folders of one title read apart, and a title holding " / " or curly quotes stays one; its title on a row
+    /// without a path), the automation and how many of its open cards move, pinned by Go when it was proposed
     /// (`internal/inboxtune/tools_route.go`), and the reason. One args decode.
     private static func inboxRouteSummaryLines(for action: ChatAgentAction) -> [String] {
         let args = action.args
         func value(_ key: String) -> String? { ChatAgentAction.stringValue(args[key]) }
         var path = (args["folder_path"] as? [Any])?.compactMap { $0 as? String } ?? []
         if path.isEmpty { path = [value("folder_title") ?? "?"] }
-        let title = path.map { "“\($0)”" }.joined(separator: " / ")
+        let title = path.map(quoteTitle).joined(separator: " / ")
         let isNew = !(value("new_folder_title") ?? "").isEmpty
         var move = "Move “\(value("automation_name") ?? "?")” here"
         switch value("past_cards") ?? "0" {
@@ -189,6 +189,12 @@ public enum ActionSummaryLines {
         var lines = [(isNew ? "New folder · " : "Folder · ") + title, move]
         if let reason = value("reason"), !reason.isEmpty { lines.append("Why: \(reason)") }
         return lines
+    }
+
+    /// A folder title as a path words it: in curly quotes, its own curly quotes made straight (`A” / “B` is one
+    /// folder, not two). Go's `inboxfeed.QuoteTitle` is its twin.
+    private static func quoteTitle(_ title: String) -> String {
+        "“" + title.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") + "”"
     }
 
     /// dismiss_tracks: the summary line and sample titles Go pinned at

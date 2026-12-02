@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/inboxfolders"
 	"watchtower/internal/tools"
+	"watchtower/internal/tower/api"
 )
 
 // The conflict copy of sub-project B (inboxfolders.ConflictError).
@@ -557,4 +559,51 @@ func TestInboxRouteAction_FailedRouteIsDismissed(t *testing.T) {
 	res, err := inboxfeed.DismissAction(f.d, f.reg, id)
 	require.NoError(t, err)
 	assert.True(t, res.Already)
+}
+
+// Two Dismisses of one failed route at once: exactly one stamps it, the
+// other answers already (never two fresh dismisses).
+func TestInboxRouteAction_ConcurrentDismissesAnswerAlreadyOnce(t *testing.T) {
+	f := newRouteFixture(t)
+	release := f.folder(t, "Release")
+	const rows, racers = 8, 6
+	var ids []int64
+	for i := int64(1); i <= rows; i++ {
+		f.automation(t, i, fmt.Sprintf("auto-%d", i), fmt.Sprintf("Automation %d", i))
+		id := f.mustPropose(t, routeTo(i, release))
+		ok, err := f.reg.Approve(context.Background(), id, nil)
+		require.NoError(t, err)
+		require.True(t, ok)
+		ids = append(ids, id)
+	}
+	f.setRevision(t, f.revision(t)+1)
+	for _, id := range ids {
+		row, err := f.reg.Apply(context.Background(), id)
+		require.NoError(t, err)
+		require.Equal(t, "failed", row.Status)
+	}
+	for _, id := range ids {
+		var wg sync.WaitGroup
+		results := make([]api.ActResult, racers)
+		errs := make([]error, racers)
+		start := make(chan struct{})
+		for i := range racers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				results[i], errs[i] = inboxfeed.DismissAction(f.d, f.reg, id)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		fresh := 0
+		for i := range racers {
+			require.NoError(t, errs[i])
+			if !results[i].Already {
+				fresh++
+			}
+		}
+		assert.Equal(t, 1, fresh, "action %d: one dismiss stamps it, the rest answer already", id)
+	}
 }
