@@ -6,8 +6,8 @@
 
 A new workbench session whose home folder already has a live agent starts in
 its own git worktree. Today that start waits for `workbench worktree create`
-before the agent launches. Measured on the owner's install (2026-12-01,
-installed 0.29.9, repository with 11 462 tracked files and 108 worktrees):
+before the agent launches. Measured on a repository of about 10k tracked
+files with many linked worktrees (2026-12-01):
 
 | step | time |
 |---|---|
@@ -16,11 +16,12 @@ installed 0.29.9, repository with 11 462 tracked files and 108 worktrees):
 | Claude Code's own start (not ours) | 3–5 s |
 
 The pane shows "Starting…" at once, but the owner waits 12–13 s before the
-agent is there. Owner (ask #2019): "Открытие новой. Жду дохуя. секунд 10."
+agent is there. The owner (ask #2019) reported waiting about ten seconds
+for a new session to open.
 
 A second fault was found on the way: Claude Code keys the `local` MCP scope of
 a **linked git worktree** under the main checkout's path. Measured: the
-owner's `~/.claude.json` holds no key for any of the 108 worktrees, and
+Claude config holds no key for any of the linked worktrees, and
 `claude mcp remove --scope local` run inside a worktree printed
 `File modified … [project: <main checkout>]` and removed the main folder's
 `watchtower-workbench` registration. So every `claude mcp add` in a new
@@ -48,8 +49,8 @@ Out of scope:
 - Claude Code's own start time.
 - **Opening an existing session** (a click on a live row, or a resume). The
   owner's answers in ask #2019 named those, then corrected them in the
-  conversation ("ой бля. Я по другому вопросу ответил. Открытие новой. Жду
-  дохуя. секнд 10"): the slow case is a new session. The "the panel appears
+  conversation (the answer was meant for another question; the slow case is
+  opening a new session, about ten seconds): the slow case is a new session. The "the panel appears
   only after I scroll up" answer describes a separate fault — a terminal that
   is not redrawn until a scroll, most likely since the Metal renderer moved in
   (2026-11-20, `PalettedTerminalView+Metal.swift`). It is filed as its own
@@ -68,7 +69,7 @@ background. With no ready spare the start makes a worktree exactly as today.
 
 **Base:** the claimed branch starts where a worktree starts today — the home
 folder's `HEAD` (`CreateWorktree` bases on `rev-parse HEAD` of the folder).
-The proposal in ask #2021 said "подтягивает базу до свежего main"; for a
+The proposal in ask #2021 said the base is brought up to a fresh `main`; for a
 workbench whose folder is on `main` that is the same commit. A spare made
 earlier is brought to that `HEAD` at the claim, so it is never staler than
 today's fresh worktree. No fetch and no switch to `origin/main` is added:
@@ -151,7 +152,7 @@ What stays on the click path, and its bound: steps 2–5 are four git
 processes (unlock, `checkout -B` writing only the files that differ, move,
 branch delete); step 6 copies the `.worktreeinclude` list (this repository has
 none) and rewrites the install's few dozen small files. Task 3 measures the
-claim on the owner's repository and records it in the feature note; the
+claim on a scratch clone and records it in the feature note; the
 guard (SPARE01) fixes what may run — no `worktree add`, no `claude`, no copy
 outside the include list — so the cost cannot grow by a new kind of work
 without a test failing.
@@ -253,7 +254,7 @@ workbench delete, the owner's Clean Up sweep.
   (measured: a 4 s SessionStart hook did not delay Claude Code's first frame),
   but it loads the machine. The owner is told it is split out (§Decisions).
 - **#2554** — the session terminal is not redrawn until a scroll (ask
-  #2019's "скролю вверх — потом резко панель").
+  #2019: the panel appears only after a scroll up).
 
 ## 11. Guard tests
 
@@ -313,6 +314,6 @@ New (all count processes through the fake runner — no wall clock):
   proposal, put to the owner in this spec's review (ask #2023).
 - Opening an existing session and the terminal-redraw fault are out of scope
   here, each its own target — the owner's correction in the conversation
-  ("Открытие новой") narrowed #2544 to the new session.
+  (opening a new session) narrowed #2544 to the new session.
 - A start in the folder also prepares the spare, delayed 30 s and in the
   background band — the agent's proposal, put to the owner in ask #2023.
