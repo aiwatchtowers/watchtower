@@ -1776,3 +1776,446 @@ func TestMerge_AuthorizationDenialIsARefusal(t *testing.T) {
 		t.Fatalf("merges %q", e.gh.mergeCalls())
 	}
 }
+
+// relevantMerge wires the merge env's relevance: main's log at h1 lists one
+// commit, the call answers v; calls counts the calls, wakes the wakes.
+type relevantMerge struct {
+	*mergeEnv
+	calls, wakes int
+	onHead       func() // runs on each read of origin/main's head
+}
+
+func newRelevantMerge(t *testing.T, v watchman.RelevanceVerdict, callErr error) *relevantMerge {
+	m := &relevantMerge{mergeEnv: newMergeEnv(t)}
+	m.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		if name == "git" && len(args) > 0 && args[0] == "log" {
+			return []byte(fullA + " Remove the export\n"), nil
+		}
+		if name == "git" && len(args) == 3 && args[2] == "refs/remotes/origin/main^{commit}" && m.onHead != nil {
+			m.onHead()
+		}
+		return m.gh.run(ctx, dir, name, args...)
+	}
+	m.twin.d.Relevance = func(context.Context, watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
+		m.calls++
+		return v, callErr
+	}
+	m.twin.d.WakeRelevance = func() { m.wakes++ }
+	return m
+}
+
+// judged runs the merge pass that finds no verdict (it waits, no attempt
+// spent, and asks the relevance pass), the relevance pass, and the merge
+// pass after the wait.
+func (m *relevantMerge) judged(t *testing.T) {
+	t.Helper()
+	m.run()
+	m.wantQueued(m.itemID, relevanceDefer)
+	m.wantNoMerge()
+	if m.calls != 0 || m.wakes == 0 {
+		t.Fatalf("%d calls, %d wakes; want no model call inside the merge pass and the relevance pass woken", m.calls, m.wakes)
+	}
+	m.twin.RelevancePass(context.Background())
+	m.advance(relevanceDefer)
+	m.run()
+}
+
+// TestMerge_ObsoleteOrDismissedTaskParks: before the merge, the task must
+// still be wanted (spec 2026-12-01-watchman-autofinish §1 step 3, §3): the
+// owner dismissing the session's leaf, or putting it back to todo, after the
+// review parks; so does an obsolete verdict on main. The merge pass makes no
+// model call: it waits for the relevance pass's verdict at main's head.
+func TestMerge_ObsoleteOrDismissedTaskParks(t *testing.T) {
+	ownerMoves := func(e *mergeEnv, to string, actor string) {
+		e.must(e.db.WithTx(func(tx *sql.Tx) error {
+			if err := e.db.UpdateTargetStatusAsTx(tx, int(e.target), "in_review", db.ActorAgent); err != nil {
+				return err
+			}
+			return e.db.UpdateTargetStatusAsTx(tx, int(e.target), to, actor)
+		}))
+	}
+	for _, to := range []string{"dismissed", "todo"} {
+		t.Run("owner moved the leaf to "+to, func(t *testing.T) {
+			e := newMergeEnv(t)
+			ownerMoves(e, to, db.ActorOwner)
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != "the owner changed the task after the review" {
+				t.Fatalf("park reason = %q", it.ParkReason)
+			}
+			e.wantNoMerge()
+		})
+	}
+	t.Run("an agent's move is not the owner's", func(t *testing.T) {
+		e := newMergeEnv(t)
+		ownerMoves(e, "todo", db.ActorAgent)
+		e.run()
+		wantOutcome(t, e.item(e.itemID), OutcomeMerged)
+	})
+	t.Run("the owner moves it right before the merge", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+		m.run()
+		m.twin.RelevancePass(context.Background())
+		m.advance(relevanceDefer)
+		// The gate reads its verdicts; the owner dismisses the task just then.
+		m.onHead = func() { m.onHead = nil; ownerMoves(m.mergeEnv, "dismissed", db.ActorOwner) }
+		m.run()
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the owner changed the task after the review" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+		m.wantNoMerge()
+	})
+	t.Run("obsolete", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}, nil)
+		m.judged(t)
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: the export was removed" || m.calls != 1 {
+			t.Fatalf("park reason = %q, %d calls", it.ParkReason, m.calls)
+		}
+		m.wantNoMerge()
+	})
+	for _, c := range []struct {
+		name    string
+		v       watchman.RelevanceVerdict
+		callErr error
+	}{
+		{"obsolete with no commit evidence merges", watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"deadbee"}}, nil},
+		{"done already merges", watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "landed", Commits: []string{"abc1234"}}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newRelevantMerge(t, c.v, c.callErr)
+			m.judged(t)
+			wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+		})
+	}
+	t.Run("a failed call is not cached: the gate waits its bound, then merges", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, errors.New("timeout"))
+		m.judged(t)
+		m.wantQueued(m.itemID, relevanceDefer)
+		if r, err := m.db.WatchmanRelevanceFor(m.target); err != nil || r != nil {
+			t.Fatalf("verdict = %+v (%v), want none stored", r, err)
+		}
+		m.advance(relevanceWaitMax)
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	})
+	t.Run("the wait counts from the gate's first wait, not the item's age", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, errors.New("timeout"))
+		m.advance(40 * time.Minute) // a slow CI: the item is old when the gate first runs
+		m.run()
+		m.wantQueued(m.itemID, relevanceDefer)
+		m.advance(relevanceWaitMax - time.Minute)
+		m.run()
+		m.wantQueued(m.itemID, relevanceDefer)
+		m.advance(time.Minute)
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	})
+	t.Run("a verdict at an older head of main counts as missing", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		_, err := m.db.PutWatchmanRelevanceVerdict(db.WatchmanRelevance{TargetID: m.target, MainHead: "h0", Verdict: "current", CheckedAt: m.now()})
+		m.must(err)
+		m.judged(t) // main is at h1 now: judged again there
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: gone" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+	})
+	t.Run("the owner keeps the leaf", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		m.must(m.db.PutWatchmanRelevance(db.WatchmanRelevance{TargetID: m.target, MainHead: "old", Verdict: "current", CheckedAt: m.now()}))
+		_, err := m.db.SetWatchmanRelevanceOwnerKept(m.target)
+		m.must(err)
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+		if m.calls != 0 {
+			t.Fatalf("%d relevance calls on a kept leaf", m.calls)
+		}
+	})
+	t.Run("a done leaf is not judged", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		m.must(m.db.WithTx(func(tx *sql.Tx) error { return m.db.UpdateTargetStatusAsTx(tx, int(m.target), "done", db.ActorAgent) }))
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+		m.twin.rel.mu.Lock()
+		owed := len(m.twin.rel.leaves)
+		m.twin.rel.mu.Unlock()
+		if owed != 0 || m.calls != 0 || m.gh.called("git fetch") != 0 {
+			t.Fatalf("%d owed leaves, %d calls, %d fetches for a done leaf; want none (merged without waiting or fetching)", owed, m.calls, m.gh.called("git fetch"))
+		}
+	})
+	t.Run("a leaf Watchman closed and still closed is no override", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+		m.must(m.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: m.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		ok, err := m.db.CloseWatchmanLeafForRelevance(context.Background(), db.WatchmanRelevanceClose{WorkbenchID: m.wb, LeafID: m.target,
+			WantStatus: "todo", NewStatus: "done", Choice: "done", Verdict: "done_already", MainHead: "h0", Reason: "landed",
+			Commits: fullA, Comment: "Watchman: landed", Rationale: "landed", At: time.Now()})
+		m.must(err)
+		if !ok {
+			t.Fatal("the close was refused")
+		}
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+		it, err := m.db.WatchmanItemByRef("target", m.target, "relevance")
+		m.must(err)
+		if it.Outcome != OutcomeAnswered {
+			t.Fatalf("relevance item = %s, want it left answered", it.Outcome)
+		}
+	})
+	t.Run("the wait is bounded", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		m.run()
+		m.wantQueued(m.itemID, relevanceDefer)
+		m.advance(relevanceWaitMax) // no relevance pass ran meanwhile
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	})
+}
+
+// TestMerge_AfterMergeIntoMainOwesASweep: a merge into main only enqueues
+// the armed target's sweep and wakes the relevance pass — nothing runs under
+// the merge lock.
+func TestMerge_AfterMergeIntoMainOwesASweep(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+	m.must(m.db.PutWatchmanRelevance(db.WatchmanRelevance{TargetID: m.target, MainHead: "h1", Verdict: "current", CheckedAt: m.now()}))
+	m.run()
+	wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	if m.calls != 0 {
+		t.Fatalf("%d relevance calls in the merge pass", m.calls)
+	}
+	m.twin.rel.mu.Lock()
+	owed := m.twin.rel.roots[m.target] != 0
+	m.twin.rel.mu.Unlock()
+	if !owed || m.wakes == 0 {
+		t.Fatalf("owed = %v, wakes = %d; want the target's sweep owed and the pass woken", owed, m.wakes)
+	}
+}
+
+// TestMerge_GateRequestDroppedOnceItsItemEnds: an owed gate check whose
+// merge item finished is dropped, not judged.
+func TestMerge_GateRequestDroppedOnceItsItemEnds(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+	m.run()
+	m.wantQueued(m.itemID, relevanceDefer)
+	_, err := m.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded' WHERE id = ?`, m.itemID)
+	m.must(err)
+	m.twin.RelevancePass(context.Background())
+	m.twin.rel.mu.Lock()
+	owed := len(m.twin.rel.leaves)
+	m.twin.rel.mu.Unlock()
+	if m.calls != 0 || owed != 0 {
+		t.Fatalf("%d calls, %d owed; want the request dropped unjudged", m.calls, owed)
+	}
+}
+
+// TestMerge_GateFetchFailureFailsOpenAtOnce: a checkout whose fetch never
+// succeeds (a private repository the unattended fetch cannot read) does not
+// hold a merge: the first gate call proceeds, the leaf stays owed, and the
+// checkout's backoff spares the next attempts a fetch.
+func TestMerge_GateFetchFailureFailsOpenAtOnce(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+	m.gh.fetchErr = errors.New("could not read Username")
+	m.run()
+	wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	if m.calls != 0 || m.gh.called("git fetch") != 1 {
+		t.Fatalf("%d calls, %d fetches; want none and one", m.calls, m.gh.called("git fetch"))
+	}
+	m.twin.rel.mu.Lock()
+	owed := len(m.twin.rel.leaves)
+	m.twin.rel.mu.Unlock()
+	if owed != 1 {
+		t.Fatalf("%d owed leaves, want the leaf still owed", owed)
+	}
+	// A second merge on the same checkout within the backoff: no fetch.
+	round := m.approvedRound(m.session, "h1")
+	id := m.queueMerge(m.session, m.target, round, "task/export", "h1")
+	m.gh.pr.State = "OPEN"
+	m.run()
+	if m.gh.called("git fetch") != 1 {
+		t.Fatalf("%d fetches, want the backed-off checkout left alone", m.gh.called("git fetch"))
+	}
+	wantOutcome(t, m.item(id), OutcomeMerged)
+}
+
+// TestMerge_GateRereadsAfterTheFetch: a verdict or a close the relevance
+// pass writes while the gate fetches main counts — the gate reads the
+// leaves and their verdicts again after the fetch, in one snapshot.
+func TestMerge_GateRereadsAfterTheFetch(t *testing.T) {
+	obsolete := watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}
+	wantParked := func(t *testing.T, m *relevantMerge) {
+		t.Helper()
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: the export was removed" || m.calls != 0 {
+			t.Fatalf("park reason %q, %d calls", it.ParkReason, m.calls)
+		}
+		m.wantNoMerge()
+	}
+	t.Run("a verdict stored during the fetch", func(t *testing.T) {
+		m := newRelevantMerge(t, obsolete, nil)
+		m.onHead = func() {
+			m.onHead = nil
+			_, err := m.db.PutWatchmanRelevanceVerdict(db.WatchmanRelevance{TargetID: m.target, MainHead: "h1",
+				Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: fullA, CheckedAt: m.now()})
+			m.must(err)
+		}
+		m.run()
+		wantParked(t, m)
+	})
+	t.Run("a close written during the fetch", func(t *testing.T) {
+		m := newRelevantMerge(t, obsolete, nil)
+		m.must(m.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: m.target, ArmedAt: time.Now().Add(-time.Hour), ArmedBy: "cli"}))
+		tg, err := m.db.GetTargetByID(int(m.target))
+		m.must(err)
+		m.onHead = func() {
+			m.onHead = nil
+			hist, err := m.db.LatestTargetStatusHistoryID(m.target)
+			m.must(err)
+			ok, err := m.db.CloseWatchmanLeafForRelevance(context.Background(), db.WatchmanRelevanceClose{WorkbenchID: m.wb, LeafID: m.target,
+				WantStatus: tg.Status, WantHistoryID: hist, NewStatus: "dismissed", Choice: "obsolete", Verdict: watchman.RelevanceObsolete,
+				MainHead: "h1", Reason: "the export was removed", Commits: fullA, Comment: "Watchman: the export was removed",
+				Rationale: "the export was removed", At: m.now()})
+			m.must(err)
+			if !ok {
+				t.Fatal("the close was refused")
+			}
+		}
+		m.run()
+		wantParked(t, m)
+	})
+}
+
+// TestMerge_DeletedSessionNeverMerges: the owner dismisses the task and
+// deletes its session while CI runs — the merge parks for the owner instead
+// of going through on the target's own arming; so does a deletion right
+// before the merge.
+func TestMerge_DeletedSessionNeverMerges(t *testing.T) {
+	deleteSession := func(e *mergeEnv) {
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T12:00:00Z' WHERE id = ?`, e.session)
+		e.must(err)
+	}
+	wantParked := func(t *testing.T, e *mergeEnv) {
+		t.Helper()
+		it := e.item(e.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task's session was deleted" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+		e.wantNoMerge()
+	}
+	t.Run("dismissed and deleted while CI runs", func(t *testing.T) {
+		e := newMergeEnv(t)
+		green := e.gh.pr.Rollup
+		e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "IN_PROGRESS"}}
+		e.run()
+		e.wantQueued(e.itemID, ciDefer)
+		e.must(e.db.WithTx(func(tx *sql.Tx) error {
+			return e.db.UpdateTargetStatusAsTx(tx, int(e.target), "dismissed", db.ActorOwner)
+		}))
+		deleteSession(e)
+		e.gh.pr.Rollup = green
+		e.advance(ciDefer)
+		e.run()
+		wantParked(t, e)
+	})
+	t.Run("deleted right before the merge", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+		m.run()
+		m.twin.RelevancePass(context.Background())
+		m.advance(relevanceDefer)
+		m.onHead = func() { m.onHead = nil; deleteSession(m.mergeEnv) }
+		m.run()
+		wantParked(t, m.mergeEnv)
+	})
+}
+
+// TestMerge_GateWithoutRelevanceSkipsOverrides: with no relevance check
+// wired, Watchman's own dismissal still parks the merge, and a leaf it
+// closed that the agent works again is not marked overridden by the gate.
+func TestMerge_GateWithoutRelevanceSkipsOverrides(t *testing.T) {
+	closeLeaf := func(t *testing.T, m *relevantMerge, status, verdict string) {
+		t.Helper()
+		m.must(m.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: m.target, ArmedAt: time.Now().Add(-time.Hour), ArmedBy: "cli"}))
+		tg, err := m.db.GetTargetByID(int(m.target))
+		m.must(err)
+		hist, err := m.db.LatestTargetStatusHistoryID(m.target)
+		m.must(err)
+		ok, err := m.db.CloseWatchmanLeafForRelevance(context.Background(), db.WatchmanRelevanceClose{WorkbenchID: m.wb, LeafID: m.target,
+			WantStatus: tg.Status, WantHistoryID: hist, NewStatus: status, Choice: "obsolete", Verdict: verdict,
+			MainHead: "h1", Reason: "the export was removed", Commits: fullA, Comment: "Watchman: the export was removed",
+			Rationale: "the export was removed", At: m.now()})
+		m.must(err)
+		if !ok {
+			t.Fatal("the close was refused")
+		}
+	}
+	t.Run("Watchman's own dismissal parks", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, nil)
+		m.twin.d.Relevance = nil
+		closeLeaf(t, m, "dismissed", watchman.RelevanceObsolete)
+		m.run()
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: the export was removed" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+	})
+	t.Run("an override is left alone", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, nil)
+		m.twin.d.Relevance = nil
+		closeLeaf(t, m, "done", watchman.RelevanceDoneAlready)
+		m.must(m.db.WithTx(func(tx *sql.Tx) error {
+			return m.db.UpdateTargetStatusAsTx(tx, int(m.target), "in_review", db.ActorAgent)
+		}))
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+		r, err := m.db.WatchmanRelevanceFor(m.target)
+		m.must(err)
+		it, err := m.db.WatchmanItemByRef("target", m.target, "relevance")
+		m.must(err)
+		if r.OwnerKept || it.Outcome != OutcomeAnswered {
+			t.Fatalf("owner_kept %v, relevance item %s; want both untouched", r.OwnerKept, it.Outcome)
+		}
+	})
+}
+
+// TestMerge_GateRoundGoneIsAnError: a round item whose review round is gone
+// is an error (the item is retried), never a merge past the gate.
+func TestMerge_GateRoundGoneIsAnError(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+	_, err := m.db.Exec(`DELETE FROM review_rounds WHERE id = ?`, m.round)
+	m.must(err)
+	park, wait, err := m.twin.stillWanted(context.Background(), m.full(m.itemID), mergePlace{dir: "/tmp/acme", branch: "task/export", def: "main"}, m.now())
+	if err == nil || park != "" || wait {
+		t.Fatalf("park %q wait %v err %v; want an error", park, wait, err)
+	}
+	if m.calls != 0 || m.gh.called("git fetch") != 0 {
+		t.Fatalf("%d calls, %d fetches; want none", m.calls, m.gh.called("git fetch"))
+	}
+}
+
+// TestMerge_GateHonoursWatchmansOwnDismissal: the gate asks for the leaf's
+// verdict; in one relevance pass the gate check stores obsolete and the
+// leaf-start check acts on it, dismissing the leaf; the gate's next attempt
+// parks on that dismissal instead of merging past it.
+func TestMerge_GateHonoursWatchmansOwnDismissal(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}, nil)
+	m.must(m.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: m.target, ArmedAt: time.Now().Add(-time.Hour), ArmedBy: "cli"}))
+	m.must(m.db.WithTx(func(tx *sql.Tx) error {
+		return m.db.UpdateTargetStatusAsTx(tx, int(m.target), "in_progress", db.ActorAgent)
+	}))
+	m.judged(t)
+	tg, err := m.db.GetTargetByID(int(m.target))
+	m.must(err)
+	it := m.item(m.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if tg.Status != "dismissed" || it.ParkReason != "the task looks obsolete: the export was removed" || m.calls != 1 {
+		t.Fatalf("leaf %s, park reason %q, %d calls", tg.Status, it.ParkReason, m.calls)
+	}
+	m.wantNoMerge()
+}

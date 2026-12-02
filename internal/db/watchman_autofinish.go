@@ -187,10 +187,14 @@ func (db *DB) SetWatchmanRelevanceOwnerKept(targetID int64) (bool, error) {
 
 // WatchmanRelevanceFor is targetID's verdict row; nil when it has none.
 func (db *DB) WatchmanRelevanceFor(targetID int64) (*WatchmanRelevance, error) {
+	return watchmanRelevanceOn(context.Background(), db, targetID)
+}
+
+func watchmanRelevanceOn(ctx context.Context, q Querier, targetID int64) (*WatchmanRelevance, error) {
 	r := WatchmanRelevance{TargetID: targetID}
 	var kept int
 	var checked string
-	err := db.QueryRow(`SELECT main_head, verdict, reason, commits, closed_status, closed_history_id, owner_kept, checked_at
+	err := q.QueryRowContext(ctx, `SELECT main_head, verdict, reason, commits, closed_status, closed_history_id, owner_kept, checked_at
 		FROM watchman_relevance WHERE target_id = ?`, targetID).
 		Scan(&r.MainHead, &r.Verdict, &r.Reason, &r.Commits, &r.ClosedStatus, &r.ClosedHistoryID, &kept, &checked)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -395,8 +399,12 @@ func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch
 		return nil, fmt.Errorf("reading the leaves of session %d: %w", sessionID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	return watchmanSessionLeavesTx(ctx, tx, sessionID, branch)
+}
+
+func watchmanSessionLeavesTx(ctx context.Context, tx *sql.Tx, sessionID int64, branch string) ([]Target, error) {
 	var bound, project, folder sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
+	err := tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
 		Scan(&bound, &project, &folder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -22,11 +22,19 @@ type WatchmanTwin interface {
 	// CheckStalls is the stall watch's tick (spec 2026-11-21-watchman-tuning
 	// §4b): a stopped handed agent is pinged, at most 3 times, then parked.
 	CheckStalls(ctx context.Context)
+	// RelevancePass runs the owed relevance work — the merge gate's leaves,
+	// the leaf starts, the owed sweeps (spec 2026-12-01-watchman-autofinish
+	// §3), bounded per pass; one pass at a time.
+	RelevancePass(ctx context.Context)
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
 // for a stopped agent (the stall watch).
 const watchmanStallTick = 60 * time.Second
+
+// watchmanRelevanceTick is how often the relevance pass runs without a wake
+// (the leaf starts are read from the status history each pass).
+const watchmanRelevanceTick = 60 * time.Second
 
 // SetWatchmanTwin wires the twin worker (spec 2026-11-16-watchman-design
 // §4) over its own Answerer (its own held-line key; the hub keeps another)
@@ -70,6 +78,10 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 		PRBase:      watchmanact.GHPRBase(watchmanact.ExecRun),
 		Live:        live,
 		Wake:        d.wakeWatchmanTwin,
+		Relevance: func(ctx context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
+			return watchmanact.LiveRelevance(d.watchmanTwinGenerator(ctx), prompts.New(d.db, nil))(ctx, in)
+		},
+		WakeRelevance: d.wakeWatchmanRelevance,
 	})
 }
 
@@ -132,7 +144,15 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 		d.watchmanWakeCh = make(chan struct{}, 1)
 	}
 	d.watchmanTwinCycle = make(chan struct{}, 1)
+	if d.watchmanRelWake == nil {
+		d.watchmanRelWake = make(chan struct{}, 1)
+	}
 	runCtx, cancel := context.WithCancel(ctx)
+	relDone := make(chan struct{})
+	go func() {
+		defer close(relDone)
+		d.runWatchmanRelevance(runCtx)
+	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -148,7 +168,56 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 	return func() {
 		cancel()
 		<-done
+		<-relDone
 		d.watchmanTwin.Wait()
+	}
+}
+
+// runWatchmanRelevance runs the relevance pass on its own goroutine, off the
+// twin's dispatch pass: once at start, then on every relevance wake (work
+// was enqueued) and every watchmanRelevanceTick, one pass at a time, until
+// ctx ends.
+func (d *Daemon) runWatchmanRelevance(ctx context.Context) {
+	tick := time.NewTicker(watchmanRelevanceTick)
+	defer tick.Stop()
+	for {
+		d.phaseWatchmanRelevance(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.watchmanRelWake:
+		case <-tick.C:
+		}
+	}
+}
+
+// phaseWatchmanRelevance is one relevance pass under the current routing,
+// only while background AI is allowed (BGAI-01: it calls the model).
+func (d *Daemon) phaseWatchmanRelevance(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	if d.routingJob != nil {
+		ctx, _ = d.routingJob(ctx, ctx)
+	}
+	read := d.consent
+	if read == nil {
+		read = aiconsent.Current
+	}
+	if !read().Allowed() {
+		return
+	}
+	d.watchmanTwin.RelevancePass(aiconsent.WithAdmitted(ctx, "phase:watchman-relevance"))
+}
+
+// wakeWatchmanRelevance asks for a relevance pass soon (non-blocking; a wake
+// already pending absorbs it; a no-op before the loop starts).
+func (d *Daemon) wakeWatchmanRelevance() {
+	if ch := d.watchmanRelWake; ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
 }
 

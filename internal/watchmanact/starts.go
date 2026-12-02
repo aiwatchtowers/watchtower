@@ -128,6 +128,10 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 		return false, 0, nil // a start for this target is under way in this process
 	}
 	defer t.targetStarts.Delete(r.TargetID)
+	// The target's open tasks are checked against main by the relevance
+	// pass (only enqueued here: nothing runs between the claim and the
+	// launch, and nothing it finds stops the start).
+	t.oweSweep(r.TargetID)
 	if ok, err := t.canStart(ctx, r); err != nil || !ok {
 		return false, 0, err
 	}

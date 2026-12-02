@@ -597,8 +597,17 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	case CIGreen:
 	}
-	if park := j.t.stillWanted(ctx, j.it); park != "" {
+	park, wait, err := j.t.stillWanted(ctx, j.it, p, j.now())
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if park != "" {
 		j.park(ctx, park)
+		return
+	}
+	if wait {
+		j.deferFor(relevanceDefer) // the relevance pass judges the task first
 		return
 	}
 	// The arming once more, right before the merge (WATCHMAN-04).
@@ -609,6 +618,14 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	if !owed {
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	// And the owner's word on the task, right before the merge too.
+	if park, err := j.t.ownerWord(ctx, j.it, p); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if park != "" {
+		j.park(ctx, park)
 		return
 	}
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
@@ -1044,9 +1061,7 @@ func (t *Twin) startFixSession(ctx context.Context, j *job, branch, reason strin
 	return started, err
 }
 
-// stillWanted is the "task still wanted" check before a merge: a park
-// reason, or "" to merge. (The relevance check fills it in.)
-func (t *Twin) stillWanted(context.Context, db.WatchmanItem) string { return "" }
+// stillWanted is the "task still wanted" check before a merge (stillwanted.go).
 
 // deferFor puts the item back for d, its attempt unspent: it waits for the
 // agent, GitHub or CI.
@@ -1154,7 +1169,10 @@ func doneColumn(cols db.BoardColumns, name string) string {
 // closed in the finish's transaction): into is where it landed
 // (intoUmbrella or intoMain). The next steps of the target are asked for by
 // a wake.
-func (t *Twin) afterMerge(_ context.Context, _ db.WatchmanItem, _ string) {
+func (t *Twin) afterMerge(ctx context.Context, it db.WatchmanItem, into string) {
+	if into == intoMain {
+		t.sweepAfterMerge(ctx, it) // main moved: the armed target's open leaves (enqueued)
+	}
 	t.wake()
 }
 

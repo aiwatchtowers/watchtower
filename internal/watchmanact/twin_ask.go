@@ -455,6 +455,10 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		t.setStartError(it.ID, pendingStart, startTakenBack)
 		return
 	}
+	// An armed target's open tasks are checked against main by the
+	// relevance pass (only enqueued, before the claim: nothing runs between
+	// the claim and the launch; none when only the session is armed).
+	t.oweSweep(it.TargetID)
 	beforeStartClaim()
 	tries, claimed, err := t.d.DB.ClaimWatchmanItemStep(it.ID, pendingStart, startingMark)
 	if err != nil {
