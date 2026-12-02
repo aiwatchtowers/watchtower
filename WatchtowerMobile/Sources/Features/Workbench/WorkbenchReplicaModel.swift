@@ -22,6 +22,10 @@ struct WorkbenchReplicaSnapshot: Equatable {
     /// The hub's `device_grant` records (spec §4.13); `grant(for:)` picks
     /// this phone's. An undecodable one is left out.
     var grants: [DeviceGrant] = []
+    /// A `device_grant` record is stored but did not open or decode (#2574). The replica keeps only this phone's
+    /// keybox, so a screen whose `grant(for:)` is nil says it could not read the permissions (`TowerText
+    /// .grantUnreadable`) instead of "not allowed"; false while no record has arrived.
+    var grantUnreadable = false
     /// The outbox overlay: the phone's actions the Mac has not yet applied
     /// (pending) or refused (failed), oldest first.
     var pending: [PendingAction] = []
@@ -57,12 +61,31 @@ struct WorkbenchReplicaSnapshot: Equatable {
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
             try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
         }
-        snapshot.grants = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
-            let decoder = RelayCoder.makeDecoder()
-            return try store.payloads(of: .deviceGrant, from: db).compactMap { try? decoder.decode(DeviceGrant.self, from: $0) }
+        (snapshot.grants, snapshot.grantUnreadable) = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
+            try readGrants(store: store, from: db)
         }
         snapshot.pending = try store.pendingActions(from: db)
         return snapshot
+    }
+
+    private static let logger = Logger(subsystem: "WatchtowerMobile", category: "WorkbenchReplicaSnapshot")
+
+    /// The decoded `device_grant` records, and whether a stored one did not open (the store skips and counts it)
+    /// or decode. Each failure is logged: "unreadable" never passes for "no record yet".
+    private static func readGrants(store: ReplicaStore, from db: Database) throws -> (grants: [DeviceGrant], unreadable: Bool) {
+        let decoder = RelayCoder.makeDecoder()
+        var grants: [DeviceGrant] = []
+        for payload in try store.payloads(of: .deviceGrant, from: db) {
+            do {
+                grants.append(try decoder.decode(DeviceGrant.self, from: payload))
+            } catch {
+                logger.error("device_grant did not decode: \(String(describing: error), privacy: .public)")
+            }
+        }
+        let stored = try store.recordSeqs(of: .deviceGrant, from: db).count
+        guard stored > grants.count else { return (grants, false) }
+        logger.error("\(stored - grants.count, privacy: .public) device_grant record(s) unreadable: permissions read as unknown")
+        return (grants, true)
     }
 
     /// One kind's decoded records and how many did not decode.

@@ -15,6 +15,9 @@ struct ChatsGateInputs: Equatable {
     var mac: MacReachability
     /// On Relay, the relay stopped answering this session's fetches.
     var relayUnreachable = false
+    /// `WorkbenchReplicaSnapshot.grantUnreadable`: a refusal with no readable grant then says the permissions could
+    /// not be read, not that chat is off (#2574).
+    var grantUnreadable = false
 
     var host: TowerHost { TowerHost(heartbeat, device: grant?.deviceID) }
 }
@@ -53,6 +56,7 @@ struct ChatsGateModel: Equatable {
     static let relayTitle = "Chat works over Relay"
     static let switchToRelay = "Switch to Relay…"
     static let notAllowedTitle = "Chat is off for this phone"
+    static let grantUnreadableTitle = "Couldn't read this phone's permissions"
     static let unavailableTitle = "Chat isn't available right now"
     static let errorTitle = "Couldn't load chats"
     static let retry = "Retry"
@@ -116,7 +120,11 @@ struct ChatsGateModel: Equatable {
         } else if inputs.route?.cloudKitScope != nil {
             (state, title, line, action) = (.needsRelay, Self.relayTitle, ChatText.relayLine, .switchToRelay)
         } else if Self.notAllowed(grant: inputs.grant, refusal: inputs.refusal) {
-            (state, title, line) = (.notAllowed, Self.notAllowedTitle, Self.notAllowedLine(host, refusal: inputs.refusal))
+            (state, title, line) = if inputs.grant == nil, inputs.grantUnreadable {
+                (.notAllowed, Self.grantUnreadableTitle, TowerText.grantUnreadable)
+            } else {
+                (.notAllowed, Self.notAllowedTitle, Self.notAllowedLine(host, refusal: inputs.refusal))
+            }
         } else if inputs.heartbeat?.chatOffered != true {
             (state, title, line) = (.unavailable, Self.unavailableTitle, ChatText.unavailableLine(host))
         } else if let list = inputs.list {

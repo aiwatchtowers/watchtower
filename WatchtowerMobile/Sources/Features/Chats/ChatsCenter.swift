@@ -66,6 +66,8 @@ struct ChatsSnapshot: Equatable {
     var searches: [String: ChatSearch] = [:]
     /// The refusal's message while the newest chat action this phone sent was refused with `device_not_allowed`.
     var refusal: String?
+    /// When the phone made the refused action (`PendingAction.createdAt`); nil without `refusal`.
+    var refusalAt: Date?
     /// `chat_feed` records by conversation.
     var feeds: [Int64: ChatFeedEntry] = [:]
     /// `chat_page` records by conversation, then by the message they come before.
@@ -93,6 +95,8 @@ struct ChatsSnapshot: Equatable {
         (snapshot.feeds, snapshot.pages) = records.decoded()
         let pending = try store.pendingActions(from: db)
         snapshot.refusal = Self.refusal(in: pending)
+        snapshot.refusalAt = snapshot.refusal == nil ? nil : pending
+            .filter { ChatsCenter.chatKinds.contains($0.action.kind) }.map(\.createdAt).max()
         snapshot.failures = Self.failures(in: pending)
         for row in pending where row.state == .pending && ChatsCenter.chatKinds.contains(row.action.kind) {
             snapshot.queued[row.id] = QueuedChatAction(kind: row.action.kind, params: row.action.params)
@@ -206,6 +210,8 @@ final class ChatsCenter {
     ]
 
     private(set) var snapshot = ChatsSnapshot()
+    /// `createdAt` (the phone's clock, like `ChatsSnapshot.refusalAt`) of the newest chat action applied this run.
+    private var appliedChatAt: Date?
     @ObservationIgnored let sender: ChatSender
     let drafts = ChatDraftStore()
     let sending: ChatSendCoordinator
@@ -414,7 +420,17 @@ final class ChatsCenter {
     /// An applied echo of any chat action (the session's one applied observer).
     func receiveApplied(_ action: ActionRequestPayload) {
         guard Self.chatKinds.contains(action.kind) else { return }
+        if appliedChatAt.map({ action.createdAt > $0 }) ?? true { appliedChatAt = action.createdAt }
         sending.receiveApplied(action)
+    }
+
+    /// The chat refusal the gate shows: `snapshot.refusal`, unless a chat action this phone made after the refused
+    /// one was applied this run (#2574). An applied row leaves the outbox, so the refused one would otherwise stay
+    /// "newest" for good and keep chat off after the owner allowed it; the hub applying a later chat action is the
+    /// owner's allow. Not kept across a relaunch: by then the grant record decides (`ChatsGateModel.notAllowed`).
+    var refusal: String? {
+        guard let refusedAt = snapshot.refusalAt, let appliedChatAt, appliedChatAt > refusedAt else { return snapshot.refusal }
+        return nil
     }
 
     /// Whether the hub answers now, as the hub session sees it (its heartbeat and the relay), read fresh at every

@@ -71,4 +71,29 @@ final class ChatListRetryTests: XCTestCase {
         )
         XCTAssertEqual(ChatsSnapshot.refusal(in: [refused, otherKind]), "This phone may not use chat", "other kinds do not count")
     }
+
+    /// #2574: an applied row leaves the outbox, so the old refusal stays the newest chat row; a chat action made
+    /// after it that the hub applied clears it (with no grant record to decide), an older one does not.
+    func testAChatActionAppliedAfterTheRefusalClearsIt() {
+        let center = ChatsCenter(sender: RecordingChatSender().sender) { _ in }
+        let refusedAt = ChatFixture.now
+        center.apply(ChatsSnapshot(refusal: "This phone may not use chat", refusalAt: refusedAt))
+        XCTAssertEqual(center.refusal, "This phone may not use chat")
+        func applied(_ id: String, at seconds: TimeInterval) -> ActionRequestPayload {
+            var action = ActionRequestPayload(
+                id: id, kind: .chatFeedRequest, entityID: nil, createdAt: refusedAt.addingTimeInterval(seconds), deviceID: "phone"
+            )
+            action.status = .applied
+            return action
+        }
+        center.receiveApplied(applied("older", at: -5))
+        XCTAssertEqual(center.refusal, "This phone may not use chat", "an action made before the refusal proves nothing")
+        center.receiveApplied(applied("newer", at: 5))
+        XCTAssertNil(center.refusal)
+        let gate = ChatsGateModel(ChatFixture.inputs(grant: nil, refusal: center.refusal))
+        XCTAssertNotEqual(gate.state, .notAllowed)
+        // A later refusal shows again.
+        center.apply(ChatsSnapshot(refusal: "This phone may not use chat", refusalAt: refusedAt.addingTimeInterval(9)))
+        XCTAssertEqual(center.refusal, "This phone may not use chat")
+    }
 }

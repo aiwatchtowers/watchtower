@@ -142,6 +142,50 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertTrue(error.toneUses.allSatisfy { $0.role == .info })
     }
 
+    /// #2574: this phone's grant record stored but not readable (a keybox whose grant does not decode) is
+    /// "unreadable" in both snapshots — counted, logged, and never the spec defaults' "not allowed" — while a
+    /// readable record that arrives next clears it.
+    func testAGrantRecordThatDoesNotReadIsUnreadableNotAbsent() async throws {
+        let store = try makePoolStore()
+        let transport = InMemoryCloudTransport()
+        let hub = TestPhone.hub(over: transport)
+        let deviceID = TestPhone.deviceID()
+        let now = Date()
+        func read() async throws -> (WorkbenchReplicaSnapshot, SettingsSnapshot) {
+            _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
+            return try await store.reader.read { db in
+                (try WorkbenchReplicaSnapshot.read(from: db, store: store), try SettingsSnapshot.read(from: db, store: store, deviceID: deviceID))
+            }
+        }
+        let empty = try await read()
+        XCTAssertFalse(empty.0.grantUnreadable, "no record yet is not unreadable")
+        XCTAssertFalse(empty.1.grantUnreadable)
+
+        try await hub.save([CloudRecord(
+            recordName: SliceKind.deviceGrant.recordName(id: deviceID), zone: .data, kind: SliceKind.deviceGrant.rawValue,
+            modifiedAt: now, payload: Data(#"{"grant":{"device_id":"\#(deviceID)"}}"#.utf8)
+        )])
+        let (workbench, settings) = try await read()
+        XCTAssertTrue(workbench.grants.isEmpty)
+        XCTAssertTrue(workbench.grantUnreadable)
+        XCTAssertNil(settings.grant)
+        XCTAssertTrue(settings.grantUnreadable)
+        XCTAssertGreaterThan(store.corruptCount(), 0, "the store counts the keybox that did not open")
+        XCTAssertEqual(
+            SettingsView.workbenchFooter(
+                typing: true, start: true, permissions: false, grant: settings.grant, host: .mac, grantUnreadable: settings.grantUnreadable
+            ),
+            TowerText.grantUnreadable
+        )
+
+        try await hub.save([try TestE2E.keyboxRecord(deviceID: try XCTUnwrap(UUID(uuidString: deviceID)), modifiedAt: now.addingTimeInterval(1))])
+        let (fixed, fixedSettings) = try await read()
+        XCTAssertEqual(fixed.grants.count, 1)
+        XCTAssertFalse(fixed.grantUnreadable)
+        XCTAssertNotNil(fixedSettings.grant)
+        XCTAssertFalse(fixedSettings.grantUnreadable)
+    }
+
     /// The snapshot reads the DataZone heartbeat the hydrator stored, with
     /// its name and read-only accounts.
     func testSnapshotReadsTheHydratedHeartbeat() async throws {

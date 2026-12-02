@@ -73,6 +73,18 @@ final class ChatsGateModelTests: XCTestCase {
         XCTAssertEqual(fromGrant.title, "Chat is off for this phone")
     }
 
+    /// #2574: a refusal with the grant record stored but unreadable says the permissions could not be read, not that
+    /// chat is off (the owner may have allowed it since).
+    func testAnUnreadableGrantSaysSoInsteadOfNotAllowed() {
+        var inputs = Fixture.inputs(grant: nil, refusal: "This phone may not use chat")
+        inputs.grantUnreadable = true
+        let model = gate(inputs)
+        XCTAssertEqual(model.title, "Couldn't read this phone's permissions")
+        XCTAssertEqual(model.line, "Couldn't read this phone's permissions from your tower.")
+        inputs.refusal = nil
+        XCTAssertEqual(gate(inputs).state, .ready, "no refusal: chat is not held back")
+    }
+
     /// Review fix 1: the grant record decides once it exists; a refusal left in the outbox never outlives an allow.
     func testAnAllowingGrantOverridesAHeldRefusal() {
         let model = gate(Fixture.inputs(grant: Fixture.grant(chat: true), refusal: "This phone may not use chat"))

@@ -20,6 +20,10 @@ enum TowerText {
     static func sentenceName(_ hubName: String) -> String { hubName.isEmpty ? "Your tower" : hubName }
     /// A label on its own (a row, a chip): "Tower" when it has no name.
     static func label(_ hubName: String) -> String { hubName.isEmpty ? title : hubName }
+
+    /// This phone's `device_grant` record is stored but did not open or decode (#2574): what it may do is unknown,
+    /// so screens say so instead of "not allowed" (which sends the owner to allow what is already allowed).
+    static let grantUnreadable = "Couldn't read this phone's permissions from your tower."
 }
 
 /// Pairing (Welcome, Scan, The tower doesn't show up): the phone does not

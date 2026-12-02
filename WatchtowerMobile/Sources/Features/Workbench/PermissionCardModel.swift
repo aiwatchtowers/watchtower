@@ -8,11 +8,14 @@ import WatchtowerSync
 enum PermissionHint: Equatable {
     case turnOn
     case waitingForMac(TowerHost)
+    /// This phone's grant record did not read (#2574): whether the Mac allowed it is unknown.
+    case grantUnreadable
 
     var text: String {
         switch self {
         case .turnOn: "Turn on \"Answer permission prompts from this phone\" to answer here."
         case let .waitingForMac(host): host.permissionsWait
+        case .grantUnreadable: TowerText.grantUnreadable
         }
     }
 }
@@ -22,6 +25,8 @@ enum PermissionHint: Equatable {
 /// request whose answer the Mac applied this run.
 struct PermissionAccess: Equatable {
     var grant: DeviceGrant?
+    /// `WorkbenchReplicaSnapshot.grantUnreadable`.
+    var grantUnreadable = false
     var requested = false
     var inFlight: Set<String> = []
     var sentRequestID: Int64?
@@ -96,6 +101,8 @@ struct PermissionCardModel: Equatable {
             .turnOn
         } else if access.grant?.permissionsAllowed == true {
             nil
+        } else if access.grant == nil, access.grantUnreadable {
+            .grantUnreadable
         } else {
             .waitingForMac(host)
         }

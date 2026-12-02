@@ -499,6 +499,22 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(model.startCaption, SessionStartText.notAllowed(.mac))
     }
 
+    /// #2574: a grant record that did not read leaves Start off, but says the permissions could not be read instead
+    /// of sending the owner to allow what may already be allowed.
+    func testAnUnreadableGrantSaysSoInsteadOfNotAllowed() throws {
+        var unreadable = try snapshot(try TestPhone.replica(), grant: nil)
+        unreadable.grantUnreadable = true
+        let model = try form(400, unreadable)
+        XCTAssertFalse(model.canStart)
+        XCTAssertEqual(model.startCaption, TowerText.grantUnreadable)
+        XCTAssertEqual(
+            WorkbenchAutomationsModel(workbenchID: DemoSeed.acmeID, snapshot: unreadable, grant: nil, inFlight: [], now: now).notAllowed,
+            TowerText.grantUnreadable
+        )
+        unreadable.grantUnreadable = false
+        XCTAssertEqual(try form(400, unreadable).startCaption, SessionStartText.notAllowed(.mac), "no record yet: not allowed")
+    }
+
     /// Bug 5 (design pass spec §3): with no target and a refused grant, the
     /// grant caption wins; a picked target on an allowed phone has none.
     func testTheGrantCaptionWinsOverTheMissingTarget() throws {

@@ -164,6 +164,7 @@ struct StartSessionFormModel {
         targetOptions = NewBoardTargetDraft.parentOptions(workbenchID: workbenchID, snapshot: snapshot)
             .map { TargetOption(id: $0.id, label: $0.label) }
         let host = TowerHost(snapshot.heartbeat, device: grant?.deviceID)
+        let grantUnreadable = grant == nil && snapshot.grantUnreadable
         let grant = StartGrant(grant)
         self.grant = grant
         if !grant.typingAllowed {
@@ -185,7 +186,7 @@ struct StartSessionFormModel {
         startCaption = if !startsTurnedOn {
             SessionStartText.turnedOff
         } else if !grant.startSessionsAllowed {
-            SessionStartText.notAllowed(host)
+            grantUnreadable ? TowerText.grantUnreadable : SessionStartText.notAllowed(host)
         } else if isUntargeted, !hasTask {
             SessionStartText.describeTask
         } else if !isUntargeted, target == nil {
