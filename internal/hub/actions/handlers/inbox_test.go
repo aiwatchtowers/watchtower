@@ -460,7 +460,7 @@ func TestInboxAct_AnUnreadableResultIsUnknown(t *testing.T) {
 	e := inboxEnvAnswering(t, func() ([]int, error) { return []int{1}, nil })
 	out := e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRead, api.ActParams{}))
 	wantOutcome(t, out, wire.StatusFailed, reasonOutcomeUnknown)
-	wantMessage(t, out, actions.FallbackMessage(reasonOutcomeUnknown))
+	wantMessage(t, out, inboxUnknownMsg)
 }
 
 // #2570: a tower refusal without a sentence is a plain refusal, not "update it".

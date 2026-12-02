@@ -80,7 +80,7 @@ func (h *Handlers) applyInboxAct(ctx context.Context, r actions.Request) actions
 		if len(resp.Result) > 0 {
 			if err := json.Unmarshal(resp.Result, &result); err != nil {
 				// The tower did it: unknown to the phone, never a refusal to retry.
-				return failed(reasonOutcomeUnknown, "")
+				return failed(reasonOutcomeUnknown, inboxUnknownMsg)
 			}
 		}
 		return applied(result)

@@ -416,8 +416,6 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(try pending(phone, one.id)?.echoStatus, .received)
     }
 
-    /// A final echo settles a sent row (never through `dismissAction`, which refuses a row on its way): `applied`
-    /// removes it and tells the observer, a failure settles it. Only an ordered final echo reads as final.
     /// #2570: `hubMessage` is the hub's own sentence only; `failureText` falls back to the reason, then the screen's.
     func testHubMessageIsTheHubsOwnSentenceOnly() {
         func row(_ message: String?, _ reason: ActionReason? = nil) -> PendingAction {
@@ -441,8 +439,14 @@ final class ActionOutboxOrderedTests: XCTestCase {
         )
         XCTAssertEqual(row("", .outcomeUnknown).failureText(fallback: "x"), "Your tower may have done this — check it there")
         XCTAssertEqual(row(nil, .notFound).failureText(fallback: "x"), "x")
+        // The go hub's actions.FallbackMessage words the same reasons (TestFallbackMessagesMatchThePhone).
+        XCTAssertEqual(row(nil, .notSupported).failureText(fallback: "x"), "Your tower can't do this from the phone")
+        XCTAssertEqual(row(nil, .unsupportedInPOC).failureText(fallback: "x"), "Your tower's Watchtower can't do this yet — update it")
+        XCTAssertEqual(row(nil, .writeFailed).failureText(fallback: "x"), "Your tower could not save this")
     }
 
+    /// A final echo settles a sent row (never through `dismissAction`, which refuses a row on its way): `applied`
+    /// removes it and tells the observer, a failure settles it. Only an ordered final echo reads as final.
     func testAFinalEchoSettlesASentRow() async throws {
         let phone = try await makePhone()
         let seen = OSAllocatedUnfairLock<[String]>(initialState: [])

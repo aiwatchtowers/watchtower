@@ -47,6 +47,26 @@ func TestEveryFailedOrExpiredOutcomeCarriesAMessage(t *testing.T) {
 	}
 }
 
+// TestFallbackMessagesMatchThePhone pins FallbackMessage's sentences. The
+// phone words the same reasons itself for an echo without a message
+// (ActionReason.failureText in
+// WatchtowerKit/Sources/WatchtowerSync/Replica/ReplicaStore+PendingActions.swift):
+// change both together.
+func TestFallbackMessagesMatchThePhone(t *testing.T) {
+	for reason, want := range map[string]string{
+		reasonExpired:        "Your tower did not get this in time — send it again",
+		reasonUnsupported:    "Your tower's Watchtower can't do this yet — update it",
+		ReasonNotSupported:   "Your tower can't do this from the phone",
+		reasonWriteFailed:    "Your tower could not save this",
+		reasonOutcomeUnknown: "Your tower may have done this — check it there",
+		"not_found":          "Your tower refused this",
+	} {
+		if got := FallbackMessage(reason); got != want {
+			t.Errorf("FallbackMessage(%q) = %q, want %q", reason, got, want)
+		}
+	}
+}
+
 // wantEchoMessage fails t unless e carries msg.
 func wantEchoMessage(t *testing.T, e wire.ActionRequest, msg string) {
 	t.Helper()
