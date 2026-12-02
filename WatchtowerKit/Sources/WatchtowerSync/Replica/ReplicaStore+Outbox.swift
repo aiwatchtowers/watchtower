@@ -76,7 +76,8 @@ extension ReplicaStore {
         ("record_seq", "INTEGER"),
         ("sent_at", "REAL"),
         ("delivery", "TEXT CHECK(delivery IN ('queued','sent','settled','undelivered'))"),
-        ("undelivered_reason", "TEXT CHECK(undelivered_reason IN ('refused','no_answer','hub_on_relay'))")
+        ("undelivered_reason", "TEXT CHECK(undelivered_reason IN ('refused','no_answer','hub_on_relay'))"),
+        ("answered_at", "REAL")
     ]
 
     static var outboxColumnsSQL: String {
@@ -185,6 +186,16 @@ extension ReplicaStore {
                     WHERE action_id = ? AND delivery = 'queued'
                     """,
                 arguments: [recordSeq.map { Int64(clamping: $0) }, date.timeIntervalSince1970, actionID])
+        }
+    }
+
+    /// The hub's first non-final echo of the row (`received`, or `held` with or without a reason) came at `date`; a
+    /// later one keeps the first time (#2583).
+    func markAnswered(actionID: String, at date: Date) throws {
+        try writer.write { db in
+            try db.execute(
+                sql: "UPDATE pending_actions SET answered_at = COALESCE(answered_at, ?) WHERE action_id = ?",
+                arguments: [date.timeIntervalSince1970, actionID])
         }
     }
 

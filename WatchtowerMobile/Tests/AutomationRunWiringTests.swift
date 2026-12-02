@@ -1,5 +1,5 @@
 import WatchtowerKit
-import WatchtowerSync
+@testable import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -162,6 +162,40 @@ final class AutomationRunWiringTests: XCTestCase {
         }
     }
 
+    /// #2583: a run the hub answered (`held` past its deadline with no reason, #2572, or `received`) runs on the
+    /// tower: Running on your tower, not Sending…, until its own echo; Sending… stays only until that first answer.
+    func testAnAnsweredRunReadsRunningOnYourTowerUntilItsResult() throws {
+        var snapshot = try demoSnapshot(now: now)
+        let release = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        let book = OverlayBook(hubID: "hub-a")
+        book.add(book.overlay(
+            actionID: "r1", entityID: release.id,
+            expected: .automationRun(workbenchID: DemoSeed.acmeID, lastRunAt: release.lastRunAt), createdAt: now))
+        func action(_ rows: [PendingAction], inFlight: Set<String> = []) -> WorkbenchAutomationsModel.Row.Action {
+            snapshot.pending = rows
+            return model(snapshot.applying(book.reconcile(with: snapshot, now: now.addingTimeInterval(2))), inFlight: inFlight).rows[0].action
+        }
+        let running = WorkbenchAutomationsModel.Row.Action.sending(AutomationRunText.runningOnTower)
+
+        XCTAssertEqual(action([runRow()]), .sending(BoardWriteText.waitingForMac), "no answer yet: the demo has no heartbeat")
+        XCTAssertEqual(action([runRow(answeredAt: now)]), running, "a reason-less held")
+        XCTAssertEqual(action([runRow(echoStatus: .received)]), running)
+        XCTAssertEqual(
+            action([runRow(answeredAt: now)], inFlight: [BoardWriter.key(.automationRun, BoardWriter.automationRecordName(release.id))]),
+            .sending(BoardWriteText.waitingForMac), "a new send is on its way"
+        )
+
+        // The final echo replaces it as before: applied reads Running until the slice shows the run…
+        book.receiveEcho(appliedEcho("r1"), now: now.addingTimeInterval(1))
+        XCTAssertEqual(action([]), .running)
+
+        // …and a refusal offers Run again with its message.
+        snapshot.pending = [runRow(state: .failed)]
+        let refused = model(snapshot).rows[0]
+        XCTAssertEqual(refused.action, .run)
+        XCTAssertEqual(refused.failure?.message, AutomationRunText.runFailed)
+    }
+
     /// The run is sent with the automation as the replica holds it at the send, not as a confirmation captured it.
     func testTheRunIsSentWithTheCurrentRecord() throws {
         var snapshot = try demoSnapshot(now: now)
@@ -171,6 +205,17 @@ final class AutomationRunWiringTests: XCTestCase {
         let current = WorkbenchAutomationsModel.current(opened, workbenchID: DemoSeed.acmeID, in: snapshot)
         XCTAssertEqual(current.lastRunAt, newer.automations?.first?.lastRunAt)
         XCTAssertNotEqual(current.lastRunAt, opened.lastRunAt)
+    }
+
+    /// The Release notes run's outbox row "r1".
+    private func runRow(state: PendingAction.State = .pending, echoStatus: ActionStatus? = nil, answeredAt: Date? = nil) -> PendingAction {
+        PendingAction(
+            id: "r1",
+            action: ActionRequestPayload(
+                id: "r1", kind: .automationRun, entityID: "71", createdAt: now, deviceID: DemoSeed.device.deviceID),
+            entityRecordName: BoardWriter.automationRecordName(71), createdAt: now, state: state, errorMessage: nil,
+            reason: nil, result: nil, echoStatus: echoStatus, actionSeq: 1, epoch: nil, delivery: .sent,
+            undeliveredReason: nil, answeredAt: answeredAt)
     }
 
     private func appliedEcho(_ id: String) -> ActionRequestPayload {

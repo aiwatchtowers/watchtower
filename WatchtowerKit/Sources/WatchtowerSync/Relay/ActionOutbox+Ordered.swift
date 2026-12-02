@@ -423,7 +423,8 @@ extension ActionOutbox {
 
     /// An ordered echo: any echo moves a `queued` row to `sent`; `held` without a reason changes no overlay (the row
     /// stays pending: "ahead of a gap", Ruling 4, or work running past the hub's deadline whose own echo follows,
-    /// #2572); `held` with a reason and `received` are recorded as on the legacy path;
+    /// #2572) beyond `answeredAt`, which every `received` or `held` stamps (#2583); `held` with a reason and
+    /// `received` are recorded as on the legacy path;
     /// `applied` removes the row in any delivery state (observer fired); `failed`, `expired` and `cancelled` mark
     /// it failed and `settled`, which also takes a Not delivered row off the list. Returns whether it was final.
     @discardableResult
@@ -436,6 +437,7 @@ extension ActionOutbox {
         case .pending:
             return false
         case .received, .held:
+            try store.markAnswered(actionID: action.id, at: now())
             if action.status == .received || action.reason != nil {
                 try store.markPendingActionEcho(id: action.id, status: action.status, reason: action.reason)
             }

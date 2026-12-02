@@ -7,6 +7,8 @@ enum AutomationRunText {
     static let segment = "Automations"
     static let run = "Run"
     static let running = "Running"
+    /// The tower answered the run (`held` past the hub's deadline, #2572) and runs it on; its result comes later (#2583).
+    static let runningOnTower = "Running on your tower"
     static let runFailed = "Your tower could not run the automation"
     /// The Mac allows runs from the phone with its start-sessions grant.
     static func notAllowed(_ host: TowerHost) -> String { host.notAllowed("run automations") }
@@ -27,7 +29,8 @@ struct WorkbenchAutomationsModel: Equatable {
         enum Action: Equatable {
             /// Run (with a confirmation first when `asksFirst`).
             case run
-            /// The phone's run is on its way.
+            /// The phone's run is on its way ("Sending…"), or the tower answered it and runs it on ("Running on your
+            /// tower"): a caption beside a spinner until its result.
             case sending(String)
             /// A run is in progress on the Mac.
             case running
@@ -70,14 +73,19 @@ struct WorkbenchAutomationsModel: Equatable {
             let entity = BoardWriter.automationRecordName(automation.id)
             let pending = snapshot.pending.filter { $0.action.kind == .automationRun && $0.entityRecordName == entity }
             // The run's overlay: before its echo the run is still on its way; after it the tower took the run and
-            // only the slice is behind (#2576).
+            // only the slice is behind (#2576). A row the hub answered `held` or `received` is on the tower, running
+            // past the hub's deadline until its own echo (#2572, #2583).
             let overlay = snapshot.runOverlay(automation.id)
-            let sending = inFlight.contains(BoardWriter.key(.automationRun, entity)) || pending.contains { $0.state == .pending }
-                || (overlay != nil && overlay?.echo == nil)
+            let inProgress = pending.filter { $0.state == .pending }
+            let onTower = inProgress.contains(where: \.hubAnswered)
+            let sending = inFlight.contains(BoardWriter.key(.automationRun, entity)) || inProgress.contains { !$0.hubAnswered }
+                || (overlay != nil && overlay?.echo == nil && !onTower)
             let failed = pending.last { $0.state == .failed }
             let action: Row.Action
             if sending {
                 action = .sending(online ? BoardWriteText.sending : BoardWriteText.waitingForMac)
+            } else if onTower {
+                action = .sending(AutomationRunText.runningOnTower)
             } else if overlay != nil {
                 action = .running
             } else {

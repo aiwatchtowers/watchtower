@@ -148,7 +148,8 @@ extension ReplicaStore {
                 actionSeq: (row["action_seq"] as Int64?).map { UInt64($0) },
                 epoch: (row["epoch"] as Int64?).map { UInt32(truncatingIfNeeded: $0) },
                 delivery: (row["delivery"] as String?).flatMap(Delivery.init(rawValue:)),
-                undeliveredReason: (row["undelivered_reason"] as String?).flatMap(UndeliveredReason.init(rawValue:))
+                undeliveredReason: (row["undelivered_reason"] as String?).flatMap(UndeliveredReason.init(rawValue:)),
+                answeredAt: (row["answered_at"] as Double?).map(Date.init(timeIntervalSince1970:))
             ))
         }
         let newBadIDs = badIDs
@@ -222,9 +223,18 @@ public struct PendingAction: Equatable, Identifiable {
     public let epoch: UInt32?
     public let delivery: Delivery?
     public let undeliveredReason: UndeliveredReason?
+    /// The ordered path: when the hub's first `received` or `held` echo came (a reason-less `held` sets no
+    /// `echoStatus`); nil before one and on a legacy row (#2583).
+    public var answeredAt: Date?
 }
 
 public extension PendingAction {
+    /// The hub has the action: it answered `received` or `held` (an automation run past the hub's deadline is
+    /// answered `held` and runs on, #2572), so a still-pending row is no longer on its way (#2583).
+    var hubAnswered: Bool {
+        echoStatus != nil || answeredAt != nil
+    }
+
     /// The hub's own sentence on a failed row; nil when the echo carried none (stored as
     /// `ActionOutbox.noMessageFallback`) or an empty one, so a screen shows its own text for the reason (#2570).
     var hubMessage: String? {
