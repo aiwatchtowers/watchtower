@@ -98,14 +98,16 @@ The tests `make release-check` runs (Go, Swift, Kit, chat text, interface, scrip
    ```
    The run must be `completed success`. The jobs list may hold only `skipped` lines for `Go Test (race …)`, `Code Index (full grammars)` and `Prune SPM build cache` (they run nightly or only on their own changes); any other line — a skipped `Swift Test`, `Mobile App` or `Swift UI Tests` included — or no run for this commit → full path. A run still in progress: wait for it (`gh run watch "$id" --exit-status` in the background), not the full path.
 
-On the fast path run only what CI does not — periphery, and the Go tests that build only on macOS (CI's Go jobs run on Linux, so they never ran there):
+On the fast path run only what CI does not — periphery, and the Go packages with tests that build or run only on macOS (CI's Go jobs run on Linux, so those tests never ran there): `_darwin_test.go` files, `//go:build … darwin` tags and `runtime.GOOS != "darwin"` skips. `git ls-files`/`git grep` keep other worktrees under `.claude/worktrees/` out:
 
 ```bash
-make periphery-check
-go test $( { find . -path ./WatchtowerDesktop -prune -o -name '*_darwin_test.go' -print; \
-  grep -rl --include='*_test.go' '^//go:build.*[^!]darwin' cmd internal; } \
-  | xargs -n1 dirname | sed 's#^\./##; s#^#./#' | sort -u)
+pkgs=$( { git ls-files '*_darwin_test.go'; \
+  git grep -lE '^//go:build.*[^!]darwin|GOOS != "darwin"' -- '*_test.go'; } \
+  | xargs -n1 dirname | sort -u | sed 's#^#./#')
+make periphery-check && test -n "$pkgs" && go test $pkgs && echo "FAST PATH OK"
 ```
+
+Only `FAST PATH OK` passes the gate.
 
 (The guide tests already ran in Step 2.) Otherwise — the **full path** — run the whole gate:
 
@@ -179,7 +181,7 @@ Show the release notes and all reply drafts (with the close / keep-open decision
 
 ## Step 7: Wait for the builds
 
-**Mac (`make app`).** Exit 3 is not a failure: Watchtower was running from `build/`, so the finished build stayed in `build.next/` — ask the user to quit the app, run `make app-swap`, then go on. Any other failure: show the error and stop. Then verify the build artifacts exist:
+**Mac (`make app`).** A failed `make` whose output carries `BUILD OK, NOT YET IN build/` is not a failure (the script exits 3, `make` reports it as an error): Watchtower was running from `build/`, so the finished build stayed in `build.next/` — ask the user to quit the app, run `make app-swap`, then go on. Any other failure: show the error and stop. Then verify the build artifacts exist:
 - `build/Watchtower-arm64.dmg` (install — new users, stable URL)
 - `build/Watchtower-<version>-arm64.zip` (auto-update)
 - `build/checksums.txt` (SHA-256 verification)
@@ -210,7 +212,7 @@ If a prerequisite is missing, or `cloudkit-check` reports a schema gap (deploy i
 
 Only after the Mac artifacts exist and the user confirmed the release notes.
 
-First check `main` has not moved since Step 0: `git fetch origin && test "$(git rev-parse origin/main)" = "$(cat build-release/base)"`. If it moved, stop: the build stamps the release commit's hash and the gate checked the old base, so a rebase means Step 4 onwards again on the new base — rewrite `build-release/base` (`git rev-parse origin/main > build-release/base`) after the rebase (tell the user what landed meanwhile). Never force-push `main`. `--atomic` below pushes `main` and the tag together or neither.
+First check `main` has not moved since Step 0: `git fetch origin && test "$(git rev-parse origin/main)" = "$(cat build-release/base)"`. If it moved, stop: the build stamps the release commit's hash and the gate checked the old base, so a rebase means Step 4 onwards again on the new base — redo Step 0's snapshot after the rebase (it rewrites `build-release/base` and refetches `prs.json`), and run Steps 2 and 6 again for the PRs that landed meanwhile (tell the user what they are). Never force-push `main`. `--atomic` below pushes `main` and the tag together or neither.
 
 1. Push the commits and the tag:
    ```bash
@@ -246,7 +248,7 @@ gh release upload "v<version>" \
     build/linux/*/watchtower-v<version>-linux-*.tar.gz.sha256
 ```
 4. Show the release URL to the user.
-5. Upload the iPhone archive (in the background):
+5. Upload the iPhone archive (in the background) — only when this release's Step 5 archive finished successfully; otherwise follow Step 7's rerun note:
    ```bash
    make mobile-testflight-upload MOBILE_OUT=build-mobile VERSION=<version>
    ```
