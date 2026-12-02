@@ -31,6 +31,12 @@ final class InboxTuneSession: Identifiable {
     @ObservationIgnored private weak var center: ChatsCenter?
     @ObservationIgnored private var visible = false
     @ObservationIgnored private var starting = false
+    /// The hub answers now, and which tower it is (`follow`): Send's hold reads them.
+    @ObservationIgnored private var online = false
+    @ObservationIgnored private var host = TowerHost.mac
+    /// The kept draft's text the composer last took: while the owner has not typed past it, the composer follows the
+    /// kept draft (a relaunch's restore, an applied send's settle).
+    @ObservationIgnored private var followed = ""
 
     init(center: ChatsCenter, folderID: Int64, client: TuneChatClient, conversation: ChatConversationModel) {
         self.center = center
@@ -41,11 +47,41 @@ final class InboxTuneSession: Identifiable {
         conversation.onConversationCreated = { [weak self] id in self?.adopted(id) }
     }
 
-    /// The chat's id is known: a send a relaunch gave back (`chat_outgoing`, refused or never applied) comes back
-    /// into the composer, with its reason as `notice`.
+    /// The chat's id is known: the composer takes its kept draft (what was typed, or a send a relaunch gave back
+    /// with its reason as `notice`), and Send is held while a send of it is still on its way.
     private func adopted(_ id: Int64) {
-        guard let draft = center?.drafts.draft(id), composer.draft.isEmpty else { return }
-        composer.draft = draft.text
+        followed = composer.draft
+        draftChanged(id)
+        updateHold()
+    }
+
+    /// A conversation's kept draft changed (`ChatDraftStore.onChange`): the composer follows it while it still shows
+    /// the text it last took, so a restore merges in and an applied send leaves, and what the owner typed since stays.
+    func draftChanged(_ id: Int64) {
+        guard id == conversation.conversationID, let kept = center?.drafts.draft(id).text else { return }
+        if composer.draft == followed, composer.draft != kept { composer.draft = kept }
+        followed = kept
+        updateHold()
+    }
+
+    /// The center's snapshot moved: the record, and Send's hold (a send recovered after a relaunch, or settled).
+    func snapshotChanged() {
+        client.snapshotChanged()
+        updateHold()
+    }
+
+    /// Why Send waits: the hub away; the chat not open yet (nothing is sent before it is, so nothing can be lost
+    /// between `tune_start` and the turn); a send of this chat still on its way (`ChatsCenter.hold`, as the Chats
+    /// tab's) — never two of the same text.
+    var currentHold: String? {
+        guard online else { return ChatText.waitingForHub(host) }
+        guard let id = conversation.conversationID else { return ChatText.opening(host) }
+        return center?.hold(id, composerSending: composer.isSending, host: host)
+    }
+
+    func updateHold() {
+        let hold = currentHold
+        if composer.hold != hold { composer.hold = hold }
     }
 
     /// Why the last send came back after a relaunch; cleared by the next edit.
@@ -91,18 +127,22 @@ final class InboxTuneSession: Identifiable {
             if next == .chat {
                 if visible { conversation.start() }
             } else {
-                // Chat went off or this phone lost it: nothing of the chat stays on screen.
+                // Chat went off or this phone lost it: nothing of the chat stays on screen, the viewer included.
                 conversation.stop()
                 conversation.store = ChatFeedStore()
+                artifact = nil
             }
         }
         client.setGate(gate, host: inputs.host)
-        composer.hold = gate.online ? nil : ChatText.waitingForHub(inputs.host)
+        online = gate.online
+        host = inputs.host
+        updateHold()
         guard content == .chat, gate.online, conversation.conversationID == nil, !starting else { return }
         starting = true
         Task {
             await composer.prepareConversation()
             starting = false
+            updateHold()
         }
     }
 

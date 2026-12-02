@@ -78,7 +78,10 @@ final class TuneChatClient: ChatClient {
     ///   drawn from its fallback, "Stopped"), so it never reads as finished nor shows blank.
     static func chatFeed(_ tune: TuneFeed, deviceID: String?) -> ChatFeed {
         let feed = tune.feed
-        let live = tune.running ? feed.messages.last { $0.role == "assistant" }?.id : nil
+        // Live only when it answers the newest owner message: in the window where the lock is held for a new turn
+        // whose rows are not written yet, the older reply is still the stopped one it was.
+        let newest = feed.messages.last
+        let live = tune.running && newest?.role == "assistant" ? newest?.id : nil
         let messages = feed.messages.map { message -> ChatFeed.Message in
             guard message.role == "assistant", message.status == ChatMessageStatus.partial else { return message }
             if message.id == live { return restated(message, status: ChatMessageStatus.pending, parts: message.parts) }
@@ -198,6 +201,8 @@ final class TuneChatClient: ChatClient {
         gone.forEach { feedRequests[$0] = nil }
         for (id, var watch) in feedWatches {
             if gone.contains(watch.conversation), !watch.gone {
+                // A chat the hub no longer has is not asked for again.
+                repeats.stop(watch.conversation)
                 watch.gone = true
                 watch.goneOn = snapshot.tuneFeeds[watch.conversation].map { Self.chatFeed($0, deviceID: deviceID) } ?? watch.shown
                 watch.shown = nil
@@ -205,6 +210,10 @@ final class TuneChatClient: ChatClient {
             } else if let tune = snapshot.tuneFeeds[watch.conversation] {
                 let feed = Self.chatFeed(tune, deviceID: deviceID)
                 guard feed != watch.shown, !(watch.gone && feed == watch.goneOn) else { continue }
+                if watch.gone {
+                    let conversation = watch.conversation
+                    repeats.start(conversation, every: Self.repeatInterval, sleep: sleep) { [weak self] in self?.requestFeed(conversation) }
+                }
                 watch.gone = false
                 watch.shown = feed
                 watch.continuation.yield(.snapshot(feed))

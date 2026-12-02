@@ -179,6 +179,7 @@ struct InboxTuneSheet: View {
             ChatComposerView(model: session.composer, field: InboxTuneSession.fieldConfig)
         }
         .onChange(of: session.composer.draft) { session.keepDraft() }
+        .onChange(of: session.currentHold) { session.updateHold() }
     }
 
     @ViewBuilder

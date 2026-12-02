@@ -217,7 +217,7 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(turn.conversationID, 3)
         XCTAssertEqual(turn.text, "Why is this card in Needs reply?")
         refuse(center, try turnIndex(), .conversationBusy, "This chat is already answering. Wait for it or stop it.")
-        let sent = await send.value
+        let sent = try await finished(send)
         XCTAssertFalse(sent)
         XCTAssertEqual(composer.draft, "Why is this card in Needs reply?", "the text stays")
         XCTAssertEqual(composer.line, "This chat is already answering. Wait for it or stop it.", "the hub's own reason")
@@ -228,7 +228,7 @@ final class InboxTuneSheetTests: XCTestCase {
         let (_, _, composer) = try await openedScreen(center)
         let send = try await sendTurn(center, composer, "Move the noisy channel")
         refuse(center, try turnIndex(), .writeFailed, "Your Mac couldn't start this reply")
-        let sent = await send.value
+        let sent = try await finished(send)
         XCTAssertFalse(sent)
         XCTAssertEqual(composer.draft, "Move the noisy channel")
         XCTAssertEqual(composer.line, "Your Mac couldn't start this reply")
@@ -242,7 +242,7 @@ final class InboxTuneSheetTests: XCTestCase {
         center.receiveApplied(applied(try turnIndex(), .tuneTurn, [
             "conversation_id": .integer(3), "turn_id": .string("hub-k"), "owner_message_id": .integer(40), "already": .bool(false)
         ]))
-        let sent = await send.value
+        let sent = try await finished(send)
         XCTAssertTrue(sent)
         XCTAssertEqual(composer.draft, "")
     }
@@ -306,7 +306,7 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(try recorder.params(TuneCancelParams.self).first, TuneCancelParams(conversationID: 3, turnID: "hub-a"))
         let cancelIndex = try XCTUnwrap(recorder.sent.firstIndex { $0.kind == .tuneCancel }) + 1
         center.receiveApplied(applied(cancelIndex, .tuneCancel, ["already": .bool(false)]))
-        await stop.value
+        try await finished(stop)
         XCTAssertNil(conversation.notice, "applied")
 
         publish(center, 3, Self.tune(messages: pending, running: true, stoppable: true, turnID: "hub-b", startedBy: Self.otherPhone))
@@ -449,6 +449,14 @@ final class InboxTuneSheetTests: XCTestCase {
 
     // MARK: - Round 1
 
+    /// A task's value, failing (never hanging) when it does not finish.
+    private func finished<T: Sendable>(_ task: Task<T, Never>) async throws -> T {
+        let box = ResultBox<T>()
+        Task { @MainActor in box.value = await task.value }
+        try await pollBounded({ box.value != nil }, "the task finished")
+        return try XCTUnwrap(box.value)
+    }
+
     /// Ends every sleep once the `count`th sleep of `interval` has parked.
     private func tick(after interval: Duration, count: Int) async throws {
         try await pollBounded({ self.sleeper.requested.filter { $0 == interval }.count >= count }, "parked on \(interval)")
@@ -502,6 +510,7 @@ final class InboxTuneSheetTests: XCTestCase {
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(feedRequests(), asked, "nothing asks for the feed once the sheet's client is gone")
         XCTAssertNil(freed, "the client is freed")
+        XCTAssertEqual(sleeper.waitingCount, 0, "no timer is left parked")
     }
 
     func testNotFoundEndsTheFeedAndAStaleRecordDoesNotBringItBack() async throws {
@@ -531,7 +540,7 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(turns[0].clientKey, turns[1].clientKey, "the hub answers the same key with the first turn")
         let second = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .tuneTurn }) + 1
         center.receiveApplied(applied(second, .tuneTurn, ["conversation_id": .integer(3), "already": .bool(true)]))
-        let sent = await send.value
+        let sent = try await finished(send)
         XCTAssertTrue(sent)
     }
 
@@ -545,7 +554,7 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(kept.conversationID, 3)
         XCTAssertEqual(kept.tune, true)
         center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
-        _ = await send.value
+        _ = try await finished(send)
         XCTAssertTrue(try center.copy.outgoing().sends.isEmpty, "applied: nothing kept")
     }
 
@@ -643,4 +652,148 @@ final class InboxTuneSheetTests: XCTestCase {
                                                   stopOnlyWhenActive: InboxTuneSession.fieldConfig.stopOnlyWhenActive),
                        .sendButton(active: false))
     }
+
+    // MARK: - Round 2
+
+    /// The view's draft wiring: the composer's text kept with the chat, as the sheet's `onChange` does.
+    private func type(_ session: InboxTuneSession, _ text: String) {
+        session.composer.draft = text
+        session.keepDraft()
+    }
+
+    func testReopenAfterAnInFlightSendHoldsAndNeverDuplicates() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        type(first, "Hi")
+        let send = Task { await first.composer.send() }
+        try await pollBounded({ ((try? self.recorder.params(TuneTurnParams.self)) ?? []).count == 1 }, "sent")
+        let turn = try turnIndex()
+        first.setVisible(false)
+
+        let second = try await openedSession(center)
+        XCTAssertEqual(second.composer.hold, "Waiting for your Mac…", "the send on its way holds the reopened sheet")
+        XCTAssertFalse(second.composer.canSend)
+        let resent = try await finished(Task { await second.composer.send() })
+        XCTAssertFalse(resent)
+        XCTAssertEqual(try recorder.params(TuneTurnParams.self).count, 1, "never sent twice")
+
+        center.receiveApplied(applied(turn, .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        try await pollBounded({ second.composer.hold == nil }, "applied: Send is free")
+        XCTAssertEqual(center.drafts.draft(3).text, "", "the applied text leaves the kept draft")
+        XCTAssertEqual(second.composer.draft, "", "no stale copy of the sent text")
+    }
+
+    func testARelaunchWithAQueuedSendThenARefusalMergesTheText() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        let sleeper: TickSleeper = sleeper
+        let first = ChatsCenter(sender: recorder.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
+        let opened = try await openedSession(first)
+        type(opened, "Move the noisy channel")
+        _ = Task { await opened.composer.send() }
+        try await pollBounded({ (try? copy.outgoing().sends.first?.turnActionID) != nil }, "kept")
+        let kept = try XCTUnwrap(try copy.outgoing().sends.first)
+        let turn = try XCTUnwrap(kept.turnActionID)
+
+        // Killed. The next launch opens the sheet before the replica says anything.
+        let again = RecordingChatSender()
+        let second = ChatsCenter(sender: again.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
+        let reopened = second.tuneSession(folderID: 7, deviceID: Self.phone)
+        reopened.setVisible(true)
+        addTeardownBlock { @MainActor in reopened.setVisible(false) }
+        reopened.follow(Self.inputs())
+        try await pollBounded({ again.sent.contains { $0.kind == .tuneStart } }, "tune_start")
+        second.receiveApplied(applied(1, .tuneStart, ["conversation_id": .integer(3)]))
+        try await pollBounded({ reopened.conversation.conversationID == 3 }, "on the chat")
+
+        var queued = ChatsSnapshot()
+        queued.queued = [turn: QueuedChatAction(kind: .tuneTurn, params: try TuneTurnParams(
+            conversationID: 3, text: "Move the noisy channel", clientKey: kept.clientKey).wireParams())]
+        second.apply(queued)
+        XCTAssertEqual(reopened.composer.hold, "Waiting for your Mac…", "still on its way")
+        type(reopened, "also the bots")
+
+        var refused = queued
+        refused.queued = [:]
+        refused.failures = [turn: ChatActionFailure(reason: .conversationBusy, message: "This chat is already answering. Wait for it or stop it.")]
+        second.apply(refused)
+        XCTAssertEqual(reopened.composer.draft, "Move the noisy channel\n\nalso the bots", "the refused text comes back beside what was typed")
+        XCTAssertEqual(reopened.notice, "This chat is already answering. Wait for it or stop it.")
+        XCTAssertNil(reopened.composer.hold, "Send is free again")
+    }
+
+    func testSendWaitsForTheChatAndAKillDuringTheStartLosesNothingSent() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = session(center)
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneStart } }, "starting")
+        try await pollBounded({ made.conversation.reachability == .connected }, "connected")
+        type(made, "Hi")
+        XCTAssertNotNil(made.composer.hold, "Send waits until the chat is open")
+        let early = try await finished(Task { await made.composer.send() })
+        XCTAssertFalse(early)
+        XCTAssertFalse(recorder.sent.contains { $0.kind == .tuneTurn })
+        XCTAssertTrue(try center.copy.outgoing().sends.isEmpty, "nothing is on its way, so a kill now loses nothing sent")
+        XCTAssertEqual(made.composer.draft, "Hi")
+        center.receiveApplied(applied(1, .tuneStart, ["conversation_id": .integer(3)]))
+        try await pollBounded({ made.composer.hold == nil }, "open: Send is free")
+    }
+
+    func testTwoIdenticalTextSendsRecoverByTheirKeys() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        for key in ["k1", "k2"] {
+            try copy.saveOutgoing(ChatOutgoingSend(
+                clientKey: key, conversationID: 3, mode: "send", messageID: nil, text: "Again", draftText: "Again", quotes: [],
+                files: [], createdAt: ChatFixture.now, tune: true
+            ))
+        }
+        let sleeper: TickSleeper = sleeper
+        let center = ChatsCenter(sender: recorder.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
+        var queued = ChatsSnapshot()
+        queued.queued = ["q2": QueuedChatAction(kind: .tuneTurn, params: try TuneTurnParams(
+            conversationID: 3, text: "Again", clientKey: "k2").wireParams())]
+        center.apply(queued)
+        let rows = try copy.outgoing().sends
+        XCTAssertEqual(rows.map(\.clientKey), ["k2"], "k1 never reached the outbox: its text is given back, once")
+        XCTAssertEqual(rows.first?.turnActionID, "q2", "the queued turn is k2's, by its key")
+        XCTAssertEqual(center.drafts.draft(3).text, "Again")
+    }
+
+    func testRevokeClosesTheArtifactViewer() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        made.artifact = ChatArtifactContent(key: "k", kind: "markdown", title: "Rules", content: "x")
+        made.follow(Self.inputs(grant: ChatFixture.grant(chat: false, device: Self.phone)))
+        XCTAssertNil(made.artifact, "nothing of the chat stays on screen")
+    }
+
+    func testAStoppedReplyIsNotLiveBeforeTheNewTurnsRows() async throws {
+        // The lock is held for a new turn whose rows are not written yet: the newest reply is the older, stopped one.
+        let messages = [
+            ChatFixture.message(1, "user", "Hi"), ChatFixture.message(2, "assistant", "Wor", status: "partial"),
+            ChatFixture.message(3, "user", "Again")
+        ]
+        let feed = TuneChatClient.chatFeed(Self.tune(messages: messages, running: true), deviceID: Self.phone)
+        let older = try XCTUnwrap(feed.messages.first { $0.id == 2 })
+        XCTAssertEqual(older.status, ChatMessageStatus.partial, "not streaming")
+        XCTAssertEqual(older.resolvedParts.last?.kind, TuneChatClient.stoppedKind)
+    }
+
+    func testNotFoundStopsTheRepeats() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        let request = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .tuneFeedRequest }) + 1
+        refuse(center, request, .notFound, "This chat no longer exists on your Mac")
+        try await pollBounded({ made.conversation.isGone }, "gone")
+        XCTAssertTrue(made.client.repeating.isEmpty, "a gone chat is not asked for again")
+        let asked = feedRequests()
+        sleeper.tick()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(feedRequests(), asked)
+    }
+}
+
+/// A task's result, set on the main actor (`finished`).
+@MainActor
+private final class ResultBox<T> {
+    var value: T?
 }

@@ -28,13 +28,30 @@ struct ChatDraft: Equatable {
 @Observable
 final class ChatDraftStore {
     private(set) var drafts: [Int64: ChatDraft] = [:]
+    /// Hears every conversation whose draft changed (the Tune sheet follows a draft a relaunch restores or an applied
+    /// send settles while it is open).
+    @ObservationIgnored var onChange: ((Int64) -> Void)?
 
     func draft(_ conversation: Int64) -> ChatDraft { drafts[conversation] ?? ChatDraft() }
 
     func update(_ conversation: Int64, _ change: (inout ChatDraft) -> Void) {
         var draft = draft(conversation)
         change(&draft)
+        guard draft != drafts[conversation] ?? ChatDraft() else { return }
         drafts[conversation] = draft
+        onChange?(conversation)
+    }
+
+    /// An applied send's text leaves the kept draft (what was typed after it stays), so a screen opened later never
+    /// offers the sent text again.
+    func settle(sent: String, conversation: Int64) {
+        update(conversation) { draft in
+            if draft.text == sent {
+                draft.text = ""
+            } else if !sent.isEmpty, draft.text.hasPrefix(sent) {
+                draft.text = String(draft.text.dropFirst(sent.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
     }
 
     /// A refused send's text and files back, kept beside anything typed since.
@@ -67,6 +84,8 @@ final class ChatDraftStore {
     func move(from old: Int64, to new: Int64) {
         guard let draft = drafts.removeValue(forKey: old) else { return }
         drafts[new] = draft
+        onChange?(old)
+        onChange?(new)
     }
 }
 
@@ -328,6 +347,8 @@ final class ChatSendCoordinator {
             } else {
                 pending[conversation] = nil
             }
+            // A composer that keeps its own draft clears it; the kept copy of it goes here, even with the screen closed.
+            if !request.restoresDraft, let sent = request.draft?.text { drafts.settle(sent: sent, conversation: conversation) }
             return .applied(conversationID: conversation, result: result)
         case let .failed(failure):
             let message = refuse(request, conversation: conversation, message: failure.message, record: record)
@@ -577,8 +598,9 @@ final class ChatSendCoordinator {
     private static func queuedTurn(of record: ChatOutgoingSend, in queued: [String: QueuedChatAction]) -> String? {
         queued.first { _, action in
             if record.tune == true {
+                // By the send's client key: two sends of the same text are two turns.
                 guard action.kind == .tuneTurn, let params = try? TuneTurnParams(wireParams: action.params) else { return false }
-                return params.conversationID == record.conversationID && params.text == record.text
+                return params.clientKey == record.clientKey
             }
             guard action.kind == .chatTurn, let params = try? ChatTurnParams(wireParams: action.params) else { return false }
             return params.conversationID == record.conversationID && params.text == record.text && params.mode.rawValue == record.mode

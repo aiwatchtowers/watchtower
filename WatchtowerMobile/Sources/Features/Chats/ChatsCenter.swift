@@ -235,8 +235,8 @@ final class ChatsCenter {
     /// The replica the observation reads (`start`); the client reads a record from it before the first snapshot.
     @ObservationIgnored private var replica: ReplicaStore?
     @ObservationIgnored private var relayClient: RelayChatClient?
-    /// The open Tune sheets' clients (held weakly), told of every snapshot.
-    @ObservationIgnored private var tuneClients: [WeakTuneClient] = []
+    /// The open Tune sheets (held weakly), told of every snapshot and every draft change.
+    @ObservationIgnored private var tuneSessions: [WeakTuneSession] = []
     @ObservationIgnored private var chatList: ChatListModel?
     /// The open screens' routing pills (held weakly), so every list update reaches their catalog.
     @ObservationIgnored private var routings: [WeakRouting] = []
@@ -286,10 +286,12 @@ final class ChatsCenter {
     /// chat, which the session asks for once the hub answers (`tune_start`, `new` false).
     func tuneSession(folderID: Int64, deviceID: String?) -> InboxTuneSession {
         let client = TuneChatClient(center: self, folderID: folderID, deviceID: deviceID, sleep: sleep)
-        tuneClients.removeAll { $0.client == nil }
-        tuneClients.append(WeakTuneClient(client: client))
         let conversation = ChatConversationModel(client: client, conversationID: nil, clock: SleepClock(sleep: sleep))
-        return InboxTuneSession(center: self, folderID: folderID, client: client, conversation: conversation)
+        let session = InboxTuneSession(center: self, folderID: folderID, client: client, conversation: conversation)
+        tuneSessions.removeAll { $0.session == nil }
+        tuneSessions.append(WeakTuneSession(session: session))
+        drafts.onChange = { [weak self] id in self?.tuneSessions.forEach { $0.session?.draftChanged(id) } }
+        return session
     }
 
     /// The Chats list's model, kept with the hub so a delete waiting for its Undo survives the tab switch.
@@ -434,8 +436,8 @@ final class ChatsCenter {
         prefetch.feedsArrived(Set(value.feeds.filter { previous.feeds[$0.key] != $0.value }.keys))
         stepPrefetch()
         relayClient?.snapshotChanged()
-        tuneClients.removeAll { $0.client == nil }
-        tuneClients.forEach { $0.client?.snapshotChanged() }
+        tuneSessions.removeAll { $0.session == nil }
+        tuneSessions.forEach { $0.session?.snapshotChanged() }
     }
 
     /// An applied echo of any chat action (the session's one applied observer).
@@ -518,9 +520,9 @@ private struct SleepClock: ChatUIClock {
     }
 }
 
-/// An open Tune sheet's client, held weakly by the center.
-private struct WeakTuneClient {
-    weak var client: TuneChatClient?
+/// An open Tune sheet, held weakly by the center.
+private struct WeakTuneSession {
+    weak var session: InboxTuneSession?
 }
 
 /// A conversation screen's routing pill, held weakly by the center.
