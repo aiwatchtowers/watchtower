@@ -26,8 +26,8 @@ func BranchSlug(branch string) string {
 
 // BranchWorktree makes a worktree under .claude/worktrees with an existing
 // branch checked out — the local branch when there is one, else a new local
-// branch at origin/<branch> (the caller fetched it), tracking it when a fetch
-// refspec covers it. No wt/ branch is
+// branch at origin/<branch> (the caller fetched it), tracking it whenever a
+// fetch refspec covers it (whatever branch.autoSetupMerge says). No wt/ branch is
 // made: the worktree reads as the owner's own (WorktreeOrigin's Manual), so
 // a session cleanup never removes it or its branch. The branch must not be
 // checked out anywhere else (git refuses). Includes are copied as for a
@@ -76,11 +76,12 @@ func BranchWorktree(ctx context.Context, o Options, branch string) (res Worktree
 	}
 	args := []string{"worktree", "add", res.Path, branch}
 	if code == 1 {
-		// No --track: git's default sets the upstream when a fetch refspec
-		// covers origin/<branch>, and skips it in a single-branch clone,
-		// where an explicit --track fails ("cannot set up tracking
-		// information") and no worktree would ever be made.
-		args = []string{"worktree", "add", "-b", branch, res.Path, "origin/" + branch}
+		// No --track: autoSetupMerge=true (forced, whatever the owner's
+		// config) sets the upstream when a fetch refspec covers
+		// origin/<branch>, and skips it in a single-branch clone, where an
+		// explicit --track fails ("cannot set up tracking information") and
+		// no worktree would ever be made.
+		args = []string{"-c", "branch.autoSetupMerge=true", "worktree", "add", "-b", branch, res.Path, "origin/" + branch}
 	}
 	unlock, err := LockWorktrees(ctx, p.commonDir)
 	if err != nil {

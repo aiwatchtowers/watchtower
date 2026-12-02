@@ -73,7 +73,7 @@ const (
 
 // wrongBaseReason parks a PR whose base is not the one it should merge into.
 func wrongBaseReason(base, want string) string {
-	return fmt.Sprintf("the PR targets %s, not %s", base, want)
+	return fmt.Sprintf("%s%s, not %s", db.WatchmanParkWrongBasePrefix, base, want)
 }
 
 // The board columns a merged leaf lands in: merged into the umbrella, then

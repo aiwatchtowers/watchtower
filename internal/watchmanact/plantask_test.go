@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// planTask2 is this plan's own Task 2 block
-// (docs/superpowers/plans/2026-12-01-watchman-autofinish.md).
+// planTask2 is a plan's Task 2 block (as in
+// docs/superpowers/plans/2026-01-01-example.md).
 const planTask2 = "### Task 2: GitHub and git readers\n\n**Depends on:** none.\n\n**Files:** Create `internal/watchmanact/ghpr.go`, `internal/watchmanact/ghpr_test.go`.\n\n" +
 	"**Interfaces — Produces:**\n" +
 	"- `type RunFunc = func(ctx context.Context, dir, name string, args ...string) ([]byte, error)` (alias for `TwinDeps.Run`'s type).\n" +
@@ -57,7 +57,7 @@ func TestPlanRef(t *testing.T) {
 		task   int
 		ok     bool
 	}{
-		{"docs/superpowers/plans/2026-12-01-watchman-autofinish.md — Task 7", "docs/superpowers/plans/2026-12-01-watchman-autofinish.md", 7, true},
+		{"docs/superpowers/plans/2026-01-01-example.md — Task 7", "docs/superpowers/plans/2026-01-01-example.md", 7, true},
 		{"From `docs/plan.md` – Task 12: keep tasks current", "docs/plan.md", 12, true},
 		{"docs/plan.md - Task 3", "docs/plan.md", 3, true},
 		{"docs/plan.md — Task 0", "", 0, false},

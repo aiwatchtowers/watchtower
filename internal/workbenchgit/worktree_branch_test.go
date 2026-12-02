@@ -27,6 +27,8 @@ func TestBranchWorktree_TracksTheRemoteBranch(t *testing.T) {
 	origin := newRepo(t)
 	clone := filepath.Join(t.TempDir(), "clone")
 	gitIn(t, filepath.Dir(clone), "clone", "-q", origin, clone)
+	// The owner's config never turns the upstream off.
+	gitIn(t, clone, "config", "branch.autoSetupMerge", "false")
 	res := BranchWorktree(context.Background(), Options{Folder: clone}, "feature")
 	require.True(t, res.Created, "%+v", res)
 	assert.Equal(t, "feature", strings.TrimSpace(gitIn(t, res.Path, "branch", "--show-current")))

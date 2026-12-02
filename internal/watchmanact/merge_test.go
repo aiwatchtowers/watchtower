@@ -716,6 +716,38 @@ func TestMerge_TwoSessionsOneBranchMergesOnce(t *testing.T) {
 	}
 }
 
+// A marked item whose PR was retargeted and merged into another base parks
+// on a wrong base; a second item on the branch takes that call as settled:
+// it neither records the first as merged nor calls a merge.
+func TestMerge_MarkedMergedIntoAnotherBaseStaysParked(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.State, e.gh.pr.BaseRef = "MERGED", "release"
+	_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), e.itemID)
+	e.must(err)
+	e.run()
+	first := e.item(e.itemID)
+	wantOutcome(t, first, OutcomeParked)
+	if first.ParkReason != wrongBaseReason("release", "main") {
+		t.Fatalf("park reason = %q", first.ParkReason)
+	}
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
+	e.must(err)
+	second, _ := res.LastInsertId()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: second, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	other := e.queueMerge(second, e.target, e.approvedRound(second, "h1"), "task/export", "h1")
+	e.run()
+	e.wantNoMerge()
+	again := e.item(e.itemID)
+	wantOutcome(t, again, OutcomeParked)
+	if again.ParkReason != first.ParkReason || !isMergeMark(e.full(e.itemID).Error) {
+		t.Fatalf("first item = %+v, want its wrong-base park and mark kept", again)
+	}
+	if o := e.item(other); o.Outcome == OutcomeMerged {
+		t.Fatalf("second item = %+v, want not merged", o)
+	}
+}
+
 // umbrella makes the session's target a leaf under a root target on branch
 // feature/x, and returns the root.
 func (e *mergeEnv) umbrella() int64 {

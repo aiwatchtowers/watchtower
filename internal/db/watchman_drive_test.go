@@ -319,6 +319,9 @@ func TestWatchmanUnsettledMergeCalls(t *testing.T) {
 	closed := add(6, "feature/x", "parked", WatchmanMergeCallPrefix+"#5 at 2026-12-01T08:00:00Z")
 	_, err := d.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, WatchmanParkPRClosed, closed) // its PR closed: settled
 	require.NoError(t, err)
+	wrongBase := add(7, "feature/x", "parked", WatchmanMergeCallPrefix+"#4 at 2026-12-01T07:00:00Z")
+	_, err = d.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, WatchmanParkWrongBasePrefix+"release, not main", wrongBase) // merged elsewhere: settled
+	require.NoError(t, err)
 	got, err := d.WatchmanUnsettledMergeCalls(ctx, mine)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
