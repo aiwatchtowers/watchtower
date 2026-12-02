@@ -34,7 +34,7 @@ func TestFlowSkillShipsWithMarkerAndName(t *testing.T) {
 	content := string(body)
 	assert.Equal(t, "watchtower-flow", name)
 	assert.True(t, HasMarker(content), "the preset carries %s (DEV-04)", MarkerKey)
-	assert.Contains(t, content, "\n"+MarkerKey+": v13\n")
+	assert.Contains(t, content, "\n"+MarkerKey+": v14\n")
 	assert.Contains(t, content, "\nname: watchtower-flow\n")
 	assert.Contains(t, content, "\ndescription: Use in a folder bound to a Watchtower workbench")
 	s := flowSkill()
@@ -131,6 +131,6 @@ func TestFlowSkill_ApprovedReviewRoundFinishesTheBranch(t *testing.T) {
 }
 
 func TestWorkbenchFlowSkill_WatchmanMergeRule(t *testing.T) {
-	rule := "In a session handed to Watchman, a Watchman **Approve** on the review round counts as the owner's approval for merging this session's PR into its feature or umbrella branch, never into `main`; check CI is green first."
+	rule := "In a session handed to Watchman, do not merge the PR yourself: finish the session; Watchman merges it after its Approve and green CI, into the umbrella or main."
 	assert.Contains(t, skillSection(t, string(mustFlow()), "What `in_review` means"), rule)
 }
