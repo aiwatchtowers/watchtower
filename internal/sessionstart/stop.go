@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"watchtower/internal/sessionhost"
@@ -37,16 +38,47 @@ func Stop(ctx context.Context, d Deps, sessionID int64) error {
 }
 
 func stopOn(ctx context.Context, c *sessionhost.Client, scope string, sessionID int64) error {
+	return stopLaunchOn(ctx, c, scope, sessionID, 0)
+}
+
+// ErrRunChanged is StopLaunch's answer for a session whose live run is not
+// the launch the caller observed (relaunched since): nothing is stopped.
+var ErrRunChanged = errors.New("the session's run changed since it was observed")
+
+// hostStopper is the part of a session host client a stop uses
+// (*sessionhost.Client; a fake in tests for answers a live host only gives in
+// a race).
+type hostStopper interface {
+	List(ctx context.Context) ([]sessionhost.SessionInfo, error)
+	Stop(ctx context.Context, r sessionhost.StopReq) (alreadyExited bool, err error)
+	Forget(ctx context.Context, row int64, run string) error
+}
+
+// stopLaunchOn is stopOn that, with launch != 0, stops only that launch.
+func stopLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID int64, launch uint64) error {
 	list, err := c.List(ctx)
 	if err != nil {
 		return fmt.Errorf("listing the session host: %w", err)
 	}
 	info, ok := findRun(list, scope, sessionID)
 	if !ok || info.Exited {
+		if launch != 0 {
+			return ErrRunChanged
+		}
 		return nil
 	}
-	if _, err := c.Stop(ctx, sessionhost.StopReq{Row: info.Row, Run: info.Run, Launch: info.Launch}); err != nil {
+	if launch != 0 && info.Launch != launch {
+		return ErrRunChanged
+	}
+	already, err := c.Stop(ctx, sessionhost.StopReq{Row: info.Row, Run: info.Run, Launch: info.Launch})
+	if err != nil {
+		if launch != 0 && staleStopRefusal(err) {
+			return ErrRunChanged
+		}
 		return fmt.Errorf("stopping session %d: %w", sessionID, err)
+	}
+	if already && launch != 0 { // it had exited before the request: nothing was stopped
+		return ErrRunChanged
 	}
 	deadline := time.NewTimer(stopExitWait)
 	defer deadline.Stop()
@@ -85,4 +117,12 @@ func exited(list []sessionhost.SessionInfo, run sessionhost.SessionInfo) bool {
 		}
 	}
 	return true
+}
+
+// staleStopRefusal reports a host's refusal of a stop because the run or
+// launch asked for is not the one it holds (relaunched or forgotten since the
+// list was read).
+func staleStopRefusal(err error) bool {
+	var he *sessionhost.HostError
+	return errors.As(err, &he) && (strings.Contains(he.Message, "stop: no session row") || strings.Contains(he.Message, " is launch "))
 }

@@ -278,6 +278,22 @@ func (p *Port) Stop(ctx context.Context, sessionID int64) error {
 	return err
 }
 
+// StopLaunch is Stop for the one launch the caller observed: a run that is
+// gone or relaunched since is ErrRunChanged, nothing stopped.
+func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) error {
+	c, err := p.control.get(ctx)
+	if err != nil {
+		return err
+	}
+	err = stopLaunchOn(ctx, c, p.d.scope(), sessionID, launch)
+	if errors.Is(err, ErrRunChanged) {
+		p.control.done(c, nil) // the connection is fine
+	} else {
+		p.control.done(c, err)
+	}
+	return err
+}
+
 // find is the session's run in this scope on the control connection.
 func (p *Port) find(ctx context.Context, sessionID int64) (sessionhost.SessionInfo, bool, error) {
 	c, err := p.control.get(ctx)

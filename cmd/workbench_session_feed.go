@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
+	"watchtower/internal/watchman"
 )
 
 var workbenchSessionFeedCmd = &cobra.Command{
@@ -403,4 +404,39 @@ func indentFeedText(s string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// watchmanSessionFeed reads the last n dialog lines of a session's chat feed
+// for the brief of a stall restart: "<who>: <first line, clipped>", owner,
+// agent and Watchtower entries only.
+func watchmanSessionFeed(database *db.DB) func(ctx context.Context, sessionID int64, n int) ([]string, error) {
+	return func(ctx context.Context, sessionID int64, n int) ([]string, error) {
+		sess, err := sessionagent.LoadSession(database, sessionID)
+		if err != nil {
+			return nil, fmt.Errorf("loading session %d: %w", sessionID, err)
+		}
+		convs, err := sessionFeedConversations(ctx, database, sess)
+		if err != nil {
+			return nil, err
+		}
+		feed, err := sessionfeed.Build(convs, nil, nil)
+		if err != nil {
+			return nil, fmt.Errorf("reading the feed of session %d: %w", sessionID, err)
+		}
+		var lines []string
+		for _, e := range feed.Entries {
+			if e.Kind != sessionfeed.KindOwner && e.Kind != sessionfeed.KindAgent && e.Kind != sessionfeed.KindWatchtower {
+				continue
+			}
+			text := strings.TrimSpace(strings.SplitN(strings.TrimSpace(e.Text), "\n", 2)[0])
+			if text == "" {
+				continue
+			}
+			lines = append(lines, string(e.Kind)+": "+watchman.Clip(text, 300))
+		}
+		if len(lines) > n {
+			lines = lines[len(lines)-n:]
+		}
+		return lines, nil
+	}
 }

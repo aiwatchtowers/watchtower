@@ -180,6 +180,8 @@ type WatchmanStart struct {
 	Cause     string
 	ItemID    int64
 	StartedAt time.Time
+	// Replaces is the stalled session a restart replaces (0 = none).
+	Replaces int64
 }
 
 // ClaimWatchmanStart records a start before it is made, so a crash between
@@ -238,8 +240,8 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 	if n >= limit {
 		return 0, WatchmanClaimCapped, nil
 	}
-	r, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at) VALUES (?, ?, ?, ?)`,
-		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt))
+	r, err := tx.ExecContext(ctx, `INSERT INTO watchman_starts (target_id, cause, item_id, started_at, replaces_session_id) VALUES (?, ?, ?, ?, ?)`,
+		s.TargetID, s.Cause, s.ItemID, wmTime(s.StartedAt), s.Replaces)
 	if err != nil {
 		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
@@ -256,6 +258,17 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 func (db *DB) MarkWatchmanStartOK(id, sessionID int64) error {
 	if _, err := db.Exec(`UPDATE watchman_starts SET ok = 1, session_id = ? WHERE id = ?`, sessionID, id); err != nil {
 		return fmt.Errorf("marking watchman start %d made: %w", id, err)
+	}
+	return nil
+}
+
+// FailWatchmanStart records that the claimed start id's launch failed, with
+// the session row it left (0: none) — in one statement, so a claim is never
+// linked to a launch without saying whether it failed.
+func (db *DB) FailWatchmanStart(id, sessionID int64) error {
+	if _, err := db.Exec(`UPDATE watchman_starts SET failed = 1, session_id = CASE WHEN ? != 0 THEN ? ELSE session_id END WHERE id = ?`,
+		sessionID, sessionID, id); err != nil {
+		return fmt.Errorf("marking watchman start %d failed: %w", id, err)
 	}
 	return nil
 }

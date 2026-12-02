@@ -73,7 +73,19 @@ type TwinDeps struct {
 	Fetch func(ctx context.Context, folder, branch string) error
 	Clock func() time.Time
 	// StopSession stops a session's run (the stall restart); nil = none.
-	StopSession func(ctx context.Context, sessionID int64) error
+	// launch is the run the decision saw: a stop of any other run (the owner
+	// relaunched meanwhile) is ErrRunChanged, nothing stopped.
+	StopSession func(ctx context.Context, sessionID int64, launch uint64) error
+	// StartSessionIn is StartSession in an existing directory with a given
+	// agent (a stall restart keeps the stalled session's worktree and kind);
+	// nil = no restart is made.
+	StartSessionIn func(ctx context.Context, p StartPlace) (sessionID int64, err error)
+	// AIAllowed is the background-AI consent gate (BGAI-01) the stall restart
+	// waits on; nil = allowed.
+	AIAllowed func() bool
+	// Feed reads the last n lines of a session's chat feed for a restart's
+	// brief; nil or an error leaves the brief without them.
+	Feed func(ctx context.Context, sessionID int64, n int) ([]string, error)
 	// LiveForTarget is a live armed session bound to a target other than
 	// except (the session a restart replaces), if any — the start path keeps
 	// one per target; nil = none is live.
@@ -85,6 +97,19 @@ type TwinDeps struct {
 	// After runs f once d has passed (nil = time.AfterFunc): the wake of an
 	// item put back until later.
 	After func(d time.Duration, f func())
+}
+
+// ErrRunChanged is StopSession's answer for a run that is no longer the one
+// the stall decision saw.
+var ErrRunChanged = errors.New("the session's run changed")
+
+// StartPlace is one placed start: the session starts in Dir (an existing
+// worktree) and runs Agent ("" = the default).
+type StartPlace struct {
+	WorkbenchID, TargetID int64
+	Brief, Dir, Agent     string
+	// FolderID is the workbench folder to start for (0 = the home folder).
+	FolderID int64
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the

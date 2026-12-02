@@ -596,6 +596,11 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 	if err != nil {
 		return nil, nil, res, err
 	}
+	if r.Dir != "" {
+		if info, serr := os.Stat(r.Dir); !filepath.IsAbs(r.Dir) || serr != nil || !info.IsDir() {
+			return nil, nil, res, fmt.Errorf("the start directory %q is not an existing absolute directory", r.Dir)
+		}
+	}
 	agent, err := startAgent(d, r.Agent)
 	if err != nil {
 		return nil, nil, res, err
@@ -655,7 +660,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
-		automationRun: r.AutomationRunID, parent: r.ParentSessionID}
+		automationRun: r.AutomationRunID, parent: r.ParentSessionID, dir: r.Dir}
 	if st.codex, err = codexArgs(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
@@ -727,6 +732,8 @@ type newStart struct {
 	title         string
 	automationRun int64
 	parent        int64
+	// dir, when set, is where the session starts as it is (StartRequest.Dir).
+	dir string
 }
 
 // firstPrompt is the brief, else the work-on prompt (the group wording for a
@@ -997,6 +1004,14 @@ func notFoundReason(agent agentkind.Kind) string { return AgentNotFoundReason(st
 // never-run row); only when even that write fails is the row deleted here.
 // The worktree stays on disk either way.
 func (s *newStart) place(ctx context.Context, c *sessionhost.Client) (dir string, placed bool, notice string, err error) {
+	if s.dir != "" { // an existing directory as it is: no worktree, the row follows it
+		if _, err := s.d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ? AND worktree_branch IS NULL`,
+			s.dir, s.id); err != nil {
+			s.markFailed(ctx, "the session's folder could not be recorded")
+			return "", false, "", fmt.Errorf("moving session %d to %s: %w", s.id, s.dir, err)
+		}
+		return s.dir, false, "", nil
+	}
 	placementTurn(s.wb.id, func() {
 		occupied, working, oerr := s.occupied(ctx, c)
 		if oerr != nil {

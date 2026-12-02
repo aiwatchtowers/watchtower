@@ -64,7 +64,7 @@ func (e *startEnv) req(item int64) StartReq {
 
 func (e *startEnv) start(r StartReq) bool {
 	e.t.Helper()
-	ok, _ := e.twin.startForTarget(context.Background(), r)
+	ok, _, _ := e.twin.startForTarget(context.Background(), r)
 	return ok
 }
 
@@ -253,7 +253,8 @@ func TestStart_ConcurrentCapHitsWriteOneCard(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			require.NoError(t, e.twin.parkCap(context.Background(), e.req(id), e.now))
+			_, err := e.twin.parkCap(context.Background(), e.req(id), e.now)
+			require.NoError(t, err)
 		}()
 	}
 	wg.Wait()
@@ -268,7 +269,7 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	e.startErr = errors.New("boom")
 	r := e.req(item)
 
-	ok, err := e.twin.startForTarget(context.Background(), r)
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
 	assert.False(t, ok)
 	assert.Error(t, err, "a failure with tries left is reported")
 	assert.Equal(t, 1, e.calls)
@@ -283,7 +284,7 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
 
 	e.now = e.now.Add(StartRetryAfter)
-	ok, err = e.twin.startForTarget(context.Background(), r)
+	ok, _, err = e.twin.startForTarget(context.Background(), r)
 	assert.False(t, ok)
 	assert.NoError(t, err, "the final failure ends in a card")
 	assert.Equal(t, 3, e.calls)
@@ -359,11 +360,12 @@ func TestStart_CardsAreSeparateRows(t *testing.T) {
 	e.fill(MaxStartsPerDay)
 	// A cap card from yesterday, outside the window.
 	yesterday := e.now.Add(-25 * time.Hour)
-	e.must(e.db.ParkWatchmanStartCard(context.Background(), db.WatchmanStartCard{WorkbenchID: e.wb, TargetID: e.target, RefID: -1,
-		Category: db.WatchmanCardCap, ParkReason: "the target keeps restarting — last cause: old"}, yesterday))
+	_, err := e.db.ParkWatchmanStartCard(context.Background(), db.WatchmanStartCard{WorkbenchID: e.wb, TargetID: e.target, RefID: -1,
+		Category: db.WatchmanCardCap, ParkReason: "the target keeps restarting — last cause: old"}, yesterday)
+	e.must(err)
 	assert.False(t, e.start(e.req(0)), "today's cap hit")
 	// The "Target finished" entry: ref ('target', T).
-	_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, category, created_at)
+	_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, category, created_at)
 		VALUES (?, ?, 'drive', 'target', ?, 'done', 'parked', 'finished', ?)`, e.wb, e.target, e.target, e.now.Format(time.RFC3339))
 	e.must(err)
 	var n int
