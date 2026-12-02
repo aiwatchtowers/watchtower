@@ -69,11 +69,17 @@ struct WorkbenchAutomationsModel: Equatable {
         rows = (snapshot.workbench(workbenchID)?.automations ?? []).map { automation in
             let entity = BoardWriter.automationRecordName(automation.id)
             let pending = snapshot.pending.filter { $0.action.kind == .automationRun && $0.entityRecordName == entity }
+            // The run's overlay: before its echo the run is still on its way; after it the tower took the run and
+            // only the slice is behind (#2576).
+            let overlay = snapshot.runOverlay(automation.id)
             let sending = inFlight.contains(BoardWriter.key(.automationRun, entity)) || pending.contains { $0.state == .pending }
+                || (overlay != nil && overlay?.echo == nil)
             let failed = pending.last { $0.state == .failed }
             let action: Row.Action
             if sending {
                 action = .sending(online ? BoardWriteText.sending : BoardWriteText.waitingForMac)
+            } else if overlay != nil {
+                action = .running
             } else {
                 action = Self.action(automation.state, allowed: allowed)
             }
@@ -84,6 +90,12 @@ struct WorkbenchAutomationsModel: Equatable {
                 failure: failed.map { Failure(message: SessionStartText.failure($0, fallback: AutomationRunText.runFailed), pending: $0) }
             )
         }
+    }
+
+    /// The automation as the replica holds it now (a confirmation may have stayed open across a slice), else as
+    /// given: a run's overlay compares the slice with the last run the phone showed at the send.
+    static func current(_ automation: WorkbenchAutomation, workbenchID: Int64, in snapshot: WorkbenchReplicaSnapshot) -> WorkbenchAutomation {
+        snapshot.workbench(workbenchID)?.automations?.first { $0.id == automation.id } ?? automation
     }
 
     private static func action(_ state: WorkbenchAutomation.State, allowed: Bool) -> Row.Action {

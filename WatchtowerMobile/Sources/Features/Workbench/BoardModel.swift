@@ -293,7 +293,7 @@ struct BoardNode: Equatable, Identifiable {
 /// the replica does, or a refusal (or conflict) of a status or priority write, whose `row` Dismiss removes.
 struct BoardCardCaption: Equatable {
     let state: BoardWriteRow.State
-    /// The refused write; nil for an overlay's caption.
+    /// The refused write; nil for a write on its way (an overlay's caption, a queued row's).
     let row: BoardWriteRow?
 }
 
@@ -447,19 +447,25 @@ struct BoardModel {
 
     var isSearching: Bool { !query.isEmpty }
 
-    /// Each target's card line: its newest live status or priority overlay's caption, else its newest refused
-    /// status or priority write.
+    /// Each target's card line: its newest live status or priority overlay's caption, else its newest status or
+    /// priority write in the outbox: a refusal, or one still queued (no overlay after a relaunch), which names the
+    /// change ("Waiting for your tower · Status → Done", #2576).
     private static func captions(
         _ board: [WorkbenchTarget], snapshot: WorkbenchReplicaSnapshot, now: Date
     ) -> [Int64: BoardCardCaption] {
         let online = MacStatus(heartbeat: snapshot.heartbeat, now: now).isOnline
         var captions: [Int64: BoardCardCaption] = [:]
-        let refused = BoardWriteRow.rows(in: snapshot, now: now) {
-            $0.state == .failed && [.boardTargetStatus, .boardTargetPriority].contains($0.action.kind)
+        let rows = BoardWriteRow.rows(in: snapshot, now: now) {
+            [.boardTargetStatus, .boardTargetPriority].contains($0.action.kind)
         }
-        for row in refused {
+        for row in rows {
             guard let id = row.pending.action.entityID.flatMap(Int64.init) else { continue }
-            captions[id] = BoardCardCaption(state: row.state, row: row)
+            if case let .sending(caption) = row.state {
+                captions[id] = BoardCardCaption(
+                    state: .sending(WorkbenchReplicaSnapshot.sendingCaption(caption, answer: row.title)), row: nil)
+            } else {
+                captions[id] = BoardCardCaption(state: row.state, row: row)
+            }
         }
         for target in board {
             if let overlay = snapshot.fieldOverlay(on: target.id) {
