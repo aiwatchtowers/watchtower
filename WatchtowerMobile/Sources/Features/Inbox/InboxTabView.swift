@@ -194,7 +194,7 @@ struct InboxRootScreen: View {
                 }
             }
         }
-        .inboxTuneButton(folderID: state.showsList ? center.feed.flatMap { InboxTune.folderID(filter: shown, feed: $0) } : nil)
+        .inboxTuneButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
     }
 }
 

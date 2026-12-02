@@ -56,6 +56,12 @@ enum InboxTune {
         grant?.chatAllowed == true
     }
 
+    /// The root's Tune button's folder: whenever the Inbox is read, an empty one included (Tune is how it gets
+    /// cards); none before the first read.
+    static func buttonFolderID(feed: Feed?, filter: InboxListFilter) -> Int64? {
+        feed.flatMap { folderID(filter: filter, feed: $0) }
+    }
+
     /// The folder the root's filter shows: a folder's own id, Needs approval's, else the root folder's.
     static func folderID(filter: InboxListFilter, feed: Feed) -> Int64? {
         switch filter {
@@ -84,11 +90,10 @@ enum InboxTuneProposals {
     }
 }
 
-/// The screenshot tour's Tune sheet: its gate and Inbox inputs, and the chat it shows (no hub behind it).
+/// The screenshot tour's Tune sheet: its gate and Inbox inputs (no hub behind it).
 struct InboxTuneShot {
     let gate: ChatsGateInputs
     let inbox: InboxInputs
-    let conversationID: Int64
 }
 
 /// The Tune sheet (inbox redesign spec, "Phone Tune over the hub"): `ChatUI`'s feed and composer over
@@ -101,28 +106,10 @@ struct InboxTuneSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    let session: InboxTuneSession
     let chats: ChatsCenter
     let inbox: InboxCenter
-    @State private var client: TuneChatClient
-    @State private var conversation: ChatConversationModel
-    @State private var composer: ChatComposerModel
-    private let shot: InboxTuneShot?
-
-    init(folderID: Int64, chats: ChatsCenter, inbox: InboxCenter, deviceID: String?, shot: InboxTuneShot? = nil) {
-        self.chats = chats
-        self.inbox = inbox
-        self.shot = shot
-        let (client, conversation, composer) = chats.tune(folderID: folderID, deviceID: deviceID)
-        if let shot { conversation.adopt(shot.conversationID) }
-        _client = State(initialValue: client)
-        _conversation = State(initialValue: conversation)
-        _composer = State(initialValue: composer)
-    }
-
-    /// Send waits while the hub is away ("Waiting for your Mac…"); the text stays.
-    static func hold(gate: ChatsGateModel, host: TowerHost) -> String? {
-        gate.online ? nil : ChatText.waitingForHub(host)
-    }
+    var shot: InboxTuneShot?
 
     var body: some View {
         NavigationStack {
@@ -140,54 +127,58 @@ struct InboxTuneSheet: View {
                 }
             }
         }
+        .onAppear { session.setVisible(true) }
+        .onDisappear { session.setVisible(false) }
+        .sheet(item: Binding(get: { session.artifact }, set: { session.artifact = $0 })) { artifact in
+            NavigationStack {
+                ScrollView {
+                    ArtifactViewer(artifact: artifact, openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
+                        .padding(Spacing.large)
+                        .environment(\.chatUIStyle, Self.style)
+                }
+                .navigationTitle(artifact.title)
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
     }
 
     @ViewBuilder
     private func screen(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
-        let gate = ChatsGateModel(gateInputs)
-        if InboxTune.contentAllowed(grant: gateInputs.grant) {
-            chat(inputs)
-                .environment(\.chatUIStyle, Self.style)
-                .environment(\.chatHostText, .phone(gateInputs.heartbeat?.macName ?? ""))
-                .onAppear { conversation.start() }
-                .onDisappear { conversation.stop() }
-                .onChange(of: gate, initial: true) { follow(gate, host: gateInputs.host) }
-        } else {
-            VStack(spacing: Spacing.regular) {
-                Text(ChatsGateModel.notAllowedTitle).font(TypeScale.screenTitle)
-                Text(ChatsGateModel.notAllowedLine(gateInputs.host, refusal: gateInputs.refusal))
-                    .font(TypeScale.rowTitle)
-                    .foregroundStyle(.secondary)
+        Group {
+            switch session.content {
+            case .chat:
+                chat(inputs)
+                    .environment(\.chatUIStyle, Self.style)
+                    .environment(\.chatHostText, .phone(gateInputs.heartbeat?.macName ?? ""))
+            case let .blocked(title, line):
+                VStack(spacing: Spacing.regular) {
+                    Text(title).font(TypeScale.screenTitle)
+                    Text(line).font(TypeScale.rowTitle).foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, Spacing.wide)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, Spacing.wide)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    /// The gate moved: the client's reachability and Send's hold follow it; once the hub answers, the sheet asks for
-    /// its chat if it has none yet.
-    private func follow(_ gate: ChatsGateModel, host: TowerHost) {
-        client.setGate(gate, host: host)
-        composer.hold = Self.hold(gate: gate, host: host)
-        if gate.online, conversation.conversationID == nil {
-            Task { await composer.prepareConversation() }
-        }
+        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
     }
 
     private func chat(_ inputs: InboxInputs) -> some View {
-        let tune = conversation.conversationID.flatMap(client.tuneFeed)
+        let conversation = session.conversation
+        let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
+        let context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
         return VStack(spacing: 0) {
-            ChatFeedView(messages: conversation.messages, context: feedContext)
-            if let notice = tune?.notice, !notice.isEmpty {
-                Text(notice)
+            ChatFeedView(messages: conversation.messages, context: context)
+            ForEach([session.notice, tune?.notice].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
+                Text(line)
                     .font(TypeScale.meta)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.large)
             }
             proposals(tune?.proposals ?? [], inputs: inputs)
-            ChatComposerView(model: composer, field: ChatComposerFieldConfig(placeholder: TuneText.placeholder))
+            ChatComposerView(model: session.composer, field: InboxTuneSession.fieldConfig)
         }
+        .onChange(of: session.composer.draft) { session.keepDraft() }
     }
 
     @ViewBuilder
@@ -214,33 +205,15 @@ struct InboxTuneSheet: View {
             .frame(maxHeight: PhoneMetrics.tuneProposals)
         }
     }
-
-    /// The feed's context: copy and links only — no regenerate, edit, quote, retry, continue, sources or branches.
-    private var feedContext: ChatFeedContext {
-        var actions = ChatPartActions(
-            sendFixedText: { text in Task { await composer.sendFixed(text) } },
-            openURL: { openURL($0) },
-            copy: { UIPasteboard.general.string = $0 }
-        )
-        actions.canRetry = { _ in false }
-        actions.offersContinue = false
-        actions.showsSources = false
-        var rows = ChatRowActions { UIPasteboard.general.string = $0 }
-        rows.allowsEdit = false
-        rows.allowsRegenerate = false
-        return ChatFeedContext(
-            isTurnRunning: conversation.isTurnRunning, partActions: actions, rowActions: rows,
-            runningTurnID: conversation.runningTurnID
-        )
-    }
 }
 
 /// The Tune toolbar button of the Inbox's root and folders: shown only when the hub serves Tune and this phone's
-/// grant allows chat; it opens the sheet on `folderID`.
+/// grant allows chat, an empty Inbox included. A press makes the sheet's session, which keeps its folder for the
+/// sheet's life.
 struct InboxTuneButton: ViewModifier {
     @Environment(AppEnvironment.self) private var env
     let folderID: Int64?
-    @State private var open = false
+    @State private var session: InboxTuneSession?
 
     func body(content: Content) -> some View {
         let replica = env.workbenchReplica.snapshot
@@ -248,18 +221,18 @@ struct InboxTuneButton: ViewModifier {
         let shows = folderID != nil && InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant)
         content
             .toolbar {
-                if shows {
+                if shows, let folderID {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { open = true } label: {
+                        Button {
+                            session = env.chats.tuneSession(folderID: folderID, deviceID: env.linkedDevice?.deviceID)
+                        } label: {
                             Label(TuneText.button, systemImage: "slider.horizontal.3")
                         }
                     }
                 }
             }
-            .sheet(isPresented: $open) {
-                if let folderID {
-                    InboxTuneSheet(folderID: folderID, chats: env.chats, inbox: env.inbox, deviceID: env.linkedDevice?.deviceID)
-                }
+            .sheet(item: $session) { session in
+                InboxTuneSheet(session: session, chats: env.chats, inbox: env.inbox)
             }
     }
 }

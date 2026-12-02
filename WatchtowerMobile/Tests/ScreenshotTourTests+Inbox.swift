@@ -246,9 +246,8 @@ extension ScreenshotTourTests {
                                startSessionsAllowed: false, chatAllowed: true),
             refusal: nil, list: nil, mac: .online
         )
-        return InboxTuneSheet(
-            folderID: DemoSeed.Inbox.rootID, chats: chats, inbox: inbox, deviceID: "phone",
-            shot: InboxTuneShot(gate: gate, inbox: inputs, conversationID: 3)
-        )
+        let session = chats.tuneSession(folderID: DemoSeed.Inbox.rootID, deviceID: "phone")
+        session.conversation.adopt(3)
+        return InboxTuneSheet(session: session, chats: chats, inbox: inbox, shot: InboxTuneShot(gate: gate, inbox: inputs))
     }
 }

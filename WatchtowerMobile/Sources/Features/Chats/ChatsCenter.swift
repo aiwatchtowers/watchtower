@@ -281,15 +281,15 @@ final class ChatsCenter {
         return client
     }
 
-    /// The models of one Inbox Tune sheet: its client over the Tune kinds for `folderID`, sent from `deviceID` (this
-    /// phone, so Stop shows only for its own turn), and the conversation and composer on it. The conversation is
-    /// the newest Tune chat, which the sheet asks for with `prepareConversation` (`tune_start`, `new` false).
-    func tune(folderID: Int64, deviceID: String?) -> (TuneChatClient, ChatConversationModel, ChatComposerModel) {
+    /// One Inbox Tune sheet: its client over the Tune kinds for `folderID`, sent from `deviceID` (this phone, so Stop
+    /// shows only for its own turn), and the conversation and composer on it. The conversation is the newest Tune
+    /// chat, which the session asks for once the hub answers (`tune_start`, `new` false).
+    func tuneSession(folderID: Int64, deviceID: String?) -> InboxTuneSession {
         let client = TuneChatClient(center: self, folderID: folderID, deviceID: deviceID, sleep: sleep)
         tuneClients.removeAll { $0.client == nil }
         tuneClients.append(WeakTuneClient(client: client))
         let conversation = ChatConversationModel(client: client, conversationID: nil, clock: SleepClock(sleep: sleep))
-        return (client, conversation, ChatComposerModel(conversation: conversation))
+        return InboxTuneSession(center: self, folderID: folderID, client: client, conversation: conversation)
     }
 
     /// The Chats list's model, kept with the hub so a delete waiting for its Undo survives the tab switch.

@@ -90,7 +90,7 @@ final class RelayChatClient: ChatClient {
     @ObservationIgnored private var ended: Set<UUID> = []
     /// The newest `chat_feed_request` per conversation (its outbox id): refused `not_found`, the chat is gone.
     @ObservationIgnored private var feedRequests: [Int64: String] = [:]
-    @ObservationIgnored private var repeats: [Int64: Task<Void, Never>] = [:]
+    @ObservationIgnored private let repeats = FeedRepeats()
     @ObservationIgnored private var recordWaiters: [UUID: RecordWaiter] = [:]
     @ObservationIgnored private var feedPatience: [Int64: Task<Void, Never>] = [:]
     /// New-chat screens, which follow the chat their first turn creates as soon as `chat_new` is applied.
@@ -232,13 +232,7 @@ final class RelayChatClient: ChatClient {
             Self.logger.warning("chat copy open not marked: \(String(describing: type(of: error)), privacy: .public)")
         }
         requestFeed(conversation)
-        guard repeats[conversation] == nil else { return }
-        repeats[conversation] = Task { [weak self, sleep] in
-            while !Task.isCancelled {
-                do { try await sleep(Self.repeatInterval) } catch { return }
-                self?.requestFeed(conversation)
-            }
-        }
+        repeats.start(conversation, every: Self.repeatInterval, sleep: sleep) { [weak self] in self?.requestFeed(conversation) }
     }
 
     private func endFeed(_ id: UUID) {
@@ -247,7 +241,7 @@ final class RelayChatClient: ChatClient {
             return
         }
         guard !feedWatches.values.contains(where: { $0.conversation == watch.conversation }) else { return }
-        repeats.removeValue(forKey: watch.conversation)?.cancel()
+        repeats.stop(watch.conversation)
     }
 
     private func startList(_ id: UUID, _ continuation: AsyncStream<ChatListUpdate>.Continuation) {
@@ -592,6 +586,44 @@ final class RelayChatClient: ChatClient {
         default: "internal"
         }
         return .refused(code: code, message: message.isEmpty ? ChatSendCoordinator.couldNotSend : message)
+    }
+}
+
+/// The open feeds' repeated requests, one loop per conversation. A loop ends when its feed's last watch ends, when the
+/// client that owns it is gone (`request` answers nil), and with the owner (`deinit`), so a closed screen
+/// never leaves a timer asking the hub for its feed.
+final class FeedRepeats: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Int64: Task<Void, Never>] = [:]
+
+    /// Asks `request` every `interval` until stopped; `request` answers nil once its client is gone.
+    @MainActor
+    func start(
+        _ conversation: Int64,
+        every interval: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        request: @escaping @MainActor () -> Void?
+    ) {
+        lock.withLock {
+            guard tasks[conversation] == nil else { return }
+            tasks[conversation] = Task { @MainActor in
+                while !Task.isCancelled {
+                    do { try await sleep(interval) } catch { return }
+                    guard !Task.isCancelled, request() != nil else { return }
+                }
+            }
+        }
+    }
+
+    func stop(_ conversation: Int64) {
+        lock.withLock { tasks.removeValue(forKey: conversation) }?.cancel()
+    }
+
+    /// The conversations whose loop runs (tests).
+    var running: Set<Int64> { lock.withLock { Set(tasks.keys) } }
+
+    deinit {
+        tasks.values.forEach { $0.cancel() }
     }
 }
 

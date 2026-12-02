@@ -186,6 +186,8 @@ final class ChatSendCoordinator {
         /// A refusal puts the text back into `ChatDraftStore`. Off for a send from a `ChatUI` composer, which keeps its
         /// own draft until the echo is applied; the kept send (`chat_outgoing`) still guards a kill either way.
         var restoresDraft = true
+        /// An Inbox Tune send: the turn goes as `tune_turn` (its conversation exists already), kept like any send.
+        var tune = false
     }
 
     /// How one send ended.
@@ -306,11 +308,17 @@ final class ChatSendCoordinator {
         case let .success(ids): uploaded = ids
         case let .failure(refusal): return .refused(refusal.reason, refusal.message)
         }
-        let turn = ChatTurnParams(
-            conversationID: conversation, mode: request.mode, messageID: request.messageID, text: request.text,
-            attachmentIDs: request.attachmentIDs + uploaded, routing: request.routing, clientKey: clientKey, compose: request.compose
-        )
-        switch await run(turn, record: &record, \.turnActionID) {
+        let echo: Echo
+        if request.tune {
+            echo = await run(TuneTurnParams(conversationID: conversation, text: request.text, clientKey: clientKey), record: &record, \.turnActionID)
+        } else {
+            let turn = ChatTurnParams(
+                conversationID: conversation, mode: request.mode, messageID: request.messageID, text: request.text,
+                attachmentIDs: request.attachmentIDs + uploaded, routing: request.routing, clientKey: clientKey, compose: request.compose
+            )
+            echo = await run(turn, record: &record, \.turnActionID)
+        }
+        switch echo {
         case let .applied(result):
             forget(record)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
@@ -375,7 +383,7 @@ final class ChatSendCoordinator {
             forget(record)
             pending[record.conversationID] = nil
         }
-        if waiters[action.id] != nil || [.chatNew, .chatTurn].contains(action.kind) || requestsInFlight > 0 {
+        if waiters[action.id] != nil || [.chatNew, .chatTurn, .tuneTurn].contains(action.kind) || requestsInFlight > 0 {
             resolve(action.id, .applied(action.result))
         }
     }
@@ -565,9 +573,13 @@ final class ChatSendCoordinator {
         }
     }
 
-    /// The queued `chat_turn` a kept send became, matched by its conversation and text.
+    /// The queued `chat_turn` (or a Tune send's `tune_turn`) a kept send became, matched by its conversation and text.
     private static func queuedTurn(of record: ChatOutgoingSend, in queued: [String: QueuedChatAction]) -> String? {
         queued.first { _, action in
+            if record.tune == true {
+                guard action.kind == .tuneTurn, let params = try? TuneTurnParams(wireParams: action.params) else { return false }
+                return params.conversationID == record.conversationID && params.text == record.text
+            }
             guard action.kind == .chatTurn, let params = try? ChatTurnParams(wireParams: action.params) else { return false }
             return params.conversationID == record.conversationID && params.text == record.text && params.mode.rawValue == record.mode
         }?.key
@@ -629,7 +641,7 @@ final class ChatSendCoordinator {
             clientKey: clientKey, conversationID: request.conversationID, mode: request.mode.rawValue, messageID: request.messageID,
             text: request.text, draftText: request.draft?.text ?? request.text, quotes: request.draft?.quotes.map(\.quote) ?? [],
             files: request.attachments.map { .init(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size, path: $0.file.path) },
-            createdAt: Date()
+            createdAt: Date(), tune: request.tune ? true : nil
         )
     }
 

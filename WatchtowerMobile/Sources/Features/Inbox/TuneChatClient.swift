@@ -18,7 +18,8 @@ import WatchtowerSync
 /// - the feed: the `tune_feed` record, asked for with `tune_feed_request open` and again every 60 s while shown;
 /// - every other operation answers `unsupported` without sending (no regenerate, edit, branches, pages, pickers,
 ///   attachments, routing or row actions).
-/// Turns are not kept across a kill (no `chat_outgoing` row): the text is in the composer until applied.
+/// A send is kept in `chat_outgoing` until its turn is applied (CHAT-01's phone half, as the main chat's): a kill
+/// gives the text back on the next launch, and a refusal after a relaunch comes back as the Tune chat's draft.
 @MainActor
 @Observable
 final class TuneChatClient: ChatClient {
@@ -39,7 +40,7 @@ final class TuneChatClient: ChatClient {
     @ObservationIgnored private var ended: Set<UUID> = []
     /// The newest `tune_feed_request` per conversation (its outbox id): refused `not_found`, the chat is gone.
     @ObservationIgnored private var feedRequests: [Int64: String] = [:]
-    @ObservationIgnored private var repeats: [Int64: Task<Void, Never>] = [:]
+    @ObservationIgnored private let repeats = FeedRepeats()
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "TuneChatClient")
 
     private struct FeedWatch {
@@ -47,6 +48,8 @@ final class TuneChatClient: ChatClient {
         let continuation: AsyncStream<ChatFeedUpdate>.Continuation
         var shown: ChatFeed?
         var gone = false
+        /// The record held when the feed went: it never brings the feed back, only a newer one does.
+        var goneOn: ChatFeed?
     }
 
     init(center: ChatsCenter, folderID: Int64, deviceID: String?, sleep: @escaping @Sendable (Duration) async throws -> Void) {
@@ -64,20 +67,40 @@ final class TuneChatClient: ChatClient {
     /// The record of `conversation` the hub published last.
     func tuneFeed(_ conversation: Int64) -> TuneFeed? { snapshot.tuneFeeds[conversation] }
 
-    /// The record as `ChatUI` reads it. The running turn is the conversation's lease: with its id only when it is
-    /// this phone's own (so Stop shows only then), with none for the Mac's or another phone's turn.
+    static let stoppedKind = "tune_stopped"
+    static let stoppedLine = "Stopped"
+
+    /// The record as `ChatUI` reads it.
+    /// - The running turn is the conversation's lease: with its id only when it is this phone's own (so Stop shows
+    ///   only then), with none for the Mac's or another phone's turn.
+    /// - The embedded writer stores a reply `partial` from its first row to a Stop: the newest reply while the turn
+    ///   lock is held is live (`pending`, streaming); any other `partial` reply was stopped and says so (a part
+    ///   drawn from its fallback, "Stopped"), so it never reads as finished nor shows blank.
     static func chatFeed(_ tune: TuneFeed, deviceID: String?) -> ChatFeed {
         let feed = tune.feed
-        guard tune.running else { return feed }
-        let own = tune.ownTurnID(deviceID: deviceID)
+        let live = tune.running ? feed.messages.last { $0.role == "assistant" }?.id : nil
+        let messages = feed.messages.map { message -> ChatFeed.Message in
+            guard message.role == "assistant", message.status == ChatMessageStatus.partial else { return message }
+            if message.id == live { return restated(message, status: ChatMessageStatus.pending, parts: message.parts) }
+            let stopped = ChatPart(kind: stoppedKind, payload: nil, fallback: ChatPartFallback(text: stoppedLine))
+            return restated(message, status: message.status, parts: message.resolvedParts + [stopped])
+        }
         let c = feed.conversation
+        let own = tune.ownTurnID(deviceID: deviceID)
         let conversation = ChatFeed.Conversation(
             id: c.id, title: c.title, project: c.project, routing: c.routing, actualProvider: c.actualProvider,
             actualModel: c.actualModel, routingReason: c.routingReason, liveSlackSince: c.liveSlackSince,
-            lease: ChatFeed.Lease(owner: own == nil ? "desktop" : "hub", turnID: own ?? "")
+            lease: tune.running ? ChatFeed.Lease(owner: own == nil ? "desktop" : "hub", turnID: own ?? "") : nil
         )
-        return ChatFeed(conversation: conversation, messages: feed.messages, hasMore: false, artifacts: feed.artifacts,
-                        actions: feed.actions)
+        return ChatFeed(conversation: conversation, messages: messages, hasMore: false, artifacts: feed.artifacts, actions: feed.actions)
+    }
+
+    private static func restated(_ m: ChatFeed.Message, status: String, parts: [ChatPart]?) -> ChatFeed.Message {
+        ChatFeed.Message(
+            id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status, errorCode: m.errorCode,
+            errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: m.siblings, attachments: m.attachments,
+            steps: m.steps, parts: parts
+        )
     }
 
     // MARK: - Reachability
@@ -138,14 +161,11 @@ final class TuneChatClient: ChatClient {
         }
         feedWatches[id] = watch
         requestFeed(conversation)
-        guard repeats[conversation] == nil else { return }
-        repeats[conversation] = Task { [weak self, sleep] in
-            while !Task.isCancelled {
-                do { try await sleep(Self.repeatInterval) } catch { return }
-                self?.requestFeed(conversation)
-            }
-        }
+        repeats.start(conversation, every: Self.repeatInterval, sleep: sleep) { [weak self] in self?.requestFeed(conversation) }
     }
+
+    /// The conversations whose feed is asked for again every 60 s (tests).
+    var repeating: Set<Int64> { repeats.running }
 
     private func endFeed(_ id: UUID) {
         guard let watch = feedWatches.removeValue(forKey: id) else {
@@ -153,7 +173,7 @@ final class TuneChatClient: ChatClient {
             return
         }
         guard !feedWatches.values.contains(where: { $0.conversation == watch.conversation }) else { return }
-        repeats.removeValue(forKey: watch.conversation)?.cancel()
+        repeats.stop(watch.conversation)
     }
 
     /// `tune_feed_request open`: the hub publishes the record while the sheet watches it. Nothing while the hub is away.
@@ -179,11 +199,12 @@ final class TuneChatClient: ChatClient {
         for (id, var watch) in feedWatches {
             if gone.contains(watch.conversation), !watch.gone {
                 watch.gone = true
+                watch.goneOn = snapshot.tuneFeeds[watch.conversation].map { Self.chatFeed($0, deviceID: deviceID) } ?? watch.shown
                 watch.shown = nil
                 watch.continuation.yield(.gone)
             } else if let tune = snapshot.tuneFeeds[watch.conversation] {
                 let feed = Self.chatFeed(tune, deviceID: deviceID)
-                guard feed != watch.shown else { continue }
+                guard feed != watch.shown, !(watch.gone && feed == watch.goneOn) else { continue }
                 watch.gone = false
                 watch.shown = feed
                 watch.continuation.yield(.snapshot(feed))
@@ -226,13 +247,16 @@ final class TuneChatClient: ChatClient {
         }
     }
 
-    /// `tune_turn`. The applied answer carries no turn id for the model to keep: Stop comes from the record alone
-    /// (`chatFeed`), so a stale id never offers Stop on someone else's turn.
+    /// `tune_turn`, kept in `chat_outgoing` until applied. The applied answer carries no turn id for the model to
+    /// keep: Stop comes from the record alone (`chatFeed`), so a stale id never offers Stop on someone else's turn.
     private func turn(_ request: ChatTurnRequest) async throws -> ChatEcho {
-        let params = TuneTurnParams(conversationID: request.conversationID, text: request.text, clientKey: request.clientKey)
-        switch await sender.request(params) {
+        let send = ChatSendCoordinator.Request(
+            conversationID: request.conversationID, text: request.text,
+            draft: ChatDraft(text: request.draft?.text ?? request.text), restoresDraft: false, tune: true
+        )
+        switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case .applied: return .applied(.none)
-        case let .failed(failure): return RelayChatClient.refusal(failure.reason, failure.message)
+        case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
     }
