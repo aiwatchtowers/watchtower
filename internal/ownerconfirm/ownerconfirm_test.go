@@ -282,8 +282,8 @@ func slowCheckServer(t *testing.T, path string, verified <-chan struct{}) (got <
 	l, err := net.Listen("unix", path)
 	require.NoError(t, err)
 	lines := make(chan []byte, 1)
-	done := make(chan struct{})
-	t.Cleanup(func() { _ = l.Close(); <-done })
+	done, quit := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(quit); _ = l.Close(); <-done })
 	go func() {
 		defer close(done)
 		defer close(lines)
@@ -291,7 +291,12 @@ func slowCheckServer(t *testing.T, path string, verified <-chan struct{}) (got <
 		if err != nil {
 			return
 		}
-		<-verified // the client read its token: closing now cannot race it
+		select { // the client read its token: closing now cannot race it
+		case <-verified:
+		case <-quit: // Ask gave up before the check
+			_ = first.Close()
+			return
+		}
 		_ = first.Close()
 		c, err := l.Accept()
 		if err != nil {
@@ -366,7 +371,7 @@ func TestAskRefusesARedialServedByAnotherProcess(t *testing.T) {
 	_, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrUntrustedPeer)
-	assert.Equal(t, 2, calls)
+	require.Equal(t, 2, calls, "Ask dialed again")
 	assert.Nil(t, <-got, "the request reached the second process")
 }
 

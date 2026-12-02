@@ -140,20 +140,20 @@ func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
+	dialed := time.Now() // the Desktop's idle clock starts at the connect
 	conn, tok, err := dialPeer(ctx, socketPath)
 	if err != nil {
 		return Reply{}, err
 	}
 	pid := tok.PID()
 	defer func() { _ = conn.Close() }()
-	checked := time.Now()
 	if err := VerifyPeer(ctx, pid); err != nil {
 		if errors.Is(err, ErrCheckDidNotFinish) {
 			return Reply{}, fmt.Errorf("checking that Watchtower Desktop answers: %w", err)
 		}
 		return Reply{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
 	}
-	if time.Since(checked) > idleConnWindow {
+	if time.Since(dialed) > idleConnWindow {
 		// The Desktop may have closed a connection silent this long; ask
 		// on a new one, served by the very process just checked. On macOS
 		// the audit token carries the pid version, so a reused pid does not
