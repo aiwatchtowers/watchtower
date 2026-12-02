@@ -941,6 +941,25 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertEqual(model.checkLine(.google), "Could not reach Google: the request timed out. Nothing was saved.")
     }
 
+    /// A code-less Google refusal is Watchtower's own (the account was removed
+    /// during the sign-in): its message shows, never "Google does not accept
+    /// this client".
+    func testGoogleCodelessRefusalShowsItsMessage() async {
+        let (model, cli) = make()
+        await model.open()
+        model.toggle(.google)
+        await model.next()
+        await model.next() // Create new
+        let json = #"{"installed":{"client_id":"1234-abcd.apps.googleusercontent.com","client_secret":"sample-secret","#
+            + #""project_id":"acme-watchtower"}}"#
+        XCTAssertTrue(model.dropGoogleClient(Data(json.utf8), fileName: "client_secret_1234-abcd.json"))
+        model.publishName = "Acme"
+        let message = "google account 3: the account was removed during the sign-in; add it again"
+        cli.on(["company", "check", "google"], [#"{"result":"rejected","message":"\#(message)"}"#])
+        await model.next()
+        XCTAssertEqual(model.checkLine(.google), "The sign-in was not saved to your account: \(message).")
+    }
+
     func testCheckNeedsACompanyName() async {
         // Nothing to derive the name from yet (no Slack, no domain, no site).
         let draft = #"{"company":"","services":["google"],"step":"google","slack":{},"#

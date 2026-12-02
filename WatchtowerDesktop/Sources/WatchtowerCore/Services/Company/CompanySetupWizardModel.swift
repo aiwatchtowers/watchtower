@@ -1100,9 +1100,19 @@ package final class CompanySetupWizardModel {
         case "cancelled":
             checks[v] = .failed(Self.cancelledLine(result.message))
         default:
-            checks[v] = .failed(Self.rejectedLine(v, code: result.code.isEmpty ? result.message : result.code,
-                                                  tenant: draft.microsoft?.tenantID ?? ""))
+            checks[v] = .failed(refusedLine(v, result))
         }
+    }
+
+    /// A refused check's line. A code-less Google refusal is Watchtower's own
+    /// (the account it signed in for was removed meanwhile): its message, not a
+    /// verdict on the client.
+    private func refusedLine(_ v: CompanyVendor, _ result: CompanyCheckResult) -> String {
+        if v == .google, result.code.isEmpty, !result.message.isEmpty {
+            return Self.notRecordedLine(result.message)
+        }
+        return Self.rejectedLine(v, code: result.code.isEmpty ? result.message : result.code,
+                                 tenant: draft.microsoft?.tenantID ?? "")
     }
 
     // MARK: Slack step (§2.5, through SlackAppSetupModel)

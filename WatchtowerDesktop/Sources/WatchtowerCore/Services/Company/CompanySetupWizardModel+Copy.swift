@@ -278,6 +278,12 @@ extension CompanySetupWizardModel {
         }
     }
 
+    /// A refusal of Watchtower's own after the sign-in (no code from the vendor):
+    /// the account was not connected; the reason is the CLI's message.
+    static func notRecordedLine(_ message: String) -> String {
+        "The sign-in was not saved to your account: \(message)."
+    }
+
     package static func networkLine(_ v: CompanyVendor, _ error: String) -> String {
         "Could not reach \(v == .microsoft ? "Microsoft" : CompanyVendorGuide.name(v)): \(error). Nothing was saved."
     }
