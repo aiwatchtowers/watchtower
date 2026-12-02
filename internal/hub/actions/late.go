@@ -22,8 +22,15 @@ const LateEchoWriteTimeout = 30 * time.Second
 // ErrNotDecided refuses a late echo of an action the ledger does not hold as
 // done with a held echo under the phone's current link: a removed or
 // re-linked phone (whose new action order may reuse the record name) is never
-// echoed (D9), and a final echo is never replaced.
+// echoed (D9), nor is an action of an earlier link (Request.LinkedAt), and a
+// final echo is never replaced.
 var ErrNotDecided = errors.New("actions: no decided action of a linked phone at that record")
+
+// ErrNoMailbox refuses a late echo for now: its phone is still linked (under
+// the action's link) but has no mailbox on this transport right now (no
+// relay device id yet). Unlike ErrNotDecided it is no verdict: the echo is
+// tried again later.
+var ErrNoMailbox = errors.New("actions: the phone has no mailbox right now")
 
 // LateEcho rewrites an action already echoed and decided with a later
 // outcome (a held phone line that went, failed, expired or was cancelled:
@@ -50,6 +57,12 @@ func (p *Processor) LateEcho(ctx context.Context, r Request, o Outcome) error {
 	b, err := p.decideLate(ctx, r, o)
 	if err != nil {
 		return err
+	}
+	// As a pass does after an applied action: the kind's slices are saved
+	// ahead of the echo.
+	if reg, ok := p.cfg.Dispatcher.lookup(r.Action.Kind); ok && o.Status == wire.StatusApplied &&
+		p.cfg.Nudge != nil && len(reg.opts.Nudges) > 0 {
+		p.cfg.Nudge(reg.opts.Nudges)
 	}
 	// The write is a pass's as PauseFor sees it: a pause returns only after
 	// a write already past this check, and none starts after it.
@@ -85,6 +98,16 @@ func (p *Processor) decideLate(ctx context.Context, r Request, o Outcome) (mailb
 		}
 	}
 	if !found {
+		d, linked, err := p.cfg.Store.Device(r.Device.String())
+		if err != nil {
+			return mailbox{}, err
+		}
+		if linked && (r.LinkedAt.IsZero() || r.LinkedAt.UnixMilli() == d.LinkedAt.UnixMilli()) {
+			return mailbox{}, ErrNoMailbox
+		}
+		return mailbox{}, ErrNotDecided
+	}
+	if !r.LinkedAt.IsZero() && r.LinkedAt.UnixMilli() != b.linkedAt.UnixMilli() {
 		return mailbox{}, ErrNotDecided
 	}
 	var seq uint64
@@ -113,13 +136,25 @@ func (p *Processor) decideLate(ctx context.Context, r Request, o Outcome) (mailb
 	if err != nil {
 		return mailbox{}, err
 	}
+	if p.beforeLateDecide != nil {
+		p.beforeLateDecide()
+	}
 	if err := p.decide(ctx, b, func(tx *sql.Tx) error {
+		// Read again under the write lock: another processor (a hub whose
+		// writer outlived its stop) may have decided it since.
+		phase, _, now, err := state.PhaseTx(tx, key)
+		if err != nil {
+			return err
+		}
+		if prev, ok := decodeStored(now); phase != state.PhaseDone || !ok || prev.Status != wire.StatusHeld {
+			return ErrNotDecided
+		}
 		if err := state.MarkDone(tx, key, ledgerOutcome(o), stored, nil, p.cfg.Clock()); err != nil {
 			return err
 		}
 		return state.Enqueue(tx, q.control(b.queue))
 	}); err != nil {
-		if errors.Is(err, errRelinked) {
+		if errors.Is(err, errRelinked) || errors.Is(err, ErrNotDecided) {
 			return mailbox{}, ErrNotDecided
 		}
 		return mailbox{}, err

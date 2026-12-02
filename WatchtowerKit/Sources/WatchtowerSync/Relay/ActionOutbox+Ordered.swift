@@ -421,8 +421,9 @@ extension ActionOutbox {
 
     // MARK: Echoes
 
-    /// An ordered echo: any echo moves a `queued` row to `sent`; `held` without a reason changes no overlay (it only
-    /// means "ahead of a gap", Ruling 4); `held` with a reason and `received` are recorded as on the legacy path;
+    /// An ordered echo: any echo moves a `queued` row to `sent`; `held` without a reason changes no overlay (the row
+    /// stays pending: "ahead of a gap", Ruling 4, or work running past the hub's deadline whose own echo follows,
+    /// #2572); `held` with a reason and `received` are recorded as on the legacy path;
     /// `applied` removes the row in any delivery state (observer fired); `failed`, `expired` and `cancelled` mark
     /// it failed and `settled`, which also takes a Not delivered row off the list. Returns whether it was final.
     @discardableResult

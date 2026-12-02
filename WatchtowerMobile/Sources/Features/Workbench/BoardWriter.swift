@@ -154,13 +154,15 @@ final class BoardWriter {
     /// owner pressed Run in the phone's confirmation (a `confirm: true` recipe
     /// runs only with it). A second tap while this one is still being saved
     /// sends nothing (false); once queued, the screen shows the run as sending
-    /// and offers no Run. Its older failed rows go once it is queued.
+    /// and offers no Run, and once applied as running until the slice shows the
+    /// run (its overlay, #2576). Its older failed rows go once it is queued.
     @discardableResult
     func runAutomation(_ automation: WorkbenchAutomation, workbenchID: Int64, confirmed: Bool = false) async throws -> Bool {
         let entity = Self.automationRecordName(automation.id)
         let stale = try failedRows(.automationRun, entity)
         let params = try AutomationRunParams(workbenchID: workbenchID, confirmed: confirmed).wireParams()
-        guard try await send(.automationRun, entity, params) else { return false }
+        let expected = PendingOverlay.Expected.automationRun(workbenchID: workbenchID, lastRunAt: automation.lastRunAt)
+        guard try await send(.automationRun, entity, params, expected: expected, on: automation.id) else { return false }
         for id in stale {
             try remove(id)
         }

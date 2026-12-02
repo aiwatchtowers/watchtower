@@ -689,14 +689,18 @@ public final class ReplicaStore: Sendable {
                 noteCorrupt([wireName], what: "envelope (\(Self.code(error)))")
             }
             throw error
+        } catch KeyStoreError.locked {
+            // Counted as `openRow` does, so a reader's cache keeps nothing it read while the keys were refused.
+            Self.noteKeyRefusal()
+            throw KeyStoreError.locked
+        } catch SecureTransportError.keysUnavailable {
+            Self.noteKeyRefusal()
+            throw SecureTransportError.keysUnavailable
         }
     }
 
     private static func isNewerFormat(_ error: EnvelopeError) -> Bool {
-        switch error {
-        case .unsupportedVersion, .unsupportedSuite: return true
-        default: return false
-        }
+        error.isNewerFormat
     }
 
     /// A short code for logs (`signatureInvalid`, `wrongHub`, ...); never key material.

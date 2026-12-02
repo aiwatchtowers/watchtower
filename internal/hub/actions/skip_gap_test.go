@@ -103,7 +103,7 @@ func TestALateCopyOfASkippedActionIsAnsweredExpired(t *testing.T) {
 			t.Fatalf("the late copy: %+v", r)
 		}
 		w.sync(w.phone)
-		w.wantEcho(two, wire.StatusExpired, reasonExpired)
+		wantEchoMessage(t, w.wantEcho(two, wire.StatusExpired, reasonExpired), expiredMessage)
 		w.wantCalls(noops(1, 3)...)
 	})
 }

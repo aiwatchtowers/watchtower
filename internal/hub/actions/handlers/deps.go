@@ -197,6 +197,12 @@ type Deps struct {
 	// (shared with Watchman by the daemon); nil = Register builds one over
 	// DB, Sessions, Store (the held answers' ledger) and Clock.
 	Answerer *askanswer.Answerer
+	// Running is the actions running past their deadline (withLateOutcome),
+	// shared by every hub of the process; nil = a set of this hub's own.
+	Running *Running
+	// Unfinished is the typed phone lines whose end was not stored, shared
+	// by every hub of the process; nil = a set of this hub's own.
+	Unfinished *Unfinished
 	// Tower is the daemon's tower the phone Inbox's inbox_act calls
 	// (inbox.act, as the Mac does over the socket); nil = this hub has no
 	// Inbox, and inbox_act is refused not_supported.
@@ -237,6 +243,12 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 				return err == nil && fresh
 			}
 		}
+	}
+	if deps.Running == nil {
+		deps.Running = NewRunning()
+	}
+	if deps.Unfinished == nil {
+		deps.Unfinished = NewUnfinished()
 	}
 	if deps.Answerer == nil {
 		ad := askanswer.Deps{DB: deps.DB, Sessions: deps.Sessions, Clock: deps.Clock}
@@ -306,6 +318,18 @@ func nudgeNames(kind string) []string {
 // to check on the Mac. name is a fixed label for the log, never
 // payload-derived.
 func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(context.Context) actions.Outcome) actions.Outcome {
+	o, later := h.await(ctx, name, work)
+	if later != nil {
+		return failed(reasonOutcomeUnknown, msg)
+	}
+	return o
+}
+
+// await runs work in its own goroutine on a context the pass cannot cancel
+// and answers its outcome; later is nil then. When the handler's deadline
+// (or the pass) ends first, later delivers the outcome once the work ends: it
+// is never cut mid-write.
+func (h *Handlers) await(ctx context.Context, name string, work func(context.Context) actions.Outcome) (o actions.Outcome, later <-chan actions.Outcome) {
 	done := make(chan actions.Outcome, 1)
 	go func() {
 		defer func() {
@@ -320,14 +344,19 @@ func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(
 	defer t.Stop()
 	select {
 	case o := <-done:
-		return o
+		return o, nil
 	case <-t.C:
 	case <-ctx.Done():
 	}
-	return failed(reasonOutcomeUnknown, msg)
+	return actions.Outcome{}, done
 }
 
+// failed is a failed outcome; an empty message becomes reason's
+// actions.FallbackMessage (#2570).
 func failed(reason, message string) actions.Outcome {
+	if message == "" {
+		message = actions.FallbackMessage(reason)
+	}
 	return actions.Outcome{Status: wire.StatusFailed, Reason: reason, Message: message}
 }
 

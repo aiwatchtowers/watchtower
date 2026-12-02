@@ -253,6 +253,10 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	}
 	w.set = set
 	deps := handlerDeps(o, st, set, watches, h.kr, port, lateEcho)
+	if h.sup != nil {
+		deps.Running = h.sup.running
+		deps.Unfinished = h.sup.unfinished
+	}
 	deps.Chat = h.chatDeps(o, w, dbPath)
 	if set.ChatWatches != nil {
 		clock := o.Clock
@@ -583,6 +587,9 @@ func (w *wiring) close() {
 	}
 	w.stopBackground(chatBackgroundBudget)
 	if w.handlers != nil {
+		// Before the processor goes: work still running is handed to the
+		// next hub of this process.
+		w.handlers.StopRunning()
 		w.handlers.ReleaseAnswerer()
 	}
 	if w.port != nil {
