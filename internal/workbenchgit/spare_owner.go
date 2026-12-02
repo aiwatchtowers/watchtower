@@ -43,7 +43,7 @@ type spareMarker struct {
 }
 
 // readSpareMarker reads admin's marker. Only the exact forms writeSpareMarker
-// writes are valid — "<id>", "<id> building", "<id> claim wt/<name>", each
+// writes are valid — "<id>", "<id> building", "<id> claim wt/<slug>" (a valid session slug), each
 // with one line end — so anything else (another state, an extra field, a
 // hand edit) is found false: the tree is then nobody's spare.
 func readSpareMarker(admin string) spareMarker {
@@ -65,12 +65,19 @@ func readSpareMarker(admin string) spareMarker {
 	case len(fields) == 1:
 	case len(fields) == 2 && fields[1] == spareMarkerBuilding:
 		m.building = true
-	case len(fields) == 3 && fields[1] == spareMarkerClaim && strings.HasPrefix(fields[2], worktreeBranchRoot) && len(fields[2]) > len(worktreeBranchRoot):
+	case len(fields) == 3 && fields[1] == spareMarkerClaim && isSessionBranch(fields[2]):
 		m.claim = fields[2]
 	default:
 		return spareMarker{}
 	}
 	return m
+}
+
+// isSessionBranch: b is wt/<slug> with a slug a claim could have chosen
+// (validSlug), never a spare's own name or anything outside wt/.
+func isSessionBranch(b string) bool {
+	slug, ok := strings.CutPrefix(b, worktreeBranchRoot)
+	return ok && validSlug(slug)
 }
 
 // writeSpareMarker replaces admin's marker with "<id>[ state…]" through a

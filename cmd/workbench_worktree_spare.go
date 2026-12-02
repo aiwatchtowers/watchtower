@@ -78,8 +78,10 @@ var (
 	sparePlacementWaiting func()
 	spareAfterMark        func()
 	// spareRoundDone runs at the end of a round's work, while the round
-	// still holds the flock (a test seam for a start asking then).
-	spareRoundDone func()
+	// still holds the flock (a test seam for a start asking then);
+	// spareRoundStarted once the round read the home, before its delay.
+	spareRoundDone    func()
+	spareRoundStarted func()
 )
 
 func init() {
@@ -244,25 +246,115 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 	}
 	noop := false
 	err = func() error {
-		defer unlock()
-		if err := spareDelay(ctx); err != nil {
-			return err
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				unlock()
+			}
 		}
+		defer release()
 		database, err := db.Open(dbPath)
 		if err != nil {
 			return fmt.Errorf("opening database: %w", err)
 		}
 		defer database.Close()
+		// The home as the round began: a folder remove or a delete that
+		// finds this flock held leaves a spare still marked "building" to
+		// this round, whatever home it reads after the delay.
+		startHome, homeErr := spareRoundHome(database, id)
+		if spareRoundStarted != nil {
+			spareRoundStarted()
+		}
+		if err := spareDelay(ctx); err != nil {
+			return errors.Join(err, homeErr)
+		}
 		err = prepareOnce(ctx, cfg, database, id, &noop)
 		if spareRoundDone != nil {
 			spareRoundDone()
 		}
-		return err
+		return errors.Join(err, homeErr, retireLeftHome(ctx, cfg, database, id, startHome, release))
 	}()
 	// A failed round still looks for a request: a start that asked meanwhile
 	// gets another round.
 	again, reqErr := spareRequested(dbPath, id)
 	return spareRound{again: again, noop: noop, err: errors.Join(err, reqErr)}
+}
+
+// spareRoundHome is the workbench's home folder, "" when the workbench is
+// gone already (whoever deleted it saw no round running). A row that cannot
+// be read is the error, and the round retires nothing at its end.
+func spareRoundHome(database *db.DB, id int64) (string, error) {
+	wb, err := database.GetWorkbench(id)
+	switch {
+	case errors.Is(err, db.ErrWorkbenchNotFound):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("reading the home as the round began: %w", err)
+	}
+	return wb.FolderPath, nil
+}
+
+// retireLeftHome ends a round: under the folder lock (a folder remove and a
+// delete take it before they look at the builder flock) it reads whether
+// startHome, the home as the round began, is still the workbench's home,
+// and lets the builder flock go (release) before the folder lock. A delete
+// or remove that ran while the round held the flock left a "building"
+// spare at startHome to this round (SpareRetireOptions.BuildRunning); it is
+// retired here, under the placement lock (lock order folder → placement →
+// the repository's worktree lock), with the folder remove's rules
+// (OwnedBranchOnly). One that runs after it finds the flock free and
+// retires the spare itself. A new home in the same checkout shares the
+// spare's path, and this round worked on it already: nothing is retired.
+func retireLeftHome(ctx context.Context, cfg *config.Config, database *db.DB, id int64, startHome string, release func()) error {
+	if startHome == "" {
+		return nil
+	}
+	unlockFolders, err := lockFolders(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer unlockFolders()
+	defer release() // before the folder lock goes
+	gone := spareOwnerGone(database, id, startHome)
+	if !ownerGone(gone) {
+		return gone // nil while it is home; a read failure is the round's
+	}
+	o := workbenchgit.Options{Folder: startHome, Run: spareGitRun}
+	if errors.Is(gone, errSpareHomeMoved) && sameCheckout(ctx, o, database, id) {
+		return nil
+	}
+	held, err := database.HeldWorktreeBranches(ctx)
+	if err != nil {
+		return fmt.Errorf("retiring the old home's spare: reading the held branches: %w", err)
+	}
+	var notes []string
+	err = underPlacementLock(ctx, cfg.DBPath(), id, func() error {
+		notes = workbenchgit.RetireSpare(ctx, o, id, held, workbenchgit.SpareRetireOptions{OwnedBranchOnly: true}).Notes
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("retiring the old home's spare: %w", err)
+	}
+	if len(notes) > 0 {
+		return fmt.Errorf("retiring the old home's spare: %s", strings.Join(notes, " "))
+	}
+	return nil
+}
+
+// sameCheckout: the workbench's current home is in the same checkout as
+// o.Folder (the top levels match), so both have one spare path.
+func sameCheckout(ctx context.Context, o workbenchgit.Options, database *db.DB, id int64) bool {
+	wb, err := database.GetWorkbench(id)
+	if err != nil {
+		return false
+	}
+	oldTop, err := workbenchgit.IncludeSource(ctx, o)
+	if err != nil {
+		return false
+	}
+	newTop, err := workbenchgit.IncludeSource(ctx, workbenchgit.Options{Folder: wb.FolderPath, Run: o.Run})
+	return err == nil && oldTop == newTop
 }
 
 // spareRequested reports a pending request; only "does not exist" means

@@ -183,12 +183,50 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 }
 
 // trackedAt: HEAD of the worktree at dest tracks rel or a path below it.
+// In a repository that ignores case (core.ignoreCase, a case-insensitive
+// volume) a tracked path differing from rel only in case counts too: on
+// disk it is the same file. ls-tree takes no icase pathspec, so HEAD's
+// paths are then compared component by component, case folded.
 func (r *repo) trackedAt(ctx context.Context, dest, rel string) (bool, error) {
-	out, err := r.in(dest).git(ctx, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", filepath.ToSlash(rel))
+	in := r.in(dest)
+	slash := filepath.ToSlash(rel)
+	out, err := in.git(ctx, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", slash)
+	if err != nil || len(out) > 0 {
+		return len(out) > 0, err
+	}
+	fold, code, err := in.run(ctx, "config", "--type=bool", "--get", "core.ignorecase")
+	switch {
+	case code == 1: // unset: git matches case
+		return false, nil
+	case err != nil:
+		return false, err
+	case strings.TrimSpace(string(fold)) != "true":
+		return false, nil
+	}
+	all, err := in.git(ctx, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")
 	if err != nil {
 		return false, err
 	}
-	return len(out) > 0, nil
+	want := strings.Split(slash, "/")
+	for name := range bytes.SplitSeq(all, []byte{0}) {
+		if foldHasPrefix(strings.Split(string(name), "/"), want) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// foldHasPrefix: path's first components are prefix's, case folded.
+func foldHasPrefix(path, prefix []string) bool {
+	if len(path) < len(prefix) {
+		return false
+	}
+	for i, c := range prefix {
+		if !strings.EqualFold(path[i], c) {
+			return false
+		}
+	}
+	return true
 }
 
 // includePaths is what the include copies from the work tree at top: the
@@ -486,10 +524,22 @@ func holds(dir, path string) bool {
 }
 
 // ancestors is path and every folder above it that exists, as stat reads
-// them.
+// them — along the path as given and along its symlink-resolved form, so a
+// folder reached only through a symlinked component (/a/link → /b/c: /b/c
+// and /b) is one of them too.
 func ancestors(path string) []fs.FileInfo {
+	clean := filepath.Clean(path)
+	out := statChain(clean)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != clean {
+		out = append(out, statChain(resolved)...)
+	}
+	return out
+}
+
+// statChain stats path and every folder above it, skipping what is missing.
+func statChain(path string) []fs.FileInfo {
 	var out []fs.FileInfo
-	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
+	for cur := path; ; cur = filepath.Dir(cur) {
 		if info, err := os.Stat(cur); err == nil {
 			out = append(out, info)
 		}
