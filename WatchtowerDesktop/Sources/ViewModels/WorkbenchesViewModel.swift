@@ -439,11 +439,19 @@ final class WorkbenchesViewModel {
     /// launched (Go hub 3 Task 8, `startInGo`). Unset (no CLI), the Swift
     /// launch path starts them.
     @ObservationIgnored var goSessionStart: GoSessionStartWait?
-    /// Per workbench, the ticket of the start that began last
-    /// (`beginStart`): only that start still writes `startNotice` (#1190).
-    @ObservationIgnored var latestStart: [Int64: Int] = [:]
+    /// Per workbench, the starts that began (`beginStart`) and were not
+    /// withdrawn (`withdrawStart`), by ticket: `startNoticeSerial` at each
+    /// one's begin. The highest ticket is the latest start (#1190).
+    @ObservationIgnored var startsBegun: [Int64: [Int: Int]] = [:]
     /// Per workbench, the lines `startNotice` was joined from (`setStartNotice`).
-    @ObservationIgnored var startNoticeLines: [Int64: [String]] = [:]
+    @ObservationIgnored var startNoticeLines: [Int64: [StartNoticeLine]] = [:]
+    /// Counts the lines `setStartNotice` has shown, so a start knows which
+    /// lines came after it began.
+    @ObservationIgnored var startNoticeSerial = 0
+    /// `startNoticeSerial` when each recent ticket was taken (`beginSwitch`,
+    /// `beginBackgroundStart`): a start's snapshot of the notice is taken
+    /// with its ticket, at its entry point, before its first await.
+    @ObservationIgnored var noticeSerialAtTicket: [Int: Int] = [:]
     /// Per workbench, the ticket of the session switch the owner asked for
     /// last (`beginSwitch`); only that switch may still move the layout.
     @ObservationIgnored var latestSwitch: [Int64: Int] = [:]

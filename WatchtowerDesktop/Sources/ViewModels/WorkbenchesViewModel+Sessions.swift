@@ -272,8 +272,8 @@ extension WorkbenchesViewModel {
     /// root of ⌘T's context folder; an `in <folder>` entry: that folder's
     /// root (`NewShellPlace`). The row records the bench folder it starts in.
     /// The start notice becomes this start's: a folder that left the bench
-    /// says so, anything else clears an earlier start's notice — unless a
-    /// later start of the workbench began meanwhile (`setStartNotice`).
+    /// says so, anything else clears the notice shown when it began — unless
+    /// a later start of the workbench began meanwhile (`setStartNotice`).
     func newShell(projectID: Int64, placement: Placement = .show, folder: NewSessionFolder.Context? = nil) async {
         let ticket = beginSwitch(projectID: projectID)
         guard let project = await project(id: projectID) else { return }
@@ -496,6 +496,7 @@ extension WorkbenchesViewModel {
         ticket: Int?,
         makeRow: (Workbench) -> TerminalSessionQueries.NewSession
     ) async throws -> TerminalSession {
+        let backgroundStart = ticket == nil ? beginBackgroundStart() : nil
         func fail(_ message: String) -> TargetStartError {
             reportStartError(message, projectID: projectID, ticket: ticket)
             return .failed(message)
@@ -510,7 +511,7 @@ extension WorkbenchesViewModel {
         guard let project = fetched else { throw fail("Workbench #\(projectID) is gone.") }
         return try await createAndActivate(
             makeRow(project), prompt: prompt, placement: placement, ticket: ticket, checkLaunch: true,
-            placing: (project, .auto, nil, .home)
+            placing: (project, .auto, nil, .home), backgroundStart: backgroundStart
         )
     }
 
@@ -540,6 +541,7 @@ extension WorkbenchesViewModel {
             throw TargetStartError.failed(message)
         }
         var ticket = placement == .background ? nil : beginSwitch(projectID: askedIn)
+        let backgroundStart = ticket == nil ? beginBackgroundStart() : nil
         let found: TargetSessions?
         do {
             found = try await readTargetSessions(targetID)
@@ -552,7 +554,10 @@ extension WorkbenchesViewModel {
             reportStartError("Target #\(targetID) is not on a workbench board.", projectID: askedIn, ticket: ticket)
             throw TargetStartError.notOnBoard
         }
-        if ticket != nil, found.project.id != askedIn { ticket = beginSwitch(projectID: found.project.id) }
+        if let asked = ticket, found.project.id != askedIn {
+            ticket = beginSwitch(projectID: found.project.id)
+            if let ticket { carryNoticeSnapshot(from: asked, to: ticket) }
+        }
         let candidates = agent.map { picked in found.rows.filter { $0.kind.agent == picked } } ?? found.rows
         if mode == .openExisting, let existing = TerminalSessionPolicy.sessionForTarget(targetID, in: candidates) {
             return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
@@ -573,7 +578,8 @@ extension WorkbenchesViewModel {
             placement: placement,
             ticket: ticket,
             checkLaunch: checkLaunch,
-            placing: (found.project, worktree, text, startFolder(.workOnIt(target: found.target), bench: found.folders))
+            placing: (found.project, worktree, text, startFolder(.workOnIt(target: found.target), bench: found.folders)),
+            backgroundStart: backgroundStart
         )
     }
 
@@ -1018,7 +1024,9 @@ extension WorkbenchesViewModel {
 
     /// `createAndStart` that throws `TargetStartError.failed` once the
     /// failure is reported, and with `checkLaunch` also when the launch did
-    /// not run (`launchCheck`). `ticket` is nil only for `.background`.
+    /// not run (`launchCheck`). `ticket` is nil only for `.background`;
+    /// `backgroundStart` is then the start's own ticket when its caller took
+    /// one at its entry point (`beginBackgroundStart`).
     /// `placing` (a workbench agent row): the row is inserted in the
     /// workbench folder and put on screen at once ("Starting…"), then moved
     /// where `placementForNewSession` decides, in the workbench's placement
@@ -1034,25 +1042,27 @@ extension WorkbenchesViewModel {
         placement: Placement,
         ticket: Int?,
         checkLaunch: Bool,
-        placing: SessionPlacing? = nil
+        placing: SessionPlacing? = nil,
+        backgroundStart: Int? = nil
     ) async throws -> TerminalSession {
         if let ticket { clearSwitchError(projectID: new.projectID, ticket: ticket) }
-        let start = beginStart(projectID: new.projectID, ticket: ticket)
         // Every new agent session passes here (New Session, Work on It, the
         // phone, drift Fix, an automation's session()): an agent the
-        // organization's policy forbids (#608) is never started.
+        // organization's policy forbids (#608) is never started — nor counts
+        // as a start, so the start in flight stays the latest (#1190).
         if let agent = new.kind.agent,
            let refusal = ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy()) {
             reportStartError(refusal, projectID: new.projectID, ticket: ticket)
             throw TargetStartError.failed(refusal)
         }
+        let start = beginStart(projectID: new.projectID, ticket: ticket ?? backgroundStart)
         if let placing, let wait = goSessionStart {
             return try await startInGo(
                 new, prompt: prompt, placement: placement, ticket: ticket, start: start, checkLaunch: checkLaunch,
                 placing: placing, wait: wait
             )
         }
-        // A failed insert leaves no notice of an earlier start beside its error.
+        // A failed insert leaves none of the notice shown when it began beside its error.
         if placing != nil, let projectID = new.projectID { setStartNotice(nil, projectID: projectID, start: start) }
         var row = try await insertSession(new, ticket: ticket)
         let id = row.id
@@ -1192,7 +1202,10 @@ extension WorkbenchesViewModel {
         placing: SessionPlacing,
         wait: GoSessionStartWait
     ) async throws -> TerminalSession {
+        // A refusal or failure before the row is on screen withdraws the start
+        // (`withdrawStart`): it never says anything, so it is not the latest.
         func fail(_ message: String) -> TargetStartError {
+            withdrawStart(start, projectID: new.projectID)
             reportStartError(message, projectID: new.projectID, ticket: ticket)
             return .failed(message)
         }
@@ -1204,14 +1217,23 @@ extension WorkbenchesViewModel {
             workbenchID: projectID, targetID: new.targetID, agent: agent, place: placing.choice, title: new.title,
             brief: prompt, automationRunID: new.automationRunID, folderID: placing.folder.id
         )
-        let id = try await callSessionStart(request, cli: cli, wait: wait, ticket: ticket).sessionID
+        let id: Int64
+        do {
+            id = try await callSessionStart(request, cli: cli, wait: wait, ticket: ticket).sessionID
+        } catch {
+            withdrawStart(start, projectID: projectID)
+            throw error
+        }
         let fetched: TerminalSession?
         do {
             fetched = try await dbPool.read { try TerminalSessionQueries.fetch($0, id: id) }
         } catch {
             throw fail("Could not read session #\(id): \(error.localizedDescription)")
         }
-        guard var row = fetched else { throw TargetStartError.failed(Self.deletedBeforeStart(id)) }
+        guard var row = fetched else {
+            withdrawStart(start, projectID: projectID)
+            throw TargetStartError.failed(Self.deletedBeforeStart(id))
+        }
         startingRows[id] = row
         preparingSessions.insert(id)
         defer {
