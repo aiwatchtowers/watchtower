@@ -72,7 +72,8 @@ struct CleanupToolbar: View {
 
     private static let owners: [(CleanupFilters.Owner, String)] = [
         (.any, "Any owner"), (.session, "A session"), (.subagent, "Subagent"),
-        (.placed, "Session deleted"), (.manual, "Made by hand")
+        (.placed, "Session deleted"), (.manual, "Made by hand"),
+        (.spare, "Spare for new sessions")
     ]
 
     private var ageMenu: some View {

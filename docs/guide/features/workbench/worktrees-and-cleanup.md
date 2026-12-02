@@ -148,7 +148,7 @@ action: nav:projects
 
 - **Something is "kept".** Its reason is next to it, often uncommitted changes, unpushed commits or a running process. Fix that and run cleanup again.
 - **A deleted session reads "Not fully cleaned: …".** Fix what it names, then **Clean Up Again**, or **Delete Anyway** to keep the files ([What a delete cleans up](#what-a-delete-cleans-up)).
-- **A deleted workbench says "Kept n worktree(s) with work in them".** They had work and stay on disk.
+- **A deleted workbench says "Kept n worktree(s) with work in them".** Work or a session keeps them.
 
 ## Related
 
