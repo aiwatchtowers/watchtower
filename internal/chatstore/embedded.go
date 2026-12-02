@@ -318,7 +318,7 @@ func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewe
 	if err != nil {
 		return TuneNewestReply{}, false, fmt.Errorf("looking up the newest reply of %d: %w", conv, err)
 	}
-	if contextType.String != tuneContextType {
+	if contextType.String != TuneContextType {
 		return TuneNewestReply{}, false, nil
 	}
 	return newest, true, nil
