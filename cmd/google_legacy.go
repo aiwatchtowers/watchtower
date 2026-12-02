@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 
 	"watchtower/internal/calendar"
 	"watchtower/internal/config"
@@ -152,7 +153,7 @@ func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, ac
 	if accountStore.Exists() {
 		return nil
 	}
-	held, err := googlePurgeHolds(database, id)
+	held, err := googlePurgeHolds(ctx, database, id)
 	if err != nil {
 		return fmt.Errorf("migrating the legacy google token: %w", err)
 	}
@@ -179,27 +180,21 @@ func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, ac
 	return nil
 }
 
-// googlePurgeHolds reports whether the purge holds Google account id, as the
-// daemon's purgeHold does: purged, a purge running, or a verify failure
-// holding it (purge.VerifyHeld, whatever the purge switch).
-func googlePurgeHolds(database *db.DB, id int64) (bool, error) {
-	acct, err := database.GetGoogleAccount(id)
+// googlePurgeHolds reports whether the purge holds Google account id: status
+// purged, a purge running, or a verify failure holding it (purge.Holds over
+// one db.PurgeSnapshot, so a purge finishing between two reads is never
+// missed); a row gone meanwhile is an error, nothing moves. It differs from
+// the daemon's refreshPurgeHold in one way: the verify hold
+// (purge.VerifyHeld) counts whatever the purge switch says — the daemon
+// applies it only with the purge on — because a token moved onto a held
+// account would outlive the hold's reason.
+func googlePurgeHolds(ctx context.Context, database *db.DB, id int64) (bool, error) {
+	accounts, ledger, err := database.PurgeSnapshot(ctx)
 	if err != nil {
 		return false, err
 	}
-	if acct.Status == "purged" {
-		return true, nil
+	if !slices.ContainsFunc(accounts, func(a db.PurgeAccount) bool { return a.Source == "google" && a.ID == id }) {
+		return false, fmt.Errorf("google account %d: %w", id, errGoogleAccountGone)
 	}
-	if running, err := database.AccountPurgeRunning("google", id); err != nil || running {
-		return running, err
-	}
-	accounts, err := database.ListPurgeAccounts()
-	if err != nil {
-		return false, err
-	}
-	ledger, err := database.ListAccountPurges(false)
-	if err != nil {
-		return false, err
-	}
-	return purge.VerifyHeld(accounts, ledger)("google", id), nil
+	return purge.Holds(accounts, ledger, true)("google", id), nil
 }

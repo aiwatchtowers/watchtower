@@ -129,3 +129,63 @@ func TestPurgeRun_StopWhileWaitingForTokenLockPauses(t *testing.T) {
 		t.Fatalf("the token file is still there: %v", err)
 	}
 }
+
+// C7 (#2559 review): whether access returned is read once the purge holds
+// the account's token lock. A Re-login that lands while the purge waits for
+// the lock (afterTokenLock stands in for that wait) keeps the sign-in files
+// and the account — for every source.
+func TestPurgeRun_AccessWhileWaitingForTokenLockKeepsFiles(t *testing.T) {
+	cases := []struct {
+		source string
+		seed   string
+		files  []string
+	}{
+		{"slack", `INSERT INTO slack_accounts (id, team_id, status) VALUES (1, 'T1', 'revoked')`,
+			[]string{"slack_token_1.json"}},
+		{"google", `INSERT INTO google_accounts (id, email, status, gmail_enabled, calendar_enabled) VALUES (1, 'a@example.com', 'revoked', 1, 1)`,
+			[]string{"google_token_1.json", "google_credentials_1.json"}},
+		{"jira", `INSERT INTO jira_accounts (id, cloud_id, status) VALUES (1, 'c1', 'revoked')`,
+			[]string{"jira_token_1.json", "jira_client_1.json"}},
+		{"linear", `INSERT INTO linear_accounts (id, org_id, status) VALUES (1, 'o1', 'revoked')`,
+			[]string{"linear_token_1.json", "linear_client_1.json"}},
+	}
+	for _, c := range cases {
+		t.Run(c.source, func(t *testing.T) {
+			d := openPurgeDB(t)
+			execAll(t, d, c.seed)
+			dir := t.TempDir()
+			for _, name := range c.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := scheduledRow(t, d, c.source, 1)
+			execAll(t, d, `UPDATE account_purges SET state = 'running', started_at = '2026-01-01T00:00:00Z'`)
+			p.State = "running"
+			afterTokenLock = func() {
+				if err := d.MarkAccountAccessOK(c.source, 1); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { afterTokenLock = func() {} })
+
+			done, err := Run(context.Background(), d, dir, p, setting(true), time.Minute)
+			if err != nil || !done {
+				t.Fatalf("Run = %v, %v", done, err)
+			}
+			for _, name := range c.files {
+				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+					t.Errorf("%s must stay: %v", name, err)
+				}
+			}
+			var status string
+			if err := d.QueryRow(`SELECT status FROM ` + c.source + `_accounts WHERE id = 1`).Scan(&status); err != nil || status == "purged" {
+				t.Fatalf("status = %q, %v; want the account kept", status, err)
+			}
+			all, err := d.ListAccountPurges(false)
+			if err != nil || len(all) != 1 || all[0].State != "done" || all[0].Error == "" {
+				t.Fatalf("ledger: %+v %v; want done with the access note", all, err)
+			}
+		})
+	}
+}

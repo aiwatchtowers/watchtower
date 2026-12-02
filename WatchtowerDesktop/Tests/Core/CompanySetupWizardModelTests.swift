@@ -944,7 +944,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
     /// A code-less Google refusal is Watchtower's own (the account was removed
     /// during the sign-in): its message shows, never "Google does not accept
     /// this client".
-    func testGoogleCodelessRefusalShowsItsMessage() async {
+    func testGoogleAccountGoneRefusalShowsItsMessage() async {
         let (model, cli) = make()
         await model.open()
         model.toggle(.google)
@@ -955,9 +955,25 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertTrue(model.dropGoogleClient(Data(json.utf8), fileName: "client_secret_1234-abcd.json"))
         model.publishName = "Acme"
         let message = "google account 3: the account was removed during the sign-in; add it again"
-        cli.on(["company", "check", "google"], [#"{"result":"rejected","message":"\#(message)"}"#])
+        cli.on(["company", "check", "google"], [#"{"result":"rejected","code":"account_gone","message":"\#(message)"}"#])
         await model.next()
         XCTAssertEqual(model.checkLine(.google), "The sign-in was not saved to your account: \(message).")
+    }
+
+    func testGoogleCodelessRefusalIsTheClientVerdict() async {
+        let (model, cli) = make()
+        await model.open()
+        model.toggle(.google)
+        await model.next()
+        await model.next() // Create new
+        let json = #"{"installed":{"client_id":"1234-abcd.apps.googleusercontent.com","client_secret":"sample-secret","#
+            + #""project_id":"acme-watchtower"}}"#
+        XCTAssertTrue(model.dropGoogleClient(Data(json.utf8), fileName: "client_secret_1234-abcd.json"))
+        model.publishName = "Acme"
+        cli.on(["company", "check", "google"], [#"{"result":"rejected","message":"invalid_client"}"#])
+        await model.next()
+        XCTAssertEqual(model.checkLine(.google),
+                       "Google does not accept this client: invalid_client. Download the JSON again from Credentials.")
     }
 
     func testCheckNeedsACompanyName() async {
