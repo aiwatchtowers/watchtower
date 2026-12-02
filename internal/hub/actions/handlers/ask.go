@@ -181,10 +181,14 @@ func vouch(s sessionstate.State, row sessionstate.Row, fresh bool) CheckAnswer {
 }
 
 // DeliverHeld tries every held answer again (askanswer.Answerer.DeliverHeld,
-// after a read of the session states), then the held phone lines (PROJ-16).
+// after a read of the session states), then the held phone lines (PROJ-16),
+// then the running actions' late echoes due again.
 func (h *Handlers) DeliverHeld(ctx context.Context) {
 	h.d.Answerer.DeliverHeld(ctx)
 	h.deliverHeldLines(ctx)
+	// Late echoes of running actions that failed while this hub stayed
+	// attached, once their backoff ended (#2572 F1).
+	h.d.Running.RetryDone()
 }
 
 // rememberDelivery keeps the delivery of a stored answer for a re-run of the

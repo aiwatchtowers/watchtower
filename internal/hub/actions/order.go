@@ -348,7 +348,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 		// record in flight finish and commit, the next one waits, and the
 		// hub's stop stays bounded (the Go behaviour; ask #969 Q4 kept it).
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HandlerTimeout)
-		out = normalize(reg.handler(hctx, Request{Device: b.id, Hub: p.cfg.Keys.HubID(), RecordName: plain, Action: a, ReceivedAt: now}))
+		out = normalize(reg.handler(hctx, Request{Device: b.id, Hub: p.cfg.Keys.HubID(), RecordName: plain, Action: a, ReceivedAt: now, LinkedAt: b.linkedAt}))
 		cancel()
 	}
 	if _, err := out.result(); err != nil {

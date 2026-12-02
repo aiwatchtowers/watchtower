@@ -148,6 +148,14 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
 - `00018_latency_steps` (live link R7, #1992) — `latency_samples` rebuilt in one transaction: `step` gains
   `event_read` and `nudge_saved`, and a `kind` column (`TEXT NOT NULL DEFAULT ''`, the action's kind name such as
   `board_target_create`; '' for `event_read` and for older rows) — still no id and no content.
+- `00019_late_echoes` (#2573) — `late_echoes(id AUTOINCREMENT, record_name, linked_at, echo)`: a held phone line's
+  later echo, owed in the transaction that removes its `held_session_lines` row (or stores its new reason) and removed
+  once the processor decided it (or refused it for good, `ErrNotDecided`; `ErrNoMailbox` keeps it). One per record
+  and link (a newer echo replaces it); written only between `StartRunning` and `StopRunning`, a failed write retried
+  on `DeliverHeld` passes after a 1 s–5 min backoff. `echo` is a `SealLocal` blob of the action's identity and outcome.
+- `00020_running_actions` (#2572) — `running_actions(record_name, linked_at, device_id, action_id, kind, entity_id,
+  action_seq, created_at)`, primary key (record name, link): a phone action running past its handler's deadline,
+  its identity only (no params, no result), until its late echo is written.
 
 New columns hold ids, counters, timestamps and error classes only; envelopes stay sealed. The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift
@@ -1062,3 +1070,42 @@ report milestones of `session_timeline` — still follow the state change's `sig
   (`SessionStateChanged`) and the loop (`takeDue`/`restore`/`requestNow`) under the runner's or the cadence's mutex;
   `restore` ORs a cut run's flags back and skips a run a later pass stamped, so a request that lands during a pass is
   never lost. The wake tokens are lock-free one-slot channels.
+
+## Work past a handler's deadline (2026-12-02, #2572)
+
+- **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through
+  `withLateOutcome`: when their work outlasts the handlers' 30 s `DefaultTimeout` (a start placing a worktree and
+  waiting for its launch check, a write waiting on the database lock) the phone is answered `held` with no reason
+  (the Kit leaves the row as it was: a start stays on "Mac picked it up"), the work runs on, and its own outcome —
+  `applied` with `session_id`, or failed with its message — goes through `Processor.LateEcho` into the same record,
+  replacing the ledger's stored `held`. A late `applied` nudges the kind's `NudgeTable` slices first, as a pass does.
+  Before, the deadline answered `outcome_unknown` while the start went on, and the phone's Try again started a
+  second session.
+- **Kept until echoed.** From the deadline until that late echo is written the action is kept in sidecar
+  `running_actions` (00020: identity columns under the phone's link, never params). `Request.LinkedAt` carries the
+  link: `LateEcho` refuses (`ErrNotDecided`) an action of an earlier link, so after a re-link old work never settles
+  the new link's action of the same record name.
+- **Hub restarts.** `handlers.Running` (one per supervisor, so per process) holds the actions not yet decided in
+  this process (`live`: from the deadline until the late echo was written or kept) and the outcomes that ended while
+  no hub was attached (`done`); an action moves between them under one lock, so a new hub never takes live work for a
+  dead process's. The runtime attaches the hub with `StartRunning` once its write gate is set (`applyGate`), before
+  its passes run, and settles every kept row there, in the background (each write may take up to
+  `LateEchoWriteTimeout`; a paused hub queues it and writes nothing): live work goes on and echoes through the new hub
+  when it ends, an outcome that ended while detached is echoed as it was, and anything else — work of a process that
+  stopped — is echoed `outcome_unknown` ("Your tower restarted while applying this — check it there", params `{}`:
+  the Kit decodes params as an object). The rows are read before the kept outcomes are taken, so a failed read
+  loses none. `StopRunning`, in `wiring.close` after the passes stopped and before the processor goes, detaches both
+  late-echo writers (the running actions' and the held lines' `late_echoes`) and waits at most 2 s in all
+  (`stopRunningWait`, one deadline) for the echoes being written (each up to `LateEchoWriteTimeout`; a write past the
+  bound blocks no lock — it is counted, not locked — so the next hub's `StartRunning` never waits for it;
+  `stopHub` holds no `hubMu` there, but the supervisor's loop waits for the stop); a write still under way stays
+  live, so the next hub leaves it alone, and if it fails it is tried again through the hub attached since. A row
+  whose ledger never committed `held` (the hub stopped between the deadline and the apply's commit: the next pass
+  answers the begun action `outcome_unknown` itself) gets `ErrNotDecided` and is dropped silently. A late echo that
+  fails otherwise keeps its row; while the hub stays attached it is tried again by `Running.RetryDone` on the
+  `DeliverHeld` passes after a 1 s → 5 min backoff, else at the next `StartRunning`.
+- **Who wins.** One echo replaces a `held` ledger entry (`decideLate` under `Processor.mu`, and the ledger read again
+  inside the deciding write transaction, so a writer of a stopped hub that outlived the stop bound never overwrites a
+  final the next hub decided): the work's own echo or a later process's `outcome_unknown`, whichever comes first; the other gets
+  `ErrNotDecided`. A deadline answered without a late-echo writer, or whose row cannot be stored, stays
+  `outcome_unknown` as before.
