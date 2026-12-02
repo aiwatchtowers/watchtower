@@ -78,22 +78,45 @@ func TestEmbeddedTurn_TitleKeptWhenSet(t *testing.T) {
 	assert.Equal(t, "Mine", titleOf(t, d, conv))
 }
 
-// TestEmbeddedTurn_ErrorEndWritesNoTitle: only a complete reply titles the
-// chat; an error or a stopped reply leaves it untitled.
-func TestEmbeddedTurn_ErrorEndWritesNoTitle(t *testing.T) {
+// TestEmbeddedTurn_EveryEndTitlesAnEmptyChat: a composed turn titles an
+// untitled chat from its first owner line on every end — complete, error or
+// stopped (partial) — as the Mac's Tune panel titled after each turn, so a
+// first turn that failed still names the chat. Only an empty title is
+// written, and a failed or stopped end still does not count as activity
+// (updated_at, TestEmbeddedTurn_OnlyACompletedReplyTouchesTheConversation).
+func TestEmbeddedTurn_EveryEndTitlesAnEmptyChat(t *testing.T) {
 	d, s, _ := newStore(t)
-	conv := newEmbeddedConversation(t, d)
+	updatedAt := func(conv int64) float64 {
+		var at float64
+		require.NoError(t, d.QueryRow(`SELECT updated_at FROM chat_conversations WHERE id = ?`, conv).Scan(&at))
+		return at
+	}
 	text := "Make it quieter"
-	failed, err := s.BeginEmbedded(context.Background(), conv, &text, "t1", "")
+
+	failedConv := newEmbeddedConversation(t, d)
+	_, err := d.Exec(`UPDATE chat_conversations SET updated_at = 1 WHERE id = ?`, failedConv)
+	require.NoError(t, err)
+	failed, err := s.BeginEmbedded(context.Background(), failedConv, &text, "t1", "")
 	require.NoError(t, err)
 	failed.TitleIfEmpty = true
 	require.NoError(t, failed.Apply(chat.Event{Type: chat.EventError, TurnID: "t1", Code: chat.CodeInternal, Message: "x"}))
-	assert.Empty(t, titleOf(t, d, conv))
-	stopped, err := s.BeginEmbedded(context.Background(), conv, nil, "t2", "")
+	assert.Equal(t, "Make it quieter", titleOf(t, d, failedConv), "an error end titles the chat")
+	assert.InDelta(t, 1, updatedAt(failedConv), 0, "a failed reply is still not activity")
+
+	stoppedConv := newEmbeddedConversation(t, d)
+	stopped, err := s.BeginEmbedded(context.Background(), stoppedConv, &text, "t1", "")
 	require.NoError(t, err)
 	stopped.TitleIfEmpty = true
 	require.NoError(t, stopped.Finalize(StatusPartial, nil))
-	assert.Empty(t, titleOf(t, d, conv))
+	assert.Equal(t, "Make it quieter", titleOf(t, d, stoppedConv), "a stopped end titles the chat")
+
+	// A hidden turn on a chat with no owner row titles nothing.
+	hiddenConv := newEmbeddedConversation(t, d)
+	hidden, err := s.BeginEmbedded(context.Background(), hiddenConv, nil, "t1", "")
+	require.NoError(t, err)
+	hidden.TitleIfEmpty = true
+	require.NoError(t, hidden.Finalize(StatusPartial, nil))
+	assert.Empty(t, titleOf(t, d, hiddenConv))
 }
 
 // TestEmbeddedTurnExists: a row with the turn id in the conversation, the
@@ -186,4 +209,42 @@ func TestChatDelete_LockRemovalFailureLogsNoPath(t *testing.T) {
 	assert.Contains(t, out, "chat 3 deleted, its turn lock file was not removed (other)")
 	assert.NotContains(t, out, filepath.Dir(file), "no workspace path")
 	assert.NotContains(t, out, "chat_turns")
+}
+
+// TestNewestTuneReply_BothOrders: the newest reply by the chat's own order
+// (created_at, then id) and by id, from one read, even when ids and times
+// disagree; a Tune chat with no reply is found with zeros, a gone or
+// non-Tune chat is not found.
+func TestNewestTuneReply_BothOrders(t *testing.T) {
+	d, _, _ := newStore(t)
+	tuneChat := func() int64 {
+		var id int64
+		require.NoError(t, d.QueryRow(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+			VALUES ('', 'inbox_tuning', '3', 1, 1) RETURNING id`).Scan(&id))
+		return id
+	}
+	conv := tuneChat()
+	var later, earlier int64
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'assistant', 'later', 'complete', 20, 'a') RETURNING id`, conv).Scan(&later))
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'assistant', 'earlier', 'complete', 10, 'b') RETURNING id`, conv).Scan(&earlier))
+	require.Greater(t, earlier, later, "the ids disagree with the times")
+	got, found, err := NewestTuneReply(context.Background(), d, conv)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, TuneNewestReply{ByOrder: later, MaxID: earlier}, got)
+
+	empty := tuneChat()
+	got, found, err = NewestTuneReply(context.Background(), d, empty)
+	require.NoError(t, err)
+	assert.True(t, found, "a Tune chat with no reply exists")
+	assert.Zero(t, got)
+
+	_, found, err = NewestTuneReply(context.Background(), d, 9999)
+	require.NoError(t, err)
+	assert.False(t, found, "a gone chat is missing, not empty")
+	_, found, err = NewestTuneReply(context.Background(), d, newEmbeddedConversation(t, d))
+	require.NoError(t, err)
+	assert.False(t, found, "another surface's chat is not a Tune chat")
 }

@@ -43,11 +43,22 @@ package struct ChatQueryPersist: Equatable, Sendable {
     package let conversationID: Int64
     package let turnID: String
     package let ownerText: String?
+    /// `--compose <surface>`: the CLI builds the turn's prompts
+    /// (`ChatSurfaceSpec.compose`); nil for every other surface.
+    package let compose: String?
+    /// `--expect-reply <id>` (with `compose`): the reply a Retry reruns; the
+    /// CLI refuses the turn (reason `stale_retry`, nothing written) when a
+    /// newer reply is in the conversation once it holds the turn lock.
+    package let expectReply: Int64?
 
-    package init(conversationID: Int64, turnID: String, ownerText: String?) {
+    package init(
+        conversationID: Int64, turnID: String, ownerText: String?, compose: String? = nil, expectReply: Int64? = nil
+    ) {
         self.conversationID = conversationID
         self.turnID = turnID
         self.ownerText = ownerText
+        self.compose = compose
+        self.expectReply = expectReply
     }
 }
 

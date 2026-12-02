@@ -318,8 +318,16 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
 
     /// `--persist`: the process saves the turn under its conversation and
     /// turn id (the owner text travels on stdin, never argv — CHAT-04).
+    /// `compose` adds `--compose <surface>`: the CLI builds the system
+    /// prompt and the turn's blocks itself, and refuses a system prompt on
+    /// stdin (`cmd/ai_query_compose.go`).
     package static func persistArgs(_ persist: ChatQueryPersist) -> [String] {
-        ["--persist", "--conversation", String(persist.conversationID), "--turn", persist.turnID]
+        var args = ["--persist", "--conversation", String(persist.conversationID), "--turn", persist.turnID]
+        if let compose = persist.compose, !compose.isEmpty {
+            args += ["--compose", compose]
+            if let expectReply = persist.expectReply { args += ["--expect-reply", String(expectReply)] }
+        }
+        return args
     }
 
     /// The `--prompt-stdin` query object (`cmd/ai.go` `stdinQuery`).

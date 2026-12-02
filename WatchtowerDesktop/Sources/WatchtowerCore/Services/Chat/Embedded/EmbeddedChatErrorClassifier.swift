@@ -19,7 +19,34 @@ package enum EmbeddedChatErrorClassifier {
         }
     }
 
+    /// What a send refused by the Tune chat's turn lock says (reason
+    /// `conversation_busy` on code `internal`: another device's turn holds
+    /// the conversation); the owner's text goes back to the composer.
+    package static let busySentence = "A reply is already running in this chat. Wait for it or stop it."
+    package static let busyReason = "conversation_busy"
+
+    /// A composed Retry refused because a newer reply is in the
+    /// conversation (`--expect-reply`, checked under the turn lock): reason
+    /// `stale_retry` on code `internal`. Nothing was written.
+    package static let staleRetryReason = "stale_retry"
+    package static let staleRetrySentence = "A newer reply is in this chat, so this Retry no longer applies."
+
+    package static func isStaleRetry(_ error: Error) -> Bool {
+        guard let failure = error as? ChatSessionError else { return false }
+        return failure.code == .internalError && failure.reason == staleRetryReason
+    }
+
+    /// A refusal because another turn holds the conversation: reason
+    /// `conversation_busy` on code `internal` (no v2 code of its own).
+    package static func isBusy(_ error: Error) -> Bool {
+        guard let failure = error as? ChatSessionError else { return false }
+        return failure.code == .internalError && failure.reason == busyReason
+    }
+
     package static func classify(_ error: Error) -> Failure {
+        if isBusy(error) {
+            return Failure(code: .internalError, message: busySentence, retryable: true)
+        }
         if let failure = error as? ChatSessionError {
             var code = ChatErrorCode(rawValue: failure.persistenceCode) ?? failure.code
             // `ai query --events v2` reports a refusal before the run (config,

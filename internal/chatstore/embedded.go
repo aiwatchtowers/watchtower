@@ -26,9 +26,11 @@ type EmbeddedTurn struct {
 	OwnerID   int64 // 0 = a hidden prompt wrote no owner row
 	MessageID int64 // the reply's row
 	turnID    string
-	// TitleIfEmpty (a composed Tune turn, `ai query --compose`): a complete
-	// end also titles an untitled conversation from its first owner line,
-	// in the same transaction (TuningChatSurface.setTitleIfEmpty's rule).
+	// TitleIfEmpty (a composed Tune turn, `ai query --compose`): every end
+	// — complete, error or stopped — also titles an untitled conversation
+	// from its first owner line, in the same transaction
+	// (TuningChatSurface.setTitleIfEmpty's rule; the Mac panel titled after
+	// every turn).
 	TitleIfEmpty bool
 
 	text      strings.Builder
@@ -157,7 +159,8 @@ func (et *EmbeddedTurn) saveActual(provider, model string) error {
 
 // Finalize is the engine's persistFinal: the usage (saveEmbeddedUsage), then
 // the text, status and error (finalizeEmbedded), and a complete reply
-// touches the conversation — one transaction. A second call is a no-op.
+// touches the conversation; a composed turn's title-if-empty on any end —
+// one transaction. A second call is a no-op.
 func (et *EmbeddedTurn) Finalize(status string, f *Failure) error {
 	if et.done {
 		return nil
@@ -182,11 +185,10 @@ func (et *EmbeddedTurn) Finalize(status string, f *Failure) error {
 		if err := requireRow(res, err); err != nil {
 			return err
 		}
-		if status != StatusComplete {
-			return nil
-		}
-		if _, err := tx.Exec(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`, now, et.conv); err != nil {
-			return err
+		if status == StatusComplete {
+			if _, err := tx.Exec(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`, now, et.conv); err != nil {
+				return err
+			}
 		}
 		if et.TitleIfEmpty {
 			return setTitleIfEmptyTx(tx, et.conv)
@@ -286,4 +288,38 @@ func TurnLockPathFor(dbFile string, conv int64) (string, error) {
 		return "", fmt.Errorf("resolving the database file: %w", err)
 	}
 	return TurnLockPath(filepath.Dir(resolved), conv), nil
+}
+
+// TuneNewestReply is an Inbox Tune chat's newest reply, two ways: the last
+// in the chat's own order (created_at, then id — the order the Mac reads
+// an embedded chat's rows in, ChatMessageQueries.fetchByConversation) and
+// the highest id (the last written). 0 = no reply.
+type TuneNewestReply struct {
+	ByOrder int64
+	MaxID   int64
+}
+
+// NewestTuneReply reads conversation conv's newest reply for a composed
+// Retry's --expect-reply check, under the turn lock, in one statement: the
+// chat's existence and its replies come from one snapshot, so a delete
+// cannot fall between them. found is false when the conversation is gone or
+// is not an Inbox Tune chat; a Tune chat with no reply is found with zeros.
+// It reads ids only.
+func NewestTuneReply(ctx context.Context, d *db.DB, conv int64) (newest TuneNewestReply, found bool, err error) {
+	var contextType sql.NullString
+	err = d.QueryRowContext(ctx, `SELECT c.context_type,
+		COALESCE((SELECT m.id FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'
+			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 0),
+		COALESCE((SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id = c.id AND m.role = 'assistant'), 0)
+		FROM chat_conversations c WHERE c.id = ?`, conv).Scan(&contextType, &newest.ByOrder, &newest.MaxID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TuneNewestReply{}, false, nil
+	}
+	if err != nil {
+		return TuneNewestReply{}, false, fmt.Errorf("looking up the newest reply of %d: %w", conv, err)
+	}
+	if contextType.String != tuneContextType {
+		return TuneNewestReply{}, false, nil
+	}
+	return newest, true, nil
 }
