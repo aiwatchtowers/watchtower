@@ -269,11 +269,13 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           version: "v2.11.4"
-          # The Mac's cores are shared with the other jobs and the owner's
-          # own work: a slow lint there is not a broken one. The Mac's general
-          # runners share the ci user's lint lock, so a second lint there
-          # would fail at once ("parallel golangci-lint is running").
-          args: --timeout=${{ runner.environment == 'self-hosted' && '10m --allow-parallel-runners' || '5m' }}
+          # 10m on both: the Mac's cores are shared with the other jobs and
+          # the owner's own work, and a hosted runner's full lint takes
+          # 4.5–6 min (5m timed out with 0 issues, #2584) — a slow lint is
+          # not a broken one. The Mac's general runners share the ci user's
+          # lint lock, so a second lint there would fail at once ("parallel
+          # golangci-lint is running").
+          args: --timeout=10m${{ runner.environment == 'self-hosted' && ' --allow-parallel-runners' || '' }}
           # The Mac keeps golangci-lint's own cache in the ci user's home.
           skip-cache: ${{ runner.environment == 'self-hosted' }}
 
