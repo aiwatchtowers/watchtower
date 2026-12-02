@@ -70,7 +70,7 @@ action: nav:chat
 <!-- learn
 id: knowledge-confluence-spaces
 title: Add Confluence to search
-text: Pick Confluence spaces under **Connections → Jira** and the assistant reads their pages too.
+text: Pick Confluence spaces in **Connections → Jira → Accounts** and the assistant reads their pages too.
 area: assistant
 level: next
 kind: feature
