@@ -137,7 +137,7 @@ func seedRefetchAccount(t *testing.T, database *db.DB, keys map[string]int64) {
 }
 
 // markRefetchPending gives projectKey a synced state row with its field
-// refetch pending, as 00213 leaves a row that existed before it.
+// refetch pending, as 00214 leaves a row that existed before it.
 func markRefetchPending(t *testing.T, database *db.DB, projectKey string) {
 	t.Helper()
 	require.NoError(t, database.UpdateJiraSyncState(1, projectKey, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339), 1))

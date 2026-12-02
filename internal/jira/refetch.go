@@ -21,7 +21,7 @@ const refetchPagesPerPass = 20
 // refetchPageSize is the refetch's search page size.
 const refetchPageSize = 100
 
-// refetchFields runs the one-time field refetch (migration 00213,
+// refetchFields runs the one-time field refetch (migration 00214,
 // docs/features/jira-custom-fields.md): rows stored before the sync kept every
 // custom field hold only the board-mapped roles, so each pending project of a
 // selected board is walked `project = X AND id > <cursor> ORDER BY id ASC`,

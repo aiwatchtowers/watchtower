@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestJiraFieldRefetch_MigrationMarksExistingRowsOnly: 00213 marks the
+// TestJiraFieldRefetch_MigrationMarksExistingRowsOnly: 00214 marks the
 // jira_sync_state rows that exist when it runs as pending, cursor 0; a
 // project row written after it (its first sync already stores every field)
 // is not pending.
@@ -18,12 +18,12 @@ func TestJiraFieldRefetch_MigrationMarksExistingRowsOnly(t *testing.T) {
 	require.NoError(t, err)
 	defer raw.Close()
 	raw.SetMaxOpenConns(1)
-	require.NoError(t, gooseUpTo(raw, "migrations", 212))
+	require.NoError(t, gooseUpTo(raw, "migrations", 213))
 	_, err = raw.Exec(`INSERT INTO jira_accounts (id, cloud_id, site_url, site_name) VALUES (1, 'c', 'https://acme.example.com', 'acme')`)
 	require.NoError(t, err)
 	_, err = raw.Exec(`INSERT INTO jira_sync_state (account_id, project_key, last_synced_at) VALUES (1, 'OLD', '2026-01-01T00:00:00Z')`)
 	require.NoError(t, err)
-	require.NoError(t, gooseUpTo(raw, "migrations", 213))
+	require.NoError(t, gooseUpTo(raw, "migrations", 214))
 
 	var pending, after int64
 	require.NoError(t, raw.QueryRow(`SELECT fields_refetch_pending, fields_refetch_after_id FROM jira_sync_state

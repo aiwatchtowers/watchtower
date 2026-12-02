@@ -788,7 +788,7 @@ type JiraSyncState struct {
 	LastError    string
 	LastErrorAt  string
 	// FieldsRefetchAfterID is the one-time field refetch's cursor: the last
-	// Jira issue id whose custom fields were rewritten (00213).
+	// Jira issue id whose custom fields were rewritten (00214).
 	FieldsRefetchAfterID int64
 	// FieldsRefetchPending is true until the refetch walked the project.
 	FieldsRefetchPending bool

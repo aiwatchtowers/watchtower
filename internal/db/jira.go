@@ -626,7 +626,7 @@ func (db *DB) RecordJiraSyncError(accountID int64, projectKey, lastError, lastEr
 }
 
 // JiraFieldRefetchPending lists, by project key, the account's projects the
-// one-time field refetch (00213) has not finished, with their cursors. Only
+// one-time field refetch (00214) has not finished, with their cursors. Only
 // projects of the account's selected boards are listed: a deselected board's
 // project stays pending and is walked again once the board is selected.
 func (db *DB) JiraFieldRefetchPending(accountID int64) ([]JiraFieldRefetch, error) {

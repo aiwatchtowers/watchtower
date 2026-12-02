@@ -202,7 +202,7 @@ extension ConnectionPage {
         switch service {
         case .jira: hasJiraSite ? [.accounts, .boards, .people, .sync] : [.accounts]
         case .slack: [.workspaces, .reactionCommands]
-        case .google, .email, .calendar, .linear, .quickConnections, .companySetup: []
+        case .google, .email, .calendar, .linear, .quickConnections, .companySetup, .companyInvite: []
         }
     }
 
