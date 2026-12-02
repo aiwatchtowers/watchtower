@@ -205,7 +205,16 @@ type HeartbeatCapabilities struct {
 	ChatActions string `json:"chat_actions,omitempty"`
 	Inbox       string `json:"inbox,omitempty"`
 	InboxReason string `json:"inbox_reason,omitempty"`
+	// InboxTune is the Inbox Tune chat over the relay (#2427, ask #1997):
+	// InboxTuneOn from a hub that serves the tune_* kinds while chat is on;
+	// absent otherwise and from an older hub, which answers the kinds as
+	// unknown.
+	InboxTune string `json:"inbox_tune,omitempty"`
 }
+
+// InboxTuneOn is the inbox_tune capability of a hub that serves the Tune
+// kinds.
+const InboxTuneOn = "on"
 
 // The inbox capability's values and its off reason.
 const (

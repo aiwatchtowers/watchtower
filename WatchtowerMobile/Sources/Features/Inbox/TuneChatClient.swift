@@ -1,0 +1,289 @@
+import ChatUI
+import ChatWire
+import Foundation
+import Observation
+import os
+import WatchtowerChatText
+import WatchtowerKit
+import WatchtowerSync
+
+/// The Tune sheet's `ChatClient` (inbox redesign spec, "Phone Tune over the hub"): `ChatUI`'s conversation and
+/// composer over the four Tune kinds. Each turn runs on the Mac as its own Tune panel runs it; the chat comes back as
+/// the `tune_feed` record.
+/// - new (`ensureConversation`): `tune_start` for the sheet's folder, `new` false (the newest Tune chat), one client
+///   key per sheet so a repeat answers the same chat;
+/// - send: `tune_turn`; a refusal (`conversation_busy`, `write_failed`, …) keeps the text in the composer with the
+///   hub's sentence; a lost echo goes again under the same client key (the hub answers it `already`);
+/// - stop: `tune_cancel`, only for this phone's own running turn (`TuneFeed.ownTurnID`);
+/// - the feed: the `tune_feed` record, asked for with `tune_feed_request open` and again every 60 s while shown;
+/// - every other operation answers `unsupported` without sending (no regenerate, edit, branches, pages, pickers,
+///   attachments, routing or row actions).
+/// A send is kept in `chat_outgoing` until its turn is applied (CHAT-01's phone half, as the main chat's): a kill
+/// gives the text back on the next launch, and a refusal after a relaunch comes back as the Tune chat's draft.
+@MainActor
+@Observable
+final class TuneChatClient: ChatClient {
+    static let repeatInterval: Duration = RelayChatClient.repeatInterval
+
+    let folderID: Int64
+    @ObservationIgnored private weak var center: ChatsCenter?
+    @ObservationIgnored private let actions: ChatSender
+    @ObservationIgnored private let sender: ChatSendCoordinator
+    @ObservationIgnored private let deviceID: String?
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    /// One key per sheet: a second `tune_start` (a send racing the sheet's own start) answers the same chat.
+    @ObservationIgnored private let startKey = UUID().uuidString
+    @ObservationIgnored private var current: ChatReachability = .offline(reason: "")
+    @ObservationIgnored private var host = TowerHost.mac
+    @ObservationIgnored private var reachabilityWatches: [UUID: AsyncStream<ChatReachability>.Continuation] = [:]
+    @ObservationIgnored private var feedWatches: [UUID: FeedWatch] = [:]
+    @ObservationIgnored private var ended: Set<UUID> = []
+    /// The newest `tune_feed_request` per conversation (its outbox id): refused `not_found`, the chat is gone.
+    @ObservationIgnored private var feedRequests: [Int64: String] = [:]
+    @ObservationIgnored private let repeats = FeedRepeats()
+    nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "TuneChatClient")
+
+    private struct FeedWatch {
+        let conversation: Int64
+        let continuation: AsyncStream<ChatFeedUpdate>.Continuation
+        var shown: ChatFeed?
+        var gone = false
+        /// The record held when the feed went: it never brings the feed back, only a newer one does.
+        var goneOn: ChatFeed?
+    }
+
+    init(center: ChatsCenter, folderID: Int64, deviceID: String?, sleep: @escaping @Sendable (Duration) async throws -> Void) {
+        self.center = center
+        self.folderID = folderID
+        self.deviceID = deviceID
+        self.sleep = sleep
+        actions = center.sender
+        sender = center.sending
+    }
+
+    /// The center's snapshot now (empty once the center is gone).
+    private var snapshot: ChatsSnapshot { center?.snapshot ?? ChatsSnapshot() }
+
+    /// The record of `conversation` the hub published last.
+    func tuneFeed(_ conversation: Int64) -> TuneFeed? { snapshot.tuneFeeds[conversation] }
+
+    static let stoppedKind = "tune_stopped"
+    static let stoppedLine = "Stopped"
+
+    /// The record as `ChatUI` reads it.
+    /// - The running turn is the conversation's lease: with its id only when it is this phone's own (so Stop shows
+    ///   only then), with none for the Mac's or another phone's turn.
+    /// - The embedded writer stores a reply `partial` from its first row to a Stop: the newest reply while the turn
+    ///   lock is held is live (`pending`, streaming); any other `partial` reply was stopped and says so (a part
+    ///   drawn from its fallback, "Stopped"), so it never reads as finished nor shows blank.
+    static func chatFeed(_ tune: TuneFeed, deviceID: String?) -> ChatFeed {
+        let feed = tune.feed
+        // Live only when it answers the newest owner message: in the window where the lock is held for a new turn
+        // whose rows are not written yet, the older reply is still the stopped one it was.
+        let newest = feed.messages.last
+        let live = tune.running && newest?.role == "assistant" ? newest?.id : nil
+        let messages = feed.messages.map { message -> ChatFeed.Message in
+            guard message.role == "assistant", message.status == ChatMessageStatus.partial else { return message }
+            if message.id == live { return restated(message, status: ChatMessageStatus.pending, parts: message.parts) }
+            let stopped = ChatPart(kind: stoppedKind, payload: nil, fallback: ChatPartFallback(text: stoppedLine))
+            return restated(message, status: message.status, parts: message.resolvedParts + [stopped])
+        }
+        let c = feed.conversation
+        let own = tune.ownTurnID(deviceID: deviceID)
+        let conversation = ChatFeed.Conversation(
+            id: c.id, title: c.title, project: c.project, routing: c.routing, actualProvider: c.actualProvider,
+            actualModel: c.actualModel, routingReason: c.routingReason, liveSlackSince: c.liveSlackSince,
+            lease: tune.running ? ChatFeed.Lease(owner: own == nil ? "desktop" : "hub", turnID: own ?? "") : nil
+        )
+        return ChatFeed(conversation: conversation, messages: messages, hasMore: false, artifacts: feed.artifacts, actions: feed.actions)
+    }
+
+    private static func restated(_ m: ChatFeed.Message, status: String, parts: [ChatPart]?) -> ChatFeed.Message {
+        ChatFeed.Message(
+            id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status, errorCode: m.errorCode,
+            errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: m.siblings, attachments: m.attachments,
+            steps: m.steps, parts: parts
+        )
+    }
+
+    // MARK: - Reachability
+
+    /// The Chats tab's gate, as the main chat's client reads it.
+    func setGate(_ gate: ChatsGateModel, host: TowerHost = .mac) {
+        self.host = host
+        let next = RelayChatClient.reachability(for: gate)
+        guard next != current else { return }
+        current = next
+        reachabilityWatches.values.forEach { $0.yield(next) }
+        guard next == .connected else { return }
+        Set(feedWatches.values.map(\.conversation)).forEach(requestFeed)
+    }
+
+    nonisolated var reachability: AsyncStream<ChatReachability> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ChatReachability.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in Task { @MainActor in self?.endReachability(id) } }
+        Task { @MainActor [weak self] in self?.startReachability(id, continuation) }
+        return stream
+    }
+
+    private func startReachability(_ id: UUID, _ continuation: AsyncStream<ChatReachability>.Continuation) {
+        guard ended.remove(id) == nil else { return }
+        reachabilityWatches[id] = continuation
+        continuation.yield(current)
+    }
+
+    private func endReachability(_ id: UUID) {
+        if reachabilityWatches.removeValue(forKey: id) == nil { ended.insert(id) }
+    }
+
+    private var isConnected: Bool { current == .connected }
+
+    // MARK: - The feed
+
+    nonisolated func feed(_ conversation: Int64) -> AsyncStream<ChatFeedUpdate> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ChatFeedUpdate.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in Task { @MainActor in self?.endFeed(id) } }
+        Task { @MainActor [weak self] in self?.startFeed(id, conversation, continuation) }
+        return stream
+    }
+
+    /// The Tune sheet has no list.
+    nonisolated func list() -> AsyncStream<ChatListUpdate> {
+        AsyncStream { $0.finish() }
+    }
+
+    private func startFeed(_ id: UUID, _ conversation: Int64, _ continuation: AsyncStream<ChatFeedUpdate>.Continuation) {
+        guard ended.remove(id) == nil else { return }
+        var watch = FeedWatch(conversation: conversation, continuation: continuation)
+        if let tune = tuneFeed(conversation) {
+            let first = Self.chatFeed(tune, deviceID: deviceID)
+            continuation.yield(.snapshot(first))
+            watch.shown = first
+        }
+        feedWatches[id] = watch
+        requestFeed(conversation)
+        repeats.start(conversation, every: Self.repeatInterval, sleep: sleep) { [weak self] in self?.requestFeed(conversation) }
+    }
+
+    /// The conversations whose feed is asked for again every 60 s (tests).
+    var repeating: Set<Int64> { repeats.running }
+
+    private func endFeed(_ id: UUID) {
+        guard let watch = feedWatches.removeValue(forKey: id) else {
+            ended.insert(id)
+            return
+        }
+        guard !feedWatches.values.contains(where: { $0.conversation == watch.conversation }) else { return }
+        repeats.stop(watch.conversation)
+    }
+
+    /// `tune_feed_request open`: the hub publishes the record while the sheet watches it. Nothing while the hub is away.
+    private func requestFeed(_ conversation: Int64) {
+        guard isConnected else { return }
+        Task {
+            do {
+                feedRequests[conversation] = try await actions(TuneFeedRequestParams(conversationID: conversation, purpose: .open))
+            } catch {
+                Self.logger.warning("tune feed request not queued: \(String(describing: type(of: error)), privacy: .public)")
+            }
+        }
+    }
+
+    /// The center's snapshot moved: each watched feed yields its record when it changed; a feed request refused
+    /// `not_found` (deleted, or no longer a Tune chat) ends its feed as gone.
+    func snapshotChanged() {
+        let snapshot = self.snapshot
+        let gone = Set(feedRequests.compactMap { conversation, action in
+            snapshot.failures[action]?.reason == .notFound ? conversation : nil
+        })
+        gone.forEach { feedRequests[$0] = nil }
+        for (id, var watch) in feedWatches {
+            if gone.contains(watch.conversation), !watch.gone {
+                // A chat the hub no longer has is not asked for again.
+                repeats.stop(watch.conversation)
+                watch.gone = true
+                watch.goneOn = snapshot.tuneFeeds[watch.conversation].map { Self.chatFeed($0, deviceID: deviceID) } ?? watch.shown
+                watch.shown = nil
+                watch.continuation.yield(.gone)
+            } else if let tune = snapshot.tuneFeeds[watch.conversation] {
+                let feed = Self.chatFeed(tune, deviceID: deviceID)
+                guard feed != watch.shown, !(watch.gone && feed == watch.goneOn) else { continue }
+                if watch.gone {
+                    let conversation = watch.conversation
+                    repeats.start(conversation, every: Self.repeatInterval, sleep: sleep) { [weak self] in self?.requestFeed(conversation) }
+                }
+                watch.gone = false
+                watch.shown = feed
+                watch.continuation.yield(.snapshot(feed))
+            }
+            feedWatches[id] = watch
+        }
+    }
+
+    // MARK: - Operations
+
+    func send(_ op: ChatOperation) async throws -> ChatEcho {
+        switch op {
+        case .new:
+            guard isConnected else { return offlineRefusal }
+            return await start()
+        case let .turn(request) where request.mode == .send:
+            guard isConnected else { return offlineRefusal }
+            return try await turn(request)
+        case let .cancel(conversationID, turnID):
+            guard tuneFeed(conversationID)?.ownTurnID(deviceID: deviceID) == turnID else { return unsupported }
+            guard isConnected else { return offlineRefusal }
+            return await answer(of: TuneCancelParams(conversationID: conversationID, turnID: turnID)) { _ in ChatEchoResult.none }
+        default:
+            return unsupported
+        }
+    }
+
+    private var unsupported: ChatEcho { .refused(code: "unsupported", message: ChatText.onlyOnTower(host)) }
+
+    private var offlineRefusal: ChatEcho {
+        if case let .offline(reason) = current, !reason.isEmpty { return .refused(code: "unreachable", message: reason) }
+        return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
+    }
+
+    /// `tune_start`: the newest Tune chat, or a new one in the sheet's folder.
+    private func start() async -> ChatEcho {
+        await answer(of: TuneStartParams(folderID: folderID, new: false, clientKey: startKey)) { result in
+            guard case let .integer(id)? = result?["conversation_id"] else { return nil }
+            return .conversation(id: id)
+        }
+    }
+
+    /// `tune_turn`, kept in `chat_outgoing` until applied. The applied answer carries no turn id for the model to
+    /// keep: Stop comes from the record alone (`chatFeed`), so a stale id never offers Stop on someone else's turn.
+    private func turn(_ request: ChatTurnRequest) async throws -> ChatEcho {
+        // One turn at a time: a fixed answer while a send of this chat is still on its way waits (the hold says so).
+        guard !sender.isSending(request.conversationID) else {
+            return .refused(code: "conversation_busy", message: ChatText.waitingForHub(host))
+        }
+        // A fixed answer (a card's) carries no draft: nothing of the kept draft is settled by it.
+        let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quoteDrafts) }
+        let send = ChatSendCoordinator.Request(
+            conversationID: request.conversationID, text: request.text, draft: draft, restoresDraft: false, tune: true
+        )
+        switch await sender.sendTurn(send, clientKey: request.clientKey) {
+        case .applied: return .applied(.none)
+        case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
+        case .lost: throw RelayAnswerLost()
+        }
+    }
+
+    private func answer<P: ActionParams>(of params: P, result: ([String: JSONValue]?) -> ChatEchoResult?) async -> ChatEcho {
+        switch await sender.request(params) {
+        case let .applied(values):
+            guard let read = result(values) else { return .refused(code: "internal", message: ChatSendCoordinator.couldNotSend) }
+            return .applied(read)
+        case let .failed(failure):
+            return RelayChatClient.refusal(failure.reason, failure.message)
+        case .lost:
+            return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
+        }
+    }
+}

@@ -77,6 +77,10 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     /// One past Morning brief day the phone opens from its History, `inbox_brief_day-<yyyy-MM-dd>` (the generated
     /// day `Card`, as `inbox_card`'s; the root brief card's first seven History dates).
     case inboxBriefDay = "inbox_brief_day"
+    /// One watched Inbox Tune chat, `tune_feed-<conversation id>` (inbox redesign spec, "Phone Tune over the hub"):
+    /// the chat's messages with their parts, whether a reply runs and whether it is this phone's, its proposals and
+    /// the last save notice. Written only while the phone watches it and holds the `chat` grant.
+    case tuneFeed = "tune_feed"
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"

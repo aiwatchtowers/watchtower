@@ -1,10 +1,7 @@
 import Foundation
 import GRDB
-import os
 import WatchtowerCore
 import WatchtowerInterface
-
-private let inboxTuningLog = Logger(subsystem: Constants.bundleID, category: "inbox-tuning-chat")
 
 /// The Inbox's Tune chat (Inbox redesign spec 2026-11-28 §4): an assistant
 /// that reads the Inbox (`inbox_overview`, `inbox_presses`, the recipes and
@@ -28,8 +25,6 @@ enum InboxTuningChatSurface {
     static let figureDays = 7
     /// The Go `inboxtune.ChatPurpose`: the Tune chat's own Usage line.
     static let purpose = "inbox_tune.chat"
-    /// The automatic title's length (`setTitleIfEmpty`).
-    static let titleLimit = 60
 
     /// AGENT-04 (the `AutomationEditorChatSurface.toolsAvailable` shape):
     /// tools only on a provider the catalog knows as a CLI child.
@@ -80,29 +75,6 @@ enum InboxTuningChatSurface {
             """, arguments: [contextType, recentLimit])
     }
 
-    /// The conversation's automatic title, once: the first owner message's
-    /// first `titleLimit` characters, written only while the title is empty.
-    /// `chat.set_title` has no "only if empty" form, so the read checks the
-    /// title first; a Tune chat has no owner rename, so the only other
-    /// writer is another fan-out writing the same line.
-    static func setTitleIfEmpty(dbPool: DatabasePool, writes: ChatWrites, conversationID: Int64) async throws {
-        guard let text = try await dbPool.read({ db -> String? in
-            let title = try String.fetchOne(db, sql: "SELECT title FROM chat_conversations WHERE id = ?",
-                                            arguments: [conversationID])
-            guard title?.isEmpty == true else { return nil }
-            return try String.fetchOne(db, sql: """
-                SELECT text FROM chat_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id LIMIT 1
-                """, arguments: [conversationID])
-        }) else { return }
-        let joined = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-        let line = joined.trimmingCharacters(in: .whitespaces)
-        let title = String(line.prefix(titleLimit)).trimmingCharacters(in: .whitespaces)
-        guard !title.isEmpty else { return }
-        let _: ChatDone = try await writes.perform(.chatSetTitle) {
-            ChatSetTitleRequest(requestID: $0, conversationID: conversationID, title: title)
-        }
-    }
-
     /// The empty state's figures: the Inbox cards written in the last
     /// `figureDays` (a card's last write, `written_at`, else `created_at`),
     /// how many of them were opened, and the automation that wrote the most.
@@ -133,16 +105,21 @@ enum InboxTuningChatSurface {
 
     // MARK: - Spec
 
-    /// The chat of one conversation. `outcomes` renders the decisions on its
-    /// proposals since the previous owner message (the automation editor's
-    /// shape), so the assistant does not propose again what the owner
-    /// already accepted or declined; `onWillSend` runs before each owner
-    /// turn is accepted (the controller decides the tool access again there).
+    /// The chat of one conversation. Go composes each turn
+    /// (`ai query --compose inbox_tuning`, spec 2026-11-28 "Where the prompt
+    /// lives"): the system prompt for the tool mode, the decisions on the
+    /// conversation's proposals since the previous owner message, the folder
+    /// block and the replay of the earlier turns, all read from the
+    /// database. So the spec sends no system prompt and no Swift replay, and
+    /// the turn's text is the owner's words (the retried message on Retry).
+    /// The child also remembers a `remember:` line, records its outcome and
+    /// titles an untitled conversation, in its own process. `onWillSend`
+    /// runs before each owner turn is accepted (the controller decides the
+    /// tool access again there).
     @MainActor static func spec(
         contextID: String,
         conversationID: Int64,
         tools: Bool,
-        outcomes: @escaping @MainActor (Date?) -> String? = { _ in nil },
         onWillSend: @escaping @MainActor () -> Void
     ) -> ChatSurfaceSpec {
         // Every turn, draft-only too, is an `inbox_tune.chat` call.
@@ -152,12 +129,9 @@ enum InboxTuningChatSurface {
             persistence: .database(conversationID: conversationID),
             toolAccess: tools ? .actions(surface: surface) : .draftOnly,
             ownerInstructions: true,
-            systemPrompt: { systemPrompt(tools: tools) },
-            turnPrompt: { input in
-                [outcomes(input.previousOwnerMessageAt), turnContext(contextID: contextID, tools: tools), input.text]
-                    .compactMap { $0 }
-                    .joined(separator: "\n\n")
-            },
+            systemPrompt: { "" },
+            historyInPrompt: false,
+            compose: contextType,
             willSend: { _ in
                 onWillSend()
                 return true
@@ -166,70 +140,6 @@ enum InboxTuningChatSurface {
             starterPrompts: [],
             runOptions: runOptions
         )
-    }
-
-    /// What happened to the conversation's proposals at or after `after`:
-    /// decided, applied or — unlike the shared block (`fetchDecidedAfter`,
-    /// pinned with Go's chatstore port) — dismissed, a failed route's only
-    /// end here. In `AgentToolsContract.actionsSinceLastTurnBlock`'s words,
-    /// a dismissed failure said as `dismissed`. Nil before the first owner
-    /// message, with none, or when the read fails (the turn goes on without
-    /// the block).
-    @MainActor static func outcomesBlock(dbPool: DatabasePool, conversationID: Int64, after: Date?) -> String? {
-        guard let after else { return nil }
-        let floor = AgentActionFeed.timestampString(after)
-        do {
-            let settled = try dbPool.read { db in
-                try AgentAction.fetchAll(db, sql: """
-                    SELECT * FROM agent_actions
-                    WHERE conversation_id = ? AND (decided_at >= ? OR applied_at >= ? OR dismissed_at >= ?)
-                    ORDER BY created_at ASC, id ASC
-                    """, arguments: [conversationID, floor, floor, floor])
-            }
-            return outcomesText(settled)
-        } catch {
-            inboxTuningLog.error(
-                "reading Tune outcomes of \(conversationID): \(error.localizedDescription, privacy: .private)")
-            return nil
-        }
-    }
-
-    /// The shared block (`AgentToolsContract.actionsSinceLastTurnBlock`)
-    /// with each dismissed failure said as `dismissed`.
-    static func outcomesText(_ rows: [AgentAction]) -> String? {
-        AgentToolsContract.actionsSinceLastTurnBlock(rows) { row in
-            row.status == "failed" && !row.dismissedAt.isEmpty ? "dismissed" : row.status
-        }
-    }
-
-    // MARK: - Prompt
-
-    /// The surface's own rules with tools. What the tool contract
-    /// (`AgentToolsContract.promptBlock(.inboxTuning)`) says — the tools, the
-    /// proposals the owner approves — is said there once, never here.
-    private static let toolsRules = """
-        You are Watchtower's Inbox tuning assistant. You help the owner tune their Inbox: which automations \
-        write cards, when they run, what they keep, how their cards look and which folder they go to.
-        Read the Inbox before you answer and quote its figures, never guesses. Keep each proposal to one change \
-        and say in one line what it does.
-        """
-
-    /// Without tools, neutral about why: the panel's line names the cause.
-    private static let noToolsRules = """
-        You are Watchtower's Inbox tuning assistant. Inbox tools are not available for this turn — say so in one \
-        line and answer from what the owner pastes. You cannot read the Inbox or propose a change.
-        """
-
-    static func systemPrompt(tools: Bool) -> String {
-        var parts = [tools ? toolsRules : noToolsRules]
-        if tools { parts.append(AgentToolsContract.promptBlock(surface: .inboxTuning)) }
-        parts.append(ChatQuestionsContract.promptBlock)
-        return parts.joined(separator: "\n\n")
-    }
-
-    /// The per-turn block: the folder the conversation started in.
-    static func turnContext(contextID: String, tools: Bool) -> String {
-        "=== INBOX ===\nOpen folder: \(contextID)" + (tools ? " (inbox_overview reads it as open_folder_id)" : "")
     }
 }
 
@@ -241,6 +151,8 @@ enum InboxTuningTexts {
     static let newButton = "New"
     static let closeHelp = "Close (Esc)"
     static let noTools = "Tuning tools need Claude or Codex — pick one in Settings → System → AI"
+    /// Under the newest reply while the phone's turn runs (the turn lock).
+    static let answeringFromIPhone = "Answering from your iPhone…"
     static let noToolsDetail = "Without them the chat can talk, but it cannot read the Inbox or propose a change."
     static let openSettings = "Open Settings"
     static let accept = "Accept"

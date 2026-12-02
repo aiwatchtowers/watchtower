@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"watchtower/internal/chat"
@@ -201,6 +202,9 @@ func newPart(kind string, payload any, text string, actions []FallbackAction) Pa
 // twins that act on them). Whether the CLI stored the line stays the
 // Desktop's own note.
 func ownerMarks(m FeedMessage, liveSince *int64) []Part {
+	if m.recorded {
+		return recordedRememberMark(m)
+	}
 	// LIVE-01: from the first Live Slack message on, `instructions remember`
 	// refuses the line and knowledge is never saved; no mark promises it.
 	if liveSince != nil && m.ID >= *liveSince {
@@ -524,4 +528,31 @@ func approvalID(p Part) int64 {
 	}
 	_ = json.Unmarshal(p.Payload, &v)
 	return v.ID
+}
+
+// The remember outcomes a composed Tune turn records
+// (instruction_chat_outcomes), with the line an older client shows.
+var rememberOutcomeTexts = map[string]string{
+	"added":           "Remembered for all chats: %s",
+	"already_present": "Already in your instructions",
+	"too_long":        "Instructions are full — " + strconv.Itoa(instructions.MaxRunes) + " characters",
+	"empty":           "Nothing to remember after “remember:”",
+	"not_owner_text":  "Couldn't remember this: only your own words can be remembered here",
+	"failed":          "Couldn't remember this: your Mac could not save it",
+}
+
+// recordedRememberMark is an owner message's remember mark from the outcome
+// its turn recorded (payload {rule, outcome}); none without a recorded
+// outcome or the prefix, so a client never shows "Remembering" for a line
+// the store refused.
+func recordedRememberMark(m FeedMessage) []Part {
+	rule, ok := instructions.ParseRemember(m.Text)
+	text, known := rememberOutcomeTexts[m.remember]
+	if !ok || !known {
+		return nil
+	}
+	if strings.Contains(text, "%s") {
+		text = fmt.Sprintf(text, rule)
+	}
+	return []Part{newPart(PartRememberMark, map[string]any{"rule": rule, "outcome": m.remember}, text, nil)}
 }

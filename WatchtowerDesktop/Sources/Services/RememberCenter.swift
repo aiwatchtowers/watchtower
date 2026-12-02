@@ -42,6 +42,8 @@ final class RememberCenter {
     /// reload its Instructions.
     private(set) var revision = 0
     private var marks: [Int64: RememberMark] = [:]
+    /// Composed additions already announced (`loadOutcomes`).
+    @ObservationIgnored private var announced: Set<Int64> = []
 
     @ObservationIgnored private let cli: any RememberCLI
     @ObservationIgnored var dbPool: DatabasePool?
@@ -113,6 +115,76 @@ final class RememberCenter {
             for (messageID, line) in lines { marks[messageID] = .remembered(lineID: line.id) }
         } catch {
             NSLog("RememberCenter: reading the remembered lines failed: %@", error.localizedDescription)
+        }
+    }
+
+    /// The marks of messages a composed turn remembered in its own process
+    /// (the Inbox Tune chat's `ai query --compose` child, the Mac's or the
+    /// phone's): read from what it recorded (`instruction_chat_outcomes`),
+    /// else from the ledger line for the message (a crash between the two
+    /// writes reads as added). An `added` outcome whose ledger line is gone
+    /// (forgotten since, in Settings or by another Undo) reads as no longer
+    /// there, with no Undo. A mark already known is kept (an Undo stays
+    /// undone); a message with neither row gets none.
+    ///
+    /// `announcing`: the messages new to the caller (a turn that just
+    /// started, or a panel's later look at a chat it showed before). Each of
+    /// them that reads as added bumps `revision` once, so an open Settings
+    /// reloads its Instructions; a read-back (an empty set) never does.
+    /// Which ids were announced is kept apart from the cached marks, so a
+    /// read-back by another panel never swallows a later notice.
+    func loadOutcomes(messageIDs: [Int64], announcing: Set<Int64>) {
+        let ids = messageIDs.filter { marks[$0] == nil }
+        defer { announce(announcing) }
+        guard !ids.isEmpty, let dbPool else { return }
+        do {
+            let (outcomes, lines) = try dbPool.read { db in
+                (try InstructionChatLineQueries.outcomes(db, ids: ids),
+                 try InstructionChatLineQueries.forMessages(db, ids: ids))
+            }
+            for id in ids {
+                let mark: RememberMark
+                if let outcome = outcomes[id] {
+                    mark = Self.mark(outcome, ledgerLine: lines[id]?.id)
+                } else if let line = lines[id] {
+                    mark = .remembered(lineID: line.id)
+                } else {
+                    continue
+                }
+                marks[id] = mark
+            }
+        } catch {
+            NSLog("RememberCenter: reading the remember outcomes failed: %@", error.localizedDescription)
+        }
+    }
+
+    /// Bumps `revision` once for the messages of `ids` that read as added
+    /// and were not announced before.
+    private func announce(_ ids: Set<Int64>) {
+        let added = ids.filter { id in
+            guard !announced.contains(id), case .remembered? = marks[id] else { return false }
+            return true
+        }
+        guard !added.isEmpty else { return }
+        announced.formUnion(added)
+        revision += 1
+    }
+
+    /// `failed`'s sentence: the composed turn could not store the line.
+    static let notSaved = "the line couldn't be saved"
+
+    /// A recorded outcome as the chat's mark; `ledgerLine` is the ledger's
+    /// line for the message now, nil once it was forgotten.
+    static func mark(_ outcome: InstructionChatOutcome, ledgerLine: Int64?) -> RememberMark {
+        switch outcome.outcome {
+        case "added":
+            guard let ledgerLine else { return .notFound }
+            return .remembered(lineID: ledgerLine)
+        case "already_present": return .alreadyPresent
+        case "too_long": return .full
+        case "empty": return .empty
+        case "not_owner_text": return .failed(notOwnerText)
+        default: return .failed(notSaved)
         }
     }
 

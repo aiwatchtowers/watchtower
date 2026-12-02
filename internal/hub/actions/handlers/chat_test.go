@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/tools"
+	"watchtower/internal/tower"
 )
 
 // fakeChatRunner is a real engine (every write but a turn's is the
@@ -61,7 +62,11 @@ func (f *fakeChatRunner) Cancel(conv int64, turnID string) (bool, error) {
 	return f.cancel, nil
 }
 
-type fakeChatRequests struct{ feeds, pages, searches []string }
+type fakeChatRequests struct{ feeds, pages, searches, tunes []string }
+
+func (f *fakeChatRequests) WatchTune(conv int64, purpose string, at time.Time) {
+	f.tunes = append(f.tunes, fmt.Sprintf("%d/%s/%d", conv, purpose, at.Unix()))
+}
 
 func (f *fakeChatRequests) WatchFeed(conv int64, purpose string, at time.Time) {
 	f.feeds = append(f.feeds, fmt.Sprintf("%d/%s/%d", conv, purpose, at.Unix()))
@@ -85,6 +90,7 @@ type chatEnv struct {
 	reason   string
 	reg      *tools.Registry
 	now      time.Time
+	tune     *fakeTuneRunner
 }
 
 // newChatEnv is an env whose handlers have chat on and the phone linked
@@ -128,11 +134,15 @@ func newChatEnv(t *testing.T, server bool) *chatEnv {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	c.tune = newFakeTuneRunner()
+	var towerCommands tower.Registry
+	chatstore.RegisterCommands(&towerCommands)
 	e.h = Register(e.disp, Deps{
 		DB: e.db, Store: st, Sessions: e.port, ServerHost: server, Clock: func() time.Time { return c.now },
+		Tower: tower.New(e.db, tower.Options{Registry: &towerCommands, Now: func() time.Time { return c.now }}),
 		Chat: &ChatDeps{
 			Available: func() (bool, string) { return c.on, c.reason },
-			Engine:    c.runner, Requests: c.requests, Tools: c.reg, FilesDir: c.files,
+			Engine:    c.runner, Requests: c.requests, Tools: c.reg, FilesDir: c.files, Tune: c.tune,
 		},
 	})
 	err = st.WithTx(context.Background(), func(tx *sql.Tx) error {

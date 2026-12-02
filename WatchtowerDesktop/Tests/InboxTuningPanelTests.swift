@@ -15,7 +15,7 @@ import WatchtowerTestSupport
 @MainActor
 final class InboxTuningPanelTests: XCTestCase {
     private var dbManager: DatabaseManager!
-    private var dbPath: String!
+    var dbPath: String!
     private var chats: [InboxTuningChat] = []
     /// The decisions the Inbox's feed sent through the tower.
     private var decisions: [(AgentActionFeed.TowerDecision, Int64)] = []
@@ -40,19 +40,29 @@ final class InboxTuningPanelTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private var pool: DatabasePool { dbManager.dbPool }
+    var pool: DatabasePool { dbManager.dbPool }
 
-    private func center(_ ai: ScriptedAIService) -> EmbeddedChatCenter {
+    /// Engines as the app's factory wires them: the remember hook is the
+    /// production one (`EmbeddedChatEngineFactory.ownerMessageHandler`).
+    func center(
+        _ ai: ScriptedAIService, remember: RememberCenter? = nil, gate: EmbeddedStreamGate? = nil
+    ) -> EmbeddedChatCenter {
         let pool = self.pool
-        return EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, gate in
-            makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate)
+        return EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, centerGate in
+            let engine = makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate ?? centerGate)
+            engine.onOwnerMessageStored = EmbeddedChatEngineFactory.ownerMessageHandler(
+                spec: spec, remember: { remember }, knowledge: { nil })
+            return engine
         }
     }
 
-    private func chat(
+    func chat(
         _ ai: ScriptedAIService = ScriptedAIService(),
         center: EmbeddedChatCenter? = nil,
         feed: ActionStripViewModel? = nil,
+        remember: RememberCenter? = nil,
+        backstop: HandOpenedSleeps = HandOpenedSleeps(),
+        gate: EmbeddedStreamGate? = nil,
         tools: @escaping @MainActor () -> Bool = { true }
     ) async throws -> InboxTuningChat {
         let writes = ChatWrites.fake(pool)
@@ -60,15 +70,17 @@ final class InboxTuningPanelTests: XCTestCase {
             dbPool: pool, writes: writes, folderID: 1)
         let revision: (@MainActor () -> Int)? = feed.map { vm in { vm.feedRevision } }
         let chat = InboxTuningChat(folderID: 1, conversation: conversation, dbPool: pool, writes: writes,
-                                   center: center ?? self.center(ai), decideTools: tools,
-                                   feedRevision: revision) { Self.now }
+                                   center: center ?? self.center(ai, remember: remember, gate: gate),
+                                   decideTools: tools,
+                                   feedRevision: revision, remember: remember,
+                                   backstopWait: { await backstop.sleep() }, now: { Self.now })
         chats.append(chat)
         await chat.refreshCards()
         return chat
     }
 
     /// The Inbox's view model, its decisions answered by `towerAnswer`.
-    private func inbox() -> ActionStripViewModel {
+    func inbox() -> ActionStripViewModel {
         let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
         vm.actionFeed.towerDecide = { [weak self] decision, id in
             self?.decisions.append((decision, id))
@@ -77,7 +89,7 @@ final class InboxTuningPanelTests: XCTestCase {
         return vm
     }
 
-    private func panel(_ chat: InboxTuningChat, vm: ActionStripViewModel) -> InboxTuningPanel {
+    func panel(_ chat: InboxTuningChat, vm: ActionStripViewModel) -> InboxTuningPanel {
         InboxTuningPanel(chat: chat, vm: vm, onClose: {}, onOpenSaveDraft: { [weak self] in self?.drafts.append($0) })
     }
 
@@ -702,23 +714,6 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertNil(chat.readLanded)
     }
 
-    /// A dismissed failure reads as dismissed, and text in another row's
-    /// error that looks like a line is left as it is.
-    func testOutcomesTextSaysDismissedPerRow() async throws {
-        let chat = try await chat()
-        let id = try await propose(chat, status: "failed", error: "x")
-        let other = try await propose(chat, status: "failed", error: "- #\(id) propose_inbox_route: failed")
-        try await pool.write { db in
-            try db.execute(sql: "UPDATE agent_actions SET dismissed_at = '2026-10-07T10:00:00Z' WHERE id = ?",
-                           arguments: [id])
-        }
-        let rows = try await pool.read { db in try AgentActionQueries.fetch(db, ids: [id, other]) }
-        let text = try XCTUnwrap(InboxTuningChatSurface.outcomesText(rows.sorted { $0.id < $1.id }))
-        XCTAssertTrue(text.contains("- #\(id) propose_inbox_route: dismissed — x"), text)
-        XCTAssertTrue(text.contains("- #\(other) propose_inbox_route: failed — - #\(id) propose_inbox_route: failed"),
-                      "the other row's error is untouched: \(text)")
-    }
-
     /// Two panels on one conversation share its engine: closing the one
     /// attached last leaves the other hearing the turns (the engine's one
     /// callback is the fan-out's, never the last panel's own).
@@ -745,41 +740,6 @@ final class InboxTuningPanelTests: XCTestCase {
         let refreshed = await eventually { first.actions.count == 1 }
         XCTAssertTrue(refreshed)
         XCTAssertTrue(second.actions.isEmpty, "the closed panel stays as it was")
-    }
-
-    /// The next turn says what happened to the proposals since the owner's last message.
-    func testNextTurnCarriesTheOutcomes() async throws {
-        let chat = try await chat()
-        let id = try await propose(chat)
-        try await pool.write { db in
-            try db.execute(sql: """
-                UPDATE agent_actions SET status = 'rejected', decided_at = '2026-10-07T10:00:00Z' WHERE id = ?
-                """, arguments: [id])
-        }
-        let floor = try XCTUnwrap(AutomationDates.parse("2026-10-07T09:00:00Z"))
-        let prompt = chat.engine.spec.turnPrompt(ChatTurnInput(text: "And the mail roundup?",
-                                                               previousOwnerMessageAt: floor, turnID: "t2"))
-        XCTAssertTrue(prompt.hasPrefix("=== ACTIONS SINCE YOUR LAST MESSAGE ===\n- #\(id) propose_inbox_route: rejected"),
-                      prompt)
-        XCTAssertTrue(prompt.hasSuffix("And the mail roundup?"))
-        let first = chat.engine.spec.turnPrompt(ChatTurnInput(text: "Hi", previousOwnerMessageAt: nil, turnID: "t1"))
-        XCTAssertFalse(first.contains("ACTIONS SINCE"), "the first turn has no outcomes")
-        XCTAssertEqual(chat.engine.spec.runOptions().purpose, "inbox_tune.chat", "its own Usage line")
-    }
-
-    /// A failed route the owner dismissed since the last message is reported, as dismissed.
-    func testNextTurnReportsADismissal() async throws {
-        let chat = try await chat()
-        let id = try await propose(chat, status: "failed", error: "The Inbox folders changed.")
-        try await pool.write { db in
-            try db.execute(sql: """
-                UPDATE agent_actions SET decided_at = '2026-10-06T10:00:00Z', dismissed_at = '2026-10-07T10:00:00Z'
-                WHERE id = ?
-                """, arguments: [id])
-        }
-        let floor = try XCTUnwrap(AutomationDates.parse("2026-10-07T09:00:00Z"))
-        let prompt = chat.engine.spec.turnPrompt(ChatTurnInput(text: "Next", previousOwnerMessageAt: floor, turnID: "t2"))
-        XCTAssertTrue(prompt.contains("- #\(id) propose_inbox_route: dismissed — The Inbox folders changed."), prompt)
     }
 
     // MARK: - Layout

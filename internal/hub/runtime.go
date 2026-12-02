@@ -573,6 +573,7 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 		},
 		Chat:         h.chatAvailable,
 		Inbox:        h.inboxAvailable(),
+		InboxTune:    func() bool { return h.wiring != nil && h.wiring.tune != nil },
 		BackgroundAI: func() string { return backgroundAIValue(aiconsent.Current()) },
 		Recordings: func() bool {
 			on, _, err := st.Recordings()

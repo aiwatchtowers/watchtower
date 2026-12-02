@@ -82,6 +82,7 @@ struct InboxTuningPanel: View {
                               ? byTurn[item.message.turnID] ?? [] : []))
         }, openArtifact: { artifact = $0 })
         feed.showsEmptyState = false
+        feed.runningElsewhereLine = InboxTuningTexts.answeringFromIPhone
         return feed
     }
 

@@ -5,8 +5,12 @@ public enum ComposerButtonMode: Equatable {
     case sendButton(active: Bool)
     case stopButton(active: Bool)
 
-    public static func resolve(isStreaming: Bool, sendWhileStreaming: Bool, canSend: Bool, canStop: Bool) -> Self {
-        guard isStreaming else { return .sendButton(active: canSend) }
+    /// `stopOnlyWhenActive` (the phone's Tune sheet): a reply this client may not stop (the Mac's, another phone's)
+    /// shows Send, off while it runs, never a Stop that does nothing.
+    public static func resolve(
+        isStreaming: Bool, sendWhileStreaming: Bool, canSend: Bool, canStop: Bool, stopOnlyWhenActive: Bool = false
+    ) -> Self {
+        guard isStreaming, canStop || !stopOnlyWhenActive else { return .sendButton(active: canSend) }
         if sendWhileStreaming && canSend { return .sendButton(active: true) }
         return .stopButton(active: canStop)
     }

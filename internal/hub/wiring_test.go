@@ -40,6 +40,9 @@ var afterTests []func()
 
 // TestMain seeds new database files from the migrated template.
 func TestMain(m *testing.M) {
+	if dir := os.Getenv(tuneStubDirEnv); dir != "" && len(os.Args) > 2 && os.Args[1] == "ai" && os.Args[2] == "query" {
+		os.Exit(runTuneStub(dir, os.Args[3:]))
+	}
 	if err := db.InitTestFileTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)

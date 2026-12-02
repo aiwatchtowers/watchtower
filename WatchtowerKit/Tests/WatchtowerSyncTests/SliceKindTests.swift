@@ -22,7 +22,7 @@ final class SliceKindTests: XCTestCase {
                 "workbench", "workbench_target", "workbench_comment", "terminal_session",
                 "owner_ask", "session_report", "session_timeline", "ask_alert", "permission_request",
                 "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
-                "inbox_folder", "inbox_card", "inbox_brief_day"
+                "inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed"
             ]
         )
     }

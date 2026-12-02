@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 
-	"github.com/rivo/uniseg"
-
 	"watchtower/internal/chat"
 )
 
@@ -63,14 +61,4 @@ func metaJSON(meta map[string]string) (string, error) {
 		return "{}", nil
 	}
 	return compactJSON(meta)
-}
-
-// prefixGraphemes is Swift's String.prefix(n): the first n grapheme clusters.
-func prefixGraphemes(s string, n int) string {
-	g := uniseg.NewGraphemes(s)
-	end := 0
-	for i := 0; i < n && g.Next(); i++ {
-		_, end = g.Positions()
-	}
-	return s[:end]
 }

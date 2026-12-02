@@ -38,6 +38,9 @@ package final class ScriptedAIService: AIServiceProtocol, @unchecked Sendable {
     private var _persists: [Int: FakeEmbeddedPersist] = [:]
     /// A `--persist` turn whose start write fails with this (the owner text stays).
     package var persistStartError: Error?
+    /// A `--persist` turn's start answered with this error event before
+    /// `started` (a refusal such as reason `conversation_busy`): nothing written.
+    package var persistStartSessionError: ChatSessionError?
     /// While set, a `--persist` turn's start write waits (`releasePersistStart`):
     /// the engine stays `isStarting`.
     private var startHold: DispatchSemaphore?
@@ -140,6 +143,7 @@ package final class ScriptedAIService: AIServiceProtocol, @unchecked Sendable {
                             ownerInstructions: ownerInstructions, purpose: purpose, readFolderAskID: readFolderAskID,
                             readFolderRoundID: readFolderRoundID)
         let failure = persistStartError
+        let refusal = persistStartSessionError
         let hold = lock.withLock { startHold }
         let (index, continuation) = lock.withLock { () -> (Int, AsyncThrowingStream<StreamEvent, Error>.Continuation) in
             let index = _continuations.count - 1
@@ -153,6 +157,11 @@ package final class ScriptedAIService: AIServiceProtocol, @unchecked Sendable {
         lock.withLock { _persists[index] = emulator }
         emulator.queue.async {
             hold?.wait()
+            if let refusal {
+                continuation.yield(.failure(refusal))
+                continuation.finish()
+                return
+            }
             if let failure {
                 continuation.yield(.failure(ChatSessionError(turnID: persist.turnID, code: .internalError,
                                                              message: failure.localizedDescription, retryable: false)))

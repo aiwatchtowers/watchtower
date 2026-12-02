@@ -200,6 +200,10 @@ func init() {
 		"run, like --read-folder, in the folder diff review round N was taken from; exit 2 if it is no such round")
 	aiQueryCmd.Flags().BoolVar(&aiFlagPersist, "persist", false,
 		"save the turn's rows here (an embedded chat): needs --events v2, --conversation and --turn; owner_text rides --prompt-stdin")
+	aiQueryCmd.Flags().StringVar(&aiFlagCompose, "compose", "",
+		"build the turn's prompts from the database (inbox_tuning only, with --persist): stdin's prompt is the owner's text, and no system_prompt")
+	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
+		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
 		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, inbox_tune.chat); exit 2 on any other value")
 }
@@ -340,9 +344,17 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, err.Error())
 		return nil
 	}
+	if err := checkQueryCompose(cmd); err != nil {
+		emitError(enc, err.Error())
+		return nil
+	}
 	prompt, systemPrompt, err := queryInput(args, os.Stdin)
 	if err != nil {
 		emitError(enc, err.Error())
+		return nil
+	}
+	if aiFlagCompose != "" && systemPrompt != "" {
+		emitError(enc, "--compose builds the system prompt: send none")
 		return nil
 	}
 
@@ -387,6 +399,24 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// A composed turn's prompts are Go's; the owner's instructions are
+	// appended to its system prompt below, once, as for every embedded
+	// chat. Its turn lock is held to the process's end, after the persisted
+	// turn's final write (defers run in reverse).
+	if aiFlagCompose != "" {
+		ignoreSIGPIPE()
+		composed, err := beginCompose(dbPath, prompt)
+		if err != nil {
+			emitComposeError(enc, err)
+			return nil
+		}
+		defer composed.release()
+		systemPrompt, prompt = composed.system, composed.prompt
+		if composeBeforeStartHook != nil {
+			composeBeforeStartHook()
+		}
+	}
+
 	if aiFlagOwnerInstructions && systemPrompt != "" {
 		database, err := db.Open(dbPath)
 		if err != nil {
@@ -429,6 +459,11 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		// The owner's row and the reply's placeholder are on disk before the
 		// provider runs; a failed write sends nothing.
 		if persisted, err = beginQueryPersist(ctx, cfg, dbPath, os.Stdout); err != nil {
+			if aiFlagCompose != "" {
+				// Deleted between compose and the start commit: not_found.
+				emitComposeError(enc, composeNotFound(err))
+				return nil
+			}
 			emitError(enc, err.Error())
 			return nil
 		}

@@ -117,6 +117,7 @@ final class ChatUIPhoneParityTests: XCTestCase {
         model.routing = ChatRouting(mode: "pinned", provider: "claude", model: "opus")
         model.projectID = 7
         model.addQuote("the SSO deadline")
+        let quoteID = model.quotes[0].id
         model.draft = "When?"
         await model.send()
         XCTAssertEqual(client.ops.count, 1, "no chat_new")
@@ -124,7 +125,7 @@ final class ChatUIPhoneParityTests: XCTestCase {
         XCTAssertEqual(request.conversationID, 0)
         XCTAssertEqual(request.projectID, 7)
         XCTAssertEqual(request.routing, ChatRouting(mode: "pinned", provider: "claude", model: "opus"))
-        XCTAssertEqual(request.draft, ChatTurnDraft(text: "When?", quotes: ["the SSO deadline"]))
+        XCTAssertEqual(request.draft, ChatTurnDraft(text: "When?", quotes: ["the SSO deadline"], quoteIDs: [quoteID]))
         XCTAssertEqual(model.conversation.conversationID, 88)
         XCTAssertEqual(model.draft, "")
     }
