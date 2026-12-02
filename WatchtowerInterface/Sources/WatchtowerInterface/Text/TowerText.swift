@@ -61,7 +61,6 @@ public extension TowerText {
 
     // §1: the root and a folder.
     static let inThisFolder = "In this folder"
-    static let needsYourDecision = "Needs your decision"
     static let today = "Today"
     static let earlier = "Earlier"
     static func waitingSubtitle(_ n: Int, updated: Date, now: Date) -> String {

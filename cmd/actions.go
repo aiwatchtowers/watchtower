@@ -145,7 +145,7 @@ func init() {
 		"approve and apply the proposal in the same press")
 	actionsListCmd.Flags().StringVar(&actionsFlagStatus, "status", "", "filter by status")
 	actionsListCmd.Flags().Int64Var(&actionsFlagConversation, "conversation", 0, "filter by chat conversation id")
-	actionsToolsCmd.Flags().StringVar(&actionsFlagSurface, "surface", "", "filter by surface (main|target|reaction|project|automation)")
+	actionsToolsCmd.Flags().StringVar(&actionsFlagSurface, "surface", "", "filter by surface (main|target|automation_editor|inbox_tuning|reaction|project|automation)")
 	actionsTrustCmd.Flags().StringVar(&actionsFlagSurface, "surface", "",
 		"set the trust on this surface only: main|target|reaction|automation (default: every surface the tool is on but automation)")
 }

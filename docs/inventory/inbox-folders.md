@@ -10,8 +10,8 @@
 > break a guard test or remove a contract must be raised as a question
 > before touching code.
 
-**Module:** `internal/inboxfolders/`; Needs approval's cards: `internal/inboxfeed/` (`approvals.go`, `Build`); the Mac draws them from `inbox.feed` (`InboxTowerEntries`)
-**Last full audit:** 2026-11-06
+**Module:** `internal/inboxfolders/`; `internal/inboxtune/` (FOLDER-02, the Tune chat's route tool); Needs approval's cards: `internal/inboxfeed/` (`approvals.go`, `Build`); the Mac draws them from `inbox.feed` (`InboxTowerEntries`)
+**Last full audit:** 2026-11-06 (FOLDER-02 added 2026-12-01)
 
 ## FOLDER-01 — Deleting a folder never deletes content
 
@@ -26,6 +26,22 @@
 **Why locked:** A folder is the owner's arrangement of the Inbox menu, not a store of items (STRIP-02). If deleting a folder took its contents with it, tidying the menu would silently lose artifacts and stop automations from showing anywhere the owner looks; moving everything up one level keeps every item reachable and the delete safe to press.
 
 **Locked since:** 2026-11-06
+
+## FOLDER-02 — An agent-proposed route runs only on the owner's Approve
+
+**Status:** Enforced
+
+**Observable:** The Inbox Tune chat (`inbox_tuning`) can propose sending an automation's cards to a folder with `propose_inbox_route` (`internal/inboxtune/tools_route.go`). The tool itself writes nothing but one pending `agent_actions` row (its `tool` is `propose_inbox_route`; there is no kind column): `inbox_folder_routes`, `inbox_folder_state.revision` and every card's placement are unchanged by the call. It is `AlwaysAsk` (no trust level, `DirectApply` or stray `tool_trust` row ever runs it) and `NoRetry`: a failed route is never applied a second time, its card offers **Dismiss** beside "Ask Tune to propose it again." and never **Retry**, and a dismissed failure no longer waits (`db.AwaitingOwnerClause`, ask #1971). Only the owner's Approve of that row routes: the approved action calls `inboxfolders.Store.Route` in the applying process, as other approved actions run their tools, with the folder tree's `revision` the proposal pinned (`expect_revision`, the same compare-and-set as `watchtower inbox folders route`), so a stale revision fails the action with sub-project B's conflict copy and writes nothing; a pending, rejected or failed row never routes. The `inbox folders route` CLI stays refused under every agent marker (`refuseUnderAgent`). The proposal is refused for Needs approval's automation, for a target the automation already goes to and past the folder cap, and its card says how many past cards move (a card the recipe placed with `output.inbox` `folder` stays).
+
+**Test guards:**
+- Guard: `internal/inboxtune/tools_route_test.go::TestFolder02_RouteToolWritesNothing`
+- Guard: `internal/inboxtune/tools_route_test.go::TestFolder02_RouteRunsOnlyOnApprove`
+- Guard: `cmd/inbox_folders_test.go::TestFolder02_RouteRefusedUnderAgent`
+- Supporting: `internal/inboxtune/tools_route_test.go` (`TestFolder02_ApprovedRouteRunsInProcess`, `TestInboxRouteAction_StaleRevision`, `TestInboxRouteAction_PastCardsCountedAndExplicitStay`, `TestInboxRoute_TrustCannotBeExecute`, `TestInboxRouteAction_FailedRouteIsDismissed`, `TestInboxRoute_ProposalRefusals`, `TestInboxRoute_NotOnOtherSurfaces`), `internal/tools/registry_noretry_test.go` (`TestApply_NoRetryStaleReadDoesNotReRunAFailedRow`, `TestApply_NoRetryFailedRowRefusedBeforeClaim`, `TestDismissFailed_OnlyAFailedNoRetryRow`), `internal/inboxfeed/act_approval_export_test.go::TestRetryAction_NoRetryToolFailedIsUnsupported`, `cmd/inbox_tuning_surface_test.go` (`TestBuildToolRegistry_InboxTuningSurfaceTools`, `TestBuildToolRegistry_NoRetryToolsMatchFixture`), Swift `AgentActionCardDecisionTests.testFailedRouteOffersDismissNotRetry` and `InboxApprovalModelTests.testFailedRouteOffersNoRetry`.
+
+**Why locked:** A folder route moves an automation and its existing cards, so a chat that could route on its own would rearrange the owner's Inbox, and could hide a kind of card, with nothing to see; the owner's Approve on a card that says what moves is the only consent (the COACH-01 spirit for the Inbox). Running in the owner's process with the pinned revision keeps the write on the same compare-and-set as every other folder write, so a stale proposal loses instead of overwriting, and never retrying keeps a stale revision from being replayed.
+
+**Locked since:** 2026-12-01 (owner approval: ask #1898, the Inbox redesign spec §4)
 
 ## APPROVAL-01 — An open approval is always on screen, a closed one never
 
@@ -44,6 +60,8 @@
 **Locked since:** 2026-11-08
 
 ## Changelog
+
+- 2026-12-01 (Inbox redesign Task 18, #2427; spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §4, owner approval ask #1898): FOLDER-02 added — an agent-proposed folder route (`propose_inbox_route`, the Inbox Tune chat) writes nothing until the owner's Approve, then routes through `inboxfolders.Store.Route` in the owner's process with the proposal's revision; the `inbox folders route` CLI stays refused under every agent marker; `AlwaysAsk` and `NoRetry` (a failed route is dismissed, never retried). FOLDER-01 and APPROVAL-01 unchanged by it; Tune is the new writer of `inbox_folder_routes` beside the CLI, the indexer's seed and a folder delete.
 
 - 2026-11-30 (Inbox redesign Task 18, #2427; owner-approved 2026-11-30 (ask #1971): a dismissed failed row no longer counts): the "waits on the owner" predicate (`db.AwaitingOwnerClause`, Swift `AgentActionQueries.awaitingOwnerClause`, and the strip's `fetchStrip`) leaves out every failed row with a `dismissed_at`, whatever its tool. Before, only a dismissed `claude_ai_connector_call` left it; Dismiss now also stamps a failed `propose_inbox_route` (a `tools.Tool.NoRetry` tool, `Registry.DismissFailed`), which has no Retry. A dismissed failed row is closed: off the badge, Needs approval's count and drawing, Home's Waiting on you and the strip's waiting group (it sorts into the strip's terminal tail by `dismissed_at`). Strengthening, no guard relaxed: `TestApproval01_ClosedNeverDrawn` adds a dismissed failed action and asserts it is not drawn and counts nowhere (it fails on the old clause); `internal/db/approvals_all_test.go::TestReadNeedsApprovalTx_SpansEveryAutomation` now asserts a dismissed failed row is not open (it asserted the old rule); new `AgentActionQueriesTests::testDismissedFailedRowNoLongerWaits` and `internal/inboxtune::TestInboxRouteAction_FailedRouteIsDismissed`.
 
