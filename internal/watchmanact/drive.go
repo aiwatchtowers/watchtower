@@ -8,34 +8,58 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/watchman"
 )
 
 // The drive step (spec 2026-12-01-watchman-autofinish §4, D8): after a merge
 // or a session that finished without one, Watchman looks at each armed
-// target. While it has open leaves and no live session, it starts the next
-// one (through the start path: one live session per target, the daily cap,
-// the retry rule). When every leaf is done, an umbrella target gets its final
-// merge into the default branch queued; once that merge — or, with no
-// umbrella, the last leaf's merge — landed, the target is journalled
-// "Target #N finished: <PRs>", once.
+// target (the outermost of nested ones). While it has open leaves and no live
+// session, it starts the next one (through the start path: one live session
+// per target subtree, the daily cap, the retry rule; claims against the
+// armed target). When every leaf is done, an umbrella target goes into the
+// default branch: through its final merge item when the twin approved the
+// umbrella at the head origin has, else through an umbrella session whose
+// own finish, review and Approve produce that approval. Once the umbrella —
+// or, with no umbrella, the last leaf's merge — landed in the default
+// branch, the target is journalled "Target #N finished: <PRs>", once.
 //
-// Writers and races: the owner (board, arming), agents (leaf statuses), the
-// merge step (closing leaves) and this step. Every write here re-reads the
+// Writers and races: the owner (board, arming, PRs), agents (leaf statuses,
+// pushes), the merge step and this step. Every write here re-reads the
 // target's arming in its own transaction (the start's claim, the final
-// merge's queue, the finished entry), so a Take back between the reads and
-// the write leaves nothing written (WATCHMAN-04). Drive holds no state of
-// its own between passes: a daemon restart between a merge and the next
-// pass loses nothing, and the next pass decides from the board alone.
+// merge's queue, the finished entry, the park card), so a Take back between
+// the reads and the write leaves nothing written (WATCHMAN-04). Nothing the
+// owner parked is overridden: a parked handover, a parked final merge whose
+// cause no push remedies. A daemon restart loses only the look throttle.
 
-// parkedLookEvery spaces the looks at an umbrella whose finished final merge
-// was kept on the last look (parked on the same head, or past its merge
-// call): each look fetches the umbrella to see whether its head moved.
-const parkedLookEvery = mergeDefer
+// Drive's own timings and copy.
+const (
+	// driveLookEvery spaces the looks that read GitHub for a target whose
+	// leaves are all done (the umbrella head, the default branch, its PR),
+	// after a look that wrote nothing.
+	driveLookEvery = mergeDefer
+	// driveMaxFailures is how many failed GitHub reads in a row park the
+	// drive of a target (once per target).
+	driveMaxFailures = MaxAttempts
+)
 
-// prNumberRE reads the PR a merge item merged from its choice ("PR #N into
-// <base>").
-var prNumberRE = regexp.MustCompile(`^PR #(\d+) into `)
+// umbrellaBrief is the first prompt of a session that brings an umbrella to
+// an approved head (spec ruling: never merge a tip the twin did not approve).
+func umbrellaBrief(target int64) string {
+	return fmt.Sprintf("Bring the umbrella of #%d to main: merge main in if needed, run the gate, finish the session.", target)
+}
+
+// prNumberRE reads the PR and base a merge item merged from its choice
+// ("PR #N into <base>").
+var prNumberRE = regexp.MustCompile(`^PR #(\d+) into (\S+)$`)
+
+// driveMemo is what the drive step remembers of a target between passes in
+// this process.
+type driveMemo struct {
+	looked time.Time // the last look that read GitHub and wrote nothing
+	fails  int       // GitHub reads that failed in a row
+}
 
 // Drive runs the drive step over every armed target. Failures are logged per
 // target; the next pass tries again.
@@ -56,8 +80,8 @@ func (t *Twin) Drive(ctx context.Context) {
 }
 
 // driveTarget is one target's drive: wait while its merge or handover work
-// is in flight; start the next session while open leaves are left; finish
-// once nothing is left.
+// is in flight or parked for the owner; start the next session while open
+// leaves are left; finish once nothing is left.
 func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error {
 	busy, err := t.d.DB.WatchmanTargetBusy(a.TargetID)
 	if err != nil || busy {
@@ -68,10 +92,7 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 		return err
 	}
 	if len(open) > 0 {
-		live, err := t.liveInTarget(ctx, a.TargetID)
-		if err != nil || live {
-			return err
-		}
+		// The start path refuses while any session of the subtree is live.
 		_, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
 			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID)})
 		return err
@@ -89,36 +110,39 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 	return t.finishTarget(ctx, a)
 }
 
-// liveInTarget reports whether a session bound anywhere in target's subtree
-// has a live run (the start path's own check, LiveForTarget, sees only the
-// sessions bound to the target itself). With no Live reader, the start
-// path's check is the only one.
-func (t *Twin) liveInTarget(ctx context.Context, target int64) (bool, error) {
-	if t.d.Live == nil {
-		return false, nil
+// TargetLive is the start path's live check (TwinDeps.LiveForTarget in the
+// daemon): a session bound to targetID or anywhere in its subtree, armed or
+// not, other than except, whose run the session host holds and has not seen
+// exit. nil live = none is live.
+func TargetLive(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
+	targetID, except int64) (int64, bool, error) {
+	if live == nil {
+		return 0, false, nil
 	}
-	ids, err := t.d.DB.WatchmanTargetSessions(target)
+	ids, err := database.WatchmanTargetSessions(targetID)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
 	for _, id := range ids {
-		run, ok, err := t.d.Live(ctx, id)
+		if id == except {
+			continue
+		}
+		run, ok, err := live(ctx, id)
 		if err != nil {
-			return false, fmt.Errorf("reading the live run of session %d: %w", id, err)
+			return 0, false, fmt.Errorf("reading the live run of session %d: %w", id, err)
 		}
 		if ok && !run.Exited {
-			return true, nil
+			return id, true, nil
 		}
 	}
-	return false, nil
+	return 0, false, nil
 }
 
-// finishTarget runs once every leaf is done or dismissed: an umbrella target
-// (its own branch set and not the default branch) goes into the default
-// branch through its final merge item; with no umbrella the target is done
-// once the last merge on it landed.
+// finishTarget runs once every leaf is done or dismissed. A final merge
+// that landed is journalled at once; anything that reads GitHub runs at
+// most once per driveLookEvery while it writes nothing.
 func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error {
-	merges, err := t.d.DB.WatchmanTargetMerges(a.TargetID)
+	merges, err := t.d.DB.WatchmanTargetMerges(ctx, a.TargetID)
 	if err != nil {
 		return err
 	}
@@ -127,122 +151,212 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 		return err
 	}
 	if final != nil && final.State == "done" && final.Outcome == OutcomeMerged {
-		return t.journalFinished(ctx, a, merges)
+		return t.journalFinished(ctx, a, merges, 0)
 	}
-	if final != nil && final.State == "done" && !t.parkedLookDue(a.TargetID) {
-		return nil // kept on the last look: the umbrella is fetched again later
+	if final != nil && final.State == "done" && final.Outcome == OutcomeParked && final.ParkReason == reasonPRClosed {
+		return nil // the owner closed the umbrella's PR: his stop, never undone here
 	}
 	tg, err := t.d.DB.GetTargetByID(int(a.TargetID))
 	if err != nil {
 		return err
 	}
 	branch := strings.TrimSpace(tg.Branch)
-	if branch == "" {
-		return t.finishWithoutUmbrella(ctx, a, merges)
+	last := lastMerge(merges)
+	if branch == "" && (last == nil || last.Outcome != OutcomeMerged) {
+		return nil // nothing landed to read the base of (the owner's, or not done)
 	}
+	if !t.lookDue(a.TargetID) {
+		return nil
+	}
+	t.noteLook(a.TargetID)
 	dir, err := t.targetFolder(ctx, a.WorkbenchID, tg)
 	if err != nil {
 		return err
 	}
 	def, err := DefaultBranch(ctx, t.d.Run, dir)
 	if err != nil {
-		return err
+		return t.readFailed(ctx, a, "the default branch", err)
 	}
-	if branch == def {
-		return t.finishWithoutUmbrella(ctx, a, merges)
-	}
-	if n := len(merges); n > 0 && umbrellaLanded(merges[n-1], branch, def) {
-		// The umbrella's own session merged it into the default branch.
-		return t.journalFinished(ctx, a, merges)
-	}
-	return t.queueFinalMerge(ctx, a, dir, branch)
-}
-
-// finishWithoutUmbrella journals the target finished when its last merge
-// landed; a target whose last merge parked or was superseded is left to the
-// owner, and one Watchman merged nothing for is not journalled.
-func (t *Twin) finishWithoutUmbrella(ctx context.Context, a db.WatchmanArmedTarget, merges []db.WatchmanItem) error {
-	if n := len(merges); n == 0 || merges[n-1].Outcome != OutcomeMerged {
+	if branch == "" || branch == def {
+		// No umbrella: done once the last merge landed in the default branch.
+		t.readOK(a.TargetID)
+		if last != nil && landedIn(*last, def) {
+			return t.journalFinished(ctx, a, merges, 0)
+		}
 		return nil
 	}
-	return t.journalFinished(ctx, a, merges)
+	return t.finishUmbrella(ctx, a, dir, branch, def, merges, final)
 }
 
-// umbrellaLanded reports whether merge item it merged the umbrella branch
-// into the default branch.
-func umbrellaLanded(it db.WatchmanItem, umbrella, def string) bool {
-	return it.Outcome == OutcomeMerged && strings.TrimSpace(it.Question) == umbrella && prNumberRE.MatchString(it.Choice) &&
-		strings.HasSuffix(it.Choice, " into "+def)
-}
-
-// queueFinalMerge queues (or puts back) the umbrella's final merge item on
-// the umbrella's head on origin, fetched first.
-func (t *Twin) queueFinalMerge(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella string) error {
-	if err := t.d.Fetch(ctx, dir, umbrella); err != nil {
-		return fmt.Errorf("fetching the umbrella %s: %w", umbrella, err)
+// finishUmbrella brings umbrella into def: journalled when it landed there
+// (the owner may have merged the final PR by hand), else the final merge on
+// the twin's approved umbrella head when origin is still there, else an
+// umbrella session to reach an approved head.
+func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string, merges []db.WatchmanItem,
+	final *db.WatchmanItem) error {
+	if last := lastMerge(merges); last != nil && last.Outcome == OutcomeMerged &&
+		strings.TrimSpace(last.Question) == umbrella && landedIn(*last, def) {
+		return t.journalFinished(ctx, a, merges, 0)
 	}
-	head, ok, err := optionalRef(ctx, t.d.Run, dir, "refs/remotes/origin/"+umbrella)
+	if final != nil && final.State == "done" {
+		// Read by branch, whatever its state (a deleted branch's PR too).
+		pr, err := ReadPR(ctx, t.d.Run, dir, umbrella)
+		if err != nil {
+			return t.readFailed(ctx, a, "the umbrella's PR", err)
+		}
+		if pr != nil && pr.State == "MERGED" && pr.BaseRef == def && endedSince(pr, final.CreatedAt) {
+			return t.journalFinished(ctx, a, merges, pr.Number)
+		}
+	}
+	approved := approvedUmbrellaHead(merges, umbrella)
+	head, ok, err := RemoteBranchHead(ctx, t.d.Run, dir, umbrella)
 	if err != nil {
-		return err
+		return t.readFailed(ctx, a, "the umbrella "+umbrella, err)
 	}
-	if !ok || head == "" {
-		return fmt.Errorf("the umbrella %s is not on origin", umbrella)
+	if !ok {
+		return t.readFailed(ctx, a, "the umbrella "+umbrella, fmt.Errorf("%s is not on GitHub", umbrella))
+	}
+	t.readOK(a.TargetID)
+	if approved == "" || head != approved {
+		// Never a tip the twin did not approve: a session brings the
+		// umbrella to a head its review approves.
+		_, err := t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
+			Brief: umbrellaBrief(a.TargetID), CapCause: fmt.Sprintf("bring the umbrella of #%d to main", a.TargetID)})
+		return err
 	}
 	id, res, err := t.d.DB.QueueWatchmanFinalMerge(ctx, db.WatchmanItem{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID,
-		Question: umbrella, ApprovedHead: head}, t.d.Clock())
+		Question: umbrella, ApprovedHead: approved}, t.d.Clock(), requeueAfterPush)
 	if err != nil {
 		return err
 	}
-	switch res {
-	case db.WatchmanFinalQueued:
+	if res == db.WatchmanFinalQueued {
 		log.Printf("watchman twin: drive: target %d: final merge of %s queued (item %d)", a.TargetID, umbrella, id)
-		t.forgetParkedLook(a.TargetID)
+		t.forgetLook(a.TargetID)
 		t.wake()
-	case db.WatchmanFinalKept:
-		t.noteParkedLook(a.TargetID)
-	case db.WatchmanFinalDisarmed:
 	}
 	return nil
 }
 
-// parkedLookDue reports whether target's kept final merge may be looked at
-// again (at most once per parkedLookEvery in this process; a restart looks
-// at once).
-func (t *Twin) parkedLookDue(target int64) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	last, ok := t.parkedLooks[target]
-	return !ok || t.d.Clock().Sub(last) >= parkedLookEvery
+// requeueAfterPush reports whether a parked final merge may run again on a
+// new approved head: only for causes a push remedies — never the owner's
+// closing the PR.
+func requeueAfterPush(reason string) bool {
+	return strings.HasPrefix(reason, fixParkPrefix) || reason == reasonNoCI
 }
 
-func (t *Twin) forgetParkedLook(target int64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.parkedLooks, target)
-}
-
-func (t *Twin) noteParkedLook(target int64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.parkedLooks == nil {
-		t.parkedLooks = map[int64]time.Time{}
+// lastMerge is the newest finished merge (merges oldest first), nil = none.
+func lastMerge(merges []db.WatchmanItem) *db.WatchmanItem {
+	if len(merges) == 0 {
+		return nil
 	}
-	t.parkedLooks[target] = t.d.Clock()
+	return &merges[len(merges)-1]
+}
+
+// landedIn reports whether merge item it merged a PR into base.
+func landedIn(it db.WatchmanItem, base string) bool {
+	sm := prNumberRE.FindStringSubmatch(it.Choice)
+	return it.Outcome == OutcomeMerged && sm != nil && sm[2] == base
+}
+
+// approvedUmbrellaHead is the head of the twin's newest Approve of the
+// umbrella branch itself: the approved head of the newest round merge item
+// on it ("" = none).
+func approvedUmbrellaHead(merges []db.WatchmanItem, umbrella string) string {
+	var head string
+	var round int64
+	for _, m := range merges {
+		if m.RefKind == "round" && strings.TrimSpace(m.Question) == umbrella && m.ApprovedHead != "" && m.RefID > round {
+			head, round = m.ApprovedHead, m.RefID
+		}
+	}
+	return head
+}
+
+// endedSince reports whether pr ended at or after since (an older PR of a
+// reused branch is history).
+func endedSince(pr *PRInfo, since time.Time) bool {
+	ended, err := time.Parse(time.RFC3339, pr.EndedAt)
+	return err == nil && !ended.Before(since)
+}
+
+// readFailed settles a failed GitHub read of what: logged, and on the
+// driveMaxFailures-th failure in a row the drive parks once for the owner.
+func (t *Twin) readFailed(ctx context.Context, a db.WatchmanArmedTarget, what string, readErr error) error {
+	t.mu.Lock()
+	m := t.driveMemoOf(a.TargetID)
+	m.fails++
+	fails := m.fails
+	t.mu.Unlock()
+	if fails < driveMaxFailures {
+		return fmt.Errorf("reading %s (try %d of %d): %w", what, fails, driveMaxFailures, readErr)
+	}
+	reason := watchman.Clip(fmt.Sprintf("Watchman could not read %s on GitHub to finish target #%d: %s. Check that gh is signed in and the branch is pushed.",
+		what, a.TargetID, ghMessage(readErr)), errorTextLimit)
+	if _, err := t.d.DB.ParkWatchmanDriveCard(ctx, a.WorkbenchID, a.TargetID, reason, t.d.Clock()); err != nil {
+		return err
+	}
+	return fmt.Errorf("reading %s: %w", what, readErr)
+}
+
+func (t *Twin) readOK(target int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.driveMemoOf(target).fails = 0
+}
+
+// lookDue reports whether target's GitHub reads may run again (at most once
+// per driveLookEvery after a look that wrote nothing; a restart looks at once).
+func (t *Twin) lookDue(target int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	m := t.driveMemoOf(target)
+	return m.looked.IsZero() || t.d.Clock().Sub(m.looked) >= driveLookEvery
+}
+
+func (t *Twin) noteLook(target int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.driveMemoOf(target).looked = t.d.Clock()
+}
+
+func (t *Twin) forgetLook(target int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.driveMemoOf(target).looked = time.Time{}
+}
+
+// driveMemoOf is target's driveMemo; t.mu must be held.
+func (t *Twin) driveMemoOf(target int64) *driveMemo {
+	if t.drives == nil {
+		t.drives = map[int64]*driveMemo{}
+	}
+	m := t.drives[target]
+	if m == nil {
+		m = &driveMemo{}
+		t.drives[target] = m
+	}
+	return m
 }
 
 // journalFinished writes "Target #N finished: <PRs>" once, the PRs being
-// those the target's merges merged.
-func (t *Twin) journalFinished(ctx context.Context, a db.WatchmanArmedTarget, merges []db.WatchmanItem) error {
+// those the target's merges merged, plus extra (0 = none: a PR the owner
+// merged by hand).
+func (t *Twin) journalFinished(ctx context.Context, a db.WatchmanArmedTarget, merges []db.WatchmanItem, extra int) error {
 	var prs []string
 	seen := map[string]bool{}
+	add := func(n string) {
+		if !seen[n] {
+			seen[n] = true
+			prs = append(prs, "PR #"+n)
+		}
+	}
 	for _, m := range merges {
-		if m.Outcome != OutcomeMerged {
-			continue
+		if sm := prNumberRE.FindStringSubmatch(m.Choice); m.Outcome == OutcomeMerged && sm != nil {
+			add(sm[1])
 		}
-		if sm := prNumberRE.FindStringSubmatch(m.Choice); sm != nil && !seen[sm[1]] {
-			seen[sm[1]] = true
-			prs = append(prs, "PR #"+sm[1])
-		}
+	}
+	if extra > 0 {
+		add(fmt.Sprint(extra))
 	}
 	list := "no PR"
 	if len(prs) > 0 {

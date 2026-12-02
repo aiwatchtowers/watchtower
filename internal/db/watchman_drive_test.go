@@ -117,7 +117,7 @@ func TestQueueWatchmanFinalMerge(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	d, wb, root, _ := driveFixture(t)
 	it := WatchmanItem{WorkbenchID: wb, TargetID: root, Question: "feature/x", ApprovedHead: "h1"}
-	id, res, err := d.QueueWatchmanFinalMerge(ctx, it, now)
+	id, res, err := d.QueueWatchmanFinalMerge(ctx, it, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanFinalQueued, res)
 	got, err := d.WatchmanItemByRef("target", root, "merge")
@@ -130,7 +130,7 @@ func TestQueueWatchmanFinalMerge(t *testing.T) {
 
 	// Open: kept as it is.
 	it.ApprovedHead = "h2"
-	again, res, err := d.QueueWatchmanFinalMerge(ctx, it, now)
+	again, res, err := d.QueueWatchmanFinalMerge(ctx, it, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanFinalKept, res)
 	assert.Equal(t, id, again)
@@ -141,7 +141,7 @@ func TestQueueWatchmanFinalMerge(t *testing.T) {
 	// Merged: kept.
 	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'merged' WHERE id = ?`, id)
 	require.NoError(t, err)
-	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now)
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanFinalKept, res)
 
@@ -150,7 +150,7 @@ func TestQueueWatchmanFinalMerge(t *testing.T) {
 	require.NoError(t, err)
 	_, err = d.DeleteWatchmanArming("target", root)
 	require.NoError(t, err)
-	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now)
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanFinalDisarmed, res)
 	got, err = d.WatchmanItemByRef("target", root, "merge")
@@ -181,4 +181,25 @@ func TestInsertWatchmanTargetFinished_OnceAndArmedOnly(t *testing.T) {
 	got, err = d.WatchmanItemByRef("target", otherRoot, "drive")
 	require.NoError(t, err)
 	assert.Nil(t, got)
+}
+
+// A target under another armed target is driven by the outer one, whichever
+// was armed first.
+func TestWatchmanArmedTargets_OutermostOnly(t *testing.T) {
+	for _, innerFirst := range []bool{true, false} {
+		d, wb, root, leaf := driveFixture(t)
+		inner := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{Int64: leaf, Valid: true}, "inner")
+		_, err := d.DeleteWatchmanArming("target", root)
+		require.NoError(t, err)
+		at := time.Now()
+		first, second := root, inner
+		if innerFirst {
+			first, second = inner, root
+		}
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: first, ArmedAt: at, ArmedBy: "cli"}))
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: second, ArmedAt: at.Add(time.Second), ArmedBy: "cli"}))
+		got, err := d.WatchmanArmedTargets()
+		require.NoError(t, err)
+		assert.Equal(t, []WatchmanArmedTarget{{TargetID: root, WorkbenchID: wb}}, got, "inner armed first = %v", innerFirst)
+	}
 }

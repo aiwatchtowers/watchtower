@@ -315,7 +315,7 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	}{
 		{"never armed", func(e *twinEnv) { e.disarm() }, func(e *driveEnv) { e.disarmTarget() }},
 		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() },
-			func(e *driveEnv) { e.disarmTarget(); e.armTarget(); e.disarmTarget() }},
+			func(e *driveEnv) { e.disarmTarget(); e.armTarget(e.target); e.disarmTarget() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newTwinEnv(t)
