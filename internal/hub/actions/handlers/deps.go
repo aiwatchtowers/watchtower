@@ -197,6 +197,9 @@ type Deps struct {
 	// (shared with Watchman by the daemon); nil = Register builds one over
 	// DB, Sessions, Store (the held answers' ledger) and Clock.
 	Answerer *askanswer.Answerer
+	// Running is the actions running past their deadline (withLateOutcome),
+	// shared by every hub of the process; nil = a set of this hub's own.
+	Running *Running
 	// Tower is the daemon's tower the phone Inbox's inbox_act calls
 	// (inbox.act, as the Mac does over the socket); nil = this hub has no
 	// Inbox, and inbox_act is refused not_supported.
@@ -216,9 +219,6 @@ type Handlers struct {
 	releaseHooks func()
 	// chatWG tracks the chat work run after an answer (chatAsync).
 	chatWG sync.WaitGroup
-	// late tracks the work run on past its deadline and the late echoes of
-	// running actions (withLateOutcome, startRunning).
-	late sync.WaitGroup
 }
 
 // Register adds every handler kind of this plan to d and returns the set;
@@ -241,6 +241,9 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 			}
 		}
 	}
+	if deps.Running == nil {
+		deps.Running = NewRunning()
+	}
 	if deps.Answerer == nil {
 		ad := askanswer.Deps{DB: deps.DB, Sessions: deps.Sessions, Clock: deps.Clock}
 		if deps.Store != nil {
@@ -254,7 +257,6 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	// desktop host.
 	h.releaseHooks = deps.Answerer.SetHooks(askanswer.Hooks{Submitted: h.lines.noteSubmit, NoPasteMode: h.copyLine})
 	h.startHeldLines()
-	h.startRunning()
 	reg := func(kind string, fn actions.Handler) {
 		if n, ok := NudgeTable[kind]; !ok || (len(n) == 0 && !EchoOnlyKinds[kind]) {
 			panic("handlers: " + kind + " has no NudgeTable entry")

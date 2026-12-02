@@ -22,7 +22,8 @@ const LateEchoWriteTimeout = 30 * time.Second
 // ErrNotDecided refuses a late echo of an action the ledger does not hold as
 // done with a held echo under the phone's current link: a removed or
 // re-linked phone (whose new action order may reuse the record name) is never
-// echoed (D9), and a final echo is never replaced.
+// echoed (D9), nor is an action of an earlier link (Request.LinkedAt), and a
+// final echo is never replaced.
 var ErrNotDecided = errors.New("actions: no decided action of a linked phone at that record")
 
 // LateEcho rewrites an action already echoed and decided with a later
@@ -50,6 +51,12 @@ func (p *Processor) LateEcho(ctx context.Context, r Request, o Outcome) error {
 	b, err := p.decideLate(ctx, r, o)
 	if err != nil {
 		return err
+	}
+	// As a pass does after an applied action: the kind's slices are saved
+	// ahead of the echo.
+	if reg, ok := p.cfg.Dispatcher.lookup(r.Action.Kind); ok && o.Status == wire.StatusApplied &&
+		p.cfg.Nudge != nil && len(reg.opts.Nudges) > 0 {
+		p.cfg.Nudge(reg.opts.Nudges)
 	}
 	// The write is a pass's as PauseFor sees it: a pause returns only after
 	// a write already past this check, and none starts after it.
@@ -84,7 +91,7 @@ func (p *Processor) decideLate(ctx context.Context, r Request, o Outcome) (mailb
 			break
 		}
 	}
-	if !found {
+	if !found || (!r.LinkedAt.IsZero() && r.LinkedAt.UnixMilli() != b.linkedAt.UnixMilli()) {
 		return mailbox{}, ErrNotDecided
 	}
 	var seq uint64

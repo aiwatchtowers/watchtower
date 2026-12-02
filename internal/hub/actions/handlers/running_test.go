@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -58,7 +60,7 @@ func TestASlowStartIsHeldAndItsSessionEchoedLate(t *testing.T) {
 			t.Fatalf("running rows = %d, want 1 while the start runs", n)
 		}
 		close(release)
-		h.late.Wait()
+		h.d.Running.Wait()
 		got := le.echoes.of(req)
 		if len(got) != 1 || got[0].Status != wire.StatusApplied || got[0].Result["session_id"] != int64(42) {
 			t.Fatalf("late echoes = %+v", got)
@@ -86,7 +88,7 @@ func TestASlowStartFailingAfterTheDeadlineIsEchoedFailedLate(t *testing.T) {
 
 		wantOutcome(t, h.sessionStartStop(context.Background(), req), wire.StatusHeld, "")
 		close(release)
-		h.late.Wait()
+		h.d.Running.Wait()
 
 		got := le.echoes.of(req)
 		if len(got) != 1 || got[0].Status != wire.StatusFailed || got[0].Message == "" {
@@ -98,10 +100,11 @@ func TestASlowStartFailingAfterTheDeadlineIsEchoedFailedLate(t *testing.T) {
 	})
 }
 
-// The hub stops while a start runs past its deadline: the next start echoes
-// the action outcome_unknown (nobody will echo its outcome now) and forgets
-// it.
-func TestAHubRestartEchoesAStillRunningStartOutcomeUnknown(t *testing.T) {
+// The hub's process stops while a start runs past its deadline: the next
+// process's hub echoes the action outcome_unknown (nobody will echo its
+// outcome now), with params an empty object (the Kit decodes them
+// non-optionally), and forgets it.
+func TestAProcessRestartEchoesAStillRunningStartOutcomeUnknown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		le := startEnv(t)
 		le.timeout = 50 * time.Millisecond
@@ -111,8 +114,8 @@ func TestAHubRestartEchoesAStillRunningStartOutcomeUnknown(t *testing.T) {
 		req := le.start(&target, startParams(le.wb, "new", false, nil))
 		wantOutcome(t, h.sessionStartStop(context.Background(), req), wire.StatusHeld, "")
 
-		after := le.register()
-		after.late.Wait()
+		after := le.register() // its own Running: a new process
+		after.d.Running.Wait()
 
 		got := le.echoes.of(req)
 		if len(got) != 1 || got[0].Status != wire.StatusFailed || got[0].Reason != reasonOutcomeUnknown ||
@@ -123,7 +126,99 @@ func TestAHubRestartEchoesAStillRunningStartOutcomeUnknown(t *testing.T) {
 			t.Fatalf("running rows = %d after the restart's echo", n)
 		}
 		close(release)
-		h.late.Wait()
+		h.d.Running.Wait()
+	})
+}
+
+// A hub stopped and started again in the same process hands work still
+// running over: the new hub does not answer it outcome_unknown, and its own
+// outcome is echoed through the new hub — whether it ends while the new hub
+// runs or while no hub is attached.
+func TestAnInProcessRestartHandsARunningStartOver(t *testing.T) {
+	for _, endsDetached := range []bool{false, true} {
+		t.Run(strconv.FormatBool(endsDetached), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				le := startEnv(t)
+				le.timeout = 50 * time.Millisecond
+				le.running = NewRunning()
+				h := le.register()
+				target := le.target(le.wb, 0, "Ship it")
+				release := le.lp.blockStarts()
+				req := le.start(&target, startParams(le.wb, "new", false, nil))
+				wantOutcome(t, h.sessionStartStop(context.Background(), req), wire.StatusHeld, "")
+
+				h.StopRunning()
+				if endsDetached {
+					close(release)
+					le.running.Wait()
+					if got := le.echoes.of(req); len(got) != 0 {
+						t.Fatalf("echoed with no hub attached: %+v", got)
+					}
+				}
+				after := le.register()
+				if !endsDetached {
+					synctest.Wait() // the restart's settling, the work still blocked
+					if got := le.echoes.of(req); len(got) != 0 {
+						t.Fatalf("live work answered at the restart: %+v", got)
+					}
+					close(release)
+				}
+				le.running.Wait()
+
+				got := le.echoes.of(req)
+				if len(got) != 1 || got[0].Status != wire.StatusApplied || got[0].Result["session_id"] != int64(42) {
+					t.Fatalf("late echoes = %+v", got)
+				}
+				if n := le.runningRows(); n != 0 {
+					t.Fatalf("running rows = %d", n)
+				}
+				_ = after
+			})
+		})
+	}
+}
+
+// Nothing is echoed before the runtime attaches the hub (after its write
+// gate): a registered hub leaves a kept row alone until StartRunning.
+func TestRunningActionsWaitForStartRunning(t *testing.T) {
+	le := startEnv(t)
+	req := le.start(id(1), startParams(le.wb, "new", false, nil))
+	if err := le.h.saveRunning(req); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Register(actions.NewDispatcher(), Deps{DB: le.db, Store: le.store, Sessions: le.lp, LateEcho: le.echoes.add})
+	h.d.Running.Wait()
+	if got := le.echoes.of(req); len(got) != 0 {
+		t.Fatalf("echoed before StartRunning: %+v", got)
+	}
+	h.StartRunning()
+	h.d.Running.Wait()
+
+	if got := le.echoes.of(req); len(got) != 1 || got[0].Reason != reasonOutcomeUnknown {
+		t.Fatalf("late echoes = %+v", got)
+	}
+}
+
+// A late echo the processor fails to write (not a refusal) keeps the row, so
+// the next process answers it outcome_unknown.
+func TestAFailedLateEchoKeepsTheRunningRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := startEnv(t)
+		le.timeout = 50 * time.Millisecond
+		h := le.register()
+		target := le.target(le.wb, 0, "Ship it")
+		release := le.lp.blockStarts()
+		req := le.start(&target, startParams(le.wb, "new", false, nil))
+		wantOutcome(t, h.sessionStartStop(context.Background(), req), wire.StatusHeld, "")
+
+		le.echoes.failWith(errors.New("sidecar unavailable"))
+		close(release)
+		h.d.Running.Wait()
+
+		if n := le.runningRows(); n != 1 {
+			t.Fatalf("running rows = %d, want the row kept", n)
+		}
 	})
 }
 
@@ -145,7 +240,7 @@ func TestASlowBoardCreateIsHeldAndEchoedLate(t *testing.T) {
 		_ = tx.Rollback()
 
 		wantOutcome(t, out, wire.StatusHeld, "")
-		h.late.Wait()
+		h.d.Running.Wait()
 		got := le.echoes.of(req)
 		if len(got) != 1 || got[0].Status != wire.StatusApplied {
 			t.Fatalf("late echoes = %+v", got)
@@ -156,36 +251,62 @@ func TestASlowBoardCreateIsHeldAndEchoedLate(t *testing.T) {
 	})
 }
 
+// relayStart sends a session_start of a new target from the relay world's
+// phone allowed to start sessions, with the port's Start held until release
+// is closed.
+func (rw *relayWorld) relayStart() (seq uint64, release chan struct{}) {
+	rw.t.Helper()
+	rw.h.d.Timeout = 50 * time.Millisecond
+	rw.le.lp.startRes = StartResult{SessionID: 42, State: "starting"}
+	if err := rw.le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE devices SET start_sessions_allowed = 1, start_sessions_granted = 1`)
+		return err
+	}); err != nil {
+		rw.t.Fatal(err)
+	}
+	target := rw.le.target(rw.le.wb, 0, "Ship it")
+	release = rw.le.lp.blockStarts()
+	a := rw.phone.NewAction("session_start")
+	a.EntityID = entityStr(target)
+	for k, v := range startParams(rw.le.wb, "new", false, nil) {
+		b, _ := json.Marshal(v)
+		a.Params[k] = b
+	}
+	return rw.send(a), release
+}
+
+func (rw *relayWorld) ledger(seq uint64) (phase, outcome string) {
+	rw.t.Helper()
+	d, _, err := rw.le.store.Device(rw.phone.ID().String())
+	if err != nil {
+		rw.t.Fatal(err)
+	}
+	key := "a-" + rw.phone.ID().String() + "-" + strconv.FormatUint(seq, 10) + "@" + strconv.FormatInt(d.LinkedAt.UnixMilli(), 10)
+	phase, outcome, _, err = rw.le.store.Phase(key)
+	if err != nil {
+		rw.t.Fatal(err)
+	}
+	return phase, outcome
+}
+
 // Through the relay: the phone's start is echoed held at the deadline, then
-// applied with the session id into the same record; the ledger keeps the
-// applied outcome, so a re-read never starts it again.
+// applied with the session id into the same record, after the session
+// slices were nudged as the immediate path does; the ledger keeps applied,
+// so a re-read never starts it again.
 func TestTheRelayEchoesASlowStartsSessionLate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rw := newRelayWorld(t)
-		rw.h.d.Timeout = 50 * time.Millisecond
-		rw.le.lp.startRes = StartResult{SessionID: 42, State: "starting"}
-		if err := rw.le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
-			_, err := tx.Exec(`UPDATE devices SET start_sessions_allowed = 1, start_sessions_granted = 1`)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		target := rw.le.target(rw.le.wb, 0, "Ship it")
-		release := rw.le.lp.blockStarts()
-		a := rw.phone.NewAction("session_start")
-		a.EntityID = entityStr(target)
-		for k, v := range startParams(rw.le.wb, "new", false, nil) {
-			b, _ := json.Marshal(v)
-			a.Params[k] = b
-		}
-		seq := rw.send(a)
+		seq, release := rw.relayStart()
 
 		rw.settle()
 		if e := rw.phone.Echoes[seq]; e.Status != wire.StatusHeld {
 			t.Fatalf("first echo %+v", e)
 		}
+		if n := rw.nudges(); len(n) != 0 {
+			t.Fatalf("nudged %v for a held start", n)
+		}
 		close(release)
-		rw.h.late.Wait()
+		rw.h.d.Running.Wait()
 		rw.settle()
 
 		e := rw.phone.Echoes[seq]
@@ -195,13 +316,49 @@ func TestTheRelayEchoesASlowStartsSessionLate(t *testing.T) {
 		if n := len(rw.le.lp.startCalls()); n != 1 {
 			t.Fatalf("%d starts, want 1", n)
 		}
-		d, _, err := rw.le.store.Device(rw.phone.ID().String())
-		if err != nil {
-			t.Fatal(err)
+		if n := rw.nudges(); !slices.Contains(n, "terminal_session") {
+			t.Fatalf("nudged %v, want the session slices", n)
 		}
-		key := "a-" + rw.phone.ID().String() + "-" + strconv.FormatUint(seq, 10) + "@" + strconv.FormatInt(d.LinkedAt.UnixMilli(), 10)
-		if phase, outcome, _, err := rw.le.store.Phase(key); err != nil || phase != state.PhaseDone || outcome != wire.StatusApplied {
-			t.Fatalf("ledger %s/%s %v", phase, outcome, err)
+		if phase, outcome := rw.ledger(seq); phase != state.PhaseDone || outcome != wire.StatusApplied {
+			t.Fatalf("ledger %s/%s", phase, outcome)
+		}
+	})
+}
+
+// Through the relay, a process restart while a start runs: the new hub's
+// outcome_unknown replaces held (its params an object, as the Kit decodes),
+// and the old work's later applied is refused — the phone keeps
+// outcome_unknown, the ledger too.
+func TestTheRelayKeepsTheRestartsOutcomeUnknownOverTheOldWorksApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rw := newRelayWorld(t)
+		seq, release := rw.relayStart()
+		rw.settle()
+
+		after := Register(actions.NewDispatcher(), Deps{
+			DB: rw.le.db, Store: rw.le.store, Sessions: rw.le.lp, Clock: rw.le.clock.Now, Sealer: rw.keys,
+			LateEcho: rw.proc.LateEcho,
+		})
+		after.StartRunning()
+		after.d.Running.Wait()
+		rw.settle()
+		e := rw.phone.Echoes[seq]
+		if e.Status != wire.StatusFailed || e.Reason == nil || *e.Reason != reasonOutcomeUnknown {
+			t.Fatalf("restart echo %+v", e)
+		}
+		if e.Params == nil {
+			t.Fatal("the restart echo's params are null, not an object")
+		}
+
+		close(release)
+		rw.h.d.Running.Wait()
+		rw.settle()
+
+		if e := rw.phone.Echoes[seq]; e.Status != wire.StatusFailed || *e.Reason != reasonOutcomeUnknown {
+			t.Fatalf("echo after the old work ended %+v", e)
+		}
+		if _, outcome := rw.ledger(seq); outcome != wire.StatusFailed+":"+reasonOutcomeUnknown {
+			t.Fatalf("ledger outcome %s", outcome)
 		}
 	})
 }
@@ -224,7 +381,8 @@ func TestARunningRowOfAnUndecidedActionIsDroppedAtStart(t *testing.T) {
 		DB: rw.le.db, Store: rw.le.store, Sessions: rw.le.lp, Clock: rw.le.clock.Now, Sealer: rw.keys,
 		LateEcho: rw.proc.LateEcho,
 	})
-	after.late.Wait()
+	after.StartRunning()
+	after.d.Running.Wait()
 
 	if n := rw.le.runningRows(); n != 0 {
 		t.Fatalf("running rows = %d", n)
@@ -232,4 +390,36 @@ func TestARunningRowOfAnUndecidedActionIsDroppedAtStart(t *testing.T) {
 	if _, ok := rw.phone.Echoes[seq]; ok {
 		t.Fatal("an undecided action was echoed")
 	}
+}
+
+// A late echo of an action of an earlier link is refused: the phone was
+// re-linked meanwhile (its record names start again), so old work never
+// settles the new link's held action of the same name.
+func TestALateEchoOfAnEarlierLinkIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rw := newRelayWorld(t)
+		seq, release := rw.relayStart()
+		rw.settle() // held under the current link
+		d, _, err := rw.le.store.Device(rw.phone.ID().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := rw.phone.NewAction("session_start")
+		a.ActionSeq = &seq
+		old := actions.Request{
+			Device: rw.phone.ID(), RecordName: "a-" + rw.phone.ID().String() + "-" + strconv.FormatUint(seq, 10),
+			Action: a, LinkedAt: d.LinkedAt.Add(-time.Hour),
+		}
+
+		err = rw.proc.LateEcho(context.Background(), old, actions.Outcome{Status: wire.StatusApplied})
+
+		if !errors.Is(err, actions.ErrNotDecided) {
+			t.Fatalf("err = %v, want ErrNotDecided", err)
+		}
+		if _, outcome := rw.ledger(seq); outcome != wire.StatusHeld {
+			t.Fatalf("ledger outcome %s, want held kept", outcome)
+		}
+		close(release)
+		rw.h.d.Running.Wait()
+	})
 }
