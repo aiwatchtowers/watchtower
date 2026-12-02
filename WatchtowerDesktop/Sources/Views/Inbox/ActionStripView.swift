@@ -153,13 +153,7 @@ struct ActionStripView: View {
 
     /// A card's "Open": the row the action created, or the screen it touched.
     private func open(_ destination: AgentActionDestination) {
-        switch destination {
-        case .idea(let id): appState.navigateToIdea(id)
-        case .target(let id): appState.navigateToTarget(id)
-        case .track(let id): appState.navigateToTrack(id)
-        case .boards: appState.openConnections(.jira)
-        case .url(let url): NSWorkspace.shared.open(url)
-        }
+        appState.openAgentActionDestination(destination)
     }
 
     /// The dictionary is edited on the Reactions built-in's card (C3).

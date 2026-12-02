@@ -6,8 +6,9 @@ import WatchtowerCore
 /// here, and a new site's boards arrive unselected. Fetches the board list of
 /// the site the connect added (every enabled site when it added none —
 /// `JiraBoardPicker.sites`) with `jira --account N boards`, lists them with
-/// the current selection checked (grouped by site when there are several),
-/// and on Done writes only the changes through `jira boards select|deselect`.
+/// the current selection checked (searchable, All / Selected, a site menu
+/// when there are several sites; `JiraBoardFilterBar`), and on Done writes
+/// only the changes through `jira boards select|deselect`.
 /// Skip leaves everything as it is; Connections → Jira and the Jira tabs' empty
 /// states keep the Choose Jira boards action. No foreground sync and no
 /// daemon restart here: the sheet's `JiraAccountsViewModel.finishBoardStep`
@@ -32,12 +33,44 @@ struct JiraBoardChoiceView: View {
     @State private var sites: [JiraAccount] = []
     @State private var boards: [JiraBoard] = []
     @State private var chosen: Set<String> = []
+    @State private var filter = JiraBoardFilter()
+    /// `chosen` as of the load or the last filter change: the list's order
+    /// and the Selected filter, so ticking a box never moves or hides a row.
+    @State private var pinned: Set<String> = []
+    /// Set by the design-shot init: the list is given, nothing is fetched.
+    private let preloaded: Bool
     @State private var isLoading = true
     @State private var isSaving = false
     /// A site's board fetch failed (or the read did): with nothing listed
     /// the step says it couldn't load, not that the site has no boards.
     @State private var loadFailed = false
     @State private var error: String?
+
+    init(
+        accountIDsBefore: Set<Int>?,
+        confluence: ConfluenceConnectSelection? = nil,
+        onClose: @escaping () -> Void
+    ) {
+        self.accountIDsBefore = accountIDsBefore
+        self.confluence = confluence
+        self.onClose = onClose
+        preloaded = false
+    }
+
+    /// The list already fetched (design shots): no CLI call, no database.
+    init(sites: [JiraAccount], boards: [JiraBoard], filter: JiraBoardFilter) {
+        accountIDsBefore = nil
+        confluence = nil
+        onClose = {}
+        preloaded = true
+        let chosen = JiraBoardPicker.selected(boards)
+        _sites = State(initialValue: sites)
+        _boards = State(initialValue: boards)
+        _chosen = State(initialValue: chosen)
+        _pinned = State(initialValue: chosen)
+        _filter = State(initialValue: filter)
+        _isLoading = State(initialValue: false)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -78,8 +111,9 @@ struct JiraBoardChoiceView: View {
                     .disabled(isLoading || isSaving)
             }
         }
-        .task { await load() }
+        .task { if !preloaded { await load() } }
         .task { await confluence?.run(accountIDsBefore: accountIDsBefore) }
+        .onChange(of: filter) { pinned = chosen }
     }
 
     @ViewBuilder
@@ -93,21 +127,18 @@ struct JiraBoardChoiceView: View {
                     .foregroundStyle(.secondary)
                 Button("Try Again") { Task { await load() } }
             }
-        } else if sites.count > 1 {
-            List {
-                ForEach(sites) { site in
-                    let siteBoards = boards.filter { Int($0.accountID) == site.id }
-                    if !siteBoards.isEmpty {
-                        Section(site.displayName) {
-                            ForEach(siteBoards, id: \.rowID, content: row)
-                        }
-                    }
+        } else {
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                JiraBoardFilterBar(filter: $filter, sites: sites)
+                let shown = filter.apply(boards, pinned: pinned)
+                if shown.isEmpty {
+                    JiraBoardNoMatchRow(query: filter.query) { filter = JiraBoardFilter() }
+                    Spacer(minLength: 0)
+                } else {
+                    List(shown, id: \.rowID, rowContent: row)
+                        .listStyle(.bordered)
                 }
             }
-            .listStyle(.bordered)
-        } else {
-            List(boards, id: \.rowID, rowContent: row)
-                .listStyle(.bordered)
         }
     }
 
@@ -115,9 +146,16 @@ struct JiraBoardChoiceView: View {
         Toggle(isOn: binding(for: board)) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(board.name)
-                Text(board.projectKey)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: Spacing.compact) {
+                    Text(board.projectKey)
+                    // Several sites under All sites: say which one.
+                    if JiraBoardFilterBar.showsSiteColumn(filter: filter, siteCount: sites.count),
+                       let site = sites.site(id: board.accountID) {
+                        Text(site.displayName)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
         }
         .toggleStyle(.checkbox)
@@ -152,6 +190,7 @@ struct JiraBoardChoiceView: View {
         do {
             let accounts = try await pool.read { db in try JiraAccountQueries.fetchAll(db) }
             sites = JiraBoardPicker.sites(accounts, before: accountIDsBefore)
+            filter.dropMissingSite(sites)
             var failures: [String] = []
             for call in JiraAccountFanOut.invocations(for: sites, subcommand: ["boards"]) {
                 if let failure = await JiraBoardsCLI.run(
@@ -163,6 +202,7 @@ struct JiraBoardChoiceView: View {
             let all = try await pool.read { db in try JiraQueries.fetchAllBoards(db) }
             boards = JiraBoardPicker.boards(all, of: sites)
             chosen = JiraBoardPicker.selected(boards)
+            pinned = chosen
             error = JiraAccountFanOut.failureMessage(failures)
             loadFailed = !failures.isEmpty
         } catch {

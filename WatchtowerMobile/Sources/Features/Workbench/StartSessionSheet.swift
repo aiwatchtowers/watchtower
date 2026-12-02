@@ -310,15 +310,16 @@ struct StartSessionSheet: View {
                 if let row = progress.failedRow {
                     Button("Try again") { retry(row) }
                         .buttonStyle(ProminentActionStyle())
-                        .disabled(!model.canStart)
+                        .disabled(!model.canRetry)
                     secondaryButton("Dismiss") { clear(model) }
                 } else if progress.isEnded {
                     Button("Start a new one") {
                         clear(model)
-                        start(.new, model)
+                        // An untargeted start whose task is empty goes back to the form instead.
+                        if model.canStart { start(.new, model) }
                     }
                     .buttonStyle(ProminentActionStyle())
-                    .disabled(!model.canStart)
+                    .disabled(!model.canStartAnother)
                     secondaryButton("Dismiss") { clear(model) }
                 } else {
                     Button(SessionStartText.openSession) {

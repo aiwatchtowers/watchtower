@@ -34,7 +34,7 @@ func (db *DB) WatchmanWaitingForLearning(workbenchID int64) (int, error) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM watchman_items
 		JOIN watchman_workbenches w ON w.workbench_id = watchman_items.workbench_id
 		WHERE watchman_items.workbench_id = ? AND watchman_items.state = 'queued'
-		  AND watchman_items.kind NOT IN ('permission', 'stall')
+		  AND watchman_items.kind NOT IN ('permission', 'stall', 'merge', 'relevance', 'drive')
 		  AND `+WatchmanLearningSQL("w")+`
 		  AND (watchman_items.ref_kind <> 'ask' OR EXISTS (SELECT 1 FROM owner_asks a
 		       WHERE a.id = watchman_items.ref_id AND (a.status = 'open'

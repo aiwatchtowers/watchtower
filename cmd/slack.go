@@ -177,7 +177,9 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 		}
 		return err
 	}
-	if err := refuseLoginDuringPurge(database, "slack", id); err != nil {
+	// Before the lock wait; checked again under the lock below, since then.
+	since, err := refuseLoginDuringPurge(database, "slack", id)
+	if err != nil {
 		return err
 	}
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
@@ -200,6 +202,14 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 			if err := refuseSlackBuiltinSignIn(database, store, id, clientID); err != nil {
 				return err
 			}
+		}
+		// Right before the first write (#2521): a purge that started since
+		// the check above — even one that ran to its end while this login
+		// waited — refuses it before it writes anything (a newer login's
+		// token stays); one that starts after this refuses the ok below.
+		checkedAt, err := refuseLoginDuringPurgeSince(database, "slack", id, since)
+		if err != nil {
+			return err
 		}
 		// First of the writes, so a failure leaves the row moved and the
 		// next sign-in tries again; once the row is home, nothing would.
@@ -230,6 +240,21 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 			}
 			return err
 		}
+		// Last, still under the lock: a purge that started since the check
+		// above refuses it (#2521). Its token delete may already have run
+		// (it precedes FinishAccountPurge), so the refused login deletes the
+		// file it saved — its own, as it has held the lock since.
+		if err := recordLoginOK(database, "slack", id, checkedAt); err != nil {
+			// A new row is rolled back below: it keeps no token either.
+			if errors.Is(err, errLoginDuringPurge) || isNewRow {
+				if delErr := store.Delete(); delErr != nil {
+					err = errors.Join(err, fmt.Errorf("removing the token of slack account %d: %w", id, delErr))
+				}
+			}
+			// Any other failure fails the sign-in: without the ok's
+			// access_ok_at a due purge could still start.
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -241,10 +266,6 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 	// A17: other rows still without a client id get one at every connect.
 	if _, err := slackmode.BackfillClientIDs(database); err != nil {
 		fmt.Fprintf(warnOut, "warning: %v\n", err)
-	}
-
-	if err := database.SetSlackAccountAuthState(id, "ok", ""); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to record auth state: %v\n", err)
 	}
 	warnSlackSendScope(grant.Scope, warnOut)
 	return nil
@@ -553,12 +574,13 @@ func addSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, g
 		return id, identity, false, nil
 	}
 	// Early, before the lock wait; writeSlackGrant checks again under it.
-	if err := refuseLoginDuringPurge(database, "slack", row); err != nil {
+	since, err := refuseLoginDuringPurge(database, "slack", row)
+	if err != nil {
 		return 0, slackIdentity{}, false, err
 	}
 	g := slackconnect.Grant{AccessToken: grant.AccessToken, ExpiresIn: int64(grant.ExpiresIn), ClientID: clientID,
 		TeamID: identity.TeamID, TeamName: identity.TeamName, UserID: identity.UserID, Scope: grant.Scope}
-	if _, err := writeSlackGrant(ctx, cfg, database, row, identity, g, "", warn); err != nil {
+	if _, err := writeSlackGrant(ctx, cfg, database, row, identity, g, "", since, warn); err != nil {
 		return 0, slackIdentity{}, false, err
 	}
 	if acct.CompanySlug != "" {

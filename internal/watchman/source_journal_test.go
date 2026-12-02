@@ -79,6 +79,11 @@ func TestJournalSource_StallItemIsNot(t *testing.T) {
 	require.NoError(t, err)
 	_, err = d.Exec(`UPDATE watchman_items SET kind = 'check' WHERE id = ?`, checkItem)
 	require.NoError(t, err)
+	// The drive step's "Target #N finished" entry (done answered) is no
+	// decision either, even marked OK.
+	driveItem := seedJournalItem(t, d, 4, "Target #1 finished: PR #7", "ok", "", &at)
+	_, err = d.Exec(`UPDATE watchman_items SET kind = 'drive', ref_kind = 'target' WHERE id = ?`, driveItem)
+	require.NoError(t, err)
 	ps, _, done, err := (&journalSource{}).Next(context.Background(), d, 1, "", 50)
 	require.NoError(t, err)
 	require.Empty(t, ps)

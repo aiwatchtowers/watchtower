@@ -86,7 +86,9 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // more: a session row whose session is gone, finished or being deleted —
 // unless the session finished normally (still there, not being deleted) and
 // its handover is still the twin's (queued, deciding, or answered
-// "Continue" with its next session still owed) — and a target row whose
+// "Continue" with its next session still owed) or its merge item is still
+// open (queued, deciding or waiting_fix: the merge step runs after the
+// session ended) — and a target row whose
 // target is gone. A target with no live session stays armed (a new
 // session under it is handed to the twin). n is how many went.
 func (db *DB) PruneWatchmanArming() (n int64, err error) {
@@ -96,8 +98,9 @@ func (db *DB) PruneWatchmanArming() (n int64, err error) {
 		 AND NOT (EXISTS (SELECT 1 FROM terminal_sessions ts
 				WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NOT NULL AND ts.`+NotDeletingSQL+`)
 			AND EXISTS (SELECT 1 FROM watchman_items wi
-				WHERE wi.session_id = watchman_arming.ref_id AND wi.kind = 'handover'
-				  AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))))
+				WHERE wi.session_id = watchman_arming.ref_id
+				  AND ((wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
+				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))))))
 		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_arming.ref_id))`,
 		WatchmanStartPending, WatchmanStartClaimed)
 	if err != nil {

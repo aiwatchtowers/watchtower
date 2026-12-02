@@ -70,7 +70,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         try queue.write { db in
             let wb = try TestDatabase.insertWorkbench(db)
             try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", outcome: "parked", question: "parked",
-                     parkReason: "merging to main is yours")
+                     parkReason: "the PR was closed")
             try item(db, workbench: wb, created: "2026-11-16T01:10:00Z", outcome: "handed", question: "handed")
             try item(db, workbench: wb, created: "2026-11-16T01:20:00Z", outcome: "parked", feedback: "ok",
                      question: "parked, seen")
@@ -80,7 +80,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         }
         let night = try XCTUnwrap(nights(queue).first)
         XCTAssertEqual(night.waiting.map(\.question), ["parked", "handed"])
-        XCTAssertEqual(night.waiting.first?.parkReason, "merging to main is yours")
+        XCTAssertEqual(night.waiting.first?.parkReason, "the PR was closed")
         XCTAssertEqual(night.decided.map(\.question), ["parked, seen", "answered"])
         XCTAssertEqual(night.pending.map(\.question), ["deciding"])
         let live = try queue.read { try WatchmanJournalQueries.liveDeciding($0) }
@@ -357,6 +357,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
     /// journal reads: an ask answered here, a session renamed or deleted.
     func testObservedTables() {
         XCTAssertEqual(Set(WatchmanJournalQueries.observedTables),
-                       ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions"])
+                       ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions", "targets", "target_status_history",
+                        "watchman_relevance"])
     }
 }

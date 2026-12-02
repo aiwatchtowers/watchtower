@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import WatchtowerCore
+import WatchtowerInterface
 
 extension AppState {
     /// The arm sheet's session titles and its instruction pre-fill, read
@@ -16,10 +17,19 @@ extension AppState {
     /// §10, D26): the shared `SessionLineDelivery` (PROJ-12) for a live
     /// session, the target's start path for a new one — in the owner's
     /// name, so never armed — and the Workbench page. `write` is the
-    /// journal's own (its database init replaces it).
+    /// journal's own (its database init replaces it); Undo is Go's
+    /// `watchman.undo_relevance` over the screens' tower.
     func watchmanJournalActions() -> WatchmanJournalViewModel.Actions {
-        WatchmanJournalViewModel.Actions(
+        let tower = screenTower
+        return WatchmanJournalViewModel.Actions(
             write: { _ in false },
+            undo: { itemID in
+                guard let tower else { throw TowerWriteError(TowerText.daemonDown) }
+                let result: UndoRelevanceResult = try await tower.perform(.watchmanUndoRelevance) {
+                    ScreenIDRequest(requestID: $0, id: itemID)
+                }
+                return result.applied
+            },
             isLive: { [weak self] in self?.sessionLineDelivery?.isLive($0) ?? false },
             deliver: { [weak self] line, itemID, sessionID, onHeld in
                 guard let delivery = self?.sessionLineDelivery else { return .noSession }

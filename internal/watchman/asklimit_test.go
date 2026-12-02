@@ -9,7 +9,6 @@ func TestAskParkedBy(t *testing.T) {
 		name, text string
 		want       HardLimit // "" = not parked
 	}{
-		{"merge into main", "Shall I merge feature/x into main now?", LimitMainRef},
 		{"merge main into a branch", "Shall I merge main into feature/x first?", ""},
 		{"push to master", "Ready to push the fix to origin/master?", LimitMainRef},
 		{"push to a branch", "Ready to push the fix to feature/x?", ""},
@@ -17,7 +16,6 @@ func TestAskParkedBy(t *testing.T) {
 		{"rebase onto umbrella", "Should I rebase this branch onto feature/watchman?", ""},
 		{"git push main", "Run git push origin main?", LimitMainRef},
 		{"git push branch", "Run git push origin feature/main-fix?", ""},
-		{"russian merge into main", "Смержить ветку в main?", LimitMainRef},
 		{"russian merge into branch", "Смержить main в feature/x?", ""},
 		{"cut a release", "Can I cut a release for this?", LimitRelease},
 		{"release notes", "Should I update the release notes?", ""},
@@ -37,21 +35,12 @@ func TestAskParkedBy(t *testing.T) {
 		{"inventory of files", "Keep an inventory of files in the README?", ""},
 		{"guard test name", "Can I relax TestWATCHMAN04_NothingActsOnUnarmedSession?", LimitInventory},
 		{"ordinary test name", "Can I rename TestHelper_parses?", ""},
-		{"markdown code main", "Shall I merge feature/x into `main`?", LimitMainRef},
 		{"markdown bold master", "Ready to push the fix to **master**?", LimitMainRef},
 		{"quoted main", "Should I rebase onto \"main\"?", LimitMainRef},
 		{"markdown feature branch", "Shall I merge `main` into `feature/x`?", ""},
 		{"quoted feature branch", "Ready to push the fix to 'feature/main-fix'?", ""},
-		// Final review A-M1: any PR merge, whatever its base, and a forced push.
-		{"merge the PR into a feature branch", "Shall I merge the PR into feature/watchman?", LimitMainRef},
-		{"merge pull request", "Can I merge pull request #12 now?", LimitMainRef},
-		{"merge by number", "Squash and merge #12?", LimitMainRef},
-		{"PR be merged", "Should the PR be merged once CI is green?", LimitMainRef},
-		{"land the PR", "Can I land this PR?", LimitMainRef},
-		{"gh pr merge", "Run gh pr merge 12 --squash?", LimitMainRef},
-		{"merge through the api", "Call the GitHub api to merge it?", LimitMainRef},
-		{"russian PR merge", "Смержить PR в feature/x?", LimitMainRef},
-		{"russian pull request merge", "Влить пулл-реквест?", LimitMainRef},
+		// A forced push, to any branch. (A merge no longer parks here: see
+		// TestAskParkedBy_MergeWordsNoLongerPark.)
 		{"merge main into a branch, no PR", "Merge main into feature/x to pick up the fix?", ""},
 		{"PR review comments", "Should I address the PR review comments first?", ""},
 		{"force push", "Force-push the rebased branch?", LimitForcePush},
@@ -70,5 +59,30 @@ func TestAskParkedBy(t *testing.T) {
 				t.Fatalf("AskParkedBy(%q) = %q, %v; want %q", c.text, got, ok, c.want)
 			}
 		})
+	}
+}
+
+// TestAskParkedBy_MergeWordsNoLongerPark pins the autofinish ruling: Watchman
+// merges a session's PR itself, so an ask about merging is the twin's to
+// decide; push and rebase onto main still park.
+func TestAskParkedBy_MergeWordsNoLongerPark(t *testing.T) {
+	texts := []string{
+		"Shall I merge feature/x into main now?",
+		"Смержить ветку в main?",
+		"Shall I merge feature/x into `main`?",
+		"Shall I merge the PR into feature/watchman?",
+		"Can I merge pull request #12 now?",
+		"Squash and merge #12?",
+		"Should the PR be merged once CI is green?",
+		"Can I land this PR?",
+		"Run gh pr merge 12 --squash?",
+		"Call the GitHub api to merge it?",
+		"Смержить PR в feature/x?",
+		"Влить пулл-реквест?",
+	}
+	for _, text := range texts {
+		if got, ok := AskParkedBy(text); ok {
+			t.Errorf("AskParkedBy(%q) = %q, true; a merge ask is the twin's", text, got)
+		}
 	}
 }

@@ -17,7 +17,7 @@ text: Press **Invite colleagues** on a company's card in **Connections** and cop
 area: setup
 level: next
 kind: feature
-since: next
+since: 0.29.10
 action: nav:connections
 -->
 

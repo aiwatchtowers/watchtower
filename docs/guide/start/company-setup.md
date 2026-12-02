@@ -47,7 +47,7 @@ action: nav:connections
 3. Each service step first lists the apps this Mac already knows under **Found on this Mac**. Pick one to reuse it, or choose **Create new** (Watchtower walks you through the vendor's console) or **We already have one** (paste what identifies it: for Slack, the app's **App ID**, which starts with A, from api.slack.com/apps → your app → **Basic Information**, or a link to the app). Watchtower never creates a second app by accident.
 4. Google and Atlassian are checked by your own sign-in, which also connects your own account and stores the company setup. Linear and Microsoft 365 are checked without a sign-in. For Atlassian, tick the three settings under **Confirm the app's settings**; Atlassian gives no way to read them.
 5. Optionally fill the **Link deny list**, then open **Publish**. Check the **Company name** (colleagues see "Connect <name>?") and press **Publish**. With Slack in the setup, paste a fresh configuration token: Watchtower writes the link and code to the About page of your Slack app and never stores the token.
-6. Publish shows the **Connect link**, the **Connect code** and a **Configuration profile for IT**. **Connect this Mac** connects whatever you have not signed in to yet.
+6. Publish shows a ready **Invitation** to send colleagues, the **Connect link**, the **Connect code** and a **Configuration profile for IT**; later, **Invite colleagues** on the company's card shows them again ([invite colleagues](join-a-company.md#invite-colleagues)). **Connect this Mac** connects whatever you have not signed in to yet.
 
 You can leave the page at any step: the progress is kept in a draft (secrets included, readable only by you) and the zone shows **Continue setup**. **Discard setup** deletes the draft; accounts you already connected stay.
 
@@ -70,7 +70,7 @@ action: nav:connections
 
 1. Open Watchtower first, then click the link on your company's Slack app About page. Or press **Connect with a company code** under **Companies** (also at the end of the **Connect…** menu) and paste the code. Not sure where the code is? See [where to find the code](join-a-company.md).
 2. Watchtower asks **Connect <company>?** with a box per service. Nothing is stored before you press **Connect**, so a web page cannot wire your accounts.
-3. Each ticked service opens its sign-in in your browser, one after another. **Skip this service** moves on; **Stop** ends the chain. You can close the window: Connections shows where the chain is.
+3. Each ticked service opens its sign-in in your browser, one after another. **Skip this service** moves on; **Stop** ends the chain. You can close the window: Connections shows where the chain is. A service that fails says why; once the chain ends, **Try again** beside it retries that service alone, without a second paste.
 
 A service you cancelled shows **Not connected** with **Connect** in its company group. Opening the same link again only offers what is not connected yet. Your company may also set the company through your Mac's profile: its card then shows **Managed by your organization** and **Connect all**.
 
@@ -82,7 +82,7 @@ If the company rotated a secret without a new link, the next refresh fails: the 
 
 ## The Companies zone
 
-The top of **Connections** lists each stored company as a card: how many of its services are connected, what is not, and **Connect the rest**. The card hides **Connect the rest** (or **Connect all**) when nothing missing can start: a service that refused the app the company still has offers the new link on its row instead, and one your organization blocks stays off. While a setup is in progress, its first row says where you stopped. Each service's detail then groups its accounts by company, then your own Google project, API tokens or keys, Watchtower's shared app, and **Other accounts**.
+The top of **Connections** lists each stored company as a card: how many of its services are connected, what is not, **Connect the rest** and **Invite colleagues**. The card hides **Connect the rest** (or **Connect all**) when nothing missing can start: a service that refused the app the company still has offers the new link on its row instead, and one your organization blocks stays off. While a setup is in progress, its first row says where you stopped. Each service's detail then groups its accounts by company, then your own Google project, API tokens or keys, Watchtower's shared app, and **Other accounts**.
 
 ## When it doesn't work
 
@@ -93,6 +93,7 @@ The top of **Connections** lists each stored company as a card: how many of its 
 - **"Another link is waiting".** Answer the open question in Watchtower first.
 - **"Slack would not let this token change app …"** on the Slack step. Make the configuration token in the workspace the app was made in, signed in as one of the app's collaborators, and press **Try again**. If you can't, press **Create a new app instead**: Watchtower makes a second app with the same token, and the company link uses that one.
 - **"This workspace already has a Watchtower app. Paste its App ID to update it."** **Create the app** found the app a Slack account on this Mac uses, but not its App ID. Paste it (or a link to the app). When Watchtower knows the App ID, it reads that app instead and shows what **Update the app** would change.
+- **The Slack step of a pasted code fails** with "A Slack connection is waiting in Connections → Slack" (finish or cancel it), "You signed in to <workspace>; <company>'s Slack is <workspace>" (pick the company's workspace in the browser) or "Slack data of <workspace> is being deleted; try again in a minute". Then press **Try again** on the Slack line.
 - **You clicked the link during Watchtower's first-run Setup.** The question waits until Setup ends; a pasted code asks you to finish Setup first.
 
 ## Related

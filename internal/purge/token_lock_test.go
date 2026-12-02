@@ -24,14 +24,14 @@ func TestDeleteTokens_SlackWaitsForTheTokenLock(t *testing.T) {
 	}
 	done, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := deleteTokens(done, dir, "slack", 1); err == nil {
+	if err := deleteTokens(done, dir, "slack", 1, nil); err == nil {
 		t.Fatal("deleted while another process holds the token lock")
 	}
 	if _, err := os.Stat(token); err != nil {
 		t.Fatalf("the token file must stay while the lock is held: %v", err)
 	}
 	unlock()
-	if err := deleteTokens(done, dir, "slack", 1); err != nil {
+	if err := deleteTokens(done, dir, "slack", 1, nil); err != nil {
 		t.Fatalf("delete after the lock is free: %v", err)
 	}
 	if _, err := os.Stat(token); !os.IsNotExist(err) {

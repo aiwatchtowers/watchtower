@@ -43,6 +43,13 @@ type WatchmanItem struct {
 	FeedbackText        string
 	FeedbackAt          *time.Time
 	CheckDoneAt         *time.Time
+	// Merge items (00215): the PR head the review approved, why and at which
+	// head a fix was requested, and how many fixes were requested so far.
+	ApprovedHead, FixReason, FixHead string
+	FixRequests                      int
+	// FixRequestedAt is when the latest fix was requested (the 6 h wait counts
+	// from it); nil = never. Only WaitFixWatchmanItem writes it.
+	FixRequestedAt *time.Time
 }
 
 // WatchmanOutcome is what a finished item records.
@@ -66,7 +73,8 @@ const (
 	watchmanItemCols     = `id, workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, attempts,
 		lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category,
 		unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at,
-		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0)`
+		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0),
+		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at`
 )
 
 func wmNullTime(t *time.Time) any {
@@ -97,13 +105,14 @@ func wmParseNullTime(s sql.NullString) (*time.Time, error) {
 func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error) {
 	var it WatchmanItem
 	var sess, tgt, round sql.NullInt64
-	var lease, notBefore, decided, fbAt, checkDone sql.NullString
+	var lease, notBefore, decided, fbAt, checkDone, fixAt sql.NullString
 	var prec, created string
 	var unsure int
 	if err := sc.Scan(&it.ID, &it.WorkbenchID, &sess, &tgt, &it.Kind, &it.RefKind, &it.RefID, &it.State, &it.Outcome, &it.Attempts,
 		&lease, &notBefore, &it.Question, &it.Choice, &it.Rationale, &prec, &it.Confidence, &it.Importance, &it.Category,
 		&unsure, &it.ParkReason, &it.Delivery, &round, &it.CostUSD, &it.Error, &created, &decided,
-		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves); err != nil {
+		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves,
+		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt); err != nil {
 		return nil, err
 	}
 	it.SessionID, it.TargetID, it.RoundID = sess.Int64, tgt.Int64, round.Int64
@@ -120,7 +129,7 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 	for _, f := range []struct {
 		in  sql.NullString
 		out **time.Time
-	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}} {
+	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}, {fixAt, &it.FixRequestedAt}} {
 		if *f.out, err = wmParseNullTime(f.in); err != nil {
 			return nil, err
 		}
@@ -497,8 +506,9 @@ func (db *DB) ParkWatchmanGuard(it WatchmanItem, at time.Time) error {
 	return nil
 }
 
-// LeaseArmedWatchmanItem takes the oldest queued item (not_before reached)
-// or deciding item whose lease expired that eligible accepts, and moves it
+// LeaseArmedWatchmanItem takes the oldest queued or waiting_fix item
+// (not_before reached; a merge item waiting for the agent's fix looks at the
+// PR again) or deciding item whose lease expired that eligible accepts, and moves it
 // to deciding with attempts+1 and lease_until = now+lease. Nil when none.
 // The move is a compare-and-set, so two workers never get the same item; it
 // also requires the item's session to be armed at that statement
@@ -528,7 +538,7 @@ func (db *DB) leaseWatchmanItem(now time.Time, lease time.Duration, eligible fun
 			}
 			res, err := db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = attempts + 1, lease_until = ?
 				WHERE id = ? AND kind = ? AND attempts = ?
-				  AND ((state = 'queued' AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+armed,
+				  AND ((state IN ('queued','waiting_fix') AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+armed,
 				wmTime(until), c.ID, c.Kind, c.Attempts, nowS, nowS)
 			if err != nil {
 				return nil, fmt.Errorf("leasing watchman item %d: %w", c.ID, err)
@@ -553,7 +563,7 @@ func (db *DB) leaseWatchmanItem(now time.Time, lease time.Duration, eligible fun
 // (created_at, id) cursor, oldest first.
 func (db *DB) watchmanLeaseCandidates(nowS, afterCreated string, afterID int64) ([]*WatchmanItem, error) {
 	rows, err := db.Query(`SELECT `+watchmanItemCols+` FROM watchman_items
-		WHERE ((state = 'queued' AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+`
+		WHERE ((state IN ('queued','waiting_fix') AND (not_before IS NULL OR not_before <= ?)) OR (state = 'deciding' AND lease_until < ?))`+watchmanNotHeld+`
 		  AND (created_at > ? OR (created_at = ? AND id > ?))
 		ORDER BY created_at, id LIMIT ?`, nowS, nowS, afterCreated, afterCreated, afterID, watchmanLeaseScanMax)
 	if err != nil {
@@ -573,9 +583,23 @@ func (db *DB) watchmanLeaseCandidates(nowS, afterCreated string, afterID int64) 
 
 // CountDecidingWatchmanItems counts items whose lease is still running.
 func (db *DB) CountDecidingWatchmanItems(now time.Time) (int, error) {
+	return db.CountDecidingWatchmanItemsExcept(now)
+}
+
+// CountDecidingWatchmanItemsExcept counts items whose lease is still running,
+// leaving out the given kinds (a merge makes no model call, so it does not
+// take a slot of the strong-tier pool).
+func (db *DB) CountDecidingWatchmanItemsExcept(now time.Time, kinds ...string) (int, error) {
+	q := `SELECT COUNT(*) FROM watchman_items WHERE state = 'deciding' AND lease_until >= ?`
+	args := []any{wmTime(now)}
+	if len(kinds) > 0 {
+		q += ` AND kind NOT IN (?` + strings.Repeat(`, ?`, len(kinds)-1) + `)`
+		for _, k := range kinds {
+			args = append(args, k)
+		}
+	}
 	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE state = 'deciding' AND lease_until >= ?`, wmTime(now)).Scan(&n)
-	if err != nil {
+	if err := db.QueryRow(q, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("counting deciding watchman items: %w", err)
 	}
 	return n, nil
@@ -794,10 +818,11 @@ const watchmanHandoverArmed = `COALESCE(watchman_items.session_id IN (SELECT ref
 		IN (` + watchmanArmedTargets + `), 0)`
 
 // watchmanItemArmedSQL is the lease's arming rule on a watchman_items row
-// (unaliased): a handover outlives its session (finish_session ends it), so
-// it is armed by its arming row or a target (watchmanHandoverArmed); every
-// other kind needs a live armed session.
-const watchmanItemArmedSQL = `(CASE WHEN watchman_items.kind = 'handover' THEN ` + watchmanHandoverArmed + `
+// (unaliased): a handover and a merge outlive their session (finish_session
+// ends it before the PR's CI is through), so they are armed by the session's
+// arming row or a target (watchmanHandoverArmed); every other kind needs a
+// live armed session.
+const watchmanItemArmedSQL = `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmed + `
 	ELSE watchman_items.session_id IN (SELECT id FROM (` + armedSessionsFrom + `)) END)`
 
 // watchmanStartArmed authorises starting a handover's next session on the
@@ -831,8 +856,18 @@ func (db *DB) WatchmanStartArmed(sessionID, targetID int64) (bool, error) {
 // session's target or one of their ancestors armed (the session itself may
 // have ended).
 func (db *DB) WatchmanItemArmed(sessionID, targetID int64) (bool, error) {
+	return watchmanItemArmed(db.QueryRow, sessionID, targetID)
+}
+
+// WatchmanItemArmedTx is WatchmanItemArmed read inside tx (a write that must
+// not land after a Take back re-reads it in its own transaction).
+func WatchmanItemArmedTx(tx *sql.Tx, sessionID, targetID int64) (bool, error) {
+	return watchmanItemArmed(tx.QueryRow, sessionID, targetID)
+}
+
+func watchmanItemArmed(queryRow func(query string, args ...any) *sql.Row, sessionID, targetID int64) (bool, error) {
 	var n int
-	err := db.QueryRow(`WITH RECURSIVE up(id) AS (
+	err := queryRow(`WITH RECURSIVE up(id) AS (
 			SELECT ? WHERE ? > 0
 			UNION
 			SELECT target_id FROM terminal_sessions WHERE id = ? AND target_id IS NOT NULL AND `+NotDeletingSQL+`

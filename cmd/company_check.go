@@ -419,8 +419,19 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	if err != nil {
 		return classifySignInError(cmd.Context(), err), nil
 	}
+	// A Calendar-only row of the same login is moved, not doubled (#2522).
+	accountID, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
+	if err != nil {
+		// A stopped command (SIGTERM) is the cancelled result; a database
+		// error stays the command's.
+		if cmd.Context().Err() != nil {
+			return classifySignInError(cmd.Context(), err), nil //nolint:nilerr // a stopped command is the cancelled result line
+		}
+		return companyCheckResult{}, err
+	}
 	// Refusals of the grant come before anything is stored.
-	if _, err := googleCompanyGrantRow(database, grant, 0); err != nil {
+	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, "")
+	if err != nil {
 		return refusedGrant(err)
 	}
 	domain := googleWorkspaceDomain(grant.result.email)
@@ -429,12 +440,19 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		g.Domain = domain
 		p.next.Google = &g
 	}
+	// Stopped since (a SIGTERM during a lookup that still answered): end
+	// before the first write, as a cancel.
+	if err := cmd.Context().Err(); err != nil {
+		return classifySignInError(cmd.Context(), err), nil
+	}
 	if err := storeCompanyCheck(store, database, p); err != nil {
 		return companyCheckResult{}, err
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", 0)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", accountID, checkedAt)
 	if err != nil {
-		return companyCheckResult{}, err
+		// A late refusal (a purge started since the check above) is a
+		// rejected result too; the company stored above stays (#2521).
+		return refusedGrant(err)
 	}
 	if p.forced != nil && (p.forced.Google == nil || p.forced.Google.ClientID != p.next.Google.ClientID) {
 		if err := database.SetGoogleAccountAuthState(id, "error", company.ChangedAppCode); err != nil {
@@ -447,7 +465,10 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 }
 
 // refusedGrant is a grant that cannot land on its user's row: a rejected
-// result, nothing stored. Any other error is the command's.
+// result, nothing stored — except after a late purge refusal (a purge that
+// started since the row's check refuses the ok write, #2521), where the
+// company or bundle stored before it and the row's client tie stay. Any
+// other error is the command's.
 func refusedGrant(err error) (companyCheckResult, error) {
 	switch {
 	case errors.Is(err, errGrantTooNarrow):
@@ -500,15 +521,17 @@ func checkAtlassianCompany(cmd *cobra.Command, cfg *config.Config, database *db.
 	if err != nil {
 		return classifySignInError(cmd.Context(), err), nil
 	}
-	id, err := companyJiraGrantRow(cfg.WorkspaceDir(), database, me.AccountID, chosen.ID, token, cmd.ErrOrStderr())
+	id, checkedAt, err := companyJiraGrantRow(cfg.WorkspaceDir(), database, me.AccountID, chosen.ID, token, cmd.ErrOrStderr())
 	if err != nil {
 		return refusedGrant(err)
 	}
 	if err := storeCompanyCheck(store, database, p); err != nil {
 		return companyCheckResult{}, err
 	}
-	if id, err = connectCompanyJiraAccount(cmd, cfg, database, target, token, chosen, me, id); err != nil {
-		return companyCheckResult{}, err
+	if id, err = connectCompanyJiraAccount(cmd, cfg, database, target, token, chosen, me, id, checkedAt); err != nil {
+		// A late refusal (a purge started since the row's check) is a
+		// rejected result too; the company stored above stays (#2521).
+		return refusedGrant(err)
 	}
 	if p.forced != nil && (p.forced.Atlassian == nil || p.forced.Atlassian.ClientID != a.ClientID) {
 		if err := database.SetJiraAccountAuthState(id, "error", company.ChangedAppCode); err != nil {
@@ -559,32 +582,34 @@ func jiraSiteConfluenceUse(workspaceDir string, database *db.DB, site string, wa
 // lands on: that person's OAuth row on the site, or 0 for a new row. A
 // grant that cannot replace that row's — it lacks the Confluence scopes the
 // row uses (errGrantTooNarrow; Atlassian refused them at the sign-in), or
-// the row's purge is running — is refused. It writes nothing.
-func companyJiraGrantRow(workspaceDir string, database *db.DB, accountID, cloudID string, token *jira.OAuthToken, warn io.Writer) (int64, error) {
+// the row's purge is running — is refused. checkedAt is the purge check's
+// clock, the login's first ("" for a new row). It writes nothing.
+func companyJiraGrantRow(workspaceDir string, database *db.DB, accountID, cloudID string, token *jira.OAuthToken, warn io.Writer) (id int64, checkedAt string, err error) {
 	rows, err := companyJiraOAuthRows(database, func(a db.JiraAccount) bool {
 		return a.OwnerAccountID == accountID && a.CloudID == cloudID
 	})
 	if err != nil || len(rows) == 0 {
-		return 0, err
+		return 0, "", err
 	}
-	id := rows[0].ID
+	id = rows[0].ID
 	uses, err := accountUsesConfluence(workspaceDir, database, id, warn)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if (uses && !jira.HasConfluenceScopes(token)) || (accountUsesConfluenceWrite(workspaceDir, id, warn) && !jira.HasConfluenceWriteScopes(token)) {
-		return 0, fmt.Errorf("%w: jira account %d uses Confluence access the sign-in did not grant", errGrantTooNarrow, id)
+		return 0, "", fmt.Errorf("%w: jira account %d uses Confluence access the sign-in did not grant", errGrantTooNarrow, id)
 	}
-	if err := refuseLoginDuringPurge(database, "jira", id); err != nil {
-		return 0, err
+	if checkedAt, err = refuseLoginDuringPurge(database, "jira", id); err != nil {
+		return 0, "", err
 	}
-	return id, nil
+	return id, checkedAt, nil
 }
 
 // connectCompanyJiraAccount lands an Atlassian grant on row id (re-logged
 // on the company's app and tied to it), or on a new row tied to the
-// company when id is 0, and returns the row.
-func connectCompanyJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB, target jiraAddTarget, token *jira.OAuthToken, site jira.CloudResource, me jira.Myself, id int64) (int64, error) {
+// company when id is 0, and returns the row. since is the row's first purge
+// check (companyJiraGrantRow; "" for a new row).
+func connectCompanyJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB, target jiraAddTarget, token *jira.OAuthToken, site jira.CloudResource, me jira.Myself, id int64, since string) (int64, error) {
 	isNewRow := id == 0
 	if isNewRow {
 		var err error
@@ -592,7 +617,7 @@ func connectCompanyJiraAccount(cmd *cobra.Command, cfg *config.Config, database 
 			return 0, fmt.Errorf("creating jira account: %w", err)
 		}
 	}
-	if _, err := connectJiraAccount(cmd, cfg, database, id, target.OAuth, true, token, site, isNewRow); err != nil {
+	if _, err := connectJiraAccount(cmd, cfg, database, id, target.OAuth, true, token, site, isNewRow, since); err != nil {
 		return 0, err
 	}
 	if !isNewRow {

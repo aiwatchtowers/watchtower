@@ -73,6 +73,28 @@ package enum WatchmanFeedbackQueries {
             """, arguments: [AutomationDates.format(now), itemID])
         return db.changesCount > 0
     }
+
+    /// Whether Undo may reopen the leaf of relevance item `i` (an alias of
+    /// `watchman_items`): the item is a finished close not overridden or
+    /// undone, the leaf still has the status Watchman closed it with, Watchman
+    /// still may close it (`owner_kept = 0`), and the leaf's newest status
+    /// history row is the very row Watchman's close wrote
+    /// (`closed_history_id`): nobody, agent, owner or sync, moved it since.
+    /// The journal reads it per item (Undo shows only then); the write is
+    /// Go's (`watchman.undo_relevance`, `db.UndoWatchmanRelevanceTx`), which
+    /// re-checks the same test in its own transaction: `targets.status` is
+    /// Go-owned.
+    package static func undoEligibleSQL(_ i: String) -> String {
+        """
+        (\(i).kind = 'relevance' AND \(i).ref_kind = 'target' AND \(i).state = 'done'
+         AND \(i).outcome != 'overridden' AND \(i).owner_done_at IS NULL
+         AND EXISTS (SELECT 1 FROM watchman_relevance r JOIN targets t ON t.id = r.target_id
+                     WHERE r.target_id = \(i).ref_id AND r.owner_kept = 0 AND r.closed_status != ''
+                       AND r.closed_history_id > 0 AND t.status = r.closed_status
+                       AND (SELECT h.id FROM target_status_history h
+                            WHERE h.target_id = t.id ORDER BY h.id DESC LIMIT 1) = r.closed_history_id))
+        """
+    }
 }
 
 package enum WatchmanFeedbackError: Error, Equatable {

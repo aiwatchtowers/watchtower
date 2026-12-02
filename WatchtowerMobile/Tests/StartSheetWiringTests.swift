@@ -188,7 +188,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(ended.current, "The session ended")
         XCTAssertEqual(ended.caption, "The session ended", "the target's line no longer says Starting")
         XCTAssertNil(ended.openSessionID)
-        XCTAssertTrue(try form(400, replica, fixture.starter).canStart, "Start a new one can send")
+        XCTAssertTrue(try form(400, replica, fixture.starter).canStartAnother, "Start a new one can send")
 
         // Dismiss (or Start a new one) clears it: the form is back, with the
         // ended session as the target's existing one.
@@ -718,6 +718,140 @@ final class StartSheetWiringTests: XCTestCase {
 
         try fixture.starter.clear(.untargeted(workbenchID: DemoSeed.acmeID))
         XCTAssertNil(fixture.starter.attempt(.untargeted(workbenchID: DemoSeed.acmeID)))
+    }
+
+    /// #2550: Try again of a refused start gates on the grants, not on the draft's task
+    /// (the task editor is hidden on that screen and the row resends its own params).
+    func testTryAgainOfARefusedUntargetedStartNeedsNoDraftTask() async throws {
+        let fixture = try await makeFixture()
+        let sentParams = SessionStartParams(
+            workbenchID: DemoSeed.acmeID, mode: .new, planFirst: true, bringForward: false, brief: "Add a dark mode toggle"
+        )
+        let started = try await fixture.starter.startUntargeted(params: sentParams)
+        XCTAssertTrue(started)
+        try await echo(fixture, .failed, reason: .expired)
+
+        func model(typing: Bool) throws -> StartSessionFormModel {
+            let replica = try snapshot(fixture.store, grant: grant(typing: typing, start: true))
+            return try XCTUnwrap(StartSessionFormModel(
+                workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "", snapshot: replica,
+                grant: replica.grant(for: DemoSeed.device.deviceID),
+                attempt: fixture.starter.attempt(.untargeted(workbenchID: DemoSeed.acmeID)),
+                inFlight: fixture.starter.inFlight, now: now
+            ))
+        }
+        let typing = try model(typing: true)
+        XCTAssertNotNil(typing.progress?.failedRow)
+        XCTAssertFalse(typing.canStart, "the empty draft cannot start a new one")
+        XCTAssertTrue(typing.canRetry)
+        XCTAssertFalse(try model(typing: false).canRetry, "the hub refuses an untargeted start without typing")
+        let retried = try await fixture.starter.retry(try XCTUnwrap(typing.progress?.failedRow))
+        XCTAssertTrue(retried, "the refused row's own params go again")
+    }
+
+    /// #2550: a refused target start retries with no typing grant while starts are on, and not on
+    /// an archived target (the hub refuses it).
+    func testTryAgainOfARefusedTargetStartNeedsALiveTarget() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        try await echo(fixture, .failed, reason: .claudeNotFound)
+        let replica = try snapshot(fixture.store, grant: grant(typing: false, start: true))
+        XCTAssertTrue(try form(400, replica, fixture.starter).canRetry)
+        let off = try snapshot(fixture.store, grant: grant(typing: true, start: false))
+        XCTAssertFalse(try form(400, off, fixture.starter).canRetry, "starts are off on the Mac")
+
+        let other = try await makeFixture()
+        try await other.starter.start(targetID: 417, params: try startParams(417))
+        try await echo(other, .failed, reason: .claudeNotFound)
+        let archivedReplica = try snapshot(other.store, grant: grant(typing: true, start: true))
+        let archived = try form(417, archivedReplica, other.starter)
+        XCTAssertTrue(try XCTUnwrap(archived.target).archived)
+        XCTAssertNotNil(archived.progress?.failedRow)
+        XCTAssertFalse(archived.canRetry, "an archived target cannot be started")
+        XCTAssertFalse(archived.canStartAnother)
+    }
+
+    /// #2550: an ended untargeted start with an empty draft offers Start a new one, which only
+    /// returns to the form (sends nothing); with no typing grant it is off.
+    func testStartANewOneOfAnEndedUntargetedStartReturnsToTheForm() async throws {
+        let fixture = try await makeFixture()
+        let params = SessionStartParams(
+            workbenchID: DemoSeed.acmeID, mode: .new, planFirst: true, bringForward: false, brief: "Add a dark mode toggle"
+        )
+        let started = try await fixture.starter.startUntargeted(params: params)
+        XCTAssertTrue(started)
+        try await echo(fixture, .applied, result: ["session_id": .integer(95), "stage": .string("starting")])
+        let subject = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
+        try await poll({ fixture.starter.attempt(subject)?.applied == true }, "the applied observer reached the starter")
+
+        var replica = try snapshot(fixture.store, grant: grant(typing: true, start: true))
+        replica.sessions.append(try session(95, target: 400, [
+            "state_kind": "stopped", "state_caption": "Stopped", "state_tone": "secondary", "live": false, "is_ring": true
+        ]))
+        func model(_ replica: WorkbenchReplicaSnapshot) throws -> StartSessionFormModel {
+            try XCTUnwrap(StartSessionFormModel(
+                workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "", snapshot: replica,
+                grant: replica.grant(for: DemoSeed.device.deviceID),
+                attempt: fixture.starter.attempt(subject), inFlight: fixture.starter.inFlight, now: now
+            ))
+        }
+        let ended = try model(replica)
+        XCTAssertTrue(try XCTUnwrap(ended.progress).isEnded)
+        XCTAssertFalse(ended.canStart, "the empty draft cannot start a new one")
+        XCTAssertTrue(ended.canStartAnother, "the button returns to the form")
+        let rows = try fixture.store.pendingActions().count
+        try fixture.starter.clear(subject)
+        XCTAssertNil(try model(replica).progress)
+        XCTAssertEqual(try fixture.store.pendingActions().count, rows, "clearing sends nothing")
+
+        var noTyping = replica
+        noTyping.grants = [grant(typing: false, start: true)]
+        XCTAssertFalse(try model(noTyping).canStartAnother)
+        let typedNoTyping = try XCTUnwrap(StartSessionFormModel(
+            workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "Add a dark mode toggle", snapshot: noTyping,
+            grant: noTyping.grant(for: DemoSeed.device.deviceID),
+            attempt: fixture.starter.attempt(subject), inFlight: fixture.starter.inFlight, now: now
+        ))
+        XCTAssertFalse(typedNoTyping.canStart, "a typed task without the typing grant is refused by the hub")
+        XCTAssertFalse(typedNoTyping.canStartAnother)
+    }
+
+    /// #2550: only the start sheet names a refusal's reason; stop keeps its own wording.
+    func testStopKeepsItsFallbackForAnExpiredRow() async throws {
+        let fixture = try await makeFixture()
+        let stopped = try await fixture.starter.stop(sessionID: 11)
+        XCTAssertTrue(stopped)
+        try await echo(fixture, .failed, reason: .expired)
+        let replica = try snapshot(fixture.store)
+        let live = try XCTUnwrap(replica.session(11))
+        let model = SessionActionsModel(session: live, snapshot: replica, inFlight: [], now: now)
+        XCTAssertEqual(model.stopRows.map(\.state), [.failed(SessionStartText.stopFailed)])
+    }
+
+    /// #2550: a start's refusal without a message names its reason; the hub's message wins.
+    func testAStartRefusalWithoutAMessageNamesItsReason() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        func failure() throws -> String? {
+            try form(400, try snapshot(fixture.store), fixture.starter).progress?.failure
+        }
+        try await echo(fixture, .failed, reason: .expired)
+        XCTAssertEqual(try failure(), SessionStartText.startExpired)
+        XCTAssertFalse(SessionStartText.startExpired.contains("24"), "the window is not the start's to name")
+        for (reason, text) in [
+            (ActionReason.unsupportedInPOC, SessionStartText.startUnsupported),
+            (.wrongHub, SessionStartText.startWrongHub),
+            (.deviceNotLinked, SessionStartText.startNotLinked),
+            (.outcomeUnknown, SessionStartText.outcomeUnknown),
+            (.writeFailed, SessionStartText.startFailed)
+        ] {
+            try await echo(fixture, .failed, reason: reason)
+            XCTAssertEqual(try failure(), text, "\(reason)")
+        }
+        try await echo(fixture, .failed, reason: .unsupportedInPOC, message: "Update Watchtower on the tower")
+        XCTAssertEqual(try failure(), "Update Watchtower on the tower")
+        try await echo(fixture, .failed, reason: nil)
+        XCTAssertEqual(try failure(), SessionStartText.startFailed)
     }
 
     /// Picking a target after "No target" fills the brief from its work-on

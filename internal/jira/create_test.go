@@ -147,7 +147,7 @@ func TestCreateIssue_RetriesWithFullBodyAfterRefresh(t *testing.T) {
 func TestGetIssue_FetchesByKey(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/rest/api/3/issue/ABC-7", r.URL.Path)
-		assert.Contains(t, r.URL.Query().Get("fields"), "summary")
+		assert.Equal(t, syncSearchFields, r.URL.Query().Get("fields"))
 		_, _ = w.Write([]byte(`{"id":"10001","key":"ABC-7","fields":{"summary":"Fix login","issuetype":{"name":"Task"},"status":{"name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"created":"2026-09-04T10:00:00.000+0000","updated":"2026-09-04T10:00:00.000+0000"}}`))
 	}))
 	defer srv.Close()
@@ -155,6 +155,26 @@ func TestGetIssue_FetchesByKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Fix login", issue.Fields.Summary)
 	assert.Equal(t, "Task", issue.Fields.IssueType.Name)
+}
+
+// GetIssue asks for the issue sync's field set with the field names, so the
+// write tools' mirror reads the same custom fields a synced row does; the
+// encoded issue (raw_json) holds the standard fields only.
+func TestGetIssue_RequestsTheSyncFieldSetAndNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "*navigable,-comment,-worklog,-attachment", r.URL.Query().Get("fields"))
+		assert.Equal(t, "names", r.URL.Query().Get("expand"))
+		_, _ = w.Write([]byte(`{"id":"10001","key":"ABC-7","names":{"customfield_400":"QA"},"fields":{"summary":"Fix login","customfield_400":{"accountId":"acme-qa","displayName":"Quinn"}}}`))
+	}))
+	defer srv.Close()
+	issue, err := makeTestClient(t, srv.URL).GetIssue(context.Background(), "ABC-7")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"customfield_400": "QA"}, issue.Names)
+	assert.Contains(t, string(issue.CustomFields["customfield_400"]), "acme-qa")
+	raw, err := json.Marshal(issue)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "customfield_")
+	assert.Contains(t, string(raw), `"summary":"Fix login"`)
 }
 
 func TestADFDocument_ParagraphsAndText(t *testing.T) {

@@ -5,7 +5,7 @@ Press **Connect with Claude** (or Codex) beside **Set up for my company** in **C
 ## What you get
 
 - Your company's Watchtower app in Slack, created from Watchtower's manifest or an existing one updated; Publish writes the connect link and code to its **About** page, where colleagues click it ([Company setup](../start/company-setup.md)).
-- After Publish, the **Connect link**, the **Connect code** and a **Configuration profile for IT**.
+- After Publish, the **Invitation**, the **Connect link**, the **Connect code** and a **Configuration profile for IT**.
 
 ## Before you start
 

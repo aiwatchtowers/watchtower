@@ -331,7 +331,7 @@ func TestCompanyJiraAccountRow_MatchesOAuthRowOnSite(t *testing.T) {
 	}
 	require.NoError(t, database.SetJiraAccountRemoved(3))
 
-	id, err := companyJiraGrantRow(t.TempDir(), database, "557058:aaaa", "cloud-acme", &jira.OAuthToken{}, io.Discard)
+	id, _, err := companyJiraGrantRow(t.TempDir(), database, "557058:aaaa", "cloud-acme", &jira.OAuthToken{}, io.Discard)
 	require.NoError(t, err)
 	assert.Zero(t, id, "a new row")
 }
@@ -458,6 +458,26 @@ func TestCompanyCheck_GoogleRebindsSameUser(t *testing.T) {
 	require.Len(t, accounts, 1)
 	assert.Equal(t, "acme", accounts[0].CompanySlug)
 	assert.Equal(t, "1234-abcd.apps.googleusercontent.com", accounts[0].ClientID)
+}
+
+// A Calendar-only row has no address on record; the company chain finds it
+// by its own token's login and re-ties it instead of adding a second row
+// (#2522).
+func TestCompanyCheck_GoogleMovesCalendarOnlyRowOfSameLogin(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	stubGoogleAccountLogin(t, map[string]string{"shared-refresh": "a@example.com"})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+	require.Equal(t, checkOK, res.Result, res.Message)
+	assert.Equal(t, id, res.AccountID)
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	assert.Equal(t, "acme", accounts[0].CompanySlug)
+	assert.Equal(t, "a@example.com", accounts[0].Email)
 }
 
 func TestCompanyCheck_GoogleGrantTooNarrowStoresNothing(t *testing.T) {

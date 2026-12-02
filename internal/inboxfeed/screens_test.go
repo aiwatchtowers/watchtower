@@ -81,6 +81,7 @@ var screenCommands = []string{
 	"ideas.create_from_chat", "ideas.undo_chat",
 	"dayplan.done", "dayplan.pending", "dayplan.delete", "dayplan.reorder", "dayplan.add",
 	"targets.set_status", "targets.set_column", "targets.snooze", "targets.work_on",
+	"watchman.undo_relevance",
 	"catchup.acknowledge", "digests.read", "digests.stream_read", "digests.decision_read", "digests.decisions_read_all",
 }
 
@@ -94,7 +95,7 @@ var screenCommands = []string{
 var notFeedTables = map[string]bool{
 	"digests": true, "decision_reads": true, "stream_digests": true, "feedback": true,
 	"idea_mentions": true, "chat_messages": true, "chat_conversations": true,
-	"target_status_history": true, "catchup_recaps": true,
+	"target_status_history": true, "catchup_recaps": true, "watchman_relevance": true,
 }
 
 func TestScreenCommands_EveryCommandIsRegisteredGuarded(t *testing.T) {

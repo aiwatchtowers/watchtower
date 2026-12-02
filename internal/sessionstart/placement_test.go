@@ -126,17 +126,17 @@ func TestPlacementNeverForcesOrDiscards(t *testing.T) {
 	ctx := context.Background()
 	place := Placement{Worktree: true}
 
-	a := Prepare(ctx, o, place, "s", "", noneHeld)
+	a := Prepare(ctx, o, place, "s", "", noneHeld, 0)
 	require.NotNil(t, a.Worktree, a.Notice)
 	assert.Equal(t, a.Worktree.Cwd, a.Dir)
 	assert.FileExists(t, filepath.Join(a.Dir, ".env"), ".worktreeinclude paths are cloned")
 	require.NoError(t, os.WriteFile(filepath.Join(a.Dir, "README.md"), []byte("owner's work\n"), 0o600))
 
-	b := Prepare(ctx, o, place, "s", "", noneHeld)
+	b := Prepare(ctx, o, place, "s", "", noneHeld, 0)
 	require.NotNil(t, b.Worktree, b.Notice)
 	assert.NotEqual(t, a.Dir, b.Dir, "a taken name gets the next one, never the same worktree")
 
-	refused := Prepare(ctx, o, place, "Not A Slug", "", noneHeld)
+	refused := Prepare(ctx, o, place, "Not A Slug", "", noneHeld, 0)
 	assert.Nil(t, refused.Worktree)
 	assert.Equal(t, dir, refused.Dir)
 	assert.True(t, strings.HasPrefix(refused.Notice, "Started in the folder: "), refused.Notice)
@@ -159,10 +159,10 @@ func TestPrepareInTheFolder(t *testing.T) {
 	dir := newRepo(t, false)
 	o := workbenchgit.Options{Folder: dir}
 	got := Prepare(context.Background(), o, Placement{Note: "Started in the folder: git is not available."},
-		"s", "", nil)
+		"s", "", nil, 0)
 	assert.Equal(t, Prepared{Dir: dir, Notice: "Started in the folder: git is not available."}, got)
 
-	unborn := Prepare(context.Background(), o, Placement{Worktree: true}, "s", "", noneHeld)
+	unborn := Prepare(context.Background(), o, Placement{Worktree: true}, "s", "", noneHeld, 0)
 	assert.Nil(t, unborn.Worktree)
 	assert.Equal(t, dir, unborn.Dir)
 	assert.Equal(t, "Started in the folder: unborn", unborn.Notice, "the refusal word when there is no detail")
@@ -188,7 +188,7 @@ func TestPrepareNeverHandsOutAHeldBranch(t *testing.T) {
 	place := Placement{Worktree: true}
 	held := func(context.Context) ([]string, error) { return []string{"wt/s"}, nil }
 
-	got := Prepare(ctx, workbenchgit.Options{Folder: dir}, place, "s", "", held)
+	got := Prepare(ctx, workbenchgit.Options{Folder: dir}, place, "s", "", held, 0)
 	require.NotNil(t, got.Worktree, got.Notice)
 	assert.Equal(t, "wt/s-2", got.Worktree.Branch, "a name a row still holds is never handed out again")
 	assert.Equal(t, filepath.Join(filepath.Dir(got.Worktree.Path), "s-2"), got.Worktree.Path)
@@ -198,14 +198,14 @@ func TestPrepareNeverHandsOutAHeldBranch(t *testing.T) {
 		"no reader":  nil,
 	} {
 		rec := &recorder{}
-		res := Prepare(ctx, workbenchgit.Options{Folder: dir, Run: rec.run}, place, "x", "", h)
+		res := Prepare(ctx, workbenchgit.Options{Folder: dir, Run: rec.run}, place, "x", "", h, 0)
 		assert.Nil(t, res.Worktree, name)
 		assert.Equal(t, dir, res.Dir, name)
 		assert.True(t, strings.HasPrefix(res.Notice, "Started in the folder: "), name)
 		assert.False(t, rec.ran("worktree", "add"), "%s: without the held names no worktree is made", name)
 	}
 	assert.Contains(t, Prepare(ctx, workbenchgit.Options{Folder: dir}, place, "x", "",
-		func(context.Context) ([]string, error) { return nil, errors.New("database is locked") }).Notice, "database is locked")
+		func(context.Context) ([]string, error) { return nil, errors.New("database is locked") }, 0).Notice, "database is locked")
 }
 
 func TestPrepareRefusesAFolderTheCLIRefuses(t *testing.T) {
@@ -226,7 +226,7 @@ func TestPrepareRefusesAFolderTheCLIRefuses(t *testing.T) {
 	}
 	for name, c := range cases {
 		rec := &recorder{}
-		got := Prepare(ctx, workbenchgit.Options{Folder: dir, Run: rec.run}, place, "s", c.folder, noneHeld)
+		got := Prepare(ctx, workbenchgit.Options{Folder: dir, Run: rec.run}, place, "s", c.folder, noneHeld, 0)
 		assert.Nil(t, got.Worktree, name)
 		assert.Equal(t, dir, got.Dir, name)
 		assert.Contains(t, got.Notice, c.notice, name)
@@ -237,9 +237,9 @@ func TestPrepareRefusesAFolderTheCLIRefuses(t *testing.T) {
 func TestPrepareInAWorktreeFolderCutsFromThatWorktree(t *testing.T) {
 	dir := newRepo(t, true)
 	ctx := context.Background()
-	first := Prepare(ctx, workbenchgit.Options{Folder: dir}, Placement{Worktree: true}, "a", "", noneHeld)
+	first := Prepare(ctx, workbenchgit.Options{Folder: dir}, Placement{Worktree: true}, "a", "", noneHeld, 0)
 	require.NotNil(t, first.Worktree, first.Notice)
-	got := Prepare(ctx, workbenchgit.Options{Folder: dir}, Placement{Worktree: true}, "b", first.Dir, noneHeld)
+	got := Prepare(ctx, workbenchgit.Options{Folder: dir}, Placement{Worktree: true}, "b", first.Dir, noneHeld, 0)
 	require.NotNil(t, got.Worktree, got.Notice)
 	assert.Equal(t, "wt/b", got.Worktree.Branch)
 }
