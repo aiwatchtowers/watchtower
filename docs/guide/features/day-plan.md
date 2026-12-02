@@ -27,7 +27,7 @@ Every sync cycle after that, calendar events are synced into today's plan and co
 
 ### Find the plan
 
-In the Inbox, today's plan is on the **Morning brief** entry in the root, listed with every day you haven't read yet; Home's **Day plan** link opens today's. The plan lists all-day events, then time blocks in time order ("09:00–09:30"), then the backlog, with "3/5" done in the **Plan** header.
+In the Inbox, today's plan is on the **Morning brief** entry in the root, earlier days under **History** on its card; Home's **Day plan** link opens today's. The plan lists all-day events, then time blocks in time order ("09:00–09:30"), then the backlog, with "3/5" done in the **Plan** header.
 
 ### Work the plan
 

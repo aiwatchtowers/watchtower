@@ -10,16 +10,14 @@ You open the Inbox at 09:00. **Waiting for you** lists the draft Jira issue your
 
 ### The list and the card
 <!-- learn
-id: inbox-folders
-title: Sort the Inbox into folders
-text: Press **New Folder…** in **Inbox ⌄**, then **Move to Folder** in an automation card's **⋯** to send its cards there.
+id: inbox-list-card
+title: See what waits first in the Inbox
+text: The Inbox lists what waits on you first; click a row and its card opens beside the list with its buttons.
 area: communication
 level: basics
 kind: feature
-since: 0.28.0
+since: 0.29.12
 action: nav:inbox
-replaces: [inbox-filters]
-changed: The filters above the list are gone; folders you arrange replace them.
 -->
 
 The list has three groups, each with its count:
@@ -31,11 +29,24 @@ The list has three groups, each with its count:
 A row has a coloured status line (**Needs approval · agent**, **Daily brief**) and a line of reason. The card pane's header has the list toggle, the title, segments (**Card** and **Automation**; the brief has **Today**, **History** and **Automation**) and **⋯**; its status bar names the state and holds buttons.
 
 ### Folders and the menu
+<!-- learn
+id: inbox-folders
+title: Sort the Inbox into folders
+text: Press **New Folder…** in **Inbox ⌄**, then **Move to Folder** in an automation card's **⋯** to send its cards there.
+area: communication
+level: basics
+kind: feature
+since: 0.28.0
+action: nav:inbox
+replaces: [inbox-filters]
+changed: The filters above the list are gone; folders you arrange replace them.
+-->
 Press **Inbox ⌄** above the list. **All** shows the root's cards plus every waiting card of every shown folder. **Needs approval** and **Waiting for me** filter the list, then your folders follow as a tree, each with its count. Your pick is remembered.
 
 An automation's cards go to its folder, the root unless you moved it. **Move to Folder** moves the automation, so its earlier cards move too; a recipe can also name a folder for one card ([which folder a card goes to](automations-inbox-buttons.md#which-folder-a-card-goes-to)). Folders nest 3 deep, up to 100, titles up to 60 characters.
 
 ### What waits and what doesn't
+<!-- learn: none -->
 
 A folder shows what waits on you, or its unread cards in a quieter number. The sidebar badge sums the waiting numbers of the folders you see; a hidden folder leaves it. An unread report never raises it.
 
@@ -120,6 +131,17 @@ An emoji from your dictionary on a Slack message makes the built-in **Reactions*
 
 ### Select, press, move on
 <!-- learn
+id: inbox-keys
+title: Work the Inbox from the keyboard
+text: Press **↑**/**↓** to open the next card, **⌘↩** for its main button and **Space** to mark it read.
+area: communication
+level: next
+kind: shortcut
+since: 0.29.12
+action: nav:inbox
+-->
+
+<!-- learn
 id: inbox-snooze
 title: Snooze a message until later
 text: Press **Snooze** on a message card and pick **Tomorrow**, **In 3 days** or **Next week**; it stays away until then.
@@ -174,6 +196,7 @@ action: nav:inbox
 An automation's card has its own **⋯** with the Automations tab's commands, such as **Run Now**, **Schedule…** and **Turn Off**.
 
 ### Tune what lands here
+<!-- learn: none -->
 
 The Tune icon in the card's header opens a chat that proposes folder moves and recipe edits: [Tune the Inbox](inbox-tune.md).
 

@@ -18,7 +18,7 @@ text: **Waiting for you** on Home shows what the Inbox holds for you, with a but
 area: communication
 level: basics
 kind: feature
-since: next
+since: 0.29.12
 action: nav:home
 replaces: [home-feed, home-feed-more]
 changed: Home's feed became Waiting for you, the Inbox's own waiting list.
@@ -34,6 +34,16 @@ changed: Home's feed became Waiting for you, the Inbox's own waiting list.
 **N more ›** and **Inbox ›** open the Inbox. With nothing waiting you see "All clear — nothing waits for you."; if the read failed, "Couldn't read the Inbox." with **Retry**, never "All clear". Meetings and targets are not here: they belong to the brief.
 
 ### Daily brief
+<!-- learn
+id: home-daily-brief
+title: Read today's brief on Home
+text: **Daily brief** on Home lists today's meetings, urgent items and targets due; **Whole brief ›** opens the rest.
+area: planning
+level: basics
+kind: feature
+since: 0.29.12
+action: nav:home
+-->
 
 Today's brief shows its meetings with their times, **Urgent:** items, then **Due today:** and **Overdue:** targets. **Whole brief ›** opens it in the [Inbox](inbox.md) and marks it read. Before the brief exists you see when it comes ("Brief at 8:00 AM", or why it is off or not ready), then the meeting in progress, today's later meetings, the targets due and the next day with meetings, read straight from the calendar and targets. A failed read says "Couldn't read today's plan." with **Retry**, never an empty day. All-day, cancelled and declined events are left out.
 
@@ -44,10 +54,12 @@ The **Workbench** zone lists, per workbench, the agent sessions that need a look
 The last row may show **Coach suggests**, a change to your agent setup: **Accept**, **Decline** or **Open in Analytics** ([Agent coach](agent-coach.md)).
 
 ### Watchman
+<!-- learn: none -->
 
 The **Watchman** tile shows last night's journal line and **Journal ›**, which opens it in the Inbox ([Watchman](watchman.md)). With Watchman off it says what Watchman does and offers **Turn On**; with a quiet night it says "Nothing to decide last night."
 
 ### Links
+<!-- learn: none -->
 
 The line under the tiles has up to four shortcuts, each shown while its tab (for the briefing and plan, the Inbox) is in the menu: **Briefing**, **Day plan**, **Catch-Up** and **Digests**. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" while a finished recap waits for **I'm caught up**. **Briefing** and **Day plan** open today's **Your day** card in the [Inbox](inbox.md).
 

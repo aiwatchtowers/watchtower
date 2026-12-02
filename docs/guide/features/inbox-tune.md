@@ -10,13 +10,14 @@ text: Press the Tune icon in the Inbox card's header and say what to change; acc
 area: communication
 level: next
 kind: feature
-since: next
+since: 0.29.12
 action: nav:inbox
 -->
 
 Your Inbox fills with a status report you never open. Ask Tune "why do I never read these?". It sees how often you open, finish or dismiss each automation's cards, and proposes to run the report on Mondays only, or to move its cards to a folder you hide.
 
 ## How it works
+<!-- learn: none -->
 
 Tune reads the cards your Inbox holds, the last 14 days of what you pressed on them, your automations, their runs and your folders. It can propose two changes, and both wait for you:
 
@@ -28,8 +29,10 @@ Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is
 Tune chats are not listed in **Chats**. The newest one opens each time, whichever folder it started in; your iPhone opens the same chat. A new chat starts in the folder you are looking at.
 
 ## Using it
+<!-- learn: none -->
 
 ### On the Mac
+<!-- learn: none -->
 
 1. In the Inbox, press the Tune icon in the card's header (**Tune the Inbox**). The **Tune Inbox** panel takes the card's place; **Esc** or picking a row closes it.
 2. An empty chat shows your last 7 days, such as "Last 7 days: 42 cards, 30 opened, 12 never opened; noisiest: Morning brief", with up to four starters. Press one, or type in **Tell me what to change in the Inbox…**.
@@ -39,12 +42,22 @@ Tune chats are not listed in **Chats**. The newest one opens each time, whicheve
 4. **New** starts another Tune chat; the picker in the title row reopens an earlier one.
 
 ### On the iPhone
+<!-- learn
+id: inbox-tune-iphone
+title: Tune the Inbox from your iPhone
+text: Tap **Tune** in the phone's Inbox and say what to change; your Mac answers and proposes the change.
+area: iphone
+level: next
+kind: feature
+since: 0.29.12
+-->
 
 In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest Tune chat (a new one starts in the folder you are looking at). Type in **Tell me what to change…**; your Mac answers. A folder move shows its Needs approval card under the chat, with **Approve** and **Decline** (Approve needs **Answer permission prompts from this phone**; without it the card says **Approve on the Mac**). A recipe edit opens on the Mac with **Open Draft**.
 
 **Stop** shows only for a reply you started from this phone. A `remember:` line shows whether it was remembered or why not; there is no **Undo** on the phone.
 
 ## When it's empty or wrong
+<!-- learn: none -->
 
 - **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, which isn't in the current version of Watchtower for iPhone, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
 - **"Tuning tools need Claude or Codex — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
@@ -59,6 +72,7 @@ In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest 
 - **"Couldn't open the Tune chat: …".** Press **Retry**, or **Close**.
 
 ## Related
+<!-- learn: none -->
 
 [Inbox](inbox.md), [Automations](automations.md), [Safety for automations](automations-safety.md), [iPhone](iphone.md).
 

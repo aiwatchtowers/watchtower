@@ -90,7 +90,7 @@ Every item of a list with step tags starts with one tag, which says who acts:
 
 ## Learn cards
 
-Home's **Learn Watchtower** zone shows cards written in these pages. A card is an HTML comment right under the `##`/`###` heading it teaches; GitHub, the in-app guide, search and the 8 KB page limit never see it. A new user-facing capability brings its card in the same PR.
+Home's **Learn Watchtower** link opens the cards written in these pages. A card is an HTML comment right under the `##`/`###` heading it teaches; GitHub, the in-app guide, search and the 8 KB page limit never see it. A new user-facing capability brings its card in the same PR.
 
 ```
 <!-- learn

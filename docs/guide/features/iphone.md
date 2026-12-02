@@ -75,6 +75,15 @@ level: next
 kind: feature
 since: 0.24.0
 -->
+<!-- learn
+id: iphone-inbox-waiting
+title: See what waits in the phone's Inbox
+text: The phone's Inbox lists what waits on you first, then today's and earlier cards; **All ▾** picks a folder.
+area: iphone
+level: basics
+kind: feature
+since: 0.29.12
+-->
 
 - **Now** shows your tower's status, then **Waiting for you**, **Working**, **Ended** and the next meeting (see [Now and sessions](iphone-workbench.md#now-and-sessions)). The gear opens Settings.
 - **Inbox**: **Waiting for you**, **Today**, **Earlier**; **All ▾** picks a filter or folder. The badge counts what waits. Swipe a row to act; an approval only opens. **Tune** asks your Mac to change what lands there. See [Inbox](inbox.md), [Tune](inbox-tune.md).
