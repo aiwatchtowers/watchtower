@@ -580,6 +580,31 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// A shell row that carries a stamped agent cwd (a stray hook write, an
+    /// old row) is still read by its folder: the stamp, its time and a run
+    /// mark are an agent's and never a shell's.
+    func testFetchAgentCwdsIgnoresAStampOnAShellRow() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            let shell = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .shell, title: "zsh — acme", folderPath: "/tmp/acme", claudeSessionID: nil
+            ))
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET agent_cwd = '/tmp/acme/.claude/worktrees/elsewhere',
+                    agent_cwd_at = '2026-10-12T10:00:00.000Z', agent_turns = '{"since":"2026-10-12T09:00:00.000Z"}'
+                WHERE id = ?
+                """, arguments: [shell.id])
+
+            let cwds = try TerminalSessionQueries.fetchAgentCwds(db, projectID: project)
+            let cwd = try XCTUnwrap(cwds[shell.id])
+            XCTAssertEqual(cwd.path, "/tmp/acme")
+            XCTAssertNil(cwd.at)
+            XCTAssertNil(cwd.runStart)
+            XCTAssertTrue(cwd.isShell)
+        }
+    }
+
     /// The run start is `agent_turns`' `since`, read as Go's
     /// `db.TerminalAgentCwd` reads it: NULL without a run mark and when the
     /// column is not JSON (json_extract would fail on it).
