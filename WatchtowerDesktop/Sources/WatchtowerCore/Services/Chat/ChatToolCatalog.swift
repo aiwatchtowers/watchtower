@@ -57,6 +57,10 @@ package enum ChatToolCatalog {
         "get_chat_artifact": Entry(template: nil, fallback: "Opened an earlier artifact", keys: []),
         "get_automation": Entry(template: nil, fallback: "Opened a recipe", keys: []),
         "list_inbox": Entry(template: nil, fallback: "Listed Inbox cards", keys: []),
+        // The Inbox Tune chat's own tools (spec 2026-11-28 §4).
+        "inbox_overview": Entry(template: nil, fallback: "Read the Inbox", keys: []),
+        "inbox_presses": Entry(template: nil, fallback: "Read which cards you opened", keys: []),
+        "list_inbox_folders": Entry(template: nil, fallback: "Listed Inbox folders", keys: []),
         "list_emails": Entry(template: "Searched email: {}", fallback: "Listed emails", keys: ["query", "from", "subject"]),
         "get_email": Entry(template: nil, fallback: "Opened an email", keys: []),
         "list_calendar_events": Entry(template: nil, fallback: "Listed calendar events", keys: []),
@@ -74,7 +78,6 @@ package enum ChatToolCatalog {
 
     /// `args` is the step's raw `args` JSON; unparseable args just lose the subject.
     package static func label(name: String, args: String) -> String {
-        if let label = TuningChatTexts.toolLine(name: name, args: args) { return label }
         if let label = actionLabel(name: name, args: args) { return label }
         if let (server, tool) = external(name) {
             return "Used \(server): \(tool.replacingOccurrences(of: "_", with: " "))"

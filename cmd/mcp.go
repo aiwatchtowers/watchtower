@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
@@ -25,7 +26,6 @@ import (
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
-	"watchtower/internal/tuning"
 )
 
 var mcpCmd = &cobra.Command{
@@ -142,7 +142,7 @@ func init() {
 	rootCmd.AddCommand(mcpCmd)
 	mcpCmd.Flags().StringVar(&mcpFlagDBPath, "db-path", "", "SQLite database path (overrides the workspace default)")
 	mcpCmd.Flags().BoolVar(&mcpFlagChat, "chat", false, "assistant chat mode: mount write tools as proposals (never for external clients)")
-	mcpCmd.Flags().StringVar(&mcpFlagSurface, "surface", "main", "chat surface for --chat: main|target|automation|automation_editor|tuning")
+	mcpCmd.Flags().StringVar(&mcpFlagSurface, "surface", "main", "chat surface for --chat: "+strings.Join(tools.ChatSurfaces(), "|")+"|automation")
 	mcpCmd.Flags().Int64Var(&mcpFlagConversation, "conversation", 0, "chat conversation id for --chat")
 	mcpCmd.Flags().StringVar(&mcpFlagTurn, "turn", "", "turn id for --chat (proposals attach to it)")
 	mcpCmd.Flags().StringVar(&mcpFlagTurnFile, "turn-file", "", "file holding the running turn id for --chat (a warm ai session); mutually exclusive with --turn")
@@ -250,10 +250,9 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 }
 
 // mcpChatBinding is the binding `mcp --chat` gives one of
-// tools.ChatSurfaces. The tuning chat
-// is bound to its own conversation (so READ-01's session key is
-// conversation:<id>) and applies directly: its proposal tools only file a
-// card the owner presses.
+// tools.ChatSurfaces: bound to the chat's conversation (so READ-01's session
+// key is conversation:<id>), never DirectApply, so a write tool only files a
+// proposal the owner presses.
 func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) {
 	if !tools.KnownChatSurface(mcpFlagSurface) {
 		return tools.Binding{}, fmt.Errorf("--surface must be one of %s (or %s for an automation run's agent)",
@@ -271,38 +270,22 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 	if err := checkTuningBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
 		return tools.Binding{}, err
 	}
-	// Only the tuning chat applies directly (its proposal files a coach card);
-	// the inbox Tune chat's writes wait for the owner's Approve (plan P8).
-	b.DirectApply = mcpFlagSurface == tools.SurfaceTuning
 	return b, nil
 }
 
-// tunedContextType is the context type a tuning-style chat surface must be
-// bound to, "" for a surface that names none.
-func tunedContextType(surface string) string {
-	switch surface {
-	case tools.SurfaceTuning:
-		return tuning.ContextType
-	case tools.SurfaceInboxTuning:
-		return inboxtune.ContextType
-	}
-	return ""
-}
-
-// checkTuningBinding is what a tuning chat (Analytics' or the Inbox's) must
-// name: its conversation and its context type. `ai query` checks it too, so
-// a turn missing either fails before the provider starts instead of running
-// without its MCP child. Other surfaces pass.
+// checkTuningBinding is what the Inbox's Tune chat must name: its
+// conversation and its context type. `ai query` checks it too, so a turn
+// missing either fails before the provider starts instead of running without
+// its MCP child. Other surfaces pass.
 func checkTuningBinding(surface string, conversation int64, contextType string) error {
-	want := tunedContextType(surface)
-	if want == "" {
+	if surface != tools.SurfaceInboxTuning {
 		return nil
 	}
 	if conversation <= 0 {
 		return fmt.Errorf("--surface %s needs --conversation N", surface)
 	}
-	if contextType != want {
-		return fmt.Errorf("--surface %s needs --context-type %s", surface, want)
+	if contextType != inboxtune.ContextType {
+		return fmt.Errorf("--surface %s needs --context-type %s", surface, inboxtune.ContextType)
 	}
 	return nil
 }
@@ -397,9 +380,28 @@ func mcpWorkbenchOptions(cfg *config.Config, database *db.DB, workbenchID int64)
 	if _, err := database.GetWorkbench(workbenchID); err != nil {
 		return nil, fmt.Errorf("workbench %d: %w", workbenchID, err)
 	}
-	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), tools.Binding{
+	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database),
+		mcpWorkbenchBinding(database, workbenchID, agent, os.Getenv))}, nil
+}
+
+// mcpStderr is where the workbench server writes its start diagnostics; a
+// var so a test can read them.
+var mcpStderr io.Writer = os.Stderr
+
+// mcpWorkbenchBinding is the workbench server's binding. A failed read of
+// the terminal session is one diagnostic line and no session (0): the
+// server still starts, so the session keeps every Watchtower tool and only
+// its proposals go without the session's evidence ref.
+func mcpWorkbenchBinding(database *db.DB, workbenchID int64, agent agentkind.Kind, getenv func(string) string) tools.Binding {
+	sessionID, err := terminalSessionID(database, workbenchID, getenv)
+	if err != nil {
+		fmt.Fprintf(mcpStderr, "watchtower: reading terminal session %s: %v; proposals will not cite the session\n",
+			strings.TrimSpace(getenv(terminalSessionEnv)), err)
+	}
+	return tools.Binding{
 		Surface: tools.WorkbenchSurface, WorkbenchID: workbenchID, DirectApply: true, Agent: agent,
-	})}, nil
+		TerminalSessionID: sessionID,
+	}
 }
 
 // mcpProcessSessionKey is this server process's read-budget session:
@@ -410,6 +412,28 @@ func mcpProcessSessionKey(getenv func(string) string, pid int) string {
 		return "terminal:" + id
 	}
 	return "pid:" + strconv.Itoa(pid)
+}
+
+// terminalSessionID is the terminal session the environment names, when it is
+// a terminal_sessions row of workbench workbenchID; unset, garbage, a gone row
+// or another workbench's session is 0, with no error. A failed read is 0
+// and the error, for the caller to report (mcpWorkbenchBinding).
+func terminalSessionID(d *db.DB, workbenchID int64, getenv func(string) string) (int64, error) {
+	id, perr := strconv.ParseInt(strings.TrimSpace(getenv(terminalSessionEnv)), 10, 64)
+	if perr != nil || id <= 0 {
+		return 0, nil //nolint:nilerr // garbage in the environment names no session
+	}
+	s, err := d.GetTerminalSession(id)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if s.WorkbenchID.Int64 != workbenchID {
+		return 0, nil
+	}
+	return id, nil
 }
 
 // mcpAgent reads --agent: empty is "not given" (the comment label falls back

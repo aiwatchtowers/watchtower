@@ -307,7 +307,7 @@ func TestPromptState_NewRunEmpty(t *testing.T) {
 	if err := json.Unmarshal(b.expect(Launched), &info); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { reap(t, info.Pid) })
+	t.Cleanup(func() { reap(t, path, info) })
 	next := srv.lookup(1, "r2")
 	if next == nil {
 		t.Fatal("no second run")

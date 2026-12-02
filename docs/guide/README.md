@@ -9,6 +9,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Your first week](start/first-week.md) — a short tour of what to try, in the order it pays off, from setup to your first automation
 - [Set up Watchtower](start/setup.md) — pick your goals, connect sources and get through the two setup screens, and run setup again later
 - [Set up Watchtower for your company](start/company-setup.md) — set your company's apps up once, connect colleagues with one link or code, and what to do when a company changes an app
+- [Join your company's Watchtower and invite colleagues](start/join-a-company.md) — where a colleague finds the company code, and how to send the invitation
 
 ## How Watchtower works
 
@@ -67,6 +68,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Workbench](features/workbench/README.md) — a folder, a board, agent sessions and asks: what a workbench is and how to start one
 - [Board and targets](features/workbench/board-and-targets.md) — the plan the agent and you share: Kanban, grouping, archive and the git drift check
 - [Sessions](features/workbench/sessions.md) — what each session's state means, and how to start, find, resume and clear them
+- [Terminals in a workbench](features/workbench/terminal.md) — open a plain shell where a session works, kept in the sessions list
 - [Folders and sub-sessions](features/workbench/folders.md) — put several repositories on one bench, let an agent start a sub-session in another folder, and merge two benches
 - [Workchat](features/workbench/workchat.md) — read a session's dialog as a chat, write to the agent, stop it and answer its permission prompts
 - [Session report and analytics](features/workbench/session-report.md) — a session's progress line, its Session view and what its agents cost
@@ -86,7 +88,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Codex](features/workbench/codex.md) — run Codex instead of Claude Code in a workbench
 - [Agent analytics](features/agent-analytics.md) — tokens, cost and tool use of the agent sessions in a workbench, on the Analytics view or from the command line
 - [Agent coach](features/agent-coach.md) — weekly suggestions to improve your instructions, prompts and agent settings, each applied only when you accept it
-- [Tuning chat](features/tuning-chat.md) — ask why your agents or Watchtower's prompts cost or fail, and accept the edit the chat proposes to a prompt, skill or instruction file
+- [Tuning session](features/tuning-session.md) — press Tune to start an agent session that finds why your agents or Watchtower's prompts cost or fail, and accept the edits it proposes to a prompt, skill or instruction file
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
 
 ## Automations & AI

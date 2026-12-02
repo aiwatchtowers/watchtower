@@ -187,6 +187,7 @@ func TestPublish_WritesLinkToDescription(t *testing.T) {
 	require.Equal(t, publishOK, res.Result, res.Message)
 	assert.Equal(t, "acme", res.Slug)
 	assert.Equal(t, company.ConnectLink(res.Code), res.Link)
+	assert.Equal(t, company.Invitation("Acme", res.Link, res.Code, "slack://app?team=T0ACME&id=A0ACME&tab=about"), res.Invitation)
 
 	b, err := companybundle.Parse(res.Code, companybundle.OriginCode)
 	require.NoError(t, err, "the code is the bundle's wire form")
@@ -490,17 +491,30 @@ func TestPublish_TokenNeverInArgvOrDraft(t *testing.T) {
 func TestCompanyProfile(t *testing.T) {
 	store := company.NewStore(t.TempDir())
 	require.NoError(t, store.Save("acme", companySample("Acme")))
-	raw, err := companyProfile(store, "acme", func() string { return "00000000-0000-4000-8000-000000000000" })
+	raw, err := companyProfile(store, "", "acme", func() string { return "00000000-0000-4000-8000-000000000000" })
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "<string>"+companyWire(t, companySample("Acme"))+"</string>")
 	assert.Contains(t, string(raw), "com.watchtower.company.acme")
 
-	_, err = companyProfile(store, "nobody", company.NewUUID)
+	_, err = companyProfile(store, "", "nobody", company.NewUUID)
 	assert.ErrorContains(t, err, "no company is stored")
 	require.NoError(t, store.Save("me", companybundle.Bundle{V: 1, Company: "Me", Personal: true,
 		Google: &companybundle.Google{ClientID: "1234-abcd.apps.googleusercontent.com", ClientSecret: "s"}}))
-	_, err = companyProfile(store, "me", company.NewUUID)
+	_, err = companyProfile(store, "", "me", company.NewUUID)
 	assert.Error(t, err)
+}
+
+// The MDM-forced company has no stored file: its Invite page's Save… still
+// makes the profile, from the forced overlay as `company share` reads it.
+func TestCompanyProfile_ForcedCompany(t *testing.T) {
+	store := company.NewStore(t.TempDir())
+	forced := companyWire(t, companySample("Initech"))
+	raw, err := companyProfile(store, forced, "initech", func() string { return "00000000-0000-4000-8000-000000000000" })
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "<string>"+forced+"</string>")
+	assert.Contains(t, string(raw), "com.watchtower.company.initech")
+	entries, _ := os.ReadDir(store.Dir)
+	assert.Empty(t, entries, "the forced company gets no stored file")
 }
 
 func TestCompanyPublishAndProfileCLIText(t *testing.T) {

@@ -11,6 +11,7 @@ struct CleanupScreenView: View {
     let project: Workbench
     @State private var keptFolded = true
     @State private var canGoFolded = false
+    @State private var leftoversFolded = false
     /// The empty state's **Show kept**: the list shows although nothing can go.
     @State private var showsKept = false
     @State private var confirming = false
@@ -19,7 +20,6 @@ struct CleanupScreenView: View {
     @FocusState private var focused: Bool
 
     static let title = "Clean up worktrees and branches"
-    static let subtitle = "Nothing goes until you select it and confirm. Unsaved or unpushed work is never removed."
 
     var body: some View {
         // "Checked 1 min ago", "active 9 days ago" move on by themselves.
@@ -36,6 +36,13 @@ struct CleanupScreenView: View {
             focused = true
             // Back on a page whose apply ended meanwhile: its keeps show too.
             unfoldKeptAfterApply()
+            vm.normalizeCleanupFilters(projectID: projectID)
+            // A Retry that asked while the screen was away.
+            if vm.takeCleanupConfirmationRequest(projectID: projectID) { confirming = true }
+        }
+        .onChange(of: vm.cleanupScreenProgress(projectID: projectID)) {
+            // Every update of the run: a plan without leftovers drops the filter.
+            vm.normalizeCleanupFilters(projectID: projectID)
         }
         .onChange(of: isDone) { _, done in
             // A row kept at apply time moves to Kept: show it.
@@ -85,14 +92,19 @@ struct CleanupScreenView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 CleanupStatusLine(
-                    vm: vm, projectID: projectID, state: state, progress: progress, now: now
+                    vm: vm, projectID: projectID, state: state, progress: progress, now: now,
+                    liveTicks: model.liveTicks(state.ticks)
                 )
                 .padding(.top, Spacing.cozy)
                 .padding(.bottom, Spacing.medium)
+                notes(progress)
                 if empty {
                     emptyState(model)
                 } else {
-                    CleanupToolbar(vm: vm, projectID: projectID, state: state, filters: binding(\.filters)) {
+                    CleanupToolbar(
+                        vm: vm, projectID: projectID, state: state, filters: binding(\.filters),
+                        showsLeftovers: model.hasLeftovers
+                    ) {
                         searchFocused = $0
                     }
                     .padding(.bottom, Spacing.cozy)
@@ -110,9 +122,44 @@ struct CleanupScreenView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .sheet(isPresented: $confirming) {
-            CleanupConfirmSheet(title: model.confirmationTitle(for: model.liveTicks(state.ticks))) {
+            let live = model.liveTicks(state.ticks)
+            let leftovers = model.tickedLeftovers(for: live)
+            CleanupConfirmSheet(title: model.confirmationTitle(for: live),
+                                leftovers: leftovers.names, moreLeftovers: leftovers.more,
+                                warnings: model.leftoverWarnings(for: live),
+                                message: model.confirmationMessage(for: live)) {
                 Task { await vm.applyCleanupScreen(projectID: projectID) }
             }
+        }
+        .onChange(of: state.needsConfirmation) { _, ask in
+            // Retry with ticks changed since the last confirmation.
+            if ask, vm.takeCleanupConfirmationRequest(projectID: projectID) { confirming = true }
+        }
+    }
+
+    /// The run's notes (Go's words): a folder it could not read shows here,
+    /// above the list or the empty state.
+    @ViewBuilder
+    private func notes(_ progress: SessionCleanupProgress?) -> some View {
+        let notes = progress?.notes ?? []
+        let shown = CleanupScreenModel.shownNotes(notes)
+        if !shown.lines.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                ForEach(Array(shown.lines.enumerated()), id: \.offset) { _, line in
+                    Label(line, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(Tone.warning)
+                        .lineLimit(2)
+                        .help(line)
+                }
+                if let more = shown.more {
+                    Text(more)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help(CleanupScreenModel.noteLines(notes).joined(separator: "\n"))
+                }
+            }
+            .padding(.bottom, Spacing.cozy)
         }
     }
 
@@ -120,17 +167,18 @@ struct CleanupScreenView: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
             Text(Self.title)
                 .font(.headline)
-            Text(Self.subtitle)
+            Text(CleanupScreenModel.screenSubtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .help(Self.subtitle)
+                .help(CleanupScreenModel.screenSubtitle)
         }
     }
 
-    /// Mockup G: a fresh plan where nothing can go, until **Show kept**.
+    /// Mockup G: a fresh plan where nothing can go and no leftover is
+    /// listed, until **Show kept**.
     private func showsEmptyState(_ model: CleanupScreenModel, progress: SessionCleanupProgress?) -> Bool {
-        guard !showsKept, case .ready = progress?.stage else { return false }
+        guard !showsKept, !model.hasLeftovers, case .ready = progress?.stage else { return false }
         return model.rows(filters: CleanupFilters(), sort: .size, ascending: false).canGo.isEmpty
     }
 
@@ -155,22 +203,43 @@ struct CleanupScreenView: View {
     static let emptyCopyKey = "workbenchCleanup"
 
     private func list(_ model: CleanupScreenModel) -> some View {
-        let rows = model.rows(filters: state.filters, sort: state.sort, ascending: state.ascending)
+        let filters = model.shownFilters(state.filters)
+        let rows = model.rows(filters: filters, sort: state.sort, ascending: state.ascending)
+        let leftovers = model.leftoverRows(filters: filters, sort: state.sort, ascending: state.ascending)
         let shown = (canGoFolded ? [] : rows.canGo) + (keptFolded ? [] : rows.kept)
+            + (leftoversFolded ? [] : leftovers)
+        let worktreeGroups = CleanupScreenModel.showsWorktreeGroups(filters: filters)
+        let leftoverSection = model.showsLeftoverSection(filters: filters)
         return VStack(spacing: 0) {
             CleanupColumnHeader(sort: binding(\.sort), ascending: binding(\.ascending))
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    groupHeader("Can go", count: rows.canGo.count, summary: nil, folded: $canGoFolded)
-                    if !canGoFolded {
-                        ForEach(rows.canGo) { row in rowView(row, model: model, shown: shown) }
+                    if worktreeGroups {
+                        groupHeader("Can go", count: rows.canGo.count, summary: nil, folded: $canGoFolded)
+                        if !canGoFolded {
+                            ForEach(rows.canGo) { row in rowView(row, model: model, shown: shown) }
+                        }
+                        // Nothing kept: no Kept group (mockup E); Can go always shows.
+                        if !rows.kept.isEmpty {
+                            groupHeader("Kept", count: rows.kept.count, summary: model.keptSummary(), folded: $keptFolded)
+                        }
+                        if !keptFolded {
+                            ForEach(rows.kept) { row in rowView(row, model: model, shown: shown) }
+                        }
                     }
-                    // Nothing kept: no Kept group (mockup E); Can go always shows.
-                    if !rows.kept.isEmpty {
-                        groupHeader("Kept", count: rows.kept.count, summary: model.keptSummary(), folded: $keptFolded)
-                    }
-                    if !keptFolded {
-                        ForEach(rows.kept) { row in rowView(row, model: model, shown: shown) }
+                    if leftoverSection {
+                        groupHeader(CleanupScreenModel.leftoverSectionTitle, count: leftovers.count,
+                                    summary: CleanupScreenModel.leftoverSectionSubtitle, folded: $leftoversFolded)
+                        if !leftoversFolded {
+                            ForEach(leftovers) { row in rowView(row, model: model, shown: shown) }
+                            if leftovers.isEmpty {
+                                Text(CleanupScreenModel.noLeftoversMatch)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, Spacing.regular)
+                                    .frame(minHeight: ListLayout.rowMinHeight)
+                            }
+                        }
                     }
                 }
                 .padding(.bottom, Spacing.regular)
@@ -231,6 +300,8 @@ struct CleanupStatusLine: View {
     let state: CleanupScreenState
     let progress: SessionCleanupProgress?
     let now: Date
+    /// The screen model's live ticks: whether Retry has anything to send.
+    var liveTicks: Set<String> = []
 
     var body: some View {
         let stage = progress?.stage ?? .listing
@@ -320,7 +391,8 @@ struct CleanupStatusLine: View {
             Spacer(minLength: Spacing.regular)
             Button("Retry") { vm.retryCleanup(projectID: projectID) }
                 .buttonStyle(.kitQuiet)
-                .disabled(!vm.canRefreshCleanup(projectID: projectID))
+                // After a failed apply with nothing ticked there is nothing to retry.
+                .disabled(!vm.canRefreshCleanup(projectID: projectID) || !vm.canRetryCleanup(projectID: projectID, liveTicks: liveTicks))
             dismiss
         }
     }

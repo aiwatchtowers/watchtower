@@ -64,6 +64,16 @@ extension WorkbenchesViewModel {
         terminalSessions[projectID]?.first { $0.id == id }
     }
 
+    /// Session `id` has a Workchat, report and branch of its own: its strip
+    /// offers Terminal/Workchat, Report and Review, ⌃` may swap its modes,
+    /// and the Session view, Branch review and Workchat may open on it —
+    /// every session but a shell (spec 2026-11-27 rule 6). A row not (yet)
+    /// in the page's list counts as one on purpose: a fresh agent start
+    /// keeps its mode buttons in the turn before `loadSessions` lists it.
+    func offersSessionViews(_ id: Int64, projectID: Int64) -> Bool {
+        session(id, projectID: projectID)?.kind.showsSessionModes != false
+    }
+
     /// What level 2 highlights: the session on screen — the expanded pane,
     /// else the pane the last panel click filled (the secondary of a split),
     /// else the other one. nil when no session is visible (the panel lists
@@ -290,11 +300,20 @@ extension WorkbenchesViewModel {
     }
 
     /// The session the Session and Changes views open on: the one on screen,
-    /// else the active one, else the first listed agent session; nil = none,
-    /// nothing to report on or review (`showView(.report / .changes)` then
-    /// changes nothing).
+    /// else the active one, else the first agent listed — a shell skipped
+    /// at every step, as it has no Workchat, report or branch of its own
+    /// (spec 2026-11-27 rule 6). The shown step uses `offersSessionViews`,
+    /// whose fail-open keeps a fresh start not listed yet; the active
+    /// session is a live agent by definition
+    /// (`TerminalSessionPolicy.activeSession`), so it needs no check; the
+    /// last step walks listed rows only, where that fail-open has nothing to
+    /// cover, so it is the spec's "first agent in the panel" (`isAgent`) and
+    /// passes over a kind this build does not know. nil = none, nothing to
+    /// report on or review (`showView(.report / .changes)` then changes
+    /// nothing).
     func sessionViewTarget(projectID: Int64) -> Int64? {
-        layout(projectID: projectID).shownSessionIDs.first ?? activeSessionID(projectID: projectID)
+        layout(projectID: projectID).shownSessionIDs.first { offersSessionViews($0, projectID: projectID) }
+            ?? activeSessionID(projectID: projectID)
             ?? orderedSessions(projectID: projectID).first { $0.kind.isAgent }?.id
     }
 
@@ -374,11 +393,40 @@ extension WorkbenchesViewModel {
     }
 
     /// The session ⌃` acts on: the one on screen, when the toggle would
-    /// change what is on screen (not with both its modes side by side).
+    /// change what is on screen (not with both its modes side by side); nil
+    /// for a shell, which has no Workchat. Beside a shell the focused pane
+    /// decides (spec 2026-11-27 rule 6): a focused shell toggles nothing, a
+    /// focused agent toggles itself; any other split keeps #711's pick.
     func workchatToggleSession(projectID: Int64) -> Int64? {
-        guard let id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)),
-              layout(projectID: projectID).togglesVisibly(sessionID: id) else { return nil }
-        return id
+        let layout = layout(projectID: projectID)
+        let shown = (layout.expanded.map { [$0] } ?? [layout.primary] + (layout.secondary.map { [$0] } ?? []))
+            .compactMap(WorkspaceLayout.sessionID(of:))
+        let focused = terminalCenter?.focusOrder.last(where: shown.contains)
+        if let focused, !offersSessionViews(focused, projectID: projectID) { return nil }
+        guard var id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
+        if !offersSessionViews(id, projectID: projectID) {
+            guard let focused else { return nil }
+            id = focused
+        }
+        return layout.togglesVisibly(sessionID: id) ? id : nil
+    }
+
+    /// The pane ⌃` swaps out — the toggle session's terminal or Workchat
+    /// on screen — which titles the View menu's item (Show Terminal over a
+    /// Workchat, Show Workchat over a terminal); nil when ⌃` changes
+    /// nothing.
+    func workchatTogglePane(projectID: Int64) -> WorkspacePane? {
+        guard let id = workchatToggleSession(projectID: projectID) else { return nil }
+        return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
+    }
+
+    /// The keyboard went into session `id`'s Workchat (its composer or its
+    /// feed): the owner focuses that session, the way a click on its
+    /// terminal does (`TerminalCenter.focus`). ⌃` and the context session
+    /// (⌘T, ⇧⌘T) then follow it, not a shell focused before (spec
+    /// 2026-11-27 rules 3 and 6).
+    func workchatFocused(sessionID id: Int64) {
+        terminalCenter?.focus(id)
     }
 
     /// ⌃` and the View menu's Show Terminal / Show Workchat (#711): the
@@ -656,12 +704,18 @@ extension WorkbenchesViewModel {
     /// session view target in the mode it was last shown in — its Workchat
     /// or its terminal — the way today's Workchat / Terminal buttons put it
     /// (`showView`). In a split a Workchat takes the second pane and the
-    /// first stays, as the terminal does (`revealTerminal`). With no
-    /// session, Terminal's path.
+    /// first stays, as the terminal does (`revealTerminal`). Terminal's path
+    /// brings back the first terminal in a slot; when that is a shell and
+    /// there is an agent, the agent's terminal comes instead (spec
+    /// 2026-11-27 rule 6). With no terminal in a slot and the agent not on
+    /// screen, the agent's row opens (resumed in its recorded mode):
+    /// Terminal's path would open the most recent row, which can be a shell.
+    /// With no session, or no agent, Terminal's path.
     func showSessionTab(project: Workbench) async {
         var updated = layout(projectID: project.id)
-        guard let id = sessionViewTarget(projectID: project.id), updated.pane(forSession: id).isWorkchat else {
-            await showView(.terminal, project: project)
+        let target = sessionViewTarget(projectID: project.id)
+        guard let id = target, updated.pane(forSession: id).isWorkchat else {
+            await showSessionTabTerminal(target, project: project)
             return
         }
         guard updated.isSplit else {
@@ -671,6 +725,25 @@ extension WorkbenchesViewModel {
         updated.reveal(.sessionChat(id), keeping: updated.visiblePanes.first ?? updated.primary)
         beginSwitch(projectID: project.id)
         setLayout(updated, projectID: project.id)
+    }
+
+    /// The Session tab's terminal-mode half: `target` is nil or a session
+    /// whose terminal comes back (spec 2026-11-27 rule 6).
+    private func showSessionTabTerminal(_ target: Int64?, project: Workbench) async {
+        var updated = layout(projectID: project.id)
+        let kept = updated.visiblePanes.first ?? updated.primary
+        if let id = target, let slot = updated.sessionIDs.first, !offersSessionViews(slot, projectID: project.id) {
+            Self.revealTerminal(id, keeping: kept, in: &updated)
+            beginSwitch(projectID: project.id)
+            setLayout(updated, projectID: project.id)
+            return
+        }
+        if let id = target, updated.sessionIDs.isEmpty, !updated.shownSessionIDs.contains(id),
+           let row = orderedSessions(projectID: project.id).first(where: { $0.id == id }) {
+            await open(row, placement: .keeping(kept))
+            return
+        }
+        await showView(.terminal, project: project)
     }
 
     /// The Session tab turned off: a split's session pane closes, the other

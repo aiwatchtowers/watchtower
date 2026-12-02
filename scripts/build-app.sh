@@ -7,7 +7,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 # BEGIN profile-selection (extracted verbatim by scripts/tests/test-build-app-profile.sh)
 # Source the build profile if present (OAuth credentials, BUILD_FLAVOR etc.).
-# ENV_FILE selects an alternative profile (e.g. ENV_FILE=.env.b2 make app);
+# ENV_FILE selects an alternative profile (e.g. ENV_FILE=.env.dev make app);
 # relative paths resolve against the project root. An explicitly requested
 # profile that is missing is a hard error — silently building with default
 # credentials would produce an artifact indistinguishable from the right one.
@@ -43,27 +43,16 @@ if [ -n "$FLAVOR" ] && ! printf '%s' "$FLAVOR" | grep -Eq '^[A-Za-z0-9._-]+$'; t
 fi
 FLAVOR_SUFFIX="${FLAVOR:+-$FLAVOR}"
 # END profile-selection
-# BEGIN company-name (extracted verbatim by cmd/company_bridge_test.go)
-# A flavored build other than dev stores its baked clients as a company
-# bundle at launch (`watchtower company bridge`, #1887 T11a) under the
-# company BUILD_COMPANY_NAME names; without it the bridge has nothing to store
-# them under and the install could never leave the gated feed. The name goes
-# into ldflags in single quotes, so it may hold spaces but no quote,
-# backslash, $ or backtick.
-BUILD_COMPANY_NAME="${BUILD_COMPANY_NAME:-}"
+# BEGIN corp-flavor-check (extracted verbatim by scripts/tests/test-build-app-profile.sh)
+# The corp build is retired (#1988; 0.29.0 is the bridge release and 0.29.1
+# the last corp build published): a flavor other than empty (the public build)
+# or dev is refused for every build, --dev included. The Makefile refuses it
+# the same way for every target.
 if [ -n "$FLAVOR" ] && [ "$FLAVOR" != "dev" ]; then
-    if [ -z "$BUILD_COMPANY_NAME" ]; then
-        echo "ERROR: BUILD_COMPANY_NAME is required for the corp flavor — add BUILD_COMPANY_NAME=\"<company name>\" to the build profile" >&2
-        exit 1
-    fi
-    case "$BUILD_COMPANY_NAME" in
-        *[\'\"\\\$\`]*)
-            echo "ERROR: BUILD_COMPANY_NAME must not contain quotes, backslashes, \$ or backticks — it lands in ldflags" >&2
-            exit 1
-            ;;
-    esac
+    echo "ERROR: BUILD_FLAVOR '$FLAVOR': the corp build is retired (#1988) — only the public build (no BUILD_FLAVOR) or dev builds" >&2
+    exit 1
 fi
-# END company-name
+# END corp-flavor-check
 DESKTOP_DIR="$PROJECT_ROOT/WatchtowerDesktop"
 # Everything is built into STAGE_DIR, a sibling of build/, and promoted to
 # BUILD_DIR by scripts/app-swap.sh only at the very end — so the owner can keep
@@ -204,9 +193,8 @@ fi
 # Our shared Atlassian app is retired (#1887 D4): a public release (no
 # BUILD_FLAVOR, a release version as above, not --dev) must not bake
 # WATCHTOWER_JIRA_CLIENT_ID/SECRET — a sign-in goes through a company's own
-# Atlassian app. --dev and non-release builds may keep them (development),
-# and so may a flavoured build until its bridge moves the client into its
-# company bundle.
+# Atlassian app. --dev, non-release and dev-flavor builds may keep them
+# (development; `ENV_FILE=.env.dev make app` gets a git-describe version).
 if ! $DEV_MODE && [ -z "$FLAVOR" ] \
     && { [ -n "${WATCHTOWER_JIRA_CLIENT_ID:-}" ] || [ -n "${WATCHTOWER_JIRA_CLIENT_SECRET:-}" ]; } \
     && printf '%s' "$VERSION" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+'; then
@@ -264,25 +252,18 @@ fi
 # END bridge-profile-check
 
 # BEGIN retired-slack-id-check (extracted verbatim by scripts/tests/test-build-app-retired-slack-id.sh)
-# The shared Slack app the public builds used to ship is retired (#1709). A public release (flavor empty or
-# "dev", not --dev, NOTARIZE_PROFILE set: the notarized path) must bake its client id into
-# auth.RetiredSharedClientID so the app recognises accounts still authorised through it. A corp release
-# needs none. The flavor test lives only here, never in app code. Stops before
-# anything is built.
-# Since Task 18 no build bakes a Slack app (A15): any release refuses a Slack client secret, and a public
-# release refuses any WATCHTOWER_OAUTH_CLIENT_ID (review ruling). A corp release may still carry the
-# corp app's client id without a secret: that id only backfills old account rows (A17) and makes no
-# built-in app (auth.BuiltinApp needs id and secret), so Re-login runs the PKCE connect flow.
+# The shared Slack app the public builds used to ship is retired (#1709). A release (not --dev,
+# NOTARIZE_PROFILE set: the notarized path; every release is the public build since the corp build
+# retired, #1988) must bake its client id into auth.RetiredSharedClientID so the app recognises accounts
+# still authorised through it. Stops before anything is built.
+# Since Task 18 no build bakes a Slack app (A15): a release refuses a Slack client secret and any
+# WATCHTOWER_OAUTH_CLIENT_ID (review ruling).
 RETIRED_SLACK_CLIENT_ID="${RETIRED_SLACK_CLIENT_ID:-}"
 SLACK_RELEASE=false
-SLACK_PUBLIC_RELEASE=false
 if ! $DEV_MODE && [ -n "$NOTARIZE_PROFILE" ]; then
     SLACK_RELEASE=true
-    if [ -z "$FLAVOR" ] || [ "$FLAVOR" = "dev" ]; then
-        SLACK_PUBLIC_RELEASE=true
-    fi
 fi
-if $SLACK_PUBLIC_RELEASE && [ -z "$RETIRED_SLACK_CLIENT_ID" ]; then
+if $SLACK_RELEASE && [ -z "$RETIRED_SLACK_CLIENT_ID" ]; then
     echo "ERROR: a public release must set RETIRED_SLACK_CLIENT_ID (recognises accounts on the retired shared Slack app)" >&2
     exit 1
 fi
@@ -290,7 +271,7 @@ if $SLACK_RELEASE && [ -n "${WATCHTOWER_OAUTH_CLIENT_SECRET:-}" ]; then
     echo "ERROR: a release must not set WATCHTOWER_OAUTH_CLIENT_SECRET (no build bakes a Slack app any more; drop it from the build profile)" >&2
     exit 1
 fi
-if $SLACK_PUBLIC_RELEASE && [ -n "${WATCHTOWER_OAUTH_CLIENT_ID:-}" ]; then
+if $SLACK_RELEASE && [ -n "${WATCHTOWER_OAUTH_CLIENT_ID:-}" ]; then
     echo "ERROR: a public release must not set WATCHTOWER_OAUTH_CLIENT_ID (no public build bakes a Slack app; a baked id would become the backfill source for old shared-app rows; drop it from the build profile)" >&2
     exit 1
 fi
@@ -394,16 +375,14 @@ JIRA_ID="${WATCHTOWER_JIRA_CLIENT_ID:-}"
 LINEAR_ID="${WATCHTOWER_LINEAR_CLIENT_ID:-}"
 JIRA_SECRET="${WATCHTOWER_JIRA_CLIENT_SECRET:-}"
 MS_ID="${WATCHTOWER_MICROSOFT_CLIENT_ID:-}"
-PURGE_DEFAULT="${WATCHTOWER_PURGE_DEFAULT:-}"
-LINK_FETCH_DENY_HOSTS="${WATCHTOWER_LINK_FETCH_DENY_HOSTS:-}"
 # -tags codegrammars: the code index's full grammar set (an untagged build
 # carries only Go, Swift and Python).
 # identity.KeychainBuildFlag=false: the Go hub keeps its identity in the file
 # store on a desktop host — the real-Mac Keychain check (scripts/hub-keychain-check.sh,
 # docs/features/go-hub.md "Keychain check") failed: a newer build cannot
 # delete the items an older build created.
-GOARCH=arm64 CGO_ENABLED=1 go build -tags codegrammars \
-    -ldflags="-s -w -X watchtower/cmd.Version=${VERSION} -X watchtower/cmd.Commit=${COMMIT} -X watchtower/cmd.BuildDate=${BUILD_DATE} -X watchtower/cmd.BuildFlavor=${FLAVOR} -X 'watchtower/cmd.BuildCompanyName=${BUILD_COMPANY_NAME}' -X watchtower/internal/auth.DefaultClientID=${OAUTH_ID} -X watchtower/internal/auth.DefaultClientSecret=${OAUTH_SECRET} -X watchtower/internal/auth.RetiredSharedClientID=${RETIRED_SLACK_CLIENT_ID} -X watchtower/internal/calendar.DefaultGoogleClientID=${GOOGLE_ID} -X watchtower/internal/calendar.DefaultGoogleClientSecret=${GOOGLE_SECRET} -X watchtower/internal/jira.DefaultJiraClientID=${JIRA_ID} -X watchtower/internal/jira.DefaultJiraClientSecret=${JIRA_SECRET} -X watchtower/internal/linear.DefaultLinearClientID=${LINEAR_ID} -X watchtower/internal/imap.DefaultMicrosoftClientID=${MS_ID} -X watchtower/internal/purge.BuildDefault=${PURGE_DEFAULT} -X watchtower/internal/media.BuildDenyHosts=${LINK_FETCH_DENY_HOSTS} -X watchtower/internal/hub.DefaultRelayOrigin=${RELAY_ORIGIN_DEFAULT} -X watchtower/internal/hub/identity.KeychainBuildFlag=false" \
+GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -tags codegrammars \
+    -ldflags="-s -w -X watchtower/cmd.Version=${VERSION} -X watchtower/cmd.Commit=${COMMIT} -X watchtower/cmd.BuildDate=${BUILD_DATE} -X watchtower/cmd.BuildFlavor=${FLAVOR} -X watchtower/internal/auth.DefaultClientID=${OAUTH_ID} -X watchtower/internal/auth.DefaultClientSecret=${OAUTH_SECRET} -X watchtower/internal/auth.RetiredSharedClientID=${RETIRED_SLACK_CLIENT_ID} -X watchtower/internal/calendar.DefaultGoogleClientID=${GOOGLE_ID} -X watchtower/internal/calendar.DefaultGoogleClientSecret=${GOOGLE_SECRET} -X watchtower/internal/jira.DefaultJiraClientID=${JIRA_ID} -X watchtower/internal/jira.DefaultJiraClientSecret=${JIRA_SECRET} -X watchtower/internal/linear.DefaultLinearClientID=${LINEAR_ID} -X watchtower/internal/imap.DefaultMicrosoftClientID=${MS_ID} -X watchtower/internal/hub.DefaultRelayOrigin=${RELAY_ORIGIN_DEFAULT} -X watchtower/internal/hub/identity.KeychainBuildFlag=false" \
     -o "$STAGE_DIR/watchtower" .
 echo "    Go CLI built ($(du -h "$STAGE_DIR/watchtower" | cut -f1))"
 
@@ -699,29 +678,11 @@ if [ -f "$DESKTOP_DIR/Resources/AppIcon.icns" ]; then
 fi
 
 # Stamp the flavor into the bundle so the app itself knows which build it is.
-# UpdateService reads this key to keep flavored builds off the public release
-# feed (their updates are distributed out-of-band). Absent on default builds —
-# the default Info.plist stays byte-identical to the pre-flavor layout.
+# UpdateService reads this key to keep a flavored build (dev, or a local
+# non-release profile build) off the public release feed. Absent on the public
+# build — its Info.plist stays byte-identical to the pre-flavor layout.
 if [ -n "$FLAVOR" ]; then
     /usr/libexec/PlistBuddy -c "Add :WTBuildFlavor string $FLAVOR" "$APP_BUNDLE/Contents/Info.plist"
-    # Gated update channel keys (flavored builds only; dev never updates —
-    # UpdateService also enforces that, this just avoids shipping dead keys).
-    # All three or none: a partial set would be a build that can locate the
-    # feed but not authenticate, or vice versa. UpdateService fails closed on
-    # a partial set anyway; erroring here catches the profile typo at build
-    # time instead of shipping a silently non-updating artifact.
-    _upd_set=0
-    [ -n "${WATCHTOWER_UPDATE_FEED_URL:-}" ] && _upd_set=$((_upd_set+1))
-    [ -n "${WATCHTOWER_UPDATE_CLIENT_ID:-}" ] && _upd_set=$((_upd_set+1))
-    [ -n "${WATCHTOWER_UPDATE_CLIENT_SECRET:-}" ] && _upd_set=$((_upd_set+1))
-    if [ "$FLAVOR" != "dev" ] && [ "$_upd_set" -eq 3 ]; then
-        /usr/libexec/PlistBuddy -c "Add :WTUpdateFeedURL string $WATCHTOWER_UPDATE_FEED_URL" "$APP_BUNDLE/Contents/Info.plist"
-        /usr/libexec/PlistBuddy -c "Add :WTUpdateClientID string $WATCHTOWER_UPDATE_CLIENT_ID" "$APP_BUNDLE/Contents/Info.plist"
-        /usr/libexec/PlistBuddy -c "Add :WTUpdateClientSecret string $WATCHTOWER_UPDATE_CLIENT_SECRET" "$APP_BUNDLE/Contents/Info.plist"
-    elif [ "$FLAVOR" != "dev" ] && [ "$_upd_set" -ne 0 ]; then
-        echo "ERROR: partial update-channel config — set all three WATCHTOWER_UPDATE_* vars or none" >&2
-        exit 1
-    fi
 fi
 
 # The design gallery is a developer window of its own and never ships: fail

@@ -29,6 +29,8 @@ final class FakeSubscriptionStore: RelaySubscriptionStore, @unchecked Sendable {
         var parkedProduct: CheckedContinuation<Void, Never>?
         var restoreParked = false
         var parkedRestore: CheckedContinuation<Void, Never>?
+        var finishParked = false
+        var parkedFinish: CheckedContinuation<Void, Never>?
     }
 
     var productResult: RelayProduct? {
@@ -124,6 +126,23 @@ final class FakeSubscriptionStore: RelaySubscriptionStore, @unchecked Sendable {
         waiter?.resume()
     }
 
+    /// A finish is waiting at `parkFinish()`.
+    var finishIsParked: Bool { lock.withLock { state.parkedFinish != nil } }
+
+    /// The next `finish` waits until `releaseFinish()`, before it finishes anything.
+    func parkFinish() {
+        lock.withLock { state.finishParked = true }
+    }
+
+    func releaseFinish() {
+        let waiter = lock.withLock {
+            state.finishParked = false
+            defer { state.parkedFinish = nil }
+            return state.parkedFinish
+        }
+        waiter?.resume()
+    }
+
     func releasePurchase() {
         let waiter = lock.withLock {
             state.purchaseParked = false
@@ -200,6 +219,14 @@ final class FakeSubscriptionStore: RelaySubscriptionStore, @unchecked Sendable {
 
     /// As StoreKit: a finished transaction leaves `unfinished`.
     func finish(_ transaction: RelayTransaction) async {
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            let parked = lock.withLock {
+                guard state.finishParked else { return false }
+                state.parkedFinish = waiter
+                return true
+            }
+            if !parked { waiter.resume() }
+        }
         let onFinish = lock.withLock { () -> (@Sendable () -> Void)? in
             state.finished.append(transaction)
             state.unfinished.removeAll { $0.id == transaction.id }

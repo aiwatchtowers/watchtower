@@ -53,18 +53,6 @@ final class CoachPresentationTests: XCTestCase {
         XCTAssertEqual(CoachTrend.of(metric(0.4, prev: 0.31), points: true), .worse("↑ 9 pts · was 31%"))
     }
 
-    func testForChatKeepsOnlyThisConversation() {
-        let all = [
-            proposal(id: 4, origin: "chat", conversation: 12),
-            proposal(id: 2, origin: "chat", conversation: 13),
-            proposal(id: 3, origin: "weekly", conversation: 12),
-            proposal(id: 5),
-            proposal(id: 1, origin: "chat", conversation: 12)
-        ]
-        XCTAssertEqual(CoachProposal.forChat(all, conversationID: 12).map(\.id), [1, 4])
-        XCTAssertEqual(CoachProposal.forChat(all, conversationID: 99).map(\.id), [])
-    }
-
     func testForPane() {
         let all = [
             proposal(id: 1, workbench: 1, created: "2026-10-20T00:00:00Z"),

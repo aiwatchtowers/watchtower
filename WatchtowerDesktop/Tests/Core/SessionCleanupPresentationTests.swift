@@ -42,7 +42,12 @@ final class SessionCleanupPresentationTests: XCTestCase {
         "not_attempted": "not attempted after a failure",
         "worktree_kept": "worktree kept",
         "bundle_exists": "bundle exists",
-        "bundle_unreadable": "its bundle could not be checked"
+        "bundle_unreadable": "its bundle could not be checked",
+        "leftover": "git does not know it",
+        "leftover_symlink": "a link, not a folder",
+        "leftover_git_data": "has git data of its own",
+        "leftover_recent": "changed in the last hour",
+        "leftover_special": "not a regular file or folder"
     ]
 
     func testEveryGoReasonCodeHasItsGoPhrase() {

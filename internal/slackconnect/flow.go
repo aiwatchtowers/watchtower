@@ -77,6 +77,9 @@ type Result struct {
 	Outcome Outcome
 	Grant   Grant
 	Message string
+	// SignedInTeam is, for team_mismatch, the workspace the person signed
+	// in to (its name, else its id); "" otherwise. No token comes with it.
+	SignedInTeam string
 }
 
 // Registry holds the one connect flow in progress. A flow lives in memory
@@ -253,6 +256,10 @@ func (r *Registry) Callback(state, code, slackErr string) (Result, error) {
 	case exErr != nil:
 		return withOutcome(res, OutcomeExchange, exErr.Error()), nil
 	case g.TeamID != f.target.TeamID:
+		res.SignedInTeam = g.TeamName
+		if res.SignedInTeam == "" {
+			res.SignedInTeam = g.TeamID
+		}
 		return withOutcome(res, OutcomeTeamMismatch, ""), nil
 	}
 	res.Outcome, res.Grant = OutcomeConnected, g

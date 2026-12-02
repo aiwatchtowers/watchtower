@@ -424,7 +424,7 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(button: "Copy Allow Rules"))
     }
 
-    // MARK: - Tune (#1517, spec 2026-11-03 §3, §4.4)
+    // MARK: - Tune (#1517, spec 2026-11-28 §2.3)
 
     /// The Tune toggle, found by its tooltip (the toggle's style draws its
     /// label twice).
@@ -474,53 +474,13 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         }
     }
 
-    /// What a hosted pane's tuning panel built: the workbench's chats, from
-    /// a real pool and embedded-chat center. `hold` keeps each build waiting
-    /// until `release()`.
-    @MainActor
-    private final class ChatFactory {
-        let pool: DatabasePool
-        let center: EmbeddedChatCenter
-        var made: [TuningChat] = []
-        var hold = false
-        private var waiting: [CheckedContinuation<Void, Never>] = []
-
-        init(pool: DatabasePool) {
-            self.pool = pool
-            center = EmbeddedChatCenter(idleTTL: 1, clock: Date.init) { spec, gate in
-                makeSurfaceEngine(spec, dbPool: pool, ai: ScriptedAIService(), gate: gate)
-            }
-        }
-
-        /// As `AppState.makeTuningChat`: the chat is made (and marked shown),
-        /// then a read that ignores cancellation (`refreshCards`) is awaited.
-        func make(_ workbenchID: Int64) async throws -> TuningChat? {
-            let conv = try await TuningChatSurface.latestOrNewConversation(dbPool: pool, workbenchID: workbenchID)
-            let chat = TuningChat(workbenchID: workbenchID, conversationID: conv, dbPool: pool, center: center,
-                                  coach: nil, decideTools: { false }, period: { .week })
-            made.append(chat)
-            if hold { await withCheckedContinuation { waiting.append($0) } }
-            return chat
-        }
-
-        func release() {
-            waiting.forEach { $0.resume() }
-            waiting = []
-        }
-
-        /// Whether a panel still shows `chat`: a closed one's engine is
-        /// released by a sweep past the idle time.
-        func isShown(_ chat: TuningChat) -> Bool {
-            center.sweep(now: Date().addingTimeInterval(3600))
-            return center.loaded(chat.engine.spec.key) != nil
-        }
-    }
-
     /// A pane of a workbench with the report fixture loaded (analytics on,
-    /// or off with `off`), hosted in a window so its lifecycle runs.
+    /// or off with `off`), hosted in a window so its lifecycle runs. The
+    /// organization allows only Codex, so a Tune's start of the default
+    /// Claude Code session is refused at once, with no row written.
     private func hostedPane(
-        off: Bool = false, open: Bool, hold: Bool = false
-    ) async throws -> (WorkbenchesViewModel, Int64, ChatFactory, () -> Void) {
+        off: Bool = false, open: Bool
+    ) async throws -> (WorkbenchesViewModel, Workbench, () -> Void) {
         let (pool, path) = try TestDatabase.createPool()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "AgentAnalyticsTune-\(UUID().uuidString)"))
         let projectID = try await pool.write { d in try TestDatabase.insertWorkbench(d, folder: "/tmp/acme") }
@@ -529,6 +489,7 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         }
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       terminalCenter: nil)
+        vm.managedPolicy = { ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]) }
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.fixture("agent-report-overview")) as? [String: Any])
         json["enabled"] = !off
         let center = AgentAnalyticsCenter(runner: FakeCLIRunner(stdout: try JSONSerialization.data(withJSONObject: json)),
@@ -537,18 +498,13 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         // The fixture is a 7-day report.
         vm.analyticsPeriod[projectID] = .week
         if open { vm.tuningOpen.insert(projectID) }
-        let factory = ChatFactory(pool: pool)
-        factory.hold = hold
-        let pane = AgentAnalyticsPaneView(vm: vm, project: project, makeTuningChat: factory.make)
-        let host = NSHostingView(rootView: pane)
+        let host = NSHostingView(rootView: AgentAnalyticsPaneView(vm: vm, project: project))
         host.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        return (vm, projectID, factory, {
-            factory.release()
+        return (vm, project, {
             window.close()
-            factory.made.forEach { $0.close() }
             center.stop()
             TestDatabase.cleanup(path: path)
         })
@@ -569,62 +525,57 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         }
     }
 
+    /// Tune opens the panel on the tuning session's start (here refused:
+    /// the panel shows why) and closes it again; the pane stays.
     func testPanelOpensAndClosesWithTune() async throws {
-        let (vm, id, factory, cleanup) = try await hostedPane(open: true)
+        let (vm, project, cleanup) = try await hostedPane(open: false)
         defer { cleanup() }
-        await until { !factory.made.isEmpty }
-        XCTAssertEqual(factory.made.map(\.workbenchID), [id], "the open panel builds the workbench's chat once")
-        let first = try XCTUnwrap(factory.made.first)
-        XCTAssertTrue(factory.isShown(first))
+        let id = project.id
+        await until { vm.agentAnalytics?.overviews[id]?.value != nil }
+        let pane = AgentAnalyticsPaneView(vm: vm, project: project)
+        XCTAssertThrowsError(try pane.inspect().find(text: TuningChatTexts.title), "closed until Tune")
 
-        vm.tuningOpen.remove(id)
-        await until { !factory.isShown(first) }
-        XCTAssertFalse(factory.isShown(first), "a closed panel stops showing its chat")
-        vm.tuningOpen.insert(id)
-        await until { factory.made.count == 2 }
-        XCTAssertEqual(factory.made.count, 2, "a reopened panel builds it again")
-        await settle()
-        XCTAssertEqual(factory.made.count, 2, "once")
-        XCTAssertTrue(factory.isShown(factory.made[1]))
+        try tuneToggle(pane).tap()
+        await until { vm.tuningOpen.contains(id) && vm.startingTuning.isEmpty }
+        guard case let .failed(message)? = vm.tuningState[id] else {
+            return XCTFail("the refused start is the panel's state, got \(String(describing: vm.tuningState[id]))")
+        }
+        XCTAssertNoThrow(try pane.inspect().find(text: message), "the refusal as it is")
+        XCTAssertNoThrow(try pane.inspect().find(button: TuningChatTexts.tryAgain))
+        XCTAssertTrue(try tuneToggle(pane).isOn(), "Tune has the selected look while the panel is open")
+
+        try tuneToggle(pane).tap()
+        XCTAssertFalse(vm.tuningOpen.contains(id))
+        XCTAssertThrowsError(try pane.inspect().find(text: TuningChatTexts.title), "Tune closes the panel")
     }
 
-    /// Closed while the chat was still being built: the late chat is closed
-    /// at once, not left marked as shown.
-    func testPanelClosedWhileBuildingClosesTheLateChat() async throws {
-        let (vm, id, factory, cleanup) = try await hostedPane(open: true, hold: true)
+    /// A second Tune press while the session still starts leaves the panel
+    /// open on it; once the start ended Tune closes it again.
+    func testTuneWhileStartingKeepsThePanelOpen() async throws {
+        let (vm, project, cleanup) = try await hostedPane(open: false)
         defer { cleanup() }
-        await until { !factory.made.isEmpty }
-        let late = try XCTUnwrap(factory.made.first)
-        vm.tuningOpen.remove(id)
-        await settle()
-        factory.release()
-        await until { !factory.isShown(late) }
-        XCTAssertFalse(factory.isShown(late))
+        let id = project.id
+        await until { vm.agentAnalytics?.overviews[id]?.value != nil }
+        let pane = AgentAnalyticsPaneView(vm: vm, project: project)
+        vm.tuningOpen.insert(id)
+        vm.startingTuning.insert(id)
+        try tuneToggle(pane).tap()
+        XCTAssertTrue(vm.tuningOpen.contains(id), "the start is still running")
+        try tuneToggle(pane).tap()
+        XCTAssertTrue(vm.tuningOpen.contains(id))
+        vm.startingTuning.remove(id)
+        try tuneToggle(pane).tap()
+        XCTAssertFalse(vm.tuningOpen.contains(id))
     }
 
     func testAnalyticsOffClosesThePanel() async throws {
-        let (vm, _, factory, cleanup) = try await hostedPane(off: true, open: true)
+        let (vm, project, cleanup) = try await hostedPane(off: true, open: true)
         defer { cleanup() }
         await until { vm.tuningOpen.isEmpty }
         await settle()
         XCTAssertTrue(vm.tuningOpen.isEmpty, "analytics off: the panel is not offered")
-        XCTAssertTrue(factory.made.isEmpty, "no tuning chat is built for a workbench whose analytics is off")
-    }
-
-    func testPanelInputsFollowThePanesQuery() throws {
-        let ov = try Self.filledOverview()
-        let week = AgentAnalyticsCenter.Query(period: .week)
-        let ready = TuningPanelInputs.make(overview: ov, status: nil, query: week)
-        XCTAssertFalse(ready.loading)
-        XCTAssertEqual(ready.figures?.days, 7)
-        XCTAssertEqual(ready.figures?.sessions, ov.totals.sessions)
-        XCTAssertEqual(ready.figures?.tasks, ov.tasks.count + (ov.tasksMore ?? 0))
-        XCTAssertEqual(ready.starters.first?.title, ov.hints.first?.finding, "no cost growth known: the top hint leads")
-
-        XCTAssertTrue(TuningPanelInputs.make(overview: nil, status: nil, query: week).loading)
-        let month = TuningPanelInputs.make(overview: ov, status: nil, query: .init(period: .month))
-        XCTAssertTrue(month.loading, "a report of another period is still loading for the pane's")
-        XCTAssertNil(month.figures)
+        XCTAssertNil(vm.tuningState[project.id], "no tuning session is started for a workbench whose analytics is off")
+        XCTAssertThrowsError(try AgentAnalyticsPaneView(vm: vm, project: project).inspect().find(text: TuningChatTexts.title))
     }
 
     func testWorkbenchRemovedClosesThePanel() async throws {
@@ -634,17 +585,38 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
         let appState = AppState()
         appState.wireWorkbenchRemoved(vm)
-        let spec = TuningChatSurface.spec(workbenchID: 3, conversationID: 1, tools: false,
-                                          period: { .week }, onWillSend: {})
-        _ = appState.embeddedChatCenter.engine(for: spec)
-        XCTAssertNotNil(appState.embeddedChatCenter.loaded(spec.key))
         vm.tuningOpen = [3, 4]
+        vm.tuningState = [3: .running(9), 4: .running(10)]
         vm.analyticsScroll[3] = CoachSectionsView.acceptedID
 
         vm.onWorkbenchRemoved?(3)
         XCTAssertEqual(vm.tuningOpen, [4])
+        XCTAssertEqual(vm.tuningState, [4: .running(10)])
         XCTAssertNil(vm.analyticsScroll[3])
-        XCTAssertNil(appState.embeddedChatCenter.loaded(spec.key), "the tuning engine is dropped")
+    }
+
+    /// The Accepted edits rows of a repository edit (spec 2026-11-03 §4.3a):
+    /// waiting for its commit, not committed in 30 days, rolled back.
+    func testAcceptedEditsRepoRows() throws {
+        let coach = CoachCenter(runner: FakeCLIRunner(), interval: .seconds(3600))
+        defer { coach.stop() }
+        func proposal(_ extra: String, status: String = "accepted", verdict: String = "") throws -> CoachProposal {
+            let json = #"{"id":22,"title":"Tests run the whole suite","why":"w","destination":"repo_claude_md","#
+                + #""workbench_id":3,"prompt_id":"","kind":"add","metric":"corrections","before":"","after":"x","#
+                + #""evidence":[],"sources":1,"status":""# + status + #"","created_at":"2026-11-01T09:00:00Z","#
+                + #""decided_at":"2026-11-01T09:00:00Z","verdict":""# + verdict + #"","reverts_id":0,"budget":0,"#
+                + #""origin":"chat","conversation_id":12"# + extra + "}"
+            return try JSONDecoder().decode(CoachProposal.self, from: Data(json.utf8))
+        }
+        func row(_ p: CoachProposal) -> CoachAcceptedLogView {
+            CoachAcceptedLogView(accepted: [p], open: [], coach: coach) { _ in }
+        }
+        XCTAssertNoThrow(try row(try proposal(#","written_branch":"main""#)).inspect()
+            .find(text: TuningChatTexts.awaitingCommit))
+        XCTAssertNoThrow(try row(try proposal("", verdict: "too_little_data")).inspect()
+            .find(text: TuningChatTexts.notCommitted))
+        XCTAssertNoThrow(try row(try proposal("", status: "rolled_back")).inspect()
+            .find(text: TuningChatTexts.rolledBackRepoFile(path: "CLAUDE.md")))
     }
 
     func testShowInAcceptedEditsScrolls() async throws {

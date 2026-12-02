@@ -103,6 +103,7 @@ final class AppState {
     @ObservationIgnored lazy var companySetup = CompanySetupWizardModel(
         makeStreamer: { Self.slackLineStream() }, slack: SlackAppSetupModel(makeStreamer: { Self.slackLineStream() }, mode: .wizard))
     @ObservationIgnored lazy var companiesZone = CompaniesZoneModel { Self.slackLineStream() } // #1887 C3: outlives the tab
+    @ObservationIgnored lazy var companyInvite = CompanyInviteModel { Self.slackLineStream() } // #2184: the Invite page; settable for tests
     @ObservationIgnored lazy var ownGoogleProject = makeOwnGoogleProject { Self.slackLineStream() } // #1887 C4: outlives the page
     @ObservationIgnored lazy var atlassianToken = AtlassianTokenFormModel { Self.slackLineStream() } // #1887 C5: a check outlives its sheet
     @ObservationIgnored var connectionAccountsReadAt: Date? // `refreshConnectionAccountsIfStale`'s clock
@@ -370,6 +371,7 @@ final class AppState {
     private(set) var automationSessionCenter: AutomationSessionCenter?
     /// The "Run Automation…" palette (⌃⌘R) is up.
     var isRunAutomationPaletteShown = false
+    var reportProblemModel: ReportProblemModel? // Help → Report a Problem…'s sheet (#1527); nil when closed
     /// The main window's link gate (`AllowedURLSchemes` + screen links); one instance across re-renders.
     @ObservationIgnored private(set) lazy var mainWindowOpenURL = AllowedURLSchemes.openURLAction { [weak self] url in
         self?.openNavLink(url)
@@ -490,11 +492,10 @@ final class AppState {
     /// panel, inspector) — tests pass an isolated suite.
     @ObservationIgnored let workbenchDefaults: UserDefaults
 
-    /// `db migrate`, then a corp build's `company bridge` (`CompanyBridgeLaunch.migrateThenBridge`).
+    /// `db migrate` (`DatabaseManager.runCLIMigrations`).
     @ObservationIgnored let migrateDatabase: @Sendable () -> Void
     /// Opens the workspace database; `migrateDatabase` runs first.
     @ObservationIgnored let openDatabase: @Sendable () throws -> DatabaseManager
-    @ObservationIgnored let otherWorkspacesBridge = OtherWorkspacesBridge() // the corp bridge, #1887
 
     /// The launch's compaction step between the migration and the open (#850).
     let databaseCompaction: DatabaseCompactionStep
@@ -524,10 +525,10 @@ final class AppState {
     /// The tower's queued daemon start; a second Retry waits for it.
     @ObservationIgnored var towerDaemonStart: Task<Void, Never>?
     @ObservationIgnored var wireAppDatabaseOverride: ((DatabaseManager) -> Void)?
+    @ObservationIgnored var automationsRunnerOverride: (any CLIRunnerProtocol)? // tests: Automations' CLI
     /// `shutdownChat()`'s CLI fallback; tests record it instead.
     @ObservationIgnored var chatShutdownCLI: @MainActor () async -> Void = { await DaemonManager.chatShutdownBounded() }
-    /// Test seam: the readiness inputs without the live config, workspace
-    /// directory and stamps.
+    /// Test seam: the readiness inputs without the live config, workspace directory and stamps.
     @ObservationIgnored var readinessEnvironmentOverride: (any ReadinessEnvironment)?
     /// Test seams: Home's inputs, and the suite its Getting ready memory lives in.
     @ObservationIgnored var homeEnvironmentOverride: (any HomeEnvironment)?
@@ -551,7 +552,7 @@ final class AppState {
     init(
         onboardingDefaults: UserDefaults = .standard,
         workbenchDefaults: UserDefaults = .standard,
-        migrateDatabase: @escaping @Sendable () -> Void = { CompanyBridgeLaunch.migrateThenBridge() },
+        migrateDatabase: @escaping @Sendable () -> Void = { DatabaseManager.runCLIMigrations() },
         openDatabase: @escaping @Sendable () throws -> DatabaseManager = { try DatabaseManager(path: DatabaseManager.resolveDBPath()) },
         databaseCompaction: DatabaseCompactionStep? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = PeopleRosterLoad.cliRun,
@@ -1343,7 +1344,7 @@ final class AppState {
 
     func initAutomations(dbPool: DatabasePool) {
         guard automationsViewModel == nil else { return }
-        let runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
+        let runner: any CLIRunnerProtocol = automationsRunnerOverride ?? ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
         let cli = AutomationsCLI(runner: runner)
         let notifier = AutomationRunNotifier()
         let watch = AutomationFailureWatch(defaults: .standard, workspace: dbPool.path, notifier: notifier)

@@ -43,6 +43,12 @@ struct MobilePairingSheet: View {
             if case .waiting = model.step {
                 Text(Copy.waitingText).foregroundStyle(.secondary)
             }
+            if model.showsCode, let warning = model.relayOnlyWarning {
+                Text(warning)
+                    .font(.caption)
+                    .foregroundStyle(Tone.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if model.showsCode {
                 Text(model.countdownText).monospacedDigit().foregroundStyle(.secondary)
             }

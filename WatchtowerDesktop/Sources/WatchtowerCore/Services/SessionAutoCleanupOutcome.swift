@@ -52,7 +52,10 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
              // Not in spec §3's table: sweep only (session_recent), gone or
              // not one (not_a_*), follows its worktree (worktree_kept), an
              // entry that is no longer stale (bundle_exists).
-             .sessionRecent, .notAWorktree, .notABranch, .worktreeKept, .bundleExists:
+             .sessionRecent, .notAWorktree, .notABranch, .worktreeKept, .bundleExists,
+             // Sweep only, like session_recent: a leftover (an entry git does
+             // not list) never reaches an automatic apply.
+             .leftover, .leftoverSymlink, .leftoverGitData, .leftoverRecent, .leftoverSpecial:
             return .notOurs
         case .gitRefused, .moved, .processRunning, .processUnknown, .sessionInIt, .checkFailed,
              .bundleUnreadable, .notAttempted,

@@ -284,7 +284,9 @@ func (g *gitState) git(ctx context.Context, args ...string) (string, int, error)
 // findDefaultName is origin/HEAD's branch, else main, else master.
 func (g *gitState) findDefaultName(ctx context.Context) string {
 	if out, _, err := g.git(ctx, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
-		if name := strings.TrimPrefix(strings.TrimSpace(out), "refs/remotes/origin/"); name != "" {
+		// Only git's newline goes: a branch name may end with Unicode
+		// whitespace, and the refs are keyed byte for byte (#2484).
+		if name := strings.TrimPrefix(strings.TrimSuffix(out, "\n"), "refs/remotes/origin/"); name != "" {
 			return name
 		}
 	}
@@ -337,14 +339,32 @@ type branchTip struct {
 }
 
 // tipOf resolves ref to its commit; "" with known=true when ref does not
-// exist, known=false when git failed otherwise.
+// exist, known=false when git failed otherwise. The ref is read once and
+// only that object id is peeled (an id never changes what it names, so a
+// branch moving in between cannot pass for a non-commit). A local branch
+// whose ref names no commit itself (an annotated tag written by hand) is
+// there yet no commit: known=false, so readBranchTip says unknown and never
+// falls back to origin's copy (#2484 review rounds 2–3). A remote-tracking
+// ref is peeled to its commit; one naming no commit at all is missing.
 func (g *gitState) tipOf(ctx context.Context, ref string) (sha string, known bool) {
-	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", ref)
 	switch {
 	case err == nil:
-		return strings.TrimSpace(out), true
 	case code == 1 && ctx.Err() == nil: // --quiet: a missing ref exits 1
 		return "", true
+	default:
+		return "", false
+	}
+	id := strings.TrimSpace(out)
+	peeled, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", id+"^{commit}")
+	local := strings.HasPrefix(ref, "refs/heads/")
+	switch {
+	case err == nil && (!local || strings.TrimSpace(peeled) == id):
+		return strings.TrimSpace(peeled), true
+	case err == nil, code == 1 && ctx.Err() == nil && local:
+		return "", false // a local branch naming no commit
+	case code == 1 && ctx.Err() == nil:
+		return "", true // a remote-tracking ref naming no commit
 	}
 	return "", false
 }
@@ -372,9 +392,16 @@ func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 		return nil
 	}
 	refs := map[string]refInfo{}
-	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 4 {
+	// Split on the ASCII space alone, each record on its newline alone: a
+	// ref name holds neither (git check-ref-format) but may start, hold or
+	// end with Unicode whitespace, which strings.Fields or TrimSpace would
+	// cut (#2484). A ref that names no commit (an annotated tag: no
+	// commit date) is kept by name with no sha, so lookup resolves it on
+	// its own (tipOf: a remote-tracking ref peeled, a local branch
+	// missing), as the per-branch read does.
+	for line := range strings.Lines(out) {
+		f := strings.Split(strings.TrimSuffix(line, "\n"), " ")
+		if len(f) < 4 || f[1] == "" {
 			continue
 		}
 		info := refInfo{ahead: unknownCounts(len(g.bases)), behind: unknownCounts(len(g.bases))}
@@ -418,8 +445,9 @@ func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo) {
 		if err != nil {
 			continue
 		}
-		for ref := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-			if info, ok := refs[ref]; ok {
+		for line := range strings.Lines(out) {
+			// The full ref name byte for byte, as branchRefs keys it.
+			if info, ok := refs[strings.TrimSuffix(line, "\n")]; ok {
 				info.ahead[i] = 0
 			}
 		}

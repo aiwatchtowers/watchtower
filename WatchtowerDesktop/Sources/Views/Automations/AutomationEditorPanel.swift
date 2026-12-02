@@ -454,7 +454,8 @@ struct AutomationEditorPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 HStack(spacing: Spacing.regular) {
-                    if message == AutomationEditorCenter.changedOnDisk, !isNew {
+                    if message == AutomationEditorCenter.changedOnDisk
+                        || message == AutomationEditorCenter.proposalChanged, !isNew {
                         Button("Reload") { Task { await editor.reloadFromDisk(key) } }
                             .buttonStyle(.kitQuiet)
                     }
@@ -535,7 +536,7 @@ struct AutomationEditorPanel: View {
             // A built-in: the save never touches on/off (its feature keys).
             whenLanded(key) {
                 if action == .confirm {
-                    await editor.confirmShown(key, plan: checked, turnOn: false)
+                    await editor.confirmShown(key, plan: checked, switching: .keep)
                     return
                 }
                 let landed = await editor.commit(key, plan: checked, turnOn: false, setsEnabled: false)
@@ -555,9 +556,11 @@ struct AutomationEditorPanel: View {
             case .saveTurnedOff:
                 landed = await editor.commit(key, plan: checked, turnOn: false)
             case .confirmAndTurnOn:
-                await editor.confirmShown(key, plan: checked, turnOn: true)
-            case .confirmTurnedOff, .confirm:
-                await editor.confirmShown(key, plan: checked, turnOn: false)
+                await editor.confirmShown(key, plan: checked, switching: .enable)
+            case .confirmTurnedOff:
+                await editor.confirmShown(key, plan: checked, switching: .disable)
+            case .confirm:
+                await editor.confirmShown(key, plan: checked, switching: .keep)
             case .save:
                 landed = await editor.commit(key, plan: checked, turnOn: false, setsEnabled: false)
             }
@@ -622,7 +625,7 @@ struct AutomationEditorPanel: View {
             newKey = key
             if finishIfSaved() { return }
             editor.beginNew(key: key, scope: scope, recipeDir: scope.recipeDir(workspaceDir: workspaceDir),
-                            startText: startText ?? made.draft.shownRecipeText)
+                            startText: startText ?? made.draft.shownRecipeText, contextID: contextID)
         }
         if let made, let key {
             let editor = editor

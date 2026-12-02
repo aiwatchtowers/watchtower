@@ -396,6 +396,12 @@ enum CompanyWizardLive {
         return model
     }
 
+    /// Publish's invitation (#2184): the Invite page's sample text, escaped for the JSON line.
+    private static var invitationJSON: String {
+        let data = (try? JSONEncoder().encode(CompanyInviteShots.invitation)) ?? Data()
+        return String(bytes: data.dropFirst().dropLast(), encoding: .utf8) ?? ""
+    }
+
     private static func publishScene(_ name: String) -> Model {
         let noSlack = name == "publish-done-noSlack"
         let (model, cli) = walked(to: .publish, Walk(skip: noSlack ? [.slack, .linear] : [.linear]))
@@ -408,7 +414,7 @@ enum CompanyWizardLive {
             return model
         case "publish-done", "publish-done-noSlack":
             result = #"{"result":"\#(noSlack ? "no_slack" : "ok")","slug":"acme","link":"\#(Copy.linkValue)","#
-                + #""code":"\#(Copy.codeValue)"}"#
+                + #""code":"\#(Copy.codeValue)","invitation":"\#(invitationJSON)"}"#
         case "publish-tokenExpired":
             result = #"{"result":"token_expired"}"#
         case "publish-failed":

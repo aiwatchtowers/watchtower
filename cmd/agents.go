@@ -310,7 +310,7 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 
 // agentsReportValue is `agents report`'s value: one session's detail when
 // session is set, else the workbench's overview from since (zero = the whole
-// retention) for agent (all, claude or codex). The tuning chat's report reads
+// retention) for agent (all, claude or codex). The tuning session's report reads
 // (tuningDeps) call it too, so both read the same JSON.
 func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
 	lang := agentreport.LangOf(cfg.Digest.Language)

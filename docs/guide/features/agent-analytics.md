@@ -110,12 +110,12 @@ Sessions recorded before this version are shown as **Not measured yet for older 
 ## Tuning
 <!-- learn: none -->
 
-**Tune** in the header opens a chat that reads this report, your prompts and skills, and proposes edits you accept. See [Tuning chat](tuning-chat.md).
+**Tune** in the header starts an agent session that reads this report and proposes edits you accept. See [Tuning session](tuning-session.md).
 
 ## Related
 
 - [Workbench](workbench/README.md)
-- [Tuning chat](tuning-chat.md)
+- [Tuning session](tuning-session.md)
 - [Sessions](workbench/sessions.md)
 
 For developers: [docs/features/agent-analytics.md](../../features/agent-analytics.md)

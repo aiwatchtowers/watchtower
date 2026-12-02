@@ -121,12 +121,7 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
             let q = try request(ChatSetTitleRequest.self)
             try await write(gone: Self.chatGone) { db in
                 try Self.refuseMainChat(db, q.conversationID)
-                if q.ifEmpty == true {
-                    try db.execute(sql: "UPDATE chat_conversations SET title = ? WHERE id = ? AND title = ''",
-                                   arguments: [q.title, q.conversationID])
-                } else {
-                    try ChatConversationQueries.updateTitle(db, id: q.conversationID, title: q.title)
-                }
+                try ChatConversationQueries.updateTitle(db, id: q.conversationID, title: q.title)
             }
             return done
         case .chatDelete:

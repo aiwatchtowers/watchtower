@@ -109,7 +109,9 @@ final class SlackAccountsViewModel {
             let (rows, syncs) = try await dbPool.read { db in
                 (try SlackAccountQueries.fetchAll(db), try SlackAccountQueries.fetchLastSyncs(db))
             }
-            self.accounts = rows
+            // Spec §5 (#2509): a removed or purged row leaves the list (the
+            // data stays, SLACK-01); connecting its workspace again re-binds it.
+            self.accounts = rows.filter { !$0.isGone }
             lastSyncs = syncs
             readError = nil
             await onAccountsChanged?()

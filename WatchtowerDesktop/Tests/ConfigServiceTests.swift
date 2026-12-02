@@ -1300,7 +1300,7 @@ struct ConfigServiceTests {
     }
 
     /// `privacy.purge_revoked_data` (board #601) is tri-state: absent stays
-    /// absent on Save (the build default applies), a set value round-trips
+    /// absent on Save (the default applies), a set value round-trips
     /// and the section's other keys are kept.
     @Test("Purge on revoked access round-trips and stays absent until set")
     func testPurgeRevokedDataRoundTrips() throws {

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -157,21 +158,33 @@ func (b *builder) sameLockAsListed(admin string, now lockSeen) bool {
 // readLocksBefore reads the lock file of every admin dir under commonDir,
 // right before the listing (fix round 3, R3-1): a lock the listing shows
 // is judged only while it is still this one. No git runs; an admin dir
-// whose lock cannot be read is left out (its lock is never judged).
-func readLocksBefore(commonDir string) map[string]lockSeen {
+// whose lock cannot be read is left out (its lock is never judged). A lock
+// that is there but is no regular file (a FIFO, a symlink, a directory)
+// is an error (#2414 item 8): `git worktree list` would open it and wait
+// on a FIFO, so the repository is not evaluated, before any git runs on
+// its worktrees.
+func readLocksBefore(commonDir string) (map[string]lockSeen, error) {
 	base := filepath.Join(commonDir, "worktrees")
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return nil
-	}
 	out := map[string]lockSeen{}
+	entries, err := os.ReadDir(base)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return out, nil // no linked worktree: no lock to judge
+	case err != nil:
+		return nil, fmt.Errorf("reading the worktrees' locks under %s: %w", base, err)
+	}
 	for _, e := range entries {
 		admin := filepath.Join(base, e.Name())
+		path := filepath.Join(admin, lockFile)
+		if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("the lock %s is not a regular file (%v): git would stall on it, the repository is skipped",
+				path, fi.Mode().Type())
+		}
 		if seen, err := readLockFile(admin); err == nil && seen.exists {
 			out[admin] = seen
 		}
 	}
-	return out
+	return out, nil
 }
 
 // judge records the lock W3 let pass for root.
@@ -219,6 +232,12 @@ func (b *builder) mergedWithOwnWork(ctx context.Context, branch string) bool {
 	if branch == "" || b.repo.defaultBranch == "" {
 		return false
 	}
+	return b.branchMerge(ctx, branch) == workbenchcheck.BranchMerged && b.hasOwnCommit(ctx, branch)
+}
+
+// branchMerge is the drift check's verdict on branch against the default
+// branch (which must be known): BranchUnknown when git could not say.
+func (b *builder) branchMerge(ctx context.Context, branch string) workbenchcheck.BranchMerge {
 	g := b.repo.git
 	run := func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 		if name != "git" {
@@ -236,31 +255,199 @@ func (b *builder) mergedWithOwnWork(ctx context.Context, branch string) bool {
 		return in.RunGitInput(ctx, dir, g.bin, stdin, args...)
 	}
 	repo := workbenchcheck.OpenRepositoryAgainst(ctx, b.repo.folder, b.repo.defaultBranch, run)
-	return repo.BranchMerge(ctx, branch) == workbenchcheck.BranchMerged && b.hasOwnCommit(ctx, branch)
+	return repo.BranchMerge(ctx, branch)
 }
 
 // hasOwnCommit is W3's evidence that a branch the merge check let pass has
 // a commit of its own (final review C2). The merge check is patch
 // equivalence: a branch cut from a pushed feature tip with no commit of its
 // own reads as merged once that feature is squash-merged, yet every commit
-// of it is the feature's. So: a commit of branch outside the default branch
-// that no other local branch and no remote-tracking ref but origin's copy
-// of branch reaches is its own; when none is, branch still has one only if
-// it has no commit outside the default branch at all (merged by a merge or
-// a fast-forward, which the merge check judges by itself). Commits inside
-// the default branch are never weighed against other branches: every branch
-// cut from it since reaches them. Branch names hold no glob character (git
-// check-ref-format), so each pattern matches its ref alone. An error — git
-// cannot run, the branch is gone — is no evidence.
+// of it is the feature's. The branch's reflog says it first (#2414 item 9,
+// ownCommitInReflog): a commit made on the branch is its own work, and a
+// reflog with none — only its creation, a reset, a rebase, a merge — has
+// none, even when the parent it was cut from is deleted and nothing else
+// reaches the parent's commits any more. A branch with no reflog (logging
+// off, the log expired or deleted, a ref written without one) or whose
+// reflog git cannot read falls back to reachability (ownCommitByReach).
 func (b *builder) hasOwnCommit(ctx context.Context, branch string) bool {
+	if own, known := b.ownCommitInReflog(ctx, branch); known {
+		return own
+	}
+	return b.ownCommitByReach(ctx, branch)
+}
+
+// ownCommitSubjects are the reflog subjects (%gs) of a commit written on
+// the branch itself: a plain commit, a repository's first, an amend (a new
+// commit on the branch), and a cherry-pick (a commit made here by someone
+// working on the branch — the merge check's own reflog reading,
+// workbenchcheck's reflogOf, counts it too). Not own work: the branch's
+// creation (`branch: Created from …`), `reset:`, `rebase …`, `merge …` and
+// `pull…`, which move it onto commits made elsewhere; `commit (merge):`, a
+// merge of other branches' work; `am:`; an update-ref's empty subject. An
+// unknown subject is not own work either, so a new kind of entry never
+// lets a locked worktree go.
+var ownCommitSubjects = []string{"commit: ", "commit (initial): ", "commit (amend): ", "cherry-pick: "}
+
+// ownReflogArgs is ownCommitInReflog's read of branch's reflog (spec
+// #2414 item 9's command, with `--` after the ref as the merge check's
+// reflogOf has it, so a file of that name in the folder is never taken for
+// a path).
+func ownReflogArgs(branch string) []string {
+	return []string{"reflog", "show", "--format=%H %gs", "refs/heads/" + branch, "--"}
+}
+
+// reflogCopyPrefix starts the entry `git branch -c` writes on top of the
+// source branch's reflog it copies: every entry older than it is the
+// source's history, not this branch's. A rename (`Branch: renamed …`) is
+// no boundary: it moves the branch's own reflog, so the reading goes on.
+const reflogCopyPrefix = "Branch: copied "
+
+// rewritingSubject: the reflog entry rewrote the branch's commits, judged
+// by its action — the subject before the first ": ". A rebase (`rebase
+// (finish)`, `rebase -i (finish)`, an older `rebase finished`) or a pull
+// that ran one: a `pull …` action ending in a rebase step in parentheses
+// (rebaseSteps: `pull -q --rebase (finish)`, `pull (finish)` under
+// pull.rebase=true), unless it fast-forwarded. A pull without such a step
+// — `pull --rebase: Fast-forward`, `pull origin (release): Fast-forward`
+// from a branch named "(release)" — moved the branch onto commits made
+// elsewhere, and any other action, a reset whose target text names a
+// rebase included, is no rewrite.
+func rewritingSubject(subject string) bool {
+	action, msg, _ := strings.Cut(subject, ": ")
+	if strings.HasPrefix(action, "rebase") {
+		return true
+	}
+	if action != "pull" && !strings.HasPrefix(action, "pull ") || msg == "Fast-forward" {
+		return false
+	}
+	i := strings.LastIndex(action, " (")
+	return i >= 0 && strings.HasSuffix(action, ")") && rebaseSteps[action[i+2:len(action)-1]]
+}
+
+// creationSubject: the reflog entry created the branch — `branch: Created
+// from …` (git branch, switch -c, worktree add -b), `commit (initial): …`,
+// `clone: …`, or a fetch's `fetch …: storing head` (`git fetch origin
+// a:b`). `branch: Reset to …` (branch -f) and every other entry are not.
+func creationSubject(subject string) bool {
+	if strings.HasPrefix(subject, "branch: Created from ") || strings.HasPrefix(subject, "commit (initial): ") ||
+		strings.HasPrefix(subject, "clone: ") {
+		return true
+	}
+	action, msg, _ := strings.Cut(subject, ": ")
+	// The action's first word, read from the subject: the cleanup never
+	// runs a fetch (TestProj18_NoForceNoFetchAnywhere scans for that word).
+	return msg == "storing head" && strings.HasPrefix(action+" ", "fetch ")
+}
+
+// rebaseSteps are the steps git's rebase names in parentheses in the
+// reflog entries it writes (sequencer: the start, each picked, squashed,
+// fixed-up, reworded or edited commit, a merge or reset of a
+// --rebase-merges todo, and the finish after a continue, skip or abort).
+var rebaseSteps = map[string]bool{
+	"start": true, "pick": true, "finish": true, "continue": true, "skip": true, "abort": true,
+	"squash": true, "fixup": true, "reword": true, "edit": true, "merge": true, "reset": true,
+}
+
+// maxOwnCommitAncestryChecks bounds the `merge-base --is-ancestor` runs of
+// one reflog reading; past it the reflog is no evidence (reachability
+// decides).
+const maxOwnCommitAncestryChecks = 64
+
+// ownCommitInReflog reads branch's reflog, newest entry first (`git reflog
+// show`, a repository-wide read: hooks off, and in the repository pass
+// pinned to the locked common dir by gitArgv). own: an own-commit entry
+// (ownCommitSubjects) whose commit is still in the branch (an ancestor of
+// or equal to its tip). An own-commit entry whose commit is no longer in
+// the branch counts only as rewritten — a rebasing entry newer than it
+// (rewritingSubject) — and
+// then the reflog cannot name the rewritten commits: known is false. One
+// dropped since without a rebase (a reset) is not own work. known is false
+// too when git cannot read the reflog or an ancestry, the reflog is empty,
+// the checks run past maxOwnCommitAncestryChecks, or the reading reaches a
+// copy (reflogCopyPrefix) with no own commit after it: what lies beyond is
+// the source branch's. With no own commit found, a reflog whose oldest
+// entry (git's own output, so a reftable repository reads the same) is not
+// the branch's creation (creationSubject) is unknown too: its early
+// history expired. A rename moves the log, its creation entry included;
+// an all-zero old id alone is no creation (`reflog expire --rewrite` gives
+// one to whatever entry is left first), and neither is an update-ref's
+// empty subject with it: a branch `git update-ref` made without -m starts
+// so, and so does one whose update-ref without -m mid-history became its
+// first entry after such an expiry, its own commits before it dropped —
+// the two are identical in git's reflog output, in either ref backend
+// (#2484; the raw log lines differ only in trailing bytes). Every
+// unknown falls back to reachability.
+func (b *builder) ownCommitInReflog(ctx context.Context, branch string) (own, known bool) {
+	out, err := b.repo.git.output(ctx, b.repo.folder, ownReflogArgs(branch)...)
+	if err != nil {
+		return false, false
+	}
+	rebased, rewritten, checks, oldest := false, false, 0, ""
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimRight(line, "\n")
+		if line == "" {
+			continue
+		}
+		known = true
+		sha, subject, _ := strings.Cut(line, " ")
+		oldest = subject
+		hasPrefix := func(p string) bool { return strings.HasPrefix(subject, p) }
+		switch {
+		case strings.HasPrefix(subject, reflogCopyPrefix):
+			return false, false
+		case slices.ContainsFunc(ownCommitSubjects, hasPrefix):
+			// Before rewritingSubject: a commit message may name a rebase.
+			if checks++; checks > maxOwnCommitAncestryChecks {
+				return false, false
+			}
+			_, code, err := b.repo.git.exitCode(ctx, b.repo.folder, "merge-base", "--is-ancestor", sha, "refs/heads/"+branch)
+			switch {
+			case err != nil:
+				return false, false
+			case code == 0:
+				return true, true
+			case rebased:
+				rewritten = true
+			}
+		case rewritingSubject(subject):
+			rebased = true
+		}
+	}
+	if rewritten {
+		return false, false
+	}
+	if known && !creationSubject(oldest) {
+		return false, false
+	}
+	return false, known
+}
+
+// ownCommitByReach is the reachability rule: a commit of branch outside the
+// default branch that no other local branch and no remote-tracking ref but
+// origin's copy of branch reaches is its own; when none is, branch still
+// has one only if it has no commit outside the default branch at all
+// (merged by a merge or a fast-forward, which the merge check judges by
+// itself). Commits inside the default branch are never weighed against
+// other branches: every branch cut from it since reaches them. Branch names
+// hold no glob character (git check-ref-format), so each pattern matches
+// its ref alone. An error — git cannot run, the branch is gone — is no
+// evidence.
+func (b *builder) ownCommitByReach(ctx context.Context, branch string) bool {
+	own, err := b.ownCommitByReachErr(ctx, branch)
+	return err == nil && own
+}
+
+// ownCommitByReachErr is ownCommitByReach telling "no commit of its own"
+// (false, nil) from "git could not say" (an error).
+func (b *builder) ownCommitByReachErr(ctx context.Context, branch string) (bool, error) {
 	g, dir := b.repo.git, b.repo.folder
 	own, err := g.output(ctx, dir, "rev-list", "-1", "refs/heads/"+branch, "--not",
 		"--exclude="+branch, "--branches", "--exclude=origin/"+branch, "--remotes")
 	if err != nil {
-		return false
+		return false, err
 	}
 	if strings.TrimSpace(string(own)) != "" {
-		return true
+		return true, nil
 	}
 	// Against the default branch's refs that exist; none: every commit is
 	// outside, so no evidence.
@@ -268,13 +455,16 @@ func (b *builder) hasOwnCommit(ctx context.Context, branch string) bool {
 	for _, ref := range []string{"refs/heads/" + b.repo.defaultBranch, "refs/remotes/origin/" + b.repo.defaultBranch} {
 		switch _, code, err := g.exitCode(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); {
 		case err != nil:
-			return false
+			return false, err
 		case code == 0:
 			args = append(args, ref)
 		}
 	}
 	outside, err := g.output(ctx, dir, args...)
-	return err == nil && strings.TrimSpace(string(outside)) == ""
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(outside)) == "", nil
 }
 
 // restoreScope runs restoreLocks in every repository whose lock the apply
@@ -488,6 +678,24 @@ func writeMarker(path string, body []byte) (err error) {
 // on: any other failure of the unlock or the removal (a marker that cannot
 // be written, git that cannot run) stops it.
 func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, b *builder) {
+	// The repository pass records the branch to go with it first, so the
+	// last live check below is followed by nothing but the unlock and the
+	// removal (#2414 fix round 2). A record that cannot be made keeps the
+	// worktree this pass; an entry for a worktree that then stays is
+	// harmless (it stays registered), and one for a worktree kept before
+	// `git worktree remove` ran is taken back (#2414 fix round 3); once the
+	// removal ran, or may have, it stays.
+	undo, err := a.notePending(it, root)
+	if err != nil {
+		keepItem(it, ReasonCheckFailed, err.Error())
+		return
+	}
+	removing := false
+	defer func() {
+		if !removing && undo != nil {
+			undo()
+		}
+	}()
 	// The repository pass: the live runs read once more, after the final
 	// re-check's walks (#2402 fix round 1).
 	switch err := a.liveClear(ctx, root); {
@@ -516,6 +724,7 @@ func (a *applier) removeWorktreeNow(ctx context.Context, it *Item, root string, 
 		a.fail(it, err)
 		return
 	}
+	removing = true
 	rctx, cancel := context.WithTimeout(ctx, worktreeRemoveTimeout)
 	_, code, err := a.git.run.RunGit(rctx, a.folder, a.git.bin, "worktree", "remove", root)
 	cancel()

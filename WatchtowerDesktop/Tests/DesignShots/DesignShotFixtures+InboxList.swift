@@ -33,6 +33,8 @@ enum InboxListShotFixtures {
         case cardGone = "inbox-card-gone"
         case listHidden = "inbox-list-hidden"
         case empty = "inbox-empty"
+        /// Tune open in the card pane's place (mockup §4), the waiting row still selected.
+        case tune = "inbox-tune"
     }
 
     static var shots: [DesignShot] {
@@ -125,7 +127,7 @@ enum InboxListShotFixtures {
         // swiftlint:enable trailing_closure
         await vm.followWriting(tower)
         switch frame {
-        case .waitingSelected, .switcherMenu:
+        case .waitingSelected, .switcherMenu, .tune:
             await vm.selectListEntry("a1", byOwner: false)
         case .briefToday:
             await vm.selectListEntry("brief-2025-11-16", byOwner: false)
@@ -144,9 +146,11 @@ enum InboxListShotFixtures {
         case .empty:
             break
         }
+        let tune: InboxTuningChat? = frame == .tune ? try await InboxTuneShotFixtures.chat(pool) : nil
         var inbox = ActionStripActionsView(
             vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
-            onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
+            onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, makeTuneChat: tune.map { chat in { _ in chat } },
+            tuneOpen: tune != nil)
         inbox.now = InboxListFeeds.now
         inbox.onOpenAutomation = { _ in }
         return AnyView(inbox

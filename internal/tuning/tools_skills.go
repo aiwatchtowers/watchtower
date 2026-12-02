@@ -19,7 +19,7 @@ import (
 	"watchtower/internal/tools"
 )
 
-// The skill, instruction and proposal reads of the tuning chat (spec §4.2,
+// The skill, instruction and proposal reads of the tuning session (spec §4.2,
 // §4.3, §4.3a). Every file is read through the coach's own reader
 // (coach.ReadText: a regular UTF-8 file up to 256 KB, no symlink below the
 // home folder or the workbench folder), so the chat sees exactly the text a
@@ -108,14 +108,14 @@ func skillTools(deps Deps) []*tools.Tool {
 }
 
 type listSkillsArgs struct {
-	WorkbenchID int64 `json:"workbench_id,omitempty" jsonschema:"the workbench whose folder is read; omit for the panel's workbench"`
+	WorkbenchID int64 `json:"workbench_id,omitempty" jsonschema:"the workbench whose folder is read; omit for this workbench"`
 }
 
 type getSkillArgs struct {
 	Agent       string `json:"agent" jsonschema:"claude, codex or watchtower"`
 	Name        string `json:"name" jsonschema:"the skill's folder name, from list_skills"`
 	Scope       string `json:"scope,omitempty" jsonschema:"home (default) or workbench; a pack skill takes none"`
-	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"with scope workbench: the workbench; omit for the panel's workbench"`
+	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"with scope workbench: the workbench; omit for this workbench"`
 }
 
 type skillRow struct {
@@ -191,7 +191,7 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 		out = append(out, skillRow{Agent: agentWatchtower, Scope: scopePack, Name: name,
 			Destination: coach.DestPackOverlay, OverlayLines: overlays[name]})
 	}
-	if wbArg == 0 && b.ContextType != ContextType {
+	if wbArg == 0 && b.WorkbenchID == 0 {
 		return out, nil
 	}
 	wb, err := workbenchOf(d, b, wbArg)
@@ -401,7 +401,7 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 		readInto(&row, h.path, func() (coach.CurrentText, error) { return coach.ReadText(d, env, h.dest, 0, "", "") })
 		out = append(out, row)
 	}
-	if wbArg == 0 && b.ContextType != ContextType {
+	if wbArg == 0 && b.WorkbenchID == 0 {
 		return out, nil
 	}
 	wb, err := workbenchOf(d, b, wbArg)

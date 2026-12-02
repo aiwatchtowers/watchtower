@@ -67,7 +67,6 @@ type accountPurgesJSON struct {
 var purgeOriginText = map[purge.Origin]string{
 	purge.OriginPolicy:  "set by your organisation",
 	purge.OriginSetting: "your setting",
-	purge.OriginBuild:   "build default",
 	purge.OriginDefault: "default",
 }
 
@@ -271,4 +270,36 @@ func refuseLoginDuringPurge(database *db.DB, source string, accountID int64) err
 		return fmt.Errorf("%s account %d: %w", source, accountID, errLoginDuringPurge)
 	}
 	return nil
+}
+
+// refuseSlackConnectDuringPurge is refuseLoginDuringPurge for a Slack
+// connect flow (the pane's PKCE connect and the company chain, #2508): its
+// refusal names the workspace and the wait, since the connect re-binds the
+// team's row whatever its status and waiting is the way out. The CLI login
+// paths keep refuseLoginDuringPurge's pointer to `accounts purges` (PURGE-02).
+func refuseSlackConnectDuringPurge(database *db.DB, accountID int64) error {
+	err := refuseLoginDuringPurge(database, "slack", accountID)
+	if !errors.Is(err, errLoginDuringPurge) {
+		return err
+	}
+	return &loginDuringPurgeError{msg: fmt.Sprintf("Slack data of %s is being deleted; try again in a minute",
+		slackWorkspaceName(database, accountID))}
+}
+
+// loginDuringPurgeError is a purge refusal with its own text; it matches
+// errLoginDuringPurge.
+type loginDuringPurgeError struct{ msg string }
+
+func (e *loginDuringPurgeError) Error() string { return e.msg }
+func (e *loginDuringPurgeError) Unwrap() error { return errLoginDuringPurge }
+
+// slackWorkspaceName is the name of Slack account id's workspace for a
+// message: its home team's name, else its id, else "account <id>".
+func slackWorkspaceName(database *db.DB, id int64) string {
+	if a, err := database.GetSlackAccount(id); err == nil {
+		if home, err := database.SlackAccountHomeTeam(a); err == nil && home.DisplayName() != "" {
+			return home.DisplayName()
+		}
+	}
+	return fmt.Sprintf("account %d", id)
 }

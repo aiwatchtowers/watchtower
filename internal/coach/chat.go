@@ -14,7 +14,7 @@ import (
 	"watchtower/internal/prompts"
 )
 
-// ChatEdit is one edit the tuning chat (propose_tuning_edit) asks for.
+// ChatEdit is one edit the tuning session (propose_tuning_edit) asks for.
 type ChatEdit struct {
 	Destination         string
 	WorkbenchID         int64

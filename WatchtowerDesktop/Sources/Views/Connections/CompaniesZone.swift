@@ -8,9 +8,12 @@ struct CompaniesZoneActions {
     var setUpForCompany: () -> Void = {}
     var continueSetup: () -> Void = {}
     var tryAgain: () -> Void = {}
-    var connectAll: (String) -> Void = { _ in }
-    var connectRest: (String) -> Void = { _ in }
+    /// Connect all and Connect the rest: the slug and the card's `connectUnticked` (not ticked in the confirm).
+    var connectAll: (String, [CompanyVendor]) -> Void = { _, _ in }
+    var connectRest: (String, [CompanyVendor]) -> Void = { _, _ in }
     var relogin: (String, [CompanyVendor]) -> Void = { _, _ in }
+    /// **Invite colleagues**: the company's Invite page.
+    var invite: (String) -> Void = { _ in }
     /// Cancel on a card's waiting sign-in: **Stop** of the hidden chain.
     var stopChain: () -> Void = {}
     var submitCode: () -> Void = {}
@@ -106,7 +109,7 @@ struct CompaniesZone: View {
             }
             Spacer(minLength: Spacing.regular)
             ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
-                cardButton(action, slug: card.slug)
+                cardButton(action, card: card)
             }
         }
         .padding(Spacing.medium)
@@ -115,15 +118,18 @@ struct CompaniesZone: View {
     }
 
     @ViewBuilder
-    private func cardButton(_ action: CompanyCard.Action, slug: String) -> some View {
+    private func cardButton(_ action: CompanyCard.Action, card: CompanyCard) -> some View {
+        let slug = card.slug
         let button = Button(action.title) {
             switch action {
-            case .connectAll: actions.connectAll(slug)
-            case .connectRest: actions.connectRest(slug)
+            case .connectAll: actions.connectAll(slug, card.connectUnticked)
+            case .connectRest: actions.connectRest(slug, card.connectUnticked)
             case .relogin(let vendors): actions.relogin(slug, vendors)
+            case .invite: actions.invite(slug)
             }
         }
-        .disabled(flowBusy)
+        // Invite only reads: a running connect flow never blocks it.
+        .disabled(flowBusy && action != .invite)
         if action.isProminent {
             button.buttonStyle(.kitPrimary)
         } else {
@@ -165,6 +171,10 @@ struct CompaniesZone: View {
         }
     }
 
+    private var codeCaption: AttributedString {
+        (try? AttributedString(markdown: Pres.codeCaption)) ?? AttributedString(Pres.codeCaption)
+    }
+
     private var codeField: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             if let busy = state.portBusy {
@@ -182,6 +192,7 @@ struct CompaniesZone: View {
                     .disabled(model.pasting || flowBusy
                         || model.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            Text(codeCaption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error = model.codeError {
                 Text(error).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
             }

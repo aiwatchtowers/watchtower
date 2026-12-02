@@ -10,25 +10,24 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/coach"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/tools"
 	"watchtower/internal/tuning"
 )
 
 // tuningSurfaceEnv is a temp workspace and home (coachSetup), a workbench
-// over folder, a tuning conversation on it and buildToolRegistry over the
+// over folder, a workbench-session binding to it and buildToolRegistry over the
 // workspace's database with the real tuningDeps.
 type tuningSurfaceEnv struct {
 	d    *db.DB
 	reg  *tools.Registry
 	wb   int64
-	conv int64
 	home string
 }
 
@@ -42,28 +41,41 @@ func newTuningSurfaceEnv(t *testing.T, folder string) *tuningSurfaceEnv {
 	cfg, err := workspaceConfigFromFlags()
 	require.NoError(t, err)
 	e := &tuningSurfaceEnv{d: d, reg: buildToolRegistry(cfg, d), wb: wb, home: home}
-	e.conv = e.newConversation(t)
 	return e
 }
 
-func (e *tuningSurfaceEnv) newConversation(t *testing.T) int64 {
-	t.Helper()
-	res, err := e.d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, 1, 1)`, tuning.ContextType, strconv.FormatInt(e.wb, 10))
-	require.NoError(t, err)
-	id, err := res.LastInsertId()
-	require.NoError(t, err)
-	return id
-}
-
-func (e *tuningSurfaceEnv) binding(conv int64) tools.Binding {
-	return tools.Binding{Surface: tools.SurfaceTuning, ConversationID: conv, ContextType: tuning.ContextType,
-		ContextID: strconv.FormatInt(e.wb, 10), DirectApply: true}
+// binding is the workbench session of the env's workbench, in terminal
+// session 5.
+func (e *tuningSurfaceEnv) binding() tools.Binding {
+	return tools.Binding{Surface: tools.WorkbenchSurface, WorkbenchID: e.wb, DirectApply: true, TerminalSessionID: 5}
 }
 
 func (e *tuningSurfaceEnv) propose(reg *tools.Registry, args map[string]any) (tools.Receipt, error) {
 	raw, _ := json.Marshal(args)
-	return reg.Propose(context.Background(), "propose_tuning_edit", raw, e.binding(e.conv))
+	return reg.Propose(context.Background(), "propose_tuning_edit", raw, e.binding())
+}
+
+// serve is a fresh workbench MCP server (mcpWorkbenchOptions, the one
+// `watchtower mcp --workbench N` starts) over the env's database, connected
+// in process: a new one stands for a restarted server process.
+func (e *tuningSurfaceEnv) serve(t *testing.T) *internalmcp.LocalSession {
+	t.Helper()
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	opts, err := mcpWorkbenchOptions(cfg, e.d, e.wb)
+	require.NoError(t, err)
+	ls, err := internalmcp.NewServer(e.d, opts...).ConnectLocal(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ls.Close() })
+	return ls
+}
+
+// proposeVia calls propose_tuning_edit through the server's MCP surface.
+func proposeVia(t *testing.T, ls *internalmcp.LocalSession, args map[string]any) (text string, isErr bool) {
+	t.Helper()
+	text, isErr, err := ls.Call(context.Background(), "propose_tuning_edit", args)
+	require.NoError(t, err)
+	return text, isErr
 }
 
 func (e *tuningSurfaceEnv) count(t *testing.T, query string, args ...any) int {
@@ -110,91 +122,89 @@ func TestTuningSurface_RepoProposalThroughRealRegistry(t *testing.T) {
 	wbPlain, err := e.d.CreateWorkbench("acme-plain", plain)
 	require.NoError(t, err)
 	args := repoClaudeMDEdit()
-	args["workbench_id"] = wbPlain
-	_, err = e.propose(e.reg, args)
+	raw, _ := json.Marshal(args)
+	b := e.binding()
+	b.WorkbenchID = wbPlain
+	_, err = e.reg.Propose(context.Background(), "propose_tuning_edit", raw, b)
 	var ve *tools.ValidationError
 	require.ErrorAs(t, err, &ve)
 	assert.Contains(t, err.Error(), coach.RepoNotGitLine)
 	assert.Equal(t, 1, e.count(t, `SELECT COUNT(*) FROM coach_proposals`))
 }
 
-// Every write tool the tuning surface lists is propose_tuning_edit: a
-// surface-less tool (refused by directApplyGate anyway) is not listed there.
-func TestTuningSurface_OnlyWriteToolIsTheProposal(t *testing.T) {
-	database, err := db.Open(":memory:")
-	require.NoError(t, err)
-	defer database.Close()
-	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
-	require.NoError(t, reg.Register(&tools.Tool{Name: "surfaceless_write", Access: tools.AccessWrite,
-		InputSchema: &jsonschema.Schema{Type: "object"},
-		Validate:    func(context.Context, *db.DB, json.RawMessage) error { return nil },
-		Execute:     func(context.Context, *db.DB, tools.Call) (any, error) { return nil, nil }}))
-	var writes []string
-	for _, tl := range reg.List(tools.SurfaceTuning) {
-		if tl.Access != tools.AccessRead {
-			writes = append(writes, tl.Name)
+// Among the tuning package's tools only the proposal writes, and it is a
+// plain local write: neither External nor AlwaysAsk.
+func TestWorkbenchSurface_TuningWriteIsOnlyTheProposal(t *testing.T) {
+	deps := tuningDeps(&config.Config{ActiveWorkspace: "test-ws"})
+	all := append(tuning.ReadTools(deps), tuning.ProposalTools(deps)...)
+	var writes []*tools.Tool
+	for _, tl := range all {
+		if tl.Access == tools.AccessWrite {
+			writes = append(writes, tl)
 		}
 	}
-	assert.Equal(t, []string{"propose_tuning_edit"}, writes)
-	assert.True(t, surfaceToolNames(reg, "main")["surfaceless_write"], "a surface-less tool stays on the other surfaces")
+	require.Len(t, writes, 1)
+	assert.Equal(t, "propose_tuning_edit", writes[0].Name)
+	assert.False(t, writes[0].External)
+	assert.False(t, writes[0].AlwaysAsk)
 }
 
-// The MCP child killed after its proposal committed: its agent_actions row is
+// The workbench MCP server killed after its proposal committed: its agent_actions row is
 // left executing; a new process's registry retrying the same call is refused
 // by the fingerprint, and no second card appears.
-func TestTuningSurface_ChildKilledAfterProposalCommit(t *testing.T) {
+func TestWorkbenchSurface_TuningProposalChildKilledAfterCommit(t *testing.T) {
 	e := newTuningSurfaceEnv(t, t.TempDir())
 	writeClaudeMD(t, e.home, "Old line.\n")
 	args := claudeMDEdit("Old line.", "New line.", "Say it new")
-	rc, err := e.propose(e.reg, args)
-	require.NoError(t, err)
-	require.Equal(t, "applied", rc.Status, rc.Message)
+	text, isErr := proposeVia(t, e.serve(t), args)
+	require.False(t, isErr, text)
+	require.Contains(t, text, `"status": "applied"`)
 	ps, err := e.d.ListCoachProposals("open")
 	require.NoError(t, err)
 	require.Len(t, ps, 1)
-	_, err = e.d.Exec(`UPDATE agent_actions SET status = 'executing' WHERE id = ?`, rc.ActionID)
+	_, err = e.d.Exec(`UPDATE agent_actions SET status = 'executing' WHERE surface = ?`, tools.WorkbenchSurface)
 	require.NoError(t, err)
 
-	cfg, err := workspaceConfigFromFlags()
-	require.NoError(t, err)
-	_, err = e.propose(buildToolRegistry(cfg, e.d), args)
-	var ve *tools.ValidationError
-	require.ErrorAs(t, err, &ve)
-	assert.Contains(t, err.Error(), fmt.Sprintf("already proposed as #%d", ps[0].ID))
+	text, isErr = proposeVia(t, e.serve(t), args)
+	require.True(t, isErr, text)
+	assert.Contains(t, text, fmt.Sprintf("already proposed as #%d", ps[0].ID))
 	assert.Equal(t, 1, e.count(t, `SELECT COUNT(*) FROM coach_proposals`))
 }
 
-// READ-01 on the tuning surface: the budget is per conversation, so New
-// starts a fresh one.
-func TestTuningSurface_ReadLimitResetsOnNewConversation(t *testing.T) {
+// READ-01 on the workbench surface: the budget is per terminal session, so
+// New Tuning Session (a new terminal id) starts a fresh one.
+func TestTuningReads_BudgetPerTerminalSession(t *testing.T) {
 	e := newTuningSurfaceEnv(t, t.TempDir())
-	e.reg.SetReadLimits(tools.ReadLimits{Calls: 1, Rows: 5000, ResponseRows: 200, ResponseBytes: 1 << 20})
-	args := json.RawMessage(`{"prompt_id":"digest.channel"}`)
-	_, err := e.reg.CallRead(context.Background(), "get_prompt", args, e.binding(e.conv))
-	require.NoError(t, err)
-	_, err = e.reg.CallRead(context.Background(), "get_prompt", args, e.binding(e.conv))
-	assert.True(t, errors.Is(err, tools.ErrReadLimit), "%v", err)
-	_, err = e.reg.CallRead(context.Background(), "get_prompt", args, e.binding(e.newConversation(t)))
-	assert.NoError(t, err)
+	reg := e.reg
+	reg.SetReadLimits(tools.ReadLimits{Calls: 1, Rows: 5000, ResponseRows: 200, ResponseBytes: 1 << 20})
+	read := func(session string) error {
+		reg.SetProcessSession(session)
+		_, err := reg.CallRead(context.Background(), "get_agent_report", json.RawMessage(`{"days":7}`), e.binding())
+		return err
+	}
+	require.NoError(t, read("terminal:1"))
+	assert.True(t, errors.Is(read("terminal:1"), tools.ErrReadLimit), "session 1 spent its budget")
+	assert.NoError(t, read("terminal:2"), "session 2 has its own budget")
+	assert.True(t, errors.Is(read("terminal:1"), tools.ErrReadLimit), "session 1 is still refused")
 }
 
 // Accept racing a new proposal on the same text: while A is open, B is
 // refused (one open proposal per destination text); after Accept, B's find
 // is checked against the changed file.
-func TestTuningSurface_AcceptRacingNewProposal(t *testing.T) {
+func TestWorkbenchSurface_TuningProposalAcceptRacingNewProposal(t *testing.T) {
 	e := newTuningSurfaceEnv(t, t.TempDir())
+	ls := e.serve(t)
 	writeClaudeMD(t, e.home, "old\n")
-	rc, err := e.propose(e.reg, claudeMDEdit("old", "new", "Say new"))
-	require.NoError(t, err)
-	require.Equal(t, "applied", rc.Status, rc.Message)
+	text, isErr := proposeVia(t, ls, claudeMDEdit("old", "new", "Say new"))
+	require.False(t, isErr, text)
+	require.Contains(t, text, `"status": "applied"`)
 	ps, err := e.d.ListCoachProposals("open")
 	require.NoError(t, err)
 	require.Len(t, ps, 1)
 	a := ps[0].ID
 
-	var ve *tools.ValidationError
-	_, err = e.propose(e.reg, claudeMDEdit("old", "newer", "Say newer"))
-	require.ErrorAs(t, err, &ve, "one open proposal per destination text")
+	text, isErr = proposeVia(t, ls, claudeMDEdit("old", "newer", "Say newer"))
+	require.True(t, isErr, "one open proposal per destination text: "+text)
 
 	out, err := runCoach(t, "", "accept", strconv.FormatInt(a, 10), "--json")
 	require.NoError(t, err, out)
@@ -202,40 +212,12 @@ func TestTuningSurface_AcceptRacingNewProposal(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "new\n", string(raw))
 
-	_, err = e.propose(e.reg, claudeMDEdit("old", "newer", "Say newer"))
-	require.ErrorAs(t, err, &ve, "the old text is gone")
-	rc, err = e.propose(e.reg, claudeMDEdit("new", "newer", "Say newer"))
-	require.NoError(t, err)
-	assert.Equal(t, "applied", rc.Status, rc.Message)
+	text, isErr = proposeVia(t, ls, claudeMDEdit("old", "newer", "Say newer"))
+	require.True(t, isErr, "the old text is gone: "+text)
+	text, isErr = proposeVia(t, ls, claudeMDEdit("new", "newer", "Say newer"))
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"status": "applied"`)
 	assert.Equal(t, 2, e.count(t, `SELECT COUNT(*) FROM coach_proposals`))
-}
-
-// A tuning proposal writes only its own applied agent_actions row: a main
-// chat's pending row is untouched (spec §4.1).
-func TestTuningSurface_MainChatRowsUntouched(t *testing.T) {
-	e := newTuningSurfaceEnv(t, t.TempDir())
-	writeClaudeMD(t, e.home, "old\n")
-	mainRC, err := e.reg.Propose(context.Background(), "create_target",
-		json.RawMessage(`{"text":"Ship it","reason":"The owner asked."}`), tools.Binding{Surface: "main", ConversationID: 1})
-	require.NoError(t, err)
-	before, err := e.d.GetAgentAction(mainRC.ActionID)
-	require.NoError(t, err)
-
-	rc, err := e.propose(e.reg, claudeMDEdit("old", "new", "Say new"))
-	require.NoError(t, err)
-	require.Equal(t, "applied", rc.Status, rc.Message)
-
-	after, err := e.d.GetAgentAction(mainRC.ActionID)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
-	assert.Equal(t, 1, e.count(t, `SELECT COUNT(*) FROM agent_actions WHERE surface = ?`, tools.SurfaceTuning))
-}
-
-// The tuning chat's turns are recorded under their own purpose, the literal
-// the Desktop's TuningChatSurface.purpose sends.
-func TestTuningSurface_ChatPurposeAccepted(t *testing.T) {
-	assert.Equal(t, "tuning.chat", tuning.ChatPurpose)
-	assert.True(t, queryPurposes[tuning.ChatPurpose])
 }
 
 func writeClaudeMD(t *testing.T, home, text string) {
@@ -251,7 +233,7 @@ func writeClaudeMD(t *testing.T, home, text string) {
 func TestTuningDeps_ReportsThroughRealRegistry(t *testing.T) {
 	e := newTuningSurfaceEnv(t, t.TempDir())
 	call := func(name, args string) (map[string]any, error) {
-		res, err := e.reg.CallRead(context.Background(), name, json.RawMessage(args), e.binding(e.conv))
+		res, err := e.reg.CallRead(context.Background(), name, json.RawMessage(args), e.binding())
 		if err != nil {
 			return nil, err
 		}
@@ -273,28 +255,4 @@ func TestTuningDeps_ReportsThroughRealRegistry(t *testing.T) {
 	usage, err := call("get_llm_usage", `{"period":"7d"}`)
 	require.NoError(t, err)
 	assert.Equal(t, "7d", usage["period"])
-}
-
-// The tuning surface is no trust place: its binding applies directly and the
-// card's Accept is the owner's approval, so the listing shows no trust for
-// propose_tuning_edit and the CLI refuses to set one.
-func TestTuningSurface_NoTrustPlace(t *testing.T) {
-	writeActionsConfig(t)
-	out, err := runActions(t, "tools", "--json")
-	require.NoError(t, err)
-	var listed []struct {
-		Name           string            `json:"name"`
-		TrustBySurface map[string]string `json:"trust_by_surface"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(out), &listed), out)
-	found := false
-	for _, l := range listed {
-		if l.Name == "propose_tuning_edit" {
-			found = true
-			assert.Empty(t, l.TrustBySurface)
-		}
-	}
-	require.True(t, found, out)
-	_, err = runActions(t, "trust", "propose_tuning_edit", "execute", "--surface", tools.SurfaceTuning)
-	require.ErrorIs(t, err, tools.ErrSurfaceNotOffered)
 }

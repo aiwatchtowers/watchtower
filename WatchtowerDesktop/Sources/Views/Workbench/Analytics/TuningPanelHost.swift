@@ -1,83 +1,49 @@
 import SwiftUI
 import WatchtowerCore
 
-/// The tuning panel's host: builds the workbench's `TuningChat` once (the
-/// engine lives in the embedded-chat center, so a turn outlives the panel)
-/// and closes its view of it when the panel goes — also a chat that was
-/// still being built then.
+/// The tuning panel on the view model: the workbench's tuning session
+/// (`tuneSession`) and its Workchat, embedded as Branch review embeds the
+/// reviewed session's (`ReviewAgentChatPanel`). A finished
+/// `propose_tuning_edit` in the Workchat, or the end of its turn, reloads
+/// the coach's proposals.
 struct TuningPanelHost: View {
-    typealias MakeChat = @MainActor (Int64) async throws -> TuningChat?
-
-    let workbenchID: Int64
-    let makeChat: MakeChat
-    let coach: CoachCenter?
-    let inputs: TuningPanelInputs
-    let actions: CoachActions
-    let onClose: () -> Void
-    let onOpenSettings: () -> Void
-    let onShowAccepted: (Int64) -> Void
-    @State private var chat: TuningChat?
-    @State private var error: String?
-    /// Bumped by Retry: the task builds the chat again.
-    @State private var attempt = 0
-
-    private struct Load: Hashable {
-        let workbenchID: Int64
-        let attempt: Int
-    }
+    let vm: WorkbenchesViewModel
+    let projectID: Int64
 
     var body: some View {
-        Group {
-            if let chat {
-                TuningPanelView(chat: chat, coach: coach, figures: inputs.figures, starters: inputs.starters,
-                                loading: inputs.loading, actions: actions, onClose: onClose,
-                                onOpenSettings: onOpenSettings, onShowAccepted: onShowAccepted)
-            } else if let error {
-                VStack(alignment: .leading, spacing: Spacing.regular) {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(Tone.warning)
-                    Button(TuningChatTexts.retry) { attempt += 1 }
-                        .buttonStyle(.kitSecondary)
-                        .controlSize(.small)
-                }
-                .padding(Spacing.medium)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else {
-                ProgressView().controlSize(.small)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let state = vm.tuningPanelState(projectID: projectID) ?? .starting
+        TuningSessionPanel(
+            state: state,
+            agent: agent,
+            hasStoredSession: vm.tuningSessionID(projectID: projectID) != nil,
+            onOpenTerminal: { id in Task { await vm.showTerminal(sessionID: id, projectID: projectID) } },
+            onNewSession: { Task { await vm.newTuningSession(projectID: projectID) } },
+            onTune: { Task { await vm.tuneSession(projectID: projectID) } },
+            onRetry: { Task { await vm.retryTuning(projectID: projectID) } },
+            workchat: { id in
+                SessionChatView(vm: vm, sessionID: id, projectID: projectID, hostPane: .analytics,
+                                composerFocus: nil, composerAutoFocus: false)
+                    .id(id)
+                    // After the pane appeared its feed store exists (the view's own state object).
+                    .task(id: id) {
+                        guard let store = vm.feedStores[id] else { return }
+                        for await live in store.$live.values { vm.tuningFeedChanged(live, sessionID: id) }
+                    }
             }
-        }
-        .task(id: Load(workbenchID: workbenchID, attempt: attempt)) { await load() }
-        .onDisappear {
-            chat?.close()
-            chat = nil
+        )
+        .task(id: notRunningID(state)) {
+            guard let id = notRunningID(state) else { return }
+            await vm.checkTuningFinished(projectID: projectID, sessionID: id)
         }
     }
 
-    private func load() async {
-        chat?.close()
-        chat = nil
-        error = nil
-        let made: TuningChat?
-        do {
-            made = try await makeChat(workbenchID)
-        } catch is CancellationError {
-            return
-        } catch {
-            if !Task.isCancelled { self.error = TuningChatTexts.openFailed(error.localizedDescription) }
-            return
-        }
-        // The panel went (or the workbench changed) while the chat was built:
-        // nothing shows it, so it closes at once.
-        guard !Task.isCancelled else {
-            made?.close()
-            return
-        }
-        guard let made else {
-            error = TuningChatTexts.notReady
-            return
-        }
-        chat = made
+    private func notRunningID(_ state: TuningPanelState) -> Int64? {
+        if case let .notRunning(id) = state { return id }
+        return nil
+    }
+
+    private var agent: String? {
+        guard let id = vm.tuningShownSessionID(projectID: projectID) else { return nil }
+        return vm.session(id, projectID: projectID)?.kind.agent?.displayName
     }
 }
