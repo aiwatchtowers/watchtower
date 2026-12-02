@@ -596,3 +596,24 @@ func TestCompanyCheckGoogle_RowRemovedBeforeLockedSave_IsAResult(t *testing.T) {
 	assert.Contains(t, res.Message, "removed during the sign-in")
 	assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()))
 }
+
+// Two rows of one address (an install can carry them, #2522): a grant
+// matched to the first by its address lands on that row — the other row
+// holding the address too is no refusal.
+func TestCompanyCheckGoogle_DuplicateAddressRows_LandsOnMatchedRow(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	first, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	second, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	require.Equal(t, checkOK, res.Result, res.Message)
+	assert.Equal(t, first, res.AccountID)
+	assert.True(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), first).Exists(), "landed on the first row")
+	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), second).Exists())
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	assert.Len(t, accounts, 2, "no row added")
+}

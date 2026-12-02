@@ -1061,14 +1061,20 @@ func googleRowLogin(ctx context.Context, workspaceDir string, a db.GoogleAccount
 }
 
 // googleGrantFitsAccount refuses landing a grant for address email on
-// account id when the row has another address on record (errGrantOtherLogin)
-// or another row already holds email (errGrantAccountExists).
+// account id when the row is gone (errGoogleAccountGone), has another
+// address on record (errGrantOtherLogin), or has none while another row
+// already holds email (errGrantAccountExists). A row that holds email
+// itself fits whatever other rows hold: an install can carry rows of one
+// address (#2522), and the grant lands on the one it found or was named.
 func googleGrantFitsAccount(database *db.DB, accounts []db.GoogleAccount, id int64, email string) error {
 	acct, err := loadGrantRow(database, id)
 	if err != nil {
 		return err
 	}
-	if acct.Email != "" && !strings.EqualFold(acct.Email, email) {
+	if acct.Email != "" && strings.EqualFold(acct.Email, email) {
+		return nil
+	}
+	if acct.Email != "" {
 		return fmt.Errorf("%w: google account %d is %s, the sign-in was %s; sign in as %s",
 			errGrantOtherLogin, id, acct.Email, cmp.Or(email, "an unknown address"), acct.Email)
 	}
