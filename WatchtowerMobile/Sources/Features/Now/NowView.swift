@@ -605,7 +605,6 @@ private struct NowWaitingCard: View {
                         .buttonStyle(.plain)
                 }
             }
-            .frame(minHeight: PhoneMetrics.minTouch)
         }
     }
 }
