@@ -314,7 +314,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 		}
 		return err
 	}
-	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, grant.since)
+	matched, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, grant.since)
 	if err != nil {
 		if res, rerr := refusedGrant(err); asJSON && rerr == nil {
 			return writeCompanyResult(cmd, res, nil)
@@ -337,7 +337,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return fmt.Errorf("saving your own Google project: %w", err)
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, checkedAt)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, matched, checkedAt)
 	if err != nil {
 		// A late refusal (a purge started since the check above) is the
 		// same result line; the bundle saved above stays (#2521).
@@ -769,7 +769,7 @@ func addGoogleAccountForCompany(cmd *cobra.Command, cfg *config.Config, database
 	if err != nil {
 		return err
 	}
-	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, grant.since)
+	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, 0, grant.since)
 	return err
 }
 
@@ -828,11 +828,18 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 // a new row tied to slug, and returns the row. since is the caller's
 // earlier purge check of the row ("" for none): the row's check and ok write
 // hold every purge that started since then against this login (#2521).
-func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID int64, since string) (int64, error) {
+// matched is the row the caller's earlier pass found (googleCompanyGrantRow,
+// 0 for none or no earlier pass): when it is no longer the row now — removed
+// since (`google remove`) — the grant is refused (errGoogleAccountGone),
+// never landed on a new row in its place (#2559).
+func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID, matched int64, since string) (int64, error) {
 	r := grant.result
 	id, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
 	if err != nil {
 		return 0, err
+	}
+	if matched != 0 && id != matched {
+		return 0, fmt.Errorf("google account %d: %w", matched, errGoogleAccountGone)
 	}
 	login := googleLogin{cfg: grant.cfg, token: grant.token, recordClient: true, newRow: id == 0}
 	if login.newRow {
@@ -861,9 +868,9 @@ var errGrantTooNarrow = errors.New("the new sign-in lacks a service the account 
 // googleGrantCoversRow refuses a re-tie of account id whose new grant lacks
 // a service the row already syncs (errGrantTooNarrow).
 func googleGrantCoversRow(database *db.DB, id int64, calGranted, gmGranted bool) error {
-	acct, err := database.GetGoogleAccount(id)
+	acct, err := loadGrantRow(database, id)
 	if err != nil {
-		return fmt.Errorf("loading account %d: %w", id, err)
+		return err
 	}
 	if (acct.CalendarEnabled && !calGranted) || (acct.GmailEnabled && !gmGranted) {
 		return fmt.Errorf("%w: google account %d also syncs %s; run again with --calendar --gmail and approve both on the consent screen",
@@ -924,6 +931,21 @@ func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID 
 		return 0, "", err
 	}
 	return id, checkedAt, nil
+}
+
+// loadGrantRow loads account id, a row a grant was asked to land on and
+// that existed when it was named or found: missing now, it was removed
+// during the sign-in (errGoogleAccountGone, a refusal with a result line);
+// any other error stays one.
+func loadGrantRow(database *db.DB, id int64) (db.GoogleAccount, error) {
+	acct, err := database.GetGoogleAccount(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return db.GoogleAccount{}, fmt.Errorf("google account %d: %w", id, errGoogleAccountGone)
+	}
+	if err != nil {
+		return db.GoogleAccount{}, fmt.Errorf("loading account %d: %w", id, err)
+	}
+	return acct, nil
 }
 
 // googleAccountLogin is the Google login a refresh token signs in as: its
@@ -1023,9 +1045,9 @@ func googleRowLogin(ctx context.Context, workspaceDir string, a db.GoogleAccount
 // account id when the row has another address on record (errGrantOtherLogin)
 // or another row already holds email (errGrantAccountExists).
 func googleGrantFitsAccount(database *db.DB, accounts []db.GoogleAccount, id int64, email string) error {
-	acct, err := database.GetGoogleAccount(id)
+	acct, err := loadGrantRow(database, id)
 	if err != nil {
-		return fmt.Errorf("loading account %d: %w", id, err)
+		return err
 	}
 	if acct.Email != "" && !strings.EqualFold(acct.Email, email) {
 		return fmt.Errorf("%w: google account %d is %s, the sign-in was %s; sign in as %s",
@@ -1180,8 +1202,10 @@ func dropGoogleLogin(workspaceDir string, accountID int64, recordClient bool) er
 // keeps the row and one that comes after finds it gone. locked: the caller
 // holds the token lock, so once the row is gone its files go too (the
 // token, and the credentials file the login wrote — rollbackGoogleAccount's
-// pair); without it no file is touched — another login mid-hold on that id
-// then finds its ok refused (row gone) and drops its own files.
+// pair) — also when the delete itself fails (the row then stays
+// unconfirmed with no token, asking for a login); without it no file is
+// touched — another login mid-hold on that id then finds its ok refused
+// (row gone) and drops its own files.
 func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64, ours, locked bool, warnOut io.Writer) {
 	store := calendar.NewAccountTokenStore(workspaceDir, accountID)
 	if !ours && store.Exists() {
@@ -1190,7 +1214,10 @@ func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64,
 	deleted, err := database.DeleteUnconfirmedGoogleAccount(accountID)
 	if err != nil {
 		fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d: %v\n", accountID, err)
-		return
+		// Under the lock no login can write this row's ok and nothing else
+		// writes its token: this login's files still go, and the row stays
+		// unconfirmed with no token, asking for a login.
+		deleted = locked
 	}
 	if !deleted || !locked {
 		return

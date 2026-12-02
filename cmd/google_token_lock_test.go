@@ -409,3 +409,90 @@ func TestCompanyCheckGoogle_RowRemovedBeforeLockIsAResult(t *testing.T) {
 	assert.Contains(t, res.Message, "removed during the sign-in")
 	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "nothing written")
 }
+
+// A row the grant matched by its address and that `google remove` deletes
+// right after the grant's first check is not replaced by a new row: the
+// grant is refused (rejected, no code) and nothing is written — for
+// `company check google` and `google add --client-id --json`.
+func TestGoogleGrantMatchedRowRemovedAfterFirstCheck_Refused(t *testing.T) {
+	setup := func(t *testing.T) (*googleAddHarness, int64) {
+		h := newGoogleAddHarness(t, "a@example.com")
+		policytest.Set(t, nil)
+		id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+		require.NoError(t, err)
+		onLoginPurgeCheck(t, "google", id, 1, func() {
+			_, err := removeGoogleAccount(context.Background(), h.cfg, h.database, id, io.Discard)
+			require.NoError(t, err)
+		})
+		return h, id
+	}
+	nothingWritten := func(t *testing.T, h *googleAddHarness) {
+		t.Helper()
+		accounts, err := h.database.ListGoogleAccounts()
+		require.NoError(t, err)
+		assert.Empty(t, accounts, "the removal stands: no new row")
+		assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()))
+	}
+	t.Run("company check", func(t *testing.T) {
+		h, _ := setup(t)
+		res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+		assert.Equal(t, checkRejected, res.Result)
+		assert.Empty(t, res.Code)
+		assert.Contains(t, res.Message, "removed during the sign-in")
+		nothingWritten(t, h)
+	})
+	t.Run("own project json", func(t *testing.T) {
+		h, _ := setup(t)
+		res, err := ownGoogleJSONResult(t)
+		require.NoError(t, err)
+		assert.Equal(t, checkRejected, res.Result)
+		assert.Contains(t, res.Message, "removed during the sign-in")
+		nothingWritten(t, h)
+	})
+}
+
+// `google add --client-id --account N --json` whose named row is removed
+// during the consent answers a rejected result line, not a command error.
+func TestGoogleAddClientIDAccountJSON_RowRemovedDuringConsentIsAResult(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "bob@example.org", GmailEnabled: true, CalendarEnabled: true})
+	require.NoError(t, err)
+	duringGoogleConsent(t, "a", func() {
+		_, err := removeGoogleAccount(context.Background(), h.cfg, h.database, id, io.Discard)
+		require.NoError(t, err)
+	})
+	c, out := cmdWithFlags(t, googleAddCmd, map[string]string{
+		"client-id": ownClientID, "client-secret-stdin": "true", "gmail": "true", "calendar": "true", "json": "true",
+		"account": strconv.FormatInt(id, 10),
+	})
+	c.SetIn(strings.NewReader("own-secret\n"))
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+	res := lastResult(t, out.String())
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Contains(t, res.Message, "removed during the sign-in")
+	assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()))
+}
+
+// A new row's rollback whose conditional delete fails (busy) under the
+// token lock still deletes this login's token and credentials files: the
+// row stays unconfirmed with no token and asks for a login.
+func TestGoogleNewRowRollbackDeleteFails_FilesStillGo(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	saveCompany(t, h.cfg.WorkspaceDir(), companySample("Acme"))
+	failGoogleLoginOK(t, h.database)
+	_, err := h.database.Exec(`CREATE TRIGGER fail_google_delete BEFORE DELETE ON google_accounts
+		BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
+	require.NoError(t, err)
+	cmd, out := cmdWithFlags(t, googleAddCmd, map[string]string{"company": "acme", "gmail": "true", "calendar": "true"})
+
+	require.Error(t, runGoogleAdd(cmd, nil), out.String())
+	assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()), "the login's files go")
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1, "the row the delete could not remove stays")
+	var okAt string
+	require.NoError(t, h.database.QueryRow(`SELECT access_ok_at FROM google_accounts WHERE id = ?`, accounts[0].ID).Scan(&okAt))
+	assert.Empty(t, okAt, "unconfirmed")
+}
