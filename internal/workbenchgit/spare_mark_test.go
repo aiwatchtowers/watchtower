@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -255,4 +256,37 @@ func TestIncludedWorkbenchFolderIsCopiedBeforeTheCwd(t *testing.T) {
 	require.True(t, again.Created, "%+v", again)
 	assert.Equal(t, res.Cwd, again.Cwd)
 	assert.FileExists(t, filepath.Join(again.Cwd, "secret.env"), "the restored session has the included files")
+}
+
+// `.claude/` included while the worktrees live in .claude/worktrees (this
+// repository's own layout): the include would copy the worktree into
+// itself, so it is skipped with a warning — clones or the copy fallback.
+func TestIncludeThatHoldsTheWorktreeIsSkipped(t *testing.T) {
+	saved := cloneFile
+	t.Cleanup(func() { cloneFile = saved })
+	cloneFile = func(string, string) error { return errCloneUnsupported }
+	ctx := context.Background()
+	dir := newRepo(t)
+	commit(t, dir, ".gitignore", ".claude/\n", "ignore")
+	commit(t, dir, ".worktreeinclude", ".claude/\n", "include")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".claude"), 0o755))
+	writeFile(t, filepath.Join(dir, ".claude"), "settings.json", "{}\n")
+	res := CreateWorktree(ctx, options(dir, &recorder{}), WorktreeRequest{Slug: "s"})
+	require.True(t, res.Created, "%+v", res)
+	assert.NotContains(t, res.Included, ".claude/")
+	require.NotEmpty(t, res.IncludeWarnings)
+	assert.Contains(t, strings.Join(res.IncludeWarnings, "\n"), "it holds the worktree")
+}
+
+// The copy never walks into its own output, even when asked to copy a
+// folder into itself.
+func TestCopyTreeSkipsItsOwnOutput(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, src, "a.txt", "a\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "inner"), 0o755))
+	writeFile(t, filepath.Join(src, "inner"), "b.txt", "b\n")
+	dst := filepath.Join(src, "inner", "out")
+	require.NoError(t, copyTree(src, dst))
+	assert.FileExists(t, filepath.Join(dst, "a.txt"))
+	assert.NoDirExists(t, filepath.Join(dst, "inner", "out"), "its own output is not copied")
 }

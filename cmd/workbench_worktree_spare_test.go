@@ -701,13 +701,15 @@ func TestSpareRequestPendingAtTheCapIsHandedOn(t *testing.T) {
 	stderr := runSpare(t, f.idArg)
 	assert.Equal(t, spareRounds, rounds)
 	assert.Equal(t, []string{"test"}, handedOn)
-	assert.Contains(t, stderr, "the hand-off did not start", "a failed hand-off is the run's error")
+	assert.Contains(t, stderr, "a request is still pending and the next prep could not be started: the hand-off did not start")
 	cfg, database, err := openJiraCmdDB()
 	require.NoError(t, err)
 	require.NoError(t, database.Close())
 	b, err := os.ReadFile(syncLogFilePath(cfg))
 	require.NoError(t, err)
-	assert.Contains(t, string(b), "workbench "+f.idArg+": the spare worktree was not prepared", "and logged")
+	assert.Contains(t, string(b), "workbench "+f.idArg+": a spare worktree request is still pending and the next prep could not be started",
+		"logged on its own line")
+	assert.NotContains(t, string(b), "was not prepared", "the build itself succeeded: its outcome is kept")
 }
 
 // A run past its budget never takes a pending request: it hands it to a
@@ -724,8 +726,9 @@ func TestSpareRunPastItsBudgetHandsTheRequestOn(t *testing.T) {
 	t.Cleanup(func() { workbenchSpareSpawn = prev })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the budget is spent
-	err = prepareSpare(ctx, cfg, f.id)
-	assert.ErrorIs(t, err, context.Canceled)
+	outcome, handOff := prepareSpare(ctx, cfg, f.id)
+	assert.ErrorIs(t, outcome, context.Canceled)
+	assert.NoError(t, handOff)
 	assert.Equal(t, 1, handedOn)
 	assert.FileExists(t, sparePendingPath(cfg.DBPath(), f.id), "the request is still pending")
 	_, state := spareState(t, f.folder, f.id)
@@ -815,5 +818,28 @@ func TestSpareUnreadableRequestIsReported(t *testing.T) {
 		_ = os.Remove(pending)
 	})
 	stderr := runSpare(t, f.idArg)
+	assert.Contains(t, stderr, "reading the spare request")
+}
+
+// A round that changed nothing but failed to read the request still
+// reports that error (a no-op is never an error in a join).
+func TestSpareNoOpRoundErrorIsReported(t *testing.T) {
+	f := newWorktreeFixture(t)
+	pending := sparePendingPath(f.dbPath(t), f.id)
+	rounds := 0
+	spareRoundDone = func() {
+		rounds++
+		if rounds == 1 {
+			touchPending(t, f.dbPath(t), f.id) // round 2 finds the spare ready
+			return
+		}
+		require.NoError(t, os.Symlink(pending, pending)) // and cannot read the request
+	}
+	t.Cleanup(func() {
+		spareRoundDone = nil
+		_ = os.Remove(pending)
+	})
+	stderr := runSpare(t, f.idArg)
+	assert.Equal(t, 2, rounds)
 	assert.Contains(t, stderr, "reading the spare request")
 }

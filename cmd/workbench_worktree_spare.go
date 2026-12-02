@@ -121,14 +121,19 @@ func runWorkbenchWorktreeSpare(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(cmdContext(cmd), spareBudget)
 	defer cancel()
 	cfg, err := spareConfig()
+	var handOff error
 	if err == nil {
-		err = prepareSpare(ctx, cfg, id)
+		err, handOff = prepareSpare(ctx, cfg, id)
 	}
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "workbench %d: spare worktree: %v\n", id, err)
 		if cfg != nil {
 			logSpareFailure(cfg, id, err)
 		}
+	}
+	if handOff != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "workbench %d: spare worktree: %v\n", id, spareHandOffLine(handOff))
+		logSpareHandOff(cfg, id, handOff)
 	}
 	return nil
 }
@@ -164,31 +169,36 @@ var (
 	errSpareReadyInstallFailed = errors.New("ready, but its install failed (the claim installs the files again)")
 )
 
-func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
+func prepareSpare(ctx context.Context, cfg *config.Config, id int64) (outcome, handOff error) {
 	dbPath := cfg.DBPath()
-	var last error
 	for round := 1; ; round++ {
-		again, err := prepareRound(ctx, cfg, dbPath, id)
+		r := prepareRound(ctx, cfg, dbPath, id)
 		// The run reports the outcome of its last round that did something:
 		// a round that found the spare ready (or another prep holding the
-		// flock) leaves an earlier round's outcome standing.
-		if !errors.Is(err, errSpareNothingToDo) {
-			last = err
+		// flock) leaves an earlier round's outcome standing. An error is
+		// always the outcome.
+		if !r.noop || r.err != nil {
+			outcome = r.err
 		}
-		if !again {
-			return last
+		if !r.again {
+			return outcome, nil
 		}
 		if round == spareRounds || ctx.Err() != nil {
 			// Still asked for at the cap, or past this run's budget: a
-			// fresh prep takes the request.
-			return errors.Join(last, workbenchSpareSpawn(id, cfg.ActiveWorkspace))
+			// fresh prep takes the request. Its failure is reported apart
+			// from the outcome.
+			return outcome, workbenchSpareSpawn(id, cfg.ActiveWorkspace)
 		}
 	}
 }
 
-// errSpareNothingToDo: a round changed nothing (the spare was ready, or
-// another prep holds the flock); never returned by prepareSpare.
-var errSpareNothingToDo = errors.New("nothing to do")
+// spareRound is one round's result: again — a request is pending; noop —
+// the round changed nothing (the spare was ready, or another prep holds
+// the flock); err — what went wrong.
+type spareRound struct {
+	again, noop bool
+	err         error
+}
 
 // spareRounds bounds the rounds of one prep process; a request still
 // pending past it is handed to a freshly spawned prep.
@@ -201,24 +211,25 @@ const spareRounds = 3
 // again (again); one that gets the flock takes the request (removes the
 // file), prepares the spare, and lets the flock go. A spare removed or
 // claimed with no start asking is not rebuilt until a start asks.
-func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int64) (again bool, err error) {
+func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int64) spareRound {
 	unlock, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, id))
 	if err != nil {
-		return false, err //nolint:wrapcheck // fsutil names the lock file
+		return spareRound{err: err}
 	}
 	if !ok {
-		return false, errSpareNothingToDo // the holder takes the request
+		return spareRound{noop: true} // the holder takes the request
 	}
 	if ctx.Err() != nil {
 		// Past the budget: the request stays for the prep handed it.
 		unlock()
 		again, reqErr := spareRequested(dbPath, id)
-		return again, errors.Join(ctx.Err(), reqErr)
+		return spareRound{again: again, err: errors.Join(ctx.Err(), reqErr)}
 	}
 	if err := os.Remove(sparePendingPath(dbPath, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		unlock()
-		return false, fmt.Errorf("taking the spare request: %w", err)
+		return spareRound{err: fmt.Errorf("taking the spare request: %w", err)}
 	}
+	noop := false
 	err = func() error {
 		defer unlock()
 		if err := spareDelay(ctx); err != nil {
@@ -230,7 +241,7 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 			return fmt.Errorf("opening database: %w", err)
 		}
 		defer database.Close()
-		err = prepareOnce(ctx, cfg, database, id)
+		err = prepareOnce(ctx, cfg, database, id, &noop)
 		if spareRoundDone != nil {
 			spareRoundDone()
 		}
@@ -239,10 +250,7 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 	// A failed round still looks for a request: a start that asked meanwhile
 	// gets another round.
 	again, reqErr := spareRequested(dbPath, id)
-	if reqErr != nil {
-		return again, errors.Join(err, reqErr)
-	}
-	return again, err
+	return spareRound{again: again, noop: noop, err: errors.Join(err, reqErr)}
 }
 
 // spareRequested reports a pending request; only "does not exist" means
@@ -292,8 +300,8 @@ func spareDelay(ctx context.Context) error {
 }
 
 // prepareOnce makes the spare ready once (the run's description is
-// runWorkbenchWorktreeSpare's).
-func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id int64) error {
+// runWorkbenchWorktreeSpare's); *noop: it found the spare ready already.
+func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id int64, noop *bool) error {
 	dbPath := cfg.DBPath()
 	wb, err := database.GetWorkbench(id)
 	if err != nil {
@@ -312,7 +320,8 @@ func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id in
 		return err
 	}
 	if cwd == "" {
-		return errSpareNothingToDo // ready already
+		*noop = true // ready already
+		return nil
 	}
 	claudeErr, codexErr, err := spareInstall(ctx, cfg, database, id, home, cwd)
 	if ownerGone(err) {
@@ -539,6 +548,23 @@ func logSpareFailure(cfg *config.Config, id int64, err error) {
 	}
 	fmt.Fprintf(f, "%s workbench %d: the spare worktree %s; run `watchtower workbench worktree spare --workbench %d --workspace %s` to see why\n",
 		time.Now().Format("2006/01/02 15:04:05"), id, what, id, cfg.ActiveWorkspace)
+}
+
+// spareHandOffLine is a failed hand-off, apart from the build's outcome.
+func spareHandOffLine(err error) string {
+	return "a request is still pending and the next prep could not be started: " + err.Error()
+}
+
+// logSpareHandOff puts the failed hand-off in watchtower.log on its own
+// line (no path: the spawn's error names the binary only by class).
+func logSpareHandOff(cfg *config.Config, id int64, err error) {
+	f, ferr := os.OpenFile(syncLogFilePath(cfg), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if ferr != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s workbench %d: a spare worktree request is still pending and the next prep could not be started (%s); the next session start asks again\n",
+		time.Now().Format("2006/01/02 15:04:05"), id, spareFailureClass(err))
 }
 
 func spareFailureClass(err error) string {
