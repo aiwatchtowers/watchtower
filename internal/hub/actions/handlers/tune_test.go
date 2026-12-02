@@ -681,3 +681,16 @@ func TestTuneCancel_FailedSignalIsNotApplied(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// TestTuneCancel_ProcessAlreadyDoneIsAlready: a child that exited between
+// the lookup and the signal ended its turn: already, not unknown.
+func TestTuneCancel_ProcessAlreadyDoneIsAlready(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.tuneChat("7")
+	c.tune.running[fmt.Sprintf("%d/hub-K1", conv)] = c.device.String()
+	c.tune.signalErr = os.ErrProcessDone
+	out := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"})
+	if out.Status != wire.StatusApplied || out.Result["already"] != true {
+		t.Fatalf("%+v", out)
+	}
+}

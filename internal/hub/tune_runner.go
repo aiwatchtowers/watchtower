@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -100,9 +101,15 @@ type tuneChild struct {
 	stdout  io.ReadCloser
 	started bool
 	// cancel: a Stop came before the process was installed; Start sends it
-	// right after the fork.
-	cancel bool
-	done   chan struct{}
+	// right after the fork, records its result in cancelErr (os.ErrProcessDone
+	// when the fork failed: nothing runs) and closes forked, which the
+	// waiting Stop reads.
+	cancel    bool
+	cancelErr error
+	forked    chan struct{}
+	// signalled: a SIGTERM was delivered; no path sends a second one.
+	signalled bool
+	done      chan struct{}
 }
 
 func newTuneRunner(c tuneRunnerConfig) *tuneRunner {
@@ -214,7 +221,7 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 		return handlers.TuneStart{}, err
 	}
 	key := tuneKey{conv: t.ConversationID, turn: t.TurnID}
-	child := &tuneChild{conv: t.ConversationID, turn: t.TurnID, device: t.Device, done: make(chan struct{})}
+	child := &tuneChild{conv: t.ConversationID, turn: t.TurnID, device: t.Device, forked: make(chan struct{}), done: make(chan struct{})}
 	r.mu.Lock()
 	switch {
 	case r.stopping:
@@ -241,6 +248,10 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 		}
 	}
 	if err != nil {
+		r.mu.Lock()
+		child.cancelErr = os.ErrProcessDone
+		r.mu.Unlock()
+		close(child.forked)
 		r.forget(key, child)
 		return handlers.TuneStart{}, fmt.Errorf("starting a Tune child: %w", err)
 	}
@@ -249,17 +260,19 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 	stopping, cancel := r.stopping, child.cancel
 	r.mu.Unlock()
 	if cancel {
-		if err := r.stop(cmd.Process); err != nil {
-			log.Printf("hub tune: stopping chat %d's child failed (%s)", t.ConversationID, errClass(err))
-		}
+		err := r.signalOnce(child)
+		r.mu.Lock()
+		child.cancelErr = err
+		r.mu.Unlock()
 	}
+	close(child.forked)
 
 	res := make(chan startResult, 1)
 	if stopping || !r.c.Spawn(func() { r.read(key, child, res) }) {
 		// The hub began stopping meanwhile: the child gets SIGTERM and is
 		// reaped here. Its stdout is closed first, so a child writing on
 		// its way out never blocks on a pipe nobody reads.
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = r.signalOnce(child)
 		_ = stdout.Close()
 		_ = cmd.Wait()
 		cmd.Stderr.(*tuneStderr).report()
@@ -356,16 +369,16 @@ func (r *tuneRunner) forget(key tuneKey, c *tuneChild) {
 // sent its turn (`ai query` takes it as the owner's Stop: its reply ends
 // partial). found is false when the hub runs no such child; otherDevice
 // when another phone sent it (nothing is sent). A child admitted but not
-// yet forked keeps the Stop and gets it right after its fork. err is a
-// failed signal: the Stop was not delivered.
+// yet forked keeps the Stop: Cancel waits for the fork and answers with the
+// signal Start sends then. err is the signal's result: os.ErrProcessDone
+// when the child already ended (or never forked), any other error when the
+// Stop was not delivered. A child already signalled is not signalled again.
 func (r *tuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevice bool, err error) {
 	r.mu.Lock()
 	c, ok := r.children[tuneKey{conv: conv, turn: turnID}]
-	var cmd *exec.Cmd
-	if ok && c.device == device {
-		if cmd = c.cmd; cmd == nil {
-			c.cancel = true
-		}
+	pending := ok && c.device == device && c.cmd == nil
+	if pending {
+		c.cancel = true
 	}
 	r.mu.Unlock()
 	switch {
@@ -373,18 +386,38 @@ func (r *tuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevi
 		return false, false, nil
 	case c.device != device:
 		return true, true, nil
-	case cmd != nil:
-		return true, false, r.stop(cmd.Process)
+	case pending:
+		<-c.forked
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return true, false, c.cancelErr
 	}
-	return true, false, nil
+	return true, false, r.signalOnce(c)
 }
 
-// stop sends a child SIGTERM.
-func (r *tuneRunner) stop(p *os.Process) error {
-	if r.signal != nil {
-		return r.signal(p)
+// signalOnce sends c SIGTERM unless one was delivered already (nil then);
+// a failed signal leaves it unsent, so a later Stop may try again.
+func (r *tuneRunner) signalOnce(c *tuneChild) error {
+	r.mu.Lock()
+	if c.signalled || c.cmd == nil {
+		r.mu.Unlock()
+		return nil
 	}
-	return p.Signal(syscall.SIGTERM)
+	c.signalled = true
+	p := c.cmd.Process
+	r.mu.Unlock()
+	var err error
+	if r.signal != nil {
+		err = r.signal(p)
+	} else {
+		err = p.Signal(syscall.SIGTERM)
+	}
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		r.mu.Lock()
+		c.signalled = false
+		r.mu.Unlock()
+	}
+	return err
 }
 
 // Held says whether conv's turn lock is held by any process (the Mac's
@@ -428,14 +461,14 @@ func (r *tuneRunner) Notice(conv int64) string {
 func (r *tuneRunner) close() {
 	r.mu.Lock()
 	r.stopping = true
-	var cmds []*exec.Cmd
+	var children []*tuneChild
 	for _, c := range r.children {
 		if c.cmd != nil { // a child still forking sees stopping in Start
-			cmds = append(cmds, c.cmd)
+			children = append(children, c)
 		}
 	}
 	r.mu.Unlock()
-	for _, cmd := range cmds {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+	for _, c := range children {
+		_ = r.signalOnce(c)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -375,6 +376,10 @@ func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Ou
 		switch found, other, err := c.Tune.Cancel(conv, turnID, r.Device.String()); {
 		case found && other:
 			return failed(reasonNotPermitted, tuneOtherPhoneMessage)
+		case found && errors.Is(err, os.ErrProcessDone):
+			// The child ended between the lookup and the signal: so did
+			// its turn.
+			return applied(map[string]any{"already": true})
 		case found && err != nil:
 			log.Printf("hub tune: stopping a turn of chat %d failed (%s)", conv, errClass(err))
 			return failed(reasonOutcomeUnknown, tuneStopUnknown)

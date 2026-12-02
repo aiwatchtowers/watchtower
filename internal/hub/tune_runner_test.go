@@ -333,9 +333,57 @@ func TestTuneRunner_ChildStderrNeverReachesTheLog(t *testing.T) {
 }
 
 // TestTuneRunner_CancelBeforeTheProcessIsInstalled: a Stop that lands while
-// the child is admitted but not yet forked is kept and sent right after the
-// fork.
+// the child is admitted but not yet forked waits for the fork and answers
+// with the real result of the signal Start sends then — never "done" before
+// it was delivered.
 func TestTuneRunner_CancelBeforeTheProcessIsInstalled(t *testing.T) {
+	for name, fail := range map[string]bool{"delivered": false, "the signal fails": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newTuneRunnerRig(t)
+			releaseStub := g.fifo("hub-started-1")
+			entered, release := make(chan struct{}), make(chan struct{})
+			g.r.beforeFork = func() { close(entered); <-release }
+			var signalled atomic.Int32
+			g.r.signal = func(p *os.Process) error {
+				signalled.Add(1)
+				if fail {
+					return errors.New("operation not permitted")
+				}
+				return p.Signal(syscall.SIGTERM)
+			}
+			done := make(chan error, 1)
+			go func() { _, err := g.start(5, "hub-started-1"); done <- err }()
+			<-entered
+			cancelled := make(chan error, 1)
+			go func() {
+				found, other, err := g.r.Cancel(5, "hub-started-1", "phone-A")
+				if !found || other {
+					err = fmt.Errorf("found %v other %v", found, other)
+				}
+				cancelled <- err
+			}()
+			close(release)
+			err := <-cancelled
+			if fail != (err != nil) {
+				t.Fatalf("the Stop answered %v; the signal failed: %v", err, fail)
+			}
+			if signalled.Load() != 1 {
+				t.Fatalf("the pending Stop was sent %d times", signalled.Load())
+			}
+			// Released, the stub ends either way (it may take the signal
+			// before it handles it).
+			releaseStub()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			g.bg.Wait()
+		})
+	}
+}
+
+// TestTuneRunner_OneSignalPerChild: a pending Stop and the hub's stop in the
+// same window send one SIGTERM, not two.
+func TestTuneRunner_OneSignalPerChild(t *testing.T) {
 	g := newTuneRunnerRig(t)
 	releaseStub := g.fifo("hub-started-1")
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -345,21 +393,36 @@ func TestTuneRunner_CancelBeforeTheProcessIsInstalled(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := g.start(5, "hub-started-1"); done <- err }()
 	<-entered
-	found, other, err := g.r.Cancel(5, "hub-started-1", "phone-A")
-	if !found || other || err != nil {
-		t.Fatalf("a Stop in the window: found %v other %v err %v", found, other, err)
-	}
+	cancelled := make(chan error, 1)
+	go func() { _, _, err := g.r.Cancel(5, "hub-started-1", "phone-A"); cancelled <- err }()
+	g.r.close()
 	close(release)
-	if err := <-done; err != nil {
+	if err := <-cancelled; err != nil {
 		t.Fatal(err)
 	}
-	// The stub may take the signal before it handles it (it then dies
-	// without its mark): the signal itself is what is asserted. Released,
-	// the stub ends either way.
+	if err := <-done; !errors.Is(err, handlers.ErrTuneStopping) {
+		t.Fatalf("start: %v", err)
+	}
 	releaseStub()
 	g.bg.Wait()
-	if signalled.Load() != 1 {
-		t.Fatalf("the pending Stop was sent %d times", signalled.Load())
+	if n := signalled.Load(); n != 1 {
+		t.Fatalf("%d signals", n)
+	}
+	// close() after a delivered Stop does not signal again.
+	g2 := newTuneRunnerRig(t)
+	g2.fifo("hub-started-2")
+	var second atomic.Int32
+	g2.r.signal = func(p *os.Process) error { second.Add(1); return p.Signal(syscall.SIGTERM) }
+	if st, err := g2.start(6, "hub-started-2"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if _, _, err := g2.r.Cancel(6, "hub-started-2", "phone-A"); err != nil {
+		t.Fatal(err)
+	}
+	g2.r.close()
+	g2.bg.Wait()
+	if n := second.Load(); n != 1 {
+		t.Fatalf("Stop then close: %d signals", n)
 	}
 }
 

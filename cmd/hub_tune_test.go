@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/pflag"
@@ -57,14 +56,13 @@ func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 }
 
 // TestTuneRunner_ChildRunsInTheHubsWorkspace: with several workspaces
-// holding a database and no active_workspace, the Tune child's argv run
-// through the real command (rootCmd: root.go's flags and pre-run, `ai
-// query`'s own workspace step) passes the workspace check only because it
-// names the hub's workspace; without it the run is refused before any work.
+// holding a database and no active_workspace, the Tune child's argv run by
+// the real CLI (a subprocess of the test binary: root.go's flags and
+// pre-run, then `ai query`'s own workspace step; in-process it would leave
+// SIGPIPE ignored for later tests) passes the workspace check only because
+// it names the hub's workspace; without it the run is refused before any
+// work.
 func TestTuneRunner_ChildRunsInTheHubsWorkspace(t *testing.T) {
-	resetAIQueryFlags(t)
-	oldOwner := aiQueryOwnerText
-	t.Cleanup(func() { aiQueryOwnerText = oldOwner })
 	home, configPath := workspaceInitHome(t)
 	seedWorkspaceDB(t, home, "alpha")
 	seedWorkspaceDB(t, home, "zenith")
@@ -73,25 +71,17 @@ func TestTuneRunner_ChildRunsInTheHubsWorkspace(t *testing.T) {
 	turn := handlers.TuneTurn{ConversationID: 12, Folder: "7", TurnID: "hub-K1"}
 	run := func(workspace string) map[string]any {
 		t.Helper()
-		stdin := filepath.Join(t.TempDir(), "stdin.json")
-		require.NoError(t, os.WriteFile(stdin, []byte(`{"prompt":"hi","owner_text":"hi"}`), 0o600))
-		f, err := os.Open(stdin)
-		require.NoError(t, err)
-		oldStdin := os.Stdin
-		os.Stdin = f
-		defer func() { os.Stdin = oldStdin; _ = f.Close() }()
-		rootCmd.SetArgs(hub.TuneArgv(workspace, configPath, dbPath, turn, false))
-		defer rootCmd.SetArgs(nil)
-		out := captureStdout(t, func() { _ = rootCmd.Execute() })
+		p := startRawCLI(t, []byte(`{"prompt":"hi","owner_text":"hi"}`), hub.TuneArgv(workspace, configPath, dbPath, turn, false)...)
+		require.True(t, p.lines.Scan(), "no event (exit %v)", p.wait())
 		var ev map[string]any
-		require.NoError(t, json.Unmarshal([]byte(strings.Split(out, "\n")[0]), &ev), out)
+		require.NoError(t, json.Unmarshal(p.lines.Bytes(), &ev))
+		require.NoError(t, p.wait())
 		return ev
 	}
 	refused := run("")
 	require.Equal(t, "error", refused["type"])
 	require.Contains(t, fmt.Sprint(refused["message"], refused["error"]), "active_workspace is required")
 
-	resetAIQueryFlags(t)
 	ran := run("zenith")
 	// It got past the workspace check to the conversation itself (no chat
 	// 12 in that database): a refusal of its own, never the config's.
