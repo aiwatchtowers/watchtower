@@ -42,6 +42,10 @@ const (
 // itself was stored, only its line could not be typed.
 const cannotTypeSavedMessage = "Your answer was saved. " + CannotTypeMessage
 
+// askNotOpenMessage is the ask_not_open echo's sentence; the phone's Ask
+// screen names the ask's state from the reason itself.
+const askNotOpenMessage = "This ask is no longer open on the tower"
+
 // askAnswer is `ask_answer` (params {workbench_id, answer}, entity the ask
 // id): the answer re-validated by Go's own reader, stored in one guarded write
 // (WHERE status = 'open'), then delivered, held or left to the brief
@@ -99,7 +103,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 		return failed(reasonWriteFailed, "Could not save the answer: "+err.Error())
 	}
 	if !res.Stored {
-		return failed(reasonAskNotOpen, "")
+		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	delivery := res.Delivery
 	h.rememberDelivery(r.RecordName, delivery)
@@ -118,11 +122,11 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 // ask_not_open.
 func (h *Handlers) rerun(r actions.Request, ask *db.OwnerAsk, payload asks.Payload, given asks.Answer) actions.Outcome {
 	if ask.Status != "answered" && ask.Status != "delivered" {
-		return failed(reasonAskNotOpen, "")
+		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	stored, err := asks.ParseAnswer([]byte(ask.Answer))
 	if err != nil || !reflect.DeepEqual(stored, normalizeAnswer(given, payload)) {
-		return failed(reasonAskNotOpen, "")
+		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	delivery, err := h.keptDelivery(r.RecordName)
 	if err != nil {

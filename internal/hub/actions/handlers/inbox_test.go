@@ -432,3 +432,13 @@ func TestInboxActIdempotencyMatchesTheContract(t *testing.T) {
 		}
 	}
 }
+
+// #2570: a failed or expired answer the handlers write without a sentence of
+// their own still carries one.
+func TestHandlerFailuresWithoutASentenceCarryOne(t *testing.T) {
+	for _, reason := range []string{reasonWriteFailed, reasonNotSupported, "unsupported_in_poc", reasonAskNotOpen} {
+		if o := failed(reason, ""); o.Message == "" {
+			t.Errorf("failed(%q, \"\") carries no message", reason)
+		}
+	}
+}

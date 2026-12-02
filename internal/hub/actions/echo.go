@@ -55,13 +55,47 @@ const (
 	notDeliveredUploadMessage = "Your Relay subscription ended before your Mac got this recording. It stays on your iPhone; send it again."
 )
 
+// The sentences of a failed or expired echo whose writer gave none (#2570):
+// the phone shows an echo's message as it is.
+const (
+	expiredMessage     = "Your tower did not get this in time — send it again"
+	unsupportedMessage = "Your tower's Watchtower can't do this yet — update it"
+	writeFailedMessage = "Your tower could not save this"
+	refusedMessage     = "Your tower could not do this"
+)
+
+// FallbackMessage is the sentence for a failed or expired echo of reason
+// that came without one.
+func FallbackMessage(reason string) string {
+	switch reason {
+	case reasonExpired:
+		return expiredMessage
+	case reasonUnsupported, ReasonNotSupported:
+		return unsupportedMessage
+	case reasonWriteFailed:
+		return writeFailedMessage
+	}
+	return refusedMessage
+}
+
+// expiredOutcome is an action answered expired: past its window, or skipped
+// (a skip_to, a lapsed phone's action it was told is not delivered).
+func expiredOutcome() Outcome {
+	return Outcome{Status: wire.StatusExpired, Reason: reasonExpired, Message: expiredMessage}
+}
+
 // knownStatuses are the statuses a handler may answer with.
 var knownStatuses = []string{
 	wire.StatusApplied, wire.StatusFailed, wire.StatusExpired, wire.StatusCancelled,
 	wire.StatusReceived, wire.StatusHeld,
 }
 
+// failed is a failed outcome; an empty message becomes reason's
+// FallbackMessage, so no failed echo goes out without a sentence.
 func failed(reason, message string) Outcome {
+	if message == "" {
+		message = FallbackMessage(reason)
+	}
 	return Outcome{Status: wire.StatusFailed, Reason: reason, Message: message}
 }
 
