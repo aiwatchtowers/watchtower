@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -245,7 +247,7 @@ func (r *spareGitCalls) lockedCalls() (all, heavy [][]string) {
 			sub = c.args[1]
 		}
 		switch {
-		case slices.Contains([]string{"status", "checkout", "ls-files", "diff", "clean"}, c.args[0]),
+		case slices.Contains([]string{"status", "checkout", "read-tree", "ls-files", "diff", "clean"}, c.args[0]),
 			c.args[0] == "worktree" && slices.Contains([]string{"add", "remove", "prune", "move"}, sub):
 			heavy = append(heavy, c.args)
 		}
@@ -269,6 +271,7 @@ func TestSparePrepHoldsThePlacementLockOnlyForSmallGitCalls(t *testing.T) {
 	assert.Empty(t, heavy)
 
 	gitOut(t, f.folder, "worktree", "unlock", path) // a claim stopped after its checkout: broken
+	writeSpareMarker(t, path, strconv.FormatInt(f.id, 10)+" claim wt/stopped-claim")
 	gitOut(t, path, "checkout", "-q", "-b", "wt/stopped-claim")
 	rec.calls = nil
 	assert.Empty(t, runSpare(t, f.idArg))
@@ -842,4 +845,149 @@ func TestSpareNoOpRoundErrorIsReported(t *testing.T) {
 	stderr := runSpare(t, f.idArg)
 	assert.Equal(t, 2, rounds)
 	assert.Contains(t, stderr, "reading the spare request")
+}
+
+// A prep killed half-way through writing the spare's files (here: the
+// populate stops with some files written and git's index.lock left) leaves
+// a spare that reads as dirty; only the build wrote there, so the next prep
+// removes it and builds a ready one.
+func TestSparePopulateKilledHalfWayIsRemovedAndRebuilt(t *testing.T) {
+	f := newWorktreeFixture(t)
+	spare := filepath.Join(f.folder, ".claude", "worktrees", "spare-"+f.idArg)
+	prev := spareGitRun
+	t.Cleanup(func() { spareGitRun = prev })
+	spareGitRun = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+		if len(args) > 0 && args[0] == "read-tree" {
+			require.NoError(t, os.WriteFile(filepath.Join(spare, "half.txt"), []byte("ha"), 0o600))
+			admin := strings.TrimSpace(gitOut(t, spare, "rev-parse", "--absolute-git-dir"))
+			require.NoError(t, os.WriteFile(filepath.Join(admin, "index.lock"), nil, 0o600))
+			return nil, -1, context.Canceled // killed
+		}
+		return workbenchcheck.ExecRunner(ctx, dir, stdin, name, args...)
+	}
+	assert.NotEmpty(t, runSpare(t, f.idArg))
+	_, state := spareState(t, f.folder, f.id)
+	require.Equal(t, workbenchgit.SpareBroken, state)
+	assert.FileExists(t, filepath.Join(spare, "half.txt"))
+
+	spareGitRun = prev
+	assert.Empty(t, runSpare(t, f.idArg))
+	path, state := spareState(t, f.folder, f.id)
+	require.Equal(t, workbenchgit.SpareReady, state)
+	assert.NoFileExists(t, filepath.Join(path, "half.txt"))
+	assert.Empty(t, strings.TrimSpace(gitOut(t, path, "status", "--porcelain")))
+}
+
+// A tree at the spare's path that the prep did not make (no marker: here
+// one made by hand on wt/spare-<id>, holding the owner's file) is never
+// removed, rebuilt over or claimed: the prep reports it, in the log by class
+// alone.
+func TestSparePrepLeavesAForeignTreeAtTheSparePath(t *testing.T) {
+	f := newWorktreeFixture(t)
+	spare := filepath.Join(f.folder, ".claude", "worktrees", "spare-"+f.idArg)
+	gitOut(t, f.folder, "worktree", "add", "-q", "-b", "wt/spare-"+f.idArg, spare)
+	require.NoError(t, os.WriteFile(filepath.Join(spare, "notes.txt"), []byte("mine\n"), 0o600))
+	assert.Contains(t, runSpare(t, f.idArg), "not Watchtower's spare")
+	assert.Equal(t, "mine\n", readFileString(t, filepath.Join(spare, "notes.txt")))
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareBroken, state)
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	b, err := os.ReadFile(syncLogFilePath(cfg))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "(another worktree is at the spare's path)")
+	assert.NotContains(t, string(b), spare, "no path in the log")
+}
+
+// The prep is in the background band only for work that holds no lock:
+// never while it holds the placement lock, and never for a git call that
+// takes the repository's worktree lock (the registration, a removal); the
+// files are written there.
+func TestSparePrepHoldsNoLockInTheBackgroundBand(t *testing.T) {
+	f := newWorktreeFixture(t)
+	rec := recordSpareGit(t)
+	var mu sync.Mutex
+	bg := false
+	type call struct {
+		args       []string
+		bg, placed bool
+	}
+	var calls []call
+	prevBG, prevRun := spareBackground, spareGitRun
+	t.Cleanup(func() { spareBackground = prevBG })
+	spareBackground = func(on bool) { mu.Lock(); bg = on; mu.Unlock() }
+	spareGitRun = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+		rec.mu.Lock()
+		placed := rec.locked
+		rec.mu.Unlock()
+		mu.Lock()
+		calls = append(calls, call{args: append([]string(nil), args...), bg: bg, placed: placed})
+		mu.Unlock()
+		return prevRun(ctx, dir, stdin, name, args...)
+	}
+	assert.Empty(t, runSpare(t, f.idArg))
+	_, state := spareState(t, f.folder, f.id)
+	require.Equal(t, workbenchgit.SpareReady, state)
+	sawPopulate := false
+	for _, c := range calls {
+		sub := strings.Join(c.args[:min(2, len(c.args))], " ")
+		if c.placed {
+			assert.False(t, c.bg, "under the placement lock: %v", c.args)
+		}
+		switch {
+		case sub == "worktree add" || sub == "worktree remove" || sub == "worktree lock":
+			assert.False(t, c.bg, "under the worktree lock: %v", c.args)
+		case c.args[0] == "read-tree":
+			sawPopulate = true
+			assert.True(t, c.bg, "the files are written in the background band")
+		}
+	}
+	assert.True(t, sawPopulate)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.False(t, bg, "back at its own priority at the end")
+}
+
+func readFileString(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// The start's request names the workbench and the failure's class, never a
+// path (FILES-01): not the database's folder, not the binary's.
+func TestSpareRequestLogsNoPath(t *testing.T) {
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+	prev := workbenchSpareSpawn
+	t.Cleanup(func() { workbenchSpareSpawn = prev })
+	workbenchSpareSpawn = func(int64, string) error {
+		return fmt.Errorf("the spare worktree prep did not start: %w", &exec.Error{Name: "/opt/acme/bin/watchtower", Err: exec.ErrNotFound})
+	}
+	dir := filepath.Join(t.TempDir(), "missing")
+	requestSpare(filepath.Join(dir, "watchtower.db"), 7, "")
+	got := buf.String()
+	assert.Contains(t, got, "workbench 7: the spare worktree request was not recorded (open: no such file or directory)")
+	assert.Contains(t, got, "workbench 7: the spare worktree prep did not start (exec: executable file not found in $PATH)")
+	assert.NotContains(t, got, dir)
+	assert.NotContains(t, got, "/opt/acme")
+}
+
+// A home folder in a repository whose status git cannot read is reported
+// and logged, not taken for a folder outside git.
+func TestSpareStatusFailureIsLogged(t *testing.T) {
+	f := newWorktreeFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(f.folder, ".git", "index"), []byte("not an index"), 0o600))
+	assert.Contains(t, runSpare(t, f.idArg), "git status could not be read")
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	b, err := os.ReadFile(syncLogFilePath(cfg))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "was not prepared (the home folder's git status could not be read)")
+	assert.NotContains(t, string(b), f.folder)
 }

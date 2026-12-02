@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -133,9 +134,10 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 	for _, rel := range list {
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		src := filepath.Join(p.topLevel, clean)
-		if holds(src, dest) {
+		if info, err := os.Lstat(src); err == nil && info.IsDir() && holds(src, dest) {
 			// `.claude/` included while worktrees live in .claude/worktrees:
-			// a copy would walk into its own output.
+			// a copy would walk into its own output. A symlink is copied as a
+			// link, never walked, so it is no reason to skip.
 			warnings = append(warnings, clip("not copied: "+rel+" (it holds the worktree)"))
 			continue
 		}
@@ -152,6 +154,18 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 		if exists && !replace {
 			continue
 		}
+		if exists {
+			// replace (a claim) re-copies an ignored path of the main work
+			// tree, never one the worktree's own commit tracks.
+			if tracked, err := r.trackedAt(ctx, dest, clean); err != nil || tracked {
+				why := "it is tracked in the worktree's commit"
+				if err != nil {
+					why = "reading whether the worktree's commit tracks it: " + gitError(err)
+				}
+				warnings = append(warnings, clip("not replaced: "+rel+" ("+why+")"))
+				continue
+			}
+		}
 		size, leftover, err := copyInPlace(root, dest, src, clean, exists, &budget)
 		if leftover != nil {
 			warnings = append(warnings, clip("left a staging folder in the worktree: "+leftover.Error()))
@@ -166,6 +180,15 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 		included = append(included, rel)
 	}
 	return included, warnings
+}
+
+// trackedAt: HEAD of the worktree at dest tracks rel or a path below it.
+func (r *repo) trackedAt(ctx context.Context, dest, rel string) (bool, error) {
+	out, err := r.in(dest).git(ctx, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", filepath.ToSlash(rel))
+	if err != nil {
+		return false, err
+	}
+	return len(out) > 0, nil
 }
 
 // includePaths is what the include copies from the work tree at top: the
@@ -386,6 +409,7 @@ func copyTree(src, dst string) (err error) {
 	if err := copyEntry(srcRoot, dstRoot, srcBase, dstBase, info); err != nil {
 		return err
 	}
+	outputs := ancestors(dst)
 	return fs.WalkDir(srcRoot.FS(), srcBase, func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -393,12 +417,14 @@ func copyTree(src, dst string) (err error) {
 		if rel == srcBase {
 			return nil
 		}
-		if d.IsDir() && holds(filepath.Join(filepath.Dir(src), filepath.FromSlash(rel)), dst) {
-			return fs.SkipDir // never walk into the copy's own output
-		}
 		info, err := srcRoot.Lstat(rel)
 		if err != nil {
 			return err
+		}
+		// Unreachable through includeInto, which skips an include that holds
+		// its worktree before it copies; kept for any other caller.
+		if info.IsDir() && isAny(info, outputs) {
+			return fs.SkipDir // never walk into the copy's own output
 		}
 		sub := strings.TrimPrefix(rel, srcBase+"/")
 		return copyEntry(srcRoot, dstRoot, rel, dstBase+"/"+sub, info)
@@ -449,18 +475,31 @@ func humanSize(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
-// holds reports whether path is dir or inside it, compared as real paths
-// (symlinks resolved where they exist) and, failing that, as cleaned ones.
+// holds reports whether path is dir or inside it: dir is path itself or
+// one of its existing ancestors by filesystem identity (os.SameFile), so a
+// case-insensitive volume's other spelling (.Claude for .claude) or a
+// symlinked spelling of a folder counts too. A dir that cannot be read holds
+// nothing.
 func holds(dir, path string) bool {
-	resolve := func(p string) string {
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			return r
+	di, err := os.Stat(dir)
+	return err == nil && di.IsDir() && isAny(di, ancestors(path))
+}
+
+// ancestors is path and every folder above it that exists, as stat reads
+// them.
+func ancestors(path string) []fs.FileInfo {
+	var out []fs.FileInfo
+	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
+		if info, err := os.Stat(cur); err == nil {
+			out = append(out, info)
 		}
-		if r, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
-			return filepath.Join(r, filepath.Base(p))
+		if filepath.Dir(cur) == cur {
+			return out
 		}
-		return filepath.Clean(p)
 	}
-	rel, err := filepath.Rel(resolve(dir), resolve(path))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// isAny: info is one of infos by filesystem identity.
+func isAny(info fs.FileInfo, infos []fs.FileInfo) bool {
+	return slices.ContainsFunc(infos, func(a fs.FileInfo) bool { return os.SameFile(a, info) })
 }

@@ -75,6 +75,16 @@ func (sw *spareWorld) deps() Deps {
 	return d
 }
 
+// markSpareReady marks the spare ready the way the prep does: the full-tree
+// check, then the lock at that HEAD.
+func markSpareReady(ctx context.Context, o workbenchgit.Options, workbenchID int64) error {
+	head, err := workbenchgit.SpareCleanHead(ctx, o, workbenchID)
+	if err != nil {
+		return err
+	}
+	return workbenchgit.LockSpareAt(ctx, o, workbenchID, head)
+}
+
 // readySpare builds and marks the workbench's spare in its folder, as the
 // prep command does.
 func (sw *spareWorld) readySpare() string {
@@ -83,7 +93,7 @@ func (sw *spareWorld) readySpare() string {
 	o := workbenchgit.Options{Folder: sw.folder}
 	res, err := workbenchgit.BuildSpare(ctx, o, sw.wb, nil)
 	require.NoError(sw.t, err)
-	require.NoError(sw.t, workbenchgit.MarkSpareReady(ctx, o, sw.wb))
+	require.NoError(sw.t, markSpareReady(ctx, o, sw.wb))
 	_, state, err := workbenchgit.FindSpare(ctx, o, sw.wb)
 	require.NoError(sw.t, err)
 	require.Equal(sw.t, workbenchgit.SpareReady, state)
@@ -323,7 +333,7 @@ func TestPrepareClaimsOnlyForTheWorkbenchFolder(t *testing.T) {
 	o := workbenchgit.Options{Folder: dir}
 	_, err := workbenchgit.BuildSpare(ctx, o, 7, nil)
 	require.NoError(t, err)
-	require.NoError(t, workbenchgit.MarkSpareReady(ctx, o, 7))
+	require.NoError(t, markSpareReady(ctx, o, 7))
 
 	rec := &recorder{}
 	ro := workbenchgit.Options{Folder: dir, Run: rec.run}

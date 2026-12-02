@@ -15,8 +15,9 @@ func spareDir(t *testing.T, repo string) string {
 	return filepath.Join(top(t, repo), ".claude", "worktrees", SpareName(spareWB))
 }
 
-// An unlocked spare whose HEAD is a commit no other ref holds is kept, on
-// the spare branch or detached: removing it would lose the commit.
+// An unlocked spare whose HEAD is a commit no other ref holds is kept:
+// removing it would lose the commit. Detached, it is no longer the spare at
+// all (a foreign tree), and kept as one.
 func TestSPARE_RepairKeepsAHeadFoundNowhereElse(t *testing.T) {
 	for _, detach := range []bool{false, true} {
 		repo := newRepo(t)
@@ -29,7 +30,11 @@ func TestSPARE_RepairKeepsAHeadFoundNowhereElse(t *testing.T) {
 			gitIn(t, repo, "branch", "-D", "-f", "wt/"+SpareName(spareWB))
 		}
 		err := RepairSpare(context.Background(), f.options(), spareWB, nil)
-		require.ErrorIs(t, err, ErrSpareDirty)
+		if detach {
+			require.ErrorIs(t, err, ErrSpareForeign)
+		} else {
+			require.ErrorIs(t, err, ErrSpareDirty)
+		}
 		assert.DirExists(t, dir)
 		assert.Equal(t, own, gitIn(t, dir, "rev-parse", "HEAD"))
 	}

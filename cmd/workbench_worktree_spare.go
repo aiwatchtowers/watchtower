@@ -46,10 +46,20 @@ const spareBudget = 15 * time.Minute
 // placing a session holds it for a few seconds at most).
 const sparePlacementWait = 60 * time.Second
 
-// spareLowerPriority puts this process, and every git and claude child it
-// starts, in the OS's background band; a test seam (the tests run the
-// command in their own process).
-var spareLowerPriority = lowerToBackgroundPriority
+// spareBackground puts this process, and every git child it starts
+// meanwhile, in the OS's background band (on) or takes it out (off); a test
+// seam (the tests run the command in their own process).
+var spareBackground = setBackgroundPriority
+
+// inBackground runs fn in the background band. Only work that holds no lock
+// runs there — the home's status read, the spare's checks, the writing of
+// its files — so a start or a delete never waits on a lock the prep holds
+// at the lowest priority (the repository's worktree lock above all).
+func inBackground(fn func()) {
+	spareBackground(true)
+	defer spareBackground(false)
+	fn()
+}
 
 // spareBeforeMark runs between the build and the final placement-lock
 // moment (a test seam for the workbench deleted meanwhile); nil in
@@ -167,6 +177,9 @@ var (
 	// errSpareReadyInstallFailed: the spare is ready, but the Claude install
 	// in it failed; the claim installs the files again.
 	errSpareReadyInstallFailed = errors.New("ready, but its install failed (the claim installs the files again)")
+	// errSpareStatusFailed: the home folder is in a repository whose status
+	// git could not read.
+	errSpareStatusFailed = errors.New("the home folder's git status could not be read")
 )
 
 func prepareSpare(ctx context.Context, cfg *config.Config, id int64) (outcome, handOff error) {
@@ -235,7 +248,6 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 		if err := spareDelay(ctx); err != nil {
 			return err
 		}
-		spareLowerPriority()
 		database, err := db.Open(dbPath)
 		if err != nil {
 			return fmt.Errorf("opening database: %w", err)
@@ -276,13 +288,28 @@ func sparePendingPath(dbPath string, workbenchID int64) string {
 // request, then spawns the prep.
 func requestSpare(dbPath string, workbenchID int64, workspace string) {
 	if f, err := os.OpenFile(sparePendingPath(dbPath, workbenchID), os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
-		log.Printf("workbench %d: the spare worktree request was not recorded: %v", workbenchID, err)
+		log.Printf("workbench %d: the spare worktree request was not recorded (%s)", workbenchID, spareErrClass(err))
 	} else {
 		_ = f.Close()
 	}
 	if err := workbenchSpareSpawn(workbenchID, workspace); err != nil {
-		log.Printf("workbench %d: %v", workbenchID, err)
+		log.Printf("workbench %d: the spare worktree prep did not start (%s)", workbenchID, spareErrClass(err))
 	}
+}
+
+// spareErrClass names a filesystem or process failure without its path
+// (FILES-01: an *os.PathError or *exec.Error names the file or binary): the
+// operation and the cause alone.
+func spareErrClass(err error) string {
+	var pe *os.PathError
+	var ee *exec.Error
+	switch {
+	case errors.As(err, &pe):
+		return pe.Op + ": " + pe.Err.Error()
+	case errors.As(err, &ee):
+		return "exec: " + ee.Err.Error()
+	}
+	return "failed"
 }
 
 // spareDelay waits spareStartDelay (0 in tests), so a build never competes
@@ -312,7 +339,14 @@ func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id in
 	}
 	home := wb.FolderPath
 	o := workbenchgit.Options{Folder: home, Run: spareGitRun}
-	if st := workbenchgit.ReadStatus(ctx, o); !st.GitAvailable || !st.Git || !st.StatusOK || st.Unborn {
+	var st workbenchgit.Status
+	inBackground(func() { st = workbenchgit.ReadStatus(ctx, o) })
+	switch {
+	case st.GitAvailable && st.Git && !st.StatusOK:
+		// A repository whose status cannot be read: reported, not taken
+		// for a folder outside git.
+		return fmt.Errorf("%w: %s", errSpareStatusFailed, st.StatusError)
+	case !st.GitAvailable || !st.Git || st.Unborn:
 		return nil
 	}
 	cwd, err := spareToInstall(ctx, dbPath, database, o, id)
@@ -333,7 +367,9 @@ func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id in
 	if spareBeforeMark != nil {
 		spareBeforeMark()
 	}
-	head, cleanErr := workbenchgit.SpareCleanHead(ctx, o, id)
+	var head string
+	var cleanErr error
+	inBackground(func() { head, cleanErr = workbenchgit.SpareCleanHead(ctx, o, id) })
 	var gone error
 	for attempt := 1; ; attempt++ {
 		err = underPlacementLock(ctx, dbPath, id, func() error {
@@ -417,7 +453,10 @@ func spareToInstall(ctx context.Context, dbPath string, database *db.DB, o workb
 			if err != nil {
 				return "", fmt.Errorf("reading the held branches: %w", err)
 			}
-			if cwd, ok, err := workbenchgit.SpareReusable(ctx, o, id, held); err == nil && ok {
+			var cwd string
+			var ok bool
+			inBackground(func() { cwd, ok, err = workbenchgit.SpareReusable(ctx, o, id, held) })
+			if err == nil && ok {
 				return cwd, nil
 			}
 		}
@@ -433,7 +472,16 @@ func spareToInstall(ctx context.Context, dbPath string, database *db.DB, o workb
 	if err != nil {
 		return "", fmt.Errorf("reading the held branches: %w", err)
 	}
-	res, err := workbenchgit.BuildSpare(ctx, o, id, held)
+	// The registration holds the repository's worktree lock (a few small
+	// git calls, at this process's own priority); the files are written
+	// outside it, in the background band. A populate cut short leaves the
+	// spare marked "building", which the next prep's repair removes.
+	build, _, err := workbenchgit.RegisterSpare(ctx, o, id, held)
+	if err != nil {
+		return "", err //nolint:wrapcheck // workbenchgit's message
+	}
+	var res workbenchgit.WorktreeResult
+	inBackground(func() { res, err = build.Populate(ctx) })
 	if err != nil {
 		return "", err //nolint:wrapcheck // workbenchgit's message
 	}
@@ -556,7 +604,7 @@ func spareHandOffLine(err error) string {
 }
 
 // logSpareHandOff puts the failed hand-off in watchtower.log on its own
-// line (no path: the spawn's error names the binary only by class).
+// line (no path: the spawn's error by its operation and cause alone).
 func logSpareHandOff(cfg *config.Config, id int64, err error) {
 	f, ferr := os.OpenFile(syncLogFilePath(cfg), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
@@ -564,7 +612,7 @@ func logSpareHandOff(cfg *config.Config, id int64, err error) {
 	}
 	defer f.Close()
 	fmt.Fprintf(f, "%s workbench %d: a spare worktree request is still pending and the next prep could not be started (%s); the next session start asks again\n",
-		time.Now().Format("2006/01/02 15:04:05"), id, spareFailureClass(err))
+		time.Now().Format("2006/01/02 15:04:05"), id, spareErrClass(err))
 }
 
 func spareFailureClass(err error) string {
@@ -579,6 +627,10 @@ func spareFailureClass(err error) string {
 		return "the workbench's home folder changed"
 	case errors.Is(err, workbenchgit.ErrWorktreesBusy):
 		return "the repository's worktrees stayed busy"
+	case errors.Is(err, errSpareStatusFailed):
+		return "the home folder's git status could not be read"
+	case errors.Is(err, workbenchgit.ErrSpareForeign):
+		return "another worktree is at the spare's path"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timed out"
 	}

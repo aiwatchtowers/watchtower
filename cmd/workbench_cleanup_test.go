@@ -909,8 +909,17 @@ func (f *cleanupFixture) spare(wb int64) string {
 	name := workbenchgit.SpareName(wb)
 	root := filepath.Join(f.repo, ".claude", "worktrees", name)
 	f.gitIn(f.repo, "worktree", "add", "-q", "-b", "wt/"+name, root, "main")
+	writeSpareMarker(f.t, root, strconv.FormatInt(wb, 10))
 	f.gitIn(f.repo, "worktree", "lock", "--reason", workbenchgit.SpareReadyReason(wb), root)
 	return root
+}
+
+// writeSpareMarker writes the ownership marker the prep leaves in the
+// spare's admin dir ("<id>" built, "<id> claim <branch>" mid-claim).
+func writeSpareMarker(t *testing.T, spare, content string) {
+	t.Helper()
+	admin := strings.TrimSpace(gitOut(t, spare, "rev-parse", "--absolute-git-dir"))
+	require.NoError(t, os.WriteFile(filepath.Join(admin, "watchtower-spare"), []byte(content+"\n"), 0o600))
 }
 
 // TestSPARE06_WorkbenchDeleteRemovesItsSpare (PROJ-02, ask #2028): a delete

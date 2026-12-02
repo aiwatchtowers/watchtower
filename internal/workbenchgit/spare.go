@@ -21,9 +21,12 @@ import (
 // worktree start claims instead of running `git worktree add` on the click
 // path (#2544). `git worktree lock` with SpareReadyReason is its ready
 // marker: only a clean spare locked with exactly that reason is claimed, and
-// the lock keeps it out of every cleanup. No call here forces anything
-// (PROJ-18), runs a filter driver of the repository's (withSpareWork), or
-// deletes a branch whose commits are found nowhere else (deleteIfReachable).
+// the lock keeps it out of every cleanup. Only a tree whose ownership marker
+// names the workbench (spare_owner.go) is the spare: anything else at its
+// path is never claimed nor removed. No call here forces anything on a tree
+// that is not the build's own unfinished output (PROJ-18), runs a filter
+// driver of the repository's (withSpareWork), or deletes a branch whose
+// commits are found nowhere else (deleteIfReachable).
 
 const spareSlugRoot = "spare"
 
@@ -59,11 +62,12 @@ type SpareState int
 const (
 	// SpareNone: git lists no spare worktree for the workbench.
 	SpareNone SpareState = iota
-	// SpareReady: listed, locked with SpareReadyReason, and its directory is
-	// a checkout of its own.
+	// SpareReady: listed, locked with SpareReadyReason, owned and built
+	// (its marker), and its directory is a checkout of its own.
 	SpareReady
-	// SpareBroken: listed but unlocked, locked for another reason, or its
-	// directory or .git file is gone — for RepairSpare, never claimed.
+	// SpareBroken: listed but unlocked, locked for another reason, not
+	// owned or not built, or its directory or .git file is gone — for
+	// RepairSpare (which leaves a tree that is not owned), never claimed.
 	SpareBroken
 )
 
@@ -104,12 +108,16 @@ func (r *repo) spareEntry(ctx context.Context, top string, workbenchID int64) (s
 	return spareEntry{}, nil
 }
 
-// spareState is e's state; ready also needs ownCheckout.
+// spareState is e's state; ready also needs the marker (owned, built) and
+// ownCheckout.
 func (r *repo) spareState(ctx context.Context, p paths, e spareEntry, workbenchID int64) SpareState {
-	switch {
-	case !e.found:
+	if !e.found {
 		return SpareNone
-	case !e.locked || e.reason != SpareReadyReason(workbenchID) || e.prunable || !r.ownCheckout(ctx, p, e.path):
+	}
+	if !e.locked || e.reason != SpareReadyReason(workbenchID) || e.prunable {
+		return SpareBroken
+	}
+	if m, owned := spareOwned(p, e, workbenchID); !owned || !m.built() || !r.ownCheckout(ctx, p, e.path) {
 		return SpareBroken
 	}
 	return SpareReady
@@ -157,9 +165,11 @@ func sameFile(a, b string) bool {
 }
 
 // spareDirty: the spare has modified tracked or untracked (not ignored)
-// files.
+// files. The read is guarded as readStatus's is (filter drivers off through
+// the runner; a submodule, its own repository with its own config, is not
+// entered — `worktree remove` refuses a tree holding one anyway).
 func (r *repo) spareDirty(ctx context.Context, path string) (bool, error) {
-	out, err := r.in(path).git(ctx, "status", "--porcelain", "--untracked-files=normal")
+	out, err := r.in(path).git(ctx, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all")
 	if err != nil {
 		return false, err
 	}
@@ -256,35 +266,121 @@ func FindSpare(ctx context.Context, o Options, workbenchID int64) (string, Spare
 	return e.path, r.spareState(ctx, p, e, workbenchID), nil
 }
 
-// BuildSpare makes the spare with CreateWorktree's own steps (exclude line,
-// `worktree add` from the folder's HEAD, cwd, include copies), running no
-// filter driver of the repository's. A leftover wt/spare-<id> with no spare
-// listed is deleted first when deleteIfReachable allows and held does not
-// name it (ErrSpareHeld), else the build is refused naming it. It does not mark the spare ready: MarkSpareReady is the
-// caller's last step. A refusal or a failed add is an error; a warning after
-// the add is not.
+// BuildSpare is RegisterSpare then Populate: the whole build in one call.
 func BuildSpare(ctx context.Context, o Options, workbenchID int64, held []string) (WorktreeResult, error) {
+	b, res, err := RegisterSpare(ctx, o, workbenchID, held)
+	if err != nil {
+		return res, err
+	}
+	return b.Populate(ctx)
+}
+
+// SpareBuild is a spare RegisterSpare registered; Populate writes its
+// files.
+type SpareBuild struct {
+	r           *repo
+	p           paths
+	prefix      string
+	workbenchID int64
+	res         WorktreeResult
+}
+
+// RegisterSpare is the first, short step of a build, all of it under the
+// repository's worktree lock: CreateWorktree's exclude lines, then — once
+// <top>/.claude and <top>/.claude/worktrees are real folders (made through
+// os.Root when missing; a symlink or file there refuses the build) — a
+// leftover wt/spare-<id> with no spare listed is deleted when
+// deleteIfReachable allows and held does not name it (ErrSpareHeld; else
+// the build is refused naming it), `git worktree add --no-checkout -b
+// wt/spare-<id>` from the folder's HEAD (git writes no file of the tree),
+// and the ownership marker in state "building". A marker that cannot be
+// written takes the empty tree back at once: unmarked, it would be no one's
+// spare. No file of the tree is written here (Populate).
+func RegisterSpare(ctx context.Context, o Options, workbenchID int64, held []string) (*SpareBuild, WorktreeResult, error) {
 	ctx = withSpareWork(ctx)
 	res, r, p, prefix, ok := openForWorktree(ctx, o)
 	if !ok {
-		return res, fmt.Errorf("building the spare: refused %s %s", res.Refused, res.Error)
-	}
-	e, err := r.spareEntry(ctx, p.topLevel, workbenchID)
-	if err != nil {
-		return res, fmt.Errorf("building the spare: %w", err)
-	}
-	if e.found {
-		return res, fmt.Errorf("building the spare: one is already at %s", e.path)
+		return nil, res, fmt.Errorf("building the spare: refused %s %s", res.Refused, res.Error)
 	}
 	if slices.Contains(held, spareBranch(workbenchID)) {
-		return res, fmt.Errorf("building the spare: %w: %s", ErrSpareHeld, spareBranch(workbenchID))
+		return nil, res, fmt.Errorf("building the spare: %w: %s", ErrSpareHeld, spareBranch(workbenchID))
 	}
-	if err := r.deleteIfReachable(ctx, spareBranch(workbenchID)); err != nil {
-		return res, fmt.Errorf("building the spare: %w", err)
+	res.Branch = spareBranch(workbenchID)
+	res.Path = filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), SpareName(workbenchID))
+	if err := ensureExcludeLine(p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
+		res.Warning = clip("adding the exclude line: " + err.Error())
 	}
-	r.placeWorktree(ctx, p, &res, prefix, SpareName(workbenchID))
-	if !res.Created {
-		return res, fmt.Errorf("building the spare: %s", res.Error)
+	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+		res.Warning = joinWarning(res.Warning, "adding the exclude line: "+err.Error())
+	}
+	unlock, err := LockWorktrees(ctx, p.commonDir)
+	if err != nil {
+		return nil, res, fmt.Errorf("building the spare: %w", err)
+	}
+	defer unlock()
+	e, err := r.spareEntry(ctx, p.topLevel, workbenchID)
+	if err != nil {
+		return nil, res, fmt.Errorf("building the spare: %w", err)
+	}
+	if e.found {
+		return nil, res, fmt.Errorf("building the spare: one is already at %s", e.path)
+	}
+	if err := r.deleteIfReachable(ctx, res.Branch); err != nil {
+		return nil, res, fmt.Errorf("building the spare: %w", err)
+	}
+	// git makes missing folders on the way with mkdir -p, which follows a
+	// symlink: a .claude or .claude/worktrees that is one would put the
+	// spare (and the session that claims it) outside the repository.
+	if _, err := realFolderUnder(p.topLevel, worktreesDir); err != nil {
+		return nil, res, fmt.Errorf("building the spare: %s is not a real folder: %w", worktreesDir, err)
+	}
+	if _, err := r.git(ctx, "worktree", "add", "--no-checkout", "-b", res.Branch, res.Path, res.Base); err != nil {
+		res.Error = gitError(err)
+		return nil, res, fmt.Errorf("building the spare: %s", res.Error)
+	}
+	admin, err := adminDirOf(p, res.Path)
+	if err == nil {
+		err = writeSpareMarker(admin, workbenchID, spareMarkerBuilding)
+	}
+	if err != nil {
+		// The tree was made a moment ago under this lock and holds no file:
+		// --force only because git reads its missing files as deletions.
+		_, rerr := r.git(ctx, "worktree", "remove", "--force", res.Path)
+		if rerr == nil {
+			rerr = r.deleteIfReachable(ctx, res.Branch)
+		}
+		return nil, res, errors.Join(fmt.Errorf("building the spare: writing its ownership marker: %w", err), rerr)
+	}
+	return &SpareBuild{r: r, p: p, prefix: prefix, workbenchID: workbenchID, res: res}, res, nil
+}
+
+// Populate is the long step of a build, run outside every lock: `git
+// read-tree -m -u HEAD` in the spare (no filter driver of the
+// repository's, no hook: withSpareWork; never `reset --hard`) writes its
+// files, then CreateWorktree's include copies and cwd (finishWorktree), and
+// last the marker turns "built". A failure leaves the marker "building" for
+// the next prep's repair. It does not mark the spare ready (SpareCleanHead
+// and LockSpareAt do). A refusal or a failed step is an error; a warning is
+// not.
+func (b *SpareBuild) Populate(ctx context.Context) (WorktreeResult, error) {
+	ctx = withSpareWork(ctx)
+	res := b.res
+	// Without its own .git, git in the spare would answer from the home
+	// checkout and write the owner's files.
+	if !b.r.ownCheckout(ctx, b.p, res.Path) {
+		return res, fmt.Errorf("building the spare: %s is no longer a checkout of its own", res.Path)
+	}
+	if _, err := b.r.in(res.Path).git(ctx, "read-tree", "-m", "-u", "HEAD"); err != nil {
+		res.Error = gitError(err)
+		return res, fmt.Errorf("building the spare: writing its files: %s", res.Error)
+	}
+	b.r.finishWorktree(ctx, b.p, &res, b.prefix, false)
+	admin, err := adminDirOf(b.p, res.Path)
+	if err == nil {
+		err = writeSpareMarker(admin, b.workbenchID)
+	}
+	if err != nil {
+		return res, fmt.Errorf("building the spare: marking it built: %w", err)
 	}
 	if res.cwdRefused {
 		// Left unlocked: the next prep's repair removes it.
@@ -293,54 +389,22 @@ func BuildSpare(ctx context.Context, o Options, workbenchID int64, held []string
 	return res, nil
 }
 
-// MarkSpareReady locks the spare with SpareReadyReason, unless it has
-// modified or untracked files (ErrSpareDirty).
-func MarkSpareReady(ctx context.Context, o Options, workbenchID int64) error {
-	r, p, err := openPaths(ctx, o)
-	if err != nil {
-		return err
-	}
-	unlock, err := LockWorktrees(ctx, p.commonDir)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	path := filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), SpareName(workbenchID))
-	if !r.ownCheckout(ctx, p, path) {
-		return fmt.Errorf("the spare %s is not a checkout of its own", path)
-	}
-	dirty, err := r.spareDirty(ctx, path)
-	if err != nil {
-		return err
-	}
-	if dirty {
-		return fmt.Errorf("%w: %s", ErrSpareDirty, path)
-	}
-	_, err = r.git(ctx, "worktree", "lock", "--reason", SpareReadyReason(workbenchID), path)
-	return err
-}
-
-// RepairSpare removes a spare that is not ready (unlocked, half-built, or
-// left by a claim that failed) with a plain `worktree remove`, lifting its
-// ready or git's own "initializing" lock first. Nothing is removed when held
-// names wt/spare-<id> or the branch the spare is on (ErrSpareHeld); a spare
+// RepairSpare removes the workbench's spare that is not ready (unlocked,
+// half-built, or left by a claim that failed) with a plain `worktree
+// remove`, lifting its ready or git's own "initializing" lock first. Only an
+// owned tree (its marker names the workbench, and it is on wt/spare-<id> or
+// on the branch a claim recorded) is the spare: anything else at its path is
+// left with ErrSpareForeign. Nothing is removed when held names
+// wt/spare-<id> or the branch the spare is on (ErrSpareHeld). A built spare
 // with modified, untracked or ignored work (PROJ-18's rule: only the
 // workbench install's own files and unchanged .worktreeinclude copies pass)
 // is left, unlocked, with ErrSpareDirty; one locked for another reason, or
-// whose .git file is gone, is left with an error. Then wt/spare-<id> and the
-// wt/ branch the spare was on are deleted when deleteIfReachable allows.
+// whose .git file is gone, is left with an error. A spare whose marker
+// still says "building" (a prep killed mid-build) is the build's own
+// half-made output and goes even when it reads as dirty — unless its HEAD
+// is found nowhere else (R7). Then wt/spare-<id> and the wt/ branch the
+// spare was on are deleted when deleteIfReachable allows.
 func RepairSpare(ctx context.Context, o Options, workbenchID int64, held []string) error {
-	return repairSpare(ctx, o, workbenchID, held, false)
-}
-
-// ErrSpareForeign means the worktree at spare-<id> is on another branch and
-// not locked by us: it is not the workbench's spare and is left alone.
-var ErrSpareForeign = errors.New("the worktree at the spare's path is not Watchtower's spare, left in place")
-
-// repairSpare is RepairSpare; ownedOnly refuses (ErrSpareForeign), under the
-// worktree lock, a tree that is not on wt/spare-<id> and not locked with our
-// ready or initializing reason.
-func repairSpare(ctx context.Context, o Options, workbenchID int64, held []string, ownedOnly bool) error {
 	ctx = withSpareWork(ctx)
 	r, p, err := openPaths(ctx, o)
 	if err != nil {
@@ -361,12 +425,13 @@ func repairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 		return err
 	}
 	// A lock is not ownership (it stops no branch switch, and git holds
-	// "initializing" for any worktree add): only a checkout of wt/spare-<id>
-	// is the spare. A foreign tree stays; the spare's own branch is still
+	// "initializing" for any worktree add): only the marker and the branch
+	// make the spare. A foreign tree stays; the spare's own branch is still
 	// deleted when nothing else holds it and its commits are reachable.
-	foreign := ownedOnly && e.found && e.branch != spareBranch(workbenchID)
+	m, owned := spareOwned(p, e, workbenchID)
+	foreign := e.found && !owned
 	branches := []string{spareBranch(workbenchID)}
-	if e.found && !foreign && strings.HasPrefix(e.branch, worktreeBranchRoot) && e.branch != branches[0] {
+	if owned && strings.HasPrefix(e.branch, worktreeBranchRoot) && e.branch != branches[0] {
 		branches = append(branches, e.branch)
 	}
 	for _, b := range branches {
@@ -374,14 +439,18 @@ func repairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 			return fmt.Errorf("%w: %s", ErrSpareHeld, b)
 		}
 	}
-	if e.found && !foreign {
-		if err := r.removeSpare(ctx, p, e, workbenchID, prefix); err != nil {
+	if owned {
+		if err := r.removeSpare(ctx, p, e, m, workbenchID, prefix); err != nil {
 			return err
 		}
 	}
 	var errs []error
 	if foreign {
-		errs = append(errs, fmt.Errorf("%w: %s is on %q", ErrSpareForeign, e.path, e.branch))
+		on := "detached"
+		if e.branch != "" {
+			on = "on " + e.branch
+		}
+		errs = append(errs, fmt.Errorf("%w: %s is %s, not marked as this workbench's spare on its branch", ErrSpareForeign, e.path, on))
 	}
 	for _, b := range branches {
 		errs = append(errs, r.deleteIfReachable(ctx, b))
@@ -389,10 +458,15 @@ func repairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	return errors.Join(errs...)
 }
 
+// ErrSpareForeign means the worktree at spare-<id> carries no ownership
+// marker of the workbench's, or is on another branch than its marker
+// allows: it is not the workbench's spare and is left alone.
+var ErrSpareForeign = errors.New("the worktree at the spare's path is not Watchtower's spare, left in place")
+
 // removeSpare drops the listed spare e: its admin entry alone when the
 // directory is gone, else the worktree when it holds no work. The caller
 // holds the repository's worktree lock.
-func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, workbenchID int64, prefix string) error {
+func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, m spareMarker, workbenchID int64, prefix string) error {
 	if e.locked {
 		if e.reason != SpareReadyReason(workbenchID) && e.reason != gitInitializingLock {
 			return fmt.Errorf("the spare %s is locked by someone else (%q), left in place", e.path, e.reason)
@@ -408,6 +482,18 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, workbench
 	}
 	if !r.ownCheckout(ctx, p, e.path) {
 		return fmt.Errorf("the spare %s is not a checkout of its own (its .git is gone), left in place", e.path)
+	}
+	if m.building {
+		// Only the build wrote here and it never finished (a prep killed
+		// mid-checkout or mid-copy; an unbuilt spare is never marked ready,
+		// so never claimed): what the tree holds is its half-made output,
+		// which a plain remove would refuse forever. Still no commit is
+		// lost (R7).
+		if err := r.spareHeadReachable(ctx, e.path, workbenchID); err != nil {
+			return err
+		}
+		_, err := r.git(ctx, "worktree", "remove", "--force", e.path)
+		return err
 	}
 	dirty, err := r.spareDirty(ctx, e.path)
 	if err != nil {
@@ -432,9 +518,10 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, workbench
 
 // ClaimSpare turns the workbench's ready spare into the session worktree
 // wt/<slug> (a taken name gets -2, -3, … as in CreateWorktree, chosen under
-// the repository's worktree lock) at the folder's HEAD: unlock,
-// `checkout -q -b wt/<slug> <HEAD>` in the spare, `worktree move` to
-// <top>/.claude/worktrees/<slug>, `branch -D wt/spare-<id>` (only when
+// the repository's worktree lock) at the folder's HEAD: unlock, the
+// marker set to "claim wt/<slug>", `checkout -q -b wt/<slug> <HEAD>` in the
+// spare, `worktree move` to <top>/.claude/worktrees/<slug>, the marker
+// dropped, `branch -D wt/spare-<id>` (only when
 // deleteIfReachable allows; else a Warning), then the include copies made
 // again from the main work tree. The worktree lock serializes git's own
 // registrations only: the caller holds the placement lock, which keeps two
@@ -446,7 +533,8 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, workbench
 // unlocked too, never claimed. A git failure is named in Warning for the
 // caller's log. true = the result is CreateWorktree's: a failed move is
 // Error with Created false (the spare directory stays, on wt/<slug>,
-// unlocked); a failure after it is a Warning on a usable worktree.
+// unlocked, still marked as the workbench's: the next repair takes it
+// back); a failure after it is a Warning on a usable worktree.
 func ClaimSpare(ctx context.Context, o Options, workbenchID int64, slug string, taken []string) (WorktreeResult, bool) {
 	ctx = withSpareWork(ctx)
 	if !validSlug(slug) {
@@ -504,11 +592,23 @@ func (r *repo) claim(ctx context.Context, p paths, workbenchID int64, slug strin
 		notClaimed(res, err)
 		return false
 	}
+	admin, err := adminDirOf(p, e.path)
+	if err != nil {
+		notClaimed(res, err)
+		return false
+	}
 	if _, err := r.git(ctx, "worktree", "unlock", e.path); err != nil {
 		notClaimed(res, err)
 		return false
 	}
 	branch := worktreeBranchRoot + name
+	// The marker names the session branch before the spare is switched to
+	// it: a claim that stops before its move leaves a spare that is still
+	// Watchtower's, which the next prep's repair takes back.
+	if err := writeSpareMarker(admin, workbenchID, spareMarkerClaim, branch); err != nil {
+		notClaimed(res, err) // left unlocked, still marked built: broken, repaired
+		return false
+	}
 	if _, err := r.in(e.path).git(ctx, "checkout", "-q", "-b", branch, res.Base); err != nil {
 		notClaimed(res, err) // left unlocked: broken, for the next prep's repair (spec §7)
 		return false
@@ -519,6 +619,11 @@ func (r *repo) claim(ctx context.Context, p paths, workbenchID int64, slug strin
 		res.Error = gitError(err)
 		return false
 	}
+	// A session worktree now: it carries no spare marker (git keeps the
+	// admin dir through the move).
+	if err := os.Remove(filepath.Join(admin, spareMarkerName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		res.Warning = joinWarning(res.Warning, "removing the spare's marker from the session worktree: "+err.Error())
+	}
 	if err := r.deleteIfReachable(ctx, spareBranch(workbenchID)); err != nil {
 		res.Warning = joinWarning(res.Warning, "the spare's branch "+spareBranch(workbenchID)+" is left: "+gitError(err))
 	}
@@ -528,27 +633,11 @@ func (r *repo) claim(ctx context.Context, p paths, workbenchID int64, slug strin
 // dropAdminEntry removes the registration of the missing worktree at path:
 // the <common dir>/worktrees/<name> whose gitdir record names path/.git.
 func dropAdminEntry(p paths, path string) error {
-	root := filepath.Join(p.commonDir, "worktrees")
-	entries, err := os.ReadDir(root)
+	admin, err := adminDirOf(p, path)
 	if err != nil {
 		return err
 	}
-	want := filepath.Join(path, ".git")
-	for _, ent := range entries {
-		admin := filepath.Join(root, ent.Name())
-		rec, err := os.ReadFile(filepath.Join(admin, "gitdir"))
-		if err != nil {
-			continue
-		}
-		got := strings.TrimSpace(string(rec))
-		if !filepath.IsAbs(got) {
-			got = filepath.Join(admin, got)
-		}
-		if got == want {
-			return os.RemoveAll(admin)
-		}
-	}
-	return fmt.Errorf("no registration of the missing spare %s found", path)
+	return os.RemoveAll(admin)
 }
 
 // SpareRemoval is what DeleteSpare left behind.
@@ -560,10 +649,10 @@ type SpareRemoval struct {
 }
 
 // DeleteSpare removes the workbench's own spare for a workbench delete
-// (PROJ-02): RepairSpare's rules, but only a checkout of wt/spare-<id>
-// counts as the spare (ErrSpareForeign otherwise: the tree stays and is
-// named, the spare's own branch still goes when allowed), and only its own
-// registration is dropped. A confirmed non-repository folder has no spare:
+// (PROJ-02): RepairSpare's rules — only an owned tree counts as the spare
+// (ErrSpareForeign otherwise: the tree stays and is named, the spare's own
+// branch still goes when allowed), and only its own registration is
+// dropped. A confirmed non-repository folder has no spare:
 // nothing is reported. Anything else that stops the check is a note. The
 // outcome is read back from disk and git: a tree is Kept only if its
 // directory is still there, and a branch that stayed is a note.
@@ -578,7 +667,7 @@ func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	if !inside {
 		return out
 	}
-	err := repairSpare(ctx, o, workbenchID, held, true)
+	err := RepairSpare(ctx, o, workbenchID, held)
 	switch {
 	case err == nil, errors.Is(err, errNotRepository):
 		return out

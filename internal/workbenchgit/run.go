@@ -154,10 +154,11 @@ func isSpareWork(ctx context.Context) bool {
 }
 
 // spareContentWrite: args write or check a work tree's files —
-// `checkout`, `worktree add`, `worktree remove`.
+// `checkout`, `read-tree` (a spare's populate), `worktree add`, `worktree
+// remove`.
 func spareContentWrite(args []string) bool {
 	switch {
-	case len(args) > 0 && args[0] == "checkout":
+	case len(args) > 0 && (args[0] == "checkout" || args[0] == "read-tree"):
 		return true
 	case len(args) > 1 && args[0] == "worktree":
 		return args[1] == "add" || args[1] == "remove"

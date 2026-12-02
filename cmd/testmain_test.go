@@ -142,7 +142,7 @@ func TestMain(m *testing.M) {
 	// the executable); the spare tests run the command in process.
 	workbenchSpareSpawn = func(int64, string) error { return nil }
 	spareStartDelay = 0
-	spareLowerPriority = func() {}
+	spareBackground = func(bool) {}
 	// No git a cmd test starts may leave maintenance writing into a
 	// t.TempDir repository after it returns.
 	gittest.DisableBackgroundGit()

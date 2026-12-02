@@ -94,7 +94,7 @@ func TestSpareUnmarked(t *testing.T) {
 	assert.False(t, unmarked, "a claim stopped after its checkout is broken")
 	gitIn(t, path, "checkout", "-q", "wt/spare-"+strconv.FormatInt(spareWB, 10))
 
-	require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB))
+	require.NoError(t, markReady(ctx, f.options(), spareWB))
 	_, unmarked, err = SpareUnmarked(ctx, f.options(), spareWB)
 	require.NoError(t, err)
 	assert.False(t, unmarked)
@@ -130,7 +130,7 @@ func TestSpareReusableUsesRepairSparesRules(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "ignored work")
 
-	require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB))
+	require.NoError(t, markReady(ctx, f.options(), spareWB))
 	_, ok, err = SpareReusable(ctx, f.options(), spareWB, nil)
 	require.NoError(t, err)
 	assert.False(t, ok, "a ready spare is not reinstalled")
@@ -289,4 +289,58 @@ func TestCopyTreeSkipsItsOwnOutput(t *testing.T) {
 	require.NoError(t, copyTree(src, dst))
 	assert.FileExists(t, filepath.Join(dst, "a.txt"))
 	assert.NoDirExists(t, filepath.Join(dst, "inner", "out"), "its own output is not copied")
+}
+
+// holds compares folders by identity: on a case-insensitive volume another
+// spelling of the folder holding the worktree holds it too.
+func TestHoldsComparesFoldersByIdentity(t *testing.T) {
+	dir := t.TempDir()
+	inner := filepath.Join(dir, ".claude", "worktrees", "s")
+	require.NoError(t, os.MkdirAll(inner, 0o755))
+	assert.True(t, holds(filepath.Join(dir, ".claude"), inner))
+	assert.True(t, holds(inner, inner))
+	assert.False(t, holds(filepath.Join(dir, ".claude", "worktrees", "other"), inner))
+	other := filepath.Join(dir, ".CLAUDE")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("case-sensitive volume: .CLAUDE is another folder")
+	}
+	assert.True(t, holds(other, inner), "the other spelling names the same folder")
+}
+
+// An included symlink to a folder above the worktree is copied as a link —
+// never walked — so it is not skipped as one that holds the worktree.
+func TestIncludedSymlinkToAnAncestorIsCopied(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	commit(t, dir, ".gitignore", "up\n", "ignore")
+	commit(t, dir, ".worktreeinclude", "up\n", "include")
+	require.NoError(t, os.Symlink("..", filepath.Join(dir, "up")))
+	res := CreateWorktree(ctx, options(dir, &recorder{}), WorktreeRequest{Slug: "s"})
+	require.True(t, res.Created, "%+v", res)
+	assert.Contains(t, res.Included, "up")
+	target, err := os.Readlink(filepath.Join(res.Path, "up"))
+	require.NoError(t, err)
+	assert.Equal(t, "..", target)
+}
+
+// A claim re-copies the include paths with replace, but never over a path
+// the worktree's own commit tracks (the main work tree only dropped it from
+// its index).
+func TestClaimNeverReplacesATrackedPath(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	commit(t, dir, ".gitignore", ".env\n", "ignore")
+	commit(t, dir, ".worktreeinclude", ".env\n", "include")
+	writeFile(t, dir, ".env", "KEY=committed\n")
+	gitIn(t, dir, "add", "-f", ".env")
+	gitIn(t, dir, "commit", "-q", "-m", "env")
+	f := newSpareFixture(t, dir, true)
+	gitIn(t, dir, "rm", "-q", "--cached", ".env")
+	writeFile(t, dir, ".env", "KEY=main\n")
+	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	require.True(t, ok)
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, "KEY=committed\n", readFile(t, res.Path, ".env"))
+	assert.NotContains(t, res.Included, ".env")
+	assert.Contains(t, strings.Join(res.IncludeWarnings, "\n"), "not replaced: .env")
 }

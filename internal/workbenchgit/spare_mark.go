@@ -12,16 +12,16 @@ import (
 	"watchtower/internal/fsutil"
 )
 
-// MarkSpareReady in two steps, so a caller that marks under a lock starts
-// share (the placement lock) holds it only for a few small git calls:
-// SpareCleanHead does the full-tree check before the lock, LockSpareAt
-// re-checks cheaply under it. Only the spare's one builder writes a spare
-// that is not ready yet, so what SpareCleanHead saw still holds when
-// LockSpareAt finds the same HEAD.
+// A spare is marked ready in two steps, so a caller that marks under a lock
+// starts share (the placement lock) holds it only for a few small git
+// calls: SpareCleanHead does the full-tree check before the lock,
+// LockSpareAt re-checks cheaply under it. Only the spare's one builder
+// writes a spare that is not ready yet, so what SpareCleanHead saw still
+// holds when LockSpareAt finds the same HEAD.
 
 // SpareCleanHead is the spare's HEAD when it is a checkout of its own with
 // no modified or untracked files (ErrSpareDirty otherwise) — the full-tree
-// part of MarkSpareReady.
+// part of the mark.
 func SpareCleanHead(ctx context.Context, o Options, workbenchID int64) (string, error) {
 	r, p, err := openPaths(ctx, o)
 	if err != nil {
@@ -47,7 +47,8 @@ func SpareCleanHead(ctx context.Context, o Options, workbenchID int64) (string, 
 var ErrWorktreesBusy = errors.New("the repository's worktrees are busy")
 
 // LockSpareAt locks the spare with SpareReadyReason when git still lists it
-// unlocked, as a checkout of its own, at head — a few small git calls, no
+// unlocked, owned and built (its marker), as a checkout of its own, at
+// head — a few small git calls and one small file read, no
 // read of the work tree. It never waits for the repository's worktree lock
 // (its caller holds a lock starts wait on): busy is ErrWorktreesBusy, and
 // WaitWorktrees waits for it once that lock is let go.
@@ -70,7 +71,7 @@ func LockSpareAt(ctx context.Context, o Options, workbenchID int64, head string)
 		return err
 	case !e.found:
 		return fmt.Errorf("the spare %s is gone", SpareName(workbenchID))
-	case e.locked || e.prunable || !r.ownCheckout(ctx, p, e.path):
+	case e.locked || e.prunable || !spareBuiltOwned(p, e, workbenchID) || !r.ownCheckout(ctx, p, e.path):
 		return fmt.Errorf("the spare %s changed since its check", e.path)
 	}
 	now, err := r.spareHead(ctx, e.path)
@@ -82,6 +83,13 @@ func LockSpareAt(ctx context.Context, o Options, workbenchID int64, head string)
 	}
 	_, err = r.git(ctx, "worktree", "lock", "--reason", SpareReadyReason(workbenchID), e.path)
 	return err
+}
+
+// spareBuiltOwned: e is the workbench's own built spare on wt/spare-<id>
+// (no claim began on it).
+func spareBuiltOwned(p paths, e spareEntry, workbenchID int64) bool {
+	m, owned := spareOwned(p, e, workbenchID)
+	return owned && m.built() && e.branch == spareBranch(workbenchID)
 }
 
 func (r *repo) spareHead(ctx context.Context, path string) (string, error) {
@@ -123,7 +131,8 @@ func WaitWorktrees(ctx context.Context, o Options) error {
 }
 
 // SpareUnmarked reports a spare left by an install that failed rather than
-// a broken build: listed, unlocked, a checkout of its own on wt/spare-<id>.
+// a broken build: listed, unlocked, owned and built (its marker), a
+// checkout of its own on wt/spare-<id>.
 // A few small git calls (no tree read, no worktree lock), for a caller
 // holding the placement lock: a claim holds it from its unlock to its move,
 // so under it an unlocked spare is never one a claim is working on. Whether
@@ -137,13 +146,14 @@ func SpareUnmarked(ctx context.Context, o Options, workbenchID int64) (path stri
 	if err != nil {
 		return "", false, err
 	}
-	ok := e.found && !e.locked && !e.prunable && e.branch == spareBranch(workbenchID) && r.ownCheckout(ctx, p, e.path)
+	ok := e.found && !e.locked && !e.prunable && spareBuiltOwned(p, e, workbenchID) && r.ownCheckout(ctx, p, e.path)
 	return e.path, ok, nil
 }
 
 // SpareReusable reports whether an unmarked spare (SpareUnmarked) may be
 // installed into again instead of being removed and rebuilt: still
-// unmarked, and exactly what RepairSpare would remove without refusing — no
+// unmarked, owned and built, and exactly what RepairSpare would remove
+// without refusing — no
 // session holds wt/spare-<id> (held), no modified or untracked file, no
 // ignored work (the same judge as RepairSpare's). cwd is the session folder
 // in it, the workbench folder's path below its top level as BuildSpare
@@ -167,7 +177,7 @@ func SpareReusable(ctx context.Context, o Options, workbenchID int64, held []str
 	if err != nil {
 		return "", false, err
 	}
-	if !e.found || e.locked || e.prunable || e.branch != spareBranch(workbenchID) || !r.ownCheckout(ctx, p, e.path) {
+	if !e.found || e.locked || e.prunable || !spareBuiltOwned(p, e, workbenchID) || !r.ownCheckout(ctx, p, e.path) {
 		return "", false, nil
 	}
 	if dirty, err := r.spareDirty(ctx, e.path); err != nil || dirty {

@@ -42,9 +42,19 @@ func newSpareFixture(t *testing.T, dir string, ready bool) *spareFixture {
 	require.NoError(t, err, "%+v", built)
 	require.True(t, built.Created)
 	if ready {
-		require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB))
+		require.NoError(t, markReady(ctx, f.options(), spareWB))
 	}
 	return f
+}
+
+// markReady marks the spare ready the way the prep does: the full-tree
+// check (SpareCleanHead), then the lock at that HEAD (LockSpareAt).
+func markReady(ctx context.Context, o Options, workbenchID int64) error {
+	head, err := SpareCleanHead(ctx, o, workbenchID)
+	if err != nil {
+		return err
+	}
+	return LockSpareAt(ctx, o, workbenchID, head)
 }
 
 func top(t *testing.T, dir string) string {
@@ -364,7 +374,7 @@ func TestSPARE04_DirtySpareIsNeverClaimedOrMarked(t *testing.T) {
 			dir := newRepo(t)
 			f := newSpareFixture(t, dir, false)
 			dirty(sparePath(t, dir))
-			require.ErrorIs(t, MarkSpareReady(ctx, f.options(), spareWB), ErrSpareDirty)
+			require.ErrorIs(t, markReady(ctx, f.options(), spareWB), ErrSpareDirty)
 			assert.False(t, isLocked(t, dir, sparePath(t, dir)))
 			// Ready before the change: the folder HEAD did not move, so a
 			// checkout would carry the change over — the claim refuses it.
@@ -660,7 +670,7 @@ func TestSPARE19_LeftoverStagingFolderIsDisposable(t *testing.T) {
 	stage := filepath.Join(sparePath(t, dir), ".watchtower-include-0123456789abcdef")
 	require.NoError(t, os.MkdirAll(filepath.Join(stage, "new"), 0o755))
 	writeFile(t, filepath.Join(stage, "new"), "x.txt", "half a copy\n")
-	require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB), "a staging folder is not dirt")
+	require.NoError(t, markReady(ctx, f.options(), spareWB), "a staging folder is not dirt")
 	require.NoError(t, RepairSpare(ctx, f.options(), spareWB, nil), "nor work")
 	assert.NoDirExists(t, sparePath(t, dir))
 	f.noForce(t)
@@ -756,7 +766,7 @@ func TestSPARE21_SpareAgainAfterAClaimIsReady(t *testing.T) {
 		require.True(t, res.Created, "%+v", res)
 		built, err := BuildSpare(ctx, f.options(), spareWB, nil)
 		require.NoError(t, err, "%+v", built)
-		require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB))
+		require.NoError(t, markReady(ctx, f.options(), spareWB))
 		_, state, err := FindSpare(ctx, f.options(), spareWB)
 		require.NoError(t, err)
 		assert.Equal(t, SpareReady, state)
