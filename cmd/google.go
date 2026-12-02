@@ -829,17 +829,26 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 // earlier purge check of the row ("" for none): the row's check and ok write
 // hold every purge that started since then against this login (#2521).
 // matched is the row the caller's earlier pass found (googleCompanyGrantRow,
-// 0 for none or no earlier pass): when it is no longer the row now — removed
-// since (`google remove`) — the grant is refused (errGoogleAccountGone),
-// never landed on a new row in its place (#2559).
+// 0 for none or no earlier pass), loaded again by its id (googleGrantStillFits):
+// removed since (`google remove`), the grant is refused (errGoogleAccountGone)
+// and never landed on a new row in its place; signed in as another address
+// since (a concurrent `google login --account`), it is errGrantOtherLogin
+// (#2559).
 func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID, matched int64, since string) (int64, error) {
 	r := grant.result
+	if matched != 0 {
+		if err := googleGrantStillFits(database, matched, r.email); err != nil {
+			return 0, err
+		}
+	}
 	id, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
 	if err != nil {
 		return 0, err
 	}
 	if matched != 0 && id != matched {
-		return 0, fmt.Errorf("google account %d: %w", matched, errGoogleAccountGone)
+		// The matched row still holds the address, yet the lookup lands
+		// elsewhere: another row took that address since.
+		return 0, fmt.Errorf("%w: %s is google account %d now; move that account instead", errGrantAccountExists, r.email, id)
 	}
 	login := googleLogin{cfg: grant.cfg, token: grant.token, recordClient: true, newRow: id == 0}
 	if login.newRow {
@@ -931,6 +940,22 @@ func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID 
 		return 0, "", err
 	}
 	return id, checkedAt, nil
+}
+
+// googleGrantStillFits refuses landing a grant for address email on the row
+// id an earlier pass matched when that row is gone (errGoogleAccountGone) or
+// now has another address on record (errGrantOtherLogin, as
+// googleGrantFitsAccount words it).
+func googleGrantStillFits(database *db.DB, id int64, email string) error {
+	acct, err := loadGrantRow(database, id)
+	if err != nil {
+		return err
+	}
+	if acct.Email != "" && !strings.EqualFold(acct.Email, email) {
+		return fmt.Errorf("%w: google account %d is %s, the sign-in was %s; sign in as %s",
+			errGrantOtherLogin, id, acct.Email, cmp.Or(email, "an unknown address"), acct.Email)
+	}
+	return nil
 }
 
 // loadGrantRow loads account id, a row a grant was asked to land on and
@@ -1202,8 +1227,9 @@ func dropGoogleLogin(workspaceDir string, accountID int64, recordClient bool) er
 // keeps the row and one that comes after finds it gone. locked: the caller
 // holds the token lock, so once the row is gone its files go too (the
 // token, and the credentials file the login wrote — rollbackGoogleAccount's
-// pair) — also when the delete itself fails (the row then stays
-// unconfirmed with no token, asking for a login); without it no file is
+// pair) — also when the delete itself fails and a fresh read still shows
+// the row unconfirmed (it then stays with no token, asking for a login);
+// without it no file is
 // touched — another login mid-hold on that id then finds its ok refused
 // (row gone) and drops its own files.
 func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64, ours, locked bool, warnOut io.Writer) {
@@ -1211,13 +1237,14 @@ func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64,
 	if !ours && store.Exists() {
 		return
 	}
-	deleted, err := database.DeleteUnconfirmedGoogleAccount(accountID)
+	deleted, err := deleteUnconfirmedGoogleAccount(database, accountID)
 	if err != nil {
 		fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d: %v\n", accountID, err)
-		// Under the lock no login can write this row's ok and nothing else
-		// writes its token: this login's files still go, and the row stays
-		// unconfirmed with no token, asking for a login.
-		deleted = locked
+		// A failed delete (busy before its predicate ran) proves nothing:
+		// this login's files go only when a fresh read shows the row
+		// unconfirmed — under the lock no login can confirm it after that,
+		// and the row stays with no token, asking for a login.
+		deleted = locked && googleRowUnconfirmed(database, accountID, warnOut)
 	}
 	if !deleted || !locked {
 		return
@@ -1225,6 +1252,26 @@ func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64,
 	if err := errors.Join(store.Delete(), calendar.NewCredentialStore(workspaceDir, accountID).Delete()); err != nil {
 		fmt.Fprintf(warnOut, "warning: failed to remove the sign-in files of account %d: %v\n", accountID, err)
 	}
+}
+
+// deleteUnconfirmedGoogleAccount is db.DeleteUnconfirmedGoogleAccount; a
+// var so tests make it fail.
+var deleteUnconfirmedGoogleAccount = (*db.DB).DeleteUnconfirmedGoogleAccount
+
+// googleRowUnconfirmed reports whether account id has no ok on record
+// (access_ok_at empty); a failed read is false, with a warning, so the
+// caller keeps the files.
+func googleRowUnconfirmed(database *db.DB, id int64, warnOut io.Writer) bool {
+	var okAt string
+	if err := database.QueryRow(`SELECT access_ok_at FROM google_accounts WHERE id = ?`, id).Scan(&okAt); err != nil {
+		fmt.Fprintf(warnOut, "warning: keeping the sign-in files of account %d: reading it failed: %v\n", id, err)
+		return false
+	}
+	if okAt != "" {
+		fmt.Fprintf(warnOut, "warning: keeping the sign-in files of account %d: it was confirmed\n", id)
+		return false
+	}
+	return true
 }
 
 // enableGoogleSyncSwitches turns on the global `calendar.enabled` /

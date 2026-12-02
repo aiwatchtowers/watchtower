@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"path/filepath"
 	"strconv"
@@ -495,4 +496,53 @@ func TestGoogleNewRowRollbackDeleteFails_FilesStillGo(t *testing.T) {
 	var okAt string
 	require.NoError(t, h.database.QueryRow(`SELECT access_ok_at FROM google_accounts WHERE id = ?`, accounts[0].ID).Scan(&okAt))
 	assert.Empty(t, okAt, "unconfirmed")
+}
+
+// A row the grant matched by its address that signs in as another address
+// right after the grant's first check (a concurrent `google login
+// --account`) is not "removed": the grant is the other-login refusal and
+// nothing is written.
+func TestCompanyCheckGoogle_MatchedRowChangedAddress_OtherLogin(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	onLoginPurgeCheck(t, "google", id, 1, func() {
+		_, err := h.database.Exec(`UPDATE google_accounts SET email = 'b@example.com' WHERE id = ?`, id)
+		require.NoError(t, err)
+	})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "other_login", res.Code)
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	assert.Len(t, accounts, 1, "no new row")
+	assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()))
+}
+
+// A new row's rollback whose delete fails while a fresh read shows the row
+// confirmed keeps the login's files: the failed delete proved nothing.
+func TestGoogleNewRowRollbackDeleteFails_ConfirmedRowKeepsFiles(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	saveCompany(t, h.cfg.WorkspaceDir(), companySample("Acme"))
+	failGoogleLoginOK(t, h.database)
+	orig := deleteUnconfirmedGoogleAccount
+	t.Cleanup(func() { deleteUnconfirmedGoogleAccount = orig })
+	deleteUnconfirmedGoogleAccount = func(d *db.DB, id int64) (bool, error) {
+		// Confirmed by another writer, and the delete fails busy.
+		_, err := d.Exec(`DROP TRIGGER fail_google_login_ok`)
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE google_accounts SET access_ok_at = '2026-06-01T00:00:00Z' WHERE id = ?`, id)
+		require.NoError(t, err)
+		return false, errors.New("database is locked")
+	}
+	cmd, out := cmdWithFlags(t, googleAddCmd, map[string]string{"company": "acme", "gmail": "true", "calendar": "true"})
+
+	require.Error(t, runGoogleAdd(cmd, nil), out.String())
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	assert.True(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), accounts[0].ID).Exists(), "the token stays")
+	assert.True(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), accounts[0].ID).Exists(), "the credentials stay")
 }
