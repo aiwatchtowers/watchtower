@@ -155,7 +155,7 @@ func TestChatCapability_OffOffRelayAndUnderPolicy(t *testing.T) {
 // the request's time plus its length (handoff item 6).
 func TestChatWiring_RequestsCountFromTheRequest(t *testing.T) {
 	w := sources.NewChatWatches()
-	req := chatRequests{w}
+	req := chatRequests{w: w}
 	at := time.Unix(1_800_000_000, 0)
 	req.WatchFeed(7, "open", at)
 	req.WatchFeed(8, "prefetch", at)

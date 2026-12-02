@@ -1,0 +1,198 @@
+package sources
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
+
+	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+	hubslices "watchtower/internal/hub/slices"
+	"watchtower/internal/hub/wire"
+)
+
+// The tune_feed caps (inbox redesign spec, "Phone Tune over the hub"): the
+// whole encoded record, the notice in bytes and the proposals kept.
+const (
+	MaxTuneFeedBytes = MaxChatFeedBytes
+	MaxTuneNotice    = 2_000
+	MaxTuneProposals = 50
+)
+
+// TuneTurns is the hub's Tune runner as the record reads it: whether the
+// running turn of a conversation is the hub's own child (the phone may stop
+// it) and that child's last save_error line while the hub lives.
+type TuneTurns interface {
+	Stoppable(conv int64) bool
+	Notice(conv int64) string
+}
+
+// TuneFeedOptions wires the tune_feed source. Watches, Grant, Available and
+// LockPath are required; Turns nil is no hub turns; Now nil is time.Now and
+// must be the clock the handlers stamp the requests with.
+type TuneFeedOptions struct {
+	// Watches are the Tune sheet's requests (tune_feed_request), apart from
+	// the main chat's.
+	Watches *ChatWatches
+	Grant   ChatGrant
+	// Available is the hub's chat capability: while it is off the source
+	// publishes nothing (the publisher deletes the records).
+	Available func() bool
+	// LockPath is a conversation's turn lock file (chatstore.TurnLockPathFor
+	// of the hub's database).
+	LockPath func(conv int64) (string, error)
+	Turns    TuneTurns
+	Now      func() time.Time
+}
+
+// TuneFeedSource is the `tune_feed` slice, record `tune_feed-<conversation
+// id>`: a watched Inbox Tune chat as TuneFeedPayload, capped at
+// MaxTuneFeedBytes. It is a database kind (ChangeTables' agent_actions
+// entry): every commit of another process — a Mac turn's rows, a decision —
+// republishes it, the runner nudges it on its child's events, and the chat
+// timer on a lock or watch change. A conversation that is gone or is not a
+// Tune chat is never published.
+type TuneFeedSource struct {
+	d *db.DB
+	o TuneFeedOptions
+}
+
+// TuneFeed builds the tune_feed source over d.
+func TuneFeed(d *db.DB, o TuneFeedOptions) *TuneFeedSource {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &TuneFeedSource{d: d, o: o}
+}
+
+// Kind is "tune_feed".
+func (s *TuneFeedSource) Kind() hubslices.Kind { return hubslices.KindTuneFeed }
+
+// TuneFeedPayload is the tune_feed record: Feed in chat_feed's shape with
+// full parts on every message; Running while the conversation's turn lock is
+// held (any process); Stoppable while that turn is the hub's own; the
+// conversation's proposals; the hub child's last save_error line; More when
+// older messages were left out.
+type TuneFeedPayload struct {
+	Feed      chatengine.Feed           `json:"feed"`
+	Running   bool                      `json:"running"`
+	Stoppable bool                      `json:"stoppable"`
+	Proposals []chatengine.TuneProposal `json:"proposals"`
+	Notice    string                    `json:"notice,omitempty"`
+	More      bool                      `json:"more"`
+}
+
+// Items is one record per watched Tune chat, while chat is on and a phone
+// holds the chat grant.
+func (s *TuneFeedSource) Items(ctx context.Context) ([]hubslices.Item, error) {
+	if s.o.Available == nil || !s.o.Available() {
+		return nil, nil
+	}
+	ok, err := s.o.Grant()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		s.o.Watches.DropAll()
+		return nil, nil
+	}
+	var items []hubslices.Item
+	for _, conv := range s.o.Watches.activeFeeds(s.o.Now()) {
+		b, ok, err := s.record(ctx, conv)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			items = append(items, hubslices.Item{ID: strconv.FormatInt(conv, 10), Payload: b})
+		}
+	}
+	return items, nil
+}
+
+// record is one conversation's payload; ok is false when it is gone or is
+// not a Tune chat (checked on every read, not only when it was watched).
+func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, error) {
+	f, err := chatengine.ReadTuneFeed(ctx, s.d, conv, MaxTuneProposals, s.o.Now())
+	if errors.Is(err, chatstore.ErrConversationGone) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	p := TuneFeedPayload{Feed: f.Feed, Proposals: f.Proposals, More: f.Feed.HasMore}
+	if p.Running, err = s.held(conv); err != nil {
+		return nil, false, err
+	}
+	if s.o.Turns != nil {
+		p.Stoppable = p.Running && s.o.Turns.Stoppable(conv)
+		p.Notice = clipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
+	}
+	b, err := encodeTuneFeed(p)
+	return b, err == nil, err
+}
+
+// held reads conv's turn lock: running while any process holds it.
+func (s *TuneFeedSource) held(conv int64) (bool, error) {
+	path, err := s.o.LockPath(conv)
+	if err != nil {
+		return false, fmt.Errorf("the turn lock of Tune chat %d: %w", conv, err)
+	}
+	return fsutil.ProbeLockFile(path)
+}
+
+// encodeTuneFeed encodes p within MaxTuneFeedBytes, the whole record: the
+// oldest messages go first (more then true; the newest one always stays),
+// then chat_feed's last resort on what is left — the largest text cut,
+// then the largest steps cleared — then the title clipped.
+func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
+	b, err := wire.Marshal(p)
+	if err != nil || len(b) <= MaxTuneFeedBytes {
+		return b, err
+	}
+	msgSizes, err := sizes(p.Feed.Messages)
+	if err != nil {
+		return nil, err
+	}
+	over, drop := len(b)-MaxTuneFeedBytes, 0
+	for over > 0 && len(msgSizes)-drop > 1 {
+		over -= msgSizes[drop] + 1
+		drop++
+	}
+	if drop > 0 {
+		p.Feed.Messages, p.More, p.Feed.HasMore = p.Feed.Messages[drop:], true, true
+	}
+	p.Feed.Messages = append([]chatengine.FeedMessage(nil), p.Feed.Messages...)
+	for {
+		b, err := wire.Marshal(p)
+		if err != nil || len(b) <= MaxTuneFeedBytes {
+			return b, err
+		}
+		switch over := len(b) - MaxTuneFeedBytes; {
+		case shrinkLargestText(p.Feed.Messages, over):
+		case clearSteps(p.Feed.Messages):
+		case uniseg.GraphemeClusterCount(p.Feed.Conversation.Title) > maxChatLabel:
+			p.Feed.Conversation.Title, _ = clipText(p.Feed.Conversation.Title, maxChatLabel)
+		default:
+			return b, nil
+		}
+	}
+}
+
+// clipBytes is s cut to at most limit bytes on a rune boundary.
+func clipBytes(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	cut := s[:limit]
+	for !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
+}

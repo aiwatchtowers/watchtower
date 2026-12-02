@@ -1,0 +1,589 @@
+package hub
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/hub/actions/handlers"
+	hubslices "watchtower/internal/hub/slices"
+	"watchtower/internal/hub/slices/sources"
+	"watchtower/internal/hub/state"
+	"watchtower/internal/hub/transport"
+	"watchtower/internal/policy"
+)
+
+// The Tune runner's tests run the test binary itself as the `watchtower ai
+// query` child (TestMain hands a process started with `ai query` and
+// tuneStubDirEnv to runTuneStub). The stub reads its behaviour from its turn
+// id, hub-<mode>-<n>:
+//   - started: takes the turn lock, writes `started`, waits on its FIFO
+//     (<dir>/<turn>.fifo) for one line, writes a text delta, a save_error
+//     and turn_done, and exits;
+//   - error: writes an error event with reason <n> (exit 0);
+//   - die: exits 1 without a line;
+//   - orphan: as started, but ignores SIGPIPE and, released, keeps writing
+//     to its stdout, then marks <dir>/<turn>.done and exits.
+//
+// A SIGTERM marks <dir>/<turn>.term and exits 0. Every test kills the
+// stubs' process groups and waits for them in its cleanup.
+const tuneStubDirEnv = "WATCHTOWER_TEST_TUNE_STUB_DIR"
+
+// runTuneStub is the stub child's main; it returns the exit code.
+func runTuneStub(dir string, args []string) int {
+	var conv int64
+	var turn, dbPath string
+	for i := 0; i+1 < len(args); i++ {
+		switch args[i] {
+		case "--conversation":
+			conv, _ = strconv.ParseInt(args[i+1], 10, 64)
+		case "--turn":
+			turn = args[i+1]
+		case "--db-path":
+			dbPath = args[i+1]
+		}
+	}
+	mode, arg, _ := strings.Cut(strings.TrimPrefix(turn, "hub-"), "-")
+	mark := func(name string) { _ = os.WriteFile(filepath.Join(dir, turn+"."+name), nil, 0o600) }
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	go func() {
+		<-term
+		mark("term")
+		os.Exit(0)
+	}()
+	emit := func(e chat.Event) error {
+		b, _ := json.Marshal(e)
+		_, err := os.Stdout.Write(append(b, '\n'))
+		return err
+	}
+	switch mode {
+	case "error":
+		_ = emit(chat.Event{Type: chat.EventError, Code: chat.CodeInternal, Reason: arg, Message: "refused"})
+		return 0
+	case "die":
+		return 1
+	case "orphan":
+		signal.Ignore(syscall.SIGPIPE)
+	}
+	path, err := chatstore.TurnLockPathFor(dbPath, conv)
+	if err != nil || os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return 3
+	}
+	release, err := fsutil.LockFile(context.Background(), path)
+	if err != nil {
+		return 4
+	}
+	defer release()
+	_ = emit(chat.Event{Type: chat.EventStarted, TurnID: turn, ConversationID: conv, OwnerMessageID: 41, AssistantMessageID: 42})
+	f, err := os.Open(filepath.Join(dir, turn+".fifo"))
+	if err != nil {
+		return 5
+	}
+	_, _ = bufio.NewReader(f).ReadString('\n')
+	_ = f.Close()
+	if mode == "orphan" {
+		for range 50 {
+			_ = emit(chat.Event{Type: chat.EventTextDelta, TurnID: turn, Text: "more"})
+		}
+		mark("done")
+		return 0
+	}
+	_ = emit(chat.Event{Type: chat.EventTextDelta, TurnID: turn, Text: "Hello"})
+	_ = emit(chat.Event{Type: chat.EventSaveError, TurnID: turn, Message: "Your Mac could not save the end of this reply"})
+	_ = emit(chat.Event{Type: chat.EventTurnDone, TurnID: turn, Status: chat.StatusComplete})
+	return 0
+}
+
+// tuneRunnerRig is a runner over the test binary as its child, with a
+// tracked background (as the wiring's spawn) and a fake clock.
+type tuneRunnerRig struct {
+	t         *testing.T
+	r         *tuneRunner
+	dir       string
+	dbPath    string
+	bg        sync.WaitGroup
+	mu        sync.Mutex
+	now       time.Time
+	published int
+}
+
+func newTuneRunnerRig(t *testing.T) *tuneRunnerRig {
+	t.Helper()
+	g := &tuneRunnerRig{t: t, dir: t.TempDir(), now: time.Unix(1_800_000_000, 0)}
+	t.Setenv(tuneStubDirEnv, g.dir)
+	g.dbPath = filepath.Join(t.TempDir(), "watchtower.db")
+	if err := os.WriteFile(g.dbPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.r = newTuneRunner(tuneRunnerConfig{
+		Exe: exe, Config: filepath.Join(g.dir, "config.yaml"), DBPath: g.dbPath,
+		Provider: func() string { return "claude" },
+		Spawn: func(work func()) bool {
+			g.bg.Add(1)
+			go func() { defer g.bg.Done(); work() }()
+			return true
+		},
+		Publish: func() { g.mu.Lock(); g.published++; g.mu.Unlock() },
+		Now:     func() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.now },
+	})
+	t.Cleanup(func() {
+		for _, pid := range g.r.pids() {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		g.bg.Wait()
+	})
+	return g
+}
+
+// fifo makes turn's hold FIFO; the returned func releases the stub.
+func (g *tuneRunnerRig) fifo(turn string) func() {
+	g.t.Helper()
+	path := filepath.Join(g.dir, turn+".fifo")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.t.Cleanup(func() { _ = f.Close() })
+	return func() { _, _ = f.WriteString("go\n") }
+}
+
+func (g *tuneRunnerRig) marked(turn, name string) bool {
+	_, err := os.Stat(filepath.Join(g.dir, turn+"."+name))
+	return err == nil
+}
+
+func (g *tuneRunnerRig) start(conv int64, turn string) (handlers.TuneStart, error) {
+	return g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: conv, Folder: "7", TurnID: turn, Text: "secret words"})
+}
+
+func (g *tuneRunnerRig) publishes() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.published
+}
+
+func TestTuneRunner_StartReadByEventsNotExitStatus(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	release := g.fifo("hub-started-1")
+	st, err := g.start(5, "hub-started-1")
+	if err != nil || !st.Started || st.OwnerMessageID != 41 {
+		t.Fatalf("started: %+v %v", st, err)
+	}
+	release()
+	g.r.waitConversation(5)
+	for name, want := range map[string]handlers.TuneStart{
+		"hub-error-conversation_busy": {Errored: true, Reason: "conversation_busy"},
+		"hub-error-":                  {Errored: true},
+		"hub-die-1":                   {},
+	} {
+		st, err := g.start(6, name)
+		if err != nil || st != want {
+			t.Errorf("%s: %+v %v, want %+v", name, st, err, want)
+		}
+		g.r.waitConversation(6) // an answered child counts until it exits
+	}
+	g.bg.Wait()
+}
+
+func TestTuneRunner_ThirdChildIsRefused(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	one, two := g.fifo("hub-started-1"), g.fifo("hub-started-2")
+	for i, turn := range []string{"hub-started-1", "hub-started-2"} {
+		if st, err := g.start(int64(i+1), turn); err != nil || !st.Started {
+			t.Fatalf("%s: %+v %v", turn, st, err)
+		}
+	}
+	if _, err := g.start(3, "hub-started-3"); !errors.Is(err, handlers.ErrTuneFull) {
+		t.Fatalf("a third child: %v", err)
+	}
+	one()
+	g.r.waitConversation(1)
+	g.fifo("hub-started-3")()
+	if st, err := g.start(3, "hub-started-3"); err != nil || !st.Started {
+		t.Fatalf("after one ended: %+v %v", st, err)
+	}
+	two()
+	g.bg.Wait()
+}
+
+func TestTuneRunner_CancelSignalsOnlyItsOwnChild(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	g.fifo("hub-started-1")
+	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if !g.r.Stoppable(5) || g.r.Stoppable(6) {
+		t.Fatal("stoppable: the hub's running turn only")
+	}
+	if g.r.Cancel(5, "mac-turn") || g.r.Cancel(6, "hub-started-1") {
+		t.Fatal("cancelled a turn the hub does not run")
+	}
+	if !g.r.Cancel(5, "hub-started-1") {
+		t.Fatal("the hub's own turn was not cancelled")
+	}
+	g.bg.Wait()
+	if !g.marked("hub-started-1", "term") {
+		t.Fatal("the child got no SIGTERM")
+	}
+	if g.r.Stoppable(5) || g.r.Cancel(5, "hub-started-1") {
+		t.Fatal("an ended turn is still the hub's")
+	}
+}
+
+func TestTuneRunner_StopEndsChildrenAsPartial(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	g.fifo("hub-started-1")
+	g.fifo("hub-started-2")
+	for i, turn := range []string{"hub-started-1", "hub-started-2"} {
+		if st, err := g.start(int64(i+1), turn); err != nil || !st.Started {
+			t.Fatalf("%s: %+v %v", turn, st, err)
+		}
+	}
+	g.r.close()
+	g.bg.Wait()
+	for _, turn := range []string{"hub-started-1", "hub-started-2"} {
+		if !g.marked(turn, "term") {
+			t.Errorf("%s got no SIGTERM at the hub's stop", turn)
+		}
+	}
+	if _, err := g.start(3, "hub-started-3"); !errors.Is(err, handlers.ErrTuneStopping) {
+		t.Fatalf("a start after the stop: %v", err)
+	}
+}
+
+// TestTuneRunner_OrphanedChildFinishesItsTurn: the hub's end of the pipe
+// closed under a live child (the hub died): the child, which ignores
+// SIGPIPE, runs its turn to the end and its lock frees.
+func TestTuneRunner_OrphanedChildFinishesItsTurn(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	release := g.fifo("hub-orphan-1")
+	if st, err := g.start(5, "hub-orphan-1"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if held, err := g.r.Held(5); err != nil || !held {
+		t.Fatalf("running: held %v, %v", held, err)
+	}
+	g.r.abandon(5)
+	release()
+	g.bg.Wait()
+	if !g.marked("hub-orphan-1", "done") || g.marked("hub-orphan-1", "term") {
+		t.Fatal("the orphan did not finish its turn")
+	}
+	if held, err := g.r.Held(5); err != nil || held {
+		t.Fatalf("finished: held %v, %v", held, err)
+	}
+}
+
+func TestTuneRunner_NoticeAndNudges(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	release := g.fifo("hub-started-1")
+	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	release()
+	g.bg.Wait()
+	if got := g.r.Notice(5); got != "Your Mac could not save the end of this reply" {
+		t.Fatalf("notice %q", got)
+	}
+	// The clock did not move: the stdout events nudge once, the exit once.
+	if n := g.publishes(); n != 2 {
+		t.Fatalf("%d nudges", n)
+	}
+}
+
+func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
+	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+	})
+	t.Setenv("HOME", t.TempDir()) // a different default config: never read
+	cmd, _, err := r.w.tune.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath, err := mainFile(context.Background(), r.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"/opt/hub/watchtower"}, TuneArgv("/hub/config.yaml", dbPath, handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K"}, true)...)
+	if !slices.Equal(cmd.Args, want) {
+		t.Fatalf("argv %q\nwant %q", cmd.Args, want)
+	}
+	for _, flag := range []string{"--config /hub/config.yaml", "--db-path " + dbPath, "--compose inbox_tuning", "--owner-instructions",
+		"--purpose inbox_tune.chat", "--turn hub-K", "--conversation 5", "--persist", "--events v2", "--prompt-stdin"} {
+		if !strings.Contains(strings.Join(cmd.Args, " "), flag) {
+			t.Errorf("argv lacks %q", flag)
+		}
+	}
+}
+
+func TestChat04_TuneTurnArgvCarriesNoContent(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	text := "the owner's private words"
+	cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(cmd.Args, "\x00"), "private") {
+		t.Fatalf("argv carries the text: %q", cmd.Args)
+	}
+	var q struct {
+		Prompt    string  `json:"prompt"`
+		OwnerText *string `json:"owner_text"`
+	}
+	if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text || q.OwnerText == nil || *q.OwnerText != text {
+		t.Fatalf("stdin %s (%v)", stdin, err)
+	}
+}
+
+func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	turn := handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"}
+	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": false} {
+		g.r.c.Provider = func() string { return provider }
+		cmd, _, err := g.r.command(turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Join(cmd.Args, " ")
+		hasTools := strings.Contains(argv, "--tools chat --surface inbox_tuning --context-type inbox_tuning --context-id 7")
+		if hasTools != tools || (!tools && strings.Contains(argv, "--tools")) {
+			t.Errorf("%s: argv %q", provider, argv)
+		}
+	}
+}
+
+func TestBGAI02_TuneChildIsOwner(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	t.Setenv(aiconsent.EnvOrigin, "background")
+	t.Setenv(aiconsent.EnvAdmitted, "1")
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, aiconsent.EnvOrigin+"=") || strings.HasPrefix(kv, aiconsent.EnvAdmitted+"=") {
+			t.Fatalf("the child inherits %s: not an owner call", kv)
+		}
+	}
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
+		t.Fatal("the child runs in the hub's process group")
+	}
+}
+
+// TestTuneWiring_ServedOnlyWithChat: the runner, the Tune watches and the
+// tune_feed source are built under MobileSync allowed, and the heartbeat
+// says inbox_tune only while chat is on.
+func TestTuneWiring_ServedOnlyWithChat(t *testing.T) {
+	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+	})
+	if r.w.tune == nil || r.w.set.TuneWatches == nil {
+		t.Fatal("no Tune runner or watches")
+	}
+	found := false
+	for _, s := range r.w.set.Sources {
+		if s.Kind() == hubslices.KindTuneFeed {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no tune_feed source")
+	}
+	hb := r.h.heartbeat(r.st, "Hub")
+	if hb.InboxTune == nil || !hb.InboxTune() {
+		t.Fatal("chat on, Tune served: no inbox_tune")
+	}
+	off := newChatRig(t, policy.MobileAllowed, transport.KindRelay)
+	if hb := off.h.heartbeat(off.st, "Hub"); hb.InboxTune != nil && hb.InboxTune() {
+		t.Fatal("a hub without the runner says inbox_tune")
+	}
+}
+
+// TestTuneFeed_MacTurnAndDecisionRepublish: tune_feed rides on the
+// agent_actions entry of the data_version watch, so it is a database kind
+// every commit marks dirty: a Mac turn's rows and a decision on the Mac
+// republish a watched sheet, with no chat_* table watched.
+func TestTuneFeed_MacTurnAndDecisionRepublish(t *testing.T) {
+	w := hubslices.NewChangeWatch(nil, sources.ChangeTables, nil, nil)
+	if !slices.Contains(w.Kinds(), hubslices.KindTuneFeed) {
+		t.Fatalf("database kinds %v", w.Kinds())
+	}
+	if !slices.Contains(sources.ChangeTables["agent_actions"], hubslices.KindTuneFeed) {
+		t.Fatal("tune_feed is not on agent_actions")
+	}
+}
+
+// TestChatTimer_TuneWatchesLocksAndCapability: the chat timer republishes
+// tune_feed when a Tune watch starts or ends, when a watched conversation's
+// lock changes with no commit (a child killed with kill -9), and with the
+// heartbeat when the capability changes.
+func TestChatTimer_TuneWatchesLocksAndCapability(t *testing.T) {
+	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+	})
+	tm := r.w.chatTimer
+	tm.check()
+	r.published = nil
+	tuned := func() bool {
+		for _, ks := range r.published {
+			if slices.Contains(ks, hubslices.KindTuneFeed) {
+				return true
+			}
+		}
+		return false
+	}
+	r.w.set.TuneWatches.Watch(5, "open", r.now.Add(time.Minute))
+	tm.check()
+	if !tuned() {
+		t.Fatal("a Tune watch: no tune_feed publish")
+	}
+	r.published = nil
+	tm.check()
+	if tuned() {
+		t.Fatal("nothing changed: published")
+	}
+	dbPath, _ := mainFile(context.Background(), r.d)
+	lock, err := chatstore.TurnLockPathFor(dbPath, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := fsutil.LockFile(context.Background(), lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm.check()
+	if !tuned() {
+		t.Fatal("the lock taken: no publish")
+	}
+	r.published = nil
+	unlock()
+	tm.check()
+	if !tuned() {
+		t.Fatal("the lock freed with no commit: no publish")
+	}
+	r.published = nil
+	tm.available = func() (bool, string) { return false, "not_relay" }
+	tm.check()
+	if !tuned() || !r.publishedHeartbeat() {
+		t.Fatalf("the capability turned off: %v", r.published)
+	}
+}
+
+// TestTuneFeed_DroppedOnGrantRevoke: with no phone holding chat any more
+// the timer republishes tune_feed and the source drops its watches, so the
+// publisher deletes the record.
+func TestTuneFeed_DroppedOnGrantRevoke(t *testing.T) {
+	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+	})
+	if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		return state.LinkDevice(tx, state.Device{ID: "BBBBBBBB-0000-4000-8000-000000000002", Name: "p", Scope: "private",
+			LinkedAt: r.now, ChatAllowed: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'inbox_tuning', '7', 1, 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, _ := res.LastInsertId()
+	r.w.set.TuneWatches.Watch(conv, "open", r.now.Add(time.Minute))
+	src := tuneSource(t, r)
+	if items, err := src.Items(context.Background()); err != nil || len(items) != 1 {
+		t.Fatalf("granted: %d items, %v", len(items), err)
+	}
+	tm := r.w.chatTimer
+	tm.check()
+	r.published = nil
+	if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE devices SET chat_allowed = 0`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tm.check()
+	if !slices.ContainsFunc(r.published, func(ks []hubslices.Kind) bool { return slices.Contains(ks, hubslices.KindTuneFeed) }) {
+		t.Fatalf("revoked: published %v", r.published)
+	}
+	if items, err := src.Items(context.Background()); err != nil || len(items) != 0 {
+		t.Fatalf("revoked: %d items, %v", len(items), err)
+	}
+}
+
+func tuneSource(t *testing.T, r *chatRig) hubslices.Source {
+	t.Helper()
+	for _, s := range r.w.set.Sources {
+		if s.Kind() == hubslices.KindTuneFeed {
+			return s
+		}
+	}
+	t.Fatal("no tune_feed source")
+	return nil
+}
+
+// pids are the running children's process ids (the cleanup kills their
+// groups).
+func (r *tuneRunner) pids() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []int
+	for _, c := range r.children {
+		out = append(out, c.cmd.Process.Pid)
+	}
+	return out
+}
+
+// waitConversation waits until no child of conv runs.
+func (r *tuneRunner) waitConversation(conv int64) {
+	r.mu.Lock()
+	var done []chan struct{}
+	for _, c := range r.children {
+		if c.conv == conv {
+			done = append(done, c.done)
+		}
+	}
+	r.mu.Unlock()
+	for _, d := range done {
+		<-d
+	}
+}
+
+// abandon closes the hub's end of conv's children's stdout, as a hub that
+// died would leave it.
+func (r *tuneRunner) abandon(conv int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.children {
+		if c.conv == conv {
+			_ = c.stdout.Close()
+		}
+	}
+}
