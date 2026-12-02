@@ -12,7 +12,8 @@ import (
 
 // AutomationRunHandler's messages, verbatim.
 const (
-	automationTimeoutMessage = "Your tower did not finish this in time — check the automation there"
+	automationTimeoutMessage    = "Your tower did not finish this in time — check the automation there"
+	automationUnreadableMessage = "Your tower could not read this automation — try again"
 )
 
 // automationRun is `automation_run` (ask #692; entity the automation id,
@@ -38,7 +39,7 @@ func (h *Handlers) applyAutomationRun(r actions.Request) actions.Outcome {
 	confirmed := string(r.Action.Params["confirmed"]) == "true"
 	device, linked, err := h.d.Store.Device(r.Device.String())
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("automation_run: reading the device", err, grantsUnreadableMessage)
 	}
 	// HubSyncState.mayStartSessions: the owner's grant, typing and the
 	// phone's own toggle.
@@ -50,7 +51,7 @@ func (h *Handlers) applyAutomationRun(r actions.Request) actions.Outcome {
 		return failed(reasonNotFound, "This automation no longer exists on your tower")
 	}
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("automation_run: reading the automation", err, automationUnreadableMessage)
 	}
 	if a.Scope != "workbench" || a.ProjectID != workbenchID {
 		return failed(reasonNotOnBoard, "That automation is not on this workbench")
@@ -62,7 +63,7 @@ func (h *Handlers) applyAutomationRun(r actions.Request) actions.Outcome {
 	}
 	active, err := h.activeRun(a.ID)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("automation_run: reading its runs", err, automationUnreadableMessage)
 	}
 	if active != 0 {
 		return applied(map[string]any{"run_id": active, "coalesced": true})
@@ -84,7 +85,7 @@ func (h *Handlers) applyAutomationRun(r actions.Request) actions.Outcome {
 		AutomationID: a.ID, Trigger: trigger, Now: h.d.Clock(),
 	})
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("automation_run: queueing the run", err, "Your tower could not start this automation — try again")
 	}
 	h.wake()
 	return applied(map[string]any{"run_id": runID, "coalesced": coalesced})

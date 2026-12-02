@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 )
 
@@ -42,8 +43,9 @@ func stopOn(ctx context.Context, c *sessionhost.Client, scope string, sessionID 
 }
 
 // ErrRunChanged is StopLaunch's answer for a session whose live run is not
-// the launch the caller observed (relaunched since): nothing is stopped.
-var ErrRunChanged = errors.New("the session's run changed since it was observed")
+// the launch the caller observed (relaunched since): nothing is stopped. It
+// is the port contract's handlers.ErrRunChanged.
+var ErrRunChanged = handlers.ErrRunChanged
 
 // hostStopper is the part of a session host client a stop uses
 // (*sessionhost.Client; a fake in tests for answers a live host only gives in

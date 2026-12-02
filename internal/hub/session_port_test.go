@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"watchtower/internal/hub/link"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionhost/sessionhosttest"
@@ -70,6 +71,13 @@ VALUES (?, 'claude', 'Session', '/tmp/hubtest-acme', '00000000-0000-4000-8000-00
 		o.DB = d
 		o.SessionStart = sessionstart.Deps{Socket: socket, CLIPath: "/usr/bin/false"}
 	})
+	// A stop needs the typing grant, as an interrupt does; the start grant
+	// is not asked for (#2577).
+	c := e.rig.dial()
+	defer func() { _ = c.Close() }()
+	if a, err := c.Do(ControlRequest{Op: OpAllow, Device: e.phone.ID().String(), Grant: string(link.GrantTyping), On: true}); err != nil || !a.OK {
+		t.Fatalf("allow typing: %+v, %v", a, err)
+	}
 	a := e.phone.NewAction("session_stop")
 	id := strconv.FormatInt(session, 10)
 	a.EntityID = &id
@@ -84,7 +92,11 @@ VALUES (?, 'claude', 'Session', '/tmp/hubtest-acme', '00000000-0000-4000-8000-00
 		if _, err := e.phone.Sync(); err != nil {
 			t.Fatal(err)
 		}
-		return e.phone.Echoes[seq].Status == wire.StatusApplied
+		echo := e.phone.Echoes[seq]
+		if echo.Status == wire.StatusFailed {
+			t.Fatalf("session_stop failed: %+v", echo)
+		}
+		return echo.Status == wire.StatusApplied
 	})
 	list, err := host.List(context.Background())
 	if err != nil {

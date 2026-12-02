@@ -1081,6 +1081,33 @@ decode is answered `outcome_unknown`, not `write_failed`. The Kit's `ActionReaso
 sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and `PendingAction.hubMessage` /
 `failureText(fallback:)` give a screen the hub's sentence, else its reason's, else the screen's own.
 
+## Honest replies for session_stop, trimmed replays and write failures (2026-12-02, #2577)
+
+- **`session_stop`** needs the typing grant, as `session_interrupt` does (whoever may type Esc into a session may stop
+  it; the start grant is not asked for): a device not linked or without typing is `device_not_allowed` with "This
+  phone is not allowed to stop sessions" (plus `watchtower hub allow <device> typing` on a server hub); grants that
+  cannot be read are `write_failed` with "Your tower could not read this phone's permissions — try again" (as are a
+  start's, which no longer read as `device_not_allowed`). The phone mirrors it: `SessionActionsModel.canStop` takes
+  the same typing terms as `canInterrupt` (the tower's Allow and the phone's typing toggle), so Stop is not offered
+  where it would be refused.
+- **The Stop is launch-bound.** The handler reads the session's live run, then sends `StopLaunch(session, run)`
+  (`handlers.SessionPort`; `handlers.ErrRunChanged` is `sessionstart.ErrRunChanged`), so a session that relaunched
+  between the read and the Stop is never stopped in its place. On `ErrRunChanged` it reads the run again: nothing
+  running is `applied`; a new launch is `conflict` "This session restarted on your tower — stop it again if you mean
+  to".
+- **An ended session stays `applied`.** On a tower with a session host, a board session that has already ended (a
+  stop racing the session's own exit, or a Retry of a stop that worked) answers `applied` with no Stop sent — what the
+  phone asked for holds. Only a tower with no session host (`noSessionHost`, marked by `handlers.Hostless`), where
+  nothing can run, answers `session_not_running` ("This session is not running on your tower").
+- **A repeat whose ledger row is gone** (pruned after 8 days, a skip's row included, or a stored echo that cannot be
+  read) is answered `outcome_unknown` with its fallback sentence, no longer `applied`: its first answer may have
+  been a refusal (`Processor.repeat`).
+- **A write or read failure never shows its error text.** The handlers answer `write_failed` through `writeFailed(step,
+  err, sentence)`: the log line names the error by its class only (`failureClass`: a SQLite error's code and extended
+  code, `context canceled` / `context deadline exceeded`, else `logreason.With`), the phone gets a sentence ("Your
+  tower could not read this session — try again", …, or `FallbackMessage`). No new reason. An `ask_answer` re-run
+  whose answer is saved but whose kept delivery cannot be read is `applied` with no delivery, never `write_failed`.
+
 ## Work past a handler's deadline (2026-12-02, #2572)
 
 - **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through

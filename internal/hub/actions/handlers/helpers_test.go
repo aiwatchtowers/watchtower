@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sqlcipher"
 )
 
 // TestMain installs the db schema template cache: every db.Open(":memory:")
@@ -79,7 +81,8 @@ func (p *fakePort) Interrupt(context.Context, int64, uint64) error { return nil 
 func (p *fakePort) Start(context.Context, StartRequest) (StartResult, error) {
 	return StartResult{}, nil
 }
-func (p *fakePort) Stop(context.Context, int64) error { return nil }
+func (p *fakePort) Stop(context.Context, int64) error               { return nil }
+func (p *fakePort) StopLaunch(context.Context, int64, uint64) error { return nil }
 
 func (p *fakePort) lines() []DeliverRequest {
 	p.mu.Lock()
@@ -238,4 +241,24 @@ func withSessionCaps(t *testing.T, kind agentkind.Kind, caps sessionagent.Caps) 
 		return prev(k)
 	}
 	t.Cleanup(func() { sessionCaps = prev })
+}
+
+// A write_failed log line names a SQLite error by its codes and a context's
+// end by name, never by the error's text (#2577).
+func TestFailureClassNamesCodesNotText(t *testing.T) {
+	cases := map[string]struct {
+		err  error
+		want string
+	}{
+		"sqlite": {fmt.Errorf("saving acme: %w", sqlcipher.Error{Code: sqlcipher.ErrBusy, ExtendedCode: sqlcipher.ErrBusySnapshot}),
+			"step: sqlite code 5 extended 517"},
+		"canceled": {fmt.Errorf("acme: %w", context.Canceled), "step: context canceled"},
+		"deadline": {fmt.Errorf("acme: %w", context.DeadlineExceeded), "step: context deadline exceeded"},
+		"untyped":  {errors.New("acme"), "step: untyped"},
+	}
+	for name, c := range cases {
+		if got := failureClass("step", c.err); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
 }
