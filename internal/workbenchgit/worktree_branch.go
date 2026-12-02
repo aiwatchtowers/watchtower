@@ -2,9 +2,6 @@ package workbenchgit
 
 import (
 	"context"
-	"errors"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -66,8 +63,11 @@ func BranchWorktree(ctx context.Context, o Options, branch string) (res Worktree
 	}
 	res.Branch, res.BaseBranch = branch, branch
 	res.Path = filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), slug)
-	if err := ensureExcludeLine(p.commonDir, worktreeExcludeLine); err != nil {
+	if err := ensureExcludeLine(p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
 		res.Warning = clip("adding the exclude line: " + err.Error())
+	}
+	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+		res.Warning = joinWarning(res.Warning, "adding the exclude line: "+err.Error())
 	}
 	_, code, err := r.run(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil && code != 1 {
@@ -94,17 +94,11 @@ func BranchWorktree(ctx context.Context, o Options, branch string) (res Worktree
 		res.Error = gitError(err)
 		return res
 	}
-	res.Created = true
 	if base, err := r.git(ctx, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}"); err == nil {
 		res.Base = strings.TrimSpace(string(base))
 	}
-	rel := strings.TrimSuffix(strings.TrimSpace(string(prefix)), "/")
-	res.Cwd = filepath.Join(res.Path, filepath.FromSlash(rel))
-	if _, err := os.Lstat(res.Cwd); errors.Is(err, fs.ErrNotExist) {
-		if mkErr := os.MkdirAll(res.Cwd, 0o755); mkErr != nil {
-			res.Warning = joinWarning(res.Warning, "creating the workbench folder "+rel+": "+mkErr.Error())
-		}
-	}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path)
+	// The same tail as a placed worktree: includes first, then the cwd made
+	// under the worktree through os.Root, never through a symlink.
+	r.finishWorktree(ctx, p, &res, showPrefix(prefix), false)
 	return res
 }
