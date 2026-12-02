@@ -77,7 +77,7 @@ replaces: [inbox-messages]
 changed: The Messages filter became the Waiting for me list in the Inbox.
 -->
 
-**Attention detection** finds mentions, DMs, thread replies, Jira and Linear issues assigned to or mentioning you, and mail to you. The built-in **Waiting for me** lists them after every sync, newest first, up to 200, with each item's age, flagged past a day. An item leaves when you answer in the source or press **Done**, **Hide** or **Snooze**. Detection makes no AI calls and needs an account that identifies you.
+**Attention detection** finds mentions, DMs, thread replies, Jira and Linear issues assigned to or mentioning you, and mail to you. The built-in **Waiting for me** lists them after every sync, newest first, up to 200, with each item's age, flagged past a day. An item leaves when you answer in the source or press **Done**, **Hide** or **Snooze**. Detection makes no AI calls.
 
 ### Reaction commands
 <!-- learn
@@ -195,15 +195,15 @@ changed: Learned Rules moved to the Inbox menu.
 
 ## When it's empty or wrong
 
-- **"Your Inbox is empty".** Nothing landed yet; **+** makes an automation.
+- **"Your Inbox is empty".** Nothing landed yet; **+** adds an automation.
 - **"Nothing in Release yet".** No automation writes there; **Move to Folder** on a card.
-- **"This card is gone".** It was handled on another device or closed by its automation.
+- **"This card is gone".** Handled on another device or closed by its automation.
 - **"Showing approvals in the standard card — …".** The built-in Needs approval is off, stopped, or its last run failed. **Turn On** or **Run History**.
-- **"The menu changed — reloaded. Drag again if needed."** Another change landed first; nothing moved.
-- **"Couldn't refresh the Inbox: …".** The list stays. **Retry** (or **Restart**).
-- **A message you answered is still listed.** It leaves at the next sync after your answer arrives.
-- **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Without it, detection and the brief never run. Click **Open Connections**.
-- **A reaction did nothing.** Check the emoji is in the dictionary and enabled and Slack is connected, then **Sync Now**.
+- **"The menu changed — reloaded. Drag again if needed."** Another change came first; nothing moved.
+- **"Couldn't refresh the Inbox: …".** The list stays; **Retry** or **Restart**.
+- **A message you answered is still listed.** A Slack, Jira or Linear row leaves at the next sync after your answer; mail needs **Done**.
+- **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Detection and the brief need an account that identifies you: **Open Connections**.
+- **A reaction did nothing.** Check the emoji is in the dictionary and on, and Slack connected; then **Sync Now**.
 
 Still empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 
