@@ -571,3 +571,56 @@ func TestMigration00214_00215_KeepRows(t *testing.T) {
 	require.NoError(t, raw.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'watchman_items'`).Scan(&seq))
 	assert.EqualValues(t, 40, seq, "the mark survives the way down")
 }
+
+func TestDeferFixStart_StampsOnceCountsNothing(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	var id int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		id, _, err = QueueWatchmanMergeTx(tx, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 1})
+		return err
+	}))
+	lease := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`, wmTime(lease), id)
+		require.NoError(t, err)
+		ok, err := d.DeferFixStartWatchmanItem(id, lease, lease.Add(10*time.Minute), "conflict", lease.Add(time.Duration(i)*time.Hour))
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	var state, at string
+	var reqs, attempts int
+	require.NoError(t, d.QueryRow(`SELECT state, fix_requests, attempts, fix_requested_at FROM watchman_items WHERE id = ?`, id).Scan(&state, &reqs, &attempts, &at))
+	assert.Equal(t, "queued", state)
+	assert.Zero(t, reqs)
+	assert.Zero(t, attempts)
+	assert.Equal(t, wmTime(lease), at, "the first refusal's time is kept")
+	ok, err := d.DeferFixStartWatchmanItem(id, lease, lease, "x", lease)
+	require.NoError(t, err)
+	assert.False(t, ok, "a stale lease writes nothing")
+}
+
+func TestWatchmanFixStartMade_OnlyConfirmedFixStartOfTheItem(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	tid := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "task")
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	made, err := d.WatchmanFixStartMade(5)
+	require.NoError(t, err)
+	assert.False(t, made)
+	id, ok, err := d.ClaimWatchmanStart(ctx, WatchmanStart{TargetID: tid, Cause: WatchmanStartFix, ItemID: 5, StartedAt: now}, 10, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.True(t, ok)
+	made, err = d.WatchmanFixStartMade(5)
+	require.NoError(t, err)
+	assert.False(t, made, "a claim alone is not a confirmed start")
+	require.NoError(t, d.MarkWatchmanStartOK(id, 9))
+	made, err = d.WatchmanFixStartMade(5)
+	require.NoError(t, err)
+	assert.True(t, made)
+	made, err = d.WatchmanFixStartMade(6)
+	require.NoError(t, err)
+	assert.False(t, made)
+}

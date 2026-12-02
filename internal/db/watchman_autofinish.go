@@ -68,6 +68,34 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 	return n > 0, err
 }
 
+// DeferFixStartWatchmanItem hands a deciding merge item whose fix session
+// could not be started now (another live session on the target, a start
+// already under way) back to the queue until notBefore, the attempt not
+// spent and no fix request counted. fix_requested_at is stamped only the
+// first time, so the 6 h limit counts from the first refusal across passes.
+// False when the lease is stale.
+func (db *DB) DeferFixStartWatchmanItem(id int64, lease, notBefore time.Time, reason string, requestedAt time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
+			not_before = ?, fix_reason = ?, fix_requested_at = COALESCE(fix_requested_at, ?)
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), reason, wmTime(requestedAt), id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("deferring the fix start of watchman item %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// WatchmanFixStartMade reports whether a fix session was started (confirmed)
+// for the merge item itemID.
+func (db *DB) WatchmanFixStartMade(itemID int64) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE cause = ? AND item_id = ? AND ok = 1`,
+		WatchmanStartFix, itemID).Scan(&n); err != nil {
+		return false, fmt.Errorf("reading the fix starts of watchman item %d: %w", itemID, err)
+	}
+	return n > 0, nil
+}
+
 // NoteDecidingWatchmanItemError sets the error of a deciding item under the
 // caller's lease (a mark a later pass reads, e.g. a merge call in flight).
 // False when the lease is stale.

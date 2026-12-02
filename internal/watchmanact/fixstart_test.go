@@ -50,6 +50,13 @@ func (e *fixStartEnv) wire() {
 		return 600 + e.nextSID, nil
 	}
 	e.twin.d.LiveForTarget = func(_ context.Context, _, except int64) (int64, bool, error) {
+		// Production counts the item's own session when it is live too.
+		e.port.mu.Lock()
+		own := e.port.live[e.session]
+		e.port.mu.Unlock()
+		if own && e.session != except {
+			return e.session, true, nil
+		}
 		for id, ok := range e.live {
 			if ok && id != except {
 				return id, true, nil
@@ -86,15 +93,75 @@ func TestMerge_FixRequestStartsSessionWhenNoneLive(t *testing.T) {
 	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
 }
 
-func TestMerge_FixRequestCannotTypeStartsSession(t *testing.T) {
+// A live session this host cannot type into parks the request at once: a
+// fix session on its target would be refused by that same session.
+func TestMerge_FixRequestCannotTypeParks(t *testing.T) {
 	e := newFixStartEnv(t)
 	e.port.mu.Lock()
 	e.port.live[e.session] = true
 	e.port.outcome = askanswer.DeliverNoPasteMode
 	e.port.mu.Unlock()
 	e.run()
-	assert.Len(t, e.briefs, 1, "a session this host cannot type into is replaced by a fix session")
-	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	e.wantParked(fixParkPrefix + conflictLine("main"))
+	assert.Empty(t, e.briefs)
+}
+
+// The live session is also what the start path would refuse on.
+func TestMerge_FixStartRefusedByTheItemsOwnLiveSession(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.port.mu.Lock()
+	e.port.live[e.session] = true
+	e.port.mu.Unlock()
+	ok, err := e.twin.startForTarget(context.Background(), StartReq{WorkbenchID: e.wb, TargetID: e.target, Cause: db.WatchmanStartFix, Brief: "x", CapCause: "x"})
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// A target armed only through its session gets no automatic start: parked at once.
+func TestMerge_FixSessionOnlyArmingParksAtOnce(t *testing.T) {
+	e := newFixStartEnv(t)
+	_, err := e.db.DeleteWatchmanArming("target", e.target)
+	e.must(err)
+	e.run()
+	e.wantParked(fixParkPrefix + conflictLine("main"))
+	assert.Empty(t, e.briefs)
+}
+
+// Another live session on the target refuses the start for now: the item is
+// asked again without spending an attempt or a fix request, starts when that
+// session ends, and parks 6 h after the first refusal if it never does.
+func TestMerge_FixStartWaitsForOtherLiveSession(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.live[900] = true
+	e.run()
+	assert.Empty(t, e.briefs)
+	e.wantQueued(e.itemID, StartRetryAfter)
+	it := e.full(e.itemID)
+	assert.Equal(t, 0, it.FixRequests, "a refused start is no fix request")
+	require.NotNil(t, it.FixRequestedAt)
+
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Empty(t, e.briefs)
+	e.wantQueued(e.itemID, StartRetryAfter)
+
+	e.live[900] = false
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Len(t, e.briefs, 1)
+	it = e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", it.State)
+	assert.Equal(t, 1, it.FixRequests)
+}
+
+func TestMerge_FixStartRefusedForeverParksAfter6h(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.live[900] = true
+	e.run()
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantParked(fixParkPrefix + conflictLine("main"))
+	assert.Empty(t, e.briefs)
 }
 
 func TestMerge_FixRequestDeliveredToLiveSession(t *testing.T) {
@@ -203,7 +270,8 @@ func TestMerge_FixStartOwnerDisarmsWhileWaiting(t *testing.T) {
 	e.startErr = errors.New("boom")
 	e.run()
 	require.Len(t, e.briefs, 1)
-	e.disarm()
+	// The session stays armed, so the item is still leased; only the target
+	// is taken back, and canStart refuses.
 	_, err := e.db.DeleteWatchmanArming("target", e.target)
 	e.must(err)
 	e.startErr = nil
@@ -227,18 +295,20 @@ func TestMerge_FixRestartAfterStartStartsNothingMore(t *testing.T) {
 }
 
 // The daemon dies after the fix session started and before the request was
-// recorded: the item is leased again, the live fix session blocks a second
-// start, and the request is recorded.
+// recorded, and that session has exited since: the item is leased again, goes
+// straight to the wait and starts no second session.
 func TestMerge_FixCrashAfterStartDoesNotStartTwice(t *testing.T) {
 	e := newFixStartEnv(t)
-	e.live[601] = true
-	_, ok, err := e.db.ClaimWatchmanStart(context.Background(),
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(),
 		db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix, ItemID: e.itemID, StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
+	e.must(e.db.MarkWatchmanStartOK(id, 601))
 	e.run()
 	assert.Empty(t, e.briefs)
-	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	it := e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", it.State)
+	assert.Equal(t, 1, it.FixRequests)
 }
 
 func TestMerge_FixRequestWithoutTargetParks(t *testing.T) {
