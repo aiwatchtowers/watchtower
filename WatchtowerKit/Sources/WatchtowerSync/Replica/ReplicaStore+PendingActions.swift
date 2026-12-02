@@ -62,12 +62,14 @@ extension ReplicaStore {
     /// row, with its reason (a held line's `agent_busy`, say; nil clears
     /// it). A failed row keeps its refusal, and unknown ids are a no-op.
     func markPendingActionEcho(id: String, status: ActionStatus, reason: ActionReason? = nil) throws {
-        try writer.write { db in
-            try db.execute(
-                sql: "UPDATE pending_actions SET echo_status = ?, reason = ? WHERE action_id = ? AND state = 'pending'",
-                arguments: [status.rawValue, reason?.rawValue, id]
-            )
-        }
+        try writer.write { db in try Self.recordPendingActionEcho(db, id: id, status: status, reason: reason) }
+    }
+
+    static func recordPendingActionEcho(_ db: Database, id: String, status: ActionStatus, reason: ActionReason?) throws {
+        try db.execute(
+            sql: "UPDATE pending_actions SET echo_status = ?, reason = ? WHERE action_id = ? AND state = 'pending'",
+            arguments: [status.rawValue, reason?.rawValue, id]
+        )
     }
 
     /// Flips one overlay row to `failed` (desktop echo), keeping the echo's

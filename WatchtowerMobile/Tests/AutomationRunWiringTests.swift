@@ -162,9 +162,10 @@ final class AutomationRunWiringTests: XCTestCase {
         }
     }
 
-    /// #2583: a run the hub answered (`held` past its deadline with no reason, #2572, or `received`) runs on the
-    /// tower: Running on your tower, not Sending…, until its own echo; Sending… stays only until that first answer.
-    func testAnAnsweredRunReadsRunningOnYourTowerUntilItsResult() throws {
+    /// #2583: a run the hub answered (`held` with no reason — past its deadline, #2572, or ahead of a gap — or
+    /// `received`) reads Received by your tower, not Sending…, until its own echo; Sending… stays only until that
+    /// first answer.
+    func testAnAnsweredRunReadsReceivedByYourTowerUntilItsResult() throws {
         var snapshot = try demoSnapshot(now: now)
         let release = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
         let book = OverlayBook(hubID: "hub-a")
@@ -175,11 +176,11 @@ final class AutomationRunWiringTests: XCTestCase {
             snapshot.pending = rows
             return model(snapshot.applying(book.reconcile(with: snapshot, now: now.addingTimeInterval(2))), inFlight: inFlight).rows[0].action
         }
-        let running = WorkbenchAutomationsModel.Row.Action.sending(AutomationRunText.runningOnTower)
+        let received = WorkbenchAutomationsModel.Row.Action.sending(AutomationRunText.receivedByTower)
 
         XCTAssertEqual(action([runRow()]), .sending(BoardWriteText.waitingForMac), "no answer yet: the demo has no heartbeat")
-        XCTAssertEqual(action([runRow(answeredAt: now)]), running, "a reason-less held")
-        XCTAssertEqual(action([runRow(echoStatus: .received)]), running)
+        XCTAssertEqual(action([runRow(answeredAt: now)]), received, "a reason-less held")
+        XCTAssertEqual(action([runRow(echoStatus: .received)]), received)
         XCTAssertEqual(
             action([runRow(answeredAt: now)], inFlight: [BoardWriter.key(.automationRun, BoardWriter.automationRecordName(release.id))]),
             .sending(BoardWriteText.waitingForMac), "a new send is on its way"

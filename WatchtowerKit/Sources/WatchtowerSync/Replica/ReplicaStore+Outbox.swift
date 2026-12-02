@@ -179,23 +179,30 @@ extension ReplicaStore {
     /// 24 h rule's clock, and a resend must not restart it, or a row the hub never accepts would stay "sending" for as
     /// long as the owner keeps acting.
     func markSent(actionID: String, recordSeq: UInt64?, at date: Date) throws {
-        try writer.write { db in
-            try db.execute(
-                sql: """
-                    UPDATE pending_actions SET delivery = 'sent', record_seq = ?, sent_at = COALESCE(sent_at, ?)
-                    WHERE action_id = ? AND delivery = 'queued'
-                    """,
-                arguments: [recordSeq.map { Int64(clamping: $0) }, date.timeIntervalSince1970, actionID])
-        }
+        try writer.write { db in try Self.markSent(db, actionID: actionID, recordSeq: recordSeq, at: date) }
     }
 
-    /// The hub's first non-final echo of the row (`received`, or `held` with or without a reason) came at `date`; a
-    /// later one keeps the first time (#2583).
-    func markAnswered(actionID: String, at date: Date) throws {
+    private static func markSent(_ db: Database, actionID: String, recordSeq: UInt64?, at date: Date) throws {
+        try db.execute(
+            sql: """
+                UPDATE pending_actions SET delivery = 'sent', record_seq = ?, sent_at = COALESCE(sent_at, ?)
+                WHERE action_id = ? AND delivery = 'queued'
+                """,
+            arguments: [recordSeq.map { Int64(clamping: $0) }, date.timeIntervalSince1970, actionID])
+    }
+
+    /// An ordered `received` or `held` echo, in one commit: a `queued` row moves to `sent` (as `markSent` with no
+    /// version), `answered_at` keeps the hub's first answer's time (#2583), and a `received` or a reasoned `held` is
+    /// recorded as `markPendingActionEcho` does — a reason-less `held` records no `echo_status`.
+    func markAnswered(actionID: String, status: ActionStatus, reason: ActionReason?, at date: Date) throws {
         try writer.write { db in
+            try Self.markSent(db, actionID: actionID, recordSeq: nil, at: date)
             try db.execute(
-                sql: "UPDATE pending_actions SET answered_at = COALESCE(answered_at, ?) WHERE action_id = ?",
+                sql: "UPDATE pending_actions SET answered_at = ? WHERE action_id = ? AND answered_at IS NULL",
                 arguments: [date.timeIntervalSince1970, actionID])
+            if status == .received || reason != nil {
+                try Self.recordPendingActionEcho(db, id: actionID, status: status, reason: reason)
+            }
         }
     }
 
