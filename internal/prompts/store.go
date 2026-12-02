@@ -70,6 +70,7 @@ const (
 	WatchmanJudge              = "watchman.judge"
 	WatchmanLabel              = "watchman.label"
 	WatchmanProfile            = "watchman.profile"
+	WatchmanRelevance          = "watchman.relevance"
 )
 
 // Store loads, caches, and persists prompt templates.

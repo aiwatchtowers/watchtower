@@ -8,7 +8,7 @@ package api
 // ScreenIDRequest names one row (inbox_items.read, tracks.done,
 // digests.stream_read,
 // tracks.restore, tracks.delete, ideas.delete, ideas.decision_seen,
-// catchup.acknowledge, targets.work_on).
+// catchup.acknowledge, targets.work_on, watchman.undo_relevance).
 type ScreenIDRequest struct {
 	WriteParams
 	ID int64 `json:"id"`
@@ -261,6 +261,17 @@ type TargetStatusResult struct {
 type WorkOnResult struct {
 	// Moved is true when the task moved from todo to in_progress.
 	Moved    bool    `json:"moved"`
+	RolledUp []int64 `json:"rolled_up"`
+}
+
+// UndoRelevanceResult answers watchman.undo_relevance (the journal's Undo on
+// a relevance close, by its item id).
+type UndoRelevanceResult struct {
+	// Applied is true when the leaf went back to its status before the
+	// close; false, nothing written, when the close no longer stands (the
+	// leaf moved since, the item was undone or overridden).
+	Applied bool `json:"applied"`
+	// RolledUp are the ancestors whose status the PROJ-05 rollup moved.
 	RolledUp []int64 `json:"rolled_up"`
 }
 

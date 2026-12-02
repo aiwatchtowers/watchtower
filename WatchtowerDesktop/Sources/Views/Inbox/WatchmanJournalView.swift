@@ -391,15 +391,19 @@ extension WatchmanDecisionCard {
     /// whenever there is a session to open.
     @ViewBuilder
     fileprivate var actions: some View {
-        if card.canJudge || card.canOpen {
+        if card.canJudge || card.canOpen || card.canUndo {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Spacing.regular) {
                     judgeButtons
+                    undoButton
                     Spacer(minLength: Spacing.regular)
                     openButton
                 }
                 VStack(alignment: .leading, spacing: Spacing.small) {
-                    HStack(spacing: Spacing.regular) { judgeButtons }
+                    HStack(spacing: Spacing.regular) {
+                        judgeButtons
+                        undoButton
+                    }
                     openButton
                 }
             }
@@ -413,6 +417,11 @@ extension WatchmanDecisionCard {
             Button(model.okTitle) { Task { await model.ok(card.id) } }.buttonStyle(.kitSecondary)
             Button(model.correctTitle) { model.beginCorrect(card.id) }.buttonStyle(.kitSecondary)
         }
+    }
+
+    @ViewBuilder
+    private var undoButton: some View {
+        if card.canUndo { Button(model.undoTitle) { Task { await model.undo(card.id) } }.buttonStyle(.kitSecondary) }
     }
 
     @ViewBuilder

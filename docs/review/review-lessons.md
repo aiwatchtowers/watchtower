@@ -3449,3 +3449,18 @@ Entry format:
 - rule-gap (candidate, dim 6/7): *a fix for a check-then-act race against a background job lists every interleaving of the job's steps (start, delete files, finish) against the act's steps (check, save, ok write), and each one gets a test or a named accepted limit; "the job is running" is not the only state that has to refuse the act.*
 - rule-gap (candidate, dim 9): *a new call to a vendor API is checked against every scope set a stored token may hold (current and legacy), and against the declared API surface in `docs/legal/` and `docs/security-audit-*`; reuse an endpoint the app already calls when one gives the same answer.*
 - outcome: TBD
+
+## 2026-12-02 — feature/watchman-autofinish (umbrella final, wa/t10 vs 4ff820305) — verdict: changes-needed
+
+- contested: codex P1-2 (`latestChecks` collapses check runs by workflow name + job name). Held as a blocker. ci.yml runs on both `push: feature/*` and `pull_request`, so an umbrella PR gets two "CI" runs with the same job names, and the newer-started one hides a red one: a false green in the WATCHMAN-01 merge gate into main. [6/9]
+- contested: codex P2-6 (fix-request and relevance lines typed into owner-started armed sessions carry no prefix `sessionfeed.classifyUserText` knows). Held as a blocker. They parse as `KindOwner`, so TurnSource learns Watchman's own words as the owner's (WATCHMAN-03), and the stall-restart brief labels them "owner:". [6/8]
+- contested: prosecutor F5 (start cap and one-live-session check keyed by exact target id, not the armed root). Real spec drift, deferred: in the house flow sessions bind to the armed root so the counts coincide, and the guard is still bounded per leaf.
+- false-positive: specialists C1 (StartRequest.Dir validated only by Stat). Not reachable from outside: no hub/tower handler sets Dir, and the struct is never decoded from a wire. Doc nit. [9]
+- false-positive: codex P1-1 (gate checks head + base name, not merge base) downgraded to minor: it widens the diff only when the owner rewinds the default branch, which `main_ref` forbids the agent. [6]
+- miss: the ledger's two open final-wave MUST-FIXes (F1 h2-after-landing stall, F2 umbrella session on a fresh branch) reached the final unfixed. Task-level "deferred to final" items need a closing check before the final review, not inside it. [6]
+- miss: only codex caught the check-collapse false green and the feed provenance gap. The prosecutor read the gate and the learning sources as "checked OK". [6/8]
+- weak-dimension: 6. Each new channel into an existing contract (a typed line into the feed, a rollup into the CI gate) was reviewed on its own side only.
+- rule-gap (candidate, dim 8): *a new line Watchtower types into an agent session carries a prefix the session-feed classifier maps to `KindWatchtower`, with a test that parses the delivered text; an unprefixed delivered line reads as the owner's words to every feed consumer (learning, restart briefs).*
+- rule-gap (candidate, dim 6/9): *a CI gate that dedupes check runs keys only on rerun identity (same run, later attempt), never on display names; the test feeds two runs of one workflow (push + pull_request), one red.*
+- rule-gap (candidate, dim 9): *a new background git read in daemon code that runs in an agent-writable checkout goes through `internal/gitbin` read args (no fsmonitor, hooks, or signature program), like the rest of the repo.*
+- outcome: TBD

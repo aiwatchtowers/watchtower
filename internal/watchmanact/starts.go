@@ -1,0 +1,293 @@
+package watchmanact
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+	"watchtower/internal/watchman"
+)
+
+// The start path's limits: at most MaxStartsPerDay automatic starts per target
+// in any 24 hours (drive, fix and restart together), and a start that failed
+// is retried no sooner than StartRetryAfter after the previous failure, at
+// most MaxAttempts times in all.
+const (
+	MaxStartsPerDay = 10
+	StartRetryAfter = 10 * time.Minute
+	startWindow     = 24 * time.Hour
+)
+
+// StartReq asks for one automatic start of an agent on a target.
+type StartReq struct {
+	WorkbenchID, TargetID int64
+	// ItemID is the journal item that asked (0 = none): finished by the start
+	// path itself when a cap or a spent retry ends the request.
+	ItemID int64
+	Cause  string // db.WatchmanStartDrive | WatchmanStartFix | WatchmanStartRestart
+	Brief  string
+	// CapCause is the cause the cap card names: "the target keeps restarting
+	// — last cause: <CapCause>".
+	CapCause string
+	// FailPark, when set with ItemID, is the park reason prefix of the
+	// requesting item on the third failed start (instead of a drive card).
+	FailPark string
+	// Replacing is the session a restart replaces: it does not count as the
+	// target's live session.
+	Replacing int64
+	// The placement; any of it set goes through TwinDeps.StartSessionIn.
+	// Dir, when set, is the existing directory the session starts in as it
+	// is (the replaced session's worktree, the checkout holding the branch a
+	// fix or the umbrella is made on); Agent the agent kind it runs ("" =
+	// the default).
+	Dir, Agent string
+	// FolderID is the workbench folder the session is started for (0 = the
+	// home folder): the replaced or fixed session's, the target's.
+	FolderID int64
+}
+
+// placed reports whether r asks for a placed start (StartSessionIn).
+func (r StartReq) placed() bool { return r.Dir != "" || r.Agent != "" || r.FolderID != 0 }
+
+// knownAgent is kind when it names an agent a start can run, else "" (the
+// default agent).
+func knownAgent(kind string) string {
+	if k, ok := agentkind.Parse(kind); ok {
+		return string(k)
+	}
+	return ""
+}
+
+// errPlaceDeferred marks a start whose place could not be made now (the
+// worktree list unreadable, the branch not fetched, its worktree not made):
+// the start is asked again after StartRetryAfter, no attempt spent.
+var errPlaceDeferred = errors.New("the start's place could not be made")
+
+// branchCheckout is the checkout of folder's repository that has branch
+// checked out (git worktree list, from folder). When none does, it fetches
+// the branch and makes a worktree with that branch checked out
+// (TwinDeps.BranchWorktree), so a session on it works on the branch itself,
+// never on a fresh one. Any failure is errPlaceDeferred: the caller defers
+// the start, never starts it elsewhere.
+func (t *Twin) branchCheckout(ctx context.Context, folder, branch string) (string, error) {
+	if folder == "" || branch == "" {
+		return "", fmt.Errorf("%w: no folder or branch to start on", errPlaceDeferred)
+	}
+	out, err := t.read(ctx, folder, "git", "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", fmt.Errorf("%w: listing the worktrees of %s: %w", errPlaceDeferred, folder, err)
+	}
+	if dir := worktreeOfBranch(string(out), branch); dir != "" {
+		return dir, nil
+	}
+	if t.d.BranchWorktree == nil {
+		return "", fmt.Errorf("%w: no checkout holds %s and no worktree maker is wired", errPlaceDeferred, branch)
+	}
+	if err := t.d.Fetch(ctx, folder, branch); err != nil {
+		return "", fmt.Errorf("%w: fetching %s: %w", errPlaceDeferred, branch, err)
+	}
+	dir, err := t.d.BranchWorktree(ctx, folder, branch)
+	if err != nil {
+		return "", fmt.Errorf("%w: making a worktree on %s: %w", errPlaceDeferred, branch, err)
+	}
+	log.Printf("watchman start: made a worktree on %s at %s", branch, dir)
+	return dir, nil
+}
+
+// worktreeOfBranch reads `git worktree list --porcelain`: the path of the
+// worktree that has branch checked out, skipping a bare or prunable one
+// (its directory is gone); "" = none.
+func worktreeOfBranch(porcelain, branch string) string {
+	var dir string
+	var match, skip bool
+	end := func() string {
+		if match && !skip {
+			return dir
+		}
+		dir, match, skip = "", false, false
+		return ""
+	}
+	for _, l := range strings.Split(porcelain, "\n") {
+		switch {
+		case l == "":
+			if d := end(); d != "" {
+				return d
+			}
+		case strings.HasPrefix(l, "worktree "):
+			dir = strings.TrimPrefix(l, "worktree ")
+		case l == "branch refs/heads/"+branch:
+			match = true
+		case l == "bare" || l == "prunable" || strings.HasPrefix(l, "prunable "):
+			skip = true
+		}
+	}
+	return end()
+}
+
+// canStart reports whether a start for r may be made now, without making it:
+// the target is still armed, no other live session is on it or its subtree
+// (LiveForTarget), the daily cap is not reached and the retry rule allows
+// another try. A target at the cap gets its cap card here (once a day), so a
+// caller that stops short on a false answer leaves the owner one card.
+func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
+	ok, _, err = t.canStartCarded(ctx, r)
+	return ok, err
+}
+
+// canStartCarded is canStart that also says whether a refusal left (or
+// already had) a card for the owner: the cap card, or the spent retries'.
+func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool, err error) {
+	switch r.Cause {
+	case db.WatchmanStartDrive, db.WatchmanStartFix, db.WatchmanStartRestart:
+	default:
+		return false, false, fmt.Errorf("watchman start on target %d: unknown cause %q", r.TargetID, r.Cause)
+	}
+	armed, err := t.d.DB.WatchmanStartArmed(0, r.TargetID)
+	if err != nil || !armed {
+		return false, false, err
+	}
+	if t.d.LiveForTarget != nil {
+		if _, live, err := t.d.LiveForTarget(ctx, r.TargetID, r.Replacing); err != nil {
+			return false, false, fmt.Errorf("watchman start on target %d: reading its live session: %w", r.TargetID, err)
+		} else if live {
+			return false, false, nil
+		}
+	}
+	now := t.d.Clock()
+	since := now.Add(-startWindow)
+	n, err := t.d.DB.CountWatchmanStarts(r.TargetID, since)
+	if err != nil {
+		return false, false, err
+	}
+	if n >= MaxStartsPerDay {
+		carded, err = t.parkCap(ctx, r, now)
+		return false, carded, err
+	}
+	failed, last, lastID, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, since)
+	if err != nil {
+		return false, false, err
+	}
+	if failed >= MaxAttempts {
+		// The final failure's card may be missing (the daemon died between the
+		// failed claim and the card): write it, once, without starting.
+		carded, err = t.giveUp(ctx, r, lastID, unconfirmedStart, now)
+		return false, carded, err
+	}
+	if failed > 0 && now.Before(last.Add(StartRetryAfter)) {
+		return false, false, nil
+	}
+	return true, false, nil
+}
+
+// parkCap settles a cap hit (db.ParkWatchmanCap): one cap card a day, the
+// requesting item superseded, nothing when the target was disarmed meanwhile.
+func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded bool, err error) {
+	return t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, ItemID: r.ItemID,
+		ParkReason: "the target keeps restarting — last cause: " + r.CapCause}, now.Add(-startWindow), now)
+}
+
+// startForTarget makes one automatic start on r.TargetID through StartSession
+// when canStart allows it. The start is claimed first, atomically against the
+// daily cap and the target's arming, so a crash between the claim and the
+// start still counts; a failed start stays counted and, on the
+// MaxAttempts-th failure for the same (target, cause, item), ends in one
+// card — or, with r.FailPark, in the requesting item parked. started is false
+// when nothing was started; sid is the session a start made. err only for a
+// start that failed short of that final card or for a read that failed.
+//
+// The card writer finishes the requesting item without a lease check: a
+// caller whose own finish of that item then reports a stale lease treats it
+// as already finished.
+func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, sid int64, err error) {
+	if r.placed() && t.d.StartSessionIn == nil {
+		return false, 0, fmt.Errorf("watchman start on target %d: no placed start is wired", r.TargetID)
+	}
+	if _, busy := t.targetStarts.LoadOrStore(r.TargetID, true); busy {
+		return false, 0, nil // a start for this target is under way in this process
+	}
+	defer t.targetStarts.Delete(r.TargetID)
+	// The target's open tasks are checked against main by the relevance
+	// pass (only enqueued here: nothing runs between the claim and the
+	// launch, and nothing it finds stops the start).
+	t.oweSweep(r.TargetID)
+	if ok, err := t.canStart(ctx, r); err != nil || !ok {
+		return false, 0, err
+	}
+	now := t.d.Clock()
+	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replaces: r.Replacing},
+		MaxStartsPerDay, now.Add(-startWindow))
+	if err != nil {
+		return false, 0, err
+	}
+	switch res {
+	case db.WatchmanClaimMade:
+	case db.WatchmanClaimDisarmed: // taken back since canStart: nothing starts, no card
+		return false, 0, nil
+	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
+		_, err := t.parkCap(ctx, r, now)
+		return false, 0, err
+	default: // an outcome this path does not know never launches
+		return false, 0, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
+	}
+	if r.placed() {
+		sid, err = t.d.StartSessionIn(ctx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent, FolderID: r.FolderID})
+	} else {
+		sid, err = t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)
+	}
+	// The session and the outcome are written together (one statement each
+	// way): a claim is linked only with its outcome, so a crash in between
+	// leaves an unlinked claim, read as "may have started", never a linked
+	// one read as a success.
+	if err != nil {
+		if ferr := t.d.DB.FailWatchmanStart(id, sid); ferr != nil {
+			log.Printf("watchman start on target %d: %v", r.TargetID, ferr)
+		}
+		return false, 0, t.startFailed(ctx, r, id, err)
+	}
+	if err := t.d.DB.MarkWatchmanStartOK(id, sid); err != nil {
+		return true, sid, fmt.Errorf("watchman start on target %d made, marking it: %w", r.TargetID, err)
+	}
+	return true, sid, nil
+}
+
+// startFailed settles a failed start id: an error for the caller while tries
+// remain, the final card (or the item's park) on the MaxAttempts-th.
+func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr error) error {
+	now := t.d.Clock()
+	failed, _, _, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, now.Add(-startWindow))
+	if err != nil {
+		return fmt.Errorf("watchman start on target %d failed (%v): %w", r.TargetID, startErr, err)
+	}
+	if failed < MaxAttempts {
+		return fmt.Errorf("watchman start on target %d failed (try %d of %d): %w", r.TargetID, failed, MaxAttempts, startErr)
+	}
+	_, err = t.giveUp(ctx, r, id, watchman.Clip(startErr.Error(), errorTextLimit), now)
+	return err
+}
+
+// unconfirmedStart is the reason of a request settled from claims alone: the
+// daemon may have died after StartSession succeeded and before the claim was
+// marked, so a claim without ok does not prove no session started.
+const unconfirmedStart = "a session may have started; Watchman could not confirm it"
+
+// giveUp ends a request whose starts are spent: with r.FailPark and an item,
+// the item parked; else the start-failure card on the failing start lastID.
+// Idempotent: the card has one row per start, a done item is left alone. A
+// target taken back since the caller's arming read gets nothing written.
+func (t *Twin) giveUp(ctx context.Context, r StartReq, lastID int64, text string, now time.Time) (carded bool, err error) {
+	if r.FailPark != "" && r.ItemID != 0 {
+		reason := r.FailPark + " (the session did not start: " + text + ")"
+		if text == unconfirmedStart {
+			reason = r.FailPark + " (" + text + ")"
+		}
+		parked, err := t.d.DB.ParkWatchmanItemOpen(ctx, r.ItemID, r.TargetID, reason, now)
+		return parked, err
+	}
+	return t.d.DB.ParkWatchmanStartCard(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RefID: lastID,
+		Category: db.WatchmanCardStartFailed, ParkReason: startFailedPrefix + text, ItemID: r.ItemID}, now)
+}

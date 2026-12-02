@@ -97,6 +97,16 @@ func limitReason(l watchman.HardLimit) string {
 	return string(l)
 }
 
+// askLimitReason is limitReason for an ask: the ask-text table no longer
+// parks a merge (Watchman merges the PR itself), so main_ref there is a push
+// or rebase only.
+func askLimitReason(l watchman.HardLimit) string {
+	if l == watchman.LimitMainRef {
+		return "a push or rebase onto main"
+	}
+	return limitReason(l)
+}
+
 // handle decides one leased item. Its context ends with the lease: an
 // attempt that runs past it writes nothing (the item was retaken).
 func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
@@ -292,7 +302,7 @@ func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
 func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item) bool {
 	text, situation := j.checkText(p), j.situation(p)
 	if l, ok := watchman.AskParkedBy(text); ok {
-		j.park(ctx, limitReason(l))
+		j.park(ctx, askLimitReason(l))
 		return false
 	}
 	if j.labelParks(ctx, watchman.Redact(text)) {
@@ -307,7 +317,7 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item) bool
 	}
 	j.dec = &dec
 	if l, ok := watchman.AskParkedBy(text + "\n" + dec.Choice); ok {
-		j.park(ctx, limitReason(l))
+		j.park(ctx, askLimitReason(l))
 		return false
 	}
 	// The label after the model sees the whole situation, options included,
@@ -445,6 +455,10 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		t.setStartError(it.ID, pendingStart, startTakenBack)
 		return
 	}
+	// An armed target's open tasks are checked against main by the
+	// relevance pass (only enqueued, before the claim: nothing runs between
+	// the claim and the launch; none when only the session is armed).
+	t.oweSweep(it.TargetID)
 	beforeStartClaim()
 	tries, claimed, err := t.d.DB.ClaimWatchmanItemStep(it.ID, pendingStart, startingMark)
 	if err != nil {
@@ -460,7 +474,7 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		return
 	}
 	brief := handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary)
-	err = t.d.StartSession(ctx, it.WorkbenchID, it.TargetID, brief)
+	_, err = t.d.StartSession(ctx, it.WorkbenchID, it.TargetID, brief)
 	switch {
 	case err == nil:
 		t.setStartError(it.ID, startingMark, "")

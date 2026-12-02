@@ -45,7 +45,10 @@ func TierForSource(source string) Tier {
 		// watchman.label: up to 20 past owner decisions to one of eight fixed
 		// categories each, a JSON array Go validates (the twin watchman.decide
 		// stays strong)
-		"watchman.label":
+		"watchman.label",
+		// watchman.relevance: one open task, main's log over its paths and a
+		// fixed JSON verdict Go validates against that log
+		"watchman.relevance":
 		return TierLight
 	default:
 		// Strong by absence, among others: coach.propose (the agent coach's
