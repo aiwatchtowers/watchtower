@@ -10,8 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/prompts"
@@ -24,10 +28,16 @@ import (
 // when main touched the task's files — and closes it only with commit
 // evidence, as one compare-and-set transaction (the owner and the agent
 // always win), never fighting a later write.
+//
+// The work runs only in RelevancePass, on its own goroutine (the daemon's
+// relevance tick), one pass at a time. The start path, the handover start,
+// the merge step and its "still wanted" gate only enqueue (oweSweep,
+// oweLeaves): no fetch, no model call and no lock of theirs is held while a
+// check runs.
 
-// RelevancePerPass is how many leaves one sweep or leaf-start pass checks
-// (git log, and the model when the log is not empty); the rest go on the
-// next pass.
+// RelevancePerPass is how many checks (git log, and the model when the log
+// is not empty) one RelevancePass makes in all; what is left stays owed for
+// the next pass.
 const RelevancePerPass = 10
 
 const (
@@ -36,7 +46,72 @@ const (
 	relevanceTextMax  = 2000 // runes of a title or an intent sent
 	relevanceSiblings = 30   // done sibling titles sent
 	relevancePlanSize = 1 << 20
+	// relevanceBackoff is how long a checkout whose fetch (or default
+	// branch read) failed is left alone.
+	relevanceBackoff = 5 * time.Minute
+	// shownHash is how many hex digits of a commit id the comment and the
+	// session line show (the verdict row keeps the full id).
+	shownHash = 12
 )
+
+// relevanceState is the relevance pass's memory: the owed sweeps (a target
+// whose armed root is swept on the next pass) and the owed merge-gate checks
+// (a leaf a merge waits for, judged in the checkout the merge reads main
+// in), the checkouts backed off after a failed fetch, and whether the owed
+// sweeps were re-derived after a start of the process.
+//
+// It is in memory: a sweep is idempotent (a leaf already judged at main's
+// head is skipped without a call) and the first pass of a process enqueues
+// every armed target, so whatever a restart lost is swept again; an owed
+// merge-gate check is asked for again by the merge item's next pass, which
+// finds the verdict still missing. The leaf starts are read from the status
+// history through a persisted cursor.
+type relevanceState struct {
+	pass    sync.Mutex // one pass at a time
+	mu      sync.Mutex
+	seeded  bool
+	roots   map[int64]bool
+	leaves  map[int64]mainPlace // leaf → the checkout and default branch the merge gate reads
+	backoff map[string]time.Time
+}
+
+// oweSweep asks the next relevance pass to sweep the armed target covering
+// targetID, and wakes it. No read, no fetch, no call.
+func (t *Twin) oweSweep(targetID int64) {
+	if t.d.Relevance == nil || targetID == 0 {
+		return
+	}
+	t.rel.mu.Lock()
+	if t.rel.roots == nil {
+		t.rel.roots = map[int64]bool{}
+	}
+	t.rel.roots[targetID] = true
+	t.rel.mu.Unlock()
+	t.wakeRelevance()
+}
+
+// oweLeaves asks the next relevance pass for a verdict on leaves at main's
+// head in dir (the merge gate's checkout), and wakes it.
+func (t *Twin) oweLeaves(leaves []int64, dir, def string) {
+	if t.d.Relevance == nil || len(leaves) == 0 {
+		return
+	}
+	t.rel.mu.Lock()
+	if t.rel.leaves == nil {
+		t.rel.leaves = map[int64]mainPlace{}
+	}
+	for _, l := range leaves {
+		t.rel.leaves[l] = mainPlace{dir: dir, def: def}
+	}
+	t.rel.mu.Unlock()
+	t.wakeRelevance()
+}
+
+func (t *Twin) wakeRelevance() {
+	if t.d.WakeRelevance != nil {
+		t.d.WakeRelevance()
+	}
+}
 
 // relevanceLine is the line a live session gets when Watchman closed the
 // leaf it just started.
@@ -44,8 +119,17 @@ func relevanceLine(leafID int64, verdict, reason, commits string) string {
 	return fmt.Sprintf("Watchman: task #%d is %s: %s (%s). It is closed; take the next one.", leafID, verdictWords(verdict), reason, commits)
 }
 
-// joinCommits is the commits as the comment, the line and the row carry them.
-func joinCommits(c []string) string { return strings.Join(c, " ") }
+// shownCommits is the commits as the comment and the line show them.
+func shownCommits(c []string) string {
+	out := make([]string, len(c))
+	for i, h := range c {
+		if len(h) > shownHash {
+			h = h[:shownHash]
+		}
+		out[i] = h
+	}
+	return strings.Join(out, " ")
+}
 
 func verdictWords(verdict string) string {
 	if verdict == watchman.RelevanceDoneAlready {
@@ -54,37 +138,108 @@ func verdictWords(verdict string) string {
 	return "obsolete"
 }
 
-// mainPlace is a checkout with origin/<def> freshly fetched at head.
+// mainPlace is a checkout with origin/<def> at head.
 type mainPlace struct {
 	dir, def, head string
 }
 
-// placeCache keeps one fetch per checkout per pass; a failed fetch is kept
-// too, so the pass skips every leaf of that checkout.
-type placeCache map[string]placeResult
+// pass is one relevance pass's working set: a fetch per checkout (a failure
+// kept too) and the checks left.
+type pass struct {
+	places map[string]placeResult
+	budget int
+}
 
 type placeResult struct {
 	p   mainPlace
 	err error
 }
 
+var errBackedOff = errors.New("the checkout is backed off after a failed fetch")
+
+// RelevancePass runs the owed relevance work, at most RelevancePerPass checks
+// in all: the merge gate's owed leaves first (a merge waits for them), then
+// the leaf starts since each workbench's cursor, then the owed sweeps. What
+// the budget does not reach stays owed. The first pass of a process owes a
+// sweep of every armed target. Nothing runs without a Relevance call.
+func (t *Twin) RelevancePass(ctx context.Context) {
+	if t.d.Relevance == nil || ctx.Err() != nil {
+		return
+	}
+	t.rel.pass.Lock()
+	defer t.rel.pass.Unlock()
+	t.seedSweeps()
+	ps := &pass{places: map[string]placeResult{}, budget: RelevancePerPass}
+	t.checkOwedLeaves(ctx, ps)
+	t.checkLeafStarts(ctx, ps)
+	t.sweepOwed(ctx, ps)
+}
+
+// seedSweeps owes a sweep of every armed target once per process.
+func (t *Twin) seedSweeps() {
+	t.rel.mu.Lock()
+	seeded := t.rel.seeded
+	t.rel.mu.Unlock()
+	if seeded {
+		return
+	}
+	ids, err := t.d.DB.WatchmanArmedTargetIDs()
+	if err != nil {
+		log.Printf("watchman relevance: %v", err)
+		return
+	}
+	t.rel.mu.Lock()
+	defer t.rel.mu.Unlock()
+	if t.rel.roots == nil {
+		t.rel.roots = map[int64]bool{}
+	}
+	for _, id := range ids {
+		t.rel.roots[id] = true
+	}
+	t.rel.seeded = true
+}
+
 // leafPlace fetches the default branch in leaf's checkout (its folder, else
-// the workbench's home folder) and reads origin/<def>'s head.
-func (t *Twin) leafPlace(ctx context.Context, cache placeCache, leaf *db.Target) (mainPlace, error) {
+// the workbench's home folder) and reads origin/<def>'s head; a checkout
+// whose fetch failed is backed off for relevanceBackoff.
+func (t *Twin) leafPlace(ctx context.Context, ps *pass, leaf *db.Target) (mainPlace, error) {
 	dir, err := t.targetFolder(ctx, leaf.WorkbenchID.Int64, leaf)
 	if err != nil {
 		return mainPlace{}, err
 	}
-	if r, ok := cache[dir]; ok {
+	if r, ok := ps.places[dir]; ok {
 		return r.p, r.err
 	}
-	def, err := DefaultBranch(ctx, t.d.Run, dir)
 	var p mainPlace
-	if err == nil {
-		p, err = t.fetchMain(ctx, dir, def)
+	if t.backedOff(dir) {
+		err = errBackedOff
+	} else {
+		var def string
+		if def, err = DefaultBranch(ctx, t.d.Run, dir); err == nil {
+			p, err = t.fetchMain(ctx, dir, def)
+		}
+		if err != nil {
+			t.backOff(dir)
+		}
 	}
-	cache[dir] = placeResult{p, err}
+	ps.places[dir] = placeResult{p, err}
 	return p, err
+}
+
+func (t *Twin) backedOff(dir string) bool {
+	t.rel.mu.Lock()
+	defer t.rel.mu.Unlock()
+	until, ok := t.rel.backoff[dir]
+	return ok && t.d.Clock().Before(until)
+}
+
+func (t *Twin) backOff(dir string) {
+	t.rel.mu.Lock()
+	defer t.rel.mu.Unlock()
+	if t.rel.backoff == nil {
+		t.rel.backoff = map[string]time.Time{}
+	}
+	t.rel.backoff[dir] = t.d.Clock().Add(relevanceBackoff)
 }
 
 // fetchMain fetches origin/<def> in dir (unattended, TwinDeps.Fetch) and
@@ -93,6 +248,11 @@ func (t *Twin) fetchMain(ctx context.Context, dir, def string) (mainPlace, error
 	if err := t.d.Fetch(ctx, dir, def); err != nil {
 		return mainPlace{}, fmt.Errorf("fetching %s: %w", def, err)
 	}
+	return t.localMain(ctx, dir, def)
+}
+
+// localMain reads origin/<def>'s head in dir as it is, without a fetch.
+func (t *Twin) localMain(ctx context.Context, dir, def string) (mainPlace, error) {
 	out, err := t.d.Run(ctx, dir, "git", "rev-parse", "--verify", "refs/remotes/origin/"+def+"^{commit}")
 	if err != nil {
 		return mainPlace{}, fmt.Errorf("reading origin/%s: %w", def, err)
@@ -105,9 +265,9 @@ func (t *Twin) fetchMain(ctx context.Context, dir, def string) (mainPlace, error
 }
 
 // judge runs the check on one leaf at p: the plan task and its paths, main's
-// log since the leaf was created, and — only when that log is not empty —
-// the model. A verdict that rests on no commit of the log is current. An
-// error (git or the model) means no verdict: the leaf stays as it is.
+// log at p.head since the leaf was created, and — only when that log is not
+// empty — the model. A verdict that rests on no commit of the log is
+// current. An error (git or the model) means no verdict.
 func (t *Twin) judge(ctx context.Context, p mainPlace, leaf *db.Target) (watchman.RelevanceVerdict, error) {
 	current := watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}
 	var planTask string
@@ -151,8 +311,10 @@ func (t *Twin) judge(ctx context.Context, p mainPlace, leaf *db.Target) (watchma
 }
 
 // evidenced is v when it is done_already or obsolete with a reason and
-// commits that are all in the log (each normalised to the log's hash), else
-// current: Go never closes a task without a commit to point at.
+// commits that each name exactly one commit of the log (its full id, or an
+// abbreviation of at least 7 hex digits no other logged commit shares),
+// normalised to the full ids; else current: Go never closes a task without
+// a commit to point at.
 func evidenced(v watchman.RelevanceVerdict, hashes []string) watchman.RelevanceVerdict {
 	current := watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent, Reason: v.Reason}
 	if v.Verdict != watchman.RelevanceDoneAlready && v.Verdict != watchman.RelevanceObsolete {
@@ -179,29 +341,37 @@ func evidenced(v watchman.RelevanceVerdict, hashes []string) watchman.RelevanceV
 
 var hexRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
-// inLog finds the log hash c names (either one a prefix of the other, at
-// least 7 hex digits).
+// inLog is the logged full id c names: c itself, or the one id c is the
+// prefix of (none when two share it).
 func inLog(c string, hashes []string) (string, bool) {
 	if !hexRe.MatchString(c) {
 		return "", false
 	}
+	found := ""
 	for _, h := range hashes {
-		if strings.HasPrefix(c, h) || strings.HasPrefix(h, c) {
+		if h == c {
 			return h, true
 		}
+		if strings.HasPrefix(h, c) {
+			if found != "" && found != h {
+				return "", false // ambiguous
+			}
+			found = h
+		}
 	}
-	return "", false
+	return found, found != ""
 }
 
-// mainLog is `git log` of origin/<def> since the leaf was created, over the
-// task's paths (none: the whole log), at most relevanceLogLines lines, and
-// the hashes it lists.
+// mainLog is `git log` at p.head (the fetched commit the verdict is stored
+// against) since the leaf was created, over the task's paths (none: the
+// whole log), at most relevanceLogLines lines with full commit ids, and the
+// ids it lists.
 func (t *Twin) mainLog(ctx context.Context, p mainPlace, since string, paths []string) (string, []string, error) {
-	args := []string{"log", "--no-color", "--format=%h %s", "-n", fmt.Sprint(relevanceLogLines)}
+	args := []string{"log", "--no-color", "--format=%H %s", "-n", fmt.Sprint(relevanceLogLines)}
 	if s := strings.TrimSpace(since); s != "" {
 		args = append(args, "--since="+s)
 	}
-	args = append(args, "refs/remotes/origin/"+p.def)
+	args = append(args, p.head)
 	if len(paths) > 0 {
 		args = append(args, "--")
 		args = append(args, paths...)
@@ -223,24 +393,32 @@ func (t *Twin) mainLog(ctx context.Context, p mainPlace, since string, paths []s
 	return strings.Join(lines, "\n"), hashes, nil
 }
 
-// readPlan reads the plan file path inside dir (a relative path that stays
-// in the checkout, at most relevancePlanSize bytes).
+// readPlan reads the plan file path inside dir: opened through os.OpenInRoot
+// (no "..", absolute path or symlink leaves the checkout), a regular file
+// only, at most relevancePlanSize bytes.
 func readPlan(dir, path string) (string, error) {
-	if filepath.IsAbs(path) {
-		return "", errors.New("the plan path is absolute")
-	}
-	full := filepath.Join(dir, filepath.FromSlash(path))
-	rel, err := filepath.Rel(dir, full)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", errors.New("the plan path leaves the checkout")
-	}
-	f, err := os.Open(full) // #nosec G304 -- a relative path kept inside the workbench checkout
+	f, err := os.OpenInRoot(dir, filepath.FromSlash(path))
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.New("the plan is not a regular file")
+	}
 	b, err := io.ReadAll(io.LimitReader(f, relevancePlanSize))
 	return string(b), err
+}
+
+// putVerdict stores a verdict that closes nothing; a recorded close is never
+// overwritten (db.PutWatchmanRelevanceVerdict).
+func (t *Twin) putVerdict(leaf int64, head string, v watchman.RelevanceVerdict) error {
+	_, err := t.d.DB.PutWatchmanRelevanceVerdict(db.WatchmanRelevance{TargetID: leaf, MainHead: head,
+		Verdict: v.Verdict, Reason: watchman.Clip(v.Reason, errorTextLimit), Commits: strings.Join(v.Commits, " "), CheckedAt: t.d.Clock()})
+	return err
 }
 
 // settle acts on a verdict for leaf, read at status want (and, when not 0,
@@ -248,20 +426,18 @@ func readPlan(dir, path string) (string, error) {
 // already or obsolete closes the leaf (CloseWatchmanLeafForRelevance, one
 // transaction). closed reports a close.
 func (t *Twin) settle(ctx context.Context, leaf *db.Target, want string, wantHist int64, p mainPlace, v watchman.RelevanceVerdict) (closed bool, err error) {
-	now := t.d.Clock()
 	if v.Verdict != watchman.RelevanceDoneAlready && v.Verdict != watchman.RelevanceObsolete {
-		return false, t.d.DB.PutWatchmanRelevance(db.WatchmanRelevance{TargetID: int64(leaf.ID), MainHead: p.head,
-			Verdict: watchman.RelevanceCurrent, Reason: watchman.Clip(v.Reason, errorTextLimit), CheckedAt: now})
+		return false, t.putVerdict(int64(leaf.ID), p.head, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent, Reason: v.Reason})
 	}
 	status, choice := "done", "done"
 	if v.Verdict == watchman.RelevanceObsolete {
 		status, choice = "dismissed", "obsolete"
 	}
-	commits := joinCommits(v.Commits)
+	shown := shownCommits(v.Commits)
 	return t.d.DB.CloseWatchmanLeafForRelevance(ctx, db.WatchmanRelevanceClose{
 		WorkbenchID: leaf.WorkbenchID.Int64, LeafID: int64(leaf.ID), WantStatus: want, WantHistoryID: wantHist,
-		NewStatus: status, Choice: choice, Verdict: v.Verdict, MainHead: p.head, Reason: v.Reason, Commits: commits,
-		Title: leaf.Text, Comment: "Watchman: " + v.Reason + " (" + commits + ")", At: now,
+		NewStatus: status, Choice: choice, Verdict: v.Verdict, MainHead: p.head, Reason: v.Reason, Commits: strings.Join(v.Commits, " "),
+		Title: leaf.Text, Comment: "Watchman: " + v.Reason + " (" + shown + ")", Rationale: v.Reason + " (" + shown + ")", At: t.d.Clock(),
 	})
 }
 
@@ -308,90 +484,117 @@ func (t *Twin) keepOverridden(leaf, item int64) {
 	}
 }
 
-// SweepRelevance checks the open leaves (todo, no open ask) of the armed
-// target covering targetID — the nearest armed one of it and its ancestors —
-// at most RelevancePerPass per call, each leaf only once per head of main.
-// First every close moved since is marked overridden. A failed fetch skips
-// the leaves of that checkout; a failed check leaves its leaf as it is.
-// Nothing happens for a target no armed target covers (WATCHMAN-04) or
-// without a Relevance call. It never fails its caller: a start goes on.
-func (t *Twin) SweepRelevance(ctx context.Context, targetID int64) {
-	if t.d.Relevance == nil || targetID == 0 || ctx.Err() != nil {
-		return
+// sweepOwed sweeps the owed targets' armed roots, each root once per pass.
+// A root whose sweep the budget cut short, or whose checkout is backed off,
+// stays owed.
+func (t *Twin) sweepOwed(ctx context.Context, ps *pass) {
+	t.rel.mu.Lock()
+	var owed []int64
+	for id := range t.rel.roots {
+		owed = append(owed, id)
 	}
-	root, err := t.d.DB.WatchmanArmedAncestor(targetID)
-	if err != nil {
-		log.Printf("watchman relevance: %v", err)
-		return
+	t.rel.mu.Unlock()
+	slices.Sort(owed)
+	done := map[int64]bool{}
+	for _, id := range owed {
+		if ctx.Err() != nil {
+			return
+		}
+		root, err := t.d.DB.WatchmanArmedAncestor(id)
+		if err != nil {
+			log.Printf("watchman relevance: %v", err)
+			continue
+		}
+		complete := true // no armed root: nothing to sweep
+		if root != 0 {
+			var seen bool
+			if complete, seen = done[root]; !seen {
+				complete = t.sweepRoot(ctx, ps, root)
+				done[root] = complete
+			}
+		}
+		if complete {
+			t.rel.mu.Lock()
+			delete(t.rel.roots, id)
+			t.rel.mu.Unlock()
+		}
 	}
-	if root == 0 {
-		return
-	}
+}
+
+// sweepRoot checks the open leaves (todo, no open ask) of armed root, each
+// leaf only once per head of main, after marking every close moved since
+// overridden. A failed check leaves its leaf as it is. complete is false
+// when a leaf is left for later (the budget, a backed-off checkout, a read
+// that failed).
+func (t *Twin) sweepRoot(ctx context.Context, ps *pass, root int64) (complete bool) {
 	t.settleOverrides(root)
 	leaves, err := t.d.DB.WatchmanOpenLeaves(root)
 	if err != nil {
 		log.Printf("watchman relevance: %v", err)
-		return
+		return false
 	}
-	cache := placeCache{}
-	checked := 0
+	complete = true
 	for i := range leaves {
-		if checked >= RelevancePerPass || ctx.Err() != nil {
-			return
+		if ctx.Err() != nil {
+			return false
 		}
 		leaf := &leaves[i]
 		rel, err := t.d.DB.WatchmanRelevanceFor(int64(leaf.ID))
 		if err != nil {
 			log.Printf("watchman relevance: %v", err)
+			complete = false
 			continue
 		}
 		if rel != nil && rel.OwnerKept {
 			continue
 		}
-		hist, err := t.d.DB.LatestTargetStatusHistoryID(int64(leaf.ID))
-		if err != nil {
-			log.Printf("watchman relevance: %v", err)
-			continue
-		}
-		p, err := t.leafPlace(ctx, cache, leaf)
+		p, err := t.leafPlace(ctx, ps, leaf)
 		if err != nil {
 			log.Printf("watchman relevance: target %d: %v", leaf.ID, err)
+			complete = false
 			continue
 		}
 		if rel != nil && rel.MainHead == p.head {
 			continue
 		}
-		checked++
+		if ps.budget <= 0 {
+			return false
+		}
+		hist, err := t.d.DB.LatestTargetStatusHistoryID(int64(leaf.ID))
+		if err != nil {
+			log.Printf("watchman relevance: %v", err)
+			complete = false
+			continue
+		}
+		ps.budget--
 		v, err := t.judge(ctx, p, leaf)
 		if err != nil {
 			log.Printf("watchman relevance: target %d: %v", leaf.ID, err)
-			continue
+			continue // the leaf stays open; judged again when main moves or the target is swept again
 		}
 		if _, err := t.settle(ctx, leaf, "todo", hist, p, v); err != nil {
 			log.Printf("watchman relevance: target %d: %v", leaf.ID, err)
+			complete = false
 		}
 	}
+	return complete
 }
 
-// CheckLeafStarts checks each leaf of an armed target that moved to
-// in_progress since the workbench's cursor (a workbench without one starts
-// at its first arming, so a leaf started while the daemon was down is still
-// checked), at most RelevancePerPass per call. A done already or obsolete
-// leaf is closed only if it is still in progress on the same history row
-// (the agent's later move wins), and the sessions on the target get
-// relevanceLine. A failed fetch keeps the cursor (tried next pass); a failed
-// check moves it on (the leaf stays as it is).
-func (t *Twin) CheckLeafStarts(ctx context.Context) {
-	if t.d.Relevance == nil || ctx.Err() != nil {
-		return
-	}
+// checkLeafStarts checks each leaf moved to in_progress since the
+// workbench's cursor while an arming covering it stood (a workbench without
+// a cursor starts at its first standing arming, so a leaf started while the
+// daemon was down is still checked). The cursor moves past a start once it
+// is settled: checked, found moved on, or skipped because its checkout's
+// fetch failed (backed off; the leaf stays as it is and the merge gate still
+// checks it) or the call failed (fails open). A read or a write that failed
+// stops the workbench's cursor there, tried again next pass; so does the
+// budget running out.
+func (t *Twin) checkLeafStarts(ctx context.Context, ps *pass) {
 	wbs, err := t.d.DB.WatchmanArmedTargetWorkbenches()
 	if err != nil {
 		log.Printf("watchman relevance: %v", err)
 		return
 	}
-	cache := placeCache{}
-	checked := 0
 	for _, wb := range wbs {
 		cursor, err := t.d.DB.WatchmanLeafStartCursor(wb.WorkbenchID)
 		if err != nil {
@@ -405,8 +608,7 @@ func (t *Twin) CheckLeafStarts(ctx context.Context) {
 			log.Printf("watchman relevance: %v", err)
 			continue
 		}
-		cursor = max(cursor, base)
-		starts, err := t.d.DB.WatchmanLeafStarts(cursor)
+		starts, err := t.d.DB.WatchmanCoveredLeafStarts(max(cursor, base))
 		if err != nil {
 			log.Printf("watchman relevance: %v", err)
 			continue
@@ -415,14 +617,10 @@ func (t *Twin) CheckLeafStarts(ctx context.Context) {
 			if s.WorkbenchID != wb.WorkbenchID {
 				continue
 			}
-			if checked >= RelevancePerPass || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			done, used := t.checkStart(ctx, cache, s)
-			if used {
-				checked++
-			}
-			if !done {
+			if !t.checkStart(ctx, ps, s) {
 				break // tried again next pass, from this start
 			}
 			if err := t.d.DB.SetWatchmanLeafStartCursor(wb.WorkbenchID, s.HistoryID); err != nil {
@@ -433,91 +631,163 @@ func (t *Twin) CheckLeafStarts(ctx context.Context) {
 	}
 }
 
-// checkStart checks one leaf start. done is false when the start must be
-// tried again (a read or the fetch failed); used when it ran a check.
-func (t *Twin) checkStart(ctx context.Context, cache placeCache, s db.LeafStart) (done, used bool) {
+// checkStart checks one leaf start; false when it must be tried again (a
+// read or a write failed, or no check is left in this pass).
+func (t *Twin) checkStart(ctx context.Context, ps *pass, s db.LeafStart) (settled bool) {
 	leaf, err := t.d.DB.GetTargetByID(int(s.LeafID))
 	if err != nil {
 		log.Printf("watchman relevance: target %d: %v", s.LeafID, err)
-		return false, false
+		return false
 	}
 	hist, err := t.d.DB.LatestTargetStatusHistoryID(s.LeafID)
 	if err != nil {
 		log.Printf("watchman relevance: %v", err)
-		return false, false
+		return false
 	}
 	if leaf.Status != "in_progress" || hist != s.HistoryID {
-		return true, false // moved on since: nothing to check
+		return true // moved on since: nothing to check
 	}
 	rel, err := t.d.DB.WatchmanRelevanceFor(s.LeafID)
 	if err != nil {
 		log.Printf("watchman relevance: %v", err)
-		return false, false
+		return false
 	}
 	if rel != nil && rel.ClosedStatus != "" && !rel.OwnerKept {
 		// The agent started a leaf Watchman closed: its move wins.
 		if err := t.overriddenLeaf(s.LeafID); err != nil {
 			log.Printf("watchman relevance: %v", err)
-			return false, false
+			return false
 		}
-		return true, false
+		return true
 	}
 	if rel != nil && rel.OwnerKept {
-		return true, false
+		return true
 	}
-	p, err := t.leafPlace(ctx, cache, leaf)
+	p, err := t.leafPlace(ctx, ps, leaf)
 	if err != nil {
+		// Skipped: the checkout is backed off; the leaf stays as it is.
 		log.Printf("watchman relevance: target %d: %v", s.LeafID, err)
-		return false, false
+		return true
 	}
 	if rel != nil && rel.MainHead == p.head {
-		return true, false // already checked against this head of main
+		return true // already checked against this head of main
 	}
+	if ps.budget <= 0 {
+		return false
+	}
+	ps.budget--
 	v, err := t.judge(ctx, p, leaf)
 	if err != nil {
 		log.Printf("watchman relevance: target %d: %v", s.LeafID, err)
-		return true, true
+		return true // fails open: the leaf stays as it is
 	}
 	closed, err := t.settle(ctx, leaf, "in_progress", s.HistoryID, p, v)
 	if err != nil {
 		log.Printf("watchman relevance: target %d: %v", s.LeafID, err)
-		return true, true
+		return false
 	}
 	if closed {
-		t.tellSessions(ctx, leaf, s.ArmedTargetID, relevanceLine(s.LeafID, v.Verdict, v.Reason, joinCommits(v.Commits)))
+		t.tellSession(ctx, leaf, s.ArmedTargetID, relevanceLine(s.LeafID, v.Verdict, v.Reason, shownCommits(v.Commits)))
 	}
-	return true, true
+	return true
 }
 
-// tellSessions types line into the armed sessions bound to leaf or one of
-// its ancestors up to the armed target (the live one takes it; a session
-// that is gone gets nothing).
-func (t *Twin) tellSessions(ctx context.Context, leaf *db.Target, armed int64, line string) {
+// checkOwedLeaves judges the leaves the merge gate waits for, in the
+// checkout it reads main in: fetched, or as it is when the fetch fails (the
+// gate compares against that same local ref). A failed call stores current
+// (fails open toward the merge). A leaf whose checkout has no origin/<def>
+// at all stays owed; the gate stops waiting after relevanceWaitMax.
+func (t *Twin) checkOwedLeaves(ctx context.Context, ps *pass) {
+	t.rel.mu.Lock()
+	owed := make(map[int64]mainPlace, len(t.rel.leaves))
+	for id, p := range t.rel.leaves {
+		owed[id] = p
+	}
+	t.rel.mu.Unlock()
+	ids := make([]int64, 0, len(owed))
+	for id := range owed {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if ctx.Err() != nil || ps.budget <= 0 {
+			return
+		}
+		where := owed[id]
+		p, err := t.mergeGatePlace(ctx, ps, where.dir, where.def)
+		if err != nil {
+			log.Printf("watchman relevance: target %d: %v", id, err)
+			continue
+		}
+		leaf, err := t.d.DB.GetTargetByID(int(id))
+		if err != nil {
+			log.Printf("watchman relevance: target %d: %v", id, err)
+			continue
+		}
+		ps.budget--
+		v, err := t.judge(ctx, p, leaf)
+		if err != nil {
+			log.Printf("watchman relevance: target %d: %v (stored current: the merge goes on)", id, err)
+			v = watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent, Reason: "the check failed"}
+		}
+		if err := t.putVerdict(id, p.head, v); err != nil {
+			log.Printf("watchman relevance: %v", err)
+			continue
+		}
+		t.rel.mu.Lock()
+		if cur, ok := t.rel.leaves[id]; ok && cur == where {
+			delete(t.rel.leaves, id)
+		}
+		t.rel.mu.Unlock()
+	}
+}
+
+// mergeGatePlace is main in the merge gate's checkout: fetched once per pass
+// (unless backed off), else the local origin/<def> as it is.
+func (t *Twin) mergeGatePlace(ctx context.Context, ps *pass, dir, def string) (mainPlace, error) {
+	key := "gate\x00" + dir + "\x00" + def
+	if r, ok := ps.places[key]; ok {
+		return r.p, r.err
+	}
+	var p mainPlace
+	var err error
+	if !t.backedOff(dir) {
+		if p, err = t.fetchMain(ctx, dir, def); err != nil {
+			t.backOff(dir)
+		}
+	}
+	if t.backedOff(dir) {
+		p, err = t.localMain(ctx, dir, def)
+	}
+	ps.places[key] = placeResult{p, err}
+	return p, err
+}
+
+// tellSession types line into the live armed session bound to leaf; with
+// none, into the one bound to its nearest ancestor up to the armed target
+// (a session working the group). One session at most gets it.
+func (t *Twin) tellSession(ctx context.Context, leaf *db.Target, armed int64, line string) {
 	if t.d.Answerer == nil {
 		return
-	}
-	on := map[int64]bool{}
-	tg := leaf
-	for depth := 0; tg != nil && depth < maxUmbrellaDepth; depth++ {
-		on[int64(tg.ID)] = true
-		if int64(tg.ID) == armed || !tg.ParentID.Valid {
-			break
-		}
-		next, err := t.d.DB.GetTargetByID(int(tg.ParentID.Int64))
-		if err != nil {
-			log.Printf("watchman relevance: %v", err)
-			break
-		}
-		tg = next
 	}
 	sessions, err := t.d.DB.WatchmanArmedSessions()
 	if err != nil {
 		log.Printf("watchman relevance: %v", err)
 		return
 	}
-	for _, s := range sessions {
-		if on[s.TargetID] {
-			t.d.Answerer.DeliverLine(ctx, s.SessionID, line)
+	tg := leaf
+	for depth := 0; tg != nil && depth < maxUmbrellaDepth; depth++ {
+		for _, s := range sessions {
+			if s.TargetID == int64(tg.ID) && t.d.Answerer.DeliverLine(ctx, s.SessionID, line) != askanswer.DeliveryNoSession {
+				return
+			}
+		}
+		if int64(tg.ID) == armed || !tg.ParentID.Valid {
+			return
+		}
+		if tg, err = t.d.DB.GetTargetByID(int(tg.ParentID.Int64)); err != nil {
+			log.Printf("watchman relevance: %v", err)
+			return
 		}
 	}
 }

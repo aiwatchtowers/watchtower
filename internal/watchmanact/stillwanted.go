@@ -11,7 +11,10 @@ import (
 )
 
 // The merge step's "task still wanted" (spec 2026-12-01-watchman-autofinish
-// §1 step 3, §3 "Before merge") and the sweep after a merge into main.
+// §1 step 3, §3 "Before merge") and the sweep after a merge into main. The
+// gate makes no fetch and no model call: it reads the verdicts the relevance
+// pass stored and, for a leaf with none at main's current head, enqueues it
+// and puts the merge back.
 
 // Park reasons of the "still wanted" check (exact copy).
 const (
@@ -19,90 +22,105 @@ const (
 	reasonObsoletePrefix = "the task looks obsolete: "
 )
 
-// stillWanted is the "task still wanted" check before a round's merge: a
-// leaf the session worked that the owner dismissed or put back to todo
-// since the round was made parks; so does a leaf the relevance check finds
-// obsolete on main. A done_already verdict passes (the merge closes it), and
-// so does a failed fetch or call (fails open toward the work). A target
-// item (an umbrella's final merge) has no task of its own: it passes. The
-// error is a board read that failed.
-func (t *Twin) stillWanted(ctx context.Context, it db.WatchmanItem, p mergePlace) (string, error) {
+const (
+	// relevanceDefer is how long a merge waits for the relevance pass to
+	// judge its task (no attempt spent).
+	relevanceDefer = time.Minute
+	// relevanceWaitMax bounds that wait: past it, from the item's creation,
+	// a task still without a verdict no longer holds the merge (fails open
+	// toward the work).
+	relevanceWaitMax = 30 * time.Minute
+)
+
+// ownerChanged reports whether the owner dismissed, or put back to todo, a
+// leaf the round's session worked since the round was made. False for an
+// item with no round (an umbrella's final merge has no task of its own).
+func (t *Twin) ownerChanged(ctx context.Context, it db.WatchmanItem, p mergePlace) (bool, error) {
 	if it.RefKind != "round" || it.SessionID == 0 {
-		return "", nil
+		return false, nil
 	}
 	r, err := t.d.DB.ReviewRoundByID(it.RefID)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	if r == nil {
-		return "", fmt.Errorf("review round %d is gone", it.RefID)
+		return false, fmt.Errorf("review round %d is gone", it.RefID)
 	}
 	since, err := time.Parse(time.RFC3339, r.CreatedAt)
 	if err != nil {
-		return "", fmt.Errorf("parsing the created_at %q of review round %d: %w", r.CreatedAt, r.ID, err)
+		return false, fmt.Errorf("parsing the created_at %q of review round %d: %w", r.CreatedAt, r.ID, err)
 	}
-	changed, err := t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
-	if err != nil {
-		return "", err
+	return t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
+}
+
+// stillWanted is the "task still wanted" check before a round's merge: a
+// leaf the session worked that the owner dismissed or put back to todo
+// since the round parks; so does a stored obsolete verdict at main's current
+// head (origin/<def> in the merge's checkout, as it is). Leaves already done
+// or dismissed are not judged; a leaf Watchman closed and the agent works
+// again is an override (kept, not judged); a leaf the owner keeps passes.
+// wait is true when a leaf has no verdict at that head yet: it is enqueued
+// for the relevance pass and the merge waits, up to relevanceWaitMax from
+// the item's creation. done_already passes (the merge closes the leaf).
+func (t *Twin) stillWanted(ctx context.Context, it db.WatchmanItem, p mergePlace, now time.Time) (park string, wait bool, err error) {
+	changed, err := t.ownerChanged(ctx, it, p)
+	if err != nil || changed {
+		if changed {
+			return reasonOwnerChanged, false, nil
+		}
+		return "", false, err
 	}
-	if changed {
-		return reasonOwnerChanged, nil
-	}
-	if t.d.Relevance == nil {
-		return "", nil
+	if it.RefKind != "round" || it.SessionID == 0 || t.d.Relevance == nil {
+		return "", false, nil
 	}
 	leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, p.branch)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	var place *mainPlace
+	head := ""
+	if mp, err := t.localMain(ctx, p.dir, p.def); err == nil {
+		head = mp.head
+	}
+	var missing []int64
 	for i := range leaves {
 		leaf := &leaves[i]
-		if i >= RelevancePerPass {
-			break
+		if leaf.Status == "done" || leaf.Status == "dismissed" {
+			continue
 		}
 		rel, err := t.d.DB.WatchmanRelevanceFor(int64(leaf.ID))
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		if rel != nil && rel.ClosedStatus != "" && !rel.OwnerKept {
+		switch {
+		case rel != nil && rel.OwnerKept:
+			continue // the owner keeps it: never obsolete for Watchman
+		case rel != nil && rel.ClosedStatus != "" && leaf.Status != rel.ClosedStatus:
 			// A leaf Watchman closed is being worked again: the agent's move
 			// wins (an override no sweep has seen yet).
 			if err := t.overriddenLeaf(int64(leaf.ID)); err != nil {
-				return "", err
+				return "", false, err
 			}
 			continue
-		}
-		if rel != nil && rel.OwnerKept {
-			continue // the owner keeps it: never obsolete for Watchman
-		}
-		if place == nil {
-			mp, err := t.fetchMain(ctx, p.dir, p.def)
-			if err != nil {
-				log.Printf("watchman relevance: item %d: %v", it.ID, err)
-				return "", nil
-			}
-			place = &mp
-		}
-		v, err := t.judge(ctx, *place, leaf)
-		if err != nil {
-			log.Printf("watchman relevance: item %d, target %d: %v", it.ID, leaf.ID, err)
-			continue
-		}
-		if err := t.d.DB.PutWatchmanRelevance(db.WatchmanRelevance{TargetID: int64(leaf.ID), MainHead: place.head,
-			Verdict: v.Verdict, Reason: v.Reason, Commits: joinCommits(v.Commits), CheckedAt: t.d.Clock()}); err != nil {
-			log.Printf("watchman relevance: %v", err)
-		}
-		if v.Verdict == watchman.RelevanceObsolete {
-			return reasonObsoletePrefix + v.Reason, nil
+		case head == "" || rel == nil || rel.MainHead != head:
+			missing = append(missing, int64(leaf.ID))
+		case rel.Verdict == watchman.RelevanceObsolete:
+			return reasonObsoletePrefix + rel.Reason, false, nil
 		}
 	}
-	return "", nil
+	if len(missing) == 0 {
+		return "", false, nil
+	}
+	if now.Sub(it.CreatedAt) >= relevanceWaitMax {
+		log.Printf("watchman relevance: item %d: %d tasks still unjudged after %v, merging", it.ID, len(missing), relevanceWaitMax)
+		return "", false, nil
+	}
+	t.oweLeaves(missing, p.dir, p.def)
+	return "", true, nil
 }
 
-// sweepAfterMerge sweeps the armed target of a merge item that landed in
-// main: its target, else its session's ticket.
-func (t *Twin) sweepAfterMerge(ctx context.Context, it db.WatchmanItem) {
+// sweepAfterMerge owes a sweep of the armed target of a merge item that
+// landed in main: its target, else its session's ticket.
+func (t *Twin) sweepAfterMerge(_ context.Context, it db.WatchmanItem) {
 	target := it.TargetID
 	if it.RefKind == "target" {
 		target = it.RefID
@@ -114,5 +132,5 @@ func (t *Twin) sweepAfterMerge(ctx context.Context, it db.WatchmanItem) {
 			return
 		}
 	}
-	t.SweepRelevance(ctx, target)
+	t.oweSweep(target)
 }

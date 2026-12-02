@@ -350,7 +350,7 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			c.unarmTarget(e)
 			c.unarm(e.twinEnv)
 			e.sweep()
-			e.twin.CheckLeafStarts(context.Background())
+			e.pass()
 			if len(e.seq) != 0 || e.status(leaf) != "todo" || e.status(started) != "in_progress" || e.port.delivered() != 0 {
 				t.Fatalf("acted on an unarmed target: %q, leaves %s/%s, %d lines", e.seq, e.status(leaf), e.status(started), e.port.delivered())
 			}

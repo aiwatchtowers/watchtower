@@ -88,6 +88,9 @@ type TwinDeps struct {
 	// Relevance is the light-tier relevance call on one open leaf
 	// (LiveRelevance); nil turns the relevance check off.
 	Relevance func(ctx context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error)
+	// WakeRelevance asks for a RelevancePass soon (non-blocking; nil = the
+	// next tick): relevance work was enqueued.
+	WakeRelevance func()
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the
@@ -108,6 +111,8 @@ type Twin struct {
 	// merging runs one merge pass at a time: two items on one branch never
 	// both read the PR open and both merge it.
 	merging sync.Mutex
+	// rel is the relevance pass's queue and backoff (relevance.go).
+	rel relevanceState
 }
 
 // NewTwin builds the twin worker.

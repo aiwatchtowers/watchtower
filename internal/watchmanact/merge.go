@@ -597,13 +597,17 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	case CIGreen:
 	}
-	park, err := j.t.stillWanted(ctx, j.it, p)
+	park, wait, err := j.t.stillWanted(ctx, j.it, p, j.now())
 	if err != nil {
 		j.fail(ctx, err)
 		return
 	}
 	if park != "" {
 		j.park(ctx, park)
+		return
+	}
+	if wait {
+		j.deferFor(relevanceDefer) // the relevance pass judges the task first
 		return
 	}
 	// The arming once more, right before the merge (WATCHMAN-04).
@@ -614,6 +618,14 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	if !owed {
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	// And the owner's word on the task, right before the merge too.
+	if changed, err := j.t.ownerChanged(ctx, j.it, p); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if changed {
+		j.park(ctx, reasonOwnerChanged)
 		return
 	}
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
@@ -1032,7 +1044,7 @@ func doneColumn(cols db.BoardColumns, name string) string {
 // a wake.
 func (t *Twin) afterMerge(ctx context.Context, it db.WatchmanItem, into string) {
 	if into == intoMain {
-		t.sweepAfterMerge(ctx, it) // main moved: the armed target's open leaves
+		t.sweepAfterMerge(ctx, it) // main moved: the armed target's open leaves (enqueued)
 	}
 	t.wake()
 }

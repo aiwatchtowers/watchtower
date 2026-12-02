@@ -13,7 +13,7 @@ import (
 func relevanceClose(wb, leaf int64, want string, hist int64) WatchmanRelevanceClose {
 	return WatchmanRelevanceClose{WorkbenchID: wb, LeafID: leaf, WantStatus: want, WantHistoryID: hist, NewStatus: "done",
 		Choice: "done", Verdict: "done_already", MainHead: "m1", Reason: "landed", Commits: "abc1234",
-		Title: "Add the export", Comment: "Watchman: landed (abc1234)", At: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+		Title: "Add the export", Comment: "Watchman: landed (abc1234)", Rationale: "landed (abc1234)", At: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 }
 
 // TestWatchmanRelevanceClose_OneTransaction: a relevance close moves the
@@ -143,4 +143,112 @@ func TestWatchmanOwnerChangedLeaves(t *testing.T) {
 	changed, err = d.WatchmanOwnerChangedLeaves(ctx, session, "task/a", time.Now().Add(time.Hour))
 	require.NoError(t, err)
 	assert.False(t, changed, "before the round")
+}
+
+// TestPutWatchmanRelevanceVerdict_NeverErasesAClose: a verdict-only write
+// updates an unclosed row and leaves a closed one as it is.
+func TestPutWatchmanRelevanceVerdict_NeverErasesAClose(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "group")
+	leaf := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "leaf")
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	wrote, err := d.PutWatchmanRelevanceVerdict(WatchmanRelevance{TargetID: leaf, MainHead: "m1", Verdict: "current", CheckedAt: at})
+	require.NoError(t, err)
+	assert.True(t, wrote)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: root, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	ok, err := d.CloseWatchmanLeafForRelevance(ctx, relevanceClose(wb, leaf, "todo", 0))
+	require.NoError(t, err)
+	require.True(t, ok)
+	wrote, err = d.PutWatchmanRelevanceVerdict(WatchmanRelevance{TargetID: leaf, MainHead: "m2", Verdict: "current", CheckedAt: at})
+	require.NoError(t, err)
+	assert.False(t, wrote)
+	r, err := d.WatchmanRelevanceFor(leaf)
+	require.NoError(t, err)
+	assert.Equal(t, "done", r.ClosedStatus)
+	assert.Equal(t, "m1", r.MainHead, "the close's head")
+	assert.Equal(t, "done_already", r.Verdict)
+	assert.Equal(t, lastHistoryID(t, d, leaf), r.ClosedHistoryID)
+}
+
+// TestWatchmanRelevanceClose_RechecksLeafAndAsk: a leaf with a live
+// sub-target, or a todo leaf with an open ask, is not closed.
+func TestWatchmanRelevanceClose_RechecksLeafAndAsk(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "group")
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: root, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	parent := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "has a child")
+	SeedTestWorkbenchTarget(t, d, wb, nullID(parent), "child")
+	asked := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "asked")
+	_, err := d.Exec(`INSERT INTO owner_asks (project_id, target_id, kind, title) VALUES (?, ?, 'question', 'q?')`, wb, asked)
+	require.NoError(t, err)
+	for _, id := range []int64{parent, asked} {
+		ok, err := d.CloseWatchmanLeafForRelevance(ctx, relevanceClose(wb, id, "todo", 0))
+		require.NoError(t, err)
+		assert.False(t, ok, "target %d", id)
+	}
+	// An in-progress leaf's open ask does not stop the start check's close.
+	setTargetStatusRaw(t, d, asked, "in_progress")
+	ok, err := d.CloseWatchmanLeafForRelevance(ctx, relevanceClose(wb, asked, "in_progress", 0))
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+// TestWatchmanOwnerChangedLeaves_FolderScoped: a leaf on the same branch in
+// another folder of the workbench is not the session's.
+func TestWatchmanOwnerChangedLeaves_FolderScoped(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "group")
+	elsewhere := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "elsewhere")
+	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other-repo', 1, 'owner', 'other-repo')`, wb)
+	require.NoError(t, err)
+	other, _ := res.LastInsertId()
+	_, err = d.Exec(`UPDATE targets SET branch = 'task/a', workbench_folder_id = ? WHERE id = ?`, other, elsewhere)
+	require.NoError(t, err)
+	res, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, wb, root)
+	require.NoError(t, err)
+	session, _ := res.LastInsertId()
+	since := time.Now().Add(-time.Minute)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		if err := d.UpdateTargetStatusAsTx(tx, int(elsewhere), "in_progress", ActorAgent); err != nil {
+			return err
+		}
+		return d.UpdateTargetStatusAsTx(tx, int(elsewhere), "dismissed", ActorOwner)
+	}))
+	changed, err := d.WatchmanOwnerChangedLeaves(ctx, session, "task/a", since)
+	require.NoError(t, err)
+	assert.False(t, changed, "another repository's leaf")
+	_, err = d.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, other, session)
+	require.NoError(t, err)
+	changed, err = d.WatchmanOwnerChangedLeaves(ctx, session, "task/a", since)
+	require.NoError(t, err)
+	assert.True(t, changed, "the session's own folder")
+}
+
+// TestWatchmanCoveredLeafStarts: a start counts only from the arming that
+// covers its leaf on.
+func TestWatchmanCoveredLeafStarts(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	a := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "a")
+	b := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "b")
+	la := SeedTestWorkbenchTarget(t, d, wb, nullID(a), "la")
+	lb := SeedTestWorkbenchTarget(t, d, wb, nullID(b), "lb")
+	setTargetStatusRaw(t, d, la, "in_progress")
+	setTargetStatusRaw(t, d, lb, "in_progress")
+	_, err := d.Exec(`UPDATE target_status_history SET changed_at = '2026-12-01T11:00:00Z' WHERE to_status = 'in_progress'`)
+	require.NoError(t, err)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: a, ArmedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), ArmedBy: "cli"}))
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: b, ArmedAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), ArmedBy: "cli"}))
+	got, err := d.WatchmanCoveredLeafStarts(0)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, la, got[0].LeafID)
+	assert.Equal(t, a, got[0].ArmedTargetID)
 }

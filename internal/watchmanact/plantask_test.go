@@ -24,11 +24,26 @@ const planTask1 = "### Task 1: Migration 00214\n\n**Depends on:** none.\n\n**Fil
 	"- Note: `internal/ignored.go`\n\n" +
 	"**Schema (exact):** `internal/not_files.go`\n"
 
+// planTask7 is this plan's own Task 7 block: a verb-less, lowercase
+// "**Files:**" line with bare names and identifiers among the paths.
+const planTask7 = "### Task 7: Keeping the tasks current\n\n**Depends on:** Task 1, Task 3 (the pre-merge hook), Task 4 (the start trigger).\n\n" +
+	"**Files:** create `internal/watchmanact/relevance.go`, `relevance_test.go`, `internal/watchmanact/plantask.go` (+ test); new prompt `watchman.relevance` (light tier) following the `add-ai-prompt` skill (`internal/prompts/store.go`, `defaults.go`, both providers); `TwinDeps.Relevance func(ctx context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error)` wired in `SetWatchmanTwin` (types in `internal/watchman/relevance.go` — data only, WATCHMAN-06); `merge.go` `stillWanted`.\n\n" +
+	"**Interfaces — Produces:**\n- `watchman.RelevanceInput{Title, Intent, PlanTask, Log string; DoneSiblings []string}`.\n"
+
+// planTask8 has a lowercase verb on a bare "**Files:**" line followed by
+// continuation bullets, then the checklist.
+const planTask8 = "### Task 8: Restart\n\n**Files:**\n- modify: `internal/watchmanact/stall.go` (`j.fail`)\n- `internal/db/watchman_stalls.go`\n" +
+	"- [ ] **Step 1:** `internal/not_a_file.go`\n"
+
 func TestPlanTaskPaths(t *testing.T) {
-	plan := "# Plan\n\n" + planTask1 + "\n---\n\n" + planTask2 + "\n---\n\n### Task 3: Next\n\n**Files:** Modify `internal/x.go`.\n"
+	plan := "# Plan\n\n" + planTask1 + "\n---\n\n" + planTask2 + "\n---\n\n### Task 3: Next\n\n**Files:** Modify `internal/x.go`.\n\n---\n\n" +
+		planTask7 + "\n---\n\n" + planTask8
 	assert.Equal(t, []string{"internal/watchmanact/ghpr.go", "internal/watchmanact/ghpr_test.go"}, planTaskPaths(plan, 2))
 	assert.Equal(t, []string{"internal/db/migrations/00214_watchman_autofinish.sql", "internal/db/schema.sql", "internal/db/watchman_items.go",
-		"internal/db/watchman_stalls.go", "internal/db/watchman_autofinish_test.go", "go.mod"}, planTaskPaths(plan, 1))
+		"internal/db/watchman_stalls.go", "internal/db/watchman_autofinish_test.go", "Makefile", "go.mod", "internal/ignored.go"}, planTaskPaths(plan, 1))
+	assert.Equal(t, []string{"internal/watchmanact/relevance.go", "internal/watchmanact/plantask.go", "internal/prompts/store.go",
+		"internal/watchman/relevance.go"}, planTaskPaths(plan, 7))
+	assert.Equal(t, []string{"internal/watchmanact/stall.go", "internal/db/watchman_stalls.go"}, planTaskPaths(plan, 8))
 	assert.Equal(t, []string{"internal/x.go"}, planTaskPaths(plan, 3))
 	assert.Nil(t, planTaskPaths(plan, 4), "no such task")
 	assert.Contains(t, planTaskBlock(plan, 2), "**Step 5:**")
@@ -57,6 +72,6 @@ func TestPlanRef(t *testing.T) {
 }
 
 func TestBacktickedPaths(t *testing.T) {
-	assert.Equal(t, []string{"a/b.go", "c.md"},
-		backtickedPaths("touch `a/b.go:12`, `c.md`, `WatchmanItem`, `Row.Field`, `../etc/passwd`, `/abs/x.go`, `-flag.go`, `a b.go`"))
+	assert.Equal(t, []string{"a/b.go", "Makefile", "go.mod"},
+		backtickedPaths("touch `a/b.go:12`, `c.md`, `WatchmanItem`, `Row.Field`, `j.fail`, `relevance_test.go`, `Makefile`, `go.mod`, `../etc/passwd`, `/abs/x.go`, `-flag.go`, `a b.go`"))
 }

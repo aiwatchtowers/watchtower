@@ -34,7 +34,7 @@ func (f *fakeTwin) RunOnce(ctx context.Context) int {
 func (f *fakeTwin) Wait()                       { f.waited.Store(true) }
 func (f *fakeTwin) DeliverHeld(context.Context) { f.held.Add(1) }
 func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
-func (f *fakeTwin) CheckLeafStarts(context.Context) {
+func (f *fakeTwin) RelevancePass(context.Context) {
 	f.starts.Add(1)
 }
 
@@ -124,13 +124,12 @@ func TestWatchmanTwinPhase_PausedLeavesItemsQueued(t *testing.T) {
 
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(0), twin.runs.Load(), "nothing leased while paused")
-	require.Equal(t, int32(0), twin.starts.Load(), "no relevance check (a model call) while paused")
 	require.Equal(t, int32(1), twin.held.Load(), "held lines are still retried")
 
 	fc.set(consentAllowed)
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(1), twin.runs.Load())
-	require.Equal(t, int32(1), twin.starts.Load(), "the leaf-start check runs each allowed pass")
+	require.Equal(t, int32(0), twin.starts.Load(), "the relevance pass is not part of the twin's pass")
 }
 
 // The twin's own wake (a decision ended, an item came due) runs a pass on
@@ -221,4 +220,32 @@ func TestLiveArmedOnTarget(t *testing.T) {
 	_, ok, err = liveArmedOnTarget(ctx, database, live, target, 0)
 	require.NoError(t, err)
 	require.False(t, ok, "an exited run is not live")
+}
+
+// The relevance pass runs on its own goroutine, off the twin's dispatch
+// pass: once at start, on its wake and on its tick, never while background
+// AI is paused; stopping waits for it.
+func TestWatchmanRelevancePhase_OwnLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, _ := newBackfillDaemon(t)
+		twin := &fakeTwin{}
+		d.watchmanTwin = twin
+		fc := newFakeConsent(consentAllowed)
+		d.SetConsent(fc.read)
+		stop := d.startWatchmanTwin(context.Background())
+		synctest.Wait()
+		require.Equal(t, int32(1), twin.starts.Load(), "a pass at start")
+		d.wakeWatchmanRelevance()
+		synctest.Wait()
+		require.Equal(t, int32(2), twin.starts.Load(), "the wake ran a pass")
+		require.Equal(t, int32(1), twin.runs.Load(), "without a twin pass")
+		time.Sleep(watchmanRelevanceTick)
+		synctest.Wait()
+		require.Equal(t, int32(3), twin.starts.Load(), "the tick ran a pass")
+		fc.set(consentPausedByOwner)
+		d.wakeWatchmanRelevance()
+		synctest.Wait()
+		require.Equal(t, int32(3), twin.starts.Load(), "no pass while paused")
+		stop()
+	})
 }

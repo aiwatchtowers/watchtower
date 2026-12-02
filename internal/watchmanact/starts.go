@@ -108,12 +108,13 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 		return false, nil // a start for this target is under way in this process
 	}
 	defer t.targetStarts.Delete(r.TargetID)
+	// The target's open tasks are checked against main by the relevance
+	// pass (only enqueued here: nothing runs between the claim and the
+	// launch, and nothing it finds stops the start).
+	t.oweSweep(r.TargetID)
 	if ok, err := t.canStart(ctx, r); err != nil || !ok {
 		return false, err
 	}
-	// The target's open tasks are checked against main first (relevance);
-	// whatever it finds never stops the start.
-	t.SweepRelevance(ctx, r.TargetID)
 	now := t.d.Clock()
 	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now},
 		MaxStartsPerDay, now.Add(-startWindow))

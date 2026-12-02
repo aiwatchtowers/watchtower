@@ -22,6 +22,13 @@ import (
 
 // --- keeping the tasks current (spec 2026-12-01-watchman-autofinish §3) ---
 
+// fullA is a logged commit's full id; shortA what the comment and the line
+// show of it; the model cites it as "abc1234".
+const (
+	fullA  = "abc12340123456789abcdef0123456789abcdef0"
+	shortA = "abc123401234"
+)
+
 // relEnv is a twinEnv whose target is armed itself, with leaves under it, a
 // scripted git (fetch, origin/main's head, the log) and a scripted relevance
 // call. seq records the order of fetches, logs, calls and starts.
@@ -37,16 +44,24 @@ type relEnv struct {
 	relErr      error
 	onRelevance func(watchman.RelevanceInput)
 	relCalls    int
+	fetches     []string
+	badDir      string // a checkout whose fetch fails
 }
 
 func newRelEnv(t *testing.T) *relEnv {
 	t.Helper()
-	e := &relEnv{twinEnv: newTwinEnv(t), head: "m1", logOut: "abc1234 Add the export\n",
+	e := &relEnv{twinEnv: newTwinEnv(t), head: "m1", logOut: fullA + " Add the export\n",
 		verdict: watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "the export landed", Commits: []string{"abc1234"}}}
 	e.armTarget()
 	e.twin.d.Run = e.git
-	e.twin.d.Fetch = func(_ context.Context, _, branch string) error {
+	e.twin.d.Fetch = func(_ context.Context, dir, branch string) error {
 		e.note("fetch " + branch)
+		e.rmu.Lock()
+		defer e.rmu.Unlock()
+		e.fetches = append(e.fetches, dir)
+		if e.badDir != "" && dir == e.badDir {
+			return errors.New("no origin remote")
+		}
 		return e.fetchErr
 	}
 	e.twin.d.Relevance = func(_ context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
@@ -131,7 +146,13 @@ func (e *relEnv) status(id int64) string {
 	return tg.Status
 }
 
-func (e *relEnv) sweep() { e.twin.SweepRelevance(context.Background(), e.target) }
+// sweep owes the target a sweep and runs a relevance pass.
+func (e *relEnv) sweep() {
+	e.twin.oweSweep(e.target)
+	e.pass()
+}
+
+func (e *relEnv) pass() { e.twin.RelevancePass(context.Background()) }
 
 func (e *relEnv) relItem(leaf int64) *db.WatchmanItem {
 	e.t.Helper()
@@ -212,7 +233,8 @@ func TestRelevance_ClosesOnlyWithCommitEvidence(t *testing.T) {
 		{"unknown verdict", watchman.RelevanceVerdict{Verdict: "maybe", Reason: "x", Commits: []string{"abc1234"}}, ""},
 		{"current", watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent, Reason: "still to do"}, ""},
 		{"done already", watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "the export landed", Commits: []string{"abc1234"}}, "done"},
-		{"full hash", watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "the export landed", Commits: []string{"abc1234ffffffffffffffffffffffffffffffff0"}}, "done"},
+		{"full id", watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "the export landed", Commits: []string{fullA}}, "done"},
+		{"longer than any id", watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "done", Commits: []string{fullA + "0"}}, ""},
 		{"obsolete", watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}, "dismissed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -230,7 +252,7 @@ func TestRelevance_ClosesOnlyWithCommitEvidence(t *testing.T) {
 				return
 			}
 			choice := map[string]string{"done": "done", "dismissed": "obsolete"}[c.closed]
-			e.wantClosed(leaf, c.closed, choice, "Watchman: "+c.verdict.Reason+" (abc1234)")
+			e.wantClosed(leaf, c.closed, choice, "Watchman: "+c.verdict.Reason+" ("+shortA+")")
 		})
 	}
 }
@@ -269,7 +291,7 @@ func TestRelevance_FailureLeavesLeafOpen(t *testing.T) {
 		e.relErr = nil
 		e.sweep()
 		assert.Equal(t, 2, e.calls())
-		e.wantClosed(leaf, "done", "done", "Watchman: the export landed (abc1234)")
+		e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
 	})
 	t.Run("fetch fails", func(t *testing.T) {
 		e := newRelEnv(t)
@@ -313,12 +335,13 @@ func TestRelevance_FetchesBeforeLog(t *testing.T) {
 	e.sweep()
 	assert.Equal(t, []string{"fetch main", "git log", "relevance GitHub readers", "git log", "relevance Other"}, e.seq)
 	require.Len(t, e.logArgs, 2)
-	assert.Equal(t, []string{"log", "--no-color", "--format=%h %s", "-n", "50", "--since=2026-11-30T10:00:00Z", "refs/remotes/origin/main",
+	// At the fetched commit the verdict is stored against, not the moving ref.
+	assert.Equal(t, []string{"log", "--no-color", "--format=%H %s", "-n", "50", "--since=2026-11-30T10:00:00Z", "m1",
 		"--", "internal/watchmanact/ghpr.go", "internal/watchmanact/ghpr_test.go"}, e.logArgs[0])
-	assert.Equal(t, []string{"log", "--no-color", "--format=%h %s", "-n", "50", "--since=2026-11-30T10:00:00Z", "refs/remotes/origin/main"}, e.logArgs[1])
+	assert.Equal(t, []string{"log", "--no-color", "--format=%H %s", "-n", "50", "--since=2026-11-30T10:00:00Z", "m1"}, e.logArgs[1])
 	require.Len(t, inputs, 2)
 	assert.Contains(t, inputs[0].PlanTask, "### Task 2: GitHub and git readers")
-	assert.Equal(t, "abc1234 Add the export", inputs[0].Log)
+	assert.Equal(t, fullA+" Add the export", inputs[0].Log)
 }
 
 func TestRelevance_EmptyLogSkipsModel(t *testing.T) {
@@ -358,9 +381,9 @@ func (e *relEnv) lineTexts() []string {
 func TestRelevance_LeafStartedIsCheckedAndSessionTold(t *testing.T) {
 	e := newRelEnv(t)
 	leaf := e.startedLeaf("Add the export")
-	e.twin.CheckLeafStarts(context.Background())
-	e.wantClosed(leaf, "done", "done", "Watchman: the export landed (abc1234)")
-	want := fmt.Sprintf("Watchman: task #%d is done already: the export landed (abc1234). It is closed; take the next one.", leaf)
+	e.pass()
+	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
+	want := fmt.Sprintf("Watchman: task #%d is done already: the export landed (%s). It is closed; take the next one.", leaf, shortA)
 	assert.Equal(t, []string{want}, e.lineTexts())
 	var startID int64
 	e.must(e.db.QueryRow(`SELECT id FROM target_status_history WHERE target_id = ? AND to_status = 'in_progress'`, leaf).Scan(&startID))
@@ -368,16 +391,16 @@ func TestRelevance_LeafStartedIsCheckedAndSessionTold(t *testing.T) {
 	e.must(err)
 	assert.Equal(t, startID, cur, "the cursor is on the start it checked")
 	// The next pass has nothing new: no second check.
-	e.twin.CheckLeafStarts(context.Background())
+	e.pass()
 	assert.Equal(t, 1, e.calls())
 
 	t.Run("obsolete wording", func(t *testing.T) {
 		e := newRelEnv(t)
 		leaf := e.startedLeaf("Add the export")
 		e.verdict = watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}
-		e.twin.CheckLeafStarts(context.Background())
-		e.wantClosed(leaf, "dismissed", "obsolete", "Watchman: the export was removed (abc1234)")
-		assert.Equal(t, []string{fmt.Sprintf("Watchman: task #%d is obsolete: the export was removed (abc1234). It is closed; take the next one.", leaf)}, e.lineTexts())
+		e.pass()
+		e.wantClosed(leaf, "dismissed", "obsolete", "Watchman: the export was removed ("+shortA+")")
+		assert.Equal(t, []string{fmt.Sprintf("Watchman: task #%d is obsolete: the export was removed (%s). It is closed; take the next one.", leaf, shortA)}, e.lineTexts())
 	})
 }
 
@@ -398,7 +421,7 @@ func TestRelevance_StartCheckCASLosesToAgentMove(t *testing.T) {
 					e.move(leaf, s, db.ActorAgent)
 				}
 			}
-			e.twin.CheckLeafStarts(context.Background())
+			e.pass()
 			e.wantUntouched(leaf, c.want)
 			assert.Empty(t, e.lineTexts(), "no line when nothing closed")
 		})
@@ -413,7 +436,7 @@ func TestRelevance_AgentOverrideAfterCloseIsKept(t *testing.T) {
 	}{
 		{"agent sets it in review, the sweep sees it", "in_review", func(e *relEnv) { e.sweep() }},
 		{"owner reopens it on the board", "todo", func(e *relEnv) { e.sweep() }},
-		{"agent starts it, the start check sees it", "in_progress", func(e *relEnv) { e.twin.CheckLeafStarts(context.Background()) }},
+		{"agent starts it, the start check sees it", "in_progress", func(e *relEnv) { e.pass() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newRelEnv(t)
@@ -432,7 +455,7 @@ func TestRelevance_AgentOverrideAfterCloseIsKept(t *testing.T) {
 			assert.True(t, e.rel(leaf).OwnerKept)
 			assert.Equal(t, 1, e.calls(), "not checked again")
 			e.sweep()
-			e.twin.CheckLeafStarts(context.Background())
+			e.pass()
 			assert.Equal(t, c.to, e.status(leaf))
 			assert.Equal(t, 1, e.calls())
 		})
@@ -452,7 +475,7 @@ func TestRelevance_OwnerKeptNeverReclosedAfterMainMoves(t *testing.T) {
 		e.head = head
 		e.sweep()
 		e.move(leaf, "in_progress", db.ActorAgent)
-		e.twin.CheckLeafStarts(context.Background())
+		e.pass()
 		e.move(leaf, "todo", db.ActorAgent)
 	}
 	assert.Equal(t, "todo", e.status(leaf))
@@ -472,16 +495,20 @@ func TestRelevance_LeafStartedWhileDaemonDownIsChecked(t *testing.T) {
 	e.must(err)
 	require.Zero(t, cur)
 	restarted := NewTwin(e.twin.d) // a fresh process
-	restarted.CheckLeafStarts(context.Background())
-	e.wantClosed(leaf, "done", "done", "Watchman: the export landed (abc1234)")
+	restarted.RelevancePass(context.Background())
+	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
 	e.wantUntouched(before, "in_progress")
 	assert.Equal(t, 1, e.calls())
 }
 
+// TestRelevance_HandoverStartSweeps: the handover start only enqueues the
+// target's sweep (no fetch, no call before the launch); the relevance pass
+// runs it, and an error there never touches the start.
 func TestRelevance_HandoverStartSweeps(t *testing.T) {
 	var e *relEnv
+	wakes := 0
 	base, itemID := continueEnv(t, func() error { e.note("start"); return nil })
-	e = &relEnv{twinEnv: base, head: "m1", logOut: "abc1234 Add the export\n",
+	e = &relEnv{twinEnv: base, head: "m1", logOut: fullA + " Add the export\n",
 		verdict: watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "the export landed", Commits: []string{"abc1234"}}}
 	e.armTarget()
 	e.twin.d.Run = e.git
@@ -490,11 +517,15 @@ func TestRelevance_HandoverStartSweeps(t *testing.T) {
 		e.note("relevance")
 		return e.verdict, nil
 	}
+	e.twin.d.WakeRelevance = func() { wakes++ }
 	leaf := e.leaf("Add the export", "")
 	e.run()
-	assert.Equal(t, []string{"fetch", "git log", "relevance", "start"}, e.seq, "the sweep runs before the start")
-	e.wantClosed(leaf, "done", "done", "Watchman: the export landed (abc1234)")
+	assert.Equal(t, []string{"start"}, e.seq, "nothing runs on the start path")
+	assert.Equal(t, 1, wakes, "the relevance pass is woken")
 	assert.Empty(t, e.item(itemID).Error)
+	e.pass()
+	assert.Equal(t, []string{"start", "fetch", "git log", "relevance"}, e.seq)
+	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
 
 	t.Run("a sweep error never blocks the start", func(t *testing.T) {
 		var e *relEnv
@@ -506,18 +537,21 @@ func TestRelevance_HandoverStartSweeps(t *testing.T) {
 		e.twin.d.Relevance = func(context.Context, watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
 			return watchman.RelevanceVerdict{}, errors.New("unreachable")
 		}
-		e.leaf("Add the export", "")
+		leaf := e.leaf("Add the export", "")
 		e.run()
+		e.pass()
 		assert.Equal(t, []string{"start"}, e.seq)
 		assert.Empty(t, e.item(itemID).Error)
+		assert.Equal(t, "todo", e.status(leaf))
 	})
 }
 
-// TestRelevance_StartForTargetSweeps: the drive/fix/restart start path
-// sweeps the target before it starts the session.
+// TestRelevance_StartForTargetSweeps: the drive/fix/restart start path only
+// enqueues the sweep — nothing between the claim and the launch — and the
+// relevance pass closes the obsolete leaf after.
 func TestRelevance_StartForTargetSweeps(t *testing.T) {
 	e := newStartEnv(t)
-	r := &relEnv{twinEnv: e.twinEnv, head: "m1", logOut: "abc1234 Add the export\n",
+	r := &relEnv{twinEnv: e.twinEnv, head: "m1", logOut: fullA + " Add the export\n",
 		verdict: watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}}
 	e.twin.d.Run = r.git
 	e.twin.d.Fetch = func(context.Context, string, string) error { r.note("fetch"); return nil }
@@ -527,8 +561,10 @@ func TestRelevance_StartForTargetSweeps(t *testing.T) {
 	}
 	leaf := r.leaf("Add the export", "")
 	require.True(t, e.start(e.req(0)))
-	assert.Equal(t, []string{"fetch", "git log", "relevance"}, r.seq)
+	assert.Empty(t, r.seq, "no fetch or call on the start path")
 	assert.Equal(t, 1, e.calls)
+	r.pass()
+	assert.Equal(t, []string{"fetch", "git log", "relevance"}, r.seq)
 	assert.Equal(t, "dismissed", r.status(leaf))
 }
 
@@ -540,8 +576,9 @@ func TestRelevance_TenPerPass(t *testing.T) {
 	e.verdict = watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}
 	e.sweep()
 	assert.Equal(t, RelevancePerPass, e.calls())
-	e.sweep()
+	e.pass() // nothing enqueued again: the rest stayed owed
 	assert.Equal(t, RelevancePerPass+2, e.calls(), "the rest on the next pass")
+	e.pass()
 	e.sweep()
 	assert.Equal(t, RelevancePerPass+2, e.calls(), "all checked against this head")
 
@@ -551,9 +588,9 @@ func TestRelevance_TenPerPass(t *testing.T) {
 			e.startedLeaf(fmt.Sprintf("Task %d", i))
 		}
 		e.verdict = watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}
-		e.twin.CheckLeafStarts(context.Background())
+		e.pass()
 		assert.Equal(t, RelevancePerPass, e.calls())
-		e.twin.CheckLeafStarts(context.Background())
+		e.pass()
 		assert.Equal(t, RelevancePerPass+2, e.calls())
 	})
 }
@@ -569,7 +606,7 @@ func TestRelevance_DisarmMidPassClosesNothing(t *testing.T) {
 	e.wantUntouched(leaf, "todo")
 	e.armTarget()
 	e.onRelevance = func(watchman.RelevanceInput) { e.disarmTarget() }
-	e.twin.CheckLeafStarts(context.Background())
+	e.pass()
 	e.wantUntouched(started, "in_progress")
 	assert.Empty(t, e.lineTexts())
 }
@@ -582,14 +619,21 @@ func TestRelevance_NotWiredIsOff(t *testing.T) {
 	e.leaf("Add the export", "")
 	e.startedLeaf("Add the import")
 	e.sweep()
-	e.twin.CheckLeafStarts(context.Background())
+	e.pass()
 	assert.Empty(t, e.seq)
 }
 
 func TestEvidenced(t *testing.T) {
-	hashes := []string{"abc1234", "def5678"}
-	v := evidenced(watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "  gone \n now ", Commits: []string{"ABC1234", "abc1234ff", "def5678"}}, hashes)
-	assert.Equal(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone now", Commits: []string{"abc1234", "def5678"}}, v)
+	fullB := "def56780123456789abcdef0123456789abcdef0"
+	fullC := "abc12349999999999999999999999999999999999"[:40]
+	hashes := []string{fullA, fullB}
+	v := evidenced(watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "  gone \n now ", Commits: []string{"ABC1234", fullA, "def5678"}}, hashes)
+	assert.Equal(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone now", Commits: []string{fullA, fullB}}, v)
+	// An abbreviation two logged commits share names neither.
+	v = evidenced(watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, []string{fullA, fullC})
+	assert.Equal(t, watchman.RelevanceCurrent, v.Verdict)
+	v = evidenced(watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc12340"}}, []string{fullA, fullC})
+	assert.Equal(t, []string{fullA}, v.Commits, "a longer abbreviation is unambiguous")
 }
 
 // relGen is a digest.Generator with one scripted reply.
@@ -620,4 +664,191 @@ func TestLiveRelevance(t *testing.T) {
 	assert.Error(t, err)
 	_, err = LiveRelevance(&relGen{err: errors.New("quota")}, nil)(context.Background(), watchman.RelevanceInput{})
 	assert.Error(t, err)
+}
+
+// addFolder adds a second checkout to the workbench and moves leaf there.
+func (e *relEnv) addFolder(leaf int64) string {
+	e.t.Helper()
+	dir := e.t.TempDir()
+	res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, ?, 1, 'owner', 'other')`, e.wb, dir)
+	e.must(err)
+	id, _ := res.LastInsertId()
+	_, err = e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, id, leaf)
+	e.must(err)
+	return dir
+}
+
+func (e *relEnv) fetchesOf(dir string) int {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	n := 0
+	for _, d := range e.fetches {
+		if d == dir {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRelevance_BrokenCheckoutNeverBlocksHealthyOnes: a checkout whose fetch
+// fails is skipped and backed off; a start in a healthy checkout after it is
+// still checked and the cursor moves past both.
+func TestRelevance_BrokenCheckoutNeverBlocksHealthyOnes(t *testing.T) {
+	e := newRelEnv(t)
+	broken := e.leaf("In the other repo", "")
+	todo := e.leaf("Also in the other repo", "")
+	e.badDir = e.addFolder(broken)
+	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = (SELECT workbench_folder_id FROM targets WHERE id = ?) WHERE id = ?`, broken, todo)
+	e.must(err)
+	e.move(broken, "in_progress", db.ActorAgent)
+	healthy := e.startedLeaf("Add the export")
+	e.pass()
+	e.wantUntouched(broken, "in_progress")
+	e.wantUntouched(todo, "todo")
+	e.wantClosed(healthy, "done", "done", "Watchman: the export landed ("+shortA+")")
+	assert.Equal(t, 1, e.fetchesOf(e.badDir))
+	cur, err := e.db.WatchmanLeafStartCursor(e.wb)
+	e.must(err)
+	var startID int64
+	e.must(e.db.QueryRow(`SELECT id FROM target_status_history WHERE target_id = ? AND to_status = 'in_progress'`, healthy).Scan(&startID))
+	assert.Equal(t, startID, cur, "past both starts")
+	// Backed off: the next passes do not fetch it again.
+	e.twin.oweSweep(e.target)
+	e.pass()
+	assert.Equal(t, 1, e.fetchesOf(e.badDir))
+	e.twin.d.Clock = func() time.Time { return time.Now().Add(relevanceBackoff + time.Minute) }
+	e.pass()
+	assert.Equal(t, 2, e.fetchesOf(e.badDir), "tried again after the backoff (the sweep stayed owed)")
+}
+
+// TestRelevance_CurrentNeverErasesAClose: a check that read the leaf before
+// another writer's close stores its current verdict without touching the
+// close.
+func TestRelevance_CurrentNeverErasesAClose(t *testing.T) {
+	e := newRelEnv(t)
+	leaf := e.leaf("Add the export", "")
+	e.verdict = watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent, Reason: "still to do"}
+	e.onRelevance = func(watchman.RelevanceInput) {
+		hist, err := e.db.LatestTargetStatusHistoryID(leaf)
+		e.must(err)
+		ok, err := e.db.CloseWatchmanLeafForRelevance(context.Background(), db.WatchmanRelevanceClose{WorkbenchID: e.wb, LeafID: leaf,
+			WantStatus: "todo", WantHistoryID: hist, NewStatus: "done", Choice: "done", Verdict: "done_already", MainHead: "m0",
+			Reason: "landed", Commits: fullA, Comment: "Watchman: landed", Rationale: "landed", At: time.Now()})
+		e.must(err)
+		require.True(t, ok)
+	}
+	e.sweep()
+	r := e.rel(leaf)
+	require.NotNil(t, r)
+	assert.Equal(t, "done", r.ClosedStatus, "the close stays")
+	assert.Equal(t, "done_already", r.Verdict)
+	assert.NotZero(t, r.ClosedHistoryID)
+}
+
+// TestRelevance_CloseRechecksLeafAndAsk: a leaf that got a live sub-target or
+// an open ask while the model ran is not closed.
+func TestRelevance_CloseRechecksLeafAndAsk(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(e *relEnv, leaf int64)
+	}{
+		{"a sub-target", func(e *relEnv, leaf int64) {
+			_, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+				VALUES ('child', 'custom', 'task', '2026-11-30', '2026-11-30', 'chat', ?, ?)`, e.wb, leaf)
+			e.must(err)
+		}},
+		{"an open ask", func(e *relEnv, leaf int64) {
+			_, err := e.db.Exec(`INSERT INTO owner_asks (project_id, target_id, kind, title) VALUES (?, ?, 'question', 'q?')`, e.wb, leaf)
+			e.must(err)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRelEnv(t)
+			leaf := e.leaf("Add the export", "")
+			e.onRelevance = func(watchman.RelevanceInput) { c.change(e, leaf) }
+			e.sweep()
+			e.wantUntouched(leaf, "todo")
+		})
+	}
+}
+
+// TestRelevance_StartBeforeItsArmingIsNotChecked: a leaf started under a
+// target armed after the start is not checked, even when another target of
+// the workbench was armed before it.
+func TestRelevance_StartBeforeItsArmingIsNotChecked(t *testing.T) {
+	e := newRelEnv(t) // e.target armed an hour ago
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
+		VALUES ('Other group', 'custom', 'project', '2026-11-30', '2026-11-30', 'chat', ?)`, e.wb)
+	e.must(err)
+	other, _ := res.LastInsertId()
+	res, err = e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id, created_at)
+		VALUES ('Old task', 'custom', 'task', '2026-11-30', '2026-11-30', 'chat', ?, ?, '2026-11-30T10:00:00Z')`, e.wb, other)
+	e.must(err)
+	leaf, _ := res.LastInsertId()
+	e.move(leaf, "in_progress", db.ActorAgent)
+	_, err = e.db.Exec(`UPDATE target_status_history SET changed_at = ? WHERE target_id = ? AND to_status = 'in_progress'`,
+		time.Now().Add(-30*time.Minute).UTC().Format(time.RFC3339), leaf)
+	e.must(err)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: other, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	var judged []string
+	e.onRelevance = func(in watchman.RelevanceInput) { judged = append(judged, in.Title) }
+	e.pass()
+	e.wantUntouched(leaf, "in_progress")
+	assert.NotContains(t, judged, "Old task")
+}
+
+// TestRelevance_FailedCloseIsRetried: a close that failed to write keeps the
+// start's cursor; the next pass closes it.
+func TestRelevance_FailedCloseIsRetried(t *testing.T) {
+	e := newRelEnv(t)
+	leaf := e.startedLeaf("Add the export")
+	_, err := e.db.Exec(`CREATE TRIGGER fail_comment BEFORE INSERT ON project_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.pass()
+	e.wantUntouched(leaf, "in_progress")
+	cur, err := e.db.WatchmanLeafStartCursor(e.wb)
+	e.must(err)
+	assert.Zero(t, cur, "the cursor did not move past the failed close")
+	_, err = e.db.Exec(`DROP TRIGGER fail_comment`)
+	e.must(err)
+	e.pass()
+	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
+}
+
+// TestRelevance_LineGoesToTheLeafsSession: the line goes to the live session
+// bound to the closed leaf when there is one, not to the group's too.
+func TestRelevance_LineGoesToTheLeafsSession(t *testing.T) {
+	e := newRelEnv(t)
+	leaf := e.startedLeaf("Add the export")
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+		VALUES (?, 'claude', 'Leaf session', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, leaf, db.AgentStateStamp(time.Now()))
+	e.must(err)
+	own, _ := res.LastInsertId()
+	e.port.mu.Lock()
+	e.port.live[own] = true
+	e.port.mu.Unlock()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: own, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	e.pass()
+	e.port.mu.Lock()
+	defer e.port.mu.Unlock()
+	require.Len(t, e.port.lines, 1)
+	assert.Equal(t, own, e.port.lines[0].SessionID)
+}
+
+// TestReadPlan_StaysInTheCheckout: the plan is read through os.OpenInRoot —
+// no "..", absolute path or symlink leaves the checkout — and only a regular
+// file.
+func TestReadPlan_StaysInTheCheckout(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.md"), []byte("### Task 1: x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plan.md"), []byte("### Task 1: ok"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(dir, "link.md")))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub.md"), 0o755))
+	text, err := readPlan(dir, "plan.md")
+	require.NoError(t, err)
+	assert.Equal(t, "### Task 1: ok", text)
+	for _, p := range []string{"link.md", "../" + filepath.Base(outside) + "/secret.md", filepath.Join(outside, "secret.md"), "sub.md"} {
+		_, err := readPlan(dir, p)
+		assert.Error(t, err, p)
+	}
 }

@@ -108,9 +108,10 @@ type WatchmanRelevanceClose struct {
 	// Choice is the journal item's choice: "done" or "obsolete".
 	Choice                    string
 	Verdict, MainHead, Reason string
-	Commits                   string // the commits, space-separated
+	Commits                   string // the full commit ids, space-separated (the verdict row)
 	Title                     string // the leaf's title, the item's question
 	Comment                   string // the comment on the leaf
+	Rationale                 string // the journal item's rationale
 	At                        time.Time
 }
 
@@ -120,7 +121,8 @@ type WatchmanRelevanceClose struct {
 // the journal item (kind relevance, ref ('target', leaf), done answered,
 // unsure) and the verdict with closed_status and the history row the close
 // wrote. False, nothing written, when the target was taken back, the owner
-// keeps the leaf, or anything moved it since the caller read it.
+// keeps the leaf, it is no longer a leaf (a live sub-target), a todo leaf
+// got an open ask, or anything moved it since the caller read it.
 func (db *DB) CloseWatchmanLeafForRelevance(ctx context.Context, c WatchmanRelevanceClose) (bool, error) {
 	closed := false
 	err := db.WithTx(func(tx *sql.Tx) error {
@@ -134,6 +136,16 @@ func (db *DB) CloseWatchmanLeafForRelevance(ctx context.Context, c WatchmanRelev
 			return fmt.Errorf("reading the watchman relevance of target %d: %w", c.LeafID, err)
 		}
 		if kept != 0 {
+			return nil
+		}
+		var blockers int
+		if err := tx.QueryRowContext(ctx, `SELECT
+				(SELECT COUNT(*) FROM targets c WHERE c.parent_id = ?1 AND c.status != 'dismissed')
+				+ (SELECT COUNT(*) FROM owner_asks a WHERE a.target_id = ?1 AND a.status = 'open' AND ?2 = 'todo')`,
+			c.LeafID, c.WantStatus).Scan(&blockers); err != nil {
+			return fmt.Errorf("re-reading target %d for a relevance close: %w", c.LeafID, err)
+		}
+		if blockers > 0 {
 			return nil
 		}
 		ok, err := CloseTargetIfTx(tx, c.LeafID, c.WantStatus, c.WantHistoryID, c.NewStatus, "")
@@ -152,14 +164,10 @@ func (db *DB) CloseWatchmanLeafForRelevance(ctx context.Context, c WatchmanRelev
 		if len(q) > watchmanQuestionMax {
 			q = q[:watchmanQuestionMax]
 		}
-		rationale := strings.TrimSpace(c.Reason)
-		if c.Commits != "" {
-			rationale += " (" + c.Commits + ")"
-		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome,
 				question, choice, rationale, unsure, created_at, decided_at)
 			VALUES (?, ?, 'relevance', 'target', ?, 'done', 'answered', ?, ?, ?, 1, ?, ?)`,
-			c.WorkbenchID, c.LeafID, c.LeafID, string(q), c.Choice, rationale, wmTime(c.At), wmTime(c.At)); err != nil {
+			c.WorkbenchID, c.LeafID, c.LeafID, string(q), c.Choice, c.Rationale, wmTime(c.At), wmTime(c.At)); err != nil {
 			return fmt.Errorf("journalling the close of target %d: %w", c.LeafID, err)
 		}
 		if err := PutWatchmanRelevanceTx(tx, WatchmanRelevance{TargetID: c.LeafID, MainHead: c.MainHead, Verdict: c.Verdict,
@@ -225,28 +233,119 @@ func (db *DB) MarkWatchmanItemOverridden(id int64) (bool, error) {
 
 // WatchmanOwnerChangedLeaves reports whether the owner moved a leaf sessionID
 // worked on branch — its bound target when that is a leaf, or a leaf of its
-// subtree on branch — back to todo or to dismissed at or after since (a
-// status history row of actor owner that is a move, not the creation).
+// subtree on branch in the session's folder (NULL is the home folder on both
+// sides, as WatchmanSessionLeaves reads them) — back to todo or to dismissed
+// at or after since (a status history row of actor owner that is a move, not
+// the creation).
 func (db *DB) WatchmanOwnerChangedLeaves(ctx context.Context, sessionID int64, branch string, since time.Time) (bool, error) {
-	var bound, project sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT target_id, project_id FROM terminal_sessions WHERE id = ?`, sessionID).Scan(&bound, &project)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, fmt.Errorf("reading the leaves of session %d: %w", sessionID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var bound, project, folder sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ?`, sessionID).
+		Scan(&bound, &project, &folder)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !bound.Valid) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("reading session %d for its leaves: %w", sessionID, err)
 	}
+	var home int64
+	if f, err := homeFolderOn(ctx, tx, project.Int64); err == nil {
+		home = f.ID
+	} else if !errors.Is(err, ErrWorkbenchNotFound) {
+		return false, fmt.Errorf("reading the home folder of workbench %d: %w", project.Int64, err)
+	}
+	if !folder.Valid {
+		folder = sql.NullInt64{Int64: home, Valid: true}
+	}
 	var n int
-	err = db.QueryRowContext(ctx, ticketSubtreeCTE+` SELECT COUNT(*) FROM targets WHERE id IN (SELECT id FROM down)
+	err = tx.QueryRowContext(ctx, ticketSubtreeCTE+` SELECT COUNT(*) FROM targets WHERE id IN (SELECT id FROM down)
 		AND `+watchmanLeafSQL+`
-		AND (id = ?1 OR (?3 != '' AND `+trimmedBranch+` = ?3))
+		AND (id = ?1 OR (?3 != '' AND `+trimmedBranch+` = ?3 AND COALESCE(workbench_folder_id, ?6) = ?5))
 		AND EXISTS (SELECT 1 FROM target_status_history h WHERE h.target_id = targets.id AND h.actor = 'owner'
 			AND h.from_status IS NOT NULL AND h.to_status IN ('todo', 'dismissed') AND h.changed_at >= ?4)`,
-		bound.Int64, project.Int64, strings.TrimSpace(branch), wmTime(since)).Scan(&n)
+		bound.Int64, project.Int64, strings.TrimSpace(branch), wmTime(since), folder.Int64, home).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("reading the owner's moves on the leaves of session %d: %w", sessionID, err)
 	}
 	return n > 0, nil
+}
+
+// PutWatchmanRelevanceVerdict writes a verdict that closed nothing (main's
+// head, the verdict, why, the commits). It never touches a recorded close: a
+// row whose closed_status is set is left as it is (false), so a stale check
+// that read the leaf before Watchman's own close cannot erase the close.
+func (db *DB) PutWatchmanRelevanceVerdict(r WatchmanRelevance) (bool, error) {
+	res, err := db.Exec(`INSERT INTO watchman_relevance (target_id, main_head, verdict, reason, commits, checked_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(target_id) DO UPDATE SET main_head = excluded.main_head, verdict = excluded.verdict, reason = excluded.reason,
+			commits = excluded.commits, checked_at = excluded.checked_at
+		WHERE watchman_relevance.closed_status = ''`,
+		r.TargetID, r.MainHead, r.Verdict, r.Reason, r.Commits, wmTime(r.CheckedAt))
+	if err != nil {
+		return false, fmt.Errorf("writing the watchman relevance verdict of target %d: %w", r.TargetID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// WatchmanArmedTargetIDs lists the armed targets (scope target), by id.
+func (db *DB) WatchmanArmedTargetIDs() ([]int64, error) {
+	rows, err := db.Query(`SELECT ref_id FROM watchman_arming WHERE scope = 'target' ORDER BY ref_id`)
+	if err != nil {
+		return nil, fmt.Errorf("listing the armed targets: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning an armed target: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// WatchmanCoveredLeafStarts is WatchmanLeafStarts restricted to the moves
+// made while an arming covering the leaf stood: the move's history row is no
+// older than that arming (second precision; a move in the arming's own
+// second counts). Among several such armings the one armed first is
+// ArmedTargetID.
+func (db *DB) WatchmanCoveredLeafStarts(afterHistoryID int64) ([]LeafStart, error) {
+	rows, err := db.Query(`WITH RECURSIVE sub(armed, id) AS (
+			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
+			UNION
+			SELECT sub.armed, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+		)
+		SELECT h.id, t.id, sub.armed, t.project_id
+		FROM target_status_history h
+		JOIN targets t ON t.id = h.target_id
+		JOIN sub ON sub.id = t.id
+		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.armed
+		WHERE h.to_status = 'in_progress' AND h.id > ? AND t.project_id IS NOT NULL
+		  AND h.changed_at >= substr(a.armed_at, 1, 19) || 'Z'
+		  AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.status != 'dismissed')
+		ORDER BY h.id, a.armed_at, sub.armed`, afterHistoryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing watchman leaf starts: %w", err)
+	}
+	defer rows.Close()
+	var out []LeafStart
+	for rows.Next() {
+		var s LeafStart
+		if err := rows.Scan(&s.HistoryID, &s.LeafID, &s.ArmedTargetID, &s.WorkbenchID); err != nil {
+			return nil, fmt.Errorf("scanning a watchman leaf start: %w", err)
+		}
+		if n := len(out); n > 0 && out[n-1].HistoryID == s.HistoryID {
+			continue // a later covering arming of the same move
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // LatestTargetStatusHistoryID is the newest target_status_history id of
