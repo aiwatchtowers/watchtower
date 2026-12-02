@@ -23,6 +23,7 @@ struct InboxFolderView: View {
         }
         .navigationTitle(center.feed?.folders.first { $0.id == folderID }?.title ?? "")
         .navigationBarTitleDisplayMode(.large)
+        .inboxTuneButton(folderID: center.feed == nil ? nil : folderID)
     }
 
     /// The list the route draws: the folder's filter, as the root's menu chooses it.

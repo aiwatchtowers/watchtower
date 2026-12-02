@@ -74,10 +74,14 @@ public struct ChatTurnRequest: Sendable, Equatable, Codable {
 public struct ChatTurnDraft: Sendable, Hashable {
     public let text: String
     public let quotes: [String]
+    /// The composer's ids of those quotes, in order (empty from a producer that has none): a kept draft settles the
+    /// quotes that were sent, never another quote of the same passage.
+    public let quoteIDs: [UUID]
 
-    public init(text: String, quotes: [String] = []) {
+    public init(text: String, quotes: [String] = [], quoteIDs: [UUID] = []) {
         self.text = text
         self.quotes = quotes
+        self.quoteIDs = quoteIDs
     }
 }
 

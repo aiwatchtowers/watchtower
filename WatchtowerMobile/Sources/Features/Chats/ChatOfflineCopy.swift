@@ -30,6 +30,8 @@ struct ChatOutgoingSend: Codable, Equatable, Sendable {
     var newActionID: String?
     var turnActionID: String?
     let createdAt: Date
+    /// An Inbox Tune send (`tune_turn`); absent on a main-chat send and on a row an older build kept.
+    var tune: Bool? // swiftlint:disable:this discouraged_optional_boolean
 }
 
 /// One chat as the phone holds it offline: the last feed it decoded and every page under it.

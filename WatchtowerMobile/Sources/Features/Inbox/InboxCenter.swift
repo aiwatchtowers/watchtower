@@ -156,6 +156,12 @@ final class InboxCenter {
         return InboxBriefHistory.date(of: id).flatMap { briefDays[$0] }
     }
 
+    /// The Needs approval card of agent action `actionID` (its decision target `a<id>`), while the Inbox shows it: one
+    /// this phone decided (hidden on its `ok`) is gone, so it is never offered live again.
+    func approvalCard(actionID: Int64) -> InboxCard? {
+        feed?.cards.first { InboxApprovalModel.target(of: $0) == "a\(actionID)" && !hidden.isHidden(card: $0) }
+    }
+
     /// The tab's badge: the shown folders' `waiting` (ask #1349), while the hub publishes the Inbox (`inbox` on);
     /// records an organization's policy left behind count nothing.
     func badge(capability: String?) -> Int {

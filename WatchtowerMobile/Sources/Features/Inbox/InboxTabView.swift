@@ -194,6 +194,7 @@ struct InboxRootScreen: View {
                 }
             }
         }
+        .inboxTuneButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
     }
 }
 
