@@ -1004,16 +1004,49 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 		assert.NotContains(t, string(list), workbenchgit.SpareName(f.wb))
 		assert.Empty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
 	})
-	t.Run("a spare whose branch holds a commit found nowhere else goes, the branch is reported", func(t *testing.T) {
+	t.Run("a spare holding a commit found nowhere else stays, named", func(t *testing.T) {
 		f := newCleanupFixture(t)
 		stubWorkbenchInstall(t)
 		spare := f.spare(f.wb)
 		f.commit(spare, "own.txt")
 		res, _ := del(t, f)
-		assert.NoDirExists(t, spare)
-		assert.Empty(t, res.KeptWorktrees, "the tree is gone, so it is not listed as kept")
+		assert.DirExists(t, spare)
+		assert.Equal(t, []string{spare}, res.KeptWorktrees)
 		require.Len(t, res.CleanupNotes, 1)
 		assert.NotEmpty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
+	})
+	t.Run("the spare goes under the placement lock, after the row", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		prev := lockSparePlacement
+		var order []string
+		lockSparePlacement = func(_ context.Context, path string) (func(), error) {
+			assert.True(t, strings.HasSuffix(path, "workbench-"+strconv.FormatInt(f.wb, 10)+".place.lock"), path)
+			_, err := f.database.GetWorkbench(f.wb)
+			assert.ErrorIs(t, err, db.ErrWorkbenchNotFound, "the row is gone before the lock is taken")
+			assert.DirExists(t, spare, "the spare is still there when the lock is taken")
+			order = append(order, "lock")
+			return func() {
+				assert.NoDirExists(t, spare, "the spare is removed before the lock is released")
+				order = append(order, "unlock")
+			}, nil
+		}
+		t.Cleanup(func() { lockSparePlacement = prev })
+		del(t, f)
+		assert.Equal(t, []string{"lock", "unlock"}, order)
+	})
+	t.Run("a placement lock that cannot be taken is a note, the spare still goes", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		prev := lockSparePlacement
+		lockSparePlacement = func(context.Context, string) (func(), error) { return nil, context.DeadlineExceeded }
+		t.Cleanup(func() { lockSparePlacement = prev })
+		res, _ := del(t, f)
+		assert.NoDirExists(t, spare)
+		require.Len(t, res.CleanupNotes, 1)
+		assert.Contains(t, res.CleanupNotes[0], "placement lock")
 	})
 	t.Run("a leftover reachable branch with no tree goes, twice over", func(t *testing.T) {
 		f := newCleanupFixture(t)
@@ -1057,4 +1090,20 @@ func (f *cleanupFixture) branchList(name string) string {
 	out, err := exec.Command(f.git, "-C", f.repo, "branch", "--list", name).Output()
 	require.NoError(f.t, err)
 	return strings.TrimSpace(string(out))
+}
+
+// held branches unreadable: the spare is only named, never removed.
+func TestSPARE06_UnreadableHeldBranchesLeaveTheSpareNamed(t *testing.T) {
+	f := newCleanupFixture(t)
+	spare := f.spare(f.wb)
+	p, err := f.database.GetWorkbench(f.wb)
+	require.NoError(t, err)
+	prev := lockSparePlacement
+	lockSparePlacement = func(context.Context, string) (func(), error) { return func() {}, nil }
+	t.Cleanup(func() { lockSparePlacement = prev })
+	got := removeWorkbenchSpare(context.Background(), filepath.Join(f.base, "w.db"), p, nil, errors.New("db busy"))
+	assert.DirExists(t, spare)
+	assert.Equal(t, spare, got.Kept)
+	require.Len(t, got.Notes, 1)
+	assert.Contains(t, got.Notes[0], "db busy")
 }

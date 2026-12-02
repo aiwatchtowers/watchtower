@@ -354,12 +354,13 @@ func repairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	if err != nil {
 		return err
 	}
-	if ownedOnly && e.found && e.branch != spareBranch(workbenchID) &&
-		!(e.locked && (e.reason == SpareReadyReason(workbenchID) || e.reason == gitInitializingLock)) {
-		return fmt.Errorf("%w: %s is on %q", ErrSpareForeign, e.path, e.branch)
-	}
+	// A lock is not ownership (it stops no branch switch, and git holds
+	// "initializing" for any worktree add): only a checkout of wt/spare-<id>
+	// is the spare. A foreign tree stays; the spare's own branch is still
+	// deleted when nothing else holds it and its commits are reachable.
+	foreign := ownedOnly && e.found && e.branch != spareBranch(workbenchID)
 	branches := []string{spareBranch(workbenchID)}
-	if e.found && strings.HasPrefix(e.branch, worktreeBranchRoot) && e.branch != branches[0] {
+	if e.found && !foreign && strings.HasPrefix(e.branch, worktreeBranchRoot) && e.branch != branches[0] {
 		branches = append(branches, e.branch)
 	}
 	for _, b := range branches {
@@ -367,12 +368,15 @@ func repairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 			return fmt.Errorf("%w: %s", ErrSpareHeld, b)
 		}
 	}
-	if e.found {
+	if e.found && !foreign {
 		if err := r.removeSpare(ctx, p, e, workbenchID, prefix); err != nil {
 			return err
 		}
 	}
 	var errs []error
+	if foreign {
+		errs = append(errs, fmt.Errorf("%w: %s is on %q", ErrSpareForeign, e.path, e.branch))
+	}
 	for _, b := range branches {
 		errs = append(errs, r.deleteIfReachable(ctx, b))
 	}
@@ -412,6 +416,9 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, workbench
 	}
 	if work != "" {
 		return fmt.Errorf("%w: %s holds the ignored file %s", ErrSpareDirty, e.path, work)
+	}
+	if err := r.spareHeadReachable(ctx, e.path, workbenchID); err != nil {
+		return err
 	}
 	_, err = r.git(ctx, "worktree", "remove", e.path)
 	return err
@@ -547,30 +554,71 @@ type SpareRemoval struct {
 }
 
 // DeleteSpare removes the workbench's own spare for a workbench delete
-// (PROJ-02): RepairSpare's rules, but only a tree that is really the spare
-// (ErrSpareForeign otherwise), and only its own registration. A folder that
-// is no repository has no spare: nothing is reported. The outcome is read
-// back from git, so a tree is Kept only if it is still there, and a branch
-// that stayed is a note.
+// (PROJ-02): RepairSpare's rules, but only a checkout of wt/spare-<id>
+// counts as the spare (ErrSpareForeign otherwise: the tree stays and is
+// named, the spare's own branch still goes when allowed), and only its own
+// registration is dropped. A confirmed non-repository folder has no spare:
+// nothing is reported. Anything else that stops the check is a note. The
+// outcome is read back from disk and git: a tree is Kept only if its
+// directory is still there, and a branch that stayed is a note.
 func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []string) SpareRemoval {
 	var out SpareRemoval
 	err := repairSpare(ctx, o, workbenchID, held, true)
-	if err == nil || errors.Is(err, errNotRepository) || errors.Is(err, gitbin.ErrUnavailable) {
+	switch {
+	case err == nil, errors.Is(err, errNotRepository):
+		return out
+	case errors.Is(err, gitbin.ErrUnavailable):
+		out.Notes = append(out.Notes, "The workbench's spare worktree could not be checked: git is not available.")
 		return out
 	}
+	verified := false
 	if r, p, oerr := openPaths(ctx, o); oerr == nil {
-		if e, eerr := r.spareEntry(ctx, p.topLevel, workbenchID); eerr == nil && e.found {
-			out.Kept = e.path
+		if e, eerr := r.spareEntry(ctx, p.topLevel, workbenchID); eerr == nil {
+			verified = true
+			if _, serr := os.Lstat(e.path); e.found && serr == nil {
+				out.Kept = e.path
+			}
 		}
 	}
 	switch {
 	case errors.Is(err, ErrSpareForeign):
 		out.Kept = ""
-		out.Notes = append(out.Notes, "The workbench's spare worktree was not removed: "+err.Error()+".")
+		out.Notes = append(out.Notes, "The workbench's spare worktree was not removed: "+gitError(err)+".")
+	case !verified:
+		out.Notes = append(out.Notes, "Could not verify the state of the workbench's spare worktree: "+gitError(err)+".")
 	case out.Kept != "":
 		out.Notes = append(out.Notes, "The workbench's spare worktree "+out.Kept+" stays: "+gitError(err)+".")
 	default:
 		out.Notes = append(out.Notes, "The workbench's spare worktree is gone, but: "+gitError(err)+".")
 	}
 	return out
+}
+
+// spareHeadReachable: the commit the spare at path has checked out is an
+// ancestor of the folder's HEAD or contained in a ref other than
+// wt/spare-<id>, so removing the tree loses no commit. A detached HEAD on a
+// commit of its own, or a spare branch with commits of its own, is kept
+// (ErrSpareDirty): deleteIfReachable only ever judged named branches.
+func (r *repo) spareHeadReachable(ctx context.Context, path string, workbenchID int64) error {
+	out, err := r.in(path).git(ctx, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return fmt.Errorf("%w: %s: reading its HEAD failed: %s", ErrSpareDirty, path, gitError(err))
+	}
+	head := strings.TrimSpace(string(out))
+	if _, code, err := r.run(ctx, "merge-base", "--is-ancestor", head, "HEAD"); code == 0 {
+		return nil
+	} else if code != 1 {
+		return err
+	}
+	refs, err := r.git(ctx, "for-each-ref", "--contains", head, "--format=%(refname)")
+	if err != nil {
+		return err
+	}
+	own := "refs/heads/" + spareBranch(workbenchID)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(refs)), "\n") {
+		if line != "" && line != own {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s holds the commit %s found nowhere else", ErrSpareDirty, path, head[:min(12, len(head))])
 }
