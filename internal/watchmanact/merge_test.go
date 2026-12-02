@@ -2078,7 +2078,7 @@ func TestMerge_GateFetchFailureFailsOpenAtOnce(t *testing.T) {
 // leaves and their verdicts again after the fetch, in one snapshot.
 func TestMerge_GateRereadsAfterTheFetch(t *testing.T) {
 	obsolete := watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}
-	wantParked := func(m *relevantMerge) {
+	wantParked := func(t *testing.T, m *relevantMerge) {
 		t.Helper()
 		it := m.item(m.itemID)
 		wantOutcome(t, it, OutcomeParked)
@@ -2096,7 +2096,7 @@ func TestMerge_GateRereadsAfterTheFetch(t *testing.T) {
 			m.must(err)
 		}
 		m.run()
-		wantParked(m)
+		wantParked(t, m)
 	})
 	t.Run("a close written during the fetch", func(t *testing.T) {
 		m := newRelevantMerge(t, obsolete, nil)
@@ -2117,7 +2117,101 @@ func TestMerge_GateRereadsAfterTheFetch(t *testing.T) {
 			}
 		}
 		m.run()
-		wantParked(m)
+		wantParked(t, m)
+	})
+}
+
+// TestMerge_DeletedSessionNeverMerges: the owner dismisses the task and
+// deletes its session while CI runs — the merge parks for the owner instead
+// of going through on the target's own arming; so does a deletion right
+// before the merge.
+func TestMerge_DeletedSessionNeverMerges(t *testing.T) {
+	deleteSession := func(e *mergeEnv) {
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T12:00:00Z' WHERE id = ?`, e.session)
+		e.must(err)
+	}
+	wantParked := func(t *testing.T, e *mergeEnv) {
+		t.Helper()
+		it := e.item(e.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task's session was deleted" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+		e.wantNoMerge()
+	}
+	t.Run("dismissed and deleted while CI runs", func(t *testing.T) {
+		e := newMergeEnv(t)
+		green := e.gh.pr.Rollup
+		e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "IN_PROGRESS"}}
+		e.run()
+		e.wantQueued(e.itemID, ciDefer)
+		e.must(e.db.WithTx(func(tx *sql.Tx) error {
+			return e.db.UpdateTargetStatusAsTx(tx, int(e.target), "dismissed", db.ActorOwner)
+		}))
+		deleteSession(e)
+		e.gh.pr.Rollup = green
+		e.advance(ciDefer)
+		e.run()
+		wantParked(t, e)
+	})
+	t.Run("deleted right before the merge", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+		m.run()
+		m.twin.RelevancePass(context.Background())
+		m.advance(relevanceDefer)
+		m.onHead = func() { m.onHead = nil; deleteSession(m.mergeEnv) }
+		m.run()
+		wantParked(t, m.mergeEnv)
+	})
+}
+
+// TestMerge_GateWithoutRelevanceSkipsOverrides: with no relevance check
+// wired, Watchman's own dismissal still parks the merge, and a leaf it
+// closed that the agent works again is not marked overridden by the gate.
+func TestMerge_GateWithoutRelevanceSkipsOverrides(t *testing.T) {
+	closeLeaf := func(t *testing.T, m *relevantMerge, status, verdict string) {
+		t.Helper()
+		m.must(m.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: m.target, ArmedAt: time.Now().Add(-time.Hour), ArmedBy: "cli"}))
+		tg, err := m.db.GetTargetByID(int(m.target))
+		m.must(err)
+		hist, err := m.db.LatestTargetStatusHistoryID(m.target)
+		m.must(err)
+		ok, err := m.db.CloseWatchmanLeafForRelevance(context.Background(), db.WatchmanRelevanceClose{WorkbenchID: m.wb, LeafID: m.target,
+			WantStatus: tg.Status, WantHistoryID: hist, NewStatus: status, Choice: "obsolete", Verdict: verdict,
+			MainHead: "h1", Reason: "the export was removed", Commits: fullA, Comment: "Watchman: the export was removed",
+			Rationale: "the export was removed", At: m.now()})
+		m.must(err)
+		if !ok {
+			t.Fatal("the close was refused")
+		}
+	}
+	t.Run("Watchman's own dismissal parks", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, nil)
+		m.twin.d.Relevance = nil
+		closeLeaf(t, m, "dismissed", watchman.RelevanceObsolete)
+		m.run()
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: the export was removed" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+	})
+	t.Run("an override is left alone", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, nil)
+		m.twin.d.Relevance = nil
+		closeLeaf(t, m, "done", watchman.RelevanceDoneAlready)
+		m.must(m.db.WithTx(func(tx *sql.Tx) error {
+			return m.db.UpdateTargetStatusAsTx(tx, int(m.target), "in_review", db.ActorAgent)
+		}))
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+		r, err := m.db.WatchmanRelevanceFor(m.target)
+		m.must(err)
+		it, err := m.db.WatchmanItemByRef("target", m.target, "relevance")
+		m.must(err)
+		if r.OwnerKept || it.Outcome != OutcomeAnswered {
+			t.Fatalf("owner_kept %v, relevance item %s; want both untouched", r.OwnerKept, it.Outcome)
+		}
 	})
 }
 

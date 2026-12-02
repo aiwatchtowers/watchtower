@@ -621,11 +621,11 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	// And the owner's word on the task, right before the merge too.
-	if changed, err := j.t.ownerChanged(ctx, j.it, p); err != nil {
+	if park, err := j.t.ownerWord(ctx, j.it, p); err != nil {
 		j.fail(ctx, err)
 		return
-	} else if changed {
-		j.park(ctx, reasonOwnerChanged)
+	} else if park != "" {
+		j.park(ctx, park)
 		return
 	}
 	// Marked first, so a pass after a restart knows this merge was Watchman's.

@@ -231,12 +231,17 @@ func (db *DB) MarkWatchmanItemOverridden(id int64) (bool, error) {
 	return n > 0, err
 }
 
+// ErrWatchmanSessionGone is WatchmanOwnerChangedLeaves' answer for a session
+// that is being deleted or is gone: the owner's last word on its work, never
+// "nothing changed".
+var ErrWatchmanSessionGone = errors.New("the session is being deleted or is gone")
+
 // WatchmanOwnerChangedLeaves reports whether the owner moved a leaf sessionID
 // worked on branch — its bound target when that is a leaf, or a leaf of its
 // subtree on branch in the session's folder (NULL is the home folder on both
 // sides, as WatchmanSessionLeaves reads them) — back to todo or to dismissed
 // at or after since (a status history row of actor owner that is a move, not
-// the creation).
+// the creation). A session being deleted, or gone, is ErrWatchmanSessionGone.
 func (db *DB) WatchmanOwnerChangedLeaves(ctx context.Context, sessionID int64, branch string, since time.Time) (bool, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -246,7 +251,10 @@ func (db *DB) WatchmanOwnerChangedLeaves(ctx context.Context, sessionID int64, b
 	var bound, project, folder sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
 		Scan(&bound, &project, &folder)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !bound.Valid) {
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("session %d: %w", sessionID, ErrWatchmanSessionGone)
+	}
+	if err == nil && !bound.Valid {
 		return false, nil
 	}
 	if err != nil {
@@ -310,34 +318,31 @@ func (db *DB) WatchmanArmedTargetIDs() ([]int64, error) {
 	return out, rows.Err()
 }
 
-// watchmanCoveredStartsCTE lists each armed target (armed) with every
-// target of its subtree (id), as sub.
-const watchmanCoveredStartsCTE = `WITH RECURSIVE sub(armed, id) AS (
-			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
-			UNION
-			SELECT sub.armed, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-		) `
-
-// watchmanCoveredStartsFrom (under watchmanCoveredStartsCTE) is the
-// FROM/WHERE of a leaf's move to in_progress (h, its leaf t) made while an
-// arming covering the leaf (a, of the armed target sub.armed) stood: the
-// move's history row is no older than that arming (second precision; a move
-// in the arming's own second counts).
-const watchmanCoveredStartsFrom = `FROM target_status_history h
-		JOIN targets t ON t.id = h.target_id
-		JOIN sub ON sub.id = t.id
-		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.armed
-		WHERE h.to_status = 'in_progress' AND t.project_id IS NOT NULL
+// watchmanCoveredStartWhere is the test that a leaf's move to in_progress
+// (h, its leaf t) was made while an arming covering the leaf (a) stood: the
+// move's history row is no older than that arming (second precision; a
+// move in the arming's own second counts).
+const watchmanCoveredStartWhere = `h.to_status = 'in_progress' AND t.project_id IS NOT NULL
 		  AND h.changed_at >= substr(a.armed_at, 1, 19) || 'Z'
 		  AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.status != 'dismissed')`
 
 // WatchmanLeafStartCovered reports whether the leaf start historyID still
-// counts as WatchmanCoveredLeafStarts counts it: an arming covering its
-// leaf stands and is no newer than the move. A take-back and a re-arm since
-// leave an older start uncovered.
+// counts as WatchmanCoveredLeafStarts counts it: an arming of the leaf or of
+// one of its ancestors stands and is no newer than the move. A take-back and
+// a re-arm since leave an older start uncovered. It walks the start's
+// ancestors only.
 func (db *DB) WatchmanLeafStartCovered(historyID int64) (bool, error) {
 	var ok bool
-	if err := db.QueryRow(watchmanCoveredStartsCTE+`SELECT EXISTS (SELECT 1 `+watchmanCoveredStartsFrom+` AND h.id = ?)`, historyID).Scan(&ok); err != nil {
+	err := db.QueryRow(`WITH RECURSIVE up(id) AS (
+			SELECT target_id FROM target_status_history WHERE id = ?1
+			UNION
+			SELECT p.parent_id FROM targets p JOIN up ON p.id = up.id WHERE p.parent_id IS NOT NULL
+		)
+		SELECT EXISTS (SELECT 1 FROM target_status_history h
+			JOIN targets t ON t.id = h.target_id
+			JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id IN (SELECT id FROM up)
+			WHERE h.id = ?1 AND `+watchmanCoveredStartWhere+`)`, historyID).Scan(&ok)
+	if err != nil {
 		return false, fmt.Errorf("reading whether leaf start %d is covered by an arming: %w", historyID, err)
 	}
 	return ok, nil
@@ -349,8 +354,17 @@ func (db *DB) WatchmanLeafStartCovered(historyID int64) (bool, error) {
 // second counts). Among several such armings the one armed first is
 // ArmedTargetID.
 func (db *DB) WatchmanCoveredLeafStarts(afterHistoryID int64) ([]LeafStart, error) {
-	rows, err := db.Query(watchmanCoveredStartsCTE+`SELECT h.id, t.id, sub.armed, t.project_id `+watchmanCoveredStartsFrom+`
-		AND h.id > ? ORDER BY h.id, a.armed_at, sub.armed`, afterHistoryID)
+	rows, err := db.Query(`WITH RECURSIVE sub(armed, id) AS (
+			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
+			UNION
+			SELECT sub.armed, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+		)
+		SELECT h.id, t.id, sub.armed, t.project_id FROM target_status_history h
+		JOIN targets t ON t.id = h.target_id
+		JOIN sub ON sub.id = t.id
+		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.armed
+		WHERE h.id > ? AND `+watchmanCoveredStartWhere+`
+		ORDER BY h.id, a.armed_at, sub.armed`, afterHistoryID)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman leaf starts: %w", err)
 	}

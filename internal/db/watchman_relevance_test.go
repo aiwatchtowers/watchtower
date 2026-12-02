@@ -258,6 +258,24 @@ func TestWatchmanCoveredLeafStarts(t *testing.T) {
 	covered, err = d.WatchmanLeafStartCovered(lastHistoryID(t, d, lb))
 	require.NoError(t, err)
 	assert.False(t, covered, "armed after the start")
+
+	// The point lookup walks the start's ancestors: two levels up counts, an
+	// arming elsewhere does not.
+	mid := SeedTestWorkbenchTarget(t, d, wb, nullID(a), "mid")
+	deep := SeedTestWorkbenchTarget(t, d, wb, nullID(mid), "deep")
+	c := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "c")
+	lc := SeedTestWorkbenchTarget(t, d, wb, nullID(c), "lc")
+	setTargetStatusRaw(t, d, deep, "in_progress")
+	setTargetStatusRaw(t, d, lc, "in_progress")
+	covered, err = d.WatchmanLeafStartCovered(lastHistoryID(t, d, deep))
+	require.NoError(t, err)
+	assert.True(t, covered, "armed two levels up")
+	covered, err = d.WatchmanLeafStartCovered(lastHistoryID(t, d, lc))
+	require.NoError(t, err)
+	assert.False(t, covered, "no arming above it")
+	covered, err = d.WatchmanLeafStartCovered(lastHistoryID(t, d, mid))
+	require.NoError(t, err)
+	assert.False(t, covered, "not a move to in_progress of a leaf")
 }
 
 // TestWatchmanSessionGate: the gate parks on Watchman's own
@@ -294,12 +312,13 @@ func TestWatchmanSessionGate(t *testing.T) {
 	assert.Empty(t, reason, "a session being deleted")
 	assert.Empty(t, leaves)
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.UpdateTargetStatusAsTx(tx, int(leaf), "todo", ActorOwner) }))
-	changed, err := d.WatchmanOwnerChangedLeaves(ctx, session, "", since)
-	require.NoError(t, err)
-	assert.False(t, changed, "a session being deleted")
+	_, err = d.WatchmanOwnerChangedLeaves(ctx, session, "", since)
+	assert.ErrorIs(t, err, ErrWatchmanSessionGone, "a session being deleted is never \"nothing changed\"")
+	_, err = d.WatchmanOwnerChangedLeaves(ctx, session+100, "", since)
+	assert.ErrorIs(t, err, ErrWatchmanSessionGone, "a session that is gone")
 	_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, session)
 	require.NoError(t, err)
-	changed, err = d.WatchmanOwnerChangedLeaves(ctx, session, "", since)
+	changed, err := d.WatchmanOwnerChangedLeaves(ctx, session, "", since)
 	require.NoError(t, err)
 	assert.True(t, changed)
 

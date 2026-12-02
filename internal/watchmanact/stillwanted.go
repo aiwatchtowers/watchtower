@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -19,6 +20,7 @@ import (
 // Park reasons of the "still wanted" check (exact copy).
 const (
 	reasonOwnerChanged   = "the owner changed the task after the review"
+	reasonSessionDeleted = "the task's session was deleted"
 	reasonObsoletePrefix = "the task looks obsolete: "
 )
 
@@ -32,18 +34,33 @@ const (
 	relevanceWaitMax = 30 * time.Minute
 )
 
-// ownerChanged reports whether the owner dismissed, or put back to todo, a
-// leaf the round's session worked since the round was made. False for an
-// item with no round (an umbrella's final merge has no task of its own).
-func (t *Twin) ownerChanged(ctx context.Context, it db.WatchmanItem, p mergePlace) (bool, error) {
+// ownerWord is the park reason the owner's own moves give a round's merge:
+// the round's session being deleted (or gone), or a leaf it worked that the
+// owner dismissed or put back to todo since the round was made; "" when
+// none. "" for an item with no round (an umbrella's final merge has no task
+// of its own).
+func (t *Twin) ownerWord(ctx context.Context, it db.WatchmanItem, p mergePlace) (string, error) {
 	if it.RefKind != "round" || it.SessionID == 0 {
-		return false, nil
+		return "", nil
 	}
 	since, err := t.roundSince(it)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
+	return t.ownerWordSince(ctx, it, p, since)
+}
+
+func (t *Twin) ownerWordSince(ctx context.Context, it db.WatchmanItem, p mergePlace, since time.Time) (string, error) {
+	changed, err := t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
+	switch {
+	case errors.Is(err, db.ErrWatchmanSessionGone):
+		return reasonSessionDeleted, nil
+	case err != nil:
+		return "", err
+	case changed:
+		return reasonOwnerChanged, nil
+	}
+	return "", nil
 }
 
 // roundSince is the creation time of a round item's review round; a round
@@ -94,15 +111,20 @@ func (t *Twin) stillWantedOnce(ctx context.Context, it db.WatchmanItem, p mergeP
 	if err != nil {
 		return "", false, err
 	}
-	changed, err := t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
-	if err != nil || changed {
-		if changed {
-			return reasonOwnerChanged, false, nil
+	if park, err := t.ownerWordSince(ctx, it, p, since); err != nil || park != "" {
+		return park, false, err
+	}
+	if t.d.Relevance == nil {
+		// No relevance check runs: only Watchman's own dismissal still holds
+		// the merge; overrides are left for the relevance pass.
+		reason, _, err := t.d.DB.WatchmanSessionGate(ctx, it.SessionID, p.branch, since)
+		if err != nil || reason == "" {
+			return "", false, err
 		}
-		return "", false, err
+		return reasonObsoletePrefix + reason, false, nil
 	}
 	park, want, err := t.gateLeaves(ctx, it, p, since)
-	if err != nil || park != "" || len(want) == 0 || t.d.Relevance == nil {
+	if err != nil || park != "" || len(want) == 0 {
 		return park, false, err // nothing to judge: no fetch
 	}
 	ids := make([]int64, len(want))
