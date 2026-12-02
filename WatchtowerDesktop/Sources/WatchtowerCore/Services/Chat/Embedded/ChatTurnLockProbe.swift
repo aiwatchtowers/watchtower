@@ -37,14 +37,18 @@ package enum ChatTurnLockProbe {
 
     /// Whether another holder has the lock at `path` now.
     package static func isHeld(path: String) throws -> Bool {
-        let fd = open(path, O_RDONLY | O_CLOEXEC)
+        var fd: Int32
+        repeat { fd = open(path, O_RDONLY | O_CLOEXEC) } while fd < 0 && errno == EINTR
         if fd < 0 {
             let code = errno
             if code == ENOENT { return false }
             throw ProbeError(operation: "open", code: code)
         }
         defer { close(fd) }
-        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+        // An interrupted call is tried again, as Go's flockNB does.
+        var result: Int32
+        repeat { result = flock(fd, LOCK_EX | LOCK_NB) } while result != 0 && errno == EINTR
+        if result == 0 {
             flock(fd, LOCK_UN)
             return false
         }

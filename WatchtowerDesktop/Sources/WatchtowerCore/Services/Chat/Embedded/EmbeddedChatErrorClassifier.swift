@@ -25,8 +25,15 @@ package enum EmbeddedChatErrorClassifier {
     package static let busySentence = "A reply is already running in this chat. Wait for it or stop it."
     package static let busyReason = "conversation_busy"
 
+    /// A refusal because another turn holds the conversation: reason
+    /// `conversation_busy` on code `internal` (no v2 code of its own).
+    package static func isBusy(_ error: Error) -> Bool {
+        guard let failure = error as? ChatSessionError else { return false }
+        return failure.code == .internalError && failure.reason == busyReason
+    }
+
     package static func classify(_ error: Error) -> Failure {
-        if let failure = error as? ChatSessionError, failure.code == .internalError, failure.reason == busyReason {
+        if isBusy(error) {
             return Failure(code: .internalError, message: busySentence, retryable: true)
         }
         if let failure = error as? ChatSessionError {

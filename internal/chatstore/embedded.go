@@ -26,9 +26,11 @@ type EmbeddedTurn struct {
 	OwnerID   int64 // 0 = a hidden prompt wrote no owner row
 	MessageID int64 // the reply's row
 	turnID    string
-	// TitleIfEmpty (a composed Tune turn, `ai query --compose`): a complete
-	// end also titles an untitled conversation from its first owner line,
-	// in the same transaction (TuningChatSurface.setTitleIfEmpty's rule).
+	// TitleIfEmpty (a composed Tune turn, `ai query --compose`): every end
+	// — complete, error or stopped — also titles an untitled conversation
+	// from its first owner line, in the same transaction
+	// (TuningChatSurface.setTitleIfEmpty's rule; the Mac panel titled after
+	// every turn).
 	TitleIfEmpty bool
 
 	text      strings.Builder
@@ -157,7 +159,8 @@ func (et *EmbeddedTurn) saveActual(provider, model string) error {
 
 // Finalize is the engine's persistFinal: the usage (saveEmbeddedUsage), then
 // the text, status and error (finalizeEmbedded), and a complete reply
-// touches the conversation — one transaction. A second call is a no-op.
+// touches the conversation; a composed turn's title-if-empty on any end —
+// one transaction. A second call is a no-op.
 func (et *EmbeddedTurn) Finalize(status string, f *Failure) error {
 	if et.done {
 		return nil
@@ -182,11 +185,10 @@ func (et *EmbeddedTurn) Finalize(status string, f *Failure) error {
 		if err := requireRow(res, err); err != nil {
 			return err
 		}
-		if status != StatusComplete {
-			return nil
-		}
-		if _, err := tx.Exec(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`, now, et.conv); err != nil {
-			return err
+		if status == StatusComplete {
+			if _, err := tx.Exec(`UPDATE chat_conversations SET updated_at = ? WHERE id = ?`, now, et.conv); err != nil {
+				return err
+			}
 		}
 		if et.TitleIfEmpty {
 			return setTitleIfEmptyTx(tx, et.conv)

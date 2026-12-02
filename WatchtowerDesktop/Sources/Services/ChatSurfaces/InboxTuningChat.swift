@@ -73,6 +73,8 @@ final class InboxTuningChat {
     @ObservationIgnored private let backstopWait: @MainActor () async -> Void
     /// The backstop's loop while a foreign turn shows; nil otherwise.
     @ObservationIgnored private var backstop: Task<Void, Never>?
+    /// The conversation whose remember marks were read back already.
+    @ObservationIgnored private var marksRead: Int64?
     /// Test-only reading: the backstop loop runs.
     var backstopRunning: Bool { backstop != nil }
     @ObservationIgnored private var closed = false
@@ -303,8 +305,12 @@ final class InboxTuningChat {
         engine = center.engine(for: currentSpec())
     }
 
+    /// A turn of this engine ended or never started: a send refused busy
+    /// means another process's turn holds the conversation, so the lock is
+    /// probed again at once, with no watch event needed.
     func turnFinished(conversationID: Int64) async {
         guard isShowing(conversationID) else { return }
+        followTurns()
         await refreshCards()
     }
 
@@ -349,7 +355,7 @@ final class InboxTuningChat {
     }
 
     private func attach(_ engine: EmbeddedChatEngine) {
-        InboxTuningTurnFanOut.of(engine, conversationID: conversationID, remember: remember).add(self)
+        InboxTuningTurnFanOut.of(engine, conversationID: conversationID).add(self)
     }
 
     // MARK: - Turns another process runs
@@ -368,20 +374,40 @@ final class InboxTuningChat {
         }
     }
 
-    /// One look at the shown conversation as other processes left it: the
-    /// lock first (so `refresh()` and the feed know whether the newest reply
-    /// still streams elsewhere), then its rows and the remember marks its
-    /// turns recorded. A turn can start and finish between two looks, so
-    /// the rows are re-read whatever the lock says.
+    /// One look at the shown conversation as other processes left it: its
+    /// rows (a turn can start and finish between two looks, so they are
+    /// re-read whatever the lock says), whose turn holds the lock, the Retry
+    /// that follows, and the remember marks its turns recorded.
+    ///
+    /// Whose turn: while this engine's own turn streams, the lock is its
+    /// child's. While its send waits for a slot or for its child's start,
+    /// the holder seen before is kept (the phone's turn still runs). Else a
+    /// held lock is this Mac's own only while the newest reply is this
+    /// engine's (its child may still hold the flock as it exits after a
+    /// Stop); any other holder is another process's turn.
     func followTurns() {
         guard !closed else { return }
-        foreignTurn = !engine.isBusy && lockHeld(conversationID)
-        engine.setTurnHeldElsewhere(foreignTurn)
+        let held = lockHeld(conversationID)
+        // Until the rows are read, a held lock blocks Retry.
+        engine.setTurnHeldElsewhere(held && !engine.isStreaming)
         engine.refresh()
+        let newest = engine.messages.last { $0.message.isAssistant }?.id
+        if engine.isStreaming || !held {
+            foreignTurn = false
+        } else if !engine.isQueued, !engine.isStarting {
+            foreignTurn = newest == nil || newest != engine.lastReplyID
+        }
+        // (Queued or starting with the lock held: it may be this send's own
+        // child or the turn seen before, so what was seen is kept.)
+        engine.setTurnHeldElsewhere(foreignTurn)
+        engine.retryFromNewestReply()
         let remembers = engine.messages.filter { item in
             item.message.isUser && RememberCommand.parse(ChatOwnerText.displayParts(item.message.text).body) != nil
         }
-        remember?.loadOutcomes(messageIDs: remembers.map { $0.id })
+        // The first look at a conversation reads its marks back; later
+        // looks see new turns, whose additions an open Settings reloads for.
+        remember?.loadOutcomes(messageIDs: remembers.map { $0.id }, announce: marksRead == conversationID)
+        marksRead = conversationID
         armBackstop()
     }
 

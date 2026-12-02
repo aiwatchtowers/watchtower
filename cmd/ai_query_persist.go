@@ -73,7 +73,7 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 		return nil, fmt.Errorf("--persist: your message wasn't sent because it couldn't be saved: %w", err)
 	}
 	if aiFlagCompose != "" {
-		// A composed Tune turn titles an untitled chat at its complete end,
+		// A composed Tune turn titles an untitled chat at its end (any status),
 		// and its owner row's remember line is stored and its outcome
 		// recorded before started, so a client reads it at started.
 		et.TitleIfEmpty = true

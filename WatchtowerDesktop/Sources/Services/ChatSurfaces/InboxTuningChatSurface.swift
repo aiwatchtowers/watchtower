@@ -1,6 +1,5 @@
 import Foundation
 import GRDB
-import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
 
@@ -124,7 +123,7 @@ enum InboxTuningChatSurface {
         onWillSend: @escaping @MainActor () -> Void
     ) -> ChatSurfaceSpec {
         // Every turn, draft-only too, is an `inbox_tune.chat` call.
-        let runOptions = { @MainActor () -> ChatRunOptions in ChatRunOptions(purpose: purpose, compose: contextType) }
+        let runOptions = { @MainActor () -> ChatRunOptions in ChatRunOptions(purpose: purpose) }
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: contextID, conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
@@ -132,6 +131,7 @@ enum InboxTuningChatSurface {
             ownerInstructions: true,
             systemPrompt: { "" },
             historyInPrompt: false,
+            compose: contextType,
             willSend: { _ in
                 onWillSend()
                 return true
@@ -152,7 +152,7 @@ enum InboxTuningTexts {
     static let closeHelp = "Close (Esc)"
     static let noTools = "Tuning tools need Claude or Codex — pick one in Settings → System → AI"
     /// Under the newest reply while the phone's turn runs (the turn lock).
-    static let answeringFromIPhone = EmbeddedChatFeed<EmptyView>.runningElsewhereLine
+    static let answeringFromIPhone = "Answering from your iPhone…"
     static let noToolsDetail = "Without them the chat can talk, but it cannot read the Inbox or propose a change."
     static let openSettings = "Open Settings"
     static let accept = "Accept"

@@ -152,9 +152,10 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private var running: RunningTurn?
     @ObservationIgnored private var pending: TurnRequest?
     @ObservationIgnored private var lastRequest: TurnRequest?
-    /// The reply row of the latest turn this engine started: `refresh()`
-    /// tells a newer turn another process ran from it.
-    @ObservationIgnored private var lastReplyID: Int64?
+    /// The reply row of the latest turn this engine started (or whose Retry
+    /// it offers): `refresh()` tells a newer turn another process ran from
+    /// it, and the Tune panel tells its own held lock from a foreign one.
+    @ObservationIgnored package private(set) var lastReplyID: Int64?
     /// What the latest failed turn had already applied; a Retry hands it to
     /// the surface. Lives here, not on a surface controller, because the
     /// engine (and its Retry) outlives the screen that made it.
@@ -191,6 +192,9 @@ package final class EmbeddedChatEngine {
         let previousOwnerMessageAt: Date?
         /// A Retry's `ChatTurnInput.alreadyApplied`; empty for every other turn.
         var alreadyApplied: [ChatAppliedChange] = []
+        /// A Retry's: the reply it reruns, which must still be the newest
+        /// when the turn starts (it may wait for a slot meanwhile).
+        var retriesReplyID: Int64?
 
         var promptText: String {
             let carried = carriedFollowUps.joined(separator: "\n")
@@ -331,7 +335,7 @@ package final class EmbeddedChatEngine {
         guard canRetry, !isBusy, !turnHeldElsewhere, let last = lastRequest, spec.mayContinue() else { return }
         let request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
-                                  alreadyApplied: appliedBeforeFailure)
+                                  alreadyApplied: appliedBeforeFailure, retriesReplyID: lastReplyID)
         guard !request.promptText.isEmpty else { return }
         start(request)
     }
@@ -387,18 +391,40 @@ package final class EmbeddedChatEngine {
     }
 
     /// Re-reads the rows (another surface or process wrote to the
-    /// conversation). Skipped while this engine's own turn streams. When the
-    /// newest reply is no longer this engine's latest turn's (another
-    /// process ran a turn after it), that turn's Retry goes: it would resend
-    /// the old text over the newer turn.
+    /// conversation). Skipped while this engine's own turn streams. A
+    /// composing surface's Retry follows the newest stored reply
+    /// (`retryFromNewestReply`).
     package func refresh() {
         guard !isStreaming else { return }
         refreshRows()
-        guard !isBusy, lastRequest != nil || canRetry,
-              let newest = messages.last(where: { $0.message.isAssistant })?.id, newest != lastReplyID else { return }
-        lastRequest = nil
-        canRetry = false
-        appliedBeforeFailure = []
+        retryFromNewestReply()
+    }
+
+    /// A composing surface (`spec.compose`) gets turns from another process
+    /// too (the phone's, through the hub), so its Retry follows the newest
+    /// stored reply (spec 2026-11-28, "The turn lock"):
+    /// - a newer reply than this engine's latest turn's drops that turn's
+    ///   Retry, which would resend the old text over the newer turn;
+    /// - once no other process holds the turn, a newest reply that ended in
+    ///   a retryable error offers Retry of the owner message before it.
+    /// A completed, stopped or non-retryable reply offers none. Every other
+    /// surface is untouched: rows others write (a target's brief run) leave
+    /// its own Retry alone.
+    package func retryFromNewestReply() {
+        guard spec.compose != nil, !isBusy,
+              let newest = messages.last(where: { $0.message.isAssistant })?.message else { return }
+        if newest.id != lastReplyID, lastRequest != nil || canRetry {
+            lastRequest = nil
+            canRetry = false
+            appliedBeforeFailure = []
+        }
+        guard !turnHeldElsewhere, !canRetry, lastRequest == nil, newest.status == "error",
+              ChatErrorPresentation.isRetryable(newest.errorCode),
+              let owner = messages.last(where: { $0.message.isUser && $0.id < newest.id })?.message else { return }
+        lastRequest = TurnRequest(ownerText: nil, basePrompt: owner.text, carriedFollowUps: [],
+                                  previousOwnerMessageAt: nil)
+        lastReplyID = newest.id
+        canRetry = true
     }
 
     /// The panel's probe of the turn lock: whether another process runs a
@@ -504,6 +530,20 @@ package final class EmbeddedChatEngine {
     }
 
     private func begin(_ request: TurnRequest) {
+        if let expected = request.retriesReplyID {
+            refreshRows()
+            if messages.last(where: { $0.message.isAssistant })?.id != expected {
+                // A newer reply landed while the Retry waited for a slot.
+                log("dropping a Retry: a newer reply landed")
+                gate.release(request.slot)
+                queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
+                lastRequest = nil
+                canRetry = false
+                appliedBeforeFailure = []
+                onTurnDropped?()
+                return
+            }
+        }
         let turnID = UUID().uuidString
         let options = spec.runOptions()
         isStarting = true
@@ -528,7 +568,7 @@ package final class EmbeddedChatEngine {
         do {
             if let conversationID = store.persistedConversationID {
                 let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
-                                               ownerText: request.ownerText, compose: options.compose)
+                                               ownerText: request.ownerText, compose: spec.compose)
                 let opened = StreamCursor(makeStream(request, turnID: turnID, options: options, persist: persist))
                 ids = try await opened.started()
                 cursor = opened
@@ -549,11 +589,10 @@ package final class EmbeddedChatEngine {
             }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
             hiddenTurnNotStarted = request.ownerText == nil
-            if let refusal = error as? ChatSessionError,
-               case let failure = EmbeddedChatErrorClassifier.classify(refusal),
-               failure.message == EmbeddedChatErrorClassifier.busySentence {
+            if EmbeddedChatErrorClassifier.isBusy(error) {
                 // Another device's turn holds the conversation (the Tune
                 // chat's turn lock): nothing was written, the text is back.
+                let failure = EmbeddedChatErrorClassifier.classify(error)
                 log("send refused: \(EmbeddedChatErrorClassifier.busyReason)")
                 bannerError = failure.message
                 onTurnFinished?(.notStarted(message: failure.message))

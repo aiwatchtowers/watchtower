@@ -33,7 +33,7 @@ extension InboxTuningPanelTests {
     }
 
     /// One owner turn answered with "ok".
-    private func turn(_ chat: InboxTuningChat, _ ai: ScriptedAIService, _ text: String) async throws {
+    func turn(_ chat: InboxTuningChat, _ ai: ScriptedAIService, _ text: String) async throws {
         let calls = ai.calls.count
         XCTAssertTrue(chat.engine.send(text))
         await chat.engine.finished()
@@ -46,7 +46,7 @@ extension InboxTuningPanelTests {
 
     /// Another process's writes (the hub's composed child), on a connection
     /// of its own to the same file.
-    private func otherProcess(_ write: (Database) throws -> Void) throws {
+    func otherProcess(_ write: (Database) throws -> Void) throws {
         var config = Configuration()
         config.busyMode = .timeout(30)
         let queue = try DatabaseQueue(path: dbPath, configuration: config)
@@ -57,7 +57,7 @@ extension InboxTuningPanelTests {
     /// The phone's turn: its owner row and its reply (`partial` while it
     /// streams). Returns the owner row's id.
     @discardableResult
-    private func phoneTurn(
+    func phoneTurn(
         _ conv: Int64, ask: String, reply: String, status: String = "partial", turnID: String = "hub-1"
     ) throws -> Int64 {
         var ownerID: Int64 = 0
@@ -72,16 +72,16 @@ extension InboxTuningPanelTests {
 
     /// The `inbox.watch` push of another process's commit: a table-less
     /// change re-reads the feed, which bumps `feedRevision`.
-    private func watchEvent(_ vm: ActionStripViewModel) {
+    func watchEvent(_ vm: ActionStripViewModel) {
         vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
     }
 
-    private func nextMessageID() throws -> Int64 {
+    func nextMessageID() throws -> Int64 {
         try pool.read { db in try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(id), 0) + 1 FROM chat_messages") ?? 1 }
     }
 
     /// What the composed child writes before `started` for a remember line.
-    nonisolated private static func recordOutcome(_ db: Database, messageID: Int64, conv: Int64, outcome: String, line: String? = nil)
+    nonisolated static func recordOutcome(_ db: Database, messageID: Int64, conv: Int64, outcome: String, line: String? = nil)
         throws -> Int64? {
         var lineID: Int64?
         if let line {

@@ -80,16 +80,39 @@ final class EmbeddedChatEngineFactory {
         let engine = EmbeddedChatEngine(spec: spec, store: store, aiService: WatchtowerAIService(), gate: gate,
                                         draftMirror: spec.persistence == .memory ? nil : draftMirror,
                                         provider: Constants.aiProviderID())
-        // A composed turn (`ai query --compose`, the Inbox Tune chat) remembers
-        // in its own process and saves no knowledge: nothing to call here, so
-        // the line is written once (its panel shows the recorded mark).
-        guard spec.runOptions().compose == nil else { return engine }
-        let savesKnowledge = savesKnowledge(contextType: spec.key.contextType)
-        engine.onOwnerMessageStored = { [weak remember] text, conversationID, messageID in
-            remember?.ownerMessageStored(text: text, conversationID: conversationID, messageID: messageID,
-                                         savesKnowledge: savesKnowledge)
-        }
+        engine.onOwnerMessageStored = ownerMessageHandler(
+            spec: spec, remember: { [weak remember] in remember?.center },
+            knowledge: { [weak remember] in remember?.knowledge })
         return engine
+    }
+
+    /// What a new owner message on disk sets off, by the surface's static
+    /// metadata (never `runOptions()`, which a surface may run only at a
+    /// turn's start). A composing surface (`spec.compose`, the Inbox Tune
+    /// chat) remembers in its `ai query` child, which records the outcome
+    /// before `started`: here its mark is only read, so the line is written
+    /// once, and no knowledge is saved. Every other chat with the owner's
+    /// instructions remembers through the CLI, and saves knowledge where its
+    /// context allows.
+    static func ownerMessageHandler(
+        spec: ChatSurfaceSpec,
+        remember: @escaping @MainActor () -> RememberCenter?,
+        knowledge: @escaping @MainActor () -> ChatKnowledgeCenter?
+    ) -> (String, Int64, Int64) -> Void {
+        if spec.compose != nil {
+            return { _, _, messageID in
+                MainActor.assumeIsolated { remember()?.loadOutcomes(messageIDs: [messageID], announce: true) }
+            }
+        }
+        let savesKnowledge = savesKnowledge(contextType: spec.key.contextType)
+        return { text, conversationID, messageID in
+            MainActor.assumeIsolated {
+                remember()?.ownerMessageSent(text: text, conversationID: conversationID, messageID: messageID)
+                if savesKnowledge {
+                    knowledge()?.ownerMessageSent(text: text, conversationID: conversationID, messageID: messageID)
+                }
+            }
+        }
     }
 
     /// Whether a knowledge prefix (`решили:`, `факт:`) typed in a chat of
@@ -112,12 +135,6 @@ final class EmbeddedChatEngineFactory {
         var center: RememberCenter?
         var knowledge: ChatKnowledgeCenter?
 
-        func ownerMessageStored(text: String, conversationID: Int64, messageID: Int64, savesKnowledge: Bool) {
-            center?.ownerMessageSent(text: text, conversationID: conversationID, messageID: messageID)
-            if savesKnowledge {
-                knowledge?.ownerMessageSent(text: text, conversationID: conversationID, messageID: messageID)
-            }
-        }
     }
 
     @MainActor

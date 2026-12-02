@@ -2,7 +2,8 @@ import Foundation
 import WatchtowerCore
 
 /// One per Inbox Tune engine: tells every live panel on it that a turn
-/// ended, and shows a sent `remember:`'s mark once the turn started. Two
+/// ended (a sent `remember:`'s mark is read at `started` by the factory's
+/// hook, `EmbeddedChatEngineFactory.ownerMessageHandler`). Two
 /// panels may share a conversation's engine (it lives in the center), so
 /// neither sets the engine's one `onTurnFinished` for itself.
 ///
@@ -25,19 +26,11 @@ final class InboxTuningTurnFanOut {
         self.conversationID = conversationID
     }
 
-    /// `remember`: the app's remember marks. The owner row's id is known at
-    /// `started`, and the child recorded the outcome before it, so a Mac
-    /// send shows its mark (Undo for an added line) at once.
-    static func of(
-        _ engine: EmbeddedChatEngine, conversationID: Int64, remember: RememberCenter?
-    ) -> InboxTuningTurnFanOut {
+    static func of(_ engine: EmbeddedChatEngine, conversationID: Int64) -> InboxTuningTurnFanOut {
         if let existing = byEngine.object(forKey: engine) { return existing }
         let fanOut = InboxTuningTurnFanOut(conversationID: conversationID)
         byEngine.setObject(fanOut, forKey: engine)
         engine.onTurnFinished = { _ in Task { await fanOut.turnFinished() } }
-        engine.onOwnerMessageStored = { [weak remember] _, _, messageID in
-            remember?.loadOutcomes(messageIDs: [messageID])
-        }
         return fanOut
     }
 

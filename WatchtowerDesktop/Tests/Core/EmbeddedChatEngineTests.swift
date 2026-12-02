@@ -1453,13 +1453,10 @@ extension EmbeddedChatEngineTests {
 extension EmbeddedChatEngineTests {
     private func composedSpec() -> ChatSurfaceSpec {
         let base = spec()
-        let options = { @MainActor () -> ChatRunOptions in
-            ChatRunOptions(purpose: "inbox_tune.chat", compose: "inbox_tuning")
-        }
         let system = { @MainActor () -> String in "" }
         return ChatSurfaceSpec(key: base.key, persistence: base.persistence, toolAccess: .draftOnly,
                                ownerInstructions: true, systemPrompt: system, historyInPrompt: false,
-                               emptyHint: "", runOptions: options)
+                               compose: "inbox_tuning", emptyHint: "")
     }
 
     /// Every other surface keeps its Swift replay and sends no compose flag;
@@ -1535,5 +1532,60 @@ extension EmbeddedChatEngineTests {
         engine.retry()
         await engine.finished()
         XCTAssertTrue(ai.calls.isEmpty, "no Retry while another process holds the turn")
+    }
+
+    /// A Retry that waited for a stream slot while another process's turn
+    /// landed: it would resend the old text over the newer turn, so it is
+    /// dropped when it would start.
+    func testQueuedRetryIsDroppedWhenANewerReplyLanded() async throws {
+        gate = EmbeddedStreamGate(limit: 1)
+        let engine = makeEngine(spec: composedSpec())
+        engine.send("old question")
+        await engine.finished()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        expectTrue(await waitIdle(engine))
+        XCTAssertTrue(engine.canRetry)
+
+        let otherConv = try await pool.write { db in try TestDatabase.insertChatConversation(db, contextType: "idea") }
+        let other = makeEngine(spec: spec(conversationID: otherConv))
+        other.send("holds the only slot")
+        await other.finished()
+        XCTAssertEqual(ai.calls.count, 2)
+        engine.retry()
+        XCTAssertTrue(engine.isQueued)
+
+        let conv = conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "from the phone",
+                                                   turnID: "hub-1")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "phone answer",
+                                                   turnID: "hub-1")
+        }
+        ai.finish(call: 1)
+        expectTrue(await waitIdle(other))
+        expectTrue(await waitForCondition { !engine.isQueued && !engine.isStarting })
+        await engine.finished()
+        XCTAssertEqual(ai.calls.count, 2, "the stale Retry never ran")
+        XCTAssertFalse(engine.canRetry)
+        XCTAssertEqual(engine.messages.last?.message.text, "phone answer")
+    }
+
+    /// Only a composing surface (another process may run its turns) drops
+    /// its Retry on rows it did not write: the target chat's own rows
+    /// written by others (a brief run's) leave its Retry alone.
+    func testTargetChatKeepsItsRetryAfterOtherRows() async throws {
+        let engine = makeEngine()
+        engine.send("the question")
+        await engine.finished()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        expectTrue(await waitIdle(engine))
+        XCTAssertTrue(engine.canRetry)
+        let conv = conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "brief run done",
+                                                   turnID: "brief-1")
+        }
+        engine.refresh()
+        XCTAssertTrue(engine.canRetry)
     }
 }

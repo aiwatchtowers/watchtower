@@ -44,7 +44,7 @@ package struct ChatQueryPersist: Equatable, Sendable {
     package let turnID: String
     package let ownerText: String?
     /// `--compose <surface>`: the CLI builds the turn's prompts
-    /// (`ChatRunOptions.compose`); nil for every other surface.
+    /// (`ChatSurfaceSpec.compose`); nil for every other surface.
     package let compose: String?
 
     package init(conversationID: Int64, turnID: String, ownerText: String?, compose: String? = nil) {

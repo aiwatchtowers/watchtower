@@ -42,10 +42,17 @@ final class InboxTuningPanelTests: XCTestCase {
 
     var pool: DatabasePool { dbManager.dbPool }
 
-    private func center(_ ai: ScriptedAIService) -> EmbeddedChatCenter {
+    /// Engines as the app's factory wires them: the remember hook is the
+    /// production one (`EmbeddedChatEngineFactory.ownerMessageHandler`).
+    private func center(
+        _ ai: ScriptedAIService, remember: RememberCenter? = nil, gate: EmbeddedStreamGate? = nil
+    ) -> EmbeddedChatCenter {
         let pool = self.pool
-        return EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, gate in
-            makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate)
+        return EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, centerGate in
+            let engine = makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate ?? centerGate)
+            engine.onOwnerMessageStored = EmbeddedChatEngineFactory.ownerMessageHandler(
+                spec: spec, remember: { remember }, knowledge: { nil })
+            return engine
         }
     }
 
@@ -55,6 +62,7 @@ final class InboxTuningPanelTests: XCTestCase {
         feed: ActionStripViewModel? = nil,
         remember: RememberCenter? = nil,
         backstop: HandOpenedSleeps = HandOpenedSleeps(),
+        gate: EmbeddedStreamGate? = nil,
         tools: @escaping @MainActor () -> Bool = { true }
     ) async throws -> InboxTuningChat {
         let writes = ChatWrites.fake(pool)
@@ -62,7 +70,8 @@ final class InboxTuningPanelTests: XCTestCase {
             dbPool: pool, writes: writes, folderID: 1)
         let revision: (@MainActor () -> Int)? = feed.map { vm in { vm.feedRevision } }
         let chat = InboxTuningChat(folderID: 1, conversation: conversation, dbPool: pool, writes: writes,
-                                   center: center ?? self.center(ai), decideTools: tools,
+                                   center: center ?? self.center(ai, remember: remember, gate: gate),
+                                   decideTools: tools,
                                    feedRevision: revision, remember: remember,
                                    backstopWait: { await backstop.sleep() }, now: { Self.now })
         chats.append(chat)

@@ -120,9 +120,15 @@ final class RememberCenter {
     /// (the Inbox Tune chat's `ai query --compose` child, the Mac's or the
     /// phone's): read from what it recorded (`instruction_chat_outcomes`),
     /// else from the ledger line for the message (a crash between the two
-    /// writes reads as added). A mark already known is kept (an Undo stays
+    /// writes reads as added). An `added` outcome whose ledger line is gone
+    /// (forgotten since, in Settings or by another Undo) reads as no longer
+    /// there, with no Undo. A mark already known is kept (an Undo stays
     /// undone); a message with neither row gets none.
-    func loadOutcomes(messageIDs: [Int64]) {
+    ///
+    /// `announce`: a newly seen addition bumps `revision` so an open
+    /// Settings reloads its Instructions; false when marks of a reopened
+    /// chat are read back.
+    func loadOutcomes(messageIDs: [Int64], announce: Bool) {
         let ids = messageIDs.filter { marks[$0] == nil }
         guard !ids.isEmpty, let dbPool else { return }
         do {
@@ -130,13 +136,20 @@ final class RememberCenter {
                 (try InstructionChatLineQueries.outcomes(db, ids: ids),
                  try InstructionChatLineQueries.forMessages(db, ids: ids))
             }
+            var added = false
             for id in ids {
+                let mark: RememberMark
                 if let outcome = outcomes[id] {
-                    marks[id] = Self.mark(outcome, ledgerLine: lines[id]?.id)
+                    mark = Self.mark(outcome, ledgerLine: lines[id]?.id)
                 } else if let line = lines[id] {
-                    marks[id] = .remembered(lineID: line.id)
+                    mark = .remembered(lineID: line.id)
+                } else {
+                    continue
                 }
+                marks[id] = mark
+                if case .remembered = mark { added = true }
             }
+            if announce, added { revision += 1 }
         } catch {
             NSLog("RememberCenter: reading the remember outcomes failed: %@", error.localizedDescription)
         }
@@ -145,12 +158,13 @@ final class RememberCenter {
     /// `failed`'s sentence: the composed turn could not store the line.
     static let notSaved = "the line couldn't be saved"
 
-    /// A recorded outcome as the chat's mark.
+    /// A recorded outcome as the chat's mark; `ledgerLine` is the ledger's
+    /// line for the message now, nil once it was forgotten.
     static func mark(_ outcome: InstructionChatOutcome, ledgerLine: Int64?) -> RememberMark {
         switch outcome.outcome {
         case "added":
-            guard let lineID = outcome.lineID ?? ledgerLine else { return .failed(notSaved) }
-            return .remembered(lineID: lineID)
+            guard let ledgerLine else { return .notFound }
+            return .remembered(lineID: ledgerLine)
         case "already_present": return .alreadyPresent
         case "too_long": return .full
         case "empty": return .empty
