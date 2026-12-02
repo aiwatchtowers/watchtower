@@ -354,3 +354,42 @@ func TestEraseCustomFieldPeople_LegacyRows(t *testing.T) {
 	assert.True(t, changed)
 	assert.Equal(t, `[""]`, got, "a value that is not an object loses the quoted name")
 }
+
+// TestAtlassianPeople_PickerOnlyPersonFoundUnderFieldName: the sync keys
+// custom fields by the field's name and keeps raw_json to the standard
+// fields, so a person named only in a picker field "QA" is reported from
+// _people, found through custom_fields_json (atlassianCustomFieldIssuesSQL)
+// and erased from the field's value, keeping the bare id; other fields stay.
+func TestAtlassianPeople_PickerOnlyPersonFoundUnderFieldName(t *testing.T) {
+	d := openTestDB(t)
+	acct := SeedTestJiraAccount(t, d)
+	raw := `{"id":"1001","key":"ACME-9","fields":{"summary":"s"}}`
+	custom := `{"QA":"Closed Person","Team (customfield_10010)":"Core","_people":{"QA":[{"id":"` + closedID + `","name":"Closed Person"}]}}`
+	_, err := d.Exec(`INSERT INTO jira_issues (account_id, key, project_key, summary, status, status_category, created_at, updated_at, synced_at, raw_json, custom_fields_json)
+		VALUES (?, 'ACME-9', 'ACME', 's', 'Open', 'todo', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', '2026-11-04T00:00:00Z', ?, ?)`, acct, raw, custom)
+	require.NoError(t, err)
+
+	people, err := d.AtlassianPeople(context.Background(), acct)
+	require.NoError(t, err)
+	var reported []string
+	for _, p := range people {
+		reported = append(reported, p.ID)
+	}
+	assert.Contains(t, reported, closedID, "the picker person is reported")
+
+	var found []string
+	require.NoError(t, d.scanCustomFieldIssues(context.Background(), acct, closedID, func(key, _ string, inRaw bool) {
+		assert.False(t, inRaw, "raw_json carries no custom fields")
+		found = append(found, key)
+	}))
+	assert.Equal(t, []string{"ACME-9"}, found)
+
+	plan, err := d.PlanAtlassianErase(context.Background(), acct, []string{closedID})
+	require.NoError(t, err)
+	assert.NotContains(t, plan.RawJSONKeys, "ACME-9", "the standard payload does not name the person")
+
+	eraseAtlassian(t, d, acct, []string{closedID})
+	var got string
+	require.NoError(t, d.QueryRow(`SELECT custom_fields_json FROM jira_issues WHERE account_id = ? AND key = 'ACME-9'`, acct).Scan(&got))
+	assert.JSONEq(t, `{"QA":"","Team (customfield_10010)":"Core","_people":{"QA":[{"id":"`+closedID+`","name":""}]}}`, got)
+}

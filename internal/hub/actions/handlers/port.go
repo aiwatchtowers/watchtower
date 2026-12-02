@@ -46,6 +46,9 @@ type StartRequest struct {
 	PlanFirst, OpenExisting bool
 	FolderID                int64
 	ParentSessionID         int64
+	// Dir, when set, is an existing directory the session starts in as it
+	// is — no worktree is made (a stall restart keeps the stalled session's).
+	Dir string
 }
 
 // StartResult is the started row and its state.

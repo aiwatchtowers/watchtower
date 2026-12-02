@@ -358,7 +358,7 @@ package struct SessionCleanupItem: Decodable, Equatable, Identifiable, Sendable 
 /// Who made a worktree, as Go's origin classifier names it. An absent or
 /// unknown value is `.none`.
 package enum SessionCleanupOrigin: String, Equatable, Hashable, Sendable {
-    case session, subagent, placed, manual
+    case session, subagent, placed, manual, spare
     case none = ""
 }
 

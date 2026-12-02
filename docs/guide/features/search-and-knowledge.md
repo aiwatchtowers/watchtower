@@ -83,7 +83,7 @@ done_when: confluence.connected
 
 **Add Confluence.** When you add a Jira site, **Also connect Confluence** is ticked: the same sign-in grants Confluence, and **Choose Boards** selects up to five spaces you wrote in or viewed in the last 90 days and names them. Nothing is selected while **Confluence in search** is off. To change them, or to add Confluence to a site connected without it:
 
-1. Open **Connections** in the sidebar, then **Jira**.
+1. Open **Connections** in the sidebar, then **Jira**, on its **Accounts** page.
 2. In that site's **Confluence** section, press **Grant Confluence access** if it says Watchtower can't read Confluence yet, and approve in the browser.
 3. Pick spaces; **Search spaces** filters a long list. Selecting a space starts its sync, and deselecting one removes its pages from the index.
 

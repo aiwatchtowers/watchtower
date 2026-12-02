@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/auditlog"
+	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
 	"watchtower/internal/db"
@@ -135,9 +136,19 @@ func TestMain(m *testing.M) {
 	watchmanProtectionRun = func(context.Context, string, string, ...string) ([]byte, error) {
 		return nil, errors.New("gh is stubbed out in cmd tests")
 	}
+	// No cmd test may ask Google which login a row's token is (#2522); the
+	// tests that need an answer stub googleAccountLogin themselves.
+	googleAccountLogin = func(context.Context, calendar.GoogleOAuthConfig, string) (string, error) {
+		return "", errors.New("Google is stubbed out in cmd tests")
+	}
 	// No cmd test may call Slack: `slack remove` revokes at a refused local
 	// port unless a test points slackRevokeAPIURL at its own server.
 	slackRevokeAPIURL = "http://127.0.0.1:1/"
+	// No cmd test may spawn a real spare worktree prep (the test binary is
+	// the executable); the spare tests run the command in process.
+	workbenchSpareSpawn = func(int64, string) error { return nil }
+	spareStartDelay = 0
+	spareBackground = func(bool) {}
 	// No git a cmd test starts may leave maintenance writing into a
 	// t.TempDir repository after it returns.
 	gittest.DisableBackgroundGit()

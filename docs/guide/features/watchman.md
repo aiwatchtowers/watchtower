@@ -72,11 +72,11 @@ changed: Each hand-over takes an instruction, learning runs first, and a stopped
 
 Each hand-over takes an optional instruction Watchman follows within its limits; **Instruction…** by the chip edits it.
 
-A stopped agent is nudged after 3 minutes. Stopped again without progress after the third nudge, or with a nudge typed but unsent for 9 minutes, it waits for you in the journal. A nudge held by your unsent draft is retried.
+A stopped agent is nudged after 3 minutes. If it stays stopped 3 minutes after the third nudge, with no new ask or commit, a session under an armed target is restarted once; it waits for you if that fails, the replacement stalls, or a nudge sits unsent 9 minutes. A nudge held by your draft is retried.
 
 **Take back** stops new decisions; one already under way still finishes. On a session also handed over through its target, Take back on the strip removes only the direct hand-over.
 
-Handing over the first session on a workbench starts its learning, the same as **Start Learning**; the sheet shows what turns on and the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected on GitHub, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Merging pull requests, pushing to main, tags, releases, messages to people and your own limits stay yours: Watchman parks them, and a guard stops the agent doing them itself. Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests, Makefiles), and commands hidden from the guard.
+Handing over the first session on a workbench starts its learning like **Start Learning**; the sheet shows the estimate. Questions asked until it finishes wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is not protected, the git guard cannot go into a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, messages to people and your own limits stay yours: Watchman parks them, and a guard stops the agent doing them itself. It merges approved pull requests itself ([how](watchman-finish.md)). Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests, Makefiles), and commands hidden from the guard.
 
 ### Read the night's journal
 <!-- learn
@@ -89,7 +89,7 @@ kind: feature
 since: 0.29.0
 -->
 
-Everything Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home shows last night as a line like "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you", which opens the journal.
+All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home shows last night as a line like "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you", which opens the journal.
 
 - **WAITING FOR YOU**: what Watchman parked for you (a hard limit, a failure, a stopped agent) or handed back because it needs your hands.
 - **Decided**: each decision with what it chose, why, the earlier decisions it leaned on and its confidence (**Unsure** in this version).
@@ -113,10 +113,8 @@ since: 0.29.0
 ## When it's empty or wrong
 
 - **No night yet** in the journal: no session was handed to Watchman yet.
-- **Not measured** on a category: too few decisions yet. It fills as you keep working.
-- Finish looks thin: handover asks count as ordinary questions.
-- An agent's commit without its `Co-Authored-By` line can count as yours.
-- Your sleep window is a rough guess if you are rarely active.
+- **Not measured** on a category: too few decisions yet.
+- Finish looks thin: handover asks count as ordinary questions. An agent's commit without `Co-Authored-By` can count as yours.
 
 ## Related
 

@@ -157,15 +157,19 @@ func refreshIssueMirror(ctx context.Context, d *db.DB, client JiraWriteClient, a
 // refreshedIssueRow overlays what these writes can change onto the stored
 // row, so board/sprint/epic/reporter/custom-field columns the syncer owns
 // survive (issueRow alone would blank them). A key not mirrored yet gets
-// issueRow's shape.
+// newIssueRow's shape, custom fields included.
 func refreshedIssueRow(d *db.DB, accountID int64, issue jira.Issue) (db.JiraIssue, error) {
-	fresh := issueRow(accountID, issue)
 	existing, err := d.GetJiraIssue(accountID, issue.Key)
 	if err != nil {
 		return db.JiraIssue{}, err
 	}
-	row := fresh
-	if existing != nil {
+	var row db.JiraIssue
+	if existing == nil {
+		if row, err = newIssueRow(d, accountID, issue); err != nil {
+			return db.JiraIssue{}, err
+		}
+	} else {
+		fresh := issueRow(accountID, issue)
 		row = *existing
 		row.Summary, row.DescriptionText = fresh.Summary, fresh.DescriptionText
 		row.Status, row.StatusCategory, row.StatusCategoryChangedAt = fresh.Status, fresh.StatusCategory, fresh.StatusCategoryChangedAt

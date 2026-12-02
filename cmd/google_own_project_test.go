@@ -683,3 +683,246 @@ func TestGoogleAccountsJSON_OwnProject(t *testing.T) {
 	require.Error(t, writeGoogleAccountsJSON(&buf, f.cfg.WorkspaceDir(), all))
 	assert.Empty(t, buf.String(), "no rows printed")
 }
+
+// stubGoogleAccountLogin answers googleAccountLogin from logins by refresh
+// token (an unknown token fails) and records each client it was asked
+// through.
+func stubGoogleAccountLogin(t *testing.T, logins map[string]string) *[]calendar.GoogleOAuthConfig {
+	t.Helper()
+	var asked []calendar.GoogleOAuthConfig
+	orig := googleAccountLogin
+	t.Cleanup(func() { googleAccountLogin = orig })
+	googleAccountLogin = func(_ context.Context, c calendar.GoogleOAuthConfig, refresh string) (string, error) {
+		asked = append(asked, c)
+		if login, ok := logins[refresh]; ok {
+			return login, nil
+		}
+		return "", errors.New("invalid_grant")
+	}
+	return &asked
+}
+
+// The detail-level Use my own Google project (no --account, #2522): a
+// healthy Calendar-only row has no address on record, but its own token
+// signs in as the grant's login, so that row moves onto the own project —
+// one row, re-tied, with the address and the new token.
+func TestGoogleAddClientID_FindsCalendarOnlyRowByItsLogin(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	asked := stubGoogleAccountLogin(t, map[string]string{"shared-refresh": "Bob@example.org"})
+
+	res, err := ownGoogleJSONResult(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, checkOK, res.Result)
+	assert.Equal(t, id, res.AccountID)
+	assert.Equal(t, []calendar.GoogleOAuthConfig{{ClientID: "shared-google"}}, *asked, "asked through the row's own client")
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1, "no second row")
+	assert.Equal(t, "bob-example-org", accounts[0].CompanySlug)
+	assert.Equal(t, "bob@example.org", accounts[0].Email)
+	assert.True(t, accounts[0].CalendarEnabled)
+	assert.True(t, accounts[0].GmailEnabled)
+	tok, err := calendar.NewAccountTokenStore(ws, id).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "company-refresh", tok.RefreshToken)
+}
+
+// A Calendar-only row of another login stays as it is and the grant adds
+// its own row; a row whose token cannot answer is skipped with a warning.
+func TestGoogleAddClientID_CalendarOnlyRowOfAnotherLoginKept(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	carol, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, carol).Save(&calendar.OAuthToken{RefreshToken: "carol-refresh"}))
+	revoked, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, revoked).Save(&calendar.OAuthToken{RefreshToken: "revoked-refresh"}))
+	stubGoogleAccountLogin(t, map[string]string{"carol-refresh": "carol@example.org"})
+	c, out := ownGoogleAddCmd(t, "own-secret")
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	assert.Contains(t, out.String(), "could not tell which Google login account "+strconv.FormatInt(revoked, 10)+" is")
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 3)
+	for _, a := range accounts[:2] {
+		assert.Empty(t, a.Email)
+		assert.Empty(t, a.CompanySlug)
+	}
+	assert.Equal(t, "bob@example.org", accounts[2].Email)
+	tok, err := calendar.NewAccountTokenStore(ws, carol).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "carol-refresh", tok.RefreshToken)
+}
+
+// A row with the grant's address on record is found by it: no row's token
+// is asked.
+func TestGoogleAddClientID_AddressMatchAsksNoToken(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	blank, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, blank).Save(&calendar.OAuthToken{RefreshToken: "blank-refresh"}))
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "bob@example.org", GmailEnabled: true})
+	require.NoError(t, err)
+	asked := stubGoogleAccountLogin(t, map[string]string{"blank-refresh": "bob@example.org"})
+
+	res, err := ownGoogleJSONResult(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, id, res.AccountID)
+	assert.Empty(t, *asked)
+}
+
+// A company sign-in moves a Calendar-only row of the same login too; a
+// Calendar-only row on an own project the policy stops is never refreshed
+// to ask (POLICY-03).
+func TestGoogleAddCompany_FindsCalendarOnlyRowSkipsStoppedOwnProject(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	ws := h.cfg.WorkspaceDir()
+	saveCompany(t, ws, companySample("Acme"))
+	policytest.Set(t, map[string]any{"AllowOwnGoogleProject": false})
+	stopped, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, stopped).Save(&calendar.OAuthToken{RefreshToken: "own-refresh"}))
+	require.NoError(t, calendar.NewCredentialStore(ws, stopped).Save(&calendar.Credentials{ClientID: ownClientID, ClientSecret: "own-secret"}))
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	asked := stubGoogleAccountLogin(t, map[string]string{"own-refresh": "bob@example.org", "shared-refresh": "bob@example.org"})
+	c, out := cmdWithFlags(t, googleAddCmd, map[string]string{"company": "acme", "gmail": "true", "calendar": "true"})
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	assert.Equal(t, []calendar.GoogleOAuthConfig{{ClientID: "shared-google"}}, *asked, "only the shared row was asked")
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 2, "no new row")
+	assert.Empty(t, accounts[0].CompanySlug, "the stopped row is untouched")
+	assert.Equal(t, id, accounts[1].ID)
+	assert.Equal(t, "acme", accounts[1].CompanySlug)
+	assert.Equal(t, "bob@example.org", accounts[1].Email)
+}
+
+// A grant without Calendar never moves a Calendar-only row (it could not
+// replace that row's grant): it adds a row as before, and no row's token is
+// asked (#2522 review).
+func TestGoogleAddCompany_GmailOnlyGrantAddsRowAsksNoToken(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	ws := h.cfg.WorkspaceDir()
+	saveCompany(t, ws, companySample("Acme"))
+	policytest.Set(t, nil)
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	asked := stubGoogleAccountLogin(t, map[string]string{"shared-refresh": "bob@example.org"})
+	googleOAuthLogin = func(context.Context, calendar.GoogleOAuthConfig, io.Writer, ...calendar.LoginOptions) (*calendar.OAuthToken, error) {
+		return &calendar.OAuthToken{AccessToken: "a", RefreshToken: "company-refresh", Scope: gmail.ScopeGmailReadonly}, nil
+	}
+	c, out := cmdWithFlags(t, googleAddCmd, map[string]string{"company": "acme", "gmail": "true"})
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	assert.Empty(t, *asked)
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 2, "a new row, as before")
+	assert.Empty(t, accounts[0].CompanySlug)
+	assert.Equal(t, "bob@example.org", accounts[1].Email)
+}
+
+// A command stopped during the lookup (SIGTERM) ends with the context's
+// error before any write: no row added, no bundle stored.
+func TestGoogleAddClientID_CancelledLookupStoresNothing(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	orig := googleAccountLogin
+	t.Cleanup(func() { googleAccountLogin = orig })
+	googleAccountLogin = func(ctx context.Context, _ calendar.GoogleOAuthConfig, _ string) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	c, out := ownGoogleAddCmd(t, "own-secret")
+	c.SetContext(ctx)
+
+	require.ErrorIs(t, runGoogleAdd(c, nil), context.Canceled, out.String())
+
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	assert.Empty(t, accounts[0].CompanySlug)
+	entries, _, err := company.NewStore(ws).LoadAll("")
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+// A row whose policy verdict cannot be read (its company is not stored
+// while own projects are forbidden) is skipped with a warning and never
+// asked; purged rows are not asked either.
+func TestGoogleAddCompany_UnreadableVerdictAndPurgedRowsNotAsked(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	ws := h.cfg.WorkspaceDir()
+	saveCompany(t, ws, companySample("Acme"))
+	policytest.Set(t, map[string]any{"AllowOwnGoogleProject": false})
+	gone, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true, CompanySlug: "gone"})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, gone).Save(&calendar.OAuthToken{RefreshToken: "gone-refresh"}))
+	purged, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, purged).Save(&calendar.OAuthToken{RefreshToken: "purged-refresh"}))
+	_, err = h.database.Exec(`UPDATE google_accounts SET status = 'purged' WHERE id = ?`, purged)
+	require.NoError(t, err)
+	asked := stubGoogleAccountLogin(t, map[string]string{"gone-refresh": "bob@example.org", "purged-refresh": "bob@example.org"})
+	c, out := cmdWithFlags(t, googleAddCmd, map[string]string{"company": "acme", "gmail": "true", "calendar": "true"})
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+
+	assert.Empty(t, *asked)
+	assert.Contains(t, out.String(), "could not tell whether google account "+strconv.FormatInt(gone, 10)+" may sign in")
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 3)
+	assert.Equal(t, "gone", accounts[0].CompanySlug)
+}
+
+// The matched Calendar-only row is checked as a named one: while its purge
+// runs the grant is refused (purge_running) and no row is added.
+func TestGoogleAddClientID_FoundRowPurgeRunningRefused(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	ws := h.cfg.WorkspaceDir()
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(ws, id).Save(&calendar.OAuthToken{RefreshToken: "shared-refresh"}))
+	startRunningPurge(t, h.database, "google", id)
+	stubGoogleAccountLogin(t, map[string]string{"shared-refresh": "bob@example.org"})
+
+	res, err := ownGoogleJSONResult(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "purge_running", res.Code)
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1, "no row added")
+	assert.Empty(t, accounts[0].CompanySlug)
+	tok, err := calendar.NewAccountTokenStore(ws, id).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "shared-refresh", tok.RefreshToken)
+}

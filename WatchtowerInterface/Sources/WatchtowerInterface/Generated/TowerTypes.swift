@@ -2624,6 +2624,30 @@ public struct UndoChatResult: Codable, Hashable, Sendable {
     }
 }
 
+public struct UndoRelevanceResult: Codable, Hashable, Sendable {
+    public var applied: Bool
+    public var rolledUp: [Int64]
+
+    public init(
+        applied: Bool,
+        rolledUp: [Int64]
+    ) {
+        self.applied = applied
+        self.rolledUp = rolledUp
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case applied
+        case rolledUp = "rolled_up"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.applied = try container.decode(Bool.self, forKey: .applied)
+        self.rolledUp = try container.decodeIfPresent([Int64].self, forKey: .rolledUp) ?? []
+    }
+}
+
 public struct WatchRequest: Codable, Hashable, Sendable {
     public init() {}
 }

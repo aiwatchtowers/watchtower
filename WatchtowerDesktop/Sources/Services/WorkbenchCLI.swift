@@ -68,6 +68,8 @@ struct WorkbenchDeleted: Decodable, Equatable {
     /// Worktrees of the workbench's placed sessions that held work and were
     /// left on disk (`workbench delete`, board #229).
     let keptWorktrees: [String]
+    /// Sentences from Go about what of the workbench's spare worktree stayed.
+    let cleanupNotes: [String]
 
     init(
         id: Int64,
@@ -77,7 +79,8 @@ struct WorkbenchDeleted: Decodable, Equatable {
         removalHints: [String] = [],
         filesOK: Bool = true,
         filesError: String = "",
-        keptWorktrees: [String] = []
+        keptWorktrees: [String] = [],
+        cleanupNotes: [String] = []
     ) {
         self.id = id
         self.deleted = deleted
@@ -87,6 +90,7 @@ struct WorkbenchDeleted: Decodable, Equatable {
         self.filesOK = filesOK
         self.filesError = filesError
         self.keptWorktrees = keptWorktrees
+        self.cleanupNotes = cleanupNotes
     }
 
     init(from decoder: Decoder) throws {
@@ -99,6 +103,7 @@ struct WorkbenchDeleted: Decodable, Equatable {
         filesOK = try c.decodeIfPresent(Bool.self, forKey: .filesOK) ?? true
         filesError = try c.decodeIfPresent(String.self, forKey: .filesError) ?? ""
         keptWorktrees = try c.decodeIfPresent([String].self, forKey: .keptWorktrees) ?? []
+        cleanupNotes = try c.decodeIfPresent([String].self, forKey: .cleanupNotes) ?? []
     }
 
     enum CodingKeys: String, CodingKey {
@@ -109,6 +114,7 @@ struct WorkbenchDeleted: Decodable, Equatable {
         case filesOK = "files_ok"
         case filesError = "files_error"
         case keptWorktrees = "kept_worktrees"
+        case cleanupNotes = "cleanup_notes"
     }
 
     /// One line naming the worktrees the delete kept because work was in
@@ -135,7 +141,9 @@ struct WorkbenchDeleted: Decodable, Equatable {
             parts.append("cleaning its folder failed: \(removalError)")
         }
         if !filesOK { parts.append("removing its stored images failed: \(filesError)") }
-        return parts.isEmpty ? nil : "The workbench was deleted, but " + parts.joined(separator: "; ")
+        let text = parts.isEmpty ? nil : "The workbench was deleted, but " + parts.joined(separator: "; ")
+        guard !cleanupNotes.isEmpty else { return text }
+        return (text.map { $0 + "." } ?? "The workbench was deleted.") + " " + cleanupNotes.joined(separator: " ")
     }
 }
 

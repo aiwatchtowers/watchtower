@@ -45,6 +45,20 @@ final class WatchmanJournalViewModelTests: XCTestCase {
                      category: "design", unsure: unsure, createdAt: date("2026-11-17T02:14:00Z"))
     }
 
+    /// A merge item with unsure = 0 is drawn as a card but counted sure, as Home counts it.
+    func testSummaryCountsTheStoredUnsureFlag() async throws {
+        let merge = WatchmanItem(id: 9, workbenchName: "acme-api", kind: "merge", state: "done", outcome: "merged",
+                                 question: "Merge PR #12", choice: "PR #12 into main", unsure: false,
+                                 createdAt: date("2026-11-17T02:14:00Z"))
+        let vm = model(Replies([.success(.init(nights: [night(decided: [item(1), merge])], deciding: []))]),
+                       now: "2026-11-17T13:00:00Z")
+        await vm.load()
+        let page = try XCTUnwrap(vm.page)
+        XCTAssertEqual(page.decided.count, 2)
+        XCTAssertEqual(page.decidedSummary, "1 unsure · 1 sure")
+        XCTAssertNil(page.decided.first { $0.id == 9 }?.badge)
+    }
+
     func testLoadingThenEmpty() async {
         let replies = Replies([.success(.init(nights: [], deciding: []))])
         let vm = model(replies)

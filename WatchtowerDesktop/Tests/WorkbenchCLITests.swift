@@ -222,6 +222,10 @@ final class WorkbenchCLITests: XCTestCase {
         XCTAssertEqual(imageWarned.cleanupWarning, "The workbench was deleted, but removing its stored images failed: permission denied")
         XCTAssertTrue(ok.filesOK, "an envelope without files_* keys decodes as clean")
         XCTAssertNil(ok.cleanupWarning)
+        let noted = WorkbenchDeleted(id: 3, deleted: true, removalOK: true, removalError: "",
+                                     cleanupNotes: ["The workbench's spare worktree /r/spare-3 stays: it has changes."])
+        XCTAssertEqual(noted.cleanupWarning,
+                       "The workbench was deleted. The workbench's spare worktree /r/spare-3 stays: it has changes.")
         XCTAssertEqual(
             WorkbenchDeleted(id: 3, deleted: true, removalOK: false, removalError: "a", filesOK: false, filesError: "b").cleanupWarning,
             "The workbench was deleted, but cleaning its folder failed: a; removing its stored images failed: b"

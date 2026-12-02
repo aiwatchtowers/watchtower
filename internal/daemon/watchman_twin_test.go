@@ -10,15 +10,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 )
 
 // fakeTwin counts the worker's passes.
 type fakeTwin struct {
-	runs, held, stalls atomic.Int32
-	waited             atomic.Bool
-	gen                atomic.Value // the routing generation the last pass saw
+	runs, held, stalls, starts, drives atomic.Int32
+	waited                             atomic.Bool
+	gen                                atomic.Value // the routing generation the last pass saw
 }
 
 type routingGenKey struct{}
@@ -33,6 +34,10 @@ func (f *fakeTwin) RunOnce(ctx context.Context) int {
 func (f *fakeTwin) Wait()                       { f.waited.Store(true) }
 func (f *fakeTwin) DeliverHeld(context.Context) { f.held.Add(1) }
 func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
+func (f *fakeTwin) RelevancePass(context.Context) {
+	f.starts.Add(1)
+}
+func (f *fakeTwin) Drive(context.Context) { f.drives.Add(1) }
 
 // A wait point's wake runs a pass at once — the scan queues what no writer
 // queued, then the lease — with no sync cycle; stopping waits for the items.
@@ -120,11 +125,14 @@ func TestWatchmanTwinPhase_PausedLeavesItemsQueued(t *testing.T) {
 
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(0), twin.runs.Load(), "nothing leased while paused")
+	require.Equal(t, int32(0), twin.drives.Load(), "no session started while paused")
 	require.Equal(t, int32(1), twin.held.Load(), "held lines are still retried")
 
 	fc.set(consentAllowed)
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(1), twin.runs.Load())
+	require.Equal(t, int32(0), twin.starts.Load(), "the relevance pass is not part of the twin's pass")
+	require.Equal(t, int32(1), twin.drives.Load(), "the drive step runs after the lease")
 }
 
 // The twin's own wake (a decision ended, an item came due) runs a pass on
@@ -169,6 +177,90 @@ func TestWatchmanTwinPhase_StallTickEveryMinute(t *testing.T) {
 		d.nudgeWatchmanTwin() // a pass still runs between the ticks
 		synctest.Wait()
 		require.Equal(t, int32(2), twin.runs.Load())
+		stop()
+	})
+}
+
+// liveOnTarget names a live session of the target or its subtree, armed or
+// not, other than the one a restart replaces, and never one whose run exited
+// or that finished, nor one of another target.
+func TestLiveOnTarget(t *testing.T) {
+	database := db.OpenTestDB(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	target := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "group")
+	leaf := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{Int64: target, Valid: true}, "task")
+	other := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "other")
+	session := func(on int64) int64 {
+		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+			VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, wb, on)
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		return id
+	}
+	runs := map[int64]askanswer.LiveRun{}
+	live := func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
+		r, ok := runs[id]
+		return r, ok, nil
+	}
+	ctx := context.Background()
+	isLive := func(except int64) (int64, bool) {
+		t.Helper()
+		id, ok, err := liveOnTarget(ctx, database, live, target, except)
+		require.NoError(t, err)
+		return id, ok
+	}
+
+	elsewhere := session(other)
+	runs[elsewhere] = askanswer.LiveRun{SessionID: elsewhere}
+	_, ok := isLive(0)
+	require.False(t, ok, "another target's session does not count")
+
+	onRoot := session(target) // not armed: counts all the same
+	runs[onRoot] = askanswer.LiveRun{SessionID: onRoot}
+	onLeaf := session(leaf) // the owner's session on a leaf of the subtree
+	runs[onLeaf] = askanswer.LiveRun{SessionID: onLeaf}
+	id, ok := isLive(onRoot)
+	require.True(t, ok, "one replaced: the session on the leaf still blocks")
+	require.Equal(t, onLeaf, id)
+
+	_, ok, err = liveOnTarget(ctx, database, nil, target, 0)
+	require.NoError(t, err)
+	require.False(t, ok, "no session host: nothing is live")
+
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), onLeaf)
+	require.NoError(t, err)
+	r := runs[onRoot]
+	r.Exited = true
+	runs[onRoot] = r
+	_, ok = isLive(0)
+	require.False(t, ok, "an exited run and a finished session are not live")
+}
+
+// The relevance pass runs on its own goroutine, off the twin's dispatch
+// pass: once at start, on its wake and on its tick, never while background
+// AI is paused; stopping waits for it.
+func TestWatchmanRelevancePhase_OwnLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, _ := newBackfillDaemon(t)
+		twin := &fakeTwin{}
+		d.watchmanTwin = twin
+		fc := newFakeConsent(consentAllowed)
+		d.SetConsent(fc.read)
+		stop := d.startWatchmanTwin(context.Background())
+		synctest.Wait()
+		require.Equal(t, int32(1), twin.starts.Load(), "a pass at start")
+		d.wakeWatchmanRelevance()
+		synctest.Wait()
+		require.Equal(t, int32(2), twin.starts.Load(), "the wake ran a pass")
+		require.Equal(t, int32(1), twin.runs.Load(), "without a twin pass")
+		time.Sleep(watchmanRelevanceTick)
+		synctest.Wait()
+		require.Equal(t, int32(3), twin.starts.Load(), "the tick ran a pass")
+		fc.set(consentPausedByOwner)
+		d.wakeWatchmanRelevance()
+		synctest.Wait()
+		require.Equal(t, int32(3), twin.starts.Load(), "no pass while paused")
 		stop()
 	})
 }

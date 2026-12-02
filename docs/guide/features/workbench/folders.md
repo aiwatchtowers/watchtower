@@ -50,7 +50,7 @@ A folder that is already here is highlighted instead. A folder inside or around 
 
 ### Remove a folder or locate a moved one
 
-Right-click a root and choose **Remove from Bench…**, then **Remove**. Your files and git stay; finished sessions keep their history. Watchtower refuses while a session runs in the folder (**Finish it first.**) and for the last folder (**A workbench needs at least one folder.**).
+Right-click a root and choose **Remove from Bench…**, then **Remove**. Your files and git stay; finished sessions keep their history. Watchtower refuses while a session runs in the folder (**Finish it first.**) and for the last folder (**A workbench needs at least one folder.**). Removing the home folder also removes its spare worktree for new sessions, unless it has changes or a session holds it; then it stays and the bench says so.
 
 A root that reads **Folder not found** was moved or deleted. **Locate…** points it at the new place and sets it up again; **Remove** takes it off the bench.
 
