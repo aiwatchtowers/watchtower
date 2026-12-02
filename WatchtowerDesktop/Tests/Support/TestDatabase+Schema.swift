@@ -2731,7 +2731,8 @@ CREATE TABLE IF NOT EXISTS watchman_starts (
     session_id INTEGER NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,
     ok         INTEGER NOT NULL DEFAULT 0,
-    replaces_session_id INTEGER NOT NULL DEFAULT 0
+    replaces_session_id INTEGER NOT NULL DEFAULT 0,
+    failed     INTEGER NOT NULL DEFAULT 0
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,

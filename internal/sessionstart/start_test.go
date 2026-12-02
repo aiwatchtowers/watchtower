@@ -420,6 +420,33 @@ func TestSessionStopIsAHostStopRequest(t *testing.T) {
 	require.NoError(t, Stop(context.Background(), w.deps(), res.SessionID), "a stopped session stops again as a no-op")
 }
 
+// StopLaunch stops only the launch the caller observed: another launch, or a
+// run that is gone, is ErrRunChanged and the live run is left alone.
+func TestStopLaunchOnlyStopsTheObservedLaunch(t *testing.T) {
+	w := newWorld(t)
+	res, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "go"})
+	require.NoError(t, err)
+	info := w.launched(res.SessionID)
+	p := NewPort(w.deps(), nil)
+	t.Cleanup(func() { _ = p.Close() })
+
+	require.ErrorIs(t, p.StopLaunch(context.Background(), res.SessionID, info.Launch+1), ErrRunChanged)
+	live, ok, err := p.Live(context.Background(), res.SessionID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.False(t, live.Exited, "a launch that is not the observed one is not stopped")
+
+	require.NoError(t, p.StopLaunch(context.Background(), res.SessionID, info.Launch))
+	require.ErrorIs(t, p.StopLaunch(context.Background(), res.SessionID, info.Launch), ErrRunChanged, "a run that is gone is a changed run")
+}
+
+func TestStaleStopRefusalIsTheHostsLaunchOrRunMismatch(t *testing.T) {
+	assert.True(t, staleStopRefusal(&sessionhost.HostError{Message: `stop: session row 3 run "r" is launch 2, not 1`}))
+	assert.True(t, staleStopRefusal(fmt.Errorf("stop: %w", &sessionhost.HostError{Message: `stop: no session row 3 run "r"`})))
+	assert.False(t, staleStopRefusal(&sessionhost.HostError{Message: "kill failed"}))
+	assert.False(t, staleStopRefusal(errors.New("connection reset")))
+}
+
 func TestSlugAndWorktreeTopMatchTheSwiftHelpers(t *testing.T) {
 	assert.Equal(t, "session-3", Slug(nil, "ignored", 3))
 	assert.Equal(t, "12-cafe-deja-vu-2", Slug(ptr(12), "Café: déjà vu #2!", 1))

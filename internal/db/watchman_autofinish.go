@@ -244,6 +244,14 @@ func (db *DB) SetWatchmanStartSession(id, sessionID int64) error {
 	return nil
 }
 
+// FailWatchmanStart records that the claimed start id's launch failed.
+func (db *DB) FailWatchmanStart(id int64) error {
+	if _, err := db.Exec(`UPDATE watchman_starts SET failed = 1 WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("marking watchman start %d failed: %w", id, err)
+	}
+	return nil
+}
+
 // CountWatchmanStarts counts the starts claimed on targetID at or after since
 // (made or not: a failed start still spends the cap).
 func (db *DB) CountWatchmanStarts(targetID int64, since time.Time) (int, error) {

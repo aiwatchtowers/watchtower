@@ -3,6 +3,9 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +32,6 @@ type restartEnv struct {
 	feedCalls   int
 	allowed     bool
 	relaunch    bool
-	gitOut      map[string]string // "dir|args" -> output of the fake git
 	afterStop   func()
 	onLive      func() // runs inside LiveForTarget: the gap before the stop
 	newSessions []int64
@@ -52,12 +54,9 @@ func (e *restartEnv) setLive(id int64, live bool) {
 // wire gives e's current twin the stop and start fakes (a rebuilt twin needs it again).
 func (e *restartEnv) wire() {
 	d := &e.twin.d
-	d.Run = func(_ context.Context, dir, name string, args ...string) ([]byte, error) {
+	d.Run = func(_ context.Context, _, name string, args ...string) ([]byte, error) {
 		if name == "git" && len(args) > 0 && args[0] == "branch" {
 			return []byte("wt/export\n"), nil
-		}
-		if out, ok := e.gitOut[dir+"|"+strings.Join(args, " ")]; ok {
-			return []byte(out + "\n"), nil
 		}
 		return nil, errors.New("unexpected command " + name)
 	}
@@ -488,6 +487,9 @@ func TestStall_StartFailsAfterStopParks(t *testing.T) {
 	require.Len(t, e.stopped(), 1)
 	require.Equal(t, "The agent stalled and the restart failed: "+
 		"watchman start on target "+itoa(e.target)+" failed (try 1 of 3): host refused", e.parkedReason())
+	var failed int
+	e.must(e.db.QueryRow(`SELECT failed FROM watchman_starts WHERE cause = 'restart'`).Scan(&failed))
+	require.Equal(t, 1, failed, "the claim records that its launch failed")
 	require.Empty(t, e.rowOf(e.session).LastDelivery)
 	require.NotNil(t, e.rowOf(e.session).ParkedAt)
 	require.False(t, e.finished(e.session), "the old session stays for the card")
@@ -639,13 +641,12 @@ func TestStall_DaemonDiesAfterLinkOfAFailedLaunchParks(t *testing.T) {
 	at := e.stalledAfterThreePings()
 	e.markOwed()
 	failed := e.addSession()
-	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_error = 'launch refused', agent_failed_at = ? WHERE id = ?`, db.AgentStateStamp(at), failed)
-	e.must(err)
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
 		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.SetWatchmanStartSession(id, failed))
+	e.must(e.db.FailWatchmanStart(id))
 	e.setLive(e.session, false)
 	e.twin = e.newTwin()
 	e.wire()
@@ -686,30 +687,116 @@ func TestStall_RestartKeepsTheWorkbenchFolder(t *testing.T) {
 	require.Equal(t, folderID, got)
 }
 
-// The agent moved into another linked worktree of the same repository: the
-// replacement starts there (and the brief names it); a directory of another
-// repository is ignored.
+// The agent moved into another linked worktree of the workbench folder's
+// repository: the replacement starts there — at the same subpath's worktree
+// root, not the repository root above the folder — and the brief names it. A
+// directory of another repository, or the main checkout, keeps the session's
+// folder.
 func TestStall_RestartUsesTheWorktreeTheAgentMovedTo(t *testing.T) {
-	for _, c := range []struct{ name, common, want string }{
-		{"same repo", "/repo/.git", "/tmp/acme-wt2"},
-		{"another repo", "/other/.git", "/tmp/acme"},
+	e := newRestartEnv(t)
+	var home string
+	e.must(e.db.QueryRow(`SELECT folder_path FROM projects WHERE id = ?`, e.wb).Scan(&home))
+	home = realDir(t, home)
+	gitInit(t, home)
+	wt2 := filepath.Join(filepath.Dir(home), filepath.Base(home)+"-wt2")
+	gitCmd(t, home, "worktree", "add", "-q", "-b", "wt2", wt2)
+	wt2 = realDir(t, wt2)
+	require.NoError(t, os.MkdirAll(filepath.Join(wt2, "sub"), 0o755))
+	other := realDir(t, t.TempDir())
+	gitInit(t, other)
+	for _, c := range []struct{ name, cwd, want string }{
+		{"linked worktree subdir", filepath.Join(wt2, "sub"), wt2},
+		{"main checkout", home, "/tmp/acme"},
+		{"another repository", other, "/tmp/acme"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newRestartEnv(t)
-			_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_cwd = '/tmp/acme-wt2/sub', agent_cwd_at = ? WHERE id = ?`,
-				db.AgentStateStamp(stallT0), e.session)
+			e.must(func() error {
+				_, err := e.db.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, e.wb)
+				return err
+			}())
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ? WHERE id = ?`, c.cwd, db.AgentStateStamp(stallT0), e.session)
 			e.must(err)
-			e.gitOut = map[string]string{
-				"/tmp/acme-wt2/sub|rev-parse --show-toplevel":                         "/tmp/acme-wt2",
-				"/tmp/acme-wt2/sub|rev-parse --path-format=absolute --git-common-dir": c.common,
-				"/tmp/acme|rev-parse --path-format=absolute --git-common-dir":         "/repo/.git",
-			}
 			e.decide(e.stalledAfterThreePings())
 			require.Len(t, e.placed(), 1)
 			require.Equal(t, c.want, e.placed()[0].Dir)
 			require.Contains(t, e.placed()[0].Brief, "Worktree: "+c.want)
 		})
 	}
+	_ = e
+}
+
+func realDir(t *testing.T, p string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(p)
+	require.NoError(t, err)
+	return r
+}
+
+func gitCmd(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func gitInit(t *testing.T, dir string) {
+	t.Helper()
+	gitCmd(t, dir, "init", "-q", "-b", "main")
+	gitCmd(t, dir, "commit", "-q", "--allow-empty", "-m", "init")
+}
+
+// A later stall episode never reuses an earlier episode's restart claim for the
+// same session.
+func TestStall_EarlierEpisodesClaimIsNotReused(t *testing.T) {
+	e := newRestartEnv(t)
+	at := e.stalledAfterThreePings()
+	old := e.addSession()
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+		StartedAt: stallT0.Add(-time.Hour), Replaces: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	e.must(e.db.MarkWatchmanStartOK(id, old))
+	e.markOwed()
+	e.setLive(e.session, false)
+	e.twin = e.newTwin()
+	e.wire()
+	e.check(at)
+	require.Len(t, e.placed(), 1, "a new restart is made for this episode")
+	require.False(t, e.finished(old))
+}
+
+// The placement is resolved before the re-check: a change between them (the
+// agent goes on) stops the restart.
+func TestStall_ChangeAfterPlacementIsCaughtByTheRecheck(t *testing.T) {
+	e := newRestartEnv(t)
+	afterRestartPlace = func() { e.state("working", e.clock()) }
+	t.Cleanup(func() { afterRestartPlace = func() {} })
+	e.decide(e.stalledAfterThreePings())
+	require.Empty(t, e.stopped())
+	require.Zero(t, e.startRows())
+}
+
+// A session or folder that cannot be read defers the restart before anything
+// is stopped (it is not read as the home folder).
+func TestStall_UnreadableWorkbenchFolderDefersTheRestart(t *testing.T) {
+	e := newRestartEnv(t)
+	res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, '/tmp/acme-api', 1, 'owner', 'acme-api')`, e.wb)
+	e.must(err)
+	folderID, _ := res.LastInsertId()
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, folderID, e.session)
+	e.must(err)
+	_, err = e.db.Exec(`PRAGMA foreign_keys = OFF`)
+	e.must(err)
+	_, err = e.db.Exec(`ALTER TABLE workbench_folders RENAME COLUMN folder_path TO folder_gone`)
+	e.must(err)
+	e.decide(e.stalledAfterThreePings())
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.stallItemCount())
+	require.Zero(t, e.startRows())
 }
 
 // The final write fails (the old session cannot be ended): nothing is half
@@ -824,4 +911,64 @@ func TestStall_RestartBriefWithoutFeedOnReadError(t *testing.T) {
 	require.NotContains(t, b, "The last lines")
 	require.Contains(t, b, "Worktree: /tmp/acme")
 	require.True(t, strings.HasSuffix(b, RestartLine))
+}
+
+// A StopFailure recorded on a replacement that runs (agent_error is set by any
+// failed turn) is not a failed launch: the claim says what the launch did.
+func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
+	e := newRestartEnv(t)
+	at := e.stalledAfterThreePings()
+	e.markOwed()
+	running := e.addSession()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_error = 'rate limit', agent_failed_at = ? WHERE id = ?`, db.AgentStateStamp(at), running)
+	e.must(err)
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	e.must(e.db.SetWatchmanStartSession(id, running))
+	e.setLive(e.session, false)
+	e.twin = e.newTwin()
+	e.wire()
+	e.check(at)
+	require.Zero(t, e.stallItemCount())
+	require.True(t, e.finished(e.session))
+	require.Equal(t, e.session, e.rowOf(running).RestartedFrom)
+}
+
+// The ownership moves only with the worktree the replacement starts in, and
+// only that worktree's ledger row goes with it.
+func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
+	cases := []struct {
+		name        string
+		start       string // the replacement's folder
+		wantOwned   bool
+		wantLedgers int // ledger rows the replacement ends with
+	}{{"same worktree", "/tmp/acme", true, 1}, {"another worktree", "/tmp/other-wt", false, 0}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRestartEnv(t)
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET worktree_branch = 'wt/export', worktree_base = 'abc123' WHERE id = ?`, e.session)
+			e.must(err)
+			for _, root := range []string{"/tmp/acme", "/tmp/side"} {
+				_, err = e.db.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, 'b', ?)`,
+					e.session, root, db.AgentStateStamp(stallT0))
+				e.must(err)
+			}
+			newID := e.addSession()
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, c.start, newID)
+			e.must(err)
+			e.must(e.db.CompleteWatchmanRestart(e.session, newID, "ended", stallT0))
+			var branch *string
+			e.must(e.db.QueryRow(`SELECT worktree_branch FROM terminal_sessions WHERE id = ?`, newID).Scan(&branch))
+			require.Equal(t, c.wantOwned, branch != nil)
+			e.must(e.db.QueryRow(`SELECT worktree_branch FROM terminal_sessions WHERE id = ?`, e.session).Scan(&branch))
+			require.Equal(t, !c.wantOwned, branch != nil, "the ended session keeps what was not handed over")
+			var moved, kept int
+			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM terminal_session_worktrees WHERE session_id = ?`, newID).Scan(&moved))
+			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM terminal_session_worktrees WHERE session_id = ?`, e.session).Scan(&kept))
+			require.Equal(t, c.wantLedgers, moved)
+			require.Equal(t, 2-c.wantLedgers, kept, "side worktrees keep their provenance with the ended session")
+		})
+	}
 }

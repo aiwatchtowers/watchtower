@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"watchtower/internal/sessionhost"
@@ -60,8 +61,15 @@ func stopLaunchOn(ctx context.Context, c *sessionhost.Client, scope string, sess
 	if launch != 0 && info.Launch != launch {
 		return ErrRunChanged
 	}
-	if _, err := c.Stop(ctx, sessionhost.StopReq{Row: info.Row, Run: info.Run, Launch: info.Launch}); err != nil {
+	already, err := c.Stop(ctx, sessionhost.StopReq{Row: info.Row, Run: info.Run, Launch: info.Launch})
+	if err != nil {
+		if launch != 0 && staleStopRefusal(err) {
+			return ErrRunChanged
+		}
 		return fmt.Errorf("stopping session %d: %w", sessionID, err)
+	}
+	if already && launch != 0 { // it had exited before the request: nothing was stopped
+		return ErrRunChanged
 	}
 	deadline := time.NewTimer(stopExitWait)
 	defer deadline.Stop()
@@ -100,4 +108,12 @@ func exited(list []sessionhost.SessionInfo, run sessionhost.SessionInfo) bool {
 		}
 	}
 	return true
+}
+
+// staleStopRefusal reports a host's refusal of a stop because the run or
+// launch asked for is not the one it holds (relaunched or forgotten since the
+// list was read).
+func staleStopRefusal(err error) bool {
+	var he *sessionhost.HostError
+	return errors.As(err, &he) && (strings.Contains(he.Message, "stop: no session row") || strings.Contains(he.Message, " is launch "))
 }

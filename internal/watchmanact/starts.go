@@ -159,6 +159,9 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, er
 		}
 	}
 	if err != nil {
+		if ferr := t.d.DB.FailWatchmanStart(id); ferr != nil {
+			log.Printf("watchman start on target %d: %v", r.TargetID, ferr)
+		}
 		return false, t.startFailed(ctx, r, id, err)
 	}
 	if err := t.d.DB.MarkWatchmanStartOK(id, sid); err != nil {
