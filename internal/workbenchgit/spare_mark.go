@@ -147,8 +147,9 @@ func SpareUnmarked(ctx context.Context, o Options, workbenchID int64) (path stri
 // session holds wt/spare-<id> (held), no modified or untracked file, no
 // ignored work (the same judge as RepairSpare's). cwd is the session folder
 // in it, the workbench folder's path below its top level as BuildSpare
-// derives it (`rev-parse --show-prefix`), created empty when missing as a
-// new worktree's is. false = repair it (which reports a refusal).
+// derives it (`rev-parse --show-prefix`); it must already be a real folder
+// in the spare (nothing is created, no symlink followed). false = repair it
+// (which reports a refusal).
 func SpareReusable(ctx context.Context, o Options, workbenchID int64, held []string) (cwd string, ok bool, err error) {
 	r, p, err := openPaths(ctx, o)
 	if err != nil {
@@ -158,7 +159,7 @@ func SpareReusable(ctx context.Context, o Options, workbenchID int64, held []str
 	if err != nil {
 		return "", false, err
 	}
-	prefix := strings.TrimSuffix(strings.TrimSpace(string(pre)), "/")
+	prefix := showPrefix(pre)
 	if slices.Contains(held, spareBranch(workbenchID)) {
 		return "", false, nil
 	}
@@ -175,11 +176,38 @@ func SpareReusable(ctx context.Context, o Options, workbenchID int64, held []str
 	if work, err := r.spareIgnoredWork(ctx, p, e.path, prefix, workbenchID); err != nil || work != "" {
 		return "", false, err
 	}
-	cwd = filepath.Join(e.path, filepath.FromSlash(prefix))
-	if _, err := os.Lstat(cwd); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(cwd, 0o755); err != nil {
-			return "", false, nil //nolint:nilerr // no session folder: repaired and built again
+	if !realFolderIn(e.path, prefix) {
+		return "", false, nil // no session folder of its own: repaired and built again
+	}
+	return filepath.Join(e.path, filepath.FromSlash(prefix)), true, nil
+}
+
+// realFolderIn: every component of prefix (slash-separated) is a real
+// folder under root, read through os.Root — no symlink followed, nothing
+// created. "" is root itself.
+func realFolderIn(root, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = r.Close() }()
+	rel := ""
+	for part := range strings.SplitSeq(prefix, "/") {
+		rel = filepath.Join(rel, part)
+		info, err := r.Lstat(rel)
+		if err != nil || !info.IsDir() { // Lstat: a symlink is not a folder
+			return false
 		}
 	}
-	return cwd, true, nil
+	return true
+}
+
+// showPrefix is `git rev-parse --show-prefix`'s answer as a path: only the
+// line end and the trailing slash go (a folder name may start or end with
+// spaces).
+func showPrefix(out []byte) string {
+	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r"), "/")
 }

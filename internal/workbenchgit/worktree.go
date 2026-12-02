@@ -124,7 +124,7 @@ func openForWorktree(ctx context.Context, o Options) (res WorktreeResult, r *rep
 		return res, nil, p, "", false
 	}
 	res.Base, res.BaseBranch, res.BaseDirty = strings.TrimSpace(string(base)), st.Branch, st.Dirty
-	return res, r, p, strings.TrimSuffix(strings.TrimSpace(string(pre)), "/"), true
+	return res, r, p, showPrefix(pre), true
 }
 
 // placeWorktree is `worktree add -b wt/<slug>` at <top>/.claude/worktrees/<slug>

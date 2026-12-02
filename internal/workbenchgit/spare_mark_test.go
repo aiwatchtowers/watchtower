@@ -136,31 +136,66 @@ func TestSpareReusableUsesRepairSparesRules(t *testing.T) {
 }
 
 // The session folder in a reused spare is the workbench folder's path below
-// the top level, as BuildSpare's: a subfolder named `..tools` is inside it;
-// one missing from the spare is created.
+// the top level, as BuildSpare's: a subfolder named `..tools` is inside it,
+// one named " tools" keeps its space; one missing from the spare makes it
+// not reusable (nothing is created on the reuse path).
 func TestSpareReusableCwdOfASubfolderWorkbench(t *testing.T) {
 	ctx := context.Background()
-	dir := newRepo(t)
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "..tools"), 0o755))
-	commit(t, dir, "..tools/a.txt", "a\n", "tools")
-	sub := filepath.Join(dir, "..tools")
-	o := options(sub, &recorder{})
-	_, err := BuildSpare(ctx, o, spareWB, nil)
-	require.NoError(t, err)
-	cwd, ok, err := SpareReusable(ctx, o, spareWB, nil)
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(sparePath(t, dir), "..tools"), cwd)
+	for _, name := range []string{"..tools", " tools"} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, name), 0o755))
+			commit(t, dir, name+"/a.txt", "a\n", "tools")
+			o := options(filepath.Join(dir, name), &recorder{})
+			built, err := BuildSpare(ctx, o, spareWB, nil)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(sparePath(t, dir), name), built.Cwd, "BuildSpare keeps the name as it is")
+			cwd, ok, err := SpareReusable(ctx, o, spareWB, nil)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, filepath.Join(sparePath(t, dir), name), cwd)
+		})
+	}
 
+	dir := newRepo(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "empty"), 0o755))
 	eo := options(filepath.Join(dir, "empty"), &recorder{})
-	require.NoError(t, RepairSpare(ctx, o, spareWB, nil))
-	_, err = BuildSpare(ctx, eo, spareWB, nil)
+	_, err := BuildSpare(ctx, eo, spareWB, nil)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(sparePath(t, dir), "empty")))
-	cwd, ok, err = SpareReusable(ctx, eo, spareWB, nil)
+	_, ok, err := SpareReusable(ctx, eo, spareWB, nil)
 	require.NoError(t, err)
-	require.True(t, ok)
-	assert.DirExists(t, cwd)
-	assert.Equal(t, filepath.Join(sparePath(t, dir), "empty"), cwd)
+	assert.False(t, ok, "a missing session folder: repaired and built again")
+	assert.NoDirExists(t, filepath.Join(sparePath(t, dir), "empty"), "nothing created")
+}
+
+// A committed symlink where the workbench folder is (the owner turned it
+// into a real folder, uncommitted): the spare's component is a symlink, so
+// it is not reused, and nothing is created through it.
+func TestSpareReusableNeverFollowsASymlinkedComponent(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "sub")))
+	gitIn(t, dir, "add", "sub")
+	gitIn(t, dir, "commit", "-q", "-m", "link")
+	require.NoError(t, os.Remove(filepath.Join(dir, "sub")))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub", "inner"), 0o755))
+	o := options(filepath.Join(dir, "sub", "inner"), &recorder{})
+	_, err := BuildSpare(ctx, o, spareWB, nil)
+	require.NoError(t, err)
+	before, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	_, ok, err := SpareReusable(ctx, o, spareWB, nil)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	after, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	assert.Equal(t, len(before), len(after), "nothing created outside the spare")
+}
+
+func TestShowPrefixKeepsSpaces(t *testing.T) {
+	assert.Equal(t, " tools", showPrefix([]byte(" tools/\n")))
+	assert.Equal(t, "a/b ", showPrefix([]byte("a/b /\n")))
+	assert.Empty(t, showPrefix([]byte("\n")))
 }

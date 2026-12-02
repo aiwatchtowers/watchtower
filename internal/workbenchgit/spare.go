@@ -331,7 +331,7 @@ func RepairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	if err != nil {
 		return err
 	}
-	prefix := strings.TrimSuffix(strings.TrimSpace(string(pre)), "/")
+	prefix := showPrefix(pre)
 	unlock, err := LockWorktrees(ctx, p.commonDir)
 	if err != nil {
 		return err

@@ -586,3 +586,52 @@ func TestSpareMarkedForAnOldHomeIsRemovedAfterTheMark(t *testing.T) {
 	assert.Equal(t, workbenchgit.SpareNone, state)
 	assert.Empty(t, strings.TrimSpace(gitOut(t, f.folder, "branch", "--list", "wt/spare-"+f.idArg)))
 }
+
+// A start claims the spare right after this run marked it, while the run
+// still holds the one-builder flock (that start's own prep exits on it): the
+// same run builds the next spare, once.
+func TestSparePrepBuildsAgainWhenItsSpareIsClaimedBeforeItEnds(t *testing.T) {
+	f := newWorktreeFixture(t)
+	rec := recordSpareGit(t)
+	claims := 0
+	spareAfterHomeCheck = func() {
+		claims++
+		if claims > 2 {
+			return
+		}
+		res, ok := workbenchgit.ClaimSpare(context.Background(), workbenchgit.Options{Folder: f.folder}, f.id,
+			"s"+strconv.Itoa(claims), nil)
+		require.True(t, ok)
+		require.True(t, res.Created, "%+v", res)
+	}
+	t.Cleanup(func() { spareAfterHomeCheck = nil })
+	assert.Empty(t, runSpare(t, f.idArg))
+	assert.Equal(t, 2, claims, "two rounds at most")
+	assert.Equal(t, 2, rec.count("worktree", "add"), "one more build, not more")
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareNone, state, "the bound: the second claim waits for the next start's prep")
+
+	claims = 2 // no more claims
+	assert.Empty(t, runSpare(t, f.idArg))
+	_, state = spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareReady, state)
+}
+
+// One claim inside the window: the same run leaves a new ready spare.
+func TestSparePrepLeavesAReadySpareAfterOneClaimInTheWindow(t *testing.T) {
+	f := newWorktreeFixture(t)
+	claimed := false
+	spareAfterHomeCheck = func() {
+		if claimed {
+			return
+		}
+		claimed = true
+		_, ok := workbenchgit.ClaimSpare(context.Background(), workbenchgit.Options{Folder: f.folder}, f.id, "s1", nil)
+		require.True(t, ok)
+	}
+	t.Cleanup(func() { spareAfterHomeCheck = nil })
+	assert.Empty(t, runSpare(t, f.idArg))
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareReady, state, "a new spare was built by the same run")
+	assert.DirExists(t, filepath.Join(f.folder, ".claude", "worktrees", "s1"))
+}

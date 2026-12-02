@@ -67,6 +67,9 @@ var (
 	// read again.
 	sparePlacementWaiting func()
 	spareAfterMark        func()
+	// spareAfterHomeCheck runs after the post-mark home check, while the
+	// run still holds its flock (a test seam for a claim landing then).
+	spareAfterHomeCheck func()
 )
 
 func init() {
@@ -171,12 +174,8 @@ func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 		return nil // another prep builds it
 	}
 	defer unlock()
-	if spareStartDelay > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err() //nolint:wrapcheck // the budget's own error
-		case <-time.After(spareStartDelay):
-		}
+	if err := spareDelay(ctx); err != nil {
+		return err
 	}
 	spareLowerPriority()
 	database, err := db.Open(dbPath)
@@ -184,28 +183,65 @@ func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
+	// A claim of the spare this run just marked, while the run still held the
+	// one-builder flock, made that start's own prep exit on it: this run
+	// builds the next one itself, once (after the same delay).
+	for round := 1; ; round++ {
+		claimed, err := prepareOnce(ctx, cfg, database, id)
+		if err != nil || !claimed || round == spareRounds {
+			return err
+		}
+		if err := spareDelay(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// spareRounds bounds the builds of one prep run: the spare, plus one more
+// when a start claimed it before the run let its flock go.
+const spareRounds = 2
+
+// spareDelay waits spareStartDelay (0 in tests), so a build never competes
+// with the Claude start it follows.
+func spareDelay(ctx context.Context) error {
+	if spareStartDelay <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err() //nolint:wrapcheck // the budget's own error
+	case <-time.After(spareStartDelay):
+		return nil
+	}
+}
+
+// prepareOnce makes the spare ready once (the run's description is
+// runWorkbenchWorktreeSpare's); claimed: it was marked and is gone again
+// already — a start claimed it.
+func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id int64) (claimed bool, err error) {
+	dbPath := cfg.DBPath()
 	wb, err := database.GetWorkbench(id)
 	if err != nil {
-		return err //nolint:wrapcheck // db names the workbench
+		return false, err //nolint:wrapcheck // db names the workbench
 	}
 	if info, err := os.Stat(wb.FolderPath); err != nil || !info.IsDir() {
-		return nil // the folder is gone: nothing to prepare
+		return false, nil //nolint:nilerr // the folder is gone: nothing to prepare
 	}
 	home := wb.FolderPath
 	o := workbenchgit.Options{Folder: home, Run: spareGitRun}
 	if st := workbenchgit.ReadStatus(ctx, o); !st.GitAvailable || !st.Git || !st.StatusOK || st.Unborn {
-		return nil
+		return false, nil
 	}
 	cwd, err := spareToInstall(ctx, dbPath, database, o, id)
 	if err != nil || cwd == "" {
-		return err
+		return false, err
 	}
 	claudeErr, codexErr, err := spareInstall(ctx, cfg, database, id, home, cwd)
 	if ownerGone(err) {
-		return errors.Join(err, repairSpare(ctx, database, o, id))
+		return false, errors.Join(err, repairSpare(ctx, database, o, id))
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if spareBeforeMark != nil {
 		spareBeforeMark()
@@ -245,21 +281,29 @@ func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 		// spare marked for a folder no longer home is removed.
 		gone, err = spareHomeAfterMark(ctx, cfg, database, id, home)
 	}
+	if gone == nil && err == nil && cleanErr == nil && codexErr == nil {
+		if spareAfterHomeCheck != nil {
+			spareAfterHomeCheck()
+		}
+		if _, state, ferr := workbenchgit.FindSpare(ctx, o, id); ferr == nil && state == workbenchgit.SpareNone {
+			claimed = true
+		}
+	}
 	switch {
 	case gone != nil:
-		return errors.Join(gone, repairSpare(ctx, database, o, id))
+		return false, errors.Join(gone, repairSpare(ctx, database, o, id))
 	case errors.Is(err, workbenchgit.ErrWorktreesBusy):
-		return fmt.Errorf("not marked ready, the next prep marks it: %w", err)
+		return false, fmt.Errorf("not marked ready, the next prep marks it: %w", err)
 	case err != nil:
-		return err
+		return false, err
 	case cleanErr != nil:
-		return fmt.Errorf("not marked ready: %w", cleanErr)
+		return false, fmt.Errorf("not marked ready: %w", cleanErr)
 	case codexErr != nil:
-		return fmt.Errorf("not marked ready, the next prep tries again: codex's install failed: %w", codexErr)
+		return false, fmt.Errorf("not marked ready, the next prep tries again: codex's install failed: %w", codexErr)
 	case claudeErr != nil:
-		return fmt.Errorf("%w: %w", errSpareReadyInstallFailed, claudeErr)
+		return false, fmt.Errorf("%w: %w", errSpareReadyInstallFailed, claudeErr)
 	}
-	return nil
+	return claimed, nil
 }
 
 // spareToInstall is the folder the prep installs in: an unmarked spare (an
