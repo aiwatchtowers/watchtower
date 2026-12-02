@@ -1,13 +1,16 @@
 package cmd
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/config"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/inboxtune"
@@ -54,28 +57,46 @@ func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 }
 
 // TestTuneRunner_ChildRunsInTheHubsWorkspace: with several workspaces
-// holding a database and no active_workspace, `ai query` refuses a run that
-// names none; the Tune child names the hub's own, so its config validates
-// and its usage lands in that workspace.
+// holding a database and no active_workspace, the Tune child's argv run
+// through the real command (rootCmd: root.go's flags and pre-run, `ai
+// query`'s own workspace step) passes the workspace check only because it
+// names the hub's workspace; without it the run is refused before any work.
 func TestTuneRunner_ChildRunsInTheHubsWorkspace(t *testing.T) {
 	resetAIQueryFlags(t)
+	oldOwner := aiQueryOwnerText
+	t.Cleanup(func() { aiQueryOwnerText = oldOwner })
 	home, configPath := workspaceInitHome(t)
 	seedWorkspaceDB(t, home, "alpha")
 	seedWorkspaceDB(t, home, "zenith")
-	require.NoError(t, os.WriteFile(configPath, []byte("ai:\n  provider: claude\n"), 0o600))
-	cfg, err := config.Load(configPath)
-	require.NoError(t, err)
-	require.Error(t, cfg.ValidateWorkspace(), "no default: a child naming no workspace would be refused")
-
-	argv := hub.TuneArgv("zenith", configPath, "/hub/watchtower.db", handlers.TuneTurn{ConversationID: 12, Folder: "7", TurnID: "hub-K1"}, true)
-	require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
-	cfg, err = config.Load(flagConfig)
-	require.NoError(t, err)
-	if flagWorkspace != "" { // runAIQuery's own step
-		cfg.ActiveWorkspace = flagWorkspace
+	require.NoError(t, os.WriteFile(configPath, []byte("db:\n  schema_format: 2\nai:\n  provider: claude\n"), 0o600))
+	dbPath := filepath.Join(t.TempDir(), "watchtower.db")
+	turn := handlers.TuneTurn{ConversationID: 12, Folder: "7", TurnID: "hub-K1"}
+	run := func(workspace string) map[string]any {
+		t.Helper()
+		stdin := filepath.Join(t.TempDir(), "stdin.json")
+		require.NoError(t, os.WriteFile(stdin, []byte(`{"prompt":"hi","owner_text":"hi"}`), 0o600))
+		f, err := os.Open(stdin)
+		require.NoError(t, err)
+		oldStdin := os.Stdin
+		os.Stdin = f
+		defer func() { os.Stdin = oldStdin; _ = f.Close() }()
+		rootCmd.SetArgs(hub.TuneArgv(workspace, configPath, dbPath, turn, false))
+		defer rootCmd.SetArgs(nil)
+		out := captureStdout(t, func() { _ = rootCmd.Execute() })
+		var ev map[string]any
+		require.NoError(t, json.Unmarshal([]byte(strings.Split(out, "\n")[0]), &ev), out)
+		return ev
 	}
-	require.NoError(t, cfg.ValidateWorkspace())
-	require.Equal(t, "zenith", cfg.ActiveWorkspace)
+	refused := run("")
+	require.Equal(t, "error", refused["type"])
+	require.Contains(t, fmt.Sprint(refused["message"], refused["error"]), "active_workspace is required")
+
+	resetAIQueryFlags(t)
+	ran := run("zenith")
+	// It got past the workspace check to the conversation itself (no chat
+	// 12 in that database): a refusal of its own, never the config's.
+	require.NotContains(t, fmt.Sprint(ran["message"], ran["error"]), "active_workspace")
+	require.Equal(t, "not_found", ran["reason"], "%v", ran)
 }
 
 // The draft-only argv (a provider that is no CLI child) mounts no tools and

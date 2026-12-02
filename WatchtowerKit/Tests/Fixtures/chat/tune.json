@@ -90,6 +90,7 @@
     "running": true,
     "stoppable": true,
     "turn_id": "hub-8F1C2B3A-0000-4000-8000-000000000002",
+    "started_by": "AAAAAAAA-0000-4000-8000-0000000000A1",
     "proposals": [
       {"action_id": 1, "tool": "propose_inbox_route", "status": "pending", "message_id": 2}
     ],

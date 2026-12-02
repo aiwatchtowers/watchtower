@@ -27,10 +27,11 @@ const (
 )
 
 // TuneTurns is the hub's Tune runner as the record reads it: the turn id
-// of the hub's own started child in a conversation (the phone may stop it
-// by that id) and that child's last save_error line while the hub lives.
+// of the hub's own started child in a conversation and the phone that sent
+// it (that phone may stop it by that id) and that child's last save_error
+// line while the hub lives.
 type TuneTurns interface {
-	HubTurn(conv int64) (string, bool)
+	HubTurn(conv int64) (turn, device string, ok bool)
 	Notice(conv int64) string
 }
 
@@ -79,13 +80,15 @@ func (s *TuneFeedSource) Kind() hubslices.Kind { return hubslices.KindTuneFeed }
 // full parts on every message; Running while the conversation's turn lock is
 // held (any process); Stoppable while a turn of the hub's own runs, TurnID
 // naming it (tune_cancel's turn_id: a phone reopening the sheet mid-reply
-// can stop it); the conversation's proposals; the hub child's last
+// can stop it) and StartedBy the phone that sent it (records go to every
+// phone: only that one shows Stop, and the hub refuses any other's); the conversation's proposals; the hub child's last
 // save_error line; More when older messages were left out.
 type TuneFeedPayload struct {
 	Feed      chatengine.Feed           `json:"feed"`
 	Running   bool                      `json:"running"`
 	Stoppable bool                      `json:"stoppable"`
 	TurnID    string                    `json:"turn_id,omitempty"`
+	StartedBy string                    `json:"started_by,omitempty"`
 	Proposals []chatengine.TuneProposal `json:"proposals"`
 	Notice    string                    `json:"notice,omitempty"`
 	More      bool                      `json:"more"`
@@ -133,8 +136,8 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 		return nil, false, err
 	}
 	if s.o.Turns != nil {
-		if turn, ok := s.o.Turns.HubTurn(conv); ok && p.Running {
-			p.Stoppable, p.TurnID = true, turn
+		if turn, device, ok := s.o.Turns.HubTurn(conv); ok && p.Running {
+			p.Stoppable, p.TurnID, p.StartedBy = true, turn, device
 		}
 		p.Notice = clipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
 	}

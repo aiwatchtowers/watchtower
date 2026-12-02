@@ -73,9 +73,12 @@ type fakeTuneTurns struct {
 	notice map[int64]string
 }
 
-func (f fakeTuneTurns) HubTurn(conv int64) (string, bool) {
-	turn, ok := f.hub[conv]
-	return turn, ok
+func (f fakeTuneTurns) HubTurn(conv int64) (turn, device string, ok bool) {
+	turn, ok = f.hub[conv]
+	if ok {
+		device = "phone-" + turn
+	}
+	return turn, device, ok
 }
 func (f fakeTuneTurns) Notice(conv int64) string { return f.notice[conv] }
 
@@ -119,6 +122,7 @@ type tuneFeedWire struct {
 	Running   bool            `json:"running"`
 	Stoppable bool            `json:"stoppable"`
 	TurnID    string          `json:"turn_id"`
+	StartedBy string          `json:"started_by"`
 	Proposals []struct {
 		ActionID  int64  `json:"action_id"`
 		Tool      string `json:"tool"`
@@ -225,12 +229,12 @@ func TestTuneFeed_RunningFollowsTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := r.records(t)[idStr(conv)]
-	if !got.Running || got.Stoppable || got.TurnID != "" {
+	if !got.Running || got.Stoppable || got.TurnID != "" || got.StartedBy != "" {
 		t.Fatalf("a Mac turn holds the lock: running %v stoppable %v turn %q", got.Running, got.Stoppable, got.TurnID)
 	}
 	r.turns.hub[conv] = "hub-K1"
-	if got := r.records(t)[idStr(conv)]; !got.Stoppable || got.TurnID != "hub-K1" {
-		t.Fatalf("the hub's own turn is stoppable by its id: %v %q", got.Stoppable, got.TurnID)
+	if got := r.records(t)[idStr(conv)]; !got.Stoppable || got.TurnID != "hub-K1" || got.StartedBy != "phone-hub-K1" {
+		t.Fatalf("the hub's own turn is stoppable by its id, by the phone that sent it: %v %q %q", got.Stoppable, got.TurnID, got.StartedBy)
 	}
 	release()
 	delete(r.turns.hub, conv)

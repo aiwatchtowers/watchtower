@@ -4,14 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"os"
 	"os/exec"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -74,6 +76,11 @@ type tuneRunner struct {
 	notices  map[int64]string // the last save_error line, by conversation
 	stopping bool
 	lastPub  time.Time
+
+	// beforeFork (tests) runs between a child's admission and its fork;
+	// signal (nil = SIGTERM) stops a child.
+	beforeFork func()
+	signal     func(*os.Process) error
 }
 
 // tuneKey names one child: its conversation and turn id.
@@ -92,7 +99,10 @@ type tuneChild struct {
 	cmd     *exec.Cmd
 	stdout  io.ReadCloser
 	started bool
-	done    chan struct{}
+	// cancel: a Stop came before the process was installed; Start sends it
+	// right after the fork.
+	cancel bool
+	done   chan struct{}
 }
 
 func newTuneRunner(c tuneRunnerConfig) *tuneRunner {
@@ -128,7 +138,7 @@ const tunePurpose = "inbox_tune.chat"
 // command is t's child and its stdin: the daemon's binary in its own process
 // group (a crash of the hub leaves it running to its end), as an owner call
 // (BGAI-02: the owner's gesture the daemon hosts), with the text only on
-// stdin and its own diagnostic lines in the hub's log (tuneStderr). The
+// stdin and its stderr reduced to one content-free log line (tuneStderr). The
 // child records its model call's usage itself (`ai query`).
 func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
 	withTools := r.c.Provider != nil && providers.RunsChild(r.c.Provider())
@@ -143,42 +153,48 @@ func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
 	cmd := exec.Command(r.c.Exe, TuneArgv(r.c.Workspace, r.c.Config, r.c.DBPath, t, withTools)...)
 	cmd.Env = aiconsent.OwnerEnv(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stderr = &tuneStderr{logf: log.Printf}
+	cmd.Stderr = &tuneStderr{conv: t.ConversationID, turn: t.TurnID, logf: log.Printf}
 	return cmd, stdin, nil
 }
 
-// tuneStderrPrefix starts every diagnostic line `ai query` writes itself
-// (ids and error classes only, FILES-01).
-const tuneStderrPrefix = "ai query: "
-
-// maxTuneStderrLine bounds one logged line.
-const maxTuneStderrLine = 512
-
-// tuneStderr is a Tune child's stderr: its own diagnostic lines reach the
-// hub's log; every other line (a provider's, which may carry content) is
-// dropped.
+// tuneStderr is a Tune child's stderr. A line may carry error detail (a
+// path, a provider's message), and FILES-01 allows ids and error classes
+// only, so nothing it writes reaches the hub's log: at the child's end one
+// fixed line names the chat, the turn, how many lines it wrote and a
+// fingerprint of them (report).
 type tuneStderr struct {
-	logf func(format string, args ...any)
-	line []byte
-	long bool // the current line ran over maxTuneStderrLine
+	conv    int64
+	turn    string
+	logf    func(format string, args ...any)
+	lines   int  // complete lines
+	midLine bool // the last write ended inside a line
+	sum     hash.Hash
 }
 
 func (w *tuneStderr) Write(p []byte) (int, error) {
-	for _, b := range p {
-		if b != '\n' {
-			if len(w.line) < maxTuneStderrLine {
-				w.line = append(w.line, b)
-			} else {
-				w.long = true
-			}
-			continue
-		}
-		if line := string(w.line); !w.long && strings.HasPrefix(line, tuneStderrPrefix) {
-			w.logf("hub tune: child: %s", line)
-		}
-		w.line, w.long = w.line[:0], false
+	if len(p) == 0 {
+		return 0, nil
 	}
+	if w.sum == nil {
+		w.sum = sha256.New()
+	}
+	_, _ = w.sum.Write(p)
+	w.lines += bytes.Count(p, []byte{'\n'})
+	w.midLine = p[len(p)-1] != '\n'
 	return len(p), nil
+}
+
+// report logs the child's stderr line, if it wrote any.
+func (w *tuneStderr) report() {
+	if w.sum == nil || w.logf == nil {
+		return
+	}
+	lines := w.lines
+	if w.midLine {
+		lines++
+	}
+	w.logf("hub tune: chat %d turn %s: the child wrote %d stderr lines (fingerprint %s)",
+		w.conv, w.turn, lines, hex.EncodeToString(w.sum.Sum(nil))[:12])
 }
 
 // startResult is what a child's reader reports about its start.
@@ -214,6 +230,9 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 	r.children[key] = child
 	r.mu.Unlock()
 
+	if r.beforeFork != nil {
+		r.beforeFork()
+	}
 	cmd.Stdin = bytes.NewReader(stdin)
 	stdout, err := cmd.StdoutPipe()
 	if err == nil {
@@ -227,8 +246,13 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 	}
 	r.mu.Lock()
 	child.cmd, child.stdout = cmd, stdout
-	stopping := r.stopping
+	stopping, cancel := r.stopping, child.cancel
 	r.mu.Unlock()
+	if cancel {
+		if err := r.stop(cmd.Process); err != nil {
+			log.Printf("hub tune: stopping chat %d's child failed (%s)", t.ConversationID, errClass(err))
+		}
+	}
 
 	res := make(chan startResult, 1)
 	if stopping || !r.c.Spawn(func() { r.read(key, child, res) }) {
@@ -238,6 +262,7 @@ func (r *tuneRunner) Start(ctx context.Context, t handlers.TuneTurn) (handlers.T
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		_ = stdout.Close()
 		_ = cmd.Wait()
+		cmd.Stderr.(*tuneStderr).report()
 		r.forget(key, child)
 		close(child.done)
 		return handlers.TuneStart{}, handlers.ErrTuneStopping
@@ -292,6 +317,9 @@ func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 		log.Printf("hub tune: a turn's child ended before its start (%s)", errClass(err))
 	}
 	answer(handlers.TuneStart{})
+	if w, ok := c.cmd.Stderr.(*tuneStderr); ok {
+		w.report()
+	}
 	r.forget(key, c)
 	close(c.done)
 	r.nudge(true)
@@ -327,24 +355,36 @@ func (r *tuneRunner) forget(key tuneKey, c *tuneChild) {
 // Cancel sends SIGTERM to the hub's own child of turnID in conv when device
 // sent its turn (`ai query` takes it as the owner's Stop: its reply ends
 // partial). found is false when the hub runs no such child; otherDevice
-// when another phone sent it (nothing is sent).
-func (r *tuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevice bool) {
+// when another phone sent it (nothing is sent). A child admitted but not
+// yet forked keeps the Stop and gets it right after its fork. err is a
+// failed signal: the Stop was not delivered.
+func (r *tuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevice bool, err error) {
 	r.mu.Lock()
 	c, ok := r.children[tuneKey{conv: conv, turn: turnID}]
 	var cmd *exec.Cmd
-	if ok {
-		cmd = c.cmd
+	if ok && c.device == device {
+		if cmd = c.cmd; cmd == nil {
+			c.cancel = true
+		}
 	}
 	r.mu.Unlock()
 	switch {
 	case !ok:
-		return false, false
+		return false, false, nil
 	case c.device != device:
-		return true, true
+		return true, true, nil
 	case cmd != nil:
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		return true, false, r.stop(cmd.Process)
 	}
-	return true, false
+	return true, false, nil
+}
+
+// stop sends a child SIGTERM.
+func (r *tuneRunner) stop(p *os.Process) error {
+	if r.signal != nil {
+		return r.signal(p)
+	}
+	return p.Signal(syscall.SIGTERM)
 }
 
 // Held says whether conv's turn lock is held by any process (the Mac's
@@ -361,16 +401,17 @@ func (r *tuneRunner) lockPath(conv int64) (string, error) {
 	return chatstore.TurnLockPathFor(r.c.DBPath, conv)
 }
 
-// HubTurn is the turn id of a started child of the hub's in conv.
-func (r *tuneRunner) HubTurn(conv int64) (string, bool) {
+// HubTurn is the turn id of a started child of the hub's in conv and the
+// phone that sent it.
+func (r *tuneRunner) HubTurn(conv int64) (turn, device string, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range r.children {
 		if c.conv == conv && c.started {
-			return c.turn, true
+			return c.turn, c.device, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // Notice is the last save_error line a child of the hub's wrote for conv

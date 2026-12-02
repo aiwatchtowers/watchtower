@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -241,32 +242,32 @@ func TestTuneRunner_CancelSignalsOnlyItsOwnChild(t *testing.T) {
 	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
 		t.Fatalf("%+v %v", st, err)
 	}
-	if turn, ok := g.r.HubTurn(5); !ok || turn != "hub-started-1" {
-		t.Fatalf("hub turn %q %v", turn, ok)
+	if turn, device, ok := g.r.HubTurn(5); !ok || turn != "hub-started-1" || device != "phone-A" {
+		t.Fatalf("hub turn %q by %q %v", turn, device, ok)
 	}
-	if _, ok := g.r.HubTurn(6); ok {
+	if _, _, ok := g.r.HubTurn(6); ok {
 		t.Fatal("a hub turn in a chat it does not run")
 	}
-	if found, _ := g.r.Cancel(5, "mac-turn", "phone-A"); found {
+	if found, _, _ := g.r.Cancel(5, "mac-turn", "phone-A"); found {
 		t.Fatal("cancelled a turn the hub does not run")
 	}
-	if found, _ := g.r.Cancel(6, "hub-started-1", "phone-A"); found {
+	if found, _, _ := g.r.Cancel(6, "hub-started-1", "phone-A"); found {
 		t.Fatal("cancelled a turn of another chat")
 	}
-	if found, other := g.r.Cancel(5, "hub-started-1", "phone-B"); !found || !other || g.marked("hub-started-1", "term") {
+	if found, other, _ := g.r.Cancel(5, "hub-started-1", "phone-B"); !found || !other || g.marked("hub-started-1", "term") {
 		t.Fatalf("another phone's Stop: found %v other %v", found, other)
 	}
-	if found, other := g.r.Cancel(5, "hub-started-1", "phone-A"); !found || other {
+	if found, other, _ := g.r.Cancel(5, "hub-started-1", "phone-A"); !found || other {
 		t.Fatal("the phone's own turn was not cancelled")
 	}
 	g.bg.Wait()
 	if !g.marked("hub-started-1", "term") {
 		t.Fatal("the child got no SIGTERM")
 	}
-	if _, ok := g.r.HubTurn(5); ok {
+	if _, _, ok := g.r.HubTurn(5); ok {
 		t.Fatal("an ended turn is still the hub's")
 	}
-	if found, _ := g.r.Cancel(5, "hub-started-1", "phone-A"); found {
+	if found, _, _ := g.r.Cancel(5, "hub-started-1", "phone-A"); found {
 		t.Fatal("an ended turn is still the hub's")
 	}
 }
@@ -290,7 +291,7 @@ func TestTuneRunner_ResendWhileAliveKeepsTheChild(t *testing.T) {
 	if _, err := g.start(7, "hub-started-3"); !errors.Is(err, handlers.ErrTuneFull) {
 		t.Fatalf("the refused resend changed the count: %v", err)
 	}
-	if found, _ := g.r.Cancel(5, "hub-started-1", "phone-A"); !found {
+	if found, _, _ := g.r.Cancel(5, "hub-started-1", "phone-A"); !found {
 		t.Fatal("the first child is no longer tracked")
 	}
 	g.r.close()
@@ -302,24 +303,83 @@ func TestTuneRunner_ResendWhileAliveKeepsTheChild(t *testing.T) {
 	}
 }
 
-// TestTuneRunner_ChildStderrReachesTheLogRedacted: the child's own
-// diagnostic lines ("ai query: …", ids and error classes only) reach the
-// hub's log; any other stderr line (it may carry content) is dropped.
-func TestTuneRunner_ChildStderrReachesTheLogRedacted(t *testing.T) {
+// TestTuneRunner_ChildStderrNeverReachesTheLog: the child's stderr may
+// carry error detail (FILES-01 allows ids and error classes only), so the
+// hub logs one fixed line per child — the chat, the turn, the line count
+// and a fingerprint — and never a byte of what it wrote.
+func TestTuneRunner_ChildStderrNeverReachesTheLog(t *testing.T) {
 	var logged strings.Builder
-	w := &tuneStderr{logf: func(format string, args ...any) { fmt.Fprintf(&logged, format+"\n", args...) }}
-	_, _ = w.Write([]byte("ai query: conversation 5: the remember line of message 9 was not stored\nthe owner's secret words\nai query: half"))
-	_, _ = w.Write([]byte(" a line\n"))
+	w := &tuneStderr{conv: 5, turn: "hub-K", logf: func(format string, args ...any) { fmt.Fprintf(&logged, format+"\n", args...) }}
+	_, _ = w.Write([]byte("ai query: conversation 5: open /Users/someone/secret.db: permission denied\nthe owner's secret words\npartial"))
+	w.report()
 	got := logged.String()
-	if !strings.Contains(got, "ai query: conversation 5: the remember line of message 9 was not stored") ||
-		!strings.Contains(got, "ai query: half a line") || strings.Contains(got, "secret") {
+	if strings.Contains(got, "secret") || strings.Contains(got, "permission") || strings.Contains(got, "/Users") {
+		t.Fatalf("error detail in the hub log: %q", got)
+	}
+	if !strings.Contains(got, "chat 5") || !strings.Contains(got, "turn hub-K") || !strings.Contains(got, "3 stderr lines") ||
+		!strings.Contains(got, "fingerprint ") {
 		t.Fatalf("logged %q", got)
+	}
+	logged.Reset()
+	(&tuneStderr{conv: 5, turn: "hub-K", logf: func(format string, args ...any) { fmt.Fprintf(&logged, format, args...) }}).report()
+	if logged.Len() != 0 {
+		t.Fatalf("a silent child logged %q", logged.String())
 	}
 	g := newTuneRunnerRig(t)
 	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
-	if err != nil || cmd.Stderr == nil {
-		t.Fatalf("the child's stderr goes nowhere (%v)", err)
+	if _, ok := cmd.Stderr.(*tuneStderr); err != nil || !ok {
+		t.Fatalf("the child's stderr is %T (%v)", cmd.Stderr, err)
 	}
+}
+
+// TestTuneRunner_CancelBeforeTheProcessIsInstalled: a Stop that lands while
+// the child is admitted but not yet forked is kept and sent right after the
+// fork.
+func TestTuneRunner_CancelBeforeTheProcessIsInstalled(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	releaseStub := g.fifo("hub-started-1")
+	entered, release := make(chan struct{}), make(chan struct{})
+	g.r.beforeFork = func() { close(entered); <-release }
+	var signalled atomic.Int32
+	g.r.signal = func(p *os.Process) error { signalled.Add(1); return p.Signal(syscall.SIGTERM) }
+	done := make(chan error, 1)
+	go func() { _, err := g.start(5, "hub-started-1"); done <- err }()
+	<-entered
+	found, other, err := g.r.Cancel(5, "hub-started-1", "phone-A")
+	if !found || other || err != nil {
+		t.Fatalf("a Stop in the window: found %v other %v err %v", found, other, err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// The stub may take the signal before it handles it (it then dies
+	// without its mark): the signal itself is what is asserted. Released,
+	// the stub ends either way.
+	releaseStub()
+	g.bg.Wait()
+	if signalled.Load() != 1 {
+		t.Fatalf("the pending Stop was sent %d times", signalled.Load())
+	}
+}
+
+// TestTuneRunner_FailedSignalIsAnError: a signal that fails is the Stop's
+// error, never a silent success.
+func TestTuneRunner_FailedSignalIsAnError(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	g.fifo("hub-started-1")
+	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	g.r.signal = func(*os.Process) error { return errors.New("operation not permitted") }
+	if found, _, err := g.r.Cancel(5, "hub-started-1", "phone-A"); !found || err == nil {
+		t.Fatalf("found %v err %v", found, err)
+	}
+	g.r.signal = nil
+	if _, _, err := g.r.Cancel(5, "hub-started-1", "phone-A"); err != nil {
+		t.Fatal(err)
+	}
+	g.bg.Wait()
 }
 
 // openFDs is how many descriptors this process holds open.

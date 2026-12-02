@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -27,6 +28,8 @@ type fakeTuneRunner struct {
 	cancels []string
 	running map[string]string // "<conv>/<turn>" → the device that started the hub's own child
 	held    map[int64]bool    // the conversation's turn lock is held
+	// signalErr (nil = none) fails the Stop's signal.
+	signalErr error
 }
 
 func newFakeTuneRunner() *fakeTuneRunner {
@@ -44,31 +47,34 @@ func (f *fakeTuneRunner) Start(_ context.Context, t TuneTurn) (TuneStart, error)
 	return start(t)
 }
 
-func (f *fakeTuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevice bool) {
+func (f *fakeTuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevice bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := fmt.Sprintf("%d/%s", conv, turnID)
 	owner, ok := f.running[key]
 	if !ok {
-		return false, false
+		return false, false, nil
 	}
 	if owner != device {
-		return true, true
+		return true, true, nil
+	}
+	if f.signalErr != nil {
+		return true, false, f.signalErr
 	}
 	f.cancels = append(f.cancels, key)
-	return true, false
+	return true, false, nil
 }
 
-func (f *fakeTuneRunner) HubTurn(conv int64) (string, bool) {
+func (f *fakeTuneRunner) HubTurn(conv int64) (turn, device string, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	prefix := fmt.Sprintf("%d/", conv)
-	for key := range f.running {
+	for key, dev := range f.running {
 		if strings.HasPrefix(key, prefix) {
-			return strings.TrimPrefix(key, prefix), true
+			return strings.TrimPrefix(key, prefix), dev, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 func (f *fakeTuneRunner) Held(conv int64) (bool, error) {
@@ -660,5 +666,18 @@ func TestTuneKinds_ClientKeyIsBounded(t *testing.T) {
 	if out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi",
 		"client_key": "8F1C2B3A-0000-4000-8000-000000000001"}); out.Status != wire.StatusApplied {
 		t.Fatalf("a UUID: %+v", out)
+	}
+}
+
+// TestTuneCancel_FailedSignalIsNotApplied: a Stop whose signal failed is
+// never reported as done.
+func TestTuneCancel_FailedSignalIsNotApplied(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.tuneChat("7")
+	c.tune.running[fmt.Sprintf("%d/hub-K1", conv)] = c.device.String()
+	c.tune.signalErr = errors.New("operation not permitted")
+	out := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"})
+	if out.Status == wire.StatusApplied || out.Reason != reasonOutcomeUnknown {
+		t.Fatalf("%+v", out)
 	}
 }
