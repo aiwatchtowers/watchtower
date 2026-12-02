@@ -128,7 +128,43 @@ func rollupPR(entries ...string) string {
 }
 
 func run(wf, name, status, concl, started string) string {
-	return fmt.Sprintf(`{"__typename":"CheckRun","name":%q,"workflowName":%q,"status":%q,"conclusion":%q,"startedAt":%q}`, name, wf, status, concl, started)
+	return runIn("7", wf, name, status, concl, started)
+}
+
+// runIn is a check of workflow run id (its details URL names the run).
+func runIn(id, wf, name, status, concl, started string) string {
+	url := "https://github.com/acme/repo/actions/runs/" + id + "/job/" + id + started
+	return fmt.Sprintf(`{"__typename":"CheckRun","name":%q,"workflowName":%q,"status":%q,"conclusion":%q,"startedAt":%q,"detailsUrl":%q}`, name, wf, status, concl, started, url)
+}
+
+// ci.yml runs on push AND pull_request: two runs of the same workflow with
+// the same job names. A green run of one trigger must never hide a red run
+// of the other (WATCHMAN-01).
+func TestReadPR_OtherTriggerRunDoesNotHideRed(t *testing.T) {
+	push := func(c string, at string) string { return runIn("100", "CI", "test", "COMPLETED", c, at) }
+	pull := func(c string, at string) string { return runIn("200", "CI", "test", "COMPLETED", c, at) }
+	for _, order := range [][]string{
+		{push("SUCCESS", "2026-01-01T11:00:00Z"), pull("FAILURE", "2026-01-01T10:00:00Z")},
+		{pull("FAILURE", "2026-01-01T10:00:00Z"), push("SUCCESS", "2026-01-01T11:00:00Z")},
+		{push("FAILURE", "2026-01-01T10:00:00Z"), pull("SUCCESS", "2026-01-01T11:00:00Z")},
+		{pull("SUCCESS", "2026-01-01T11:00:00Z"), push("FAILURE", "2026-01-01T10:00:00Z")},
+	} {
+		pr, _ := ReadPR(context.Background(), canned(rollupPR(order...), nil, nil), "/d", "b")
+		if st, f := ClassifyChecks(pr.Checks); st != CIRed || len(f) != 1 {
+			t.Fatalf("state %v checks %+v", st, pr.Checks)
+		}
+	}
+}
+
+func TestReadPR_NoRunIDIsNotCollapsed(t *testing.T) {
+	bare := func(c, at string) string {
+		return fmt.Sprintf(`{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":%q,"startedAt":%q}`, c, at)
+	}
+	js := rollupPR(bare("FAILURE", "2026-01-01T10:00:00Z"), bare("SUCCESS", "2026-01-01T11:00:00Z"))
+	pr, _ := ReadPR(context.Background(), canned(js, nil, nil), "/d", "b")
+	if st, _ := ClassifyChecks(pr.Checks); st != CIRed {
+		t.Fatalf("state %v", st)
+	}
 }
 
 func TestReadPR_RerunSupersedesFailedAttempt(t *testing.T) {

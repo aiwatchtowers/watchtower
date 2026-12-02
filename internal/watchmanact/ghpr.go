@@ -150,10 +150,13 @@ func (raw *prRaw) info() *PRInfo {
 	return pr
 }
 
-// latestChecks maps a rollup to Checks. A workflow's check keeps only its
-// latest attempt (workflow name + name; an attempt with no timestamp is a
-// queued rerun and counts as newest); checks without a workflow, and
-// status contexts, are all kept.
+// latestChecks maps a rollup to Checks. A workflow job keeps only its
+// latest attempt within ONE workflow run (workflow name + name + the run id
+// in its details URL; an attempt with no timestamp is a queued rerun and
+// counts as newest). Two runs of the same workflow — ci.yml on push and on
+// pull_request — are separate checks: a green one never hides a red one.
+// Checks without a workflow or a readable run id, and status contexts, are
+// all kept.
 func latestChecks(rollup []rollupEntry) []Check {
 	var out []Check
 	seen := map[string]int{} // key -> index in out
@@ -164,11 +167,12 @@ func latestChecks(rollup []rollupEntry) []Check {
 			continue
 		}
 		c := Check{Name: e.Name, Status: e.Status, Conclusion: e.Conclusion, URL: e.DetailsURL}
-		if e.WorkflowName == "" {
+		runID := workflowRunID(e.DetailsURL)
+		if e.WorkflowName == "" || runID == "" {
 			out = append(out, c)
 			continue
 		}
-		key := e.WorkflowName + "\x00" + e.Name
+		key := e.WorkflowName + "\x00" + e.Name + "\x00" + runID
 		ts := zeroTime(e.StartedAt)
 		if ts == "" {
 			ts = zeroTime(e.CompletedAt)
@@ -185,6 +189,22 @@ func latestChecks(rollup []rollupEntry) []Check {
 		}
 	}
 	return out
+}
+
+// workflowRunID is the Actions run id in a check's details URL
+// (…/actions/runs/<id>/job/<job>), or "" when the URL has none.
+func workflowRunID(detailsURL string) string {
+	const marker = "/actions/runs/"
+	i := strings.Index(detailsURL, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := detailsURL[i+len(marker):]
+	n := 0
+	for n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
+		n++
+	}
+	return rest[:n]
 }
 
 // ClassifyChecks folds checks into one state and returns the failed ones.
