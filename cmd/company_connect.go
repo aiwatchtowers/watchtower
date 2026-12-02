@@ -389,14 +389,11 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 		return "", err
 	}
 	// A running purge refuses the write anyway: say so before a sign-in.
-	// The flow keeps the check's clock for the write (connectSince), so a
-	// purge that starts after it and ends during the consent still refuses
-	// the write (#2560).
-	checkedAt, err := refuseSlackTeamDuringPurge(s.database, t.TeamID)
-	if err != nil {
+	// The flow carries its preflight purge check's clock to the account
+	// write (connectSince).
+	if t.PurgeCheckedAt, err = refuseSlackTeamDuringPurge(s.database, t.TeamID); err != nil {
 		return "", err
 	}
-	t.PurgeCheckedAt = checkedAt
 	id, err := s.reg.Begin(t, false)
 	if errors.Is(err, slackconnect.ErrFlowRunning) {
 		// The pane's flow is the owner's; it is never cancelled from here.
@@ -457,7 +454,7 @@ func refuseSlackTeamDuringPurge(database *db.DB, team string) (checkedAt string,
 			return "", err
 		}
 		if checkedAt == "" {
-			checkedAt = at
+			checkedAt = at // the first check is the earliest
 		}
 	}
 	return checkedAt, nil
@@ -775,7 +772,13 @@ func companySlackOnce(ctx context.Context, cfg *config.Config, database *db.DB, 
 	if err != nil {
 		return "", err
 	}
-	_, res, _, err := connectSlackOnce(ctx, cfg, database, deps, t, "", false, errOut)
+	// A running purge refuses the write anyway: say so before a sign-in.
+	// The flow carries its preflight purge check's clock to the account
+	// write (connectSince).
+	if t.PurgeCheckedAt, err = refuseSlackTeamDuringPurge(database, t.TeamID); err != nil {
+		return "", err
+	}
+	_, res, _, err := connectSlackOnce(ctx, cfg, database, deps, t, false, errOut)
 	var f *slackConnectFailure
 	if errors.As(err, &f) && f.reason == string(slackconnect.OutcomeDenied) {
 		return "", errConsentDenied

@@ -485,12 +485,13 @@ func runSlackConnect(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer database.Close()
-	var preflight string // the purge check before the browser, for the write
 	if t.AccountID != 0 {
 		if _, err := database.GetSlackAccount(t.AccountID); err != nil {
 			return fmt.Errorf("account %d not found: %w", t.AccountID, err)
 		}
-		if preflight, err = refuseLoginDuringPurge(database, "slack", t.AccountID); err != nil {
+		// The flow carries its preflight purge check's clock to the
+		// account write (connectSince).
+		if t.PurgeCheckedAt, err = refuseLoginDuringPurge(database, "slack", t.AccountID); err != nil {
 			return err
 		}
 	}
@@ -498,7 +499,7 @@ func runSlackConnect(cmd *cobra.Command, _ []string) error {
 	opts.noOpen, _ = cmd.Flags().GetBool("no-open")
 	opts.appReturn, _ = cmd.Flags().GetBool("app-return")
 	opts.asJSON, _ = cmd.Flags().GetBool("json")
-	return runSlackConnectOnce(cmd, cfg, database, t, preflight, opts)
+	return runSlackConnectOnce(cmd, cfg, database, t, opts)
 }
 
 // slackConnectTargetFromFlags reads --team/--client or --code and --account.
@@ -529,15 +530,15 @@ func slackConnectTargetFromFlags(cmd *cobra.Command) (slackconnect.Target, error
 // runSlackConnectOnce is the one-shot connect: it binds the listener, opens
 // the sign-in (no confirm: the owner ran the command), waits for Slack's
 // redirect with no deadline (Ctrl-C ends it), writes the account and prints
-// the result. preflight is the caller's purge check of t.AccountID ("" for
-// none), held with the sign-in's opening as the write's first check.
-func runSlackConnectOnce(cmd *cobra.Command, cfg *config.Config, database *db.DB, t slackconnect.Target, preflight string, opts slackConnectOptions) error {
+// the result. t.PurgeCheckedAt is the caller's purge check ("" for none),
+// held with the sign-in's opening as the write's first check.
+func runSlackConnectOnce(cmd *cobra.Command, cfg *config.Config, database *db.DB, t slackconnect.Target, opts slackConnectOptions) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
-	accountID, res, rebound, err := connectSlackOnce(ctx, cfg, database, newSlackConnectDeps(), t, preflight, opts.noOpen, errOut)
+	accountID, res, rebound, err := connectSlackOnce(ctx, cfg, database, newSlackConnectDeps(), t, opts.noOpen, errOut)
 	var busy *exitCodeError
 	if errors.As(err, &busy) && busy.code == slackConnectPortBusyExitCode {
 		return err // before any browser: no result to report
@@ -569,7 +570,7 @@ func runSlackConnectOnce(cmd *cobra.Command, cfg *config.Config, database *db.DB
 // waits for its redirect until ctx ends and writes the account. It serves
 // the one-shot connect and the one-shot company chain's Slack step.
 func connectSlackOnce(ctx context.Context, cfg *config.Config, database *db.DB, deps slackConnectDeps,
-	t slackconnect.Target, preflight string, noOpen bool, errOut io.Writer) (int64, slackconnect.Result, string, error) {
+	t slackconnect.Target, noOpen bool, errOut io.Writer) (int64, slackconnect.Result, string, error) {
 	ln, err := deps.listen(deps.port)
 	if errors.Is(err, slackconnect.ErrPortBusy) {
 		return 0, slackconnect.Result{}, "", &exitCodeError{code: slackConnectPortBusyExitCode, err: fmt.Errorf(
@@ -600,12 +601,12 @@ func connectSlackOnce(ctx context.Context, cfg *config.Config, database *db.DB, 
 		fmt.Fprintln(errOut, "Opening Slack in your browser…")
 		deps.openBrowser(authorizeURL)
 	}
-	return waitSlackConnectOnce(ctx, cfg, database, reg, id, events, preflight, errOut)
+	return waitSlackConnectOnce(ctx, cfg, database, reg, id, events, errOut)
 }
 
 // waitSlackConnectOnce waits for flow id's callback and writes its grant.
 func waitSlackConnectOnce(ctx context.Context, cfg *config.Config, database *db.DB, reg *slackconnect.Registry,
-	id slackconnect.FlowID, events <-chan slackconnect.Event, preflight string, warn io.Writer) (int64, slackconnect.Result, string, error) {
+	id slackconnect.FlowID, events <-chan slackconnect.Event, warn io.Writer) (int64, slackconnect.Result, string, error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -619,7 +620,7 @@ func waitSlackConnectOnce(ctx context.Context, cfg *config.Config, database *db.
 			if res.Outcome != slackconnect.OutcomeConnected {
 				return 0, res, "", &slackConnectFailure{reason: string(res.Outcome), msg: res.Message}
 			}
-			accountID, rebound, err := writeConnectedAccount(ctx, cfg, database, ev.Target, res.Grant, connectSince(preflight, res.Opened), warn)
+			accountID, rebound, err := writeConnectedAccount(ctx, cfg, database, ev.Target, res.Grant, connectSince(ev.Target.PurgeCheckedAt, res.Opened), warn)
 			ev.Reply <- err
 			if err != nil {
 				return 0, res, "", err
@@ -715,14 +716,15 @@ func slackLoginConnect(cmd *cobra.Command, cfg *config.Config, database *db.DB, 
 		return fmt.Errorf("slack account %d: its team or client id is not usable for a connect: %w", acct.ID, err)
 	}
 	t.AccountID = acct.ID
-	preflight, err := refuseLoginDuringPurge(database, "slack", acct.ID)
-	if err != nil {
+	// The flow carries its preflight purge check's clock to the account
+	// write (connectSince).
+	if t.PurgeCheckedAt, err = refuseLoginDuringPurge(database, "slack", acct.ID); err != nil {
 		return err
 	}
 	var opts slackConnectOptions
 	opts.noOpen, _ = cmd.Flags().GetBool("no-open")
 	opts.appReturn, _ = cmd.Flags().GetBool("app-return")
-	return runSlackConnectOnce(cmd, cfg, database, t, preflight, opts)
+	return runSlackConnectOnce(cmd, cfg, database, t, opts)
 }
 
 // slackAccountConnectTeam is the team a connect re-login of acct signs

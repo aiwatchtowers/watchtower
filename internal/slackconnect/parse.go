@@ -53,12 +53,9 @@ type Target struct {
 	// the company connect chain's Slack step); "" leaves the row's tie as
 	// it is. Never read from a link or code.
 	CompanySlug string
-	// PurgeCheckedAt is the caller's purge check of the connect before its
-	// sign-in opened (the database clock db.LoginPurgeCheck returned, RFC
-	// 3339 UTC seconds; "" for none). It rides with the flow, so it ends
-	// with it, and comes back on the callback's Result.Target: the account
-	// write holds a purge that started since then against the connect
-	// (PURGE-02, #2560). Never read from a link or code.
+	// PurgeCheckedAt is the database clock of the caller's purge check
+	// before the sign-in (RFC 3339 UTC seconds, "" for none). Never read
+	// from a link or code.
 	PurgeCheckedAt string
 }
 
