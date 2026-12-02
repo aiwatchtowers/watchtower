@@ -277,9 +277,14 @@ func (s *slackConnectServer) start(c slackConnectCommand) error {
 		return s.failed("", string(slackconnect.OutcomeOther), "This is not a Watchtower Slack link or code.")
 	}
 	t.AccountID = c.AccountID
-	if err := s.refusal(t); err != nil {
+	checkedAt, err := s.refusal(t)
+	if err != nil {
 		return s.failed("", slackConnectReason(err), err.Error())
 	}
+	// The flow keeps its purge check for the account write (connectSince):
+	// a purge that starts after it, before the sign-in opens, and ends
+	// during the consent still refuses the write (#2560).
+	t.PurgeCheckedAt = checkedAt
 	id, err := s.reg.Begin(t, false)
 	if errors.Is(err, slackconnect.ErrFlowRunning) {
 		return s.emit(slackFlowEvent{Event: "busy", Flow: string(id)})
@@ -300,7 +305,7 @@ func (s *slackConnectServer) confirm(id slackconnect.FlowID) error {
 	if s.chain != nil {
 		return s.chainBusy()
 	}
-	if err := s.refusal(slackconnect.Target{}); err != nil {
+	if _, err := s.refusal(slackconnect.Target{}); err != nil {
 		s.reg.Cancel(id)
 		return s.failed(id, slackConnectReason(err), err.Error())
 	}
@@ -318,19 +323,20 @@ func (s *slackConnectServer) openBrowser(id slackconnect.FlowID, authorizeURL st
 
 // refusal is why a flow may not go to Slack now: the policy forbids the
 // slack source, or, for a start on an account, the account does not exist,
-// another live account holds its team, or its purge is running.
-func (s *slackConnectServer) refusal(t slackconnect.Target) error {
+// another live account holds its team, or its purge is running. checkedAt
+// is that purge check's database clock ("" for a flow without an account,
+// which has none: its write holds purges from the sign-in's opening on).
+func (s *slackConnectServer) refusal(t slackconnect.Target) (checkedAt string, err error) {
 	if err := sourceRefusal("slack"); err != nil {
-		return err
+		return "", err
 	}
 	if t.AccountID == 0 {
-		return nil
+		return "", nil
 	}
 	if _, err := slackConnectRow(s.database, t); err != nil {
-		return err
+		return "", err
 	}
-	_, err := refuseSlackConnectDuringPurge(s.database, t.AccountID, "")
-	return err
+	return refuseSlackConnectDuringPurge(s.database, t.AccountID, "")
 }
 
 func (s *slackConnectServer) handleEvent(ev slackconnect.Event) error {
@@ -374,7 +380,7 @@ func (s *slackConnectServer) callback(ev slackconnect.Event) error {
 	default:
 		return s.failed(ev.Flow, string(res.Outcome), res.Message)
 	}
-	accountID, rebound, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, connectSince("", res.Opened), s.logger.Writer())
+	accountID, rebound, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, connectSince(ev.Target.PurgeCheckedAt, res.Opened), s.logger.Writer())
 	ev.Reply <- err
 	if err != nil {
 		s.logger.Printf("storing the Slack connection of flow %s: %v", ev.Flow, err)
