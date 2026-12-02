@@ -57,14 +57,20 @@ extension WorkbenchesViewModel {
         await reload() // the list and every bench's folders (the home may have moved)
         if !result.ok {
             putOnBenchErrors[projectID] = WorkbenchFolderPresentation.removeFailed(name: folder.name, reason: result.reason)
-        } else if let install = result.install, !install.ok {
-            // The folder is off the bench; its install stayed (logged, said).
-            print("[WorkbenchFolders] uninstalling from \(folder.folderPath) failed: \(install.error)")
-            putOnBenchErrors[projectID] = WorkbenchFolderPresentation.removeFailed(name: folder.name, reason: install.error)
-        } else if !result.notes.isEmpty {
-            // Removed; the old home's spare worktree stayed (work in it, or a
-            // session holds it) — said where the remove's warnings go.
-            putOnBenchErrors[projectID] = WorkbenchFolderPresentation.removedWithNotes(result.notes)
+        } else {
+            var lines: [String] = []
+            if let install = result.install, !install.ok {
+                // The folder is off the bench; its install stayed (logged, said).
+                print("[WorkbenchFolders] uninstalling from \(folder.folderPath) failed: \(install.error)")
+                lines.append(WorkbenchFolderPresentation.removeFailed(name: folder.name, reason: install.error))
+            }
+            if !result.notes.isEmpty {
+                // Removed; the old home's spare worktree stayed (work in it, or
+                // a session holds it) — said where the remove's warnings go,
+                // after a failed uninstall's line too.
+                lines.append(WorkbenchFolderPresentation.folderNotes(result.notes))
+            }
+            if !lines.isEmpty { putOnBenchErrors[projectID] = lines.joined(separator: " ") }
         }
         if highlightedFolderRoot[projectID] == folder.id { highlightedFolderRoot[projectID] = nil }
         return nil
@@ -110,6 +116,10 @@ extension WorkbenchesViewModel {
             return
         }
         await reload() // the list and every bench's folders (the home may have moved)
+        if !result.notes.isEmpty {
+            // Located the home folder; the old home's spare worktree stayed.
+            putOnBenchErrors[projectID] = WorkbenchFolderPresentation.folderNotes(result.notes)
+        }
         let located = result.folder?.id ?? folder.id
         folderInstalled[projectID, default: [:]][located] = result.install?.ok ?? result.folder?.installed ?? true
         if gitWatching.contains(projectID), let moved = benchFolders[projectID]?.folder(located) {

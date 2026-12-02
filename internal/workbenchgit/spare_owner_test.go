@@ -170,7 +170,9 @@ func TestSpareUnbuiltWithForeignFilesIsKept(t *testing.T) {
 
 // The populate names the spare's own admin dir and directory to git: with
 // its .git file gone just before, read-tree still writes only the spare and
-// never the home checkout; the built marker goes into that admin dir.
+// never the home checkout. A folder whose .git is gone is no longer the
+// spare's own checkout: it is not marked built nor handed to the installer
+// (the marker stays "building" for the repair).
 func TestSparePopulateIsPinnedToItsOwnCheckout(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
@@ -187,8 +189,8 @@ func TestSparePopulateIsPinnedToItsOwnCheckout(t *testing.T) {
 			require.NoError(t, os.Remove(filepath.Join(res.Path, ".git")))
 		}
 	}
-	built, err := b.Populate(ctx)
-	require.NoError(t, err, "%+v", built)
+	_, err = b.Populate(ctx)
+	require.ErrorContains(t, err, "no longer the spare's checkout")
 	var pinned []string
 	for _, c := range rec.argv() {
 		if slices.Contains(c, "read-tree") {
@@ -203,7 +205,52 @@ func TestSparePopulateIsPinnedToItsOwnCheckout(t *testing.T) {
 	nowIndex, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
 	require.NoError(t, err)
 	assert.Equal(t, homeIndex, nowIndex, "the home index is untouched")
-	assert.Equal(t, "7", strings.TrimSpace(readFile(t, admin, spareMarkerName)))
+	assert.Equal(t, "7 building", strings.TrimSpace(readFile(t, admin, spareMarkerName)))
+}
+
+// A folder put at the spare's path in place of its checkout (its .git names
+// another git dir) gets no file: the populate refuses before read-tree, and
+// again before the folder is marked built and handed to the installer.
+func TestSparePopulateRefusesASwappedFolder(t *testing.T) {
+	ctx := context.Background()
+	for name, swap := range map[string]struct {
+		afterReadTree bool
+		do            func(t *testing.T, dir, spare string)
+	}{
+		"a clone in its place": {false, func(t *testing.T, dir, spare string) {
+			require.NoError(t, os.RemoveAll(spare))
+			gitIn(t, dir, "clone", "-q", dir, spare)
+		}},
+		".git pointed elsewhere after the files": {true, func(t *testing.T, dir, spare string) {
+			other := addWorktree(t, dir, "other", "main")
+			gitDir := gitIn(t, other, "rev-parse", "--absolute-git-dir")
+			require.NoError(t, os.WriteFile(filepath.Join(spare, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			rec := &recorder{}
+			b, res, err := RegisterSpare(ctx, options(dir, rec), spareWB, nil)
+			require.NoError(t, err, "%+v", res)
+			admin := spareAdmin(t, dir)
+			if swap.afterReadTree {
+				rec.before = func(args []string) {
+					if len(args) > 0 && args[0] == "ls-files" { // the include, after read-tree
+						rec.before = nil
+						swap.do(t, dir, res.Path)
+					}
+				}
+				writeFile(t, dir, includeFile, "x\n") // makes the include list (ls-files) run
+			} else {
+				swap.do(t, dir, res.Path)
+			}
+			_, err = b.Populate(ctx)
+			require.ErrorContains(t, err, "no longer the spare's checkout")
+			assert.Equal(t, "7 building", strings.TrimSpace(readFile(t, admin, spareMarkerName)))
+			ranReadTree := slices.ContainsFunc(rec.argv(), func(c []string) bool { return slices.Contains(c, "read-tree") })
+			assert.Equal(t, swap.afterReadTree, ranReadTree)
+		})
+	}
 }
 
 // A populate whose registration is no longer this build's (marker gone or
@@ -225,23 +272,28 @@ func TestSparePopulateRefusesARegistrationThatIsNotItsOwn(t *testing.T) {
 func TestSpareMarkerParsesOnlyExactForms(t *testing.T) {
 	admin := t.TempDir()
 	for content, want := range map[string]spareMarker{
-		"7\n":              {found: true, id: 7},
-		"7 building\n":     {found: true, id: 7, building: true},
-		"7 claim wt/s-2\n": {found: true, id: 7, claim: "wt/s-2"},
-		"7":                {},
-		"7 ready\n":        {},
-		"7 building x\n":   {},
-		"7  building\n":    {},
-		" 7\n":             {},
-		"07\n":             {},
-		"-7\n":             {},
-		"7 claim main\n":   {},
-		"7 claim wt/\n":    {},
-		"7 claim wt/s x\n": {},
-		"7\n\n":            {},
-		"7\r\n":            {},
-		"":                 {},
-		"seven\n":          {},
+		"7\n":                  {found: true, id: 7},
+		"7 building\n":         {found: true, id: 7, building: true},
+		"7 claim wt/s-2\n":     {found: true, id: 7, claim: "wt/s-2"},
+		"7":                    {},
+		"7 ready\n":            {},
+		"7 building x\n":       {},
+		"7  building\n":        {},
+		" 7\n":                 {},
+		"07\n":                 {},
+		"-7\n":                 {},
+		"7 claim main\n":       {},
+		"7 claim wt/\n":        {},
+		"7 claim wt/s x\n":     {},
+		"7 claim wt/spare-3\n": {},
+		"7 claim wt/spare\n":   {},
+		"7 claim wt/S\n":       {},
+		"7 claim wt/a/b\n":     {},
+		"7 claim wt/-a\n":      {},
+		"7\n\n":                {},
+		"7\r\n":                {},
+		"":                     {},
+		"seven\n":              {},
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(admin, spareMarkerName), []byte(content), 0o600))
 		assert.Equal(t, want, readSpareMarker(admin), "%q", content)

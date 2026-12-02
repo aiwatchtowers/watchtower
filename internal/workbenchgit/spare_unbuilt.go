@@ -6,13 +6,16 @@ import (
 	"crypto/sha1" //nolint:gosec // git's object ids, not a security use
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // unbuiltWork is the first path in the unbuilt spare at path that the build
@@ -23,8 +26,10 @@ import (
 // untracked file passes only when HEAD holds it with exactly its bytes and
 // mode (read-tree wrote it before the index); anything else — a modified,
 // added or renamed path, an untracked file HEAD does not hold or holds
-// otherwise — is work. Ignored files are judged as RepairSpare judges them
-// (spareIgnoredWork: include copies and the staging folder pass).
+// otherwise — is work. A submodule path (a gitlink of HEAD) passes only as
+// a missing or empty folder: status does not look inside one. Ignored files
+// are judged as RepairSpare judges them (spareIgnoredWork: include copies
+// and the staging folder pass).
 func (r *repo) unbuiltWork(ctx context.Context, p paths, path, prefix string, workbenchID int64) (string, error) {
 	in := r.in(path)
 	out, err := in.git(ctx, "status", "--porcelain", "-z", "--ignore-submodules=all", "--untracked-files=all", "--ignored=no")
@@ -49,29 +54,54 @@ func (r *repo) unbuiltWork(ctx context.Context, p paths, path, prefix string, wo
 			return rel, nil
 		}
 	}
-	if len(untracked) > 0 {
-		head, newHash, err := in.headBlobs(ctx)
-		if err != nil {
-			return "", err
+	head, gitlinks, newHash, err := in.headTree(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, rel := range untracked {
+		if !fileIsBlob(filepath.Join(path, filepath.FromSlash(rel)), head[rel], newHash) {
+			return rel, nil
 		}
-		for _, rel := range untracked {
-			if !fileIsBlob(filepath.Join(path, filepath.FromSlash(rel)), head[rel], newHash) {
-				return rel, nil
-			}
+	}
+	// Status never enters a submodule (--ignore-submodules=all), so what is
+	// inside a gitlink's folder is invisible to it; the build never
+	// populates one (read-tree makes it an empty folder at most).
+	for _, rel := range gitlinks {
+		if !emptyOrMissingDir(filepath.Join(path, filepath.FromSlash(rel))) {
+			return rel, nil
 		}
 	}
 	return r.spareIgnoredWork(ctx, p, path, prefix, workbenchID)
 }
 
+// emptyOrMissingDir: nothing is at abs, or a real (not symlinked) empty
+// folder. Anything else, or a read that fails, is false.
+func emptyOrMissingDir(abs string) bool {
+	info, err := os.Lstat(abs)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	return len(names) == 0 && errors.Is(err, io.EOF)
+}
+
 // headEntry is one blob of HEAD's tree.
 type headEntry struct{ mode, oid string }
 
-// headBlobs lists HEAD's blobs by path, and the hash git names objects
-// with in this repository.
-func (r *repo) headBlobs(ctx context.Context) (map[string]headEntry, func() hash.Hash, error) {
+// headTree lists HEAD's blobs by path and its gitlinks (submodule paths),
+// and the hash git names objects with in this repository.
+func (r *repo) headTree(ctx context.Context) (map[string]headEntry, []string, func() hash.Hash, error) {
 	format, err := r.git(ctx, "rev-parse", "--show-object-format")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var newHash func() hash.Hash
 	switch strings.TrimSpace(string(format)) {
@@ -80,33 +110,40 @@ func (r *repo) headBlobs(ctx context.Context) (map[string]headEntry, func() hash
 	case "sha256":
 		newHash = sha256.New
 	default:
-		return nil, nil, fmt.Errorf("unknown object format %q", strings.TrimSpace(string(format)))
+		return nil, nil, nil, fmt.Errorf("unknown object format %q", strings.TrimSpace(string(format)))
 	}
 	out, err := r.git(ctx, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	blobs := map[string]headEntry{}
+	var gitlinks []string
 	for entry := range bytes.SplitSeq(out, []byte{0}) {
 		meta, rel, ok := strings.Cut(string(entry), "\t")
 		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 || fields[1] != "blob" {
+		if !ok || len(fields) != 3 {
 			continue
 		}
-		blobs[rel] = headEntry{mode: fields[0], oid: fields[2]}
+		switch fields[1] {
+		case "blob":
+			blobs[rel] = headEntry{mode: fields[0], oid: fields[2]}
+		case "commit":
+			gitlinks = append(gitlinks, rel)
+		}
 	}
-	return blobs, newHash, nil
+	return blobs, gitlinks, newHash, nil
 }
 
 // fileIsBlob: the file at abs is want (a regular file of its bytes and
 // executable bit, or a symlink to its target), read without following a
-// link. A missing want (HEAD has no such blob) is false.
+// link. A missing want (HEAD has no such blob) is false. A regular file is
+// hashed as a stream (hashFileAsBlob), never read whole.
 func fileIsBlob(abs string, want headEntry, newHash func() hash.Hash) bool {
 	info, err := os.Lstat(abs)
 	if err != nil || want.oid == "" {
 		return false
 	}
-	var content []byte
+	h := newHash()
 	switch want.mode {
 	case "120000":
 		if info.Mode()&fs.ModeSymlink == 0 {
@@ -116,19 +153,46 @@ func fileIsBlob(abs string, want headEntry, newHash func() hash.Hash) bool {
 		if err != nil {
 			return false
 		}
-		content = []byte(target)
+		h.Write([]byte("blob " + strconv.Itoa(len(target)) + "\x00"))
+		h.Write([]byte(target))
 	case "100644", "100755":
 		if !info.Mode().IsRegular() || (info.Mode().Perm()&0o111 != 0) != (want.mode == "100755") {
 			return false
 		}
-		if content, err = os.ReadFile(abs); err != nil {
+		if !hashFileAsBlob(abs, info, h) {
 			return false
 		}
 	default:
 		return false
 	}
-	h := newHash()
-	h.Write([]byte("blob " + strconv.Itoa(len(content)) + "\x00"))
-	h.Write(content)
 	return hex.EncodeToString(h.Sum(nil)) == want.oid
+}
+
+// blobReadBuffer bounds what fileIsBlob holds of a file at once.
+const blobReadBuffer = 64 << 10
+
+// hashFileAsBlob writes git's blob header (the size Lstat read) and the
+// file's bytes into h through a bounded buffer. The file is opened without
+// following a link and must still be the one Lstat saw (os.SameFile) and
+// hold exactly info.Size() bytes; anything else — swapped, grown, cut — is
+// false.
+func hashFileAsBlob(abs string, info fs.FileInfo, h hash.Hash) bool {
+	f, err := os.OpenFile(abs, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if now, err := f.Stat(); err != nil || !os.SameFile(now, info) || !now.Mode().IsRegular() {
+		return false
+	}
+	size := info.Size()
+	h.Write([]byte("blob " + strconv.FormatInt(size, 10) + "\x00"))
+	buf := make([]byte, blobReadBuffer)
+	n, err := io.CopyBuffer(h, io.LimitReader(f, size), buf)
+	if err != nil || n != size {
+		return false
+	}
+	// One byte more means the file grew since Lstat: not the blob.
+	extra, err := f.Read(buf[:1])
+	return extra == 0 && errors.Is(err, io.EOF)
 }

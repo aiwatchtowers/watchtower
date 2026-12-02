@@ -726,14 +726,26 @@ func removeWorkbenchSpare(ctx context.Context, dbPath string, p *db.Workbench, h
 		return out
 	}
 	opt := workbenchgit.SpareRetireOptions{OwnedBranchOnly: ownedBranchOnly}
-	// Held across the removal, so no prep starts a build meanwhile; a lock
-	// that cannot be taken counts as a prep running.
-	if unlock, free, err := fsutil.TryLockFile(spareLockPath(dbPath, p.ID)); err == nil && free {
+	// Held across the removal, so no prep starts a build meanwhile. A lock
+	// held is a prep running; one that cannot be read at all is not taken
+	// for one, but a "building" spare is still left (nothing proves no
+	// build runs) and the failure is a note.
+	var lockNote string
+	switch unlock, free, err := fsutil.TryLockFile(spareLockPath(dbPath, p.ID)); {
+	case err != nil:
+		opt.BuildRunning = true
+		lockNote = fmt.Sprintf("Whether a prep is building the workbench's spare worktree could not be checked: %v.", err)
+	case free:
 		defer unlock()
-	} else {
+	default:
 		opt.BuildRunning = true
 	}
-	return workbenchgit.RetireSpare(ctx, o, p.ID, held, opt)
+	out := workbenchgit.RetireSpare(ctx, o, p.ID, held, opt)
+	if lockNote != "" && out.Kept != "" {
+		// Only when something stayed: the note says why it may have.
+		out.Notes = append(out.Notes, lockNote)
+	}
+	return out
 }
 
 // cleanPlacedSession plans the session's cleanup, finds its worktree (the
