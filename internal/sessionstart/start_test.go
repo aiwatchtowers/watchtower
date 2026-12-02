@@ -315,6 +315,30 @@ func TestSessionStartOwnWorktreeWhenAnAgentWorksInTheFolder(t *testing.T) {
 	assert.Equal(t, w.folder, w.row(folder.SessionID).folder, "folder is honoured even with an agent there")
 }
 
+// A start given a Dir (a stall restart) runs in that directory as it is, even
+// with a live agent in the workbench folder: no worktree is made, the row
+// follows the directory, and a Dir that is not there is refused with no row.
+func TestSessionStartInAGivenDirMakesNoWorktree(t *testing.T) {
+	w := newWorld(t)
+	first, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "first"})
+	require.NoError(t, err)
+	w.launched(first.SessionID)
+	dir := t.TempDir()
+	res, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "again", Dir: dir})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	r := w.row(res.SessionID)
+	assert.Equal(t, dir, r.folder)
+	assert.Empty(t, r.branch, "no worktree was made")
+	assert.Equal(t, realPath(t, dir), w.stubFile("cwd", res.SessionID))
+	assert.Empty(t, w.integrated)
+
+	_, err = Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Dir: filepath.Join(dir, "gone")})
+	require.Error(t, err)
+	_, err = Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Dir: "relative"})
+	require.Error(t, err)
+}
+
 // Review Focus 5: a launch the host refuses leaves Starting… as a failed
 // waiting with the reason in agent_error; nothing is removed.
 func TestSessionStartLaunchFailureMarksTheRow(t *testing.T) {
@@ -394,6 +418,63 @@ func TestSessionStopIsAHostStopRequest(t *testing.T) {
 	_, still := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
 	assert.False(t, still, "forgotten after the exit")
 	require.NoError(t, Stop(context.Background(), w.deps(), res.SessionID), "a stopped session stops again as a no-op")
+}
+
+// StopLaunch stops only the launch the caller observed: another launch, or a
+// run that is gone, is ErrRunChanged and the live run is left alone.
+func TestStopLaunchOnlyStopsTheObservedLaunch(t *testing.T) {
+	w := newWorld(t)
+	res, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "go"})
+	require.NoError(t, err)
+	info := w.launched(res.SessionID)
+	p := NewPort(w.deps(), nil)
+	t.Cleanup(func() { _ = p.Close() })
+
+	require.ErrorIs(t, p.StopLaunch(context.Background(), res.SessionID, info.Launch+1), ErrRunChanged)
+	live, ok, err := p.Live(context.Background(), res.SessionID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.False(t, live.Exited, "a launch that is not the observed one is not stopped")
+
+	require.NoError(t, p.StopLaunch(context.Background(), res.SessionID, info.Launch))
+	require.ErrorIs(t, p.StopLaunch(context.Background(), res.SessionID, info.Launch), ErrRunChanged, "a run that is gone is a changed run")
+}
+
+// exitedStopper is a host whose run exits between the list and the stop: its
+// Stop answers alreadyExited.
+type exitedStopper struct {
+	info    sessionhost.SessionInfo
+	forgets int
+}
+
+func (h *exitedStopper) List(context.Context) ([]sessionhost.SessionInfo, error) {
+	return []sessionhost.SessionInfo{h.info}, nil
+}
+
+func (h *exitedStopper) Stop(context.Context, sessionhost.StopReq) (bool, error) {
+	h.info.Exited = true
+	return true, nil
+}
+
+func (h *exitedStopper) Forget(context.Context, int64, string) error { h.forgets++; return nil }
+
+// A run that exited on its own between the list and the stop request was not
+// stopped by this caller: with a launch named that is ErrRunChanged (and
+// nothing forgotten); a plain stop still treats it as done.
+func TestStopLaunchOfARunThatAlreadyExitedIsARunChange(t *testing.T) {
+	h := &exitedStopper{info: sessionhost.SessionInfo{Row: 7, Run: "r", Scope: "s", Launch: 2}}
+	require.ErrorIs(t, stopLaunchOn(context.Background(), h, "s", 7, 2), ErrRunChanged)
+	require.Zero(t, h.forgets)
+	h.info.Exited = false
+	require.NoError(t, stopLaunchOn(context.Background(), h, "s", 7, 0))
+	require.Equal(t, 1, h.forgets)
+}
+
+func TestStaleStopRefusalIsTheHostsLaunchOrRunMismatch(t *testing.T) {
+	assert.True(t, staleStopRefusal(&sessionhost.HostError{Message: `stop: session row 3 run "r" is launch 2, not 1`}))
+	assert.True(t, staleStopRefusal(fmt.Errorf("stop: %w", &sessionhost.HostError{Message: `stop: no session row 3 run "r"`})))
+	assert.False(t, staleStopRefusal(&sessionhost.HostError{Message: "kill failed"}))
+	assert.False(t, staleStopRefusal(errors.New("connection reset")))
 }
 
 func TestSlugAndWorktreeTopMatchTheSwiftHelpers(t *testing.T) {

@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Account access facts (board #601, migration 00148): access_ok_at is the
 // last confirmed authenticated call, revoked_at the moment status turned
@@ -47,6 +50,99 @@ const authStateWhereSQL = ` WHERE id = ?3 AND (status != 'purged' OR ?1 = 'ok')`
 // reenableOnLoginSQL re-enables a purged row on the ok that revives it. In a
 // SET list, status still reads the pre-update value.
 const reenableOnLoginSQL = `, enabled = CASE WHEN status = 'purged' THEN 1 ELSE enabled END`
+
+// authStateExtraSet is each purge source's tail of the Set*AccountAuthState
+// SET list (a constant SQL fragment): Slack, Jira and Linear re-enable a
+// purged row on ok, Google stamps updated_at.
+var authStateExtraSet = map[string]string{
+	"slack":  reenableOnLoginSQL,
+	"google": `, updated_at = ` + nowSQL,
+	"jira":   reenableOnLoginSQL,
+	"linear": reenableOnLoginSQL,
+}
+
+// ErrLoginDuringPurge is SetAccountLoginOK's refusal: the account's purge is
+// running, or one started at or after the login's check.
+var ErrLoginDuringPurge = errors.New("the account's purge is running or ran since the login's check")
+
+// loginPurgeBlocksSQL matches the account_purges rows that refuse a login
+// (?3 = account id, ?4 = source, ?5 = the login's first check, "" for none):
+// a running purge, or one done or failed that started at or after ?5 (a
+// same-second tie refuses). started_at and the check are both nowSQL text.
+const loginPurgeBlocksSQL = `SELECT 1 FROM account_purges WHERE source = ?4 AND account_id = ?3
+	AND (state = 'running' OR (?5 != '' AND state IN ('done', 'failed') AND started_at >= ?5))`
+
+// LoginPurgeCheck is a login's purge check: whether a purge refuses it —
+// running, or (since not "") started at or after since, this login's
+// earlier check — and the database's clock at the check (RFC 3339 UTC,
+// second precision, as account_purges.started_at), for SetAccountLoginOK.
+func (db *DB) LoginPurgeCheck(source string, accountID int64, since string) (refused bool, checkedAt string, err error) {
+	// ?1 and ?2 are unused here: loginPurgeBlocksSQL shares
+	// SetAccountLoginOK's numbering.
+	if err := db.QueryRow(`SELECT EXISTS(`+loginPurgeBlocksSQL+`), `+nowSQL,
+		nil, nil, accountID, source, since).Scan(&refused, &checkedAt); err != nil {
+		return false, "", fmt.Errorf("reading %s account %d purge: %w", source, accountID, err)
+	}
+	return refused, checkedAt, nil
+}
+
+// SetAccountLoginOK is a login's Set*AccountAuthState(id, "ok", "") that, in
+// the same statement, also requires no purge of the account that is running
+// or started at or after checkedAt — the login's first LoginPurgeCheck (a
+// tie refuses); "" (a new row, no check before) asks only for none running
+// (PURGE-02, #2521). SQLite serialises it with StartAccountPurge: when the
+// start ran first this write is refused with ErrLoginDuringPurge, also when
+// that purge already finished; when this ran first, its access_ok_at (and
+// status ok) makes the start's own re-check refuse. A purge that started
+// before the check, done or failed, does not refuse it: a Re-login after a
+// purge revives the account. Only logins use it — a sync's ok during a
+// running purge stays possible (FinishAccountPurge keeps an account whose
+// access came back). A missing row is an error.
+func (db *DB) SetAccountLoginOK(source string, id int64, checkedAt string) error {
+	return db.setLoginOK(source, id, checkedAt, "")
+}
+
+// SetGoogleAccountLoginOK is SetAccountLoginOK for a Google login that also
+// records its connection — the address and the granted services, as
+// UpdateGoogleAccountConnection does — in the same statement: a refused
+// login writes none of it, a written one all of it (#2521). The automatic
+// label is filled after, best effort.
+func (db *DB) SetGoogleAccountLoginOK(id int64, checkedAt, email string, calendarEnabled, gmailEnabled bool) error {
+	if err := db.setLoginOK("google", id, checkedAt, `, email = ?6, calendar_enabled = ?7, gmail_enabled = ?8`,
+		email, calendarEnabled, gmailEnabled); err != nil {
+		return err
+	}
+	db.fillAccountLabelBestEffort("google_accounts", id, MailAccountLabel(email, ""))
+	return nil
+}
+
+// setLoginOK is SetAccountLoginOK with extraSet, a constant SQL fragment
+// appended to the SET list whose parameters (?6 on) are extraArgs.
+func (db *DB) setLoginOK(source string, id int64, checkedAt, extraSet string, extraArgs ...any) error {
+	table, err := accountTable(source)
+	if err != nil {
+		return err
+	}
+	args := append([]any{"ok", "", id, source, checkedAt}, extraArgs...)
+	res, err := db.Exec(`UPDATE `+table+` SET `+authStateSetSQL+authStateExtraSet[source]+extraSet+authStateWhereSQL+`
+		AND NOT EXISTS (`+loginPurgeBlocksSQL+`)`, args...)
+	if err != nil {
+		return fmt.Errorf("setting %s account %d ok: %w", source, id, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	// authStateWhereSQL never refuses ok, so on an existing row only the
+	// purge clause can have.
+	var exists bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return fmt.Errorf("setting %s account %d ok: %w", source, id, err)
+	}
+	if exists {
+		return fmt.Errorf("setting %s account %d ok: %w", source, id, ErrLoginDuringPurge)
+	}
+	return fmt.Errorf("setting auth state: no %s row %d", table, id)
+}
 
 // setAccountAuthState runs one auth-state UPDATE on table. extraSet is a
 // constant SQL fragment appended to the SET list. A write refused because the

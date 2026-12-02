@@ -88,6 +88,22 @@ func TestParse_WatchtowerLines(t *testing.T) {
 	assert.Equal(t, "handoff", res.Entries[2].Via)
 }
 
+// Lines Watchman types into a session are Watchtower's words, never the
+// owner's: they must not become owner precedents (WATCHMAN-03).
+func TestParse_WatchmanLinesAreWatchtower(t *testing.T) {
+	res := parseStr(t, join(
+		userStr("u1", "Watchman: The PR conflicts with main. Merge main into the branch, resolve, push, finish the session; Watchman reviews and merges again. Fix it on branch task/x, push, then finish_session."),
+		userStr("u2", "Watchman: task #4 is obsolete: dropped (abc1234). It is closed; take the next one."),
+		userStr("u3", "Watchman was wrong here"),
+	), 0)
+	require.Len(t, res.Entries, 3)
+	for _, e := range res.Entries[:2] {
+		assert.Equal(t, KindWatchtower, e.Kind, e.Text)
+		assert.Equal(t, ViaWatchman, e.Via)
+	}
+	assert.Equal(t, KindOwner, res.Entries[2].Kind)
+}
+
 func TestParse_Brief(t *testing.T) {
 	res := parseStr(t, join(
 		briefAttachment("b1", "SessionStart", "Watchtower workbench #4 brief"),

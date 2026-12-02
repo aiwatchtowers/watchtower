@@ -1361,10 +1361,19 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 		DB: database, Sessions: port,
 		Held: watchmanact.FileHeldStore{Dir: cfg.WorkspaceDir()}, HeldKey: watchmanHeldKey,
 	})
-	d.SetWatchmanTwin(answerer, port.Live, func(ctx context.Context, workbenchID, targetID int64, brief string) error {
-		_, err := port.Start(ctx, handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
+	d.SetWatchmanTwin(answerer, port.Live, func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error) {
+		res, err := port.Start(ctx, handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
+		return res.SessionID, err
+	}, func(ctx context.Context, sessionID int64, launch uint64) error {
+		err := port.StopLaunch(ctx, sessionID, launch)
+		if errors.Is(err, sessionstart.ErrRunChanged) {
+			return watchmanact.ErrRunChanged
+		}
 		return err
-	})
+	}, func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
+		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID})
+		return res.SessionID, err
+	}, watchmanSessionFeed(database))
 	return func() { _ = port.Close() }
 }
 

@@ -370,6 +370,10 @@ func connectJiraAPITokenAccount(cmd *cobra.Command, cfg *config.Config, database
 		rollbackNewJiraAccount(cfg, database, accountID)
 		return none, err
 	}
+	if err := recordLoginOK(database, "jira", accountID, ""); err != nil {
+		rollbackNewJiraAccount(cfg, database, accountID)
+		return none, err
+	}
 	if err := finishAPITokenConnect(cmd, database, accountID, me); err != nil {
 		rollbackNewJiraAccount(cfg, database, accountID)
 		return none, err
@@ -406,7 +410,8 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err := apiTokenPolicyRefusal(); err != nil {
 		return none, err
 	}
-	if err := refuseLoginDuringPurge(database, "jira", account.ID); err != nil {
+	checkedAt, err := refuseLoginDuringPurge(database, "jira", account.ID)
+	if err != nil {
 		return none, err
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
@@ -433,13 +438,11 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return none, err
 	}
-	unlock, err := store.Lock(cmd.Context())
-	if err != nil {
-		return none, err
-	}
-	err = store.SaveAPIToken(creds)
-	unlock()
-	if err != nil {
+	// Every network call above used the token in memory; now one lock hold
+	// checks the purge since the first check, saves, and writes the ok
+	// (lockedLogin, #2521).
+	save := func() error { return store.SaveAPIToken(creds) }
+	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", account.ID, checkedAt, save, store.Delete, nil); err != nil {
 		return none, err
 	}
 	if err := finishAPITokenConnect(cmd, database, account.ID, me); err != nil {
@@ -449,15 +452,12 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 		Confluence: confluence}, nil
 }
 
-// finishAPITokenConnect records the person the token belongs to and marks
-// the account ok (clearing api_token_dead, stamping access_ok_at), then
-// turns the Jira phase on.
+// finishAPITokenConnect records the person the token belongs to, then
+// turns the Jira phase on; the caller has written the account's ok
+// (clearing api_token_dead, stamping access_ok_at).
 func finishAPITokenConnect(cmd *cobra.Command, database *db.DB, accountID int64, me jira.Myself) error {
 	if err := database.SetJiraAccountOwner(accountID, me.AccountID, me.EmailAddress, me.DisplayName); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not save your Jira identity (/myself): %v\n", err)
-	}
-	if err := database.SetJiraAccountAuthState(accountID, "ok", ""); err != nil {
-		return fmt.Errorf("recording auth state: %w", err)
 	}
 	if err := enableJiraPhase(); err != nil {
 		return fmt.Errorf("saving jira config: %w", err)

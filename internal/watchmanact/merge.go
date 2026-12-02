@@ -1,0 +1,1509 @@
+package watchmanact
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"strconv"
+	"strings"
+	"time"
+
+	"watchtower/internal/askanswer"
+	"watchtower/internal/db"
+	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchgit"
+)
+
+// The merge step (spec 2026-12-01-watchman-autofinish §1, D7): after the
+// twin's own Approve of a review round, Go in the daemon merges the
+// session's PR once its CI is green on the approved head, or — for a task
+// branch under an umbrella — checks the branch is merged into the umbrella.
+// The agent never merges (WATCHMAN-01 keeps denying its `gh pr merge`).
+//
+// Writers and races: the PR is written by the agent (pushes, `gh pr ready`),
+// the owner (merges or closes it by hand), GitHub (CI) and this step. Every
+// pass reads the PR again before acting: MERGED is recorded without a second
+// merge (a daemon restart after the merge lands there too), CLOSED parks, a
+// moved head supersedes the item, and `--match-head-commit` makes GitHub
+// refuse a merge whose head moved between the read and the merge. The item
+// is leased only while its session or target is armed (WATCHMAN-04), and the
+// arming is read again right before the merge.
+
+// The merge step's timings.
+const (
+	// mergeDefer is the wait for something the agent or GitHub has to do (a
+	// PR to open, a merge into the umbrella, a draft, a fix).
+	mergeDefer = 10 * time.Minute
+	// mergeRetry is the backoff of a failed GitHub read or write (an attempt
+	// spent).
+	mergeRetry = 10 * time.Minute
+	// ciDefer is the wait for CI still running (no attempt spent).
+	ciDefer = 5 * time.Minute
+	// mergeGrace is how long after the Approve the agent has to open its PR,
+	// merge into the umbrella, or CI has to report, measured from the item's
+	// created_at so a restart does not reset it.
+	mergeGrace = 30 * time.Minute
+	// fixWaitMax is how long a fix request waits for the head to move.
+	fixWaitMax = 6 * time.Hour
+	// maxFixRequests is how many fixes are asked for on one branch (across
+	// its merge items, since it last merged) before the next one parks.
+	maxFixRequests = 3
+	// mergeWaitMax bounds every open-ended wait of an item (CI pending, a
+	// draft, a merge GitHub queued), from its created_at.
+	mergeWaitMax = 24 * time.Hour
+)
+
+// Park copy (spec, exact).
+const (
+	reasonPRClosed     = db.WatchmanParkPRClosed
+	reasonNoCI         = "CI never reported on the PR"
+	reasonPROpenFailed = "the PR could not be opened"
+	reasonGitHubDown   = "GitHub could not be reached"
+	fixParkPrefix      = "the PR could not be fixed: "
+	// mergedBySomeoneElse is the rationale of a PR found merged that this
+	// item did not merge.
+	mergedBySomeoneElse = db.WatchmanMergedBySomeoneElse
+	// mergeRefusedPrefix leads the park of a merge GitHub refused.
+	mergeRefusedPrefix = "GitHub refused the merge: "
+	// reasonMergeStuck: GitHub took the merge call but the PR stayed open.
+	reasonMergeStuck = mergeRefusedPrefix + "the PR is still open a day after the merge call"
+)
+
+// wrongBaseReason parks a PR whose base is not the one it should merge into.
+func wrongBaseReason(base, want string) string {
+	return fmt.Sprintf("%s%s, not %s", db.WatchmanParkWrongBasePrefix, base, want)
+}
+
+// The board columns a merged leaf lands in: merged into the umbrella, then
+// into main.
+const (
+	columnComplete = "Complete"
+	columnDone     = "Done"
+)
+
+// Where a merge landed (afterMerge's into).
+const (
+	intoUmbrella = "umbrella"
+	intoMain     = "main"
+)
+
+// conflictLine is the fix request for a PR that conflicts with base.
+func conflictLine(base string) string {
+	return fmt.Sprintf("The PR conflicts with %s. Merge %s into the branch, resolve, push, finish the session; Watchman reviews and merges again.", base, base)
+}
+
+// notInUmbrellaLine is the fix request for a task branch not merged into its
+// umbrella.
+func notInUmbrellaLine(umbrella string) string {
+	return fmt.Sprintf("The approved branch is not merged into %s yet. Run the gate, merge it into %s locally, push the umbrella, finish the session.", umbrella, umbrella)
+}
+
+// fixLine is a fix request typed into a live session. The "Watchman: "
+// prefix makes the session feed read it as Watchtower's words, so it never
+// becomes an owner precedent (WATCHMAN-03) or an owner line in a restart.
+func fixLine(reason, branch string) string {
+	return "Watchman: " + reason + " " + fixSuffix(branch)
+}
+
+// fixSuffix closes every fix request.
+func fixSuffix(branch string) string {
+	return fmt.Sprintf("Fix it on branch %s, push, then finish_session.", branch)
+}
+
+// errPROpen marks a failed `gh pr create` or `gh pr ready`: its last attempt
+// parks reasonPROpenFailed instead of reasonGitHubDown.
+var errPROpen = errors.New("the PR could not be opened")
+
+// errGitHub marks a failed gh or git command (ghErr): its last attempt parks
+// reasonGitHubDown. Any other failure parks with the neutral failedReason.
+var errGitHub = errors.New("gh or git failed")
+
+// errRefGone marks a fetch of a branch origin no longer has.
+var errRefGone = errors.New("the branch is not on origin")
+
+// mergeMark is the item's error from its gh pr merge call on: the PR and
+// the call time (db.WatchmanMergeCallPrefix). finishTx keeps it on the item
+// in every state, so the learning source can always tell the merge was
+// Watchman's (WATCHMAN-03).
+func mergeMark(n int, at time.Time) string {
+	return fmt.Sprintf("%s#%d at %s", db.WatchmanMergeCallPrefix, n, at.UTC().Format(time.RFC3339))
+}
+
+// isMergeMark reports an item error that is a merge-call mark.
+func isMergeMark(s string) bool { return strings.HasPrefix(s, db.WatchmanMergeCallPrefix) }
+
+// mergeMarkPR is the PR number a mark names (false when unreadable).
+func mergeMarkPR(s string) (int, bool) {
+	var n int
+	if !isMergeMark(s) {
+		return 0, false
+	}
+	if _, err := fmt.Sscanf(strings.TrimPrefix(s, db.WatchmanMergeCallPrefix), "#%d", &n); err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// mergeMarkTime is the call time a mark carries (false when unreadable).
+func mergeMarkTime(s string) (time.Time, bool) {
+	_, at, ok := strings.Cut(s, " at ")
+	if !ok || !isMergeMark(s) {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, at)
+	return t, err == nil
+}
+
+// mergeCase is where a session's branch goes.
+type mergeCase int
+
+const (
+	// caseNoUmbrella: a PR into the default branch.
+	caseNoUmbrella mergeCase = iota
+	// caseTaskUnderUmbrella: merged into the umbrella locally by the agent.
+	caseTaskUnderUmbrella
+	// caseUmbrella: the umbrella itself, merged into the default branch once
+	// the target has no open leaf.
+	caseUmbrella
+)
+
+// branchCase sorts a session's branch by the umbrella above it and the
+// repository's default branch.
+func branchCase(sessionBranch, umbrella, def string) mergeCase {
+	switch {
+	case umbrella == "" || umbrella == def:
+		return caseNoUmbrella
+	case sessionBranch == umbrella:
+		return caseUmbrella
+	}
+	return caseTaskUnderUmbrella
+}
+
+// mergePlace is what one merge item works on.
+type mergePlace struct {
+	dir    string // the checkout the gh and git commands run in
+	branch string // the branch whose PR is merged
+	head   string // the approved head
+	def    string // the repository's default branch
+	// umbrella is the branch above the session's ("" = none), carried by
+	// umbrellaTarget.
+	umbrella       string
+	umbrellaTarget int64
+}
+
+func (p mergePlace) mergeCase() mergeCase { return branchCase(p.branch, p.umbrella, p.def) }
+
+// handleMerge runs one pass of a merge item (the order is the plan's, Task
+// 3): the arming and the round, a fix wait, the branch case, the PR, CI, the
+// task still wanted, then the merge.
+func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
+	j := &job{t: t, parent: parent, it: it, lease: *it.LeaseUntil}
+	ctx, cancel := context.WithDeadline(parent, j.lease)
+	defer cancel()
+	t.merging.Lock()
+	defer t.merging.Unlock()
+	if ctx.Err() != nil {
+		// The lease ran out waiting for another merge pass: leased again later.
+		j.release()
+		return
+	}
+	if it.Attempts > MaxAttempts {
+		// Leased again after its lease ran out on the last attempt.
+		j.park(ctx, failedReason(it.Error))
+		return
+	}
+	owed, err := j.mergeOwed()
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if !owed {
+		j.finishMerge(ctx, mergePlace{}, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	p, err := t.mergePlaceOf(ctx, it)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if it.FixHead != "" {
+		j.waitFix(ctx, p)
+		return
+	}
+	switch p.mergeCase() {
+	case caseTaskUnderUmbrella:
+		j.mergeIntoUmbrella(ctx, p)
+		return
+	case caseUmbrella:
+		open, err := j.unfinishedBesidesMine(ctx, p)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if open > 0 {
+			// The umbrella goes into main only once the whole target is
+			// done; the drive step queues its final merge then.
+			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
+			return
+		}
+	case caseNoUmbrella:
+	}
+	// A merge already called on this branch's PR by another item (an
+	// umbrella's rounds and final item, or two Approves of one branch) and
+	// not settled: never a second call; that PR is reconciled first.
+	calls, err := t.d.DB.WatchmanUnsettledMergeCalls(ctx, j.it.ID)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if len(calls) > 0 {
+		j.reconcileOtherCall(ctx, p, calls[0])
+		return
+	}
+	j.mergePR(ctx, p)
+}
+
+// unfinishedBesidesMine counts the umbrella target's leaves not done or
+// dismissed, other than the ones this item's merge closes itself (the
+// session's in-progress and in-review leaves): any other leaf — another
+// lane's in review, a blocked one, one waiting on an ask — keeps the
+// umbrella out of main.
+func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, error) {
+	leaves, err := j.t.d.DB.WatchmanUnfinishedLeaves(p.umbrellaTarget)
+	if err != nil {
+		return 0, err
+	}
+	mine := map[int]bool{}
+	if j.it.SessionID != 0 {
+		own, err := j.t.d.DB.WatchmanSessionLeaves(ctx, j.it.SessionID, p.branch)
+		if err != nil {
+			return 0, err
+		}
+		for _, l := range own {
+			if l.Status == "in_progress" || l.Status == "in_review" {
+				mine[l.ID] = true
+			}
+		}
+	}
+	n := 0
+	for _, l := range leaves {
+		if !mine[l.ID] {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// mergeOwed reports whether the item is still Watchman's to merge: its
+// session or target is armed and the round it rests on — a round's item its
+// own, an umbrella's final item the approving round it carries (none: not
+// owed) — is still that session's newest round in any state, sent and
+// approved (a newer round, even one the owner opened and has not sent,
+// supersedes it).
+func (j *job) mergeOwed() (bool, error) {
+	armed, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
+	if err != nil || !armed {
+		return false, err
+	}
+	switch {
+	case j.it.RefKind == "round":
+		return j.t.roundStillApproved(j.it.WorkbenchID, j.it.SessionID, j.it.RefID)
+	case j.it.RoundID == 0:
+		// An umbrella's final item with no approving round: fail closed
+		// (superseded); the drive step queues it again on a fresh Approve.
+		return false, nil
+	}
+	r, err := j.t.d.DB.ReviewRoundByID(j.it.RoundID)
+	if err != nil || r == nil || !r.SessionID.Valid {
+		return false, err
+	}
+	return j.t.roundStillApproved(j.it.WorkbenchID, r.SessionID.Int64, r.ID)
+}
+
+// roundStillApproved reports whether round is still session's newest round
+// in any state, sent and approved.
+func (t *Twin) roundStillApproved(workbenchID, sessionID, round int64) (bool, error) {
+	last, err := t.d.DB.WatchmanLatestRound(workbenchID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return last != nil && last.ID == round && (last.Status == "sent" || last.Status == "delivered") &&
+		last.Outcome == db.ReviewOutcomeApproved, nil
+}
+
+// mergePlaceOf reads where the item merges: the round's folder and the
+// branch its Approve was for (the item's question; the round's branch when
+// empty), or, for an umbrella's final item (ref target), the target's folder
+// and branch; then the default branch and the umbrella above.
+func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace, error) {
+	p := mergePlace{branch: strings.TrimSpace(it.Question), head: it.ApprovedHead}
+	start := it.TargetID
+	switch it.RefKind {
+	case "round":
+		r, err := t.d.DB.ReviewRoundByID(it.RefID)
+		if err != nil {
+			return p, err
+		}
+		if r == nil {
+			return p, fmt.Errorf("review round %d is gone", it.RefID)
+		}
+		p.dir = r.FolderRoot
+		if p.branch == "" {
+			p.branch = r.Branch
+		}
+		if start == 0 && it.SessionID != 0 {
+			var err error
+			if start, err = t.d.DB.SessionTicket(it.SessionID); err != nil {
+				return p, err
+			}
+		}
+	default: // "target": the umbrella's final merge
+		tg, err := t.d.DB.GetTargetByID(int(it.RefID))
+		if err != nil {
+			return p, err
+		}
+		if p.branch == "" {
+			p.branch = strings.TrimSpace(tg.Branch)
+		}
+		if p.dir, err = t.targetFolder(ctx, it.WorkbenchID, tg); err != nil {
+			return p, err
+		}
+		start = it.RefID
+	}
+	if p.branch == "" {
+		return p, errors.New("the merge item has no branch")
+	}
+	def, err := DefaultBranch(ctx, t.d.Run, p.dir)
+	if err != nil {
+		return p, ghErr(err)
+	}
+	p.def = def
+	p.umbrella, p.umbrellaTarget, err = t.umbrellaOf(start, def)
+	return p, err
+}
+
+// targetFolder is the checkout a target's work lives in: its folder, else
+// the workbench's home folder.
+func (t *Twin) targetFolder(ctx context.Context, workbenchID int64, tg *db.Target) (string, error) {
+	if tg.WorkbenchFolderID.Valid {
+		f, err := t.d.DB.WorkbenchFolderByID(ctx, tg.WorkbenchFolderID.Int64)
+		if err != nil {
+			return "", err
+		}
+		return f.FolderPath, nil
+	}
+	wb, err := t.d.DB.GetWorkbench(workbenchID)
+	if err != nil {
+		return "", err
+	}
+	return wb.FolderPath, nil
+}
+
+// umbrellaOf walks up from target start: the umbrella is the nearest
+// ancestor's branch that is set and not the default branch; with none
+// above, start's own such branch (a session on the umbrella's own target).
+// It returns the branch and the target carrying it ("", 0 = none).
+func (t *Twin) umbrellaOf(start int64, def string) (string, int64, error) {
+	var own string
+	var ownID int64
+	id := start
+	for depth := 0; id != 0 && depth < maxUmbrellaDepth; depth++ {
+		tg, err := t.d.DB.GetTargetByID(int(id))
+		if err != nil {
+			return "", 0, err
+		}
+		if b := strings.TrimSpace(tg.Branch); b != "" && b != def {
+			if depth > 0 {
+				return b, id, nil
+			}
+			own, ownID = b, id
+		}
+		id = tg.ParentID.Int64
+	}
+	return own, ownID, nil
+}
+
+// maxUmbrellaDepth bounds the walk up a target's parents.
+const maxUmbrellaDepth = 64
+
+// mergeIntoUmbrella checks a task branch is merged into its umbrella (the
+// house flow merges it locally, with no PR): merged → done; not yet → wait
+// up to mergeGrace after the Approve, then ask the agent to do it.
+func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
+	in, err := j.inUmbrella(ctx, p)
+	if err != nil {
+		j.umbrellaFailed(ctx, p, err)
+		return
+	}
+	if in {
+		o := j.outcome(OutcomeMerged)
+		o.Choice = fmt.Sprintf("%s into %s", p.branch, p.umbrella)
+		j.finishMerge(ctx, p, o, intoUmbrella)
+		return
+	}
+	head, err := localHead(ctx, j.t.read, p.dir, p.branch)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if head != p.head {
+		// Commits after the Approve: they go through a new review first,
+		// never into the umbrella on this item's say-so.
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	if j.now().Sub(j.it.CreatedAt) < mergeGrace {
+		j.deferFor(mergeDefer)
+		return
+	}
+	j.t.requestFix(ctx, j, p, notInUmbrellaLine(p.umbrella), head)
+}
+
+// umbrellaFailed settles a failed umbrella check: an umbrella gone from
+// origin parks (nothing will bring it back by waiting), anything else is a
+// failed attempt.
+func (j *job) umbrellaFailed(ctx context.Context, p mergePlace, err error) {
+	if errors.Is(err, errRefGone) {
+		j.park(ctx, fmt.Sprintf("the umbrella branch %s is gone from origin", p.umbrella))
+		return
+	}
+	j.fail(ctx, err)
+}
+
+// inUmbrella fetches the umbrella and reports whether the approved head is in it.
+func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
+	if err := j.t.d.Fetch(ctx, p.dir, p.umbrella); err != nil {
+		return false, ghErr(err)
+	}
+	in, err := IsAncestor(ctx, j.t.read, p.dir, p.head, "origin/"+p.umbrella)
+	return in, ghErr(err)
+}
+
+// tipIsApproved reports whether the branch on GitHub (read through gh's
+// authentication, in the repository the PR is opened against — no fetch,
+// whose unattended form has no credentials for a private repository) is the
+// approved head and, when the branch exists locally, its local tip too. A
+// branch GitHub does not have cannot be opened: that error counts as a
+// failed open; a read that did not reach GitHub is a GitHub failure.
+func (j *job) tipIsApproved(ctx context.Context, p mergePlace) (bool, error) {
+	run := j.t.d.Run
+	remote, ok, err := RemoteBranchHead(ctx, run, p.dir, p.branch)
+	if err != nil {
+		return false, ghErr(err)
+	}
+	if !ok {
+		return false, fmt.Errorf("%w: %s is not on GitHub", errPROpen, p.branch)
+	}
+	if remote != p.head {
+		return false, nil
+	}
+	local, ok, err := optionalRef(ctx, j.t.read, p.dir, "refs/heads/"+p.branch)
+	if err != nil {
+		return false, ghErr(err)
+	}
+	return !ok || local == p.head, nil
+}
+
+// optionalRef reads ref in dir; ok false when it does not exist.
+func optionalRef(ctx context.Context, run RunFunc, dir, ref string) (sha string, ok bool, err error) {
+	out, err := run(ctx, dir, "git", "rev-parse", "--verify", "--quiet", ref)
+	if err != nil {
+		var ec interface{ ExitCode() int }
+		if errors.As(err, &ec) && ec.ExitCode() == 1 {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading %s: %w", ref, err)
+	}
+	return strings.TrimSpace(string(out)), true, nil
+}
+
+// mergePR runs the PR steps: open it when the agent did not, wait for CI,
+// ask for a fix on a conflict or red CI, then merge on the approved head.
+func (j *job) mergePR(ctx context.Context, p mergePlace) {
+	run := j.t.d.Run
+	if n, ok := mergeMarkPR(j.it.Error); ok {
+		j.reconcileCalled(ctx, p, n)
+		return
+	}
+	pr, err := ReadPR(ctx, run, p.dir, p.branch)
+	if err != nil {
+		j.fail(ctx, ghErr(err))
+		return
+	}
+	pr, moved := prFate(pr, p.head, j.it.CreatedAt)
+	if moved {
+		// Merged or closed on another head after the Approve: not this
+		// item's to merge or reopen.
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	age := j.now().Sub(j.it.CreatedAt)
+	if pr == nil {
+		if age < mergeGrace && j.it.RefKind != "target" {
+			// The agent's time to open it; nobody else opens the umbrella's
+			// final PR, so the drive step's final item opens it at once.
+			j.deferFor(mergeDefer)
+			return
+		}
+		// Open only the approved head: never a tip the review did not see,
+		// on origin (what gh opens) nor locally (when the branch is here).
+		same, err := j.tipIsApproved(ctx, p)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if !same {
+			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+			return
+		}
+		msg, err := CommitMessage(ctx, run, p.dir, p.head)
+		if err != nil {
+			j.fail(ctx, ghErr(err))
+			return
+		}
+		title, body := PRText(msg, p.branch)
+		n, err := CreatePR(ctx, run, p.dir, p.branch, p.def, title, body)
+		if err != nil {
+			j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
+			return
+		}
+		log.Printf("watchman twin: item %d: opened PR #%d of %s", j.it.ID, n, p.branch)
+		j.deferFor(ciDefer) // CI starts on the new PR
+		return
+	}
+	switch pr.State {
+	case "MERGED":
+		j.finishMerged(ctx, p, pr, j.foundMergedRationale(ctx, p, pr))
+		return
+	case "CLOSED":
+		j.park(ctx, reasonPRClosed)
+		return
+	}
+	if pr.HeadOID != p.head {
+		// New commits after the Approve go through a new review.
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	if pr.BaseRef != p.def {
+		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
+		return
+	}
+	if pr.IsDraft {
+		switch {
+		case p.mergeCase() == caseUmbrella:
+			if err := ReadyPR(ctx, run, p.dir, pr.Number); err != nil {
+				j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
+				return
+			}
+			// CI is read again on a fresh pass, never from the draft's rollup.
+			j.deferFor(ciDefer)
+		case age >= mergeWaitMax:
+			j.park(ctx, reasonPROpenFailed)
+		default:
+			j.deferFor(mergeDefer)
+		}
+		return
+	}
+	if isMergeMark(j.it.Error) {
+		// A mark that names no PR: never call the merge again.
+		j.park(ctx, reasonMergeStuck)
+		return
+	}
+	if pr.Mergeable == "CONFLICTING" {
+		j.t.requestFix(ctx, j, p, conflictLine(pr.BaseRef), pr.HeadOID)
+		return
+	}
+	switch state, failed := ClassifyChecks(pr.Checks); state {
+	case CIPending:
+		if age >= mergeWaitMax {
+			j.park(ctx, reasonNoCI)
+			return
+		}
+		j.deferFor(ciDefer)
+		return
+	case CINone:
+		if age >= mergeGrace {
+			j.park(ctx, reasonNoCI)
+			return
+		}
+		j.deferFor(ciDefer)
+		return
+	case CIRed:
+		j.t.requestFix(ctx, j, p, ciFailedReason(pr.Number, failed), pr.HeadOID)
+		return
+	case CIGreen:
+	}
+	park, wait, err := j.t.stillWanted(ctx, j.it, p, j.now())
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if park != "" {
+		j.park(ctx, park)
+		return
+	}
+	if wait {
+		j.deferFor(relevanceDefer) // the relevance pass judges the task first
+		return
+	}
+	// The arming once more, right before the merge (WATCHMAN-04).
+	owed, err := j.mergeOwed()
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if !owed {
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	// And the owner's word on the task, right before the merge too.
+	if park, err := j.t.ownerWord(ctx, j.it, p); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if park != "" {
+		j.park(ctx, park)
+		return
+	}
+	// A PR whose earlier merge call was settled on its close is never merged
+	// (reopened, it keeps its number): only another PR of the branch may be.
+	if closed, err := j.closedCallOn(ctx, pr.Number); err != nil || closed {
+		if err != nil {
+			j.fail(ctx, err)
+		} else {
+			j.park(ctx, reasonPRClosed)
+		}
+		return
+	}
+	// The umbrella's leaves once more: the GitHub reads and the relevance
+	// wait above take time, and a leaf reopened meanwhile keeps the
+	// umbrella out of main.
+	if p.mergeCase() == caseUmbrella {
+		open, err := j.unfinishedBesidesMine(ctx, p)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if open > 0 {
+			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
+			return
+		}
+	}
+	// Marked first, so a pass after a restart knows this merge was Watchman's.
+	mark := mergeMark(pr.Number, j.now())
+	if ok, err := j.t.d.DB.NoteDecidingWatchmanItemError(j.it.ID, j.lease, mark); err != nil || !ok {
+		if err == nil {
+			err = errLeaseLost
+		}
+		log.Printf("watchman twin: item %d: marking the merge: %v", j.it.ID, err)
+		return
+	}
+	j.it.Error = mark
+	if err := MergePR(ctx, run, p.dir, pr.Number, p.head); err != nil {
+		if j.parent.Err() != nil {
+			j.release()
+			return
+		}
+		j.mergeFailed(ctx, p, pr.Number, err)
+		return
+	}
+	after, err := ReadPRNumber(ctx, run, p.dir, pr.Number)
+	if err != nil || after.State != "MERGED" {
+		// Merged but not read back, or queued by GitHub (a merge queue): the
+		// next pass reads it; leaves stay as they are until it is MERGED.
+		if err != nil {
+			log.Printf("watchman twin: item %d: reading PR #%d after the merge: %v", j.it.ID, pr.Number, err)
+		}
+		j.deferFor(ciDefer)
+		return
+	}
+	j.finishMerged(ctx, p, after, mergeCommit(ctx, run, p.dir, after.Number))
+}
+
+// mergeFailed settles a gh pr merge that failed: the PR is read again — it
+// merged after all (MERGED on the approved head) → merged; its head moved →
+// superseded (a new review); still OPEN after GitHub's explicit refusal →
+// parked with GitHub's message, the mark cleared; still OPEN after any other
+// failure → the mark kept and the PR reconciled by its number on later
+// passes; CLOSED → parked, the mark kept.
+func (j *job) mergeFailed(ctx context.Context, p mergePlace, n int, mergeErr error) {
+	again, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
+	if err != nil {
+		// Unknown whether GitHub merged it: a bounded retry (the mark kept),
+		// and the next pass reads the PR by its number.
+		j.fail(ctx, ghErr(fmt.Errorf("reading the PR after a failed merge (%s): %w", ghMessage(mergeErr), err)))
+		return
+	}
+	switch {
+	case again.State == "MERGED" && again.HeadOID == p.head:
+		j.finishMerged(ctx, p, again, mergeCommit(ctx, j.t.d.Run, p.dir, again.Number))
+		return
+	case again.HeadOID != p.head:
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	case again.State == "OPEN" && !mergeRefused(mergeErr):
+		// Not an explicit refusal (a transport error, a cut call): GitHub
+		// may still merge it. The mark stays and PR n is reconciled by its
+		// number, never merged again.
+		log.Printf("watchman twin: item %d: gh pr merge %d failed: %s", j.it.ID, n, ghMessage(mergeErr))
+		j.deferFor(ciDefer)
+		return
+	case again.State == "OPEN":
+		// GitHub refused and nothing merged: the mark goes, so a later hand
+		// merge by the owner stays his decision (WATCHMAN-03).
+		j.it.Error = ""
+	}
+	j.park(ctx, mergeRefusedPrefix+ghMessage(mergeErr))
+}
+
+// refusalMarks are what gh pr merge prints when GitHub explicitly refuses a
+// merge (lower case): the PR is not mergeable, a rule or protection forbids
+// it, checks or reviews are missing, the head moved under
+// --match-head-commit, or the caller is not allowed to merge.
+var refusalMarks = []string{
+	"not mergeable",
+	"merge conflict",
+	"required status check",
+	"approving review",
+	"review required",
+	"changes requested",
+	"protected branch",
+	"branch protection",
+	"repository rule",
+	"base branch policy",
+	"merge commits are not allowed",
+	"head branch was modified",
+	// The caller may not merge: an authorization denial is GitHub's answer
+	// too, never a transport failure.
+	"resource not accessible",
+	"http 403",
+	"admin rights",
+	"not authorized",
+	"permission",
+}
+
+// mergeRefused reports a gh pr merge failure that is GitHub's explicit
+// refusal; anything else (a network error, a timeout, an unknown message)
+// leaves open whether the merge happened.
+func mergeRefused(err error) bool {
+	out := strings.ToLower(commandOutput(err))
+	for _, m := range refusalMarks {
+		if strings.Contains(out, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileCalled settles an item whose merge was already called on PR n:
+// that PR is read by its number (a replacement PR on the branch is never
+// taken for it). MERGED on the approved head → merged, Watchman's; another
+// head → superseded; CLOSED → parked; OPEN on the head but into another
+// base → parked at once; still OPEN on the head into its base → waits (a
+// merge queue, or a call cut short) up to mergeWaitMax after the call, never
+// calling the merge again.
+func (j *job) reconcileCalled(ctx context.Context, p mergePlace, n int) {
+	pr, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
+	if err != nil {
+		j.fail(ctx, ghErr(err))
+		return
+	}
+	switch {
+	case pr.HeadOID != p.head:
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+	case pr.State == "MERGED":
+		j.finishMerged(ctx, p, pr, mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number))
+	case pr.State == "CLOSED":
+		j.park(ctx, reasonPRClosed)
+	case pr.BaseRef != p.def:
+		// Retargeted after the call: never waited on into another base.
+		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
+	default:
+		called, ok := mergeMarkTime(j.it.Error)
+		if !ok || j.now().Sub(called) >= mergeWaitMax {
+			j.park(ctx, reasonMergeStuck)
+			return
+		}
+		j.deferFor(ciDefer)
+	}
+}
+
+// reconcileOtherCall settles the umbrella's merge call made by another item
+// (other, its mark naming the PR) before this item may call one. other
+// still open and armed → it reconciles itself, this one waits; other taken
+// back (never leased again) or done → its PR is read by number, never merged
+// here: MERGED → other settled merged with its own board moves (Watchman's
+// merge when it landed other's approved head) and this item goes on next
+// pass; CLOSED → other settled parked on the close (that PR is never merged;
+// a new PR of the branch may be) and this item goes on next pass, where a PR
+// closed on its own head parks it; still OPEN → waits up to mergeWaitMax
+// after that call, then parks (one card).
+func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.WatchmanItem) {
+	if other.State != "done" {
+		armed, err := j.t.d.DB.WatchmanItemArmed(other.SessionID, other.TargetID)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if armed {
+			j.deferFor(ciDefer)
+			return
+		}
+	}
+	n, ok := mergeMarkPR(other.Error)
+	if !ok {
+		j.park(ctx, reasonMergeStuck)
+		return
+	}
+	pr, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
+	if err != nil {
+		j.fail(ctx, ghErr(err))
+		return
+	}
+	switch pr.State {
+	case "MERGED":
+		if err := j.t.settleOtherMerged(ctx, p, other, pr, j.now()); err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		j.deferFor(ciDefer)
+	case "CLOSED":
+		if err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+			_, err := db.SettleWatchmanMergeClosedTx(ctx, tx, other.ID, j.now())
+			return err
+		}); err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		j.deferFor(ciDefer)
+	default:
+		called, ok := mergeMarkTime(other.Error)
+		if !ok || j.now().Sub(called) >= mergeWaitMax {
+			j.park(ctx, reasonMergeStuck)
+			return
+		}
+		j.deferFor(ciDefer)
+	}
+}
+
+// closedCallOn reports whether a merge call on PR n of this item's branch
+// was settled on that PR's close (db.WatchmanClosedMergeCalls).
+func (j *job) closedCallOn(ctx context.Context, n int) (bool, error) {
+	closed, err := j.t.d.DB.WatchmanClosedMergeCalls(ctx, j.it.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range closed {
+		if m, ok := mergeMarkPR(c.Error); ok && m == n {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// settleOtherMerged records merge item other merged by PR pr (read MERGED by
+// the number its merge call named) together with the board moves of the
+// leaves that PR covers — other's session's own leaves on the branch, to the
+// column of the base it landed in (p is this item's place: the same branch
+// and folder, read from the checkout that read the PR) — in one
+// transaction. The umbrella's Complete leaves are not swept here: whether
+// that PR covered them is not known; the umbrella's own landing moves them.
+// The moves are written only while other's session or target is still armed
+// (re-read in the transaction); a Take back leaves the board alone and
+// records the merge only. A settle that matches no row (it reads merged
+// already, or a live pass holds it) writes nothing.
+func (t *Twin) settleOtherMerged(ctx context.Context, p mergePlace, other db.WatchmanItem, pr *PRInfo, now time.Time) error {
+	rationale := mergedBySomeoneElse
+	if pr.HeadOID == other.ApprovedHead {
+		rationale = mergeCommit(ctx, t.d.Run, p.dir, pr.Number)
+	}
+	armed, err := t.d.DB.WatchmanItemArmed(other.SessionID, other.TargetID)
+	if err != nil {
+		return err
+	}
+	var moves []leafMove
+	if armed {
+		into := intoMain
+		if pr.BaseRef != p.def {
+			into = intoUmbrella
+		}
+		if moves, err = t.sessionLeafMoves(ctx, other, p.branch, into); err != nil {
+			return fmt.Errorf("reading the leaves merge item %d closes: %w", other.ID, err)
+		}
+	}
+	err = t.d.DB.WithTx(func(tx *sql.Tx) error {
+		ok, err := db.SettleWatchmanMergedTx(ctx, tx, other.ID, fmt.Sprintf("PR #%d into %s", pr.Number, pr.BaseRef), rationale, now)
+		if err != nil || !ok || len(moves) == 0 {
+			return err
+		}
+		if armed, err := db.WatchmanItemArmedTx(tx, other.SessionID, other.TargetID); err != nil || !armed {
+			return err
+		}
+		for _, m := range moves {
+			if _, err := db.CloseTargetIfTx(tx, m.id, m.from, 0, "done", m.column); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		t.wake()
+	}
+	return err
+}
+
+// prFate sorts the PR read for an item approved at head and created at
+// since: an open PR, or one merged or closed on head, is the item's (cur);
+// one merged or closed on another head is history when that happened
+// before since (an older PR of a reused branch: cur nil, as with no PR), and
+// moved when it happened after (someone ended it on newer commits: the item
+// is superseded).
+func prFate(pr *PRInfo, head string, since time.Time) (cur *PRInfo, moved bool) {
+	if pr == nil || pr.State == "OPEN" || pr.HeadOID == head {
+		return pr, false
+	}
+	ended, err := time.Parse(time.RFC3339, pr.EndedAt)
+	if err == nil && !ended.Before(since) {
+		return nil, true
+	}
+	return nil, false
+}
+
+// finishMerged finishes the item merged with the PR it reads as MERGED;
+// rationale is the merge commit, or mergedBySomeoneElse. Only the PR cases
+// (no umbrella, the umbrella's final PR) come here, and both merge into the
+// default branch: a PR merged into another base (retargeted, then merged by
+// the owner) parks the item — a terminal cause, never requeued on the same
+// head, so the drive step does not read the same MERGED PR again and again.
+func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, rationale string) {
+	if pr.BaseRef != p.def {
+		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
+		return
+	}
+	o := j.outcome(OutcomeMerged)
+	o.Choice = fmt.Sprintf("PR #%d into %s", pr.Number, pr.BaseRef)
+	o.Rationale = rationale
+	j.finishMerge(ctx, p, o, intoMain)
+}
+
+// foundMergedRationale is the rationale of a PR found MERGED: the merge
+// commit when this item's own merge call ran (its mark survives a restart)
+// and the PR merged the approved head, else mergedBySomeoneElse.
+func (j *job) foundMergedRationale(ctx context.Context, p mergePlace, pr *PRInfo) string {
+	if n, ok := mergeMarkPR(j.it.Error); ok && n == pr.Number && pr.HeadOID == p.head {
+		return mergeCommit(ctx, j.t.d.Run, p.dir, pr.Number)
+	}
+	return mergedBySomeoneElse
+}
+
+// ghErr marks err as a failure of gh or git (GitHub or the network): its
+// last attempt parks reasonGitHubDown. nil stays nil.
+func ghErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errGitHub, err)
+}
+
+// ciFailedReason names the failed checks of PR n and their URLs.
+func ciFailedReason(n int, failed []Check) string {
+	names := make([]string, 0, len(failed))
+	for _, c := range failed {
+		s := c.Name
+		if c.URL != "" {
+			s += " (" + c.URL + ")"
+		}
+		names = append(names, s)
+	}
+	return watchman.Clip(fmt.Sprintf("CI failed on PR #%d: %s.", n, strings.Join(names, ", ")), errorTextLimit)
+}
+
+// waitFix is a pass over an item waiting for the agent's fix: the head moved
+// → superseded (the fix goes through a new review); the work landed
+// meanwhile → merged; past fixWaitMax → parked; else it waits on. (The fix
+// request cap is checked when a fix is asked for, across the branch's items.)
+func (j *job) waitFix(ctx context.Context, p mergePlace) {
+	run := j.t.d.Run
+	if p.mergeCase() == caseTaskUnderUmbrella {
+		in, err := j.inUmbrella(ctx, p)
+		if err != nil {
+			j.umbrellaFailed(ctx, p, err)
+			return
+		}
+		if in {
+			o := j.outcome(OutcomeMerged)
+			o.Choice = fmt.Sprintf("%s into %s", p.branch, p.umbrella)
+			j.finishMerge(ctx, p, o, intoUmbrella)
+			return
+		}
+		head, err := localHead(ctx, j.t.read, p.dir, p.branch)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if head != j.it.FixHead {
+			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+			return
+		}
+	} else {
+		pr, err := ReadPR(ctx, run, p.dir, p.branch)
+		if err != nil {
+			j.fail(ctx, ghErr(err))
+			return
+		}
+		pr, moved := prFate(pr, j.it.FixHead, j.it.CreatedAt)
+		switch {
+		case moved:
+			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+			return
+		case pr == nil:
+		case pr.State == "MERGED":
+			j.finishMerged(ctx, p, pr, j.foundMergedRationale(ctx, p, pr))
+			return
+		case pr.State == "CLOSED":
+			j.park(ctx, reasonPRClosed)
+			return
+		case pr.HeadOID != j.it.FixHead:
+			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+			return
+		}
+	}
+	asked := j.it.CreatedAt
+	if j.it.FixRequestedAt != nil {
+		asked = *j.it.FixRequestedAt
+	}
+	if j.now().Sub(asked) >= fixWaitMax {
+		j.park(ctx, fixParkPrefix+j.it.FixReason)
+		return
+	}
+	// A fix session whose start failed is tried again (the start path spaces
+	// the tries and ends them on the third failure).
+	if j.it.TargetID != 0 {
+		n, _, _, err := j.t.d.DB.WatchmanFailedStarts(j.it.TargetID, db.WatchmanStartFix, j.it.ID, j.now().Add(-startWindow))
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if n > 0 {
+			if _, err := j.t.startFixSession(ctx, j, p, j.it.FixReason); err != nil {
+				log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+			}
+		}
+	}
+	notBefore := j.now().Add(mergeDefer)
+	ok, err := j.t.d.DB.RewaitFixWatchmanItem(j.it.ID, j.lease, notBefore)
+	switch {
+	case err != nil:
+		log.Printf("watchman twin: %v", err)
+	case !ok:
+		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
+	default:
+		j.t.wakeAt(notBefore)
+	}
+}
+
+// requestFix asks the agent to fix the PR (or the umbrella merge) at head and
+// then waits for the head to move. The line goes into the session when it is
+// live; when no session can take it (none live, or one this host cannot type
+// into) a fix session is started on the item's target through the capped
+// start path, its first prompt the reason and the fix suffix. With
+// maxFixRequests already asked on the branch since it last merged (counted
+// across its merge items), or no target to start on, it parks "the PR could
+// not be fixed: <reason>". A start that is refused at the daily cap or fails
+// its third try is settled by the start path itself (card, superseded or
+// parked item); a request it leaves open waits as usual, and waitFix retries
+// a failed start.
+func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, head string) {
+	asked, err := t.d.DB.WatchmanBranchFixRequests(ctx, j.it.ID)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if asked >= maxFixRequests {
+		j.park(ctx, fixParkPrefix+reason)
+		return
+	}
+	// A merge item is one request cycle (a pushed head supersedes it and the
+	// new review queues a new item; a requeued final item is stamped with a
+	// new created_at), so its own refusals and starts since this cycle
+	// began are this request's — never an earlier cycle's fix start.
+	since := j.it.CreatedAt
+	if j.it.FixRequestedAt != nil {
+		since = *j.it.FixRequestedAt
+	}
+	requestedAt := j.now()
+	delivered := false
+	if j.it.TargetID != 0 {
+		// A fix session already started for this request takes the place of
+		// any delivery and of the refusal deadline (the crash fell between the
+		// start and the wait); the wait counts from that start.
+		made, at, err := t.d.DB.WatchmanFixStartMade(j.it.TargetID, j.it.ID, since)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if made {
+			delivered, requestedAt = true, at
+		}
+	}
+	// Without a start, a refusal on earlier passes ends like a wait that never
+	// saw a push.
+	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax {
+		j.park(ctx, fixParkPrefix+reason)
+		return
+	}
+	if !delivered && j.it.SessionID != 0 {
+		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, fixLine(reason, p.branch)) {
+		case askanswer.DeliverySubmitted, askanswer.DeliveryTyped, askanswer.DeliveryHeld:
+			delivered = true
+		case askanswer.DeliveryCannotType:
+			// A live session this host cannot type into would refuse a second
+			// session on its target anyway.
+			j.park(ctx, fixParkPrefix+reason)
+			return
+		}
+	}
+	if !delivered && !t.fixStartReady(ctx, j, p, reason) {
+		return
+	}
+	notBefore := j.now().Add(mergeDefer)
+	ok, err := t.d.DB.WaitFixWatchmanItem(j.it.ID, j.lease, notBefore, reason, head, requestedAt)
+	switch {
+	case err != nil:
+		log.Printf("watchman twin: %v", err)
+	case !ok:
+		// Stale lease: the start path may have settled the item already (cap
+		// card, third failed start), or the lease was lost; nothing to do.
+		log.Printf("watchman twin: item %d: lease lost or already finished, nothing written", j.it.ID)
+	default:
+		t.wakeAt(notBefore)
+	}
+}
+
+// fixStartReady starts a fix session for the item and reports whether the
+// caller records the wait: a fix session started now, or a start that failed
+// with tries left (waitFix tries again). False when the item was settled
+// here: parked (no target to start on, target not armed at its own scope),
+// settled by the start path (cap card, third failed start), deferred (a start
+// that is refused for now), or failed.
+func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason string) bool {
+	if j.it.TargetID == 0 {
+		j.park(ctx, fixParkPrefix+reason)
+		return false
+	}
+	armed, err := t.d.DB.WatchmanStartArmed(0, j.it.TargetID)
+	if err != nil {
+		j.fail(ctx, err)
+		return false
+	}
+	if !armed {
+		// Automatic starts need the target armed (a session armed alone gets
+		// none); a target taken back meanwhile is dropped by the next lease.
+		itemArmed, err := t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
+		switch {
+		case err != nil:
+			j.fail(ctx, err)
+		case itemArmed:
+			j.park(ctx, fixParkPrefix+reason)
+		default:
+			j.deferFor(StartRetryAfter)
+		}
+		return false
+	}
+	started, err := t.startFixSession(ctx, j, p, reason)
+	switch {
+	case started:
+		if err != nil {
+			log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+		}
+		return true
+	case errors.Is(err, errPlaceDeferred):
+		// No place on the branch now (the worktree list, the fetch or the
+		// worktree failed): asked again like a refused start, nothing spent.
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	case err != nil:
+		// A failed start with tries left is retried by waitFix; an error before
+		// any start was claimed is the item's own failure.
+		n, _, _, qerr := t.d.DB.WatchmanFailedStarts(j.it.TargetID, db.WatchmanStartFix, j.it.ID, j.now().Add(-startWindow))
+		if qerr != nil || n == 0 {
+			j.fail(ctx, errors.Join(err, qerr))
+			return false
+		}
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+		return true
+	}
+	// Nothing started and nothing failed: the start path settled the item
+	// (cap card, disarm) or refused for now (another live session, a start
+	// under way). A settled item has no lease left, so the defer writes
+	// nothing; a refused one is asked again, its 6 h counting from the first
+	// refusal.
+	now := j.now()
+	notBefore := now.Add(StartRetryAfter)
+	switch ok, err := t.d.DB.DeferFixStartWatchmanItem(j.it.ID, j.lease, notBefore, reason, now); {
+	case err != nil:
+		log.Printf("watchman twin: %v", err)
+	case ok:
+		t.wakeAt(notBefore)
+	}
+	return false
+}
+
+// startFixSession starts a fix session on the item's target for reason, in
+// the item's place (fixPlace).
+func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
+	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
+		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}
+	// A start the start path would refuse anyway makes no worktree.
+	if ok, err := t.canStart(ctx, r); err != nil || !ok {
+		return false, err
+	}
+	if err := t.fixPlace(ctx, j.it, p, &r); err != nil {
+		return false, err
+	}
+	started, _, err := t.startForTarget(ctx, r)
+	return started, err
+}
+
+// fixPlace places a fix session on the item's branch itself: in the
+// checkout that has it checked out, else in a worktree made for it
+// (branchCheckout; a failure is errPlaceDeferred), for the workbench folder
+// and of the agent kind of the item's session; with no session row (none,
+// or deleted), for the target's folder.
+func (t *Twin) fixPlace(ctx context.Context, it db.WatchmanItem, p mergePlace, r *StartReq) error {
+	dir, err := t.branchCheckout(ctx, p.dir, p.branch)
+	if err != nil {
+		return err
+	}
+	r.Dir = dir
+	if it.SessionID != 0 {
+		s, err := t.d.DB.GetTerminalSession(it.SessionID)
+		switch {
+		case err == nil:
+			r.Agent = knownAgent(s.Kind)
+			if s.WorkbenchFolderID.Valid {
+				r.FolderID = s.WorkbenchFolderID.Int64
+			}
+			return nil
+		case !errors.Is(err, db.ErrTerminalSessionNotFound):
+			return fmt.Errorf("reading the fixed session %d: %w", it.SessionID, err)
+		}
+	}
+	if it.TargetID == 0 {
+		return nil
+	}
+	tg, err := t.d.DB.GetTargetByID(int(it.TargetID))
+	if err != nil {
+		return fmt.Errorf("reading the fixed target %d: %w", it.TargetID, err)
+	}
+	if tg.WorkbenchFolderID.Valid {
+		r.FolderID = tg.WorkbenchFolderID.Int64
+	}
+	return nil
+}
+
+// stillWanted is the "task still wanted" check before a merge (stillwanted.go).
+
+// deferFor puts the item back for d, its attempt unspent: it waits for the
+// agent, GitHub or CI.
+func (j *job) deferFor(d time.Duration) {
+	notBefore := j.now().Add(d)
+	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, 0, false); err != nil {
+		log.Printf("watchman twin: %v", err)
+		return
+	}
+	j.t.wakeAt(notBefore)
+}
+
+// leafMove is one board move a merge makes: target id from status from into
+// done, landing in column ("" = the done status's first column).
+type leafMove struct {
+	id     int64
+	from   string
+	column string
+}
+
+// finishMerge finishes the item with o and, in the same transaction, moves
+// the leaves the merge closed (a crash leaves both or neither): into the
+// umbrella → the session's in-progress and in-review leaves to Complete;
+// into main → them to Done and, for the umbrella's own merge, its Complete
+// leaves to Done. Each move is a compare-and-set on the status read, so a
+// leaf the owner moved meanwhile is left alone. into "" moves nothing.
+func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcome, into string) {
+	var moves []leafMove
+	if into != "" {
+		var err error
+		if moves, err = j.t.mergeLeafMoves(ctx, j.it, p, into); err != nil {
+			// Never the outcome without its board moves: the item is tried
+			// again, and the next pass (the PR already MERGED) writes both.
+			j.fail(ctx, fmt.Errorf("reading the leaves to close: %w", err))
+			return
+		}
+	}
+	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+		if err := j.finishTx(tx, o); err != nil {
+			return err
+		}
+		for _, m := range moves {
+			if _, err := db.CloseTargetIfTx(tx, m.id, m.from, 0, "done", m.column); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errLeaseLost):
+		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
+	case errors.Is(err, errKindChanged):
+		j.release()
+	case err != nil:
+		j.fail(ctx, err)
+	case o.Outcome == OutcomeMerged:
+		j.t.afterMerge(ctx, j.it, into)
+	}
+}
+
+// mergeLeafMoves reads the leaves a merge closes (finishMerge); into is where it landed.
+func (t *Twin) mergeLeafMoves(ctx context.Context, it db.WatchmanItem, p mergePlace, into string) ([]leafMove, error) {
+	moves, err := t.sessionLeafMoves(ctx, it, p.branch, into)
+	if err != nil {
+		return nil, err
+	}
+	column, err := t.landingColumn(it.WorkbenchID, into)
+	if err != nil {
+		return nil, err
+	}
+	if into == intoMain && p.mergeCase() == caseUmbrella && column != "" {
+		done, err := t.d.DB.WatchmanDoneLeavesInColumn(p.umbrellaTarget, columnComplete)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range done {
+			moves = append(moves, leafMove{id: int64(l.ID), from: "done", column: column})
+		}
+	}
+	return moves, nil
+}
+
+// landingColumn is the board column a merge lands its leaves in, into being
+// where it landed ("" = the done status's first column).
+func (t *Twin) landingColumn(workbenchID int64, into string) (string, error) {
+	cols, err := t.d.DB.GetBoardColumns(workbenchID)
+	if err != nil {
+		return "", err
+	}
+	if into == intoMain {
+		return doneColumn(cols, columnDone), nil
+	}
+	return doneColumn(cols, columnComplete), nil
+}
+
+// sessionLeafMoves are the moves of the leaves the session of item it worked on
+// branch that are still in progress or in review (none without a session).
+func (t *Twin) sessionLeafMoves(ctx context.Context, it db.WatchmanItem, branch, into string) ([]leafMove, error) {
+	if it.SessionID == 0 {
+		return nil, nil
+	}
+	column, err := t.landingColumn(it.WorkbenchID, into)
+	if err != nil {
+		return nil, err
+	}
+	leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, branch)
+	if err != nil {
+		return nil, err
+	}
+	var moves []leafMove
+	for _, l := range leaves {
+		if l.Status == "in_progress" || l.Status == "in_review" {
+			moves = append(moves, leafMove{id: int64(l.ID), from: l.Status, column: column})
+		}
+	}
+	return moves, nil
+}
+
+// doneColumn is name when it resolves to a done column of the board, else ""
+// (the done status's first column).
+func doneColumn(cols db.BoardColumns, name string) string {
+	if status, _, ok := cols.Resolve(name); ok && status == "done" {
+		return name
+	}
+	return ""
+}
+
+// afterMerge runs once a merge item finished merged (its leaves already
+// closed in the finish's transaction): into is where it landed
+// (intoUmbrella or intoMain). The next steps of the target are asked for by
+// a wake.
+func (t *Twin) afterMerge(ctx context.Context, it db.WatchmanItem, into string) {
+	if into == intoMain {
+		t.sweepAfterMerge(ctx, it) // main moved: the armed target's open leaves (enqueued)
+	}
+	t.wake()
+}
+
+// UnattendedFetch is TwinDeps.Fetch through workbenchgit.FetchBranch with
+// unattended set: origin/<branch> by its exact refspec (a single-branch
+// clone too), and the daemon's fetch runs no prompt, credential helper,
+// askpass or repository hook. A fetch that did not happen is an error.
+func UnattendedFetch(ctx context.Context, folder, branch string) error {
+	return fetchError(workbenchgit.FetchBranch(ctx, workbenchgit.Options{Folder: folder}, branch, true))
+}
+
+// BranchWorktreeIn is TwinDeps.BranchWorktree in the daemon: a worktree of
+// folder's repository with branch checked out (workbenchgit.BranchWorktree),
+// its session directory returned.
+func BranchWorktreeIn(ctx context.Context, folder, branch string) (string, error) {
+	res := workbenchgit.BranchWorktree(ctx, workbenchgit.Options{Folder: folder}, branch)
+	if !res.Created {
+		why := res.Error
+		if why == "" {
+			why = strings.TrimSpace(res.Refused + " " + res.RefusedDetail)
+		}
+		return "", fmt.Errorf("making a worktree on %s: %s", branch, why)
+	}
+	return res.Cwd, nil
+}
+
+// fetchError is a FetchBranch result as an error (nil when fetched): a ref
+// origin does not have is errRefGone.
+func fetchError(res workbenchgit.FetchResult) error {
+	switch {
+	case res.Fetched:
+		return nil
+	case res.NoRemote:
+		return errors.New("fetching origin: the repository has no origin remote")
+	case res.Refused != "":
+		return fmt.Errorf("fetching origin: refused (%s) %s", res.Refused, res.RefusedDetail)
+	}
+	if strings.Contains(res.Error, "couldn't find remote ref") {
+		return fmt.Errorf("%w: %s", errRefGone, strings.TrimSpace(res.Error))
+	}
+	return fmt.Errorf("fetching origin: %s", strings.TrimSpace(res.Error))
+}
+
+// localHead is the commit branch points at in dir's repository.
+func localHead(ctx context.Context, run RunFunc, dir, branch string) (string, error) {
+	out, err := run(ctx, dir, "git", "rev-parse", "--verify", "refs/heads/"+branch)
+	if err != nil {
+		return "", ghErr(fmt.Errorf("reading the head of %s: %w", branch, err))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// mergeCommit reads the merge commit of PR n ("" when it cannot be read: the
+// merge is recorded without it).
+func mergeCommit(ctx context.Context, run RunFunc, dir string, n int) string {
+	out, err := run(ctx, dir, "gh", "pr", "view", strconv.Itoa(n), "--json", "mergeCommit", "--jq", ".mergeCommit.oid")
+	if err != nil {
+		log.Printf("watchman twin: reading the merge commit of PR #%d: %v", n, err)
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ghMessage is the first line of what gh said on err: its stderr when it
+// exited non-zero, else the error's text.
+func ghMessage(err error) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(commandOutput(err)), "\n")
+	return watchman.Clip(strings.TrimSpace(line), errorTextLimit)
+}

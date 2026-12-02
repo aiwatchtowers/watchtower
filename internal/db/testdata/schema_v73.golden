@@ -661,6 +661,9 @@ CREATE INDEX idx_watchman_items_wb ON watchman_items(workbench_id, created_at)
 index	idx_watchman_precedents_wb
 CREATE INDEX idx_watchman_precedents_wb ON watchman_precedents(workbench_id, category, decided_at)
 
+index	idx_watchman_starts_target
+CREATE INDEX idx_watchman_starts_target ON watchman_starts(target_id, started_at)
+
 index	idx_workbench_board_columns_project
 CREATE INDEX idx_workbench_board_columns_project ON workbench_board_columns(project_id, status, position)
 
@@ -2025,7 +2028,7 @@ CREATE TABLE "jira_sync_state" (
 account_id INTEGER NOT NULL REFERENCES jira_accounts(id) ON DELETE CASCADE,
 project_key TEXT NOT NULL, last_synced_at TEXT NOT NULL DEFAULT '',
 issues_synced INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
-last_error_at TEXT NOT NULL DEFAULT '',
+last_error_at TEXT NOT NULL DEFAULT '', fields_refetch_after_id INTEGER NOT NULL DEFAULT 0, fields_refetch_pending INTEGER NOT NULL DEFAULT 0,
 PRIMARY KEY (account_id, project_key)
 )
 
@@ -3782,11 +3785,11 @@ id INTEGER PRIMARY KEY AUTOINCREMENT,
 workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
 session_id INTEGER,
 target_id INTEGER,
-kind TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall')),
-ref_kind TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard')),
+kind TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),
+ref_kind TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard','target','start')),
 ref_id INTEGER NOT NULL,
-state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','done')),
-outcome TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded')),
+state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','waiting_fix','done')),
+outcome TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded','merged','deferred_to_end','overridden')),
 attempts INTEGER NOT NULL DEFAULT 0,
 lease_until TEXT,
 not_before TEXT,
@@ -3812,6 +3815,12 @@ check_done_at TEXT,
 owner_done_at TEXT,
 correction_sent_at TEXT,
 moves INTEGER,
+approved_head TEXT NOT NULL DEFAULT '',
+fix_reason TEXT NOT NULL DEFAULT '',
+fix_head TEXT NOT NULL DEFAULT '',
+fix_requests INTEGER NOT NULL DEFAULT 0,
+fix_requested_at TEXT,
+workbench_folder_id INTEGER, -- merge: the item's repository, read once at queue time (NULL = the home folder)
 UNIQUE (ref_kind, ref_id, kind)
 )
 
@@ -3844,6 +3853,19 @@ updated_at TEXT NOT NULL DEFAULT '',
 PRIMARY KEY (workbench_id, key)
 )
 
+table	watchman_relevance
+CREATE TABLE watchman_relevance (
+target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+main_head TEXT NOT NULL,
+verdict TEXT NOT NULL CHECK (verdict IN ('current','done_already','obsolete')),
+reason TEXT NOT NULL DEFAULT '',
+commits TEXT NOT NULL DEFAULT '',
+closed_status TEXT NOT NULL DEFAULT '',
+closed_history_id INTEGER NOT NULL DEFAULT 0, -- the target_status_history row Watchman's close wrote; Undo only reverses that row
+owner_kept INTEGER NOT NULL DEFAULT 0, -- 1: the owner reopened the leaf; Watchman never closes it again
+checked_at TEXT NOT NULL
+)
+
 table	watchman_skipped_keys
 CREATE TABLE watchman_skipped_keys (
 workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -3863,6 +3885,19 @@ head TEXT NOT NULL DEFAULT '', -- the worktree's HEAD at the last ping
 asks_seen INTEGER NOT NULL DEFAULT 0, -- the session's ask count at the last ping
 parked_at TEXT, -- the stall was journalled (kind 'stall')
 last_delivery TEXT NOT NULL DEFAULT '' -- the last counted ping: 'submitted' or 'typed'
+, restarted_from INTEGER NOT NULL DEFAULT 0)
+
+table	watchman_starts
+CREATE TABLE watchman_starts (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+cause TEXT NOT NULL CHECK (cause IN ('drive','fix','restart')),
+item_id INTEGER NOT NULL DEFAULT 0,
+session_id INTEGER NOT NULL DEFAULT 0,
+started_at TEXT NOT NULL,
+ok INTEGER NOT NULL DEFAULT 0,
+replaces_session_id INTEGER NOT NULL DEFAULT 0,
+failed INTEGER NOT NULL DEFAULT 0
 )
 
 table	watchman_workbenches
@@ -5811,6 +5846,8 @@ GROUP BY up.ancestor
 3	issues_synced	INTEGER	notnull=1	dflt=0	pk=0
 4	last_error	TEXT	notnull=1	dflt=''	pk=0
 5	last_error_at	TEXT	notnull=1	dflt=''	pk=0
+6	fields_refetch_after_id	INTEGER	notnull=1	dflt=0	pk=0
+7	fields_refetch_pending	INTEGER	notnull=1	dflt=0	pk=0
 
 ## jira_user_map
 0	jira_account_id	TEXT	notnull=0	dflt=NULL	pk=1
@@ -7376,6 +7413,12 @@ GROUP BY up.ancestor
 31	owner_done_at	TEXT	notnull=0	dflt=NULL	pk=0
 32	correction_sent_at	TEXT	notnull=0	dflt=NULL	pk=0
 33	moves	INTEGER	notnull=0	dflt=NULL	pk=0
+34	approved_head	TEXT	notnull=1	dflt=''	pk=0
+35	fix_reason	TEXT	notnull=1	dflt=''	pk=0
+36	fix_head	TEXT	notnull=1	dflt=''	pk=0
+37	fix_requests	INTEGER	notnull=1	dflt=0	pk=0
+38	fix_requested_at	TEXT	notnull=0	dflt=NULL	pk=0
+39	workbench_folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## watchman_precedents
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -7400,6 +7443,17 @@ GROUP BY up.ancestor
 4	version	INTEGER	notnull=1	dflt=1	pk=0
 5	updated_at	TEXT	notnull=1	dflt=''	pk=0
 
+## watchman_relevance
+0	target_id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	main_head	TEXT	notnull=1	dflt=NULL	pk=0
+2	verdict	TEXT	notnull=1	dflt=NULL	pk=0
+3	reason	TEXT	notnull=1	dflt=''	pk=0
+4	commits	TEXT	notnull=1	dflt=''	pk=0
+5	closed_status	TEXT	notnull=1	dflt=''	pk=0
+6	closed_history_id	INTEGER	notnull=1	dflt=0	pk=0
+7	owner_kept	INTEGER	notnull=1	dflt=0	pk=0
+8	checked_at	TEXT	notnull=1	dflt=NULL	pk=0
+
 ## watchman_skipped_keys
 0	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=1
 1	source	TEXT	notnull=1	dflt=NULL	pk=2
@@ -7415,6 +7469,18 @@ GROUP BY up.ancestor
 5	asks_seen	INTEGER	notnull=1	dflt=0	pk=0
 6	parked_at	TEXT	notnull=0	dflt=NULL	pk=0
 7	last_delivery	TEXT	notnull=1	dflt=''	pk=0
+8	restarted_from	INTEGER	notnull=1	dflt=0	pk=0
+
+## watchman_starts
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	target_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	cause	TEXT	notnull=1	dflt=NULL	pk=0
+3	item_id	INTEGER	notnull=1	dflt=0	pk=0
+4	session_id	INTEGER	notnull=1	dflt=0	pk=0
+5	started_at	TEXT	notnull=1	dflt=NULL	pk=0
+6	ok	INTEGER	notnull=1	dflt=0	pk=0
+7	replaces_session_id	INTEGER	notnull=1	dflt=0	pk=0
+8	failed	INTEGER	notnull=1	dflt=0	pk=0
 
 ## watchman_workbenches
 0	workbench_id	INTEGER	notnull=0	dflt=NULL	pk=1

@@ -833,7 +833,7 @@ CREATE TABLE IF NOT EXISTS "jira_sync_state" (
     account_id INTEGER NOT NULL REFERENCES jira_accounts(id) ON DELETE CASCADE,
     project_key TEXT NOT NULL, last_synced_at TEXT NOT NULL DEFAULT '',
     issues_synced INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
-    last_error_at TEXT NOT NULL DEFAULT '',
+    last_error_at TEXT NOT NULL DEFAULT '', fields_refetch_after_id INTEGER NOT NULL DEFAULT 0, fields_refetch_pending INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, project_key)
 );
 CREATE TABLE IF NOT EXISTS "jira_releases" (
@@ -2661,16 +2661,26 @@ CREATE TABLE IF NOT EXISTS watchman_instructions (
     updated_at TEXT NOT NULL,             -- RFC 3339 UTC
     PRIMARY KEY (scope, ref_id)
 );
+CREATE TABLE IF NOT EXISTS watchman_stalls (
+    session_id   INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    stopped_at   TEXT NOT NULL,                -- RFC 3339 UTC: when the stopped state began (the turn end, or later the end of background work)
+    pings        INTEGER NOT NULL DEFAULT 0,   -- pings delivered since the last progress
+    last_ping_at TEXT,                         -- RFC 3339 UTC
+    head         TEXT NOT NULL DEFAULT '',     -- the worktree's HEAD at the last ping
+    asks_seen    INTEGER NOT NULL DEFAULT 0,   -- the session's ask count at the last ping
+    parked_at    TEXT,                         -- the stall was journalled (kind 'stall')
+    last_delivery TEXT NOT NULL DEFAULT ''     -- the last counted ping: 'submitted' or 'typed'
+, restarted_from INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS "watchman_items" (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     session_id    INTEGER,
     target_id     INTEGER,
-    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall')),
-    ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard')),
+    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),
+    ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard','target','start')),
     ref_id        INTEGER NOT NULL,
-    state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','done')),
-    outcome       TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded')),
+    state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','waiting_fix','done')),
+    outcome       TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded','merged','deferred_to_end','overridden')),
     attempts      INTEGER NOT NULL DEFAULT 0,
     lease_until   TEXT,
     not_before    TEXT,
@@ -2696,17 +2706,35 @@ CREATE TABLE IF NOT EXISTS "watchman_items" (
     owner_done_at TEXT,
     correction_sent_at TEXT,
     moves         INTEGER,
+    approved_head TEXT NOT NULL DEFAULT '',
+    fix_reason    TEXT NOT NULL DEFAULT '',
+    fix_head      TEXT NOT NULL DEFAULT '',
+    fix_requests  INTEGER NOT NULL DEFAULT 0,
+    fix_requested_at TEXT,
+    workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time (NULL = the home folder)
     UNIQUE (ref_kind, ref_id, kind)
 );
-CREATE TABLE IF NOT EXISTS watchman_stalls (
-    session_id   INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
-    stopped_at   TEXT NOT NULL,                -- RFC 3339 UTC: when the stopped state began (the turn end, or later the end of background work)
-    pings        INTEGER NOT NULL DEFAULT 0,   -- pings delivered since the last progress
-    last_ping_at TEXT,                         -- RFC 3339 UTC
-    head         TEXT NOT NULL DEFAULT '',     -- the worktree's HEAD at the last ping
-    asks_seen    INTEGER NOT NULL DEFAULT 0,   -- the session's ask count at the last ping
-    parked_at    TEXT,                         -- the stall was journalled (kind 'stall')
-    last_delivery TEXT NOT NULL DEFAULT ''     -- the last counted ping: 'submitted' or 'typed'
+CREATE TABLE IF NOT EXISTS watchman_relevance (
+    target_id     INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    main_head     TEXT NOT NULL,
+    verdict       TEXT NOT NULL CHECK (verdict IN ('current','done_already','obsolete')),
+    reason        TEXT NOT NULL DEFAULT '',
+    commits       TEXT NOT NULL DEFAULT '',
+    closed_status TEXT NOT NULL DEFAULT '',
+    closed_history_id INTEGER NOT NULL DEFAULT 0,  -- the target_status_history row Watchman's close wrote; Undo only reverses that row
+    owner_kept    INTEGER NOT NULL DEFAULT 0,  -- 1: the owner reopened the leaf; Watchman never closes it again
+    checked_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchman_starts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_id  INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+    cause      TEXT NOT NULL CHECK (cause IN ('drive','fix','restart')),
+    item_id    INTEGER NOT NULL DEFAULT 0,
+    session_id INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    ok         INTEGER NOT NULL DEFAULT 0,
+    replaces_session_id INTEGER NOT NULL DEFAULT 0,
+    failed     INTEGER NOT NULL DEFAULT 0
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
@@ -3079,10 +3107,11 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_project ON owner_asks(project_id, stat
 CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
+CREATE INDEX IF NOT EXISTS idx_terminal_session_worktrees_root ON terminal_session_worktrees(root);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
-CREATE INDEX IF NOT EXISTS idx_terminal_session_worktrees_root ON terminal_session_worktrees(root);
+CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_id, started_at);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;

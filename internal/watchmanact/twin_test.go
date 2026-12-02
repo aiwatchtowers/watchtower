@@ -29,6 +29,8 @@ type twinSessions struct {
 	lines []askanswer.DeliverRequest
 	// onDeliver runs inside Deliver, after the answer's commit.
 	onDeliver func()
+	// outcome is what Deliver answers ("" = submitted).
+	outcome string
 }
 
 func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
@@ -43,12 +45,15 @@ func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, boo
 func (s *twinSessions) Deliver(_ context.Context, r askanswer.DeliverRequest) (askanswer.DeliverResult, error) {
 	s.mu.Lock()
 	s.lines = append(s.lines, r)
-	hook := s.onDeliver
+	hook, outcome := s.onDeliver, s.outcome
 	s.mu.Unlock()
 	if hook != nil {
 		hook()
 	}
-	return askanswer.DeliverResult{Outcome: askanswer.DeliverSubmitted}, nil
+	if outcome == "" {
+		outcome = askanswer.DeliverSubmitted
+	}
+	return askanswer.DeliverResult{Outcome: outcome}, nil
 }
 
 func (s *twinSessions) delivered() int {
@@ -115,11 +120,11 @@ func newTwinEnv(t *testing.T) *twinEnv {
 			e.mu.Unlock()
 			return fn(ctx, text)
 		},
-		StartSession: func(_ context.Context, wb, target int64, brief string) error {
+		StartSession: func(_ context.Context, wb, target int64, brief string) (int64, error) {
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			e.started = append(e.started, startCall{wb, target, brief})
-			return nil
+			return 0, nil
 		},
 	})
 	return e
@@ -303,11 +308,15 @@ func TestTwin_WithdrawnAskDropsItem(t *testing.T) {
 
 func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		unarm func(e *twinEnv)
+		name        string
+		unarm       func(e *twinEnv)
+		unarmTarget func(e *relEnv)
+		// unarmDrive takes the drive env's target arming the same way.
+		unarmDrive func(e *driveEnv)
 	}{
-		{"never armed", func(e *twinEnv) { e.disarm() }},
-		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }},
+		{"never armed", func(e *twinEnv) { e.disarm() }, func(e *relEnv) { e.disarmTarget() }, func(e *driveEnv) { e.disarmTarget() }},
+		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }, func(e *relEnv) { e.disarmTarget(); e.armTarget(); e.disarmTarget() },
+			func(e *driveEnv) { e.disarmTarget(); e.armTarget(e.target); e.disarmTarget() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newTwinEnv(t)
@@ -323,6 +332,20 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				t.Fatal("Decide ran for an unarmed session")
 			}
 		})
+		// A red PR on an unarmed session or target starts no fix session.
+		t.Run(c.name+"/no fix session start", func(t *testing.T) {
+			e := newFixStartEnv(t)
+			c.unarm(e.twinEnv)
+			_, err := e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
+			e.run()
+			if len(e.briefs) != 0 {
+				t.Fatalf("started a fix session for an unarmed target: %q", e.briefs)
+			}
+			if it := e.full(e.itemID); it.State != "queued" {
+				t.Fatalf("item = %s, want queued untouched", it.State)
+			}
+		})
 		// The stall watch pings no unarmed or taken-back session (spec
 		// 2026-11-21-watchman-tuning §4b), however long it has been stopped.
 		t.Run(c.name+"/no stall ping", func(t *testing.T) {
@@ -334,7 +357,80 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				t.Fatalf("pinged an unarmed session (%d lines)", n)
 			}
 		})
+		// The relevance check (spec 2026-12-01-watchman-autofinish §3) neither
+		// fetches, reads main, calls the model nor closes a leaf of a target
+		// no armed target covers: not the sweep, not the leaf-start check.
+		t.Run(c.name+"/no relevance check", func(t *testing.T) {
+			e := newRelEnv(t)
+			leaf := e.leaf("Add the export", "")
+			started := e.startedLeaf("Add the import")
+			c.unarmTarget(e)
+			c.unarm(e.twinEnv)
+			e.sweep()
+			e.pass()
+			if len(e.seq) != 0 || e.status(leaf) != "todo" || e.status(started) != "in_progress" || e.port.delivered() != 0 {
+				t.Fatalf("acted on an unarmed target: %q, leaves %s/%s, %d lines", e.seq, e.status(leaf), e.status(started), e.port.delivered())
+			}
+		})
+		// The drive step (spec 2026-12-01-watchman-autofinish §4) starts no
+		// session, queues no final merge and journals nothing on a target
+		// that is not armed.
+		t.Run(c.name+"/no drive", func(t *testing.T) { driveUnarmed(t, c.unarmDrive) })
 	}
+	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
+	// the relevance pass neither fetches nor calls the model for a request
+	// whose merge item's session is not armed, and drops the request.
+	t.Run("never armed/no owed merge-gate check", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		// A second session on the target that was never armed, with an item
+		// whose request reaches the queue.
+		res, err := m.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+			VALUES (?, 'claude', 'Never armed', '/tmp/acme', 'uuid3', ?)`, m.wb, m.target)
+		m.must(err)
+		never, _ := res.LastInsertId()
+		m.disarm() // the target's only armed session goes too: nothing covers the target
+		id := m.queueMerge(never, m.target, m.approvedRound(never, "h1"), "task/export", "h1")
+		m.twin.oweLeaves([]int64{m.target}, "/tmp/acme", "main", m.full(id))
+		m.twin.RelevancePass(context.Background())
+		m.twin.rel.mu.Lock()
+		owed := len(m.twin.rel.leaves)
+		m.twin.rel.mu.Unlock()
+		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != 0 {
+			t.Fatalf("acted for a never-armed session: %d calls, %d owed, %d fetches", m.calls, owed, m.gh.called("git fetch"))
+		}
+	})
+	t.Run("disarmed/no owed merge-gate check", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		m.run() // the gate waits and owes the leaf
+		fetches := m.gh.called("git fetch")
+		m.disarm() // Take back
+		m.twin.RelevancePass(context.Background())
+		m.twin.rel.mu.Lock()
+		owed := len(m.twin.rel.leaves)
+		m.twin.rel.mu.Unlock()
+		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != fetches {
+			t.Fatalf("acted for a taken-back session: %d calls, %d owed, fetches %d → %d", m.calls, owed, fetches, m.gh.called("git fetch"))
+		}
+	})
+	// The control for the relevance rows: the same target, armed, is checked.
+	r := newRelEnv(t)
+	r.leaf("Add the export", "")
+	r.sweep()
+	if r.calls() != 1 {
+		t.Fatalf("armed target: %d relevance calls, want 1", r.calls())
+	}
+	// The restart of a stalled agent stops and starts nothing for a session or
+	// target taken back (Task 8): the unarmed twin only ever parks, and an
+	// unarmed stall is not even parked.
+	t.Run("no stall restart", func(t *testing.T) {
+		e := newRestartEnv(t)
+		at := e.stalledAfterThreePings()
+		e.disarmAll()
+		e.decide(at)
+		if len(e.stopped()) != 0 || len(e.placed()) != 0 || len(e.stallItems()) != 0 {
+			t.Fatalf("an unarmed stall acted: %d stops, %d starts, %d items", len(e.stopped()), len(e.placed()), len(e.stallItems()))
+		}
+	})
 	// The control: the same stopped session, armed, is pinged.
 	e := newTwinEnv(t)
 	e.stallTwin().CheckStalls(context.Background())
@@ -471,9 +567,9 @@ func TestTwin_ProviderRefusalRetriesOnceThenParks(t *testing.T) {
 
 func TestTwin_HardLimitParksBeforeModel(t *testing.T) {
 	e := newTwinEnv(t)
-	askID, itemID := e.question("Merge feature/x into main now?")
+	askID, itemID := e.question("Push feature/x to main now?")
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 	if e.decideCalls() != 0 {
 		t.Fatal("Decide ran on a hard limit")
 	}
@@ -519,17 +615,17 @@ func TestTwin_LabelErrorParks(t *testing.T) {
 func TestTwin_ChoiceParkedAfterModel(t *testing.T) {
 	e := newTwinEnv(t)
 	// An option naming main is not a decision: the twin may choose it or not.
-	payload := `{"questions":[{"id":"a","question":"What next?","options":[{"label":"Merge into main"},{"label":"Wait"}]}]}`
+	payload := `{"questions":[{"id":"a","question":"What next?","options":[{"label":"Push to main"},{"label":"Wait"}]}]}`
 	askID, itemID := e.fileAsk(asks.KindQuestion, "What next?", payload, "ask")
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
-		return decision("Merge into main"), nil
+		return decision("Push to main"), nil
 	}
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 	if e.decideCalls() != 1 {
 		t.Fatalf("Decide ran %d times, want 1 (the option did not park before the model)", e.decideCalls())
 	}
-	if strings.Contains(e.labelled[0], "Merge into main") {
+	if strings.Contains(e.labelled[0], "Push to main") {
 		t.Fatalf("the before-check read the options: %q", e.labelled[0])
 	}
 
@@ -1077,14 +1173,14 @@ func TestTwin_HandoverStartRetriedAfterACrash(t *testing.T) {
 		return decision(HandoverContinue), nil
 	}
 	fail := true
-	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) error {
+	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) (int64, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.started = append(e.started, startCall{wb, target, brief})
 		if fail {
-			return errors.New("the process died before the start")
+			return 0, errors.New("the process died before the start")
 		}
-		return nil
+		return 0, nil
 	}
 	e.run()
 	it := e.item(itemID)
@@ -1156,7 +1252,7 @@ func TestTwin_LateLabelAnswerStillParks(t *testing.T) {
 
 func TestTwin_ParkWhoseAnswerKeepsFailingEndsParked(t *testing.T) {
 	e := newTwinEnv(t)
-	askID, itemID := e.question("Merge feature/x into main now?")
+	askID, itemID := e.question("Push feature/x to main now?")
 	_, err := e.db.Exec(`CREATE TRIGGER no_answers BEFORE UPDATE ON owner_asks BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
 	e.must(err)
 	for attempt := 1; attempt <= MaxAttempts; attempt++ {
@@ -1166,7 +1262,7 @@ func TestTwin_ParkWhoseAnswerKeepsFailingEndsParked(t *testing.T) {
 	}
 	it := e.item(itemID)
 	wantOutcome(t, it, OutcomeParked)
-	if it.ParkReason != "a merge, push or rebase onto main" {
+	if it.ParkReason != "a push or rebase onto main" {
 		t.Fatalf("park reason = %q", it.ParkReason)
 	}
 	if status, _ := e.askAnswer(askID); status != "open" {
@@ -1197,11 +1293,11 @@ func TestTwin_SummaryHardLimitParks(t *testing.T) {
 	e := newTwinEnv(t)
 	payload := `{"questions":[{"id":"a","question":"OK to proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`
 	askID, itemID := e.fileAsk(asks.KindQuestion, "Release prep", payload, "ask")
-	_, err := e.db.Exec(`UPDATE owner_asks SET summary = 'I''ll merge this into main' WHERE id = ?`, askID)
+	_, err := e.db.Exec(`UPDATE owner_asks SET summary = 'I''ll push this to main' WHERE id = ?`, askID)
 	e.must(err)
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Yes"), nil }
 	e.run()
-	e.wantParked(askID, itemID, "a merge, push or rebase onto main")
+	e.wantParked(askID, itemID, "a push or rebase onto main")
 }
 
 // continueEnv is an armed env whose handover the twin continues, with a
@@ -1212,11 +1308,11 @@ func continueEnv(t *testing.T, start func() error) (*twinEnv, int64) {
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
 		return decision(HandoverContinue), nil
 	}
-	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) error {
+	e.twin.d.StartSession = func(_ context.Context, wb, target int64, brief string) (int64, error) {
 		e.mu.Lock()
 		e.started = append(e.started, startCall{wb, target, brief})
 		e.mu.Unlock()
-		return start()
+		return 0, start()
 	}
 	return e, itemID
 }
@@ -1451,14 +1547,14 @@ func TestTwin_HandoverStartOfADeletingSessionViaTargetIsTakenBack(t *testing.T) 
 	_, err := e.db.Exec(`UPDATE watchman_arming SET ref_id = ? WHERE scope = 'target'`, dest) // B armed for the decision
 	e.must(err)
 	fail := true
-	e.twin.d.StartSession = func(context.Context, int64, int64, string) error {
+	e.twin.d.StartSession = func(context.Context, int64, int64, string) (int64, error) {
 		e.mu.Lock()
 		e.started = append(e.started, startCall{})
 		e.mu.Unlock()
 		if fail {
-			return errors.New("host busy")
+			return 0, errors.New("host busy")
 		}
-		return nil
+		return 0, nil
 	}
 	e.run()
 	if e.item(itemID).Error != pendingStart {
@@ -1698,8 +1794,11 @@ func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error
 		}
 		return v
 	}
-	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, question, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
+	// A merge item stores its folder at queue time, as QueueWatchmanMergeTx does.
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, question, created_at, workbench_folder_id)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?4 != 'merge' THEN NULL WHEN ?5 = 'target'
+			THEN (SELECT workbench_folder_id FROM targets WHERE id = ?6)
+			ELSE (SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?2) END) ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
 		it.WorkbenchID, nullID(it.SessionID), nullID(it.TargetID), it.Kind, it.RefKind, it.RefID, it.Question,
 		time.Now().UTC().Format(time.RFC3339))
 	if err != nil {

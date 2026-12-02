@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,7 +44,7 @@ func TestSync_StoresStatusCategoryChangedAt(t *testing.T) {
 			"created":   wire,
 			"updated":   wire,
 		}
-		if strings.Contains(r.URL.Query().Get("fields"), "statuscategorychangedate") {
+		if requestsField(r.URL.Query().Get("fields"), "statuscategorychangedate") {
 			fields["statuscategorychangedate"] = wire
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -64,8 +65,8 @@ func TestSync_StoresStatusCategoryChangedAt(t *testing.T) {
 	require.NoError(t, err)
 
 	got, _ := fieldsRequested.Load().(string)
-	assert.Contains(t, strings.Split(got, ","), "statuscategorychangedate",
-		"the search must request statuscategorychangedate")
+	assert.True(t, requestsField(got, "statuscategorychangedate"),
+		"the search must request statuscategorychangedate (got %q)", got)
 
 	var stored string
 	require.NoError(t, database.QueryRow(
@@ -78,6 +79,16 @@ func TestSync_StoresStatusCategoryChangedAt(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, stale, 1)
 	assert.Equal(t, "TEST-1", stale[0].Key)
+}
+
+// requestsField reports whether a search fields parameter asks for field:
+// named outright, or through *navigable without a -field exclusion.
+func requestsField(fields, field string) bool {
+	list := strings.Split(fields, ",")
+	if slices.Contains(list, "-"+field) {
+		return false
+	}
+	return slices.Contains(list, field) || slices.Contains(list, "*navigable")
 }
 
 func TestNormalizeTimestamp(t *testing.T) {

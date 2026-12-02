@@ -208,7 +208,7 @@ func (c *Client) apiTokenUnauthorized(ctx context.Context, resp *http.Response, 
 	urlScoped := strings.HasPrefix(fullURL, c.apiRoot+"/ex/")
 	now, err := c.apiTokenCreds()
 	if err == nil && (now != used || urlScoped != used.Scoped) {
-		return fmt.Errorf("the API token changed during %s %s; try again: %w", method, fullURL, herr)
+		return fmt.Errorf("%w during %s %s; try again: %w", errAPITokenChanged, method, fullURL, herr)
 	}
 	if err != nil {
 		// The token file went away (the account removed) or broke while the
@@ -220,6 +220,10 @@ func (c *Client) apiTokenUnauthorized(ctx context.Context, resp *http.Response, 
 	}
 	return fmt.Errorf("%w: %s %s returned 401", ErrAPITokenDead, method, fullURL)
 }
+
+// errAPITokenChanged is the 401 of a request whose API token was replaced
+// while it was out: no verdict on either token, the next request may pass.
+var errAPITokenChanged = errors.New("the API token changed")
 
 // SetOnAPITokenDead makes the client call f whenever Atlassian refuses its
 // API token (ErrAPITokenDead), whichever consumer made the request — a Jira

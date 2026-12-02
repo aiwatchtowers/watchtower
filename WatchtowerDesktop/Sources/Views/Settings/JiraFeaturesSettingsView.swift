@@ -5,6 +5,10 @@ import WatchtowerCore
 // MARK: - Row in Boards list (NavigationLink to detail)
 
 struct JiraFeaturesSettingsView: View {
+    /// Whether the Sync page is the one shown (`JiraConnectionDetail` keeps it
+    /// alive hidden): turning true reloads the count, which the features
+    /// detail may have changed.
+    var pageVisible = true
     var onSelectFeatures: () -> Void = {}
     @State private var featuresState: JiraFeaturesState?
     @State private var isLoading = true
@@ -34,6 +38,9 @@ struct JiraFeaturesSettingsView: View {
             }
         }
         .onAppear { loadFeatures() }
+        .onChange(of: pageVisible) { _, visible in
+            if visible { loadFeatures() }
+        }
     }
 
     private func headerBadge(
@@ -58,7 +65,8 @@ struct JiraFeaturesSettingsView: View {
             return
         }
 
-        isLoading = true
+        // A reload while a count shows keeps it until the new one arrives.
+        isLoading = featuresState == nil
         loadError = nil
 
         Task.detached {

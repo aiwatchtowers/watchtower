@@ -112,7 +112,12 @@ func (db *DB) LiveFolderByPath(ctx context.Context, q Querier, path string) (*Wo
 // as another spelling of an older bench's folder). ErrWorkbenchNotFound
 // when the bench has no folder row at all.
 func (db *DB) HomeFolder(ctx context.Context, workbenchID int64) (*WorkbenchFolder, error) {
-	return oneWorkbenchFolder(ctx, db, fmt.Sprintf("the home folder of workbench %d", workbenchID),
+	return homeFolderOn(ctx, db, workbenchID)
+}
+
+// homeFolderOn is HomeFolder on q (the handle or a transaction).
+func homeFolderOn(ctx context.Context, q Querier, workbenchID int64) (*WorkbenchFolder, error) {
+	return oneWorkbenchFolder(ctx, q, fmt.Sprintf("the home folder of workbench %d", workbenchID),
 		`SELECT f.id, f.workbench_id, f.folder_path, f.name, f.position, f.added_at, f.added_by, f.removed_at
 		FROM workbench_folders f JOIN projects p ON p.id = f.workbench_id
 		WHERE f.workbench_id = ?
