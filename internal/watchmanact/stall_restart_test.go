@@ -520,17 +520,60 @@ func TestStall_StartNotMadeAfterStopParks(t *testing.T) {
 	require.Equal(t, "The agent stalled and the restart failed: it was not started", e.parkedReason())
 }
 
-// The replacement launched but its claim could not be marked: it runs, so no
-// card; it is still linked and the old session ended.
-func TestStall_StartedButNotMarkedIsNotParked(t *testing.T) {
+// The replacement launched but its claim can never be marked made: the
+// completion (which marks it in its own transaction) does not settle, so the
+// replacement is never an unrecorded restart; the marker stays and the next
+// tick parks the stall as an unconfirmed start, the old session not ended.
+func TestStall_StartedButNeverMarkedParksAsUnconfirmed(t *testing.T) {
 	e := newRestartEnv(t)
 	_, err := e.db.Exec(`CREATE TRIGGER no_mark BEFORE UPDATE OF ok ON watchman_starts BEGIN SELECT RAISE(ABORT, 'no mark'); END`)
 	e.must(err)
-	e.decide(e.stalledAfterThreePings())
+	at := e.decide(e.stalledAfterThreePings())
 	require.Len(t, e.placed(), 1)
+	newID := e.newSessions[0]
 	require.Zero(t, e.stallItemCount())
-	require.Equal(t, e.session, e.rowOf(e.newSessions[0]).RestartedFrom)
-	require.True(t, e.finished(e.session))
+	require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery, "the marker stays")
+	require.Nil(t, e.rowOf(newID), "nothing linked")
+	require.False(t, e.finished(e.session))
+	e.check(at.Add(time.Minute))
+	require.Len(t, e.placed(), 1, "no second start")
+	require.Equal(t, "The agent stalled and the restart failed: "+unconfirmedStart, e.parkedReason())
+	require.False(t, e.finished(e.session))
+}
+
+// A completed restart is recorded on its claim (ok, the replacement's id),
+// which keeps the replacement from ever being restarted itself.
+func TestStall_CompletedRestartIsRecordedOnTheClaim(t *testing.T) {
+	e := newRestartEnv(t)
+	e.decide(e.stalledAfterThreePings())
+	newID := e.newSessions[0]
+	var ok, sid int64
+	e.must(e.db.QueryRow(`SELECT ok, session_id FROM watchman_starts WHERE cause = 'restart' AND replaces_session_id = ?`, e.session).Scan(&ok, &sid))
+	require.Equal(t, int64(1), ok)
+	require.Equal(t, newID, sid)
+	by, err := e.db.WatchmanStartedByRestart(newID)
+	e.must(err)
+	require.True(t, by)
+}
+
+// A claim with no outcome while the old session's run is live again (the
+// owner relaunched it after the stop): parked as unconfirmed, nothing stopped.
+func TestStall_ClaimWithoutOutcomeAndALiveRunParksWithoutStopping(t *testing.T) {
+	e := newRestartEnv(t)
+	at := e.stalledAfterThreePings()
+	e.markOwed()
+	_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	e.setLive(e.session, true)
+	e.twin = e.newTwin()
+	e.wire()
+	e.decide(at)
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Equal(t, "The agent stalled and the restart failed: "+unconfirmedStart, e.parkedReason())
+	require.False(t, e.finished(e.session))
 }
 
 // The daemon dies between the stop and the start: the row says the
@@ -926,10 +969,14 @@ func TestStall_CapWithNoCardWrittenStillParks(t *testing.T) {
 // cleanup of the ended session leaves it alone.
 func TestStall_ReplacementTakesOverTheWorktree(t *testing.T) {
 	e := newRestartEnv(t)
-	_, err := e.db.Exec(`UPDATE terminal_sessions SET worktree_branch = 'wt/export', worktree_base = 'abc123' WHERE id = ?`, e.session)
+	wt := fakeWorkTree(t, realDir(t, t.TempDir()))
+	e.stallEnv.mu.Lock()
+	e.folder = wt
+	e.stallEnv.mu.Unlock()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET folder_path = ?, worktree_branch = 'wt/export', worktree_base = 'abc123' WHERE id = ?`, wt, e.session)
 	e.must(err)
-	_, err = e.db.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, '/tmp/acme', 'wt/export', ?)`,
-		e.session, db.AgentStateStamp(stallT0))
+	_, err = e.db.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, 'wt/export', ?)`,
+		e.session, wt, db.AgentStateStamp(stallT0))
 	e.must(err)
 	e.decide(e.stalledAfterThreePings())
 	newID := e.newSessions[0]
@@ -997,22 +1044,30 @@ func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
 // The ownership moves only with the worktree the replacement starts in, and
 // only that worktree's ledger row goes with it.
 func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
+	base := realDir(t, t.TempDir())
+	acme := fakeWorkTree(t, filepath.Join(base, "acme"))
+	side := fakeWorkTree(t, filepath.Join(base, "side"))
+	otherWt := fakeWorkTree(t, filepath.Join(base, "other-wt"))
 	cases := []struct {
 		name        string
 		start       string // the replacement's folder
 		wantOwned   bool
 		wantLedgers int // ledger rows the replacement ends with
-	}{{"same worktree", "/tmp/acme", true, 1}, {"another worktree", "/tmp/other-wt", false, 0}}
+	}{{"same worktree", acme, true, 1}, {"another worktree", otherWt, false, 0}}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newRestartEnv(t)
-			_, err := e.db.Exec(`UPDATE terminal_sessions SET worktree_branch = 'wt/export', worktree_base = 'abc123' WHERE id = ?`, e.session)
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET folder_path = ?, worktree_branch = 'wt/export', worktree_base = 'abc123' WHERE id = ?`, acme, e.session)
 			e.must(err)
-			for _, root := range []string{"/tmp/acme", "/tmp/side"} {
+			for _, root := range []string{acme, side} {
 				_, err = e.db.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, 'b', ?)`,
 					e.session, root, db.AgentStateStamp(stallT0))
 				e.must(err)
 			}
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+				StartedAt: stallT0, Replaces: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
 			newID := e.addSession()
 			_, err = e.db.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, c.start, newID)
 			e.must(err)
@@ -1029,4 +1084,12 @@ func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
 			require.Equal(t, 2-c.wantLedgers, kept, "side worktrees keep their provenance with the ended session")
 		})
 	}
+}
+
+// fakeWorkTree makes dir a git work tree for the ledger's root lookup: a
+// ".git" directory is what gitdir.FindWorkTree stops at.
+func fakeWorkTree(t *testing.T, dir string) string {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
+	return dir
 }

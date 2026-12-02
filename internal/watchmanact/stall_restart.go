@@ -164,9 +164,10 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 // on the target — a session the owner started by hand is not adopted): a row
 // marked as owed. A claim recorded as failed parks the stall with the
 // failure; one recorded as made settles it by its session (live or already
-// finished); a claim with no outcome recorded is ambiguous and parks. With no
-// claim and the old run gone, the replacement is started now (once background
-// AI is allowed); with the run still live the normal decision comes again.
+// finished); a claim with no outcome recorded is ambiguous and parks, even
+// with a live run (it may be the owner's relaunch). With no claim and the old
+// run gone, the replacement is started now (once background AI is allowed);
+// with the run still live the normal decision comes again.
 // True when it handled the session this tick.
 func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live askanswer.LiveRun, hostOK bool, now time.Time) bool {
 	if t.d.StartSessionIn == nil || s.TargetID == 0 {
@@ -194,14 +195,14 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 	case claim.OK && claim.SessionID != 0:
 		t.completeRestart(s, claim.SessionID, now)
 		return true
-	}
-	if hostOK && !live.Exited {
-		return false
-	}
-	if claim != nil { // claimed, no outcome recorded: did it launch? not knowable
+	default: // claimed, no outcome recorded: did it launch? not knowable —
+		// parked whatever runs now (a live run may be one the owner relaunched)
 		st.LastDelivery = ""
 		t.parkStall(s, st, "The agent stalled and the restart failed: "+unconfirmedStart, now)
 		return true
+	}
+	if hostOK && !live.Exited { // no claim: the stop may not have happened
+		return false
 	}
 	if !t.aiAllowed() {
 		return true
@@ -241,9 +242,10 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 }
 
 // completeRestart settles the restart in one transaction (the marker stays
-// when it fails, so the next tick retries): the replacement newID linked to
-// s and given its worktree, s ended (Take back + end: it leaves the armed
-// list, its worktree kept) and the owed marker cleared.
+// when it fails, so the next tick retries): the restart claim marked made by
+// newID, the replacement linked to s and given its worktree, s ended (Take
+// back + end: it leaves the armed list, its worktree kept) and the owed
+// marker cleared.
 func (t *Twin) completeRestart(s db.ArmedSession, newID int64, now time.Time) {
 	if err := t.d.DB.CompleteWatchmanRestart(s.SessionID, newID, "Watchman restarted this session after it stalled.", now); err != nil {
 		log.Printf("watchman stall: %v", err)

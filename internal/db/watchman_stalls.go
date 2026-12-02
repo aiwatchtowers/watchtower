@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"time"
+
+	"watchtower/internal/gitdir"
 )
 
 // The stall watch (00212, spec 2026-11-21-watchman-tuning §4b): the twin
@@ -160,25 +162,28 @@ func (db *DB) WatchmanSessionExists(id int64) (bool, error) {
 // replacement newID still exists its stall row names oldID (restarted_from);
 // when it starts in oldID's own placed worktree (its folder_path is oldID's)
 // it takes over that worktree's ownership (worktree_branch and base); and in
-// any case oldID's ledger rows of the worktree the replacement starts in —
-// the deepest recorded root holding its folder (symlinks resolved; the folder
-// can be a subdirectory of the worktree) — become the replacement's, a row the
-// replacement already recorded dropped from oldID, so the cleanup of the ended
-// session leaves the worktree in use alone while other worktrees keep their
-// provenance with oldID. oldID is finished with summary at `at` (it leaves the
-// armed list, its handovers settled) and its owed-restart marker cleared. A
-// replacement the owner deleted meanwhile is not recreated: the old session is
-// only ended. The folder is resolved on disk before the transaction and
-// re-read inside it; one that changed in between, or any failure, rolls
-// everything back, the marker staying so the next tick retries.
+// any case oldID's ledger rows of the git work tree the replacement starts in
+// — its root found the way the ledger writer finds it (symlinks resolved,
+// gitdir.FindWorkTree: the folder can be a subdirectory of it), matched
+// exactly, so an enclosing checkout keeps its provenance with oldID — become
+// the replacement's, a row the replacement already recorded dropped from
+// oldID, so the cleanup of the ended session leaves the worktree in use alone.
+// The restart claim replacing oldID is marked made by newID in the same
+// transaction, so the replacement is known as a restart for good. oldID is
+// finished with summary at `at` (it leaves the armed list, its handovers
+// settled) and its owed-restart marker cleared. A replacement the owner
+// deleted meanwhile is not recreated: the old session is only ended. The
+// folder is resolved on disk before the transaction and re-read inside it;
+// one that changed in between, a claim that cannot be marked, or any failure
+// rolls everything back, the marker staying so the next tick retries.
 func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at time.Time) error {
 	dir, exists, err := db.watchmanSessionFolder(newID)
 	if err != nil {
 		return fmt.Errorf("completing the watchman restart of session %d: %w", oldID, err)
 	}
-	resolved := dir
-	if r, err := filepath.EvalSymlinks(dir); err == nil {
-		resolved = r
+	root := ""
+	if exists {
+		root = worktreeRootOf(dir)
 	}
 	watchmanRestartAfterResolve()
 	err = db.WithTx(func(tx *sql.Tx) error {
@@ -194,9 +199,20 @@ func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at tim
 		case !exists || cur != dir:
 			return fmt.Errorf("session %d's folder changed while it was resolved", newID)
 		default:
-			if err := handOverToReplacementTx(tx, oldID, newID, dir, resolved, at); err != nil {
+			if err := handOverToReplacementTx(tx, oldID, newID, dir, root, at); err != nil {
 				return err
 			}
+		}
+		res, err := tx.Exec(`UPDATE watchman_starts SET ok = 1, session_id = ?
+			WHERE id = (SELECT MAX(id) FROM watchman_starts WHERE cause = 'restart' AND replaces_session_id = ?)
+			  AND failed = 0 AND session_id IN (0, ?)`, newID, oldID, newID)
+		if err != nil {
+			return err //nolint:wrapcheck // wrapped below
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err //nolint:wrapcheck // wrapped below
+		} else if n == 0 {
+			return fmt.Errorf("no restart claim replacing session %d can be marked made by %d", oldID, newID)
 		}
 		if _, err := db.finishTerminalSessionTx(tx, oldID, summary, at, 0); err != nil {
 			return err
@@ -227,9 +243,24 @@ func (db *DB) watchmanSessionFolder(id int64) (dir string, exists bool, err erro
 	return dir, true, nil
 }
 
+// worktreeRootOf is the git work tree root holding dir, found as the ledger
+// writer finds it (symlinks resolved, then gitdir.FindWorkTree); "" outside
+// any work tree or when the walk fails.
+func worktreeRootOf(dir string) string {
+	resolved := dir
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		resolved = r
+	}
+	root, _, found, err := gitdir.FindWorkTree(resolved)
+	if err != nil || !found {
+		return ""
+	}
+	return root
+}
+
 // handOverToReplacementTx is CompleteWatchmanRestart's part for a replacement
-// that exists, in its folder dir (resolved: symlinks resolved).
-func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, resolved string, at time.Time) error {
+// that exists, in its folder dir inside the work tree root ("" = none).
+func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, at time.Time) error {
 	if _, err := tx.Exec(`INSERT INTO watchman_stalls (session_id, stopped_at, pings, head, asks_seen, last_delivery, restarted_from)
 		VALUES (?, ?, 0, '', 0, '', ?)
 		ON CONFLICT(session_id) DO UPDATE SET restarted_from = excluded.restarted_from`,
@@ -252,15 +283,8 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, resolved strin
 			return err //nolint:wrapcheck // wrapped by the caller
 		}
 	}
-	var root string
-	err = tx.QueryRow(`SELECT root FROM terminal_session_worktrees
-		WHERE session_id = ? AND (root = ? OR substr(?, 1, length(root) + 1) = root || '/')
-		ORDER BY length(root) DESC LIMIT 1`, oldID, resolved, resolved).Scan(&root)
-	if errors.Is(err, sql.ErrNoRows) {
+	if root == "" {
 		return nil
-	}
-	if err != nil {
-		return err //nolint:wrapcheck // wrapped by the caller
 	}
 	if _, err := tx.Exec(`UPDATE OR IGNORE terminal_session_worktrees SET session_id = ? WHERE session_id = ? AND root = ?`,
 		newID, oldID, root); err != nil {

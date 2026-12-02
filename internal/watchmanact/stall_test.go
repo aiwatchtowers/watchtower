@@ -83,12 +83,13 @@ type stallEnv struct {
 	onHead              func()
 	answerer            *askanswer.Answerer
 	twin                *Twin
+	folder              string // the session's folder Head must be read in
 }
 
 func newStallEnv(t *testing.T) *stallEnv {
 	t.Helper()
 	e := &stallEnv{t: t, db: db.OpenTestDB(t), port: &stallPort{live: map[int64]bool{}, startedAt: stallT0.Add(-time.Hour)},
-		now: stallT0, head: "c0ffee"}
+		now: stallT0, head: "c0ffee", folder: "/tmp/acme"}
 	wb, err := e.db.CreateWorkbench("acme", t.TempDir())
 	e.must(err)
 	e.wb = wb
@@ -114,9 +115,9 @@ func (e *stallEnv) newTwin() *Twin {
 		DB: e.db, Answerer: e.answerer, Live: e.port.Live, Clock: e.clock,
 		Head: func(_ context.Context, folder string) (string, error) {
 			e.mu.Lock()
-			head, err, hook := e.head, e.headErr, e.onHead
+			head, err, hook, want := e.head, e.headErr, e.onHead, e.folder
 			e.mu.Unlock()
-			if folder != "/tmp/acme" {
+			if folder != want {
 				e.t.Errorf("Head read %q, want the session's folder", folder)
 			}
 			if hook != nil {
