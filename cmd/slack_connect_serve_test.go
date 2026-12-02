@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -537,4 +538,61 @@ func normalizeServeWire(t *testing.T, lines []string) string {
 		b.WriteString(line + "\n")
 	}
 	return b.String()
+}
+
+// openedClock is a registry clock fixed at the moment a flow's sign-in opens
+// (Result.Opened); After is the wall clock's, the listener's bound on the
+// account write, which these tests never wait out.
+type openedClock struct{ at time.Time }
+
+func (c openedClock) Now() time.Time                       { return c.at }
+func (openedClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// A Desktop Reconnect (start with account_id) holds its early purge check
+// against the account write (#2560): a purge that starts after that check —
+// before the sign-in opens — and runs to its end while the consent is open
+// refuses the write, with nothing stored. A purge that finished before the
+// check is a Re-login after it: written.
+func TestSlackConnectServe_ReconnectHoldsEarlyPurgeCheck(t *testing.T) {
+	start := func(id int64) string {
+		return `{"cmd":"start","team_id":"` + connTeam + `","client_id":"` + connNewID + `","account_id":` + strconv.FormatInt(id, 10) + `}`
+	}
+	t.Run("purge after the check refused", func(t *testing.T) {
+		env := newConnectEnv(t)
+		id := env.seedAccount(t, connTeam, connRetiredID)
+		stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+		// The early check's clock moved before the purge (the
+		// second-precision clock cannot order them otherwise); the sign-in
+		// opens after the purge started, so Opened alone would let it pass.
+		onLoginPurgeCheckAt(t, "slack", id, 1, func(string) string { return earlierCheck })
+		h := startConnectServeLogged(t, env, fixedGrant(connGrant(connNewID)), slackconnect.Listen, io.Discard,
+			func(d *slackConnectDeps) { d.clock = openedClock{at: time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC)} })
+
+		h.send(t, start(id))
+		h.expect(t, "browser")
+		startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+		backdatePurge(t, env.db, "slack", id) // started 2026-01-01T00:00:00Z
+		h.callback(t, "code-1")
+
+		ev := h.expect(t, "failed")
+		assert.Equal(t, "purge_running", ev["reason"], ev)
+		assert.False(t, env.store(id).Exists(), "no token left after the purge's delete")
+		assert.Equal(t, "purged", env.account(t, id).Status)
+	})
+	t.Run("purge before the check revives", func(t *testing.T) {
+		env := newConnectEnv(t)
+		id := env.seedAccount(t, connTeam, connRetiredID)
+		stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+		startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+		backdatePurge(t, env.db, "slack", id)
+		h := startConnectServe(t, env, fixedGrant(connGrant(connNewID)))
+
+		h.send(t, start(id))
+		h.expect(t, "browser")
+		h.callback(t, "code-1")
+
+		assert.Equal(t, float64(id), h.expect(t, "connected")["account_id"])
+		assert.True(t, env.store(id).Exists())
+		assert.Equal(t, "ok", env.account(t, id).Status)
+	})
 }

@@ -53,6 +53,10 @@ type Target struct {
 	// the company connect chain's Slack step); "" leaves the row's tie as
 	// it is. Never read from a link or code.
 	CompanySlug string
+	// PurgeCheckedAt is the database clock of the caller's purge check
+	// before the sign-in (RFC 3339 UTC seconds, "" for none). Never read
+	// from a link or code.
+	PurgeCheckedAt string
 }
 
 // TeamIDPattern and ClientIDPattern are the shapes of a Slack team id and
