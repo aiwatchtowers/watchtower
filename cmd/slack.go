@@ -249,9 +249,10 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 				if delErr := store.Delete(); delErr != nil {
 					err = errors.Join(err, fmt.Errorf("removing the token of slack account %d: %w", id, delErr))
 				}
-				return err
 			}
-			fmt.Fprintf(warnOut, "warning: %v\n", err)
+			// Any other failure fails the sign-in: without the ok's
+			// access_ok_at a due purge could still start.
+			return err
 		}
 		return nil
 	})

@@ -586,8 +586,8 @@ var jiraConnectIdentity = func(ctx context.Context, w io.Writer, accessToken, cl
 // token-lock hold (lockedLogin) records the site on the row, saves the
 // client record and the token, and marks the account ok — a purge since
 // since, the caller's first purge check ("" for none), refuses it and the
-// saved files go — and only then records the connecting person, so a
-// refused connect leaves the old owner. On any failure for a newly created
+// saved files go — and, in the same hold once the ok is written, records
+// the connecting person, so a refused connect leaves the old owner. On any failure for a newly created
 // row the account is rolled back (rollbackNewJiraAccount).
 func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, jiraCfg jira.JiraOAuthConfig, recordClient bool, token *jira.OAuthToken, site jira.CloudResource, isNewRow bool, since string) (jira.CloudResource, error) {
 	rollback := func() {
@@ -620,14 +620,19 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	drop := func() error {
 		return errors.Join(store.Delete(), oauthclient.NewStore(cfg.WorkspaceDir(), jiraClientVendor, accountID).Delete())
 	}
-	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", accountID, checkedAt, save, drop); err != nil {
-		rollback()
-		return jira.CloudResource{}, err
-	}
-	if haveMe {
+	// The owner goes with this login's token: under the same lock hold, once
+	// the ok is written (a refusal leaves the old owner).
+	recordOwner := func() {
+		if !haveMe {
+			return
+		}
 		if err := database.SetJiraAccountOwner(accountID, me.AccountID, me.EmailAddress, me.DisplayName); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not save your Jira identity (/myself): %v; it will be retried on the next sync\n", err)
 		}
+	}
+	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", accountID, checkedAt, save, drop, recordOwner); err != nil {
+		rollback()
+		return jira.CloudResource{}, err
 	}
 	return site, nil
 }

@@ -412,7 +412,7 @@ func lockedLinearLogin(ctx context.Context, workspaceDir string, database *db.DB
 	drop := func() error {
 		return errors.Join(store.Delete(), oauthclient.NewStore(workspaceDir, linearClientVendor, id).Delete())
 	}
-	return lockedLogin(ctx, store.Lock, database, "linear", id, checkedAt, save, drop)
+	return lockedLogin(ctx, store.Lock, database, "linear", id, checkedAt, save, drop, nil)
 }
 
 // reviveLinearAccount moves a fresh sign-in onto the existing account a of

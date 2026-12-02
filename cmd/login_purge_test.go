@@ -853,3 +853,20 @@ func TestGoogleGrantStoppedAfterLookup_CancelledBeforeWrites(t *testing.T) {
 		stored(t, h)
 	})
 }
+
+// A Slack sign-in whose ok write fails for another reason than a purge
+// (here a trigger standing in for a lock timeout) fails: without the ok's
+// access_ok_at a due purge could still start, so it never reports success.
+func TestSlackLoginOKWriteFails_LoginFails(t *testing.T) {
+	cfg, database, id := slackLoginEnv(t)
+	_, err := database.Exec(`CREATE TEMP TRIGGER fail_login_ok BEFORE UPDATE OF access_ok_at ON slack_accounts
+		BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
+	require.NoError(t, err)
+
+	_, err = connectSlackAccount(context.Background(), cfg, database, id,
+		&auth.OAuthResult{AccessToken: "xoxp-new"}, false, "", &bytes.Buffer{})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, errLoginDuringPurge)
+	assert.Contains(t, err.Error(), "recording auth state")
+	assert.Empty(t, accessOKAt(t, database, "slack_accounts", id))
+}

@@ -442,7 +442,7 @@ func replaceJiraAPIToken(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	// checks the purge since the first check, saves, and writes the ok
 	// (lockedLogin, #2521).
 	save := func() error { return store.SaveAPIToken(creds) }
-	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", account.ID, checkedAt, save, store.Delete); err != nil {
+	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", account.ID, checkedAt, save, store.Delete, nil); err != nil {
 		return none, err
 	}
 	if err := finishAPITokenConnect(cmd, database, account.ID, me); err != nil {
