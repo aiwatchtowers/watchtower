@@ -131,14 +131,18 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertTrue(book.reconcile(with: try replica(targets: set(415, status: .inReview)), now: t0.addingTimeInterval(0.9)).isEmpty)
     }
 
-    func testAppliedWithoutVisibleEffectDropsAfter30s() throws {
+    /// #2576: the tower applied the change, so the card keeps it while the slice is late (a phone that went offline
+    /// right after the echo); only `appliedWait` after the echo with no record at all does it go.
+    func testAppliedWithoutVisibleEffectWaitsForTheSlice() throws {
         let book = book()
         status(book)
         let before = try replica()
         _ = book.reconcile(with: before, now: t0)
         book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(1))
-        XCTAssertEqual(book.reconcile(with: before, now: t0.addingTimeInterval(30.9)).count, 1)
-        XCTAssertTrue(book.reconcile(with: before, now: t0.addingTimeInterval(31)).isEmpty)
+        XCTAssertEqual(book.reconcile(with: before, now: t0.addingTimeInterval(31)).count, 1, "a late slice keeps the change")
+        XCTAssertEqual(book.nextDeadline, t0.addingTimeInterval(1 + PendingOverlay.appliedWait))
+        XCTAssertEqual(book.reconcile(with: before, now: t0.addingTimeInterval(0.9 + PendingOverlay.appliedWait)).count, 1)
+        XCTAssertTrue(book.reconcile(with: before, now: t0.addingTimeInterval(1 + PendingOverlay.appliedWait)).isEmpty)
     }
 
     func testOvertakenEffectDropsAtNextRecord() throws {
@@ -445,8 +449,8 @@ final class PendingOverlayTests: XCTestCase {
         let book = reversal()
         status(book, "c", on: 416, .done)
         book.receiveEcho(echo("c", .boardTargetStatus, entity: 416), now: t0.addingTimeInterval(0.2))
-        XCTAssertEqual(shownStatus(book, try replica(), after: 29), .done)
-        XCTAssertEqual(shownStatus(book, try replica(), after: 31), .todo)
+        XCTAssertEqual(shownStatus(book, try replica(), after: PendingOverlay.appliedWait - 1), .done)
+        XCTAssertEqual(shownStatus(book, try replica(), after: PendingOverlay.appliedWait + 1), .todo)
         XCTAssertTrue(book.overlays.isEmpty)
     }
 
@@ -648,27 +652,51 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertEqual(book.reconcile(with: stale, now: t0.addingTimeInterval(1)).first?.caption(macOnline: false), .sending("Sending…"))
     }
 
-    func testOverlayDroppedAfter10Minutes() async throws {
+    /// #2576: a write still queued in the outbox (the tower asleep) keeps its overlay past `expiry`: the card keeps
+    /// the requested value and "Waiting for your tower", a new card stays in its lane, and no timer is due for them.
+    func testAQueuedWriteKeepsItsOverlayPastExpiry() async throws {
         let book = book()
-        let store = try TestPhone.replica()
-        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        let writer = BoardWriter.sending(through: outbox, store: store, overlays: book) { self.t0 }
+        let (writer, store) = try writer(book)
         var draft = NewBoardTargetDraft(workbenchID: DemoSeed.acmeID)
         draft.title = "Fix login timeout"
         try await writer.create(draft)
+        try await writer.setStatus(.inReview, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
 
-        let later = t0.addingTimeInterval(599)
+        let later = t0.addingTimeInterval(PendingOverlay.expiry + 1)
         let snapshot = try replica(pending: try store.pendingActions(), heartbeatAge: 3_600, at: later)
         let live = book.reconcile(with: snapshot, now: later)
-        XCTAssertEqual(live.count, 1)
+        XCTAssertEqual(live.map(\.kind), [.create, .status])
+        XCTAssertNil(book.nextDeadline, "a queued write waits for its echo, not a timer")
         let board = BoardModel(workbenchID: DemoSeed.acmeID, snapshot: snapshot.applying(live), filter: .all, now: later)
+        let card = try XCTUnwrap(node(415, in: board))
+        XCTAssertEqual(card.status, .inReview)
+        XCTAssertEqual(card.caption?.state, .sending("Waiting for your tower"))
+        XCTAssertNotNil(lane(of: "Fix login timeout", in: board))
         XCTAssertTrue(board.pendingCreates.isEmpty, "the card is in its lane, no separate pending row")
+    }
 
-        let expired = t0.addingTimeInterval(600)
-        XCTAssertTrue(book.reconcile(with: snapshot, now: expired).isEmpty)
-        let after = BoardModel(workbenchID: DemoSeed.acmeID, snapshot: snapshot.applying([]), filter: .all, now: expired)
-        XCTAssertEqual(after.pendingCreates.map(\.state), [.sending("Waiting for your tower")], "today's pending row takes over")
-        XCTAssertNil(lane(of: "Fix login timeout", in: after))
+    /// An overlay with neither its outbox row (withdrawn, or never saved) nor an echo goes at `expiry`.
+    func testAnOverlayWithoutItsRowDropsAfter10Minutes() throws {
+        let book = book()
+        status(book)
+        let stale = try replica(heartbeatAge: 3_600, at: t0.addingTimeInterval(PendingOverlay.expiry))
+        XCTAssertEqual(book.reconcile(with: stale, now: t0.addingTimeInterval(PendingOverlay.expiry - 1)).count, 1)
+        XCTAssertEqual(book.nextDeadline, t0.addingTimeInterval(PendingOverlay.expiry))
+        XCTAssertTrue(book.reconcile(with: stale, now: t0.addingTimeInterval(PendingOverlay.expiry)).isEmpty)
+    }
+
+    /// #2576: with no overlay (a relaunch emptied the book) a queued status write still marks its card, naming the
+    /// change, also 10 min after the tap.
+    func testAQueuedStatusRowWithoutAnOverlayMarksItsCard() async throws {
+        let (writer, store) = try writer(book())
+        try await writer.setStatus(.done, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
+        let later = t0.addingTimeInterval(PendingOverlay.expiry + 1)
+        let snapshot = try replica(pending: try store.pendingActions(), heartbeatAge: 3_600, at: later)
+        let shown = snapshot.applying(book().reconcile(with: snapshot, now: later))
+        let card = try XCTUnwrap(node(415, in: BoardModel(workbenchID: DemoSeed.acmeID, snapshot: shown, filter: .all, now: later)))
+        XCTAssertEqual(card.status, .inProgress, "the replica's value: the book has nothing to show")
+        XCTAssertEqual(card.caption?.state, .sending("Waiting for your tower · Status → Done"))
+        XCTAssertNil(card.caption?.row, "nothing to dismiss while it is queued")
     }
 
     // MARK: - Towers and relaunch
@@ -707,7 +735,7 @@ final class PendingOverlayTests: XCTestCase {
         let board = BoardModel(workbenchID: DemoSeed.acmeID, snapshot: shown, filter: .all, now: t0)
         XCTAssertEqual(board.pendingCreates.map(\.title), ["Fix login timeout"])
         XCTAssertEqual(node(415, in: board)?.status, .inProgress)
-        XCTAssertNil(node(415, in: board)?.caption)
+        XCTAssertEqual(node(415, in: board)?.caption?.state, .sending("Sending… · Status → In review"))
         XCTAssertEqual(try XCTUnwrap(BoardTargetDetailModel(targetID: 415, snapshot: shown, now: t0)).status.selection, .inReview)
     }
 

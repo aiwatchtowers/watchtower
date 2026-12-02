@@ -68,6 +68,9 @@ struct WorkbenchAutomationsModel: Equatable {
             let action: Row.Action
             if sending {
                 action = .sending(online ? BoardWriteText.sending : BoardWriteText.waitingForMac)
+            } else if snapshot.runOverlay(automation.id) != nil {
+                // Applied: the tower took the run, the slice does not show it yet (#2576).
+                action = .running
             } else {
                 action = Self.action(automation.state, allowed: allowed)
             }

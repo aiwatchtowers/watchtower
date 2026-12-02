@@ -267,6 +267,12 @@ struct StartSessionSheet: View {
                             .foregroundStyle(PhoneTone.red.color)
                             .padding(.vertical, Spacing.regular)
                     }
+                    if let notice = progress.notice {
+                        Text(notice)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, Spacing.regular)
+                    }
                     if progress.isEnded {
                         Text(SessionStartText.ended)
                             .font(.subheadline)
@@ -275,7 +281,7 @@ struct StartSessionSheet: View {
                     }
                 }
                 .card()
-                if progress.failure == nil && !progress.isEnded {
+                if progress.failure == nil && !progress.isEnded && progress.notice == nil {
                     Text(SessionStartText.leaveHint)
                         .font(TypeScale.meta)
                         .foregroundStyle(.secondary)

@@ -3,12 +3,12 @@ import WatchtowerKit
 import WatchtowerSync
 
 /// One write the phone shows at tap time before the replica does (live link R5): a moved or re-prioritised card, a
-/// new target, a comment, an answered ask. Keyed by the action id; marked pending until the replica shows the
+/// new target, a comment, an answered ask, an automation run. Keyed by the action id; marked pending until the replica shows the
 /// expected effect. The echo (mailbox zone) and the slice record (data zone) arrive in either order, so the echo
 /// alone never clears one.
 struct PendingOverlay: Equatable, Identifiable {
     enum Kind: Equatable {
-        case create, comment, status, priority, askAnswer
+        case create, comment, status, priority, askAnswer, automationRun
     }
 
     /// What the replica shows once the write is applied.
@@ -21,6 +21,9 @@ struct PendingOverlay: Equatable, Identifiable {
         /// The ask (`entityID`) is no longer open; `label` names the answer sent ("Approved", the picked options),
         /// nil when it has no option to name.
         case askAnswer(label: String?)
+        /// The automation (`entityID`) of `workbenchID` shows a run: it reads running, or its last run is not the one
+        /// it showed at the tap (`lastRunAt`, the tower's clock).
+        case automationRun(workbenchID: Int64, lastRunAt: Date?)
     }
 
     /// The tower's `applied` echo: when it came, the new record's id (`target_id` / `comment_id`) for a create.
@@ -37,9 +40,13 @@ struct PendingOverlay: Equatable, Identifiable {
         let record: AnyHashable?
     }
 
-    /// After an `applied` echo whose effect never shows, the overlay goes.
-    static let appliedWait: TimeInterval = 30
-    /// With no echo for this long (an offline tower) the overlay goes and today's pending row takes over.
+    /// After an `applied` echo whose effect never shows, the overlay goes. The tower made the change, so the overlay
+    /// shows the truth while the slice is late (a phone offline right after the echo); a newer record of the entity
+    /// clears it at once (overtaken), so this bounds only a slice that never comes (#2576).
+    static let appliedWait: TimeInterval = 600
+    /// With no echo for this long and no outbox row still queued (a withdrawn row, a save that never landed) the
+    /// overlay goes. While its row waits in the outbox (the tower asleep) it stays: the row's own end (an echo, a
+    /// refusal, the 24 h silent-pending sweep) settles it (#2576).
     static let expiry: TimeInterval = 600
 
     let actionID: String
@@ -55,6 +62,8 @@ struct PendingOverlay: Equatable, Identifiable {
     /// A create's or comment's same-content records that predate the tap, learnt at its first pass: only a newer
     /// one hides the overlay.
     var earlierMatches: Set<Int64>?
+    /// Its outbox row was still pending at the last reconcile pass: the write is queued for the tower, so no expiry.
+    var queued = false
 
     var id: String { actionID }
 
@@ -65,6 +74,7 @@ struct PendingOverlay: Equatable, Identifiable {
         case .status: .status
         case .priority: .priority
         case .askAnswer: .askAnswer
+        case .automationRun: .automationRun
         }
     }
 
@@ -74,11 +84,11 @@ struct PendingOverlay: Equatable, Identifiable {
         .sending(echo == nil && !macOnline ? BoardWriteText.waitingForMac : BoardWriteText.sending)
     }
 
-    /// When a pass next drops it by time alone.
-    var deadline: Date {
-        let expires = createdAt.addingTimeInterval(Self.expiry)
-        guard let echo else { return expires }
-        return min(expires, echo.at.addingTimeInterval(Self.appliedWait))
+    /// When a pass next drops it by time alone: `appliedWait` after the echo, else `expiry` after the tap; nil while
+    /// its row is queued in the outbox.
+    var deadline: Date? {
+        if let echo { return echo.at.addingTimeInterval(Self.appliedWait) }
+        return queued ? nil : createdAt.addingTimeInterval(Self.expiry)
     }
 }
 
@@ -186,6 +196,7 @@ final class OverlayBook {
     /// only the newest is returned.
     func reconcile(with snapshot: WorkbenchReplicaSnapshot, now: Date) -> [PendingOverlay] {
         let refused = Set(snapshot.pending.filter { $0.state == .failed }.map(\.id))
+        let queued = Set(snapshot.pending.filter { $0.state == .pending }.map(\.id))
         var kept: [PendingOverlay] = []
         var hidden: [String: Int64] = [:]
         // A record an echo named belongs to that write, also after the write is done; each other record matches at
@@ -196,7 +207,8 @@ final class OverlayBook {
         // Per field: the newest write kept, and whether an older one is still unsettled.
         var newest: [Field: String] = [:]
         for var overlay in overlays {
-            guard !refused.contains(overlay.actionID), now < overlay.deadline else { continue }
+            overlay.queued = queued.contains(overlay.actionID)
+            guard !refused.contains(overlay.actionID), overlay.deadline.map({ now < $0 }) ?? true else { continue }
             let field = Self.field(overlay)
             if let field, newest[field] != nil {
                 newest[field] = overlay.actionID
@@ -232,7 +244,7 @@ final class OverlayBook {
 
     /// The earliest time a pass drops an overlay by time alone; nil without overlays.
     var nextDeadline: Date? {
-        overlays.map(\.deadline).min()
+        overlays.compactMap(\.deadline).min()
     }
 
     private enum State {
@@ -259,6 +271,9 @@ final class OverlayBook {
         case .askAnswer:
             let ask = snapshot.asks.first { $0.id == overlay.entityID }
             return change(&overlay, record: ask, shows: ask.map { $0.status != .open } ?? true)
+        case let .automationRun(workbenchID, lastRunAt):
+            let automation = snapshot.workbench(workbenchID)?.automations?.first { $0.id == overlay.entityID }
+            return change(&overlay, record: automation, shows: automation.map { $0.state == .running || $0.lastRunAt != lastRunAt } ?? true)
         case let .create(workbenchID, parentID, title, _):
             let ids = snapshot.targets.map(\.id)
             let matches = snapshot.targets
@@ -313,6 +328,7 @@ final class OverlayBook {
         case .status: .boardTargetStatus
         case .priority: .boardTargetPriority
         case .askAnswer: .askAnswer
+        case .automationRun: .automationRun
         }
     }
 }
@@ -350,6 +366,11 @@ extension WorkbenchReplicaSnapshot {
     /// The newest shown overlay of a status or priority write on the target.
     func fieldOverlay(on targetID: Int64) -> PendingOverlay? {
         overlays.last { $0.entityID == targetID && [.status, .priority].contains($0.kind) }
+    }
+
+    /// The live overlay of a run of the automation: the tower took it, the slice does not show it yet.
+    func runOverlay(_ automationID: Int64) -> PendingOverlay? {
+        overlays.last { $0.kind == .automationRun && $0.entityID == automationID }
     }
 
     /// The live overlay of an answer to the ask: it is shown as sent.

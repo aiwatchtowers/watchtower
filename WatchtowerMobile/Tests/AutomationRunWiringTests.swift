@@ -99,4 +99,50 @@ final class AutomationRunWiringTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.state, .pending)
     }
+
+    /// #2576: the applied echo removes the run's row before the workbench slice shows the run; the run's overlay
+    /// keeps the row on Running (not Run again) until the slice shows it running or a newer last run.
+    func testAnAppliedRunShowsRunningUntilTheSliceShowsIt() async throws {
+        let store = try TestPhone.replica()
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        let book = OverlayBook(hubID: "hub-a")
+        let writer = BoardWriter.sending(through: outbox, store: store, overlays: book) { self.now }
+        var snapshot = try demoSnapshot(now: now)
+        let release = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        XCTAssertEqual(release.state, .runnable)
+        try await writer.runAutomation(release, workbenchID: DemoSeed.acmeID, confirmed: true)
+
+        var echo = try XCTUnwrap(store.pendingActions().first).action
+        echo.status = .applied
+        echo.result = ["run_id": .integer(5), "coalesced": .bool(false)]
+        try await outbox.applyEcho(echo)
+        book.receiveEcho(echo, now: now.addingTimeInterval(1))
+        snapshot.pending = try store.pendingActions()
+        XCTAssertTrue(snapshot.pending.isEmpty, "applied removed the row")
+
+        let applied = snapshot.applying(book.reconcile(with: snapshot, now: now.addingTimeInterval(1)))
+        XCTAssertEqual(model(applied).rows[0].action, .running)
+
+        // The slice shows the run: the overlay goes and the Mac's state decides.
+        var ran = snapshot
+        ran.workbenches = try ran.workbenches.map { workbench in
+            guard workbench.id == DemoSeed.acmeID else { return workbench }
+            return try ranRelease(at: now.addingTimeInterval(5))
+        }
+        let caughtUp = ran.applying(book.reconcile(with: ran, now: now.addingTimeInterval(6)))
+        XCTAssertTrue(caughtUp.overlays.isEmpty)
+        XCTAssertEqual(model(caughtUp).rows[0].action, .run)
+    }
+
+    /// The demo Acme workbench whose Release notes finished a run at `at`.
+    private func ranRelease(at: Date) throws -> Workbench {
+        let slice = try XCTUnwrap(DemoSeed.workbenchSlices(now: now).first {
+            $0.0 == .workbench && ($0.1["id"] as? Int64) == DemoSeed.acmeID
+        })
+        var json = slice.1
+        var automations = try XCTUnwrap(json["automations"] as? [[String: Any]])
+        automations[0]["last_run_at"] = DemoSeed.JSON.stamp(at)
+        json["automations"] = automations
+        return try mirror(Workbench.self, json)
+    }
 }

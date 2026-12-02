@@ -6,6 +6,7 @@ The phone shows "<tower> · offline", never finds the Mac, an answered ask stays
 
 - On **Now**: "<tower> · online", "<tower> · offline" or "No tower linked".
 - A change that stays at **Waiting for your tower**.
+- After **Start session**: "Your tower started it, but it has not shown up here yet — check it on the tower".
 - While linking: "This code expired" (with **This iPhone is already linked to <tower>** under it when the phone is linked to that tower), "This code can't be used", "Couldn't reach iCloud — Check the connection and scan again.", or "Sign in to iCloud on this iPhone to use Watchtower".
 - In the Mac's link sheet instead of a code: "… not available on this Mac: sign in to iCloud in System Settings to link an iPhone." or "… could not be reached from this Mac: try again in a moment."
 - On the Mac, **Settings → Mobile** shows why Mobile is off, **Needs a signed build**, "iCloud is slowing sync down", "Paused until iCloud is available on this Mac." "Waiting for Mobile to move to the new version." or "This Mac has phone data from two Watchtower setups."
@@ -24,7 +25,7 @@ The Mac is the hub. It publishes your data into your iCloud and applies the phon
 3. Check iCloud: both devices must be signed in to iCloud. A Mac with iCloud off says "Mobile isn't available on this Mac: iCloud is off." A Mac whose iCloud account can't be used for now says "Paused until iCloud is available on this Mac. It goes on by itself.": sign in to iCloud on the Mac, or wait. The link sheet says iCloud is not available when the Mac has no usable iCloud account (sign in in System Settings), or could not be reached when iCloud did not answer just then (press **Try again** in a moment).
 4. The phone never sees the Mac: check the build pairing. The downloaded Mac app pairs with a TestFlight or App Store phone. A phone run from Xcode pairs only with a Mac built for the Development environment; mixed pairs fail silently.
 5. **Code expired or can't be used:** press **New code** on the Mac and scan again. A code lasts 10 minutes and works for one phone. If it also says **This iPhone is already linked to <tower>**, the phone is already linked: just close the screen. A phone you reinstalled, or one where you tapped **Forget**, links again with a new code while the Mac still lists it: check the four-digit code and click **Link**. **Refuse**, or a code that expires, leaves the Mac's old link to it as it was. **Couldn't reach iCloud:** the phone could not read iCloud before sending its request; check its connection and scan again.
-6. **Waiting for your tower:** wake it. Pending changes apply when it wakes; a Mac checks for them every 30 seconds.
+6. **Waiting for your tower:** wake it. Pending changes apply when it wakes, however long it slept, and keep showing on the phone until then; a Mac checks for them every 30 seconds.
 7. **Hasn't synced for a day:** if the Mac changed its iCloud account, link again.
 8. **Removed this phone:** that hub is frozen. Tap **Forget** on the phone and link again with **Add tower**.
 9. **iCloud is slowing sync down:** wait; it clears on its own.
@@ -38,6 +39,7 @@ The Mac is the hub. It publishes your data into your iCloud and applies the phon
 17. **Is not sending updates:** the tower has sent nothing for 35 minutes. Wake it and check its connection. On a server, `watchtower hub status` says e.g. "relay unavailable since 15:22 (last saved 15:20)".
 18. **Is not sending some updates:** the tower keeps running but one kind of data has failed to publish for 10 minutes or more, so some screens are stale since that time. Its log (`watchtower logs`) names the failing kinds and the reason. Report it if it stays.
 19. **This iPhone can't reach Relay:** the phone's own connection fails. Check its network; the line goes once Relay answers.
+20. **Has not shown up here yet** after **Start session:** the tower started the session, but its record has not reached the phone within 3 minutes. Look for it on the tower; it opens on the phone once it arrives.
 
 ## How to check
 

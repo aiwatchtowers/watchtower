@@ -32,6 +32,8 @@ enum SessionStartText {
     static let outcomeUnknown = "Your tower restarted while applying this — check it on the tower"
     static let startFailed = "Your tower could not start the session"
     static let stopFailed = "Your tower could not stop the session"
+    /// Applied, but the session's record has not reached the phone within `StartStage.recordWait`.
+    static let checkOnTower = "Your tower started it, but it has not shown up here yet — check it on the tower"
 
     /// "Starting Codex": the progress step naming the agent that starts.
     static func starting(_ agentName: String) -> String {
@@ -93,6 +95,9 @@ enum StartStage: Equatable {
     case pickedUp
     /// `applied`; the session record is not live yet.
     case starting(sessionID: Int64?)
+    /// `applied`, but no session record came within `recordWait` (#2576): not a failure, the owner looks on the
+    /// tower. A record arriving later still opens it.
+    case unconfirmed(sessionID: Int64?)
     /// The session record is live and has reported a state.
     case open(sessionID: Int64)
     /// The session the start ran is no longer live (stopped, or it exited
@@ -101,14 +106,22 @@ enum StartStage: Equatable {
     /// The Mac refused, or it expired; the row offers Try again.
     case failed(message: String, row: PendingAction)
 
+    /// How long after the applied echo the start waits for its session record before it says to check the tower.
+    /// The hub publishes the record in the same cycle as the echo and a session shows a state within seconds, so a
+    /// record missing after 3 min means a lost slice or a tower that slept mid-start, not a slow start.
+    static let recordWait: TimeInterval = 180
+
     /// The stage of a start: this run's attempt, else (after a relaunch)
     /// its newest overlay row; nil when nothing was sent.
-    static func of(_ subject: StartSubject, attempt: StartAttempt?, snapshot: WorkbenchReplicaSnapshot) -> Self? {
+    static func of(_ subject: StartSubject, attempt: StartAttempt?, snapshot: WorkbenchReplicaSnapshot, now: Date) -> Self? {
         let rows = snapshot.pending.filter { subject.matches($0.action, entityRecordName: $0.entityRecordName) }
         guard let attempt else { return rows.last.map(Self.init) }
         if attempt.applied {
-            guard let sessionID = attempt.sessionID else { return .starting(sessionID: nil) }
-            guard let session = snapshot.session(sessionID) else { return .starting(sessionID: sessionID) }
+            let waited = attempt.appliedAt.map { now.timeIntervalSince($0) >= recordWait } ?? false
+            guard let sessionID = attempt.sessionID else { return waited ? .unconfirmed(sessionID: nil) : .starting(sessionID: nil) }
+            guard let session = snapshot.session(sessionID) else {
+                return waited ? .unconfirmed(sessionID: sessionID) : .starting(sessionID: sessionID)
+            }
             if session.live {
                 return session.stateKind == .notStarted ? .starting(sessionID: sessionID) : .open(sessionID: sessionID)
             }
@@ -121,6 +134,11 @@ enum StartStage: Equatable {
         }
         // No row yet: the replica read has not caught up with the save.
         return rows.first { $0.id == attempt.actionID }.map(Self.init) ?? .sent
+    }
+
+    var isUnconfirmed: Bool {
+        if case .unconfirmed = self { return true }
+        return false
     }
 
     private init(_ row: PendingAction) {
@@ -154,6 +172,8 @@ struct StartProgressModel: Equatable {
     let failure: String?
     /// The session ended: the sheet offers Start a new one.
     let isEnded: Bool
+    /// A line that is neither progress nor a failure: applied, but the session has not shown up (check the tower).
+    let notice: String?
 
     init(stage: StartStage, macOnline: Bool, agentName: String = SessionStartText.agent) {
         self.stage = stage
@@ -161,7 +181,7 @@ struct StartProgressModel: Equatable {
         switch stage {
         case .sent: reached = 0
         case .pickedUp: reached = 1
-        case .starting: reached = 2
+        case .starting, .unconfirmed: reached = 2
         case .open, .ended: reached = 3
         case .failed: reached = -1
         }
@@ -169,9 +189,13 @@ struct StartProgressModel: Equatable {
         steps = titles.enumerated().map { index, title in
             Step(title: title, state: index < reached ? .done : (index == reached ? .current : .todo))
         }
+        notice = stage.isUnconfirmed ? SessionStartText.checkOnTower : nil
         if case .ended = stage {
             isEnded = true
             current = SessionStartText.ended
+        } else if let notice {
+            isEnded = false
+            current = notice
         } else {
             isEnded = false
             current = reached >= 0 && reached < titles.count ? titles[reached] : (reached == 3 ? SessionStartText.openSession : "")
@@ -200,7 +224,7 @@ struct StartProgressModel: Equatable {
         case let .untargeted(workbenchID): Optional(workbenchID)
         }
         let agentName = SessionStartText.agentName(workbenchID.flatMap(snapshot.workbench))
-        return StartStage.of(subject, attempt: attempt, snapshot: snapshot).map {
+        return StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now).map {
             Self(stage: $0, macOnline: MacStatus(heartbeat: snapshot.heartbeat, now: now).isOnline, agentName: agentName)
         }
     }
