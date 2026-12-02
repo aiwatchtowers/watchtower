@@ -225,4 +225,102 @@ final class JiraConnectionDetailTests: XCTestCase {
         await vm.refreshAsync()
         XCTAssertFalse(FileManager.default.fileExists(atPath: cli.log.path))
     }
+
+    /// Review Focus 5: a deep link into Jira while a board's profile is open
+    /// lands on the asked page with the profile closed. The profile opens
+    /// only inside Boards, the features detail only inside Sync.
+    func testDeepLinkClosesDrillIn() async throws {
+        let (appState, _) = LinearConnectionDetailTests.wired()
+        let pool = try pool()
+        try await pool.write { db in
+            try db.execute(sql: "INSERT INTO jira_accounts (id, site_url, status) VALUES (1, 'https://acme.atlassian.net', 'ok')")
+        }
+        let vm = JiraAccountsViewModel(dbPool: pool, daemon: FakeDaemonRestarter()) { nil }
+        appState.jiraAccountsViewModel = vm
+        await vm.refreshAsync()
+        let board = PersonalConnectDriverTests.board(1, 7, selected: true)
+
+        appState.openJiraBoards()
+        appState.jiraDrillIn = .board(board)
+        let drilled = try JiraConnectionDetail().environment(appState).inspect()
+        XCTAssertNoThrow(try drilled.find(JiraBoardProfileView.self))
+        XCTAssertNoThrow(try drilled.find(button: ConnectionPage.boards.title), "the way back names the page")
+        XCTAssertEqual(JiraDetailItem.board(board).page, .boards)
+        XCTAssertEqual(JiraDetailItem.features.page, .sync)
+
+        appState.openJiraBoards()
+        XCTAssertNil(appState.jiraDrillIn)
+        XCTAssertEqual(appState.connectionPage(.jira), .boards)
+        let landed = try JiraConnectionDetail().environment(appState).inspect()
+        XCTAssertThrowsError(try landed.find(JiraBoardProfileView.self))
+        XCTAssertNoThrow(try landed.find(JiraBoardsSettingsView.self))
+
+        // Any asked page closes it; the picker's own switch does too.
+        appState.jiraDrillIn = .board(board)
+        appState.openAccountConnection(source: "jira", windows: []) {}
+        XCTAssertNil(appState.jiraDrillIn)
+        XCTAssertEqual(appState.connectionPage(.jira), .accounts)
+        appState.selectConnectionPage(.sync, of: .jira)
+        appState.jiraDrillIn = .features
+        appState.selectConnectionPage(.people, of: .jira)
+        XCTAssertNil(appState.jiraDrillIn)
+    }
+
+    /// A board profile kept on AppState never outlives its board (codex 3):
+    /// leaving Jira closes it, and on the detail it closes when its site is
+    /// gone or its row is no longer in the database.
+    func testStaleDrillInCloses() async throws {
+        let (appState, _) = LinearConnectionDetailTests.wired()
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        appState.databaseManager = manager
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "INSERT INTO jira_accounts (id, site_url, status) VALUES (1, 'https://acme.atlassian.net', 'ok')")
+            try db.execute(sql: "INSERT INTO jira_boards (account_id, id, name) VALUES (1, 7, 'Board 7')")
+        }
+        let vm = JiraAccountsViewModel(dbPool: manager.dbPool, daemon: FakeDaemonRestarter()) { nil }
+        appState.jiraAccountsViewModel = vm
+        await vm.refreshAsync()
+        let board = PersonalConnectDriverTests.board(1, 7, selected: true)
+
+        appState.openJiraBoards()
+        appState.jiraDrillIn = .board(board)
+        await appState.validateJiraDrillIn()
+        XCTAssertEqual(appState.jiraDrillIn, .board(board), "the board is still there")
+
+        appState.selectedConnection = .slack
+        XCTAssertNil(appState.jiraDrillIn, "leaving Jira closes it")
+
+        appState.openConnections(.jira)
+        appState.jiraDrillIn = .board(board)
+        try await manager.dbPool.write { db in try db.execute(sql: "DELETE FROM jira_boards") }
+        await appState.validateJiraDrillIn()
+        XCTAssertNil(appState.jiraDrillIn, "a purged board's profile is not restored")
+
+        // A purge keeps the account id: its status turns "purged" and its boards go.
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "INSERT INTO jira_boards (account_id, id, name) VALUES (1, 7, 'Board 7')")
+        }
+        appState.jiraDrillIn = .board(board)
+        let keyBefore = appState.jiraDrillInCheckKey
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "UPDATE jira_accounts SET status = 'purged' WHERE id = 1")
+            try db.execute(sql: "DELETE FROM jira_boards")
+        }
+        await vm.refreshAsync()
+        XCTAssertNotEqual(appState.jiraDrillInCheckKey, keyBefore, "a purge re-runs the check")
+        await appState.validateJiraDrillIn()
+        XCTAssertNil(appState.jiraDrillIn, "a purged site's board profile closes")
+
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "UPDATE jira_accounts SET status = 'ok' WHERE id = 1")
+            try db.execute(sql: "INSERT INTO jira_boards (account_id, id, name) VALUES (1, 7, 'Board 7')")
+        }
+        await vm.refreshAsync()
+        appState.jiraDrillIn = .board(board)
+        try await manager.dbPool.write { db in try db.execute(sql: "DELETE FROM jira_accounts") }
+        await vm.refreshAsync()
+        await appState.validateJiraDrillIn()
+        XCTAssertNil(appState.jiraDrillIn, "its site is gone")
+    }
 }
