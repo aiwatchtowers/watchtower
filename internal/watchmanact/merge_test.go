@@ -543,6 +543,9 @@ func TestMerge_InternalFailureParksNeutral(t *testing.T) {
 			RefKind: "target", RefID: 9999, Question: "feature/x", CreatedAt: e.now()}) // no such target
 		return err
 	}))
+	// Carries its approving round (a final item without one is never owed).
+	_, err0 := e.db.Exec(`UPDATE watchman_items SET round_id = ? WHERE id = ?`, e.round, id)
+	e.must(err0)
 	_, err := e.db.Exec(`DELETE FROM watchman_items WHERE id = ?`, e.itemID)
 	e.must(err)
 	for i := 0; i < MaxAttempts; i++ {
@@ -1405,6 +1408,8 @@ func TestMerge_TargetItemOpensPR(t *testing.T) {
 			RefKind: "target", RefID: e.target, ApprovedHead: "h1", CreatedAt: e.now()})
 		return err
 	}))
+	_, err = e.db.Exec(`UPDATE watchman_items SET round_id = ? WHERE id = ?`, e.round, id) // its approving round
+	e.must(err)
 	e.gh.pr = nil
 	e.advance(mergeGrace)
 	e.run()

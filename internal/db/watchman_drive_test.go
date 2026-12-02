@@ -207,3 +207,54 @@ func TestWatchmanArmedTargets_OutermostOnly(t *testing.T) {
 		assert.Equal(t, root, got[0].TargetID)
 	}
 }
+
+// The approving round is written with the item (insert or requeue), never
+// over a kept item.
+func TestQueueWatchmanFinalMerge_RoundOnlyOnInsertOrRequeue(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	d, wb, root, _ := driveFixture(t)
+	round := func() int64 {
+		var r sql.NullInt64
+		require.NoError(t, d.QueryRow(`SELECT round_id FROM watchman_items WHERE ref_kind = 'target' AND ref_id = ? AND kind = 'merge'`, root).Scan(&r))
+		return r.Int64
+	}
+	it := WatchmanItem{WorkbenchID: wb, TargetID: root, Question: "feature/x", ApprovedHead: "h1", RoundID: 5}
+	_, res, err := d.QueueWatchmanFinalMerge(ctx, it, now, nil)
+	require.NoError(t, err)
+	require.Equal(t, WatchmanFinalQueued, res)
+	assert.Equal(t, int64(5), round())
+	it.RoundID, it.ApprovedHead = 9, "h2"
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now, func(WatchmanItem) bool { return true })
+	require.NoError(t, err)
+	require.Equal(t, WatchmanFinalKept, res, "an open item is kept")
+	assert.Equal(t, int64(5), round())
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded' WHERE ref_kind = 'target' AND ref_id = ?`, root)
+	require.NoError(t, err)
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now, func(WatchmanItem) bool { return true })
+	require.NoError(t, err)
+	require.Equal(t, WatchmanFinalQueued, res)
+	assert.Equal(t, int64(9), round())
+}
+
+func TestWatchmanUnsettledMergeCalls(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	add := func(ref int64, question, outcome, errText string) int64 {
+		id, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, Kind: "merge", RefKind: "round", RefID: ref, Question: question})
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, error = ? WHERE id = ?`, outcome, errText, id)
+		require.NoError(t, err)
+		return id
+	}
+	mine := add(1, "feature/x", "", "")
+	marked := add(2, "feature/x", "parked", WatchmanMergeCallPrefix+"#7 at 2026-12-01T10:00:00Z")
+	add(3, "feature/x", "merged", WatchmanMergeCallPrefix+"#6 at 2026-12-01T09:00:00Z") // settled
+	add(4, "task/y", "parked", WatchmanMergeCallPrefix+"#8 at 2026-12-01T10:00:00Z")    // another branch
+	add(5, "feature/x", "parked", "")                                                   // no call
+	got, err := d.WatchmanUnsettledMergeCalls(ctx, mine)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, marked, got[0].ID)
+}

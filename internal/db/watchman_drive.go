@@ -230,12 +230,11 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'queued', outcome = '', attempts = 0,
 				lease_until = NULL, not_before = NULL, question = ?, approved_head = ?, choice = '', rationale = '',
 				park_reason = '', delivery = '', error = '', fix_reason = '', fix_head = '', fix_requested_at = NULL,
-				decided_at = NULL, owner_done_at = NULL, created_at = ?
-			WHERE id = ? AND state = 'done'`, string(q), it.ApprovedHead, wmTime(now), id); err != nil {
+				decided_at = NULL, owner_done_at = NULL, created_at = ?, round_id = ?
+			WHERE id = ? AND state = 'done'`, string(q), it.ApprovedHead, wmTime(now), wmNullID(it.RoundID), id); err != nil {
 			return 0, WatchmanFinalKept, fmt.Errorf("requeueing the final merge item %d: %w", id, err)
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
+	} else if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
 		return 0, WatchmanFinalKept, fmt.Errorf("recording the approving round of final merge item %d: %w", id, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -270,7 +269,7 @@ func SettleWatchmanMergedTx(ctx context.Context, tx *sql.Tx, id int64, choice, r
 // transaction). inserted is false when it was already there or the target
 // was taken back.
 func (db *DB) InsertWatchmanTargetFinished(ctx context.Context, workbenchID, targetID int64, choice string, now time.Time) (bool, error) {
-	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, targetID, "answered", choice, "", now)
+	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, "target", targetID, "answered", choice, "", now)
 }
 
 // ParkWatchmanDriveCard parks the drive of targetID for the owner, once per
@@ -278,10 +277,54 @@ func (db *DB) InsertWatchmanTargetFinished(ctx context.Context, workbenchID, tar
 // reason, written only while the target is armed. inserted is false when the
 // card was already there or the target was taken back.
 func (db *DB) ParkWatchmanDriveCard(ctx context.Context, workbenchID, targetID int64, reason string, now time.Time) (bool, error) {
-	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, -targetID, "parked", "", reason, now)
+	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, "target", -targetID, "parked", "", reason, now)
 }
 
-func (db *DB) insertWatchmanDriveEntry(ctx context.Context, workbenchID, targetID, refID int64, outcome, choice, park string, now time.Time) (bool, error) {
+// ParkWatchmanRoundWaitCard tells the owner, once per review round, that the
+// drive of targetID waits for his review of round: a drive item ref
+// ('round', -round), done parked with reason, written only while the target
+// is armed.
+func (db *DB) ParkWatchmanRoundWaitCard(ctx context.Context, workbenchID, targetID, round int64, reason string, now time.Time) (bool, error) {
+	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, "round", -round, "parked", "", reason, now)
+}
+
+// WatchmanUnsettledMergeCalls are the merge items other than itemID on its
+// branch (question) in its workbench folder that carry a merge-call mark and
+// did not finish merged, oldest first: a merge was called on that branch's
+// PR and its fate is not recorded, so no second merge may be called.
+func (db *DB) WatchmanUnsettledMergeCalls(ctx context.Context, itemID int64) ([]WatchmanItem, error) {
+	var wb int64
+	if err := db.QueryRowContext(ctx, `SELECT workbench_id FROM watchman_items WHERE id = ?`, itemID).Scan(&wb); err != nil {
+		return nil, fmt.Errorf("reading merge item %d: %w", itemID, err)
+	}
+	home, err := db.homeFolderOrZero(ctx, wb)
+	if err != nil {
+		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", wb, err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT `+watchmanItemCols+` FROM watchman_items wi
+		WHERE wi.kind = 'merge' AND wi.workbench_id = :wb AND wi.id != :item
+		  AND wi.question = (SELECT question FROM watchman_items WHERE id = :item)
+		  AND `+watchmanMergeFolderSQL+` = (SELECT `+watchmanMergeFolderSQL+` FROM watchman_items wi WHERE wi.id = :item)
+		  AND substr(wi.error, 1, length(:mark)) = :mark AND wi.outcome != 'merged'
+		ORDER BY wi.id`,
+		sql.Named("home", home), sql.Named("wb", wb), sql.Named("item", itemID), sql.Named("mark", WatchmanMergeCallPrefix))
+	if err != nil {
+		return nil, fmt.Errorf("reading the merge calls beside merge item %d: %w", itemID, err)
+	}
+	defer rows.Close()
+	var out []WatchmanItem
+	for rows.Next() {
+		it, err := scanWatchmanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *it)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) insertWatchmanDriveEntry(ctx context.Context, workbenchID, targetID int64, refKind string, refID int64, outcome, choice, park string,
+	now time.Time) (bool, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("writing the drive entry of target %d: %w", targetID, err)
@@ -293,9 +336,9 @@ func (db *DB) insertWatchmanDriveEntry(ctx context.Context, workbenchID, targetI
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome,
 			choice, park_reason, created_at, decided_at)
-		VALUES (?, ?, 'drive', 'target', ?, 'done', ?, ?, ?, ?, ?)
+		VALUES (?, ?, 'drive', ?, ?, 'done', ?, ?, ?, ?, ?)
 		ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
-		workbenchID, targetID, refID, outcome, choice, park, wmTime(now), wmTime(now))
+		workbenchID, targetID, refKind, refID, outcome, choice, park, wmTime(now), wmTime(now))
 	if err != nil {
 		return false, fmt.Errorf("writing the drive entry of target %d: %w", targetID, err)
 	}

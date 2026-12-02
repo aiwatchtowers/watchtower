@@ -241,6 +241,17 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
 			return
 		}
+		// A merge already called on the umbrella's PR by another of its items
+		// and not settled: never a second call; that PR is reconciled first.
+		calls, err := t.d.DB.WatchmanUnsettledMergeCalls(ctx, j.it.ID)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if len(calls) > 0 {
+			j.reconcileOtherCall(ctx, p, calls[0])
+			return
+		}
 	case caseNoUmbrella:
 	}
 	j.mergePR(ctx, p)
@@ -279,9 +290,10 @@ func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, err
 
 // mergeOwed reports whether the item is still Watchman's to merge: its
 // session or target is armed and the round it rests on — a round's item its
-// own, an umbrella's final item the approving round it carries — is still
-// that session's newest round in any state, sent and approved (a newer
-// round, even one the owner opened and has not sent, supersedes it).
+// own, an umbrella's final item the approving round it carries (none: not
+// owed) — is still that session's newest round in any state, sent and
+// approved (a newer round, even one the owner opened and has not sent,
+// supersedes it).
 func (j *job) mergeOwed() (bool, error) {
 	armed, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
 	if err != nil || !armed {
@@ -290,14 +302,16 @@ func (j *job) mergeOwed() (bool, error) {
 	switch {
 	case j.it.RefKind == "round":
 		return j.t.roundStillApproved(j.it.WorkbenchID, j.it.SessionID, j.it.RefID)
-	case j.it.RoundID != 0:
-		r, err := j.t.d.DB.ReviewRoundByID(j.it.RoundID)
-		if err != nil || r == nil || !r.SessionID.Valid {
-			return false, err
-		}
-		return j.t.roundStillApproved(j.it.WorkbenchID, r.SessionID.Int64, r.ID)
+	case j.it.RoundID == 0:
+		// An umbrella's final item with no approving round: fail closed
+		// (superseded); the drive step queues it again on a fresh Approve.
+		return false, nil
 	}
-	return true, nil
+	r, err := j.t.d.DB.ReviewRoundByID(j.it.RoundID)
+	if err != nil || r == nil || !r.SessionID.Valid {
+		return false, err
+	}
+	return j.t.roundStillApproved(j.it.WorkbenchID, r.SessionID.Int64, r.ID)
 }
 
 // roundStillApproved reports whether round is still session's newest round
@@ -758,6 +772,53 @@ func (j *job) reconcileCalled(ctx context.Context, p mergePlace, n int) {
 		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
 	default:
 		called, ok := mergeMarkTime(j.it.Error)
+		if !ok || j.now().Sub(called) >= mergeWaitMax {
+			j.park(ctx, reasonMergeStuck)
+			return
+		}
+		j.deferFor(ciDefer)
+	}
+}
+
+// reconcileOtherCall settles the umbrella's merge call made by another item
+// (other, its mark naming the PR) before this item may call one: other still
+// open → it reconciles itself, this one waits; PR MERGED → other settled
+// merged (Watchman's merge when it landed other's approved head) and this
+// item goes on next pass; CLOSED → parked; still OPEN → waits up to
+// mergeWaitMax after that call, then parks.
+func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.WatchmanItem) {
+	if other.State != "done" {
+		j.deferFor(ciDefer)
+		return
+	}
+	n, ok := mergeMarkPR(other.Error)
+	if !ok {
+		j.park(ctx, reasonMergeStuck)
+		return
+	}
+	pr, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
+	if err != nil {
+		j.fail(ctx, ghErr(err))
+		return
+	}
+	switch pr.State {
+	case "MERGED":
+		rationale := mergedBySomeoneElse
+		if pr.HeadOID == other.ApprovedHead {
+			rationale = mergeCommit(ctx, j.t.d.Run, p.dir, n)
+		}
+		if err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+			_, err := db.SettleWatchmanMergedTx(ctx, tx, other.ID, fmt.Sprintf("PR #%d into %s", n, pr.BaseRef), rationale, j.now())
+			return err
+		}); err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		j.deferFor(ciDefer)
+	case "CLOSED":
+		j.park(ctx, reasonPRClosed)
+	default:
+		called, ok := mergeMarkTime(other.Error)
 		if !ok || j.now().Sub(called) >= mergeWaitMax {
 			j.park(ctx, reasonMergeStuck)
 			return
