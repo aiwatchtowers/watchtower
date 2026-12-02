@@ -10,22 +10,23 @@ A release ships two things: the public Mac app (GitHub release, which also bumps
 
 1. Work on an up-to-date `main`: `git fetch origin --tags && git switch main && git pull --ff-only`. `HEAD` must equal `origin/main`.
 2. `main`'s latest CI run must be green (`gh run list --branch main --workflow ci.yml --limit 1`); a red `main` is fixed first, never tagged. Step 4 reads the same run in detail.
-3. Fetch the PRs merged since the previous tag **once** — Steps 2 and 9 read this file instead of calling `gh` per PR (a per-PR loop exhausts the GitHub API limit):
+3. Fetch the PRs merged since the previous tag **once** — Steps 2 and 6 read this file instead of calling `gh` per PR (a per-PR loop exhausts the GitHub API limit):
    ```bash
    prev=$(git tag -l 'v*' --sort=-v:refname | head -1)
-   rel=$(mktemp -d)   # keep this path for the whole release
+   rm -rf build-release && mkdir build-release   # gitignored; shell variables do not survive between commands, so later steps read these files
+   echo "$prev" > build-release/prev && git rev-parse origin/main > build-release/base
    gh pr list --state merged --base main --limit 300 \
-       --search "merged:>=$(git log -1 --format=%cI "$prev")" \
-       --json number,title,body,files > "$rel/prs.json"
-   jq length "$rel/prs.json"
+       --search "merged:>=$(git log -1 --format=%cI "$(cat build-release/prev)")" \
+       --json number,title,body,files > build-release/prs.json
+   jq length build-release/prs.json
    ```
    A count of 300 means the limit cut the list: raise `--limit` and fetch again.
 
 ## Step 1: Determine Version
 
 1. Get the current version from `cmd/version.go` (the `Version` variable)
-2. The previous tag is `$prev` from Step 0.
-3. Get commits since it (or the last 20 if there are no tags): `git log "$prev"..HEAD --oneline` (if no tags, use `git log --oneline -20`)
+2. The previous tag is in `build-release/prev` (Step 0).
+3. Get commits since it (or the last 20 if there are no tags): `git log "$(cat build-release/prev)"..HEAD --oneline` (if no tags, use `git log --oneline -20`)
 4. Based on the changes, suggest a version following semver:
    - PATCH (0.2.x): bug fixes, minor tweaks
    - MINOR (0.x.0): new features, new commands
@@ -40,7 +41,7 @@ List the PRs that changed user-facing code but not the guide:
 jq -r '.[]
   | select(any((.files // [])[].path; test("^(WatchtowerDesktop/Sources/Views/|cmd/|.*[Ss]ettings)")))
   | select(all((.files // [])[].path; startswith("docs/guide/") | not))
-  | "#\(.number) \(.title)"' "$rel/prs.json"
+  | "#\(.number) \(.title)"' build-release/prs.json
 ```
 
 Show the list to the user with a one-line "does the guide need an update?" for each PR (what changed on screen, which page would cover it). For the ones the user marks, propose guide edits following `docs/guide/WRITING.md` and apply them in a separate commit before the version bump. This step never blocks the release: if the user says skip, or the list is empty, continue.
@@ -49,14 +50,22 @@ Then stamp the new Learn cards (Home's Learn zone, `docs/guide/WRITING.md` "Lear
 
 ```bash
 grep -rl --exclude=WRITING.md '^since: next$' docs/guide | xargs -r sed -i '' 's/^since: next$/since: <version>/'
-git diff --unified=0 "$prev" -- docs/guide/features | grep -E '^\+##' || true
+git diff --unified=0 "$(cat build-release/prev)" -- docs/guide/features | grep -E '^\+##' || true
 ```
 
 The stamp always runs and goes into the guide commit. For each new `##` heading the second command prints, check that a `<!-- learn` card or `<!-- learn: none -->` sits under it; list the ones without as a **warning** in the release report (this never blocks the release).
 
 Then run `go test ./docs/guide/ ./internal/learn/ ./internal/kb/ ./internal/chat/` (guide links, catalogue, page size, the guide knowledge source, the prompt golden). If the guide's catalogue changed (a page added, renamed or re-titled), regenerate the chat prompt golden with `go test ./internal/chat -run TestBuildSystemPrompt_Golden -update` and commit it with the guide edits. Any other failure halts the release.
 
-Then check the IT page's key list: if `docs/mdm/keys.json` changed since the previous tag (`git diff --quiet "$prev" -- docs/mdm/keys.json || echo changed`), tell the user the website needs a rebuild — in the website repository, `python3 scripts/sync-mdm.py v<version>` after the tag is pushed (or `main`), then `python3 scripts/build-guide.py`, a PR, and a deploy — so https://aiwatchtowers.com/guide/mdm/ lists the same keys as the release. This never blocks the release.
+The Swift tests that read the guide run too — `main`'s CI has not seen the guide edits or the Learn stamps, and Step 4's fast path does not rerun them:
+
+```bash
+make test-swift FILTER="$(grep -rl 'docs/guide' WatchtowerDesktop/Tests --include='*Tests.swift' | xargs -n1 basename | sed 's/\.swift$//' | paste -sd'|' -)"
+```
+
+A failure halts the release.
+
+Then check the IT page's key list: if `docs/mdm/keys.json` changed since the previous tag (`git diff --quiet "$(cat build-release/prev)" -- docs/mdm/keys.json || echo changed`), tell the user the website needs a rebuild — in the website repository, `python3 scripts/sync-mdm.py v<version>` after the tag is pushed (or `main`), then `python3 scripts/build-guide.py`, a PR, and a deploy — so https://aiwatchtowers.com/guide/mdm/ lists the same keys as the release. This never blocks the release.
 
 ## Step 3: Version bump commit (local)
 
@@ -72,15 +81,16 @@ The commit comes before the build because the build stamps `HEAD`'s hash into th
 
 The tests `make release-check` runs (Go, Swift, Kit, chat text, interface, scripts) are the ones `main`'s CI has already run on the commit the release commits sit on. They are not rerun locally when all of these hold — the **fast path**:
 
-1. The release commits sit directly on `origin/main`: `git merge-base --is-ancestor origin/main HEAD` holds and `git log --oneline origin/main..HEAD` lists only the guide commit (if any) and the bump.
+1. The release commits sit directly on the base recorded in Step 0: `git log --oneline "$(cat build-release/base)"..HEAD` lists only the guide commit (if any) and the bump.
 2. The release commits touch only the version, the guide and the chat prompt golden:
    ```bash
-   git diff --name-only origin/main HEAD | grep -vE '^(cmd/version\.go|docs/guide/|internal/chat/testdata/)' || echo "scope ok"
+   git diff --no-renames --name-only "$(cat build-release/base)" HEAD | grep -vE '^(cmd/version\.go|docs/guide/|internal/chat/testdata/)' || echo "scope ok"
    ```
-   Any other file listed → full path.
-3. The CI run of the push of `origin/main`'s exact commit is complete and every job succeeded:
+   Any other file listed → full path. `--no-renames` lists both sides of a rename, so code moved under `docs/guide/` still counts.
+3. The working tree is clean (`git status --porcelain` prints nothing): `make app` builds the tree, not the commits, so an uncommitted or untracked file would ship untested.
+4. The CI run of the push of `origin/main`'s exact commit is complete and every job succeeded:
    ```bash
-   sha=$(git rev-parse origin/main)
+   sha=$(cat build-release/base)
    id=$(gh run list --workflow ci.yml --branch main --event push --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId')
    gh run view "$id" --json status,conclusion --jq '"\(.status) \(.conclusion)"'
    gh run view "$id" --json jobs --jq '.jobs[] | select(.conclusion != "success") | "\(.name): \(.conclusion)"'
@@ -151,7 +161,7 @@ Issue fixes reference their issue with `Refs #N` (not `Closes`), so the issue st
 
 1. List the PRs in this release that name an issue:
    ```bash
-   jq -r '.[] | select((.body // "") | test("(?i)(refs|closes|fixes) #[0-9]+")) | "\(.number) \(.title)"' "$rel/prs.json"
+   jq -r '.[] | select((.body // "") | test("(?i)(refs|closes|fixes) #[0-9]+")) | "\(.number) \(.title)"' build-release/prs.json
    ```
    Pull the `#N` numbers out of each body. Keep only issues that are still open, and skip PR numbers.
 2. For each issue, read its thread (`gh issue view N --comments`) — the triage comment says what was accepted — and every PR in this release that names it. Decide:
@@ -165,7 +175,7 @@ Show the release notes and all reply drafts (with the close / keep-open decision
 
 ## Step 7: Wait for the builds
 
-**Mac (`make app`).** If it fails, show the error and stop. Then verify the build artifacts exist:
+**Mac (`make app`).** Exit 3 is not a failure: Watchtower was running from `build/`, so the finished build stayed in `build.next/` — ask the user to quit the app, run `make app-swap`, then go on. Any other failure: show the error and stop. Then verify the build artifacts exist:
 - `build/Watchtower-arm64.dmg` (install — new users, stable URL)
 - `build/Watchtower-<version>-arm64.zip` (auto-update)
 - `build/checksums.txt` (SHA-256 verification)
@@ -196,7 +206,9 @@ On success, tell the user the uploaded version and build number; the build appea
 
 ## Step 8: Push & Create Release
 
-Only after the Mac artifacts exist and the user confirmed the release notes:
+Only after the Mac artifacts exist and the user confirmed the release notes.
+
+First check `main` has not moved since Step 0: `git fetch origin && test "$(git rev-parse origin/main)" = "$(cat build-release/base)"`. If it moved, stop: the build stamps the release commit's hash and the gate checked the old base, so a rebase means Step 4 onwards again on the new base (tell the user what landed meanwhile). Never force-push `main`.
 
 1. Push the commits and the tag:
    ```bash
