@@ -221,9 +221,11 @@ type Options struct {
 	reportFetch  sources.ReportFetch // nil = the in-process report
 	gitFetch     sources.GitFetch    // nil = the in-process git status
 	laneBackstop time.Duration       // 0 = laneBackstop
-	runnerGap    time.Duration       // 0 = the runners' standard 5 s
-	liveEvery    time.Duration       // 0 = livenessEvery
-	away         platform.Away       // nil = platform.NewAway(), the console's state
+	// running is the process's running actions (nil = a new set).
+	running   *handlers.Running
+	runnerGap time.Duration // 0 = the runners' standard 5 s
+	liveEvery time.Duration // 0 = livenessEvery
+	away      platform.Away // nil = platform.NewAway(), the console's state
 	// payTimer is the PayingWatch's poll timer (nil = a real one).
 	payTimer func(time.Duration) (<-chan time.Time, func())
 	// soonTimer is the link check's short retry after a link change (nil =
@@ -373,7 +375,10 @@ func Run(ctx context.Context, o Options) error {
 	if err := checkDir(o.Dir); err != nil {
 		return err
 	}
-	s := &supervisor{o: o, run: newRunID(), wake: make(chan struct{}, 1), running: handlers.NewRunning(), pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{}}
+	s := &supervisor{o: o, run: newRunID(), wake: make(chan struct{}, 1), running: o.running, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{}}
+	if s.running == nil {
+		s.running = handlers.NewRunning()
+	}
 	for {
 		if o.Desktop != nil && !s.awaitDesktop(ctx) {
 			// Never two hubs: no lock was taken and no sidecar opened.

@@ -1080,16 +1080,21 @@ report milestones of `session_timeline` — still follow the state change's `sig
   `running_actions` (00020: identity columns under the phone's link, never params). `Request.LinkedAt` carries the
   link: `LateEcho` refuses (`ErrNotDecided`) an action of an earlier link, so after a re-link old work never settles
   the new link's action of the same record name.
-- **Hub restarts.** `handlers.Running` (one per supervisor, so per process) holds the work still alive and the
-  outcomes that ended while no hub was attached. The runtime attaches the hub with `StartRunning` once its write gate
-  is set (`applyGate`), and detaches it with `StopRunning` in `wiring.close`, after its passes stopped and before its
-  processor goes, waiting for a late echo already being written. At `StartRunning` every kept row is settled: work
-  alive in this process goes on and echoes through the new hub when it ends, an outcome that ended while detached is
-  echoed as it was, and anything else — work of a process that stopped — is echoed `outcome_unknown` ("Your tower
-  restarted while applying this — check it there", params `{}`: the Kit decodes params as an object). A row whose
-  ledger never committed `held` (the hub stopped between the deadline and the apply's commit: the next pass answers
-  the begun action `outcome_unknown` itself) gets `ErrNotDecided` and is dropped silently. A late echo that fails
-  otherwise keeps its row and waits for the next `StartRunning`.
+- **Hub restarts.** `handlers.Running` (one per supervisor, so per process) holds the actions not yet decided in
+  this process (`live`: from the deadline until the late echo was written or kept) and the outcomes that ended while
+  no hub was attached (`done`); an action moves between them under one lock, so a new hub never takes live work for a
+  dead process's. The runtime attaches the hub with `StartRunning` once its write gate is set (`applyGate`), before
+  its passes run, and settles every kept row there, synchronously: live work goes on and echoes through the new hub
+  when it ends, an outcome that ended while detached is echoed as it was, and anything else — work of a process that
+  stopped — is echoed `outcome_unknown` ("Your tower restarted while applying this — check it there", params `{}`:
+  the Kit decodes params as an object). The rows are read before the kept outcomes are taken, so a failed read
+  loses none. `StopRunning`, in `wiring.close` after the passes stopped and before the processor goes, detaches the
+  writer and waits at most 2 s (`stopRunningWait`) for a late echo being written (up to `LateEchoWriteTimeout`;
+  `stopHub` holds no `hubMu` there, but the supervisor's loop waits for the stop); a write still under way stays
+  live, so the next hub leaves it alone, and if it fails it is tried again through the hub attached since. A row
+  whose ledger never committed `held` (the hub stopped between the deadline and the apply's commit: the next pass
+  answers the begun action `outcome_unknown` itself) gets `ErrNotDecided` and is dropped silently. A late echo that
+  fails otherwise keeps its row and waits for the next `StartRunning`.
 - **Who wins.** One echo replaces a `held` ledger entry (`decideLate` under `Processor.mu`, one processor attached at a
   time): the work's own echo or a later process's `outcome_unknown`, whichever comes first; the other gets
   `ErrNotDecided`. A deadline answered without a late-echo writer, or whose row cannot be stored, stays

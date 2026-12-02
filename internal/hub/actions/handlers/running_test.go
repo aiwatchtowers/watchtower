@@ -178,6 +178,79 @@ func TestAnInProcessRestartHandsARunningStartOver(t *testing.T) {
 	}
 }
 
+// A hub stopped and started again right when the work ended, before its
+// late echo was written: the new hub's start must not take the action for a
+// dead process's (outcome_unknown) — the work's own outcome is echoed.
+func TestARestartRightAsTheWorkEndsKeepsItsOutcome(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := startEnv(t)
+		le.timeout = 50 * time.Millisecond
+		le.running = NewRunning()
+		h := le.register()
+		target := le.target(le.wb, 0, "Ship it")
+		release := le.lp.blockStarts()
+		req := le.start(&target, startParams(le.wb, "new", false, nil))
+		wantOutcome(t, h.sessionStartStop(context.Background(), req), wire.StatusHeld, "")
+		le.running.afterWork = func() {
+			h.StopRunning()
+			le.register()
+		}
+
+		close(release)
+		le.running.Wait()
+
+		got := le.echoes.of(req)
+		if len(got) != 1 || got[0].Status != wire.StatusApplied {
+			t.Fatalf("late echoes = %+v", got)
+		}
+		if n := le.runningRows(); n != 0 {
+			t.Fatalf("running rows = %d", n)
+		}
+	})
+}
+
+// A start that cannot read the kept rows keeps the outcomes that ended
+// while no hub was attached, for the next start.
+func TestAFailedRowReadKeepsTheEndedOutcomes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := startEnv(t)
+		le.timeout = 50 * time.Millisecond
+		le.running = NewRunning()
+		h := le.register()
+		target := le.target(le.wb, 0, "Ship it")
+		release := le.lp.blockStarts()
+		req := le.start(&target, startParams(le.wb, "new", false, nil))
+		wantOutcome(t, h.sessionStartStop(context.Background(), req), wire.StatusHeld, "")
+		h.StopRunning()
+		close(release)
+		le.running.Wait() // ended while detached: kept in memory
+
+		// The sidecar's table goes for a moment: the rows cannot be read.
+		if err := le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`ALTER TABLE running_actions RENAME TO running_actions_away`)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		le.register()
+		if got := le.echoes.of(req); len(got) != 0 {
+			t.Fatalf("echoed without its row: %+v", got)
+		}
+		if err := le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`ALTER TABLE running_actions_away RENAME TO running_actions`)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		le.register()
+
+		got := le.echoes.of(req)
+		if len(got) != 1 || got[0].Status != wire.StatusApplied {
+			t.Fatalf("late echoes = %+v", got)
+		}
+	})
+}
+
 // Nothing is echoed before the runtime attaches the hub (after its write
 // gate): a registered hub leaves a kept row alone until StartRunning.
 func TestRunningActionsWaitForStartRunning(t *testing.T) {
