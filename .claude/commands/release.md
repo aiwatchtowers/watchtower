@@ -17,10 +17,11 @@ A release ships two things: the public Mac app (GitHub release, which also bumps
    echo "$prev" > build-release/prev && git rev-parse origin/main > build-release/base
    gh pr list --state merged --base main --limit 300 \
        --search "merged:>=$(git log -1 --format=%cI "$(cat build-release/prev)")" \
-       --json number,title,body,files > build-release/prs.json
-   jq length build-release/prs.json
+       --json number,title,body,files > build-release/prs.json \
+     && jq -e 'type == "array"' build-release/prs.json > /dev/null \
+     && jq length build-release/prs.json || echo "PR LIST FAILED"
    ```
-   A count of 300 means the limit cut the list: raise `--limit` and fetch again.
+   `PR LIST FAILED` (a `gh` error, the API limit) halts the release until the list is fetched: an empty list would silently skip Steps 2 and 6. A count of 300 means the limit cut the list: raise `--limit` and fetch again.
 
 ## Step 1: Determine Version
 
@@ -55,7 +56,7 @@ git diff --unified=0 "$(cat build-release/prev)" -- docs/guide/features | grep -
 
 The stamp always runs and goes into the guide commit. For each new `##` heading the second command prints, check that a `<!-- learn` card or `<!-- learn: none -->` sits under it; list the ones without as a **warning** in the release report (this never blocks the release).
 
-Then run `go test ./docs/guide/ ./internal/learn/ ./internal/kb/ ./internal/chat/` (guide links, catalogue, page size, the guide knowledge source, the prompt golden). If the guide's catalogue changed (a page added, renamed or re-titled), regenerate the chat prompt golden with `go test ./internal/chat -run TestBuildSystemPrompt_Golden -update` and commit it with the guide edits. Any other failure halts the release.
+Then run `go test ./docs/guide/ ./internal/learn/ ./internal/kb/ ./internal/chat/ ./internal/connectplay/` (guide links, catalogue, page size, the guide knowledge source, the prompt golden, the connect playbooks — CI's Guide Check set). If the guide's catalogue changed (a page added, renamed or re-titled), regenerate the chat prompt golden with `go test ./internal/chat -run TestBuildSystemPrompt_Golden -update` and commit it with the guide edits. Any other failure halts the release.
 
 The Swift tests that read the guide run too — `main`'s CI has not seen the guide edits or the Learn stamps, and Step 4's fast path does not rerun them:
 
@@ -82,9 +83,9 @@ The commit comes before the build because the build stamps `HEAD`'s hash into th
 The tests `make release-check` runs (Go, Swift, Kit, chat text, interface, scripts) are the ones `main`'s CI has already run on the commit the release commits sit on. They are not rerun locally when all of these hold — the **fast path**:
 
 1. The release commits sit directly on the base recorded in Step 0: `git log --oneline "$(cat build-release/base)"..HEAD` lists only the guide commit (if any) and the bump.
-2. The release commits touch only the version, the guide and the chat prompt golden:
+2. The release commits touch only the version, the guide and the chat prompt golden (every test that reads the guide ran in Step 2):
    ```bash
-   git diff --no-renames --name-only "$(cat build-release/base)" HEAD | grep -vE '^(cmd/version\.go|docs/guide/|internal/chat/testdata/)' || echo "scope ok"
+   git diff --no-renames --name-only "$(cat build-release/base)" HEAD | grep -vE '^(cmd/version\.go|docs/guide/.*|internal/chat/testdata/system_prompt_main\.golden)$' || echo "scope ok"
    ```
    Any other file listed → full path. `--no-renames` lists both sides of a rename, so code moved under `docs/guide/` still counts.
 3. The working tree is clean (`git status --porcelain` prints nothing): `make app` builds the tree, not the commits, so an uncommitted or untracked file would ship untested.
@@ -97,10 +98,13 @@ The tests `make release-check` runs (Go, Swift, Kit, chat text, interface, scrip
    ```
    The run must be `completed success`. The jobs list may hold only `skipped` lines for `Go Test (race …)`, `Code Index (full grammars)` and `Prune SPM build cache` (they run nightly or only on their own changes); any other line — a skipped `Swift Test`, `Mobile App` or `Swift UI Tests` included — or no run for this commit → full path. A run still in progress: wait for it (`gh run watch "$id" --exit-status` in the background), not the full path.
 
-On the fast path run only what CI does not:
+On the fast path run only what CI does not — periphery, and the Go tests that build only on macOS (CI's Go jobs run on Linux, so they never ran there):
 
 ```bash
 make periphery-check
+go test $( { find . -path ./WatchtowerDesktop -prune -o -name '*_darwin_test.go' -print; \
+  grep -rl --include='*_test.go' '^//go:build.*[^!]darwin' cmd internal; } \
+  | xargs -n1 dirname | sed 's#^\./##; s#^#./#' | sort -u)
 ```
 
 (The guide tests already ran in Step 2.) Otherwise — the **full path** — run the whole gate:
@@ -117,7 +121,7 @@ The tag push also starts `release.yml`, which runs the Go suite with `-race` and
 
 First check the build profile: a public release must not set `WATCHTOWER_JIRA_CLIENT_ID/SECRET` (our shared Atlassian app is retired, company setup D4, D15 amended, ask #1600). `scripts/build-app.sh` refuses such a release (`shared-jira-check`); remove the two values from `.env` (keep them only for `--dev` builds).
 
-Check the TestFlight prerequisites (Step 7's list) now, so a missing one is reported before anything runs.
+Check the TestFlight prerequisites (Step 7's list) now, so a missing one is reported before anything runs, and that the tree is still clean (`git status --porcelain` prints nothing) — `make app` builds the tree, not the commits.
 
 Then start both builds at once, each with `run_in_background` (each ends with a completion notification — never poll its output):
 
@@ -125,12 +129,12 @@ Then start both builds at once, each with `run_in_background` (each ends with a 
 make app VERSION=<version>
 ```
 ```bash
-make testflight VERSION=<version> MOBILE_OUT=build-mobile
+make testflight VERSION=<version> MOBILE_OUT=build-mobile TESTFLIGHT_ARCHIVE_ONLY=1
 ```
 
 `make app` goes through the Makefile so `.env` is loaded and the OAuth credentials are injected via ldflags. `MOBILE_OUT=build-mobile` keeps the iPhone archive out of `build/`: `make app` swaps `build.next/` into `build/` at its end and would move an archive there away mid-upload. The two builds use different toolchains and directories, and most of the Mac build's tail is waiting for Apple's notary service.
 
-A TestFlight upload under a version that is then not released does no harm: a new build reaches testers only once it is added to the external group by hand. If a prerequisite is missing, start only `make app` and handle TestFlight as Step 7 says.
+`TESTFLIGHT_ARCHIVE_ONLY=1` stops after the archive: nothing reaches App Store Connect before the user has approved the release; Step 8 uploads it. If a prerequisite is missing, start only `make app` and handle TestFlight as Step 7 says.
 
 ## Step 6: Release notes and issue replies (while the builds run)
 
@@ -180,7 +184,7 @@ Show the release notes and all reply drafts (with the close / keep-open decision
 - `build/Watchtower-<version>-arm64.zip` (auto-update)
 - `build/checksums.txt` (SHA-256 verification)
 
-**iPhone (`make testflight`).** It first runs `cloudkit-check` (CloudKit Production must carry every record type and field Development has — a TestFlight phone talks to Production — and the owner must have recorded the query subscription types as deployed, which cktool cannot read: `make cloudkit-subscriptions-deployed` after deploying them, #1749), then archives a Release build, stamps `MARKETING_VERSION=<version>` and a fresh build number (Unix time), and uploads it to App Store Connect.
+**iPhone (`make testflight`).** It first runs `cloudkit-check` (CloudKit Production must carry every record type and field Development has — a TestFlight phone talks to Production — and the owner must have recorded the query subscription types as deployed, which cktool cannot read: `make cloudkit-subscriptions-deployed` after deploying them, #1749), then archives a Release build into `build-mobile/` and stamps `MARKETING_VERSION=<version>` and a fresh build number (Unix time). The upload to App Store Connect waits for Step 8.
 
 Prerequisites on this machine (all live outside the repo — never commit them):
 - `WatchtowerMobile/Signing.xcconfig` with a real `DEVELOPMENT_TEAM`
@@ -200,19 +204,17 @@ Prerequisites on this machine (all live outside the repo — never commit them):
 
 **A TestFlight build is never the App Store build.** It carries the staging relay origin, so never promote it to App Store review: a submission for review gets its own, dark `make mobile-archive` build.
 
-If a prerequisite is missing, or `cloudkit-check` reports a schema gap (deploy it to Production by hand in the CloudKit Console) or a missing subscription-types stamp (only the user can confirm the deploy; never write the stamp yourself), tell the user exactly what is missing and go on with the Mac release — a TestFlight failure never holds or undoes it; rerun `make testflight VERSION=<version> MOBILE_OUT=build-mobile` once the user has fixed it. Never pass `SKIP_CLOUDKIT_CHECK=1` without the user's go-ahead.
-
-On success, tell the user the uploaded version and build number; the build appears in TestFlight after Apple finishes processing it.
+If a prerequisite is missing, or `cloudkit-check` reports a schema gap (deploy it to Production by hand in the CloudKit Console) or a missing subscription-types stamp (only the user can confirm the deploy; never write the stamp yourself), tell the user exactly what is missing and go on with the Mac release — a TestFlight failure never holds or undoes it; once the user has fixed it, run `make testflight VERSION=<version> MOBILE_OUT=build-mobile` (archive and upload in one go). Never pass `SKIP_CLOUDKIT_CHECK=1` without the user's go-ahead.
 
 ## Step 8: Push & Create Release
 
 Only after the Mac artifacts exist and the user confirmed the release notes.
 
-First check `main` has not moved since Step 0: `git fetch origin && test "$(git rev-parse origin/main)" = "$(cat build-release/base)"`. If it moved, stop: the build stamps the release commit's hash and the gate checked the old base, so a rebase means Step 4 onwards again on the new base (tell the user what landed meanwhile). Never force-push `main`.
+First check `main` has not moved since Step 0: `git fetch origin && test "$(git rev-parse origin/main)" = "$(cat build-release/base)"`. If it moved, stop: the build stamps the release commit's hash and the gate checked the old base, so a rebase means Step 4 onwards again on the new base (tell the user what landed meanwhile). Never force-push `main`. `--atomic` below pushes `main` and the tag together or neither.
 
 1. Push the commits and the tag:
    ```bash
-   git tag "v<version>" && git push origin main "v<version>"
+   git tag "v<version>" && git push --atomic origin main "v<version>"
    ```
 2. Create the GitHub release with all artifacts attached:
 ```bash
@@ -244,7 +246,16 @@ gh release upload "v<version>" \
     build/linux/*/watchtower-v<version>-linux-*.tar.gz.sha256
 ```
 4. Show the release URL to the user.
-5. Watch the tag's `release.yml` run in the background (`gh run list --workflow release.yml --branch "v<version>" --limit 1`, then `gh run watch <id> --exit-status`) and report its result. A red gate there is reported to the user at once.
+5. Upload the iPhone archive (in the background):
+   ```bash
+   make mobile-testflight-upload MOBILE_OUT=build-mobile
+   ```
+   Tell the user the uploaded version and build number it prints; the build appears in TestFlight after Apple finishes processing it. A failure here is reported and leaves the Mac release as is.
+6. Watch the tag push's `release.yml` run in the background and report its result; a red gate is reported to the user at once. Pick the push run of the tagged commit — publishing the release starts a second `release.yml` run (the Homebrew bump) whose gate jobs are skipped:
+   ```bash
+   id=$(gh run list --workflow release.yml --event push --commit "$(git rev-parse "v<version>^{commit}")" --limit 1 --json databaseId --jq '.[0].databaseId')
+   gh run watch "$id" --exit-status
+   ```
 
 ### Requiring a minimum version (only when asked)
 
@@ -285,5 +296,5 @@ Post the replies the user confirmed in Step 6: `gh issue comment N --body "..."`
 - **ZIP** = required for in-app auto-update (`UpdateService` looks for `.zip` asset)
 - **checksums.txt** = SHA-256 verification for install script
 - All three artifacts MUST be attached to every release
-- The iPhone app goes to TestFlight with the same version (Steps 5 and 7); a failure there does not undo the Mac release — report it and leave the rest as is
+- The iPhone app goes to TestFlight with the same version: archived alongside the Mac build (Step 5), uploaded only after the Mac release is published (Step 8); a failure there does not undo the Mac release — report it and leave the rest as is
 - Issues shipped in the release get a reply and are closed (Step 9); post only after the user confirms the drafts
