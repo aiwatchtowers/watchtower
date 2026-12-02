@@ -191,12 +191,16 @@ const (
 // in it.Question, the approved head in it.ApprovedHead and the approving
 // round in it.RoundID (the merge step checks it is still the session's
 // newest approved round) — in one write transaction that re-reads the
-// target's arming (a target taken back gets nothing). Only one such item can
-// exist per target, so an existing one is reused: put back in the queue when
-// it is done, carries no merge-call mark (WATCHMAN-03; never merged twice)
-// and requeue accepts it as read in this transaction; else kept. The
-// fix-request count stays with the item, so the branch's fix budget holds
-// across a requeue.
+// target's arming (a target taken back gets nothing). Only one open such
+// item can exist per target (the ref), so an existing one is reused: put
+// back in the queue when it is done, carries no merge-call mark (WATCHMAN-03;
+// never merged twice) and requeue accepts it as read in this transaction;
+// else kept. The fix-request count stays with the item, so the branch's fix
+// budget holds across a requeue. One exception: an item that finished merged
+// on another head (the umbrella landed, then newer work was approved on it)
+// is moved off the ref as history — ref_id -<its id>, everything else kept,
+// its merge-call mark and its PR included, so that PR is never merged again —
+// and a new item takes the ref for the new head.
 func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now time.Time, requeue func(WatchmanItem) bool) (int64, WatchmanFinalMergeResult, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -220,6 +224,9 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		if err != nil {
 			return 0, WatchmanFinalKept, fmt.Errorf("reading the final merge item %d: %w", id, err)
 		}
+		if cur.State == "done" && cur.Outcome == "merged" && cur.ApprovedHead != it.ApprovedHead && requeue != nil && requeue(*cur) {
+			return db.queueNextFinalMerge(ctx, tx, it, cur.ID)
+		}
 		if cur.State != "done" || strings.HasPrefix(cur.Error, WatchmanMergeCallPrefix) || requeue == nil || !requeue(*cur) {
 			return id, WatchmanFinalKept, nil
 		}
@@ -235,6 +242,30 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 			return 0, WatchmanFinalKept, fmt.Errorf("requeueing the final merge item %d: %w", id, err)
 		}
 	} else if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
+		return 0, WatchmanFinalKept, fmt.Errorf("recording the approving round of final merge item %d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, WatchmanFinalKept, fmt.Errorf("queueing the final merge of target %d: %w", it.TargetID, err)
+	}
+	return id, WatchmanFinalQueued, nil
+}
+
+// queueNextFinalMerge moves the landed final item landed off the target's
+// ref (ref_id -landed: kept as the merge history it is) and queues a new
+// final item for it, inside QueueWatchmanFinalMerge's transaction.
+func (db *DB) queueNextFinalMerge(ctx context.Context, tx *sql.Tx, it WatchmanItem, landed int64) (int64, WatchmanFinalMergeResult, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET ref_id = -id WHERE id = ? AND kind = 'merge' AND ref_kind = 'target'
+			AND state = 'done' AND outcome = 'merged'`, landed); err != nil {
+		return 0, WatchmanFinalKept, fmt.Errorf("moving landed final merge item %d to the history: %w", landed, err)
+	}
+	id, inserted, err := QueueWatchmanMergeTx(tx, it)
+	if err != nil {
+		return 0, WatchmanFinalKept, err
+	}
+	if !inserted {
+		return 0, WatchmanFinalKept, fmt.Errorf("final merge of target %d: the ref is still taken after moving item %d", it.TargetID, landed)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
 		return 0, WatchmanFinalKept, fmt.Errorf("recording the approving round of final merge item %d: %w", id, err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -231,6 +231,48 @@ func TestWatchmanArmedTargets_OutermostOnly(t *testing.T) {
 
 // The approving round is written with the item (insert or requeue), never
 // over a kept item.
+// The umbrella landed on h1 and newer work was approved on h2: the landed item
+// becomes history with its merge-call mark and its PR, and a new final item
+// takes the target's ref for h2 (never a silent stall, never h1's PR again).
+func TestQueueWatchmanFinalMerge_NewHeadAfterLandingQueuesNewItem(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	d, wb, root, _ := driveFixture(t)
+	it := WatchmanItem{WorkbenchID: wb, TargetID: root, Question: "feature/x", ApprovedHead: "h1", RoundID: 0}
+	old, _, err := d.QueueWatchmanFinalMerge(ctx, it, now, nil)
+	require.NoError(t, err)
+	mark := WatchmanMergeCallPrefix + "#7 at 2026-12-01T12:00:00Z"
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'merged', choice = 'PR #7 into main', error = ? WHERE id = ?`, mark, old)
+	require.NoError(t, err)
+
+	it.ApprovedHead = "h2"
+	refuse := func(WatchmanItem) bool { return false }
+	_, res, err := d.QueueWatchmanFinalMerge(ctx, it, now, refuse)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalKept, res, "requeue decides")
+
+	id, res, err := d.QueueWatchmanFinalMerge(ctx, it, now.Add(time.Hour), func(WatchmanItem) bool { return true })
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalQueued, res)
+	assert.NotEqual(t, old, id)
+	got, err := d.WatchmanItemByRef("target", root, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, id, got.ID)
+	assert.Equal(t, "queued", got.State)
+	assert.Equal(t, "h2", got.ApprovedHead)
+	assert.Empty(t, got.Error)
+	hist, err := d.WatchmanItemByRef("target", -old, "merge")
+	require.NoError(t, err)
+	require.NotNil(t, hist)
+	assert.Equal(t, "merged", hist.Outcome)
+	assert.Equal(t, "PR #7 into main", hist.Choice)
+	assert.Equal(t, mark, hist.Error)
+	merges, err := d.WatchmanTargetMerges(ctx, root)
+	require.NoError(t, err)
+	require.Len(t, merges, 1, "the landed item stays in the target's merge history")
+	assert.Equal(t, old, merges[0].ID)
+}
+
 func TestQueueWatchmanFinalMerge_RoundOnlyOnInsertOrRequeue(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)

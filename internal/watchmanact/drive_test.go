@@ -1560,3 +1560,46 @@ func TestMerge_ReopenedClosedPRIsNeverMerged(t *testing.T) {
 	assert.Equal(t, reasonPRClosed, it.ParkReason)
 	e.wantNoMerge()
 }
+
+// The umbrella landed on h1 (PR #7) and newer work on it was approved at h2:
+// the drive queues a new final item for h2 and the merge step merges h2's PR,
+// never calling a merge on h1's PR again (B3: no silent stall on a kept item).
+func TestDrive_NewerApprovedHeadAfterLandingMergesIt(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	landed := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), e.now().Add(time.Hour))
+	_, err := e.db.Exec(`UPDATE watchman_items SET choice = 'PR #7 into main' WHERE id = ?`, landed)
+	e.must(err)
+	landedPR := openPR("h1")
+	landedPR.State, landedPR.MergedAt = "MERGED", e.now().Add(time.Hour).Format(time.RFC3339)
+	e.gh.byNumber = map[int]*prRaw{7: landedPR}
+	later := e.approveUmbrella("h2")
+	_, err = e.db.Exec(`UPDATE watchman_items SET decided_at = ? WHERE id = ?`, e.now().Add(2*time.Hour).Format(time.RFC3339), later)
+	e.must(err)
+	e.setRemote("h2")
+	next := openPR("h2")
+	next.Number, next.URL = 8, "https://github.com/acme/app/pull/8"
+	e.gh.pr = next
+
+	e.drive()
+	it := e.finalItem()
+	require.NotNil(t, it)
+	assert.NotEqual(t, landed, it.ID, "a new final item, the landed one kept as history")
+	assert.Equal(t, "queued", it.State)
+	assert.Equal(t, "h2", it.ApprovedHead)
+	hist, err := e.db.WatchmanItemByRef("target", -landed, "merge")
+	e.must(err)
+	require.NotNil(t, hist)
+	wantOutcome(t, *hist, OutcomeMerged)
+
+	e.run()
+	it = e.finalItem()
+	wantOutcome(t, *it, OutcomeMerged)
+	assert.Equal(t, "PR #8 into main", it.Choice)
+	calls := e.gh.mergeCalls()
+	require.Len(t, calls, 1)
+	assert.Contains(t, calls[0], "gh pr merge 8")
+	assert.Contains(t, calls[0], "--match-head-commit h2")
+}
