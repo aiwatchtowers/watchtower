@@ -994,6 +994,7 @@ cd "$STAGE_DIR"
 rm -f "$ZIP_NAME"
 ditto -c -k --keepParent "$APP_NAME.app" "$ZIP_NAME"
 ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
+DMG_SIZE=$(du -h "$DMG_PATH" | cut -f1) # after the staple
 
 # BEGIN cli-zip (extracted verbatim by scripts/tests/test-build-app-relay.sh)
 # The CLI-only Mac download (Go hub, a headless host): the bundle's signed

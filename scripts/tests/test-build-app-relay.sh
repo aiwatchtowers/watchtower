@@ -160,6 +160,14 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "cli zip: block at line $zip_line is not between the notarization ($notary_line) and the checksums ($sum_line)"
         return
     fi
+    # The app ZIP (auto-update) is made from the stapled app.
+    local staple_line appzip_line
+    staple_line=$(grep -n 'xcrun stapler staple "\$APP_BUNDLE"' "$BUILD_APP" | cut -d: -f1)
+    appzip_line=$(grep -n 'ditto -c -k --keepParent "\$APP_NAME.app" "\$ZIP_NAME"' "$BUILD_APP" | cut -d: -f1)
+    if [ -z "$staple_line" ] || [ -z "$appzip_line" ] || [ "$appzip_line" -le "$staple_line" ]; then
+        note_fail "app zip: made at line '$appzip_line', not after the app is stapled (line '$staple_line')"
+        return
+    fi
     echo "ok: test_cli_zip_only_on_the_signed_branch"
 }
 
