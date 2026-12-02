@@ -357,3 +357,22 @@ func (db *DB) LatestTargetStatusHistoryID(targetID int64) (int64, error) {
 	}
 	return n, nil
 }
+
+// WatchmanItemOpenAndArmed reports whether item id is still open (not done)
+// and Watchman may still act for it (WatchmanItemArmed on its session and
+// target). False for an item that is gone.
+func (db *DB) WatchmanItemOpenAndArmed(id int64) (bool, error) {
+	var state string
+	var session, target sql.NullInt64
+	err := db.QueryRow(`SELECT state, session_id, target_id FROM watchman_items WHERE id = ?`, id).Scan(&state, &session, &target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading watchman item %d: %w", id, err)
+	}
+	if state == "done" {
+		return false, nil
+	}
+	return db.WatchmanItemArmed(session.Int64, target.Int64)
+}

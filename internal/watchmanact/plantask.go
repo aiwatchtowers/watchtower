@@ -114,16 +114,17 @@ var (
 )
 
 // backtickedPaths are the path tokens between backticks in s: a relative
-// path with a slash (no "..", no leading "-" or "/"), or a known root file.
+// path with a slash (no "..", no leading "-" or "/"), a path the plan wrote
+// as "./<name>" (a root file it means explicitly), or a known root file.
 // An identifier (`WatchmanItem`, `j.fail`, `watchman.relevance`) or a bare
 // file name is not one.
 func backtickedPaths(s string) []string {
 	var out []string
 	for _, m := range backticked.FindAllStringSubmatch(s, -1) {
 		p := lineSuffix.ReplaceAllString(strings.TrimSpace(m[1]), "")
-		p = strings.TrimPrefix(p, "./")
+		p, explicit := strings.CutPrefix(p, "./")
 		if p == "" || !pathChars.MatchString(p) || strings.HasPrefix(p, "-") || strings.HasPrefix(p, "/") ||
-			strings.Contains(p, "..") || (!strings.Contains(p, "/") && !rootFiles[p]) {
+			strings.Contains(p, "..") || (!explicit && !strings.Contains(p, "/") && !rootFiles[p]) {
 			continue
 		}
 		out = append(out, p)

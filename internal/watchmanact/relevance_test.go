@@ -154,6 +154,11 @@ func (e *relEnv) sweep() {
 
 func (e *relEnv) pass() { e.twin.RelevancePass(context.Background()) }
 
+// later moves the twin's clock d past the real now.
+func (e *relEnv) later(d time.Duration) {
+	e.twin.d.Clock = func() time.Time { return time.Now().Add(d) }
+}
+
 func (e *relEnv) relItem(leaf int64) *db.WatchmanItem {
 	e.t.Helper()
 	it, err := e.db.WatchmanItemByRef("target", leaf, "relevance")
@@ -287,9 +292,12 @@ func TestRelevance_FailureLeavesLeafOpen(t *testing.T) {
 		e.relErr = errors.New("timeout")
 		e.sweep()
 		e.wantUntouched(leaf, "todo")
-		assert.Nil(t, e.rel(leaf), "no verdict: checked again next pass")
+		assert.Nil(t, e.rel(leaf), "a failed check is never stored")
 		e.relErr = nil
 		e.sweep()
+		assert.Equal(t, 1, e.calls(), "backed off: not judged again at once")
+		e.later(relevanceBackoff + time.Minute)
+		e.pass() // the sweep stayed owed
 		assert.Equal(t, 2, e.calls())
 		e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
 	})
@@ -716,9 +724,17 @@ func TestRelevance_BrokenCheckoutNeverBlocksHealthyOnes(t *testing.T) {
 	e.twin.oweSweep(e.target)
 	e.pass()
 	assert.Equal(t, 1, e.fetchesOf(e.badDir))
-	e.twin.d.Clock = func() time.Time { return time.Now().Add(relevanceBackoff + time.Minute) }
+	// After the backoff, with the checkout healthy again, the put-off start
+	// is retried (the cursor had moved on) and the owed sweep runs.
+	e.later(relevanceBackoff + time.Minute)
+	e.rmu.Lock()
+	bad := e.badDir
+	e.badDir = ""
+	e.rmu.Unlock()
 	e.pass()
-	assert.Equal(t, 2, e.fetchesOf(e.badDir), "tried again after the backoff (the sweep stayed owed)")
+	assert.Equal(t, 2, e.fetchesOf(bad), "tried again after the backoff, once for the pass")
+	e.wantClosed(broken, "done", "done", "Watchman: the export landed ("+shortA+")")
+	assert.Equal(t, "done", e.status(todo))
 }
 
 // TestRelevance_CurrentNeverErasesAClose: a check that read the leaf before
@@ -797,22 +813,33 @@ func TestRelevance_StartBeforeItsArmingIsNotChecked(t *testing.T) {
 	assert.NotContains(t, judged, "Old task")
 }
 
-// TestRelevance_FailedCloseIsRetried: a close that failed to write keeps the
-// start's cursor; the next pass closes it.
+// TestRelevance_FailedCloseIsRetried: a close that failed to write is put
+// off and backed off — not judged again every pass — and written after the
+// backoff from the verdict it had, without a second call; the cursor does
+// not wait for it.
 func TestRelevance_FailedCloseIsRetried(t *testing.T) {
 	e := newRelEnv(t)
 	leaf := e.startedLeaf("Add the export")
+	other := e.startedLeaf("Add the import")
 	_, err := e.db.Exec(`CREATE TRIGGER fail_comment BEFORE INSERT ON project_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
 	e.must(err)
 	e.pass()
 	e.wantUntouched(leaf, "in_progress")
+	e.wantUntouched(other, "in_progress")
+	e.pass()
+	assert.Equal(t, 2, e.calls(), "within the backoff nothing is judged again")
+	var otherStart int64
+	e.must(e.db.QueryRow(`SELECT id FROM target_status_history WHERE target_id = ? AND to_status = 'in_progress'`, other).Scan(&otherStart))
 	cur, err := e.db.WatchmanLeafStartCursor(e.wb)
 	e.must(err)
-	assert.Zero(t, cur, "the cursor did not move past the failed close")
+	assert.Equal(t, otherStart, cur, "the later start was not held up")
 	_, err = e.db.Exec(`DROP TRIGGER fail_comment`)
 	e.must(err)
+	e.later(relevanceBackoff + time.Minute)
 	e.pass()
 	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
+	e.wantClosed(other, "done", "done", "Watchman: the export landed ("+shortA+")")
+	assert.Equal(t, 2, e.calls(), "written from the verdicts it had")
 }
 
 // TestRelevance_LineGoesToTheLeafsSession: the line goes to the live session
@@ -851,4 +878,112 @@ func TestReadPlan_StaysInTheCheckout(t *testing.T) {
 		_, err := readPlan(dir, p)
 		assert.Error(t, err, p)
 	}
+}
+
+// TestRelevance_SweepRequestedMidSweepStaysOwed: a request that arrives
+// while its root is being swept is not lost with the one being served.
+func TestRelevance_SweepRequestedMidSweepStaysOwed(t *testing.T) {
+	e := newRelEnv(t)
+	e.leaf("Add the export", "")
+	e.verdict = watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}
+	e.onRelevance = func(watchman.RelevanceInput) { e.twin.oweSweep(e.target) }
+	e.sweep()
+	e.twin.rel.mu.Lock()
+	_, owed := e.twin.rel.roots[e.target]
+	e.twin.rel.mu.Unlock()
+	assert.True(t, owed, "the newer request stays owed")
+	e.onRelevance = nil
+	e.pass()
+	e.twin.rel.mu.Lock()
+	_, owed = e.twin.rel.roots[e.target]
+	e.twin.rel.mu.Unlock()
+	assert.False(t, owed, "served by the next pass")
+}
+
+// TestRelevance_StartActsOnAStoredVerdict: a verdict the merge gate's check
+// stored at main's head (obsolete, with evidence) closes the leaf at its next
+// start through the same compare-and-set, without a second call.
+func TestRelevance_StartActsOnAStoredVerdict(t *testing.T) {
+	e := newRelEnv(t)
+	leaf := e.leaf("Add the export", "")
+	_, err := e.db.PutWatchmanRelevanceVerdict(db.WatchmanRelevance{TargetID: leaf, MainHead: "m1", Verdict: watchman.RelevanceObsolete,
+		Reason: "the export was removed", Commits: fullA, CheckedAt: time.Now()})
+	e.must(err)
+	e.move(leaf, "in_progress", db.ActorAgent)
+	e.pass()
+	assert.Equal(t, 0, e.calls())
+	e.wantClosed(leaf, "dismissed", "obsolete", "Watchman: the export was removed ("+shortA+")")
+	assert.Equal(t, []string{fmt.Sprintf("Watchman: task #%d is obsolete: the export was removed (%s). It is closed; take the next one.", leaf, shortA)}, e.lineTexts())
+}
+
+// TestRelevance_BoardReadErrorKeepsTheCursor: a start whose checkout cannot
+// be read from the board (not a fetch failure) keeps the cursor on it.
+func TestRelevance_BoardReadErrorKeepsTheCursor(t *testing.T) {
+	e := newRelEnv(t)
+	leaf := e.startedLeaf("Add the export")
+	// A folder id no row has (foreign keys off on one connection to write it).
+	conn, err := e.db.Conn(context.Background())
+	e.must(err)
+	for _, q := range []string{`PRAGMA foreign_keys = OFF`, fmt.Sprintf(`UPDATE targets SET workbench_folder_id = 9999 WHERE id = %d`, leaf), `PRAGMA foreign_keys = ON`} {
+		_, err = conn.ExecContext(context.Background(), q)
+		e.must(err)
+	}
+	e.must(conn.Close())
+	e.pass()
+	e.wantUntouched(leaf, "in_progress")
+	cur, err := e.db.WatchmanLeafStartCursor(e.wb)
+	e.must(err)
+	assert.Zero(t, cur)
+	_, err = e.db.Exec(`UPDATE targets SET workbench_folder_id = NULL WHERE id = ?`, leaf)
+	e.must(err)
+	e.pass()
+	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
+}
+
+// TestRelevance_FailingLeavesDoNotStarveTheRest: leaves whose check fails
+// are backed off, so the next pass spends its checks on the others.
+func TestRelevance_FailingLeavesDoNotStarveTheRest(t *testing.T) {
+	e := newRelEnv(t)
+	for i := range RelevancePerPass {
+		e.leaf(fmt.Sprintf("Fail %d", i), "")
+	}
+	good := e.leaf("Add the export", "")
+	e.twin.d.Relevance = func(_ context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
+		e.rmu.Lock()
+		e.relCalls++
+		e.rmu.Unlock()
+		if strings.HasPrefix(in.Title, "Fail") {
+			return watchman.RelevanceVerdict{}, errors.New("timeout")
+		}
+		return e.verdict, nil
+	}
+	e.sweep()
+	assert.Equal(t, RelevancePerPass, e.calls())
+	e.wantUntouched(good, "todo")
+	e.pass()
+	assert.Equal(t, RelevancePerPass+1, e.calls(), "only the unvisited leaf is judged")
+	e.wantClosed(good, "done", "done", "Watchman: the export landed ("+shortA+")")
+}
+
+// TestRelevance_HandoverOwesBeforeTheClaim: the handover start enqueues the
+// sweep before its start claim, so nothing runs between the claim and the
+// launch.
+func TestRelevance_HandoverOwesBeforeTheClaim(t *testing.T) {
+	base, _ := continueEnv(t, func() error { return nil })
+	e := &relEnv{twinEnv: base}
+	e.armTarget()
+	e.twin.d.Relevance = func(context.Context, watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
+		return watchman.RelevanceVerdict{}, nil
+	}
+	owedAtClaim := false
+	prev := beforeStartClaim
+	beforeStartClaim = func() {
+		e.twin.rel.mu.Lock()
+		_, owedAtClaim = e.twin.rel.roots[e.target]
+		e.twin.rel.mu.Unlock()
+	}
+	t.Cleanup(func() { beforeStartClaim = prev })
+	e.run()
+	assert.True(t, owedAtClaim)
+	assert.Equal(t, 1, e.startCount())
 }

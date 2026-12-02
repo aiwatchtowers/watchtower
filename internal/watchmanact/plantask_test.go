@@ -72,6 +72,6 @@ func TestPlanRef(t *testing.T) {
 }
 
 func TestBacktickedPaths(t *testing.T) {
-	assert.Equal(t, []string{"a/b.go", "Makefile", "go.mod"},
-		backtickedPaths("touch `a/b.go:12`, `c.md`, `WatchmanItem`, `Row.Field`, `j.fail`, `relevance_test.go`, `Makefile`, `go.mod`, `../etc/passwd`, `/abs/x.go`, `-flag.go`, `a b.go`"))
+	assert.Equal(t, []string{"a/b.go", "Makefile", "go.mod", "tools.go"},
+		backtickedPaths("touch `a/b.go:12`, `c.md`, `WatchmanItem`, `Row.Field`, `j.fail`, `relevance_test.go`, `Makefile`, `go.mod`, `./tools.go`, `./../x.go`, `../etc/passwd`, `/abs/x.go`, `-flag.go`, `a b.go`"))
 }

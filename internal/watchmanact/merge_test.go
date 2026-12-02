@@ -1916,7 +1916,6 @@ func TestMerge_ObsoleteOrDismissedTaskParks(t *testing.T) {
 	}{
 		{"obsolete with no commit evidence merges", watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"deadbee"}}, nil},
 		{"done already merges", watchman.RelevanceVerdict{Verdict: watchman.RelevanceDoneAlready, Reason: "landed", Commits: []string{"abc1234"}}, nil},
-		{"a failed call merges", watchman.RelevanceVerdict{}, errors.New("timeout")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := newRelevantMerge(t, c.v, c.callErr)
@@ -1924,6 +1923,40 @@ func TestMerge_ObsoleteOrDismissedTaskParks(t *testing.T) {
 			wantOutcome(t, m.item(m.itemID), OutcomeMerged)
 		})
 	}
+	t.Run("a failed call is not cached: the gate waits its bound, then merges", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, errors.New("timeout"))
+		m.judged(t)
+		m.wantQueued(m.itemID, relevanceDefer)
+		if r, err := m.db.WatchmanRelevanceFor(m.target); err != nil || r != nil {
+			t.Fatalf("verdict = %+v (%v), want none stored", r, err)
+		}
+		m.advance(relevanceWaitMax)
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	})
+	t.Run("the wait counts from the gate's first wait, not the item's age", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{}, errors.New("timeout"))
+		m.advance(40 * time.Minute) // a slow CI: the item is old when the gate first runs
+		m.run()
+		m.wantQueued(m.itemID, relevanceDefer)
+		m.advance(relevanceWaitMax - time.Minute)
+		m.run()
+		m.wantQueued(m.itemID, relevanceDefer)
+		m.advance(time.Minute)
+		m.run()
+		wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	})
+	t.Run("a verdict at an older head of main counts as missing", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		_, err := m.db.PutWatchmanRelevanceVerdict(db.WatchmanRelevance{TargetID: m.target, MainHead: "h0", Verdict: "current", CheckedAt: m.now()})
+		m.must(err)
+		m.judged(t) // main is at h1 now: judged again there
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: gone" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+	})
 	t.Run("the owner keeps the leaf", func(t *testing.T) {
 		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
 		m.must(m.db.PutWatchmanRelevance(db.WatchmanRelevance{TargetID: m.target, MainHead: "old", Verdict: "current", CheckedAt: m.now()}))
@@ -1987,9 +2020,26 @@ func TestMerge_AfterMergeIntoMainOwesASweep(t *testing.T) {
 		t.Fatalf("%d relevance calls in the merge pass", m.calls)
 	}
 	m.twin.rel.mu.Lock()
-	owed := m.twin.rel.roots[m.target]
+	owed := m.twin.rel.roots[m.target] != 0
 	m.twin.rel.mu.Unlock()
 	if !owed || m.wakes == 0 {
 		t.Fatalf("owed = %v, wakes = %d; want the target's sweep owed and the pass woken", owed, m.wakes)
+	}
+}
+
+// TestMerge_GateRequestDroppedOnceItsItemEnds: an owed gate check whose
+// merge item finished is dropped, not judged.
+func TestMerge_GateRequestDroppedOnceItsItemEnds(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+	m.run()
+	m.wantQueued(m.itemID, relevanceDefer)
+	_, err := m.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded' WHERE id = ?`, m.itemID)
+	m.must(err)
+	m.twin.RelevancePass(context.Background())
+	m.twin.rel.mu.Lock()
+	owed := len(m.twin.rel.leaves)
+	m.twin.rel.mu.Unlock()
+	if m.calls != 0 || owed != 0 {
+		t.Fatalf("%d calls, %d owed; want the request dropped unjudged", m.calls, owed)
 	}
 }

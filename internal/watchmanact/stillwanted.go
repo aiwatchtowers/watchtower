@@ -26,9 +26,9 @@ const (
 	// relevanceDefer is how long a merge waits for the relevance pass to
 	// judge its task (no attempt spent).
 	relevanceDefer = time.Minute
-	// relevanceWaitMax bounds that wait: past it, from the item's creation,
-	// a task still without a verdict no longer holds the merge (fails open
-	// toward the work).
+	// relevanceWaitMax bounds that wait, from the gate's first wait for the
+	// item: past it a task still without a verdict no longer holds the merge
+	// (fails open toward the work).
 	relevanceWaitMax = 30 * time.Minute
 )
 
@@ -56,13 +56,24 @@ func (t *Twin) ownerChanged(ctx context.Context, it db.WatchmanItem, p mergePlac
 // stillWanted is the "task still wanted" check before a round's merge: a
 // leaf the session worked that the owner dismissed or put back to todo
 // since the round parks; so does a stored obsolete verdict at main's current
-// head (origin/<def> in the merge's checkout, as it is). Leaves already done
+// head (origin/<def> fetched in the merge's checkout: a verdict at any other
+// head counts as missing). The fetch is the gate's only outside call; no
+// model call runs here. Leaves already done
 // or dismissed are not judged; a leaf Watchman closed and the agent works
 // again is an override (kept, not judged); a leaf the owner keeps passes.
 // wait is true when a leaf has no verdict at that head yet: it is enqueued
 // for the relevance pass and the merge waits, up to relevanceWaitMax from
-// the item's creation. done_already passes (the merge closes the leaf).
+// the gate's first wait for the item (a failed fetch waits too). done_already
+// passes (the merge closes the leaf).
 func (t *Twin) stillWanted(ctx context.Context, it db.WatchmanItem, p mergePlace, now time.Time) (park string, wait bool, err error) {
+	park, wait, err = t.stillWantedOnce(ctx, it, p, now)
+	if err == nil && !wait {
+		t.gateDone(it.ID)
+	}
+	return park, wait, err
+}
+
+func (t *Twin) stillWantedOnce(ctx context.Context, it db.WatchmanItem, p mergePlace, now time.Time) (park string, wait bool, err error) {
 	changed, err := t.ownerChanged(ctx, it, p)
 	if err != nil || changed {
 		if changed {
@@ -78,8 +89,10 @@ func (t *Twin) stillWanted(ctx context.Context, it db.WatchmanItem, p mergePlace
 		return "", false, err
 	}
 	head := ""
-	if mp, err := t.localMain(ctx, p.dir, p.def); err == nil {
+	if mp, err := t.fetchMain(ctx, p.dir, p.def); err == nil {
 		head = mp.head
+	} else {
+		log.Printf("watchman relevance: item %d: %v", it.ID, err)
 	}
 	var missing []int64
 	for i := range leaves {
@@ -110,11 +123,11 @@ func (t *Twin) stillWanted(ctx context.Context, it db.WatchmanItem, p mergePlace
 	if len(missing) == 0 {
 		return "", false, nil
 	}
-	if now.Sub(it.CreatedAt) >= relevanceWaitMax {
-		log.Printf("watchman relevance: item %d: %d tasks still unjudged after %v, merging", it.ID, len(missing), relevanceWaitMax)
+	t.oweLeaves(missing, p.dir, p.def, it) // owed even when the gate stops waiting
+	if first := t.gateFirstWait(it.ID, now); now.Sub(first) >= relevanceWaitMax {
+		log.Printf("watchman relevance: item %d: %d tasks still unjudged after %v of waiting, merging", it.ID, len(missing), relevanceWaitMax)
 		return "", false, nil
 	}
-	t.oweLeaves(missing, p.dir, p.def)
 	return "", true, nil
 }
 
