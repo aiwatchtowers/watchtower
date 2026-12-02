@@ -26,6 +26,12 @@ const LateEchoWriteTimeout = 30 * time.Second
 // final echo is never replaced.
 var ErrNotDecided = errors.New("actions: no decided action of a linked phone at that record")
 
+// ErrNoMailbox refuses a late echo for now: its phone is still linked (under
+// the action's link) but has no mailbox on this transport right now (no
+// relay device id yet). Unlike ErrNotDecided it is no verdict: the echo is
+// tried again later.
+var ErrNoMailbox = errors.New("actions: the phone has no mailbox right now")
+
 // LateEcho rewrites an action already echoed and decided with a later
 // outcome (a held phone line that went, failed, expired or was cancelled:
 // Swift RelayProcessor.lateEcho, mobile POC spec §6.6): the phone's record
@@ -91,7 +97,17 @@ func (p *Processor) decideLate(ctx context.Context, r Request, o Outcome) (mailb
 			break
 		}
 	}
-	if !found || (!r.LinkedAt.IsZero() && r.LinkedAt.UnixMilli() != b.linkedAt.UnixMilli()) {
+	if !found {
+		d, linked, err := p.cfg.Store.Device(r.Device.String())
+		if err != nil {
+			return mailbox{}, err
+		}
+		if linked && (r.LinkedAt.IsZero() || r.LinkedAt.UnixMilli() == d.LinkedAt.UnixMilli()) {
+			return mailbox{}, ErrNoMailbox
+		}
+		return mailbox{}, ErrNotDecided
+	}
+	if !r.LinkedAt.IsZero() && r.LinkedAt.UnixMilli() != b.linkedAt.UnixMilli() {
 		return mailbox{}, ErrNotDecided
 	}
 	var seq uint64

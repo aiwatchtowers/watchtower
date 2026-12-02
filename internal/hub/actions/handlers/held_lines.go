@@ -31,16 +31,22 @@ const heldActionLabel = "held_session_lines.action"
 
 // lineState is the in-memory side of the phone lines (PROJ-16): which
 // sessions a line is going to right now, when a line was last submitted into
-// each session, and whether the owed late echoes (late_echoes) are being
-// written: echoing while a writer runs, again when it must sweep once more,
-// pending until it is done.
+// each session, and the writer of the owed late echoes (late_echoes):
+// attached while the runtime lets it write (StartRunning … StopRunning),
+// echoing while it runs, again when it must sweep once more, pending until
+// it is done; retries is each failed row's backoff, and unfinished the
+// typed lines whose end was not stored (finished again on the next pass,
+// never typed again).
 type lineState struct {
 	mu         sync.Mutex
 	delivering map[int64]bool
 	submitted  map[int64]time.Time
+	attached   bool
 	echoing    bool
 	again      bool
 	pending    sync.WaitGroup
+	retries    map[int64]echoRetry
+	unfinished map[string]unfinishedLine
 	// tries counts the first tries still running, a deadline's answer
 	// included (they run on past it).
 	tries sync.WaitGroup
@@ -110,6 +116,9 @@ type heldEnvelope struct {
 	Device string             `json:"device"`
 	Action wire.ActionRequest `json:"action"` // params stripped
 	Params []byte             `json:"params"` // SealLocal of the params' JSON
+	// LinkedAt is the phone's link the line came under (ms; 0 = not
+	// known, an older row): its late echo is refused under another link.
+	LinkedAt int64 `json:"linked_at,omitempty"`
 }
 
 // unreadableHeldMessage is the echo of a held line whose sealed text no
@@ -137,7 +146,7 @@ func (h *Handlers) saveHeld(l heldLine) error {
 	}
 	bare := l.req.Action
 	bare.Params = nil
-	blob, err := json.Marshal(heldEnvelope{Device: l.req.Device.String(), Action: bare, Params: sealed})
+	blob, err := json.Marshal(heldEnvelope{Device: l.req.Device.String(), Action: bare, Params: sealed, LinkedAt: linkMillis(l.req.LinkedAt)})
 	if err != nil {
 		return err
 	}
@@ -202,18 +211,18 @@ func (h *Handlers) heldLines() ([]heldLine, error) {
 		req, err := h.openHeld(r.record, r.action)
 		if errors.Is(err, errHeldUnreadable) {
 			log.Printf("hub handlers: a held line of session %d does not open: dropped", r.session)
-			var owed []byte
+			var ow *owed
 			if req.Action.ID != "" {
-				if owed, err = h.sealOwed(req, failed(reasonWriteFailed, unreadableHeldMessage)); err != nil {
+				if ow, err = h.sealOwed(req, failed(reasonWriteFailed, unreadableHeldMessage)); err != nil {
 					// Kept: the next read drops it with its echo.
 					log.Printf("hub handlers: an unreadable held line of session %d kept: its echo was not sealed", r.session)
 					continue
 				}
 			}
-			removed, err := h.removeHeld(r.record, true, owed)
+			removed, err := h.removeHeld(r.record, true, ow)
 			if err != nil {
 				log.Printf("hub handlers: an unreadable held line of session %d was not removed", r.session)
-			} else if removed && owed != nil {
+			} else if removed && ow != nil {
 				h.kickEchoes()
 			}
 			continue
@@ -252,6 +261,9 @@ func (h *Handlers) openHeld(record string, blob []byte) (actions.Request, error)
 		return actions.Request{}, errHeldUnreadable
 	}
 	req := actions.Request{Device: device, RecordName: record, Action: env.Action}
+	if env.LinkedAt != 0 {
+		req.LinkedAt = time.UnixMilli(env.LinkedAt)
+	}
 	req.Action.Params = map[string]json.RawMessage{}
 	if h.d.Sealer == nil {
 		return req, errors.New("hub handlers: no sidecar sealer to open a held line")
@@ -291,9 +303,9 @@ func (h *Handlers) claimHeld(record string) (bool, error) {
 // reholdLine keeps a line held with reason (a try of it held it again):
 // claimed is whether this try marked it typing (it is unmarked); an
 // unclaimed try never touches a row another try is typing. An unpinned line
-// is pinned to run/launch when they are known. changed reports a new reason
-// (echoed again).
-func (h *Handlers) reholdLine(record, reason string, claimed bool, run uint64, launch string) (changed bool, err error) {
+// is pinned to run/launch when they are known. changed reports a new reason,
+// whose echo (ow) is owed in the same transaction.
+func (h *Handlers) reholdLine(record, reason string, claimed bool, run uint64, launch string, ow *owed) (changed bool, err error) {
 	r, err := i64(run)
 	if err != nil {
 		return false, err
@@ -316,7 +328,10 @@ func (h *Handlers) reholdLine(record, reason string, claimed bool, run uint64, l
 			run = CASE WHEN launch = '' AND ? != '' THEN ? ELSE run END,
 			launch = CASE WHEN launch = '' THEN ? ELSE launch END
 			WHERE record_name = ?`, reason, launch, r, launch, record)
-		return err
+		if err != nil || !changed {
+			return err
+		}
+		return oweTx(tx, ow)
 	})
 	if err != nil {
 		return false, fmt.Errorf("updating a held line: %w", err)
@@ -325,10 +340,10 @@ func (h *Handlers) reholdLine(record, reason string, claimed bool, run uint64, l
 }
 
 // removeHeld deletes a held line and, in the same transaction, owes its late
-// echo (owed, a sealOwed blob; nil = none), so the echo is never lost to a
-// stop or a failed write between the two. An unclaimed removal leaves a row
-// another try is typing. removed is false when no row went (nothing is owed).
-func (h *Handlers) removeHeld(record string, claimed bool, owed []byte) (bool, error) {
+// echo (ow; nil = none), so the echo is never lost to a stop or a failed
+// write between the two. An unclaimed removal leaves a row another try is
+// typing. removed is false when no row went (nothing is owed).
+func (h *Handlers) removeHeld(record string, claimed bool, ow *owed) (bool, error) {
 	q := `DELETE FROM held_session_lines WHERE record_name = ? AND typing = 0`
 	if claimed {
 		q = `DELETE FROM held_session_lines WHERE record_name = ?`
@@ -339,10 +354,10 @@ func (h *Handlers) removeHeld(record string, claimed bool, owed []byte) (bool, e
 		if err != nil {
 			return err
 		}
-		if n, err = res.RowsAffected(); err != nil || n != 1 || owed == nil {
+		if n, err = res.RowsAffected(); err != nil || n != 1 || ow == nil {
 			return err
 		}
-		return oweTx(tx, record, owed)
+		return oweTx(tx, ow)
 	})
 	if err != nil {
 		return false, fmt.Errorf("removing a held line: %w", err)
@@ -350,23 +365,63 @@ func (h *Handlers) removeHeld(record string, claimed bool, owed []byte) (bool, e
 	return n == 1, nil
 }
 
+// unfinishedLine is a typed line whose end was not stored.
+type unfinishedLine struct {
+	l heldLine
+	o actions.Outcome
+}
+
 // finishLine ends a held line: out of the sidecar, its outcome owed in the
 // same transaction and echoed late. Nothing is echoed when the row was
-// already gone (another try or a cancel finished it). A line whose echo does
-// not seal keeps its row, as one not removed does: a later read ends it.
-func (h *Handlers) finishLine(l heldLine, claimed bool, o actions.Outcome) {
-	owed, err := h.sealOwed(l.req, o)
-	if err != nil {
-		log.Printf("hub handlers: a held line of session %d was not removed: its echo was not sealed", l.sessionID)
-		return
+// already gone (another try or a cancel finished it). When the end is not
+// stored (the echo does not seal, the sidecar is busy) the row stays: an
+// untyped line's next try or read ends it again; a line this try typed
+// (claimed) stays marked typing, so it is never typed again, and its known
+// outcome is kept in memory and stored on the next pass (a process stop
+// before that answers it outcome_unknown at the next start).
+func (h *Handlers) finishLine(l heldLine, claimed bool, o actions.Outcome) error {
+	ow, err := h.sealOwed(l.req, o)
+	removed := false
+	if err == nil {
+		removed, err = h.removeHeld(l.req.RecordName, claimed, ow)
 	}
-	removed, err := h.removeHeld(l.req.RecordName, claimed, owed)
+	s := &h.lines
 	if err != nil {
-		log.Printf("hub handlers: a held line of session %d was not removed", l.sessionID)
-		return
+		log.Printf("hub handlers: a held line of session %d was not removed: %v", l.sessionID, err)
+		if claimed {
+			s.mu.Lock()
+			if s.unfinished == nil {
+				s.unfinished = map[string]unfinishedLine{}
+			}
+			s.unfinished[l.req.RecordName] = unfinishedLine{l, o}
+			s.mu.Unlock()
+		}
+		return err
+	}
+	if claimed {
+		s.mu.Lock()
+		delete(s.unfinished, l.req.RecordName)
+		s.mu.Unlock()
 	}
 	if removed {
 		h.kickEchoes()
+	}
+	return nil
+}
+
+// finishUnfinished stores the end of every typed line finishLine could not
+// (it removes only the row this hub marked typing: the line is never typed
+// again).
+func (h *Handlers) finishUnfinished() {
+	s := &h.lines
+	s.mu.Lock()
+	todo := make([]unfinishedLine, 0, len(s.unfinished))
+	for _, u := range s.unfinished {
+		todo = append(todo, u)
+	}
+	s.mu.Unlock()
+	for _, u := range todo {
+		_ = h.finishLine(u.l, true, u.o) // logged and kept on failure
 	}
 }
 
@@ -384,13 +439,11 @@ func (h *Handlers) startHeldLines() {
 	for _, l := range rows {
 		switch {
 		case l.typing:
-			h.finishLine(l, true, failed(reasonOutcomeUnknown, restartedTypingMessage))
+			_ = h.finishLine(l, true, failed(reasonOutcomeUnknown, restartedTypingMessage))
 		case h.standingFailure(l.phone()) != "":
-			h.finishLine(l, false, h.lineFailure(h.standingFailure(l.phone()), l.req.Device))
+			_ = h.finishLine(l, false, h.lineFailure(h.standingFailure(l.phone()), l.req.Device))
 		}
 	}
-	// The echoes a stopped hub still owed.
-	h.kickEchoes()
 }
 
 // Revoked fails every held line of device that no try is typing right now
@@ -404,7 +457,7 @@ func (h *Handlers) Revoked(device string) {
 	}
 	for _, l := range rows {
 		if !l.typing && strings.EqualFold(l.req.Device.String(), device) {
-			h.finishLine(l, false, h.lineFailure(inputReasonDeviceNotAllowed, l.req.Device))
+			_ = h.finishLine(l, false, h.lineFailure(inputReasonDeviceNotAllowed, l.req.Device))
 		}
 	}
 }
@@ -413,20 +466,36 @@ func (h *Handlers) Revoked(device string) {
 const lateEchoLabel = "late_echoes.echo"
 
 // owedEnvelope is late_echoes.echo before its seal: the action's identity
-// (params stripped: an echo never carries them) and its later outcome.
+// (params an empty object: an echo never carries them, and the phone decodes
+// them as an object) and its later outcome.
 type owedEnvelope struct {
 	Device  string             `json:"device"`
 	Action  wire.ActionRequest `json:"action"`
 	Outcome actions.Outcome    `json:"outcome"`
 }
 
+// owed is one late echo to owe: its record under the phone's link (ms; 0 =
+// not known) and the sealed envelope.
+type owed struct {
+	record string
+	link   int64
+	blob   []byte
+}
+
+func linkMillis(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
 // sealOwed seals r's identity and o for late_echoes.
-func (h *Handlers) sealOwed(r actions.Request, o actions.Outcome) ([]byte, error) {
+func (h *Handlers) sealOwed(r actions.Request, o actions.Outcome) (*owed, error) {
 	if h.d.Sealer == nil {
 		return nil, errors.New("no sidecar sealer")
 	}
 	bare := r.Action
-	bare.Params = nil
+	bare.Params = map[string]json.RawMessage{}
 	plain, err := json.Marshal(owedEnvelope{Device: r.Device.String(), Action: bare, Outcome: o})
 	if err != nil {
 		return nil, err
@@ -436,12 +505,12 @@ func (h *Handlers) sealOwed(r actions.Request, o actions.Outcome) ([]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("sealing a late echo: %w", err)
 	}
-	return sealed, nil
+	return &owed{record: r.RecordName, link: linkMillis(r.LinkedAt), blob: sealed}, nil
 }
 
 // openOwed is sealOwed's inverse. errHeldUnreadable is a verdict on the
 // bytes; any other error is the sealer's and passes.
-func (h *Handlers) openOwed(record string, sealed []byte) (actions.Request, actions.Outcome, error) {
+func (h *Handlers) openOwed(record string, link int64, sealed []byte) (actions.Request, actions.Outcome, error) {
 	if h.d.Sealer == nil {
 		return actions.Request{}, actions.Outcome{}, errors.New("hub handlers: no sidecar sealer to open a late echo")
 	}
@@ -461,38 +530,67 @@ func (h *Handlers) openOwed(record string, sealed []byte) (actions.Request, acti
 	if err != nil {
 		return actions.Request{}, actions.Outcome{}, errHeldUnreadable
 	}
-	return actions.Request{Device: device, RecordName: record, Action: env.Action}, env.Outcome, nil
+	if env.Action.Params == nil {
+		env.Action.Params = map[string]json.RawMessage{}
+	}
+	r := actions.Request{Device: device, RecordName: record, Action: env.Action}
+	if link != 0 {
+		r.LinkedAt = time.UnixMilli(link)
+	}
+	return r, env.Outcome, nil
 }
 
-func oweTx(tx *sql.Tx, record string, owed []byte) error {
-	_, err := tx.Exec(`INSERT INTO late_echoes (record_name, echo) VALUES (?, ?)`, record, owed)
+// oweTx owes ow, replacing an echo still owed to the same record under the
+// same link: the newer outcome supersedes it (the ledger keeps the last
+// echo only), so a record has one owed echo at most and an older one never
+// lands after a newer one.
+func oweTx(tx *sql.Tx, ow *owed) error {
+	if _, err := tx.Exec(`DELETE FROM late_echoes WHERE record_name = ? AND linked_at = ?`, ow.record, ow.link); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO late_echoes (record_name, linked_at, echo) VALUES (?, ?, ?)`, ow.record, ow.link, ow.blob)
 	return err
 }
 
-// lateEcho owes a later outcome of an action already echoed (a held line
-// held again for a new reason) and has it written. A finished held line is
-// owed inside its removal instead (finishLine).
-func (h *Handlers) lateEcho(r actions.Request, o actions.Outcome) {
-	owed, err := h.sealOwed(r, o)
-	if err == nil {
-		err = h.d.Store.WithTx(context.Background(), func(tx *sql.Tx) error { return oweTx(tx, r.RecordName, owed) })
-	}
-	if err != nil {
-		log.Printf("hub handlers: a held line's later echo was not kept")
+// startEchoes attaches the writer of the owed late echoes (StartRunning,
+// once the runtime's write gate is set) and writes what is owed, the
+// echoes a stopped hub left included.
+func (h *Handlers) startEchoes() {
+	if h.d.Store == nil {
 		return
 	}
+	s := &h.lines
+	s.mu.Lock()
+	s.attached = true
+	s.mu.Unlock()
+	h.finishUnfinished()
 	h.kickEchoes()
 }
 
-// kickEchoes has the owed late echoes written: on a goroutine of its own,
-// never inside a dispatch (the processor's pass lock is not re-entrant), so
-// one lands after the pass that echoed held. Called after an echo is owed,
-// at a hub start and on every DeliverHeld pass, where a write that failed
-// is tried again.
+// stopEchoes detaches the writer (StopRunning, before the processor stops)
+// and waits for it: it ends after the echo it is writing, and the rest stay
+// owed for the next hub.
+func (h *Handlers) stopEchoes() {
+	s := &h.lines
+	s.mu.Lock()
+	s.attached = false
+	s.mu.Unlock()
+	s.pending.Wait()
+}
+
+// kickEchoes has the owed late echoes written while the writer is attached:
+// on a goroutine of its own, never inside a dispatch (the processor's pass
+// lock is not re-entrant), so one lands after the pass that echoed held.
+// Called after an echo is owed, at the writer's start and on every
+// DeliverHeld pass, where a write that failed is tried again once its
+// backoff ends.
 func (h *Handlers) kickEchoes() {
 	s := &h.lines
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.attached {
+		return
+	}
 	if s.echoing {
 		s.again = true
 		return
@@ -508,8 +606,8 @@ func (h *Handlers) writeEchoes() {
 	for {
 		h.writeOwed()
 		s.mu.Lock()
-		if !s.again {
-			s.echoing = false
+		if !s.again || !s.attached {
+			s.echoing, s.again = false, false
 			s.mu.Unlock()
 			return
 		}
@@ -518,28 +616,81 @@ func (h *Handlers) writeEchoes() {
 	}
 }
 
-// writeOwed writes every owed late echo once, in order. A row goes once the
-// processor decided its echo (it is queued in the same transaction as the
-// ledger's update) or refused it for good (ErrNotDecided: a final echo
-// already decided, the phone removed or re-linked — so a row a stop left
-// behind its decision is never echoed twice). A failed write keeps the row
-// and every later one of its record, for the next pass.
+// echoRetry is a failed owed echo's backoff: fails so far, and when the
+// next try may run.
+type echoRetry struct {
+	fails int
+	next  time.Time
+}
+
+// Backoff of a failed owed echo: 1 s doubling up to 5 min. A kick before
+// its end skips the row, so a write that keeps failing costs one try per
+// backoff, not one per DeliverHeld pass.
+const (
+	echoRetryFirst = time.Second
+	echoRetryMax   = 5 * time.Minute
+)
+
+func (s *lineState) retryDue(id int64, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.retries[id]
+	return !ok || !now.Before(r.next)
+}
+
+func (s *lineState) noteFailure(id int64, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retries == nil {
+		s.retries = map[int64]echoRetry{}
+	}
+	r := s.retries[id]
+	r.fails++
+	wait := echoRetryMax
+	if r.fails < 20 {
+		wait = min(echoRetryFirst<<(r.fails-1), echoRetryMax)
+	}
+	r.next = now.Add(wait)
+	s.retries[id] = r
+}
+
+func (s *lineState) forgetRetry(id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.retries, id)
+}
+
+func (s *lineState) isAttached() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attached
+}
+
+// writeOwed writes every owed late echo due once, in order, while the writer
+// stays attached. A row goes once the processor decided its echo (it is
+// queued in the same transaction as the ledger's update) or refused it for
+// good (ErrNotDecided: a final echo already decided, the phone removed or
+// re-linked — so a row a stop left behind its decision is never echoed
+// twice). Any other failure (a busy sidecar, a seal error, a phone linked
+// but with no mailbox right now: ErrNoMailbox) keeps the row, retried after
+// its backoff; a newer echo of the same record replaces it (oweTx).
 func (h *Handlers) writeOwed() {
 	type row struct {
 		id     int64
 		record string
+		link   int64
 		echo   []byte
 	}
 	var rows []row
 	err := h.d.Store.ReadTx(context.Background(), func(tx *sql.Tx) error {
-		rs, err := tx.Query(`SELECT id, record_name, echo FROM late_echoes ORDER BY id`)
+		rs, err := tx.Query(`SELECT id, record_name, linked_at, echo FROM late_echoes ORDER BY id`)
 		if err != nil {
 			return err
 		}
 		defer rs.Close()
 		for rs.Next() {
 			var r row
-			if err := rs.Scan(&r.id, &r.record, &r.echo); err != nil {
+			if err := rs.Scan(&r.id, &r.record, &r.link, &r.echo); err != nil {
 				return err
 			}
 			rows = append(rows, r)
@@ -550,27 +701,30 @@ func (h *Handlers) writeOwed() {
 		log.Printf("hub handlers: owed late echoes not read")
 		return
 	}
-	stuck := map[string]bool{}
+	s := &h.lines
 	for _, r := range rows {
-		if stuck[r.record] {
+		if !s.isAttached() {
+			return
+		}
+		if !s.retryDue(r.id, h.d.Clock()) {
 			continue
 		}
-		req, o, err := h.openOwed(r.record, r.echo)
+		req, o, err := h.openOwed(r.record, r.link, r.echo)
 		switch {
 		case errors.Is(err, errHeldUnreadable):
 			log.Printf("hub handlers: an owed late echo does not open: dropped")
 		case err != nil:
 			log.Printf("hub handlers: an owed late echo not opened: kept")
-			stuck[r.record] = true
+			s.noteFailure(r.id, h.d.Clock())
 			continue
 		case h.d.LateEcho == nil:
 			log.Printf("hub handlers: an owed late echo has no writer: kept")
-			stuck[r.record] = true
+			s.noteFailure(r.id, h.d.Clock())
 			continue
 		default:
 			if err := h.d.LateEcho(context.Background(), req, o); err != nil && !errors.Is(err, actions.ErrNotDecided) {
 				log.Printf("hub handlers: a held line's later echo was not written: kept")
-				stuck[r.record] = true
+				s.noteFailure(r.id, h.d.Clock())
 				continue
 			}
 		}
@@ -582,6 +736,8 @@ func (h *Handlers) writeOwed() {
 			// Written again on the next pass: the ledger refuses a final
 			// echo's repeat.
 			log.Printf("hub handlers: a written late echo was not removed")
+			continue
 		}
+		s.forgetRetry(r.id)
 	}
 }

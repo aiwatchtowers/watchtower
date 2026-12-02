@@ -56,11 +56,13 @@ func (c *lineClock) advance(d time.Duration) {
 
 // lineSealer stands in for the keyring's SealLocal: the bytes it stores never
 // hold the plaintext. failOpen, when set, is returned by the next OpenLocal
-// (a keyring that is not available for a moment). A value that does not open
-// is identity.ErrSealedKeyUnreadable, as the keyring says.
+// (a keyring that is not available for a moment), failSeal by the next
+// SealLocal. A value that does not open is identity.ErrSealedKeyUnreadable,
+// as the keyring says.
 type lineSealer struct {
 	mu       sync.Mutex
 	failOpen error
+	failSeal error
 }
 
 func flipBytes(b []byte) []byte {
@@ -71,7 +73,14 @@ func flipBytes(b []byte) []byte {
 	return out
 }
 
-func (*lineSealer) SealLocal(label string, plain []byte) ([]byte, error) {
+func (s *lineSealer) SealLocal(label string, plain []byte) ([]byte, error) {
+	s.mu.Lock()
+	fail := s.failSeal
+	s.failSeal = nil
+	s.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
 	return append([]byte("sealed:"+label+":"), flipBytes(plain)...), nil
 }
 
@@ -88,6 +97,12 @@ func (s *lineSealer) OpenLocal(label string, sealed []byte) ([]byte, error) {
 		return nil, identity.ErrSealedKeyUnreadable
 	}
 	return flipBytes(sealed[len(prefix):]), nil
+}
+
+func (s *lineSealer) failNextSeal(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failSeal = err
 }
 
 func (s *lineSealer) failNextOpen(err error) {
@@ -216,6 +231,8 @@ type lineEnv struct {
 	clock  *lineClock
 	echoes *lineEchoes
 	sealer *lineSealer
+	// last is the hub registered last (stopped by the next registration).
+	last *Handlers
 	// timeout is the handlers' deadline (0: DefaultTimeout).
 	timeout time.Duration
 	// running, when set, is shared by every (re)start: one process; nil
@@ -255,8 +272,14 @@ func (le *lineEnv) registerWith(sealer LocalSealer) *Handlers {
 	if sealer != nil {
 		d.Sealer = sealer
 	}
+	if le.last != nil {
+		// The previous hub stops first, as a runtime does: one writer of
+		// the owed late echoes at a time.
+		le.last.StopRunning()
+	}
 	h := Register(actions.NewDispatcher(), d)
 	h.StartRunning() // as the runtime does once its gate is set
+	le.last = h
 	return h
 }
 
@@ -1217,6 +1240,9 @@ func newRelayWorld(t *testing.T) *relayWorld {
 	t.Helper()
 	le := newLineEnv(t)
 	rw := &relayWorld{t: t, le: le}
+	// The env's own hub stops: one writer of the owed late echoes (rw.h's,
+	// through the processor), as one runtime has.
+	le.h.StopRunning()
 	var err error
 	if rw.ident, err = identity.New(); err != nil {
 		t.Fatal(err)

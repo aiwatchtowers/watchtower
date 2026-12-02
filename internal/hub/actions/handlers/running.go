@@ -138,13 +138,16 @@ func (s *Running) lateEcho(r actions.Request, o actions.Outcome) {
 	}
 }
 
-// StartRunning attaches this hub as the writer of late echoes; the runtime
+// StartRunning attaches this hub as the writer of late echoes (the held
+// phone lines' owed ones included); the runtime
 // calls it once the hub may write (after its write gate is set). Every kept
 // row is then settled: work still alive in this process goes on (its echo
 // comes when it ends), work that ended while no hub was attached is echoed
 // with its own outcome, and the rest — work of a process that stopped — is
 // echoed outcome_unknown, never run again.
 func (h *Handlers) StartRunning() {
+	// The held phone lines' owed late echoes start here too (#2573).
+	h.startEchoes()
 	if h.d.Store == nil || h.d.LateEcho == nil {
 		return
 	}
@@ -180,10 +183,11 @@ func (h *Handlers) StartRunning() {
 	}
 }
 
-// StopRunning detaches this hub's late-echo writer, waiting for a write
-// through it already under way; the runtime calls it before its processor
+// StopRunning detaches this hub's late-echo writers (the held phone lines'
+// included), waiting for a write through them already under way; the runtime calls it before its processor
 // stops. Work ending later waits for the next StartRunning.
 func (h *Handlers) StopRunning() {
+	h.stopEchoes()
 	s := h.d.Running
 	s.mu.Lock()
 	s.echo = nil
