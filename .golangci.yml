@@ -1,7 +1,8 @@
 version: "2"
 
 run:
-  timeout: 5m
+  # 10m, as CI passes (#2584): a full lint takes 4.5–6 min and timed out at 5m with 0 issues.
+  timeout: 10m
   # Lint the code index's full grammar set too (grammar_<id>.go and the
   # tagged tests); the untagged grammars_min.go is the only file left out.
   build-tags:
