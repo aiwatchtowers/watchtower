@@ -52,6 +52,9 @@ func useClaudeConfig(t *testing.T, project string, server map[string]any, raw st
 			t.Fatal(err)
 		}
 	}
+	// An absolute config dir of the test's own: a developer's relative or
+	// unset CLAUDE_CONFIG_DIR never decides whether the fast path runs.
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(path))
 	prev := claudeConfigPath
 	claudeConfigPath = func() string { return path }
 	t.Cleanup(func() { claudeConfigPath = prev })
