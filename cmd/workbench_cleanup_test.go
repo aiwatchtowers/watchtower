@@ -1020,6 +1020,7 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 		f := newCleanupFixture(t)
 		stubWorkbenchInstall(t)
 		spare := f.spare(f.wb)
+		placed := f.placedSession("held-by-lock")
 		prev := lockSparePlacement
 		var order []string
 		lockSparePlacement = func(_ context.Context, path string) (func(), error) {
@@ -1027,9 +1028,12 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 			_, err := f.database.GetWorkbench(f.wb)
 			assert.NoError(t, err, "PROJ-02's order: the spare goes before the row")
 			assert.DirExists(t, spare, "the spare is still there when the lock is taken")
+			assert.DirExists(t, placed, "the lock is taken before the placed sessions are snapshotted and cleaned")
 			order = append(order, "lock")
 			return func() {
 				assert.NoDirExists(t, spare, "the spare is removed before the lock is released")
+				_, err := f.database.GetWorkbench(f.wb)
+				assert.ErrorIs(t, err, db.ErrWorkbenchNotFound, "the row is gone before the lock is released")
 				order = append(order, "unlock")
 			}, nil
 		}
@@ -1102,7 +1106,7 @@ func TestSPARE06_UnreadableHeldBranchesLeaveTheSpareNamed(t *testing.T) {
 	prev := lockSparePlacement
 	lockSparePlacement = func(context.Context, string) (func(), error) { return func() {}, nil }
 	t.Cleanup(func() { lockSparePlacement = prev })
-	got := removeWorkbenchSpare(context.Background(), filepath.Join(f.base, "w.db"), p, nil, errors.New("db busy"))
+	got := removeWorkbenchSpare(context.Background(), p, nil, errors.New("db busy"))
 	assert.DirExists(t, spare)
 	assert.Equal(t, spare, got.Kept)
 	require.Len(t, got.Notes, 1)
@@ -1110,7 +1114,7 @@ func TestSPARE06_UnreadableHeldBranchesLeaveTheSpareNamed(t *testing.T) {
 
 	// With no spare on disk the note is still there and nothing is kept.
 	require.NoError(t, os.RemoveAll(spare))
-	got = removeWorkbenchSpare(context.Background(), filepath.Join(f.base, "w.db"), p, nil, errors.New("db busy"))
+	got = removeWorkbenchSpare(context.Background(), p, nil, errors.New("db busy"))
 	assert.Empty(t, got.Kept)
 	require.Len(t, got.Notes, 1)
 }
