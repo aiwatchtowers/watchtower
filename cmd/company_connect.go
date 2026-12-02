@@ -389,7 +389,9 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 		return "", err
 	}
 	// A running purge refuses the write anyway: say so before a sign-in.
-	if err := refuseSlackTeamDuringPurge(s.database, t.TeamID); err != nil {
+	// The flow carries its preflight purge check's clock to the account
+	// write (connectSince).
+	if t.PurgeCheckedAt, err = refuseSlackTeamDuringPurge(s.database, t.TeamID); err != nil {
 		return "", err
 	}
 	id, err := s.reg.Begin(t, false)
@@ -424,33 +426,38 @@ func (s *slackConnectServer) companySlackLogin(ctx context.Context, slug string)
 // row slackConnectRow picks (teamRowForConnect), and hidden rows are left
 // alone. Without one, the grant's Slack user is not known before the
 // sign-in, so every hidden row (removed or purged, #2509) of the team counts:
-// any of them may be re-bound.
-func refuseSlackTeamDuringPurge(database *db.DB, team string) error {
+// any of them may be re-bound. checkedAt is the database clock of the first
+// row's check ("" when the team has no row: nothing to revive, and the
+// write holds purges from the sign-in's opening on).
+func refuseSlackTeamDuringPurge(database *db.DB, team string) (checkedAt string, err error) {
 	visible, err := teamRowForConnect(database, team, 0, "")
 	if err != nil {
-		return fmt.Errorf("checking Slack purge: %w", err)
+		return "", fmt.Errorf("checking Slack purge: %w", err)
 	}
 	if visible != 0 {
-		_, err := refuseSlackConnectDuringPurge(database, visible, "")
-		return err
+		return refuseSlackConnectDuringPurge(database, visible, "")
 	}
 	accounts, err := database.ListSlackAccounts()
 	if err != nil {
-		return fmt.Errorf("checking Slack purge: %w", err)
+		return "", fmt.Errorf("checking Slack purge: %w", err)
 	}
 	for _, a := range accounts {
 		home, err := database.SlackAccountHomeTeam(a)
 		if err != nil {
-			return fmt.Errorf("checking Slack purge: account %d: %w", a.ID, err)
+			return "", fmt.Errorf("checking Slack purge: account %d: %w", a.ID, err)
 		}
 		if home.ID != team {
 			continue
 		}
-		if _, err := refuseSlackConnectDuringPurge(database, a.ID, ""); err != nil {
-			return err
+		at, err := refuseSlackConnectDuringPurge(database, a.ID, "")
+		if err != nil {
+			return "", err
+		}
+		if checkedAt == "" {
+			checkedAt = at // the first check is the earliest
 		}
 	}
-	return nil
+	return checkedAt, nil
 }
 
 // chainStepError is a chain step's failure that the chain sheet shows as
@@ -469,7 +476,7 @@ func (s *slackConnectServer) chainCallback(ev slackconnect.Event, done chan slac
 	var r slackChainResult
 	switch res.Outcome {
 	case slackconnect.OutcomeConnected:
-		_, _, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, connectSince("", res.Opened), s.logger.Writer())
+		_, _, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, connectSince(ev.Target.PurgeCheckedAt, res.Opened), s.logger.Writer())
 		ev.Reply <- err
 		if err != nil {
 			s.logger.Printf("storing the Slack connection of chain flow %s: %v", ev.Flow, err)
@@ -765,7 +772,13 @@ func companySlackOnce(ctx context.Context, cfg *config.Config, database *db.DB, 
 	if err != nil {
 		return "", err
 	}
-	_, res, _, err := connectSlackOnce(ctx, cfg, database, deps, t, "", false, errOut)
+	// A running purge refuses the write anyway: say so before a sign-in.
+	// The flow carries its preflight purge check's clock to the account
+	// write (connectSince).
+	if t.PurgeCheckedAt, err = refuseSlackTeamDuringPurge(database, t.TeamID); err != nil {
+		return "", err
+	}
+	_, res, _, err := connectSlackOnce(ctx, cfg, database, deps, t, false, errOut)
 	var f *slackConnectFailure
 	if errors.As(err, &f) && f.reason == string(slackconnect.OutcomeDenied) {
 		return "", errConsentDenied
