@@ -643,7 +643,7 @@ enum DesignShotCatalog {
             // Settings → Mobile → Diagnostics (go hub phase 4 Task 9), mockup §22–§23.
             DesignShot(name: frame.name, size: frame.size) { MobileDiagnosticsShotFixtures.screen(frame) }
         } + CleanupShotFixtures.Frame.allCases.map { frame in
-            // The Clean Up screen (#1107), mockup frames A–G.
+            // The Clean Up screen (#1107), mockup frames A–G; leftovers (#2404) H–N.
             DesignShot(name: "workbench-cleanup-\(frame.rawValue)", size: NSSize(width: 1040, height: frame.height)) {
                 CleanupShotFixtures.screen(frame)
             }
@@ -658,7 +658,7 @@ enum DesignShotCatalog {
         } + ProviderFallbackShotFixtures.runtimeShots + InboxBuilderAShotFixtures.shots + InboxBuilderBShotFixtures.shots
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
-            + TuningChatShotFixtures.shots // The tuning chat over the Analytics pane (#1517).
+            + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
             + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
@@ -673,19 +673,25 @@ enum DesignShotCatalog {
             + RoutingPillShotFixtures.shots // The routing pill and fallback card before and after ChatUI (#1822 T17).
             + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
             + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
+            + WorkbenchShellShotFixtures.shots // The workbench terminal session's states (spec 2026-11-27).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
             + WatchmanTuningShotFixtures.shots // Watchman tuning spec (#2134), design only.
             + WorkchatAgentsMockShotFixtures.shots // Workchat agents list and live steps spec (#2065), design only.
+            + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.
+            + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
+            + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
             + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.
             + WorkchatPolishMockShotFixtures.shots // Workchat polish spec (#2201), design only.
             + WorkchatHighlightShotFixtures.shots // The agent text's highlights on the built feed (#2201 T2).
             + WorkchatHeldLineShotFixtures.shots // The held line's caption and actions on the built bubble (#2201 T7).
             + WorkchatAgentFinishedShotFixtures.shots // The agent-finished row as built (#2201 T4), beside mockup 05.
             + WorkchatPolishRealShotFixtures.shots // The other polish states on the built pane (#2201 T8).
+            + WorkchatPastedImageShotFixtures.shots // Pasted images read `[Image #N]` in the owner's bubble, not their paths.
             + ConnectAssistantShotFixtures.shots // Connect with an agent spec (#2133), the panel's states and the overview.
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
+            + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
     }
 }
 
@@ -729,10 +735,12 @@ enum DesignShotFixtures {
         InboxFoldersShotFixtures.cleanUp()
         InboxApprovalsShotFixtures.cleanUp()
         InboxFeedStateShotFixtures.cleanUp()
-        TuningChatShotFixtures.cleanUp()
+        TuningSessionShotFixtures.cleanUp()
         ProjectPageShotFixtures.cleanUp()
+        ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
+        WorkbenchShellShotFixtures.cleanUp()
         IPhoneChatShotFixtures.cleanUp()
         WorkchatPolishRealShotFixtures.cleanUp()
         cleanUpIdeaRows()
@@ -740,6 +748,7 @@ enum DesignShotFixtures {
         ComposerShotFixtures.cleanUp()
         ApprovalCardShotFixtures.cleanUp()
         SignInWaitBuiltShots.cleanUp()
+        AskExplainBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil

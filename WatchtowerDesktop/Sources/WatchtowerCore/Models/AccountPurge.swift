@@ -99,7 +99,7 @@ package struct AccountPurge: FetchableRecord, Identifiable, Equatable, Sendable 
 /// the rule. The ledger rows are read from the database instead.
 package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
     package let enabled: Bool
-    /// "policy" | "setting" | "build" | "default"
+    /// "policy" | "setting" | "default"
     package let enabledBy: String
     package let graceHours: Int
     package let leaseDays: Int
@@ -124,7 +124,7 @@ package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
     /// Go's last fallback (`purge.Enabled`, origin `default`): off in every
     /// build (owner decision 2026-11-23). The shared fixture
     /// `internal/purge/testdata/default_cases.json` pins both sides.
-    package static let buildDefault = false
+    package static let defaultValue = false
 
     /// The Privacy switch's title (spec §8).
     package static let switchTitle = "Delete an account's data when its access ends"
@@ -133,12 +133,12 @@ package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
 
     /// The value the Privacy switch shows: an organisation's forced value,
     /// else the owner's (unsaved or saved) setting, else what the CLI
-    /// reported, else the build default — so a switch opened before the CLI
+    /// reported, else the default — so a switch opened before the CLI
     /// answered (or after it failed) shows off, as the daemon acts.
     package static func shownValue(
         policy: Bool?, setting: Bool?, status: Self? // swiftlint:disable:this discouraged_optional_boolean
     ) -> Bool {
-        policy ?? setting ?? status?.enabled ?? buildDefault
+        policy ?? setting ?? status?.enabled ?? defaultValue
     }
 
     /// The origin of the value `shownValue` picks, from the same inputs: a
@@ -168,7 +168,7 @@ package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
     }
 
     /// The Privacy switch's footnote for the shown value. The switch is on
-    /// only by a setting, a policy or the build, so on gives every rule. The
+    /// only by a setting or a policy, so on gives every rule. The
     /// notice is the organization's PurgeGraceHours first (as in the Remove
     /// dialogs), else the CLI's. The 30-day rule warns 72 hours before the
     /// mark whatever the notice, and deletes at the mark or the notice after
@@ -196,7 +196,7 @@ package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
 
     /// "Off by default" while the switch is off by its default origin; nil
     /// otherwise, and nil while the CLI has not answered and nothing else
-    /// decides (a build may turn the purge on, which Swift cannot see).
+    /// decides (its origin is not known yet).
     /// `origin` (from `shownOrigin`) when given, else the CLI's.
     package static func caption(_ status: Self?, shown: Bool, origin: String? = nil) -> String? {
         guard status != nil else { return nil }
@@ -206,8 +206,7 @@ package struct AccountPurgeStatus: Decodable, Equatable, Sendable {
 
     /// The switch as a Remove dialog states it: `shownValue` of the forced
     /// value, the owner's saved setting and the CLI's status; nil when none of
-    /// them is known (the CLI has not answered or failed, so the build's own
-    /// default decides, which Swift cannot see).
+    /// them is known (the CLI has not answered or failed).
     private static func dialogEnabled(
         _ status: Self?, policy: ManagedPolicy, setting: Bool? // swiftlint:disable:this discouraged_optional_boolean
     ) -> Bool? { // swiftlint:disable:this discouraged_optional_boolean

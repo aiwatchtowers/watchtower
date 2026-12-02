@@ -103,6 +103,7 @@ final class AppState {
     @ObservationIgnored lazy var companySetup = CompanySetupWizardModel(
         makeStreamer: { Self.slackLineStream() }, slack: SlackAppSetupModel(makeStreamer: { Self.slackLineStream() }, mode: .wizard))
     @ObservationIgnored lazy var companiesZone = CompaniesZoneModel { Self.slackLineStream() } // #1887 C3: outlives the tab
+    @ObservationIgnored lazy var companyInvite = CompanyInviteModel { Self.slackLineStream() } // #2184: the Invite page; settable for tests
     @ObservationIgnored lazy var ownGoogleProject = makeOwnGoogleProject { Self.slackLineStream() } // #1887 C4: outlives the page
     @ObservationIgnored lazy var atlassianToken = AtlassianTokenFormModel { Self.slackLineStream() } // #1887 C5: a check outlives its sheet
     @ObservationIgnored var connectionAccountsReadAt: Date? // `refreshConnectionAccountsIfStale`'s clock
@@ -370,6 +371,7 @@ final class AppState {
     private(set) var automationSessionCenter: AutomationSessionCenter?
     /// The "Run Automation…" palette (⌃⌘R) is up.
     var isRunAutomationPaletteShown = false
+    var reportProblemModel: ReportProblemModel? // Help → Report a Problem…'s sheet (#1527); nil when closed
     /// The main window's link gate (`AllowedURLSchemes` + screen links); one instance across re-renders.
     @ObservationIgnored private(set) lazy var mainWindowOpenURL = AllowedURLSchemes.openURLAction { [weak self] url in
         self?.openNavLink(url)
@@ -490,11 +492,10 @@ final class AppState {
     /// panel, inspector) — tests pass an isolated suite.
     @ObservationIgnored let workbenchDefaults: UserDefaults
 
-    /// `db migrate`, then a corp build's `company bridge` (`CompanyBridgeLaunch.migrateThenBridge`).
+    /// `db migrate` (`DatabaseManager.runCLIMigrations`).
     @ObservationIgnored let migrateDatabase: @Sendable () -> Void
     /// Opens the workspace database; `migrateDatabase` runs first.
     @ObservationIgnored let openDatabase: @Sendable () throws -> DatabaseManager
-    @ObservationIgnored let otherWorkspacesBridge = OtherWorkspacesBridge() // the corp bridge, #1887
 
     /// The launch's compaction step between the migration and the open (#850).
     let databaseCompaction: DatabaseCompactionStep
@@ -551,7 +552,7 @@ final class AppState {
     init(
         onboardingDefaults: UserDefaults = .standard,
         workbenchDefaults: UserDefaults = .standard,
-        migrateDatabase: @escaping @Sendable () -> Void = { CompanyBridgeLaunch.migrateThenBridge() },
+        migrateDatabase: @escaping @Sendable () -> Void = { DatabaseManager.runCLIMigrations() },
         openDatabase: @escaping @Sendable () throws -> DatabaseManager = { try DatabaseManager(path: DatabaseManager.resolveDBPath()) },
         databaseCompaction: DatabaseCompactionStep? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = PeopleRosterLoad.cliRun,
@@ -1822,11 +1823,10 @@ final class AppState {
             terminalCenter: terminalCenter, agentStates: agentStates, lineDelivery: lineDelivery,
             sessionControl: makeSessionControl(dbPool: dbPool, agentStates: agentStates, lineDelivery: lineDelivery)
         )
-        vm.attachmentStore = WorkchatAttachmentStore(
-            root: URL(fileURLWithPath: dbPool.path).deletingLastPathComponent()
-                .appendingPathComponent("workchat-attachments", isDirectory: true)
-        )
+        vm.attachmentStore = WorkchatAttachmentStore(root: URL(fileURLWithPath: dbPool.path).deletingLastPathComponent()
+            .appendingPathComponent("workchat-attachments", isDirectory: true))
         vm.tower = screenTower
+        wireAskExplain(vm.asks, hasCLI: cliRunner != nil)
         vm.readDefaultAgent = { ConfigService.readWorkbenchDefaultAgent() } // Settings → Workbench → Default agent (#399, D1)
         vm.goSessionStart = cliRunner == nil ? nil : GoSessionStartWait() // Go starts new sessions (Go hub 3 Task 8)
         vm.managedPolicy = { [managedPolicy] in managedPolicy.policy }

@@ -212,7 +212,6 @@ var cliNoContentCommands = map[string]bool{
 	"coach run":                       true,
 	"coach status":                    true,
 	"coach sync-prs":                  true,
-	"company bridge":                  true, // the corp build's own clients and account ties, no synced content
 	"company check":                   true, // a sign-in or dry check of an app: ids and a result, no synced content
 	"company confirm":                 true,
 	"company connect":                 true, // sign-ins in turn: each service's state, no synced content
@@ -224,6 +223,7 @@ var cliNoContentCommands = map[string]bool{
 	"company list":                    true,
 	"company profile":                 true, // a .mobileconfig of the stored company setup, no synced content
 	"company publish":                 true, // the company setup and its link, no synced content
+	"company share":                   true, // a stored company's link, code and invitation text, no synced content
 	"config init":                     true,
 	"config set":                      true,
 	"config show":                     true,

@@ -88,6 +88,14 @@ extension AppState {
         openConnections(.companySetup)
     }
 
+    /// **Invite colleagues** on a company card (#2184): the company's Invite
+    /// page in the Connections detail area, read again on every open.
+    func openCompanyInvite(slug: String) {
+        companyInvite.prepare(slug: slug)
+        openConnections(.companyInvite)
+        Task { await companyInvite.load(slug: slug) }
+    }
+
     /// A Slack setup-record row (A19): **Add the link to the app** opens the
     /// wizard at Publish; false leaves the row to plan B's sheet (the other
     /// stages, or a sheet run still going, which the sheet shows).
@@ -147,7 +155,7 @@ extension AppState {
         case .jira: jiraAccountsViewModel?.refresh()
         case .linear: linearAccountsViewModel?.refresh()
         case .quickConnections: externalConnectionsViewModel?.refresh()
-        case .companySetup: break
+        case .companySetup, .companyInvite: break
         }
     }
 
@@ -226,7 +234,7 @@ extension AppState {
         case .jira: jiraAccountsViewModel?.readError
         case .linear: linearAccountsViewModel?.readError
         case .quickConnections: externalConnectionsViewModel?.readError
-        case .companySetup: nil
+        case .companySetup, .companyInvite: nil
         }
     }
 
@@ -240,7 +248,7 @@ extension AppState {
         case .jira: jiraAccountsViewModel?.accounts.map(ConnectionAccountState.init)
         case .linear: linearAccountsViewModel?.accounts.map(ConnectionAccountState.init)
         case .quickConnections: externalConnectionsViewModel?.connections.map(ConnectionAccountState.init)
-        case .companySetup: []
+        case .companySetup, .companyInvite: []
         }
     }
 }

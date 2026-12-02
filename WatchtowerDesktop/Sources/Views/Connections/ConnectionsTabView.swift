@@ -77,6 +77,8 @@ struct ConnectionsDetailSplit: View {
                 if service == .companySetup {
                     // The wizard's page brings its own way back (‹ Connections).
                     ScrollView { companySetup }
+                } else if service == .companyInvite {
+                    ScrollView { CompanyInvitePage(model: appState.companyInvite) { appState.selectedConnection = nil } }
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
                         header
@@ -151,7 +153,7 @@ struct ConnectionsDetailSplit: View {
         case .jira: JiraConnectionDetail()
         case .linear: LinearConnectionDetail()
         case .quickConnections: QuickConnectionsDetail()
-        case .companySetup: EmptyView() // drawn without the header, above
+        case .companySetup, .companyInvite: EmptyView() // drawn without the header, above
         }
     }
 

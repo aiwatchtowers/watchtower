@@ -221,16 +221,27 @@ package final class CompanyConnectFlowModel {
     }
 
     /// **Connect all** on the organization's company card: the MDM confirm.
-    package func connectAll(slug: String) async {
-        guard !isRunning else { return reshow() }
-        if let error = await open(wire: nil, slug: slug, variant: .mdm, linkFlow: nil) { show(.problem(error)) }
+    /// `unticked` as in `connectRest`.
+    package func connectAll(slug: String, unticked: [CompanyVendor] = []) async {
+        await openStored(slug: slug, variant: .mdm, unticked: unticked)
     }
 
     /// **Connect the rest**: the confirm's same-bundle variant (A4) — the
     /// connected services listed with their chip, the rest ticked.
-    package func connectRest(slug: String) async {
+    /// `unticked` is the card's `connectUnticked`: its Re-login vendors and the ones that
+    /// refused the client the bundle still carries. They start unticked here, so accepting the
+    /// defaults never starts a sign-in the card offers another way out of.
+    package func connectRest(slug: String, unticked: [CompanyVendor] = []) async {
+        await openStored(slug: slug, variant: .again, unticked: unticked)
+    }
+
+    private func openStored(slug: String, variant: Variant, unticked: [CompanyVendor]) async {
         guard !isRunning else { return reshow() }
-        if let error = await open(wire: nil, slug: slug, variant: .again, linkFlow: nil) { show(.problem(error)) }
+        if let error = await open(wire: nil, slug: slug, variant: variant, linkFlow: nil) {
+            show(.problem(error))
+        } else {
+            for index in rows.indices where unticked.contains(rows[index].vendor) { rows[index].ticked = false }
+        }
     }
 
     /// **Re-login** after a Replace: the chain over the changed vendors.
@@ -318,6 +329,28 @@ package final class CompanyConnectFlowModel {
         guard phase == .confirm, !working else { return }
         dismissLink()
         finish()
+    }
+
+    /// A failed vendor's row offers **Try again**, in the chain and in the
+    /// done list.
+    package func showsRetry(_ row: VendorRow) -> Bool {
+        guard phase == .chain || phase == .done, case .failed = row.state else { return false }
+        return true
+    }
+
+    /// **Try again** is pressable once the chain has ended and nothing else runs.
+    package var canRetry: Bool { phase == .done && !working }
+
+    /// **Try again**: the chain over that vendor alone, the stored bundle
+    /// as it is (no second paste); the other rows keep their end state.
+    package func retry(_ vendor: CompanyVendor) {
+        guard canRetry, let row = rows.first(where: { $0.vendor == vendor }), showsRetry(row) else { return }
+        guard !externalBusy() else {
+            connectError = Self.anotherRunning
+            return
+        }
+        connectError = nil
+        startChain([vendor], keepingOtherRows: true)
     }
 
     /// **Skip this service**: ends the waiting vendor's step only.
@@ -436,11 +469,12 @@ package final class CompanyConnectFlowModel {
 
     // MARK: - The chain
 
-    private func startChain(_ vendors: [CompanyVendor]) {
+    private func startChain(_ vendors: [CompanyVendor], keepingOtherRows: Bool = false) {
         let flow = linkFlow ?? makeFlowID()
         linkFlow = nil
         let chain = Self.chainOrder.filter(vendors.contains)
-        rows = rows.filter { chain.contains($0.vendor) }.map { row in
+        rows = rows.filter { keepingOtherRows || chain.contains($0.vendor) }.map { row in
+            guard chain.contains(row.vendor) else { return row }
             var row = row
             row.state = .pending
             return row
@@ -744,6 +778,7 @@ package final class CompanyConnectFlowModel {
     package static let stopTitle = "Stop"
     package static let skipTitle = "Skip this service"
     package static let doneTitle = "Done"
+    package static let retryTitle = "Try again"
     package static let closeTitle = "Close"
     package static let replaceTitle = "Replace"
     package static let keepCurrentTitle = "Keep current"
@@ -823,8 +858,8 @@ package final class CompanyConnectFlowModel {
             return (.failed, done ? Self.notConnected : Self.chainDenied)
         case let .failed(message):
             let reason = Self.clean(message)
-            return (.failed, done ? Self.notConnected
-                : "Could not connect: \(reason.isEmpty ? "the sign-in did not finish" : reason). Connect it later from Connections.")
+            // Try again sits beside the reason, in the chain and in the done list.
+            return (.failed, "Could not connect: \(reason.isEmpty ? "the sign-in did not finish" : reason)")
         case let .skipped(message):
             return (.skipped, done || message.isEmpty ? Self.skipped : message)
         }

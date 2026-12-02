@@ -185,7 +185,7 @@ struct GoogleConnectionDetail: View {
             if appState.companyRowStoppedByPolicy(ref) {
                 // §5.4: Go refuses its sign-in; the data stays, nothing to press.
                 EmptyView()
-            } else if let action = status?.action, action == .pasteCode {
+            } else if let action = status?.action, action == .pasteCode || action == .useOwnGoogle {
                 CompanyRowStatusButton(action: action, disabled: sourceBlocked) { _ in
                     appState.companyRowAction(action, account: ref)
                 }
@@ -193,7 +193,11 @@ struct GoogleConnectionDetail: View {
                 // D11: the shared app no longer grants Gmail, so its Re-login cannot work;
                 // the own project's sign-in moves this address's row onto it.
                 Button(move.title) {
-                    if move == .useOwnGoogle { ownProject.open() } else { appState.performCompanyBannerAction(move) }
+                    if move == .useOwnGoogle {
+                        ownProject.open(accountID: account.id)
+                    } else {
+                        appState.performCompanyBannerAction(move)
+                    }
                 }
                 .buttonStyle(.kitSecondary)
                 .managedByOrganization(sourceBlocked)

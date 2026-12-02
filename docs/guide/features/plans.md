@@ -43,7 +43,8 @@ Follow a service restriction message even when a quota's forecast stays below it
 2. Pick **Weekly** or **5 hours** to inspect that window. A source without the selected window explains the absence.
 3. Press the header's **Refresh** to update both sources, or **Refresh** / **Retry** on one card to update just that source.
 4. Open the menu bar for all quotas and provider actions. Press a quota or **Open Plans** to return to the screen.
-5. Use **Show limits in the menu bar** to show or hide both counters. **Subscription plan limits** in **Settings → Features** switches both readers on or off.
+5. The status line at the bottom of the main window shows the same counters. Click them to open Plans.
+6. Use **Show limits in the menu bar** to show or hide both counters next to the menu bar icon. **Subscription plan limits** in **Settings → Features** switches both readers on or off.
 
 ## When it's empty or wrong
 <!-- learn: none -->

@@ -54,6 +54,36 @@ func TestPlan_NestedRepositoryKeepsTheWorktree(t *testing.T) {
 	}
 }
 
+// TestProj18_CloneInsideAPlainDotBuildKeepsTheWorktree (#2414 item 5): W9
+// skips a `.build` only when SwiftPM made it; a clone inside a `.build` of
+// anything else is someone's repository and keeps the worktree. One inside
+// a SwiftPM `.build` (its workspace-state.json) is still a package's.
+func TestProj18_CloneInsideAPlainDotBuildKeepsTheWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, ".gitignore", ".build/\n")
+	gitIn(t, root, "push", "-q", "origin", "feat/x")
+	clone := filepath.Join(root, "tools", ".build", "lib")
+	gitIn(t, f.base, "init", "-q", clone)
+	f.record(root, "feat/x")
+
+	it := wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonContainsWorktree)
+	if it.Detail != clone {
+		t.Fatalf("detail = %q, want %s", it.Detail, clone)
+	}
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonContainsWorktree, false)
+	if !exists(filepath.Join(clone, ".git")) || !f.listsWorktree(root) {
+		t.Fatal("the clone or its worktree is gone")
+	}
+
+	writeFile(t, filepath.Join(root, "tools", ".build", "workspace-state.json"), "{}\n")
+	if got, err := findNestedRepository(context.Background(), root, time.Minute); err != nil || got != "" {
+		t.Fatalf("a SwiftPM .build is a cache: %q, %v", got, err)
+	}
+}
+
 func TestFindNestedRepository(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -218,6 +248,49 @@ func TestApply_RepositoryNestedAfterThePlanIsCaughtBeforeTheRemove(t *testing.T)
 			bundle := filepath.Join(root, "Build", "App.app")
 			if !slices.Contains(log.list(), "lsregister -u "+bundle) || !slices.Contains(log.list(), "lsregister "+bundle) {
 				t.Fatalf("ops %v", log.list())
+			}
+		})
+	}
+}
+
+// TestPlan_RenamedDerivedDataIsACache (#2402 §4): a DerivedData folder
+// recognised by its content, at the root or one level below, is a cache for
+// W9 (its package checkouts' .git) and W10 (its ignored files); deeper it
+// is not, and its checkout keeps the worktree.
+func TestPlan_RenamedDerivedDataIsACache(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		rel    string
+		clone  bool // an independent clone inside, outside SourcePackages (fix round 1, F3)
+		reason string
+	}{
+		"at the root":     {rel: ".derived", reason: ""},
+		"one level below": {rel: "Mobile/.dd", reason: ""},
+		"deeper":          {rel: "a/b/.dd", reason: ReasonContainsWorktree},
+		"a clone inside":  {rel: ".derived", clone: true, reason: ReasonContainsWorktree},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			root := f.worktree("wt", "feat/x")
+			f.commit(root, ".gitignore", ".derived/\n.dd/\n")
+			gitIn(t, root, "push", "-q", "origin", "feat/x")
+			dd := derivedData(t, filepath.Join(root, filepath.FromSlash(tc.rel)), "Logs")
+			if err := os.MkdirAll(filepath.Join(dd, "SourcePackages", "checkouts", "pkg", ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.clone {
+				gitIn(t, f.base, "init", "-q", filepath.Join(dd, "vendor", "lib"))
+			}
+			f.record(root, "feat/x")
+			action := ActionRemove
+			if tc.reason != "" {
+				action = ActionKeep
+			}
+			it := wantItem(t, f.plan(Request{}), "worktree:"+root, action, tc.reason)
+			// fix round 2, R2-4: the clone found is the one reported.
+			if tc.clone && it.Detail != filepath.Join(dd, "vendor", "lib") {
+				t.Fatalf("detail %q", it.Detail)
 			}
 		})
 	}

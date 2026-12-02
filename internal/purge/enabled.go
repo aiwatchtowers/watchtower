@@ -11,13 +11,6 @@ import (
 	"watchtower/internal/policy"
 )
 
-// BuildDefault is the build-time default of the purge switch, set by ldflags
-// (`-X watchtower/internal/purge.BuildDefault=on` from WATCHTOWER_PURGE_DEFAULT;
-// the corporate build profile sets it). "on" = on with origin build; anything
-// else leaves the switch to the default fallback, which is off (owner
-// decision 2026-11-23).
-var BuildDefault = ""
-
 // Origin names what decided the effective value of the switch.
 type Origin string
 
@@ -25,7 +18,6 @@ type Origin string
 const (
 	OriginPolicy  Origin = "policy"
 	OriginSetting Origin = "setting"
-	OriginBuild   Origin = "build"
 	OriginDefault Origin = "default"
 )
 
@@ -58,18 +50,16 @@ func EffectiveGrace() time.Duration {
 }
 
 // Enabled returns the effective purge switch and its origin: a managed policy
-// first, then the owner's privacy.purge_revoked_data setting, then the build
-// default, then off with origin default (owner decision 2026-11-23: an
-// unlinked app must not delete a workspace's history unasked).
+// first, then the owner's privacy.purge_revoked_data setting, then off with
+// origin default (owner decision 2026-11-23: an unlinked app must not delete
+// a workspace's history unasked). An organization turns the purge on with
+// the PurgeRevokedData managed preference; no build sets a default (#2498).
 func Enabled(cfg *config.Config) (bool, Origin) {
 	if on, set := policySwitch(); set {
 		return on, OriginPolicy
 	}
 	if cfg != nil && cfg.Privacy.PurgeRevokedData != nil {
 		return *cfg.Privacy.PurgeRevokedData, OriginSetting
-	}
-	if BuildDefault == "on" {
-		return true, OriginBuild
 	}
 	return false, OriginDefault
 }
@@ -100,7 +90,7 @@ const (
 //     ones RuleRevokedAndRemoved (the revoked rule still runs). nil allows
 //     every source.
 //
-// The switch is on only by a setting, a policy or the build (Enabled), so
+// The switch is on only by a setting or a policy (Enabled), so
 // whatever turned it on gives the same rules.
 func Rules(on bool, sourceAllowed func(string) bool) func(db.PurgeAccount) Rule {
 	var allowed func(db.PurgeAccount) bool

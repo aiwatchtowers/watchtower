@@ -105,6 +105,8 @@ struct WorkspacePaneView: View {
                     Task {
                         await vm.newSession(inPane: pane, projectID: project.id, agent: agent, worktree: worktree, folder: folder)
                     }
+                } startShell: { folder in
+                    Task { await vm.newShell(inPane: pane, projectID: project.id, folder: folder) }
                 }
             }
         } label: {
@@ -123,10 +125,11 @@ struct WorkspacePaneView: View {
         .help("Show something else in this pane")
     }
 
-    /// The session the pane picker's Branch review reviews: the one in a slot (in
-    /// its terminal or its Workchat), else the active one.
+    /// The session the pane picker's Branch review and Workchat open on: the
+    /// one the header's Session view opens (`sessionViewTarget`), a shell
+    /// skipped, as it has neither; nil hides both entries.
     private var currentSessionID: Int64? {
-        vm.layout(projectID: project.id).shownSessionIDs.first ?? vm.activeSessionID(projectID: project.id)
+        vm.sessionViewTarget(projectID: project.id)
     }
 
     private func show(_ item: WorkspacePane) {
@@ -162,6 +165,7 @@ struct WorkspacePaneView: View {
             WorkchatAskDrawerHost(vm: vm, projectID: project.id, sessionID: id) {
                 SessionChatView(vm: vm, sessionID: id, projectID: project.id)
             }
+            .background(WorkchatFocusProbe { vm.workchatFocused(sessionID: id) })
             .id(id)
         case let .changes(id):
             if let model = vm.reviewModel(sessionID: id, projectID: project.id) {

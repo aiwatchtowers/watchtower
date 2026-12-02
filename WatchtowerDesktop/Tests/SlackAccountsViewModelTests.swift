@@ -56,6 +56,37 @@ final class SlackAccountsViewModelTests: XCTestCase {
         XCTAssertTrue(vm.accounts.isEmpty)
     }
 
+    /// Spec §5 (#2509): a removed or purged account leaves the list; the
+    /// row stays in the database (SLACK-01), only the list hides it.
+    func testGoneRowsHidden() async throws {
+        let pool = try makePool()
+        try await pool.write { db in
+            _ = try TestDatabase.insertSlackAccount(db, teamID: "T1", teamName: "Acme")
+            _ = try TestDatabase.insertSlackAccount(db, teamID: "T2", teamName: "Old", status: "removed")
+            _ = try TestDatabase.insertSlackAccount(db, teamID: "T3", teamName: "Gone", status: "purged")
+        }
+        let vm = SlackAccountsViewModel(dbPool: pool)
+
+        await vm.refreshAsync()
+
+        XCTAssertEqual(vm.accounts.map(\.teamName), ["Acme"])
+        let stored = try await pool.read { db in try SlackAccountQueries.fetchAll(db) }
+        XCTAssertEqual(stored.count, 3)
+    }
+
+    /// Revoked is a state the owner fixes with Re-login: it stays listed.
+    func testRevokedRowStaysListed() async throws {
+        let pool = try makePool()
+        try await pool.write { db in
+            _ = try TestDatabase.insertSlackAccount(db, teamID: "T1", teamName: "Acme", status: "revoked")
+        }
+        let vm = SlackAccountsViewModel(dbPool: pool)
+
+        await vm.refreshAsync()
+
+        XCTAssertEqual(vm.accounts.map(\.status), ["revoked"])
+    }
+
     // MARK: - addArgs (pure)
 
     // The connect never names the workspace: the CLI labels it after its team.

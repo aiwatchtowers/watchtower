@@ -105,8 +105,7 @@ final class LiveSlack01GuardTests: XCTestCase {
         "SpecReviewThreadQueries.swift": "spec review thread list, never leaves its card",
         "SpecReviewThreadSurface.swift": "spec review thread surface, never leaves its card",
         "TargetChatViewModel.swift": "target chat screen state",
-        "TrackChatSurface.swift": "track chat surface wiring",
-        "TuningChatSurface.swift": "Analytics tuning chat, its own first-message title"
+        "TrackChatSurface.swift": "track chat surface wiring"
     ]
 
     /// A new Swift file that touches the chat tables must either apply the mark

@@ -39,7 +39,14 @@ final class CompaniesZoneModelTests: XCTestCase {
         XCTAssertEqual(model.companies.first?.vendors[.microsoft], "0000-acme")
         XCTAssertEqual(model.companies.first?.vendors[.google], "example.com")
         XCTAssertEqual(model.slackClientIDs, ["acme": "000.111"])
+        // Each vendor's client: the row and the card compare a refused row's client with it (ask #1987).
+        XCTAssertEqual(model.companies.first?.clients,
+                       [.slack: "000.111", .google: "g", .atlassian: "a", .microsoft: "m", .linear: "l"])
         XCTAssertEqual(model.zone(accounts: [], portBusy: false).body.cards.map(\.name), ["Acme"])
+        // The organization's policy reaches the card: no vendor allowed, nothing to start.
+        XCTAssertEqual(model.zone(accounts: [], portBusy: false).body.cards.first?.actions, [.connectRest, .invite])
+        let nothing = ManagedPolicy.normalize(["AllowedSources": ["caldav"]])
+        XCTAssertEqual(model.zone(accounts: [], portBusy: false, policy: nothing).body.cards.first?.actions, [.invite])
     }
 
     /// A failed `company list` is read-failed, never "no company" (absent vs. error).

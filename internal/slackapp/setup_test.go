@@ -362,8 +362,8 @@ func TestAdopt_SharedAppIsNotACompanyApp(t *testing.T) {
 }
 
 // TestAdopt_CompanyTiedRetiredIDIsACompanyApp: on the public build the corp
-// app has the retired shared id (one Slack app); once the company bridge has
-// tied the row it is the company's app here too (slackmode.SharedApp, ask
+// app has the retired shared id (one Slack app); once the corp 0.29.0 company
+// bridge has tied the row it is the company's app here too (slackmode.SharedApp, ask
 // #1644): Create offers adopt instead of a second app, Adopt finds it by row.
 func TestAdopt_CompanyTiedRetiredIDIsACompanyApp(t *testing.T) {
 	h := newHarness(t)

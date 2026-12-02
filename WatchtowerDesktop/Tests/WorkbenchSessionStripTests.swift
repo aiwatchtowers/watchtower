@@ -469,4 +469,69 @@ final class WorkbenchSessionStripTests: XCTestCase {
         try close(strip(vm, s.project, terminal)).tap()
         XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.board])
     }
+
+    // MARK: - A workbench shell (spec 2026-11-27-workbench-shell-session rule 6)
+
+    /// A `shell` row of `project`, as New Terminal inserts it.
+    private func addShell(to project: Workbench, vm: WorkbenchesViewModel) async throws -> TerminalSession {
+        let dir = folder.path
+        let shell = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(projectID: project.id, kind: .shell, title: "zsh — acme",
+                                                       folderPath: dir, claudeSessionID: nil))
+        }
+        await vm.loadSessions(projectID: project.id)
+        return shell
+    }
+
+    /// A shell's strip (spec rule 6, Tests): no Terminal/Workchat mode
+    /// button, no Report, no Review even with something to review — but its
+    /// name, its live dot and the crumbs stay.
+    func testAShellsStripHasNoModeButtonReportOrReview() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        let shell = try await addShell(to: s.project, vm: vm)
+        vm.gitStatus[p] = Self.status(branch: "feature/x", dirty: true)
+        vm.setLayout({ var l = WorkspaceLayout.default; l.show(.session(shell.id)); return l }(), projectID: p)
+
+        let sut = try strip(vm, s.project, .session(shell.id)).inspect()
+        XCTAssertEqual(try sut.findAll(ViewType.Toggle.self).map(Self.title), [],
+                       "no Terminal/Workchat mode button, Report or Review")
+        let sessions = try sut.find(WorkbenchSessionsMenu.self)
+        XCTAssertNoThrow(try sessions.find(text: "zsh — acme"), "the session's name")
+        XCTAssertNoThrow(try sessions.find(SessionLiveDot.self), "its live dot")
+        XCTAssertTrue(try hasCrumbs(vm, s.project, .session(shell.id)), "its crumbs")
+    }
+
+    private func filesPicker(_ vm: WorkbenchesViewModel, _ project: Workbench) throws -> InspectableView<ViewType.Menu> {
+        try pane(vm, project, .files, isSplit: true)
+            .find(ViewType.Menu.self) { try $0.help().string() == "Show something else in this pane" }
+    }
+
+    /// [shell | Files] (Board's twin here): the Files picker's Branch review and Workchat are the
+    /// first agent's, never the shell's (a shell has neither).
+    func testPanePickerBesideAShellOffersTheAgentsWorkchat() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        let shell = try await addShell(to: s.project, vm: vm)
+        vm.setLayout(Self.split(.session(shell.id), .files), projectID: p)
+        let agent = try XCTUnwrap(vm.orderedSessions(projectID: p).first { $0.kind.isAgent }).id
+
+        try filesPicker(vm, s.project).find(button: "Workchat").tap()
+        await untilObserved { vm.layout(projectID: p).visiblePanes != [.session(shell.id), .files] }
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(shell.id), .sessionChat(agent)])
+    }
+
+    /// [shell | Files] with no agent on the bench: neither entry shows.
+    func testPanePickerBesideAShellWithNoAgentHidesBranchReviewAndWorkchat() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        try await pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions") }
+        let shell = try await addShell(to: s.project, vm: vm)
+        vm.setLayout(Self.split(.session(shell.id), .files), projectID: p)
+
+        let picker = try filesPicker(vm, s.project)
+        XCTAssertThrowsError(try picker.find(button: "Workchat"))
+        XCTAssertThrowsError(try picker.find(button: "Branch review"))
+        XCTAssertNoThrow(try picker.find(button: "Board"), "the picker itself is there")
+    }
 }

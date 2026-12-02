@@ -75,6 +75,18 @@ struct WorkbenchCommands: Commands {
         return !keyWindow.isSheet && keyWindow.attachedSheet == nil && !(keyWindow is NSPanel)
     }
 
+    /// ⌘T and ⇧⌘T: on while the Workbench tab shows a workbench page and
+    /// the Go to… palette is closed — one rule, so the two never disagree.
+    static func sessionKeysEnabled(_ context: WorkbenchMenuContext?) -> Bool {
+        context?.canUseSessionKeys == true
+    }
+
+    /// ⇧⌘T (spec 2026-11-27 workbench shell session): a plain terminal in
+    /// the workbench on screen; nothing without one.
+    static func newTerminal(_ context: WorkbenchMenuContext) async {
+        await context.vm.newShellOnPage()
+    }
+
     private func onPage(_ action: (WorkbenchMenuContext) -> Void) {
         guard let context, Self.pageTakesKeys(NSApp.keyWindow) else { return }
         action(context)
@@ -86,7 +98,12 @@ struct WorkbenchCommands: Commands {
                 onPage { context in Task { await context.vm.newSessionOnPage() } }
             }
             .keyboardShortcut("t", modifiers: .command)
-            .disabled(context?.canUseSessionKeys != true)
+            .disabled(!Self.sessionKeysEnabled(context))
+            Button("New Terminal") {
+                onPage { context in Task { await Self.newTerminal(context) } }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(!Self.sessionKeysEnabled(context))
             // Inside the Files editor Monaco keeps ⌘K and ⌘[ (the page
             // consumes them before the menu sees them).
             Button("Go to…") { onPage { $0.openGoTo() } }
@@ -123,6 +140,7 @@ struct HelpCommands: Commands {
             Button("Ask Watchtower…") { appState.askWatchtower() }
                 .keyboardShortcut("/", modifiers: .command)
             Button("Watchtower User Guide") { NSWorkspace.shared.open(GuideLinks.readme) }
+            Button(ReportProblemCopy.menu) { appState.reportProblem() }
             Button("Keyboard Shortcuts") { openWindow(id: KeyboardShortcutsView.sceneID) }
         }
     }

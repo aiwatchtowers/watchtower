@@ -10,6 +10,7 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 | `watchtower status` | Sync status and statistics |
 | `watchtower logs` | Sync log output |
 | `watchtower version` | Version |
+| `watchtower diagnostics` | The privacy-safe summary **Help → Report a Problem…** puts in a bug report: kinds, counts, states and error types, never names or text. Three things are printed as given: `--app-version`, the Go function name of a crash, and stored pipeline names (only when they match the step-name pattern, otherwise `unknown`). Does not change the database contents or the config; `--json` for scripts. See [Report a problem](../troubleshooting/README.md#report-a-problem) |
 | `watchtower guide learn` | The Learn cards Home shows, read from this guide and checked; `--json` for scripts |
 | `watchtower workspace init` | Create the local workspace (data directory and database) |
 | `watchtower db migrate` | Apply database migrations |
@@ -34,9 +35,9 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 | `watchtower jira add --api-token-stdin --email <email> --site <site>` | Connects a Jira Cloud site with your own Atlassian API token instead of signing in through an app. Pipe the token in on stdin; it is never an argument. Add `--with-confluence` for Confluence. When the token expires or is revoked, the site shows an error and keeps its data: paste a new one with `jira login --account <id> --api-token-stdin` |
 | `watchtower company list`, `inspect`, `confirm` | Your stored [company setups](../start/company-setup.md) (`list`; one set by your organization is marked). `inspect` shows what a link or code on standard input, or a stored company (`--slug`), would connect without storing it; `confirm` stores one (`--source link\|code\|mdm`, `--replace` to accept changed apps) |
 | `watchtower company connect --slug <slug> [--vendors slack,google,…]` | Signs in to a stored company's services one after another, by default those without a working account. While the app runs it holds Slack's port, so connect from **Connections** instead |
-| `watchtower company check`, `draft`, `publish`, `profile --slug <slug>` | What **Set up for my company** runs: a check of one company app, the wizard's draft (`show`, `save`, `discard`, `discover` lists the company apps this Mac knows), publishing the link to the Slack app, and a `.mobileconfig` for IT |
+| `watchtower company check`, `draft`, `publish`, `profile --slug <slug>`, `share --slug <slug>` | What **Set up for my company** runs: a check of one company app, the wizard's draft (`show`, `save`, `discard`, `discover` lists the company apps this Mac knows), publishing the link to the Slack app, and a `.mobileconfig` for IT. `share` prints a stored company's invitation, connect link and code, what **Invite colleagues** shows (`--json` for scripts) |
 | `watchtower google add`, `jira add`, `linear add`, `outlook login` with `--company <slug>` | Signs in through that stored company's app and ties the account to the company |
-| `watchtower google add --gmail --calendar --client-id <id> --client-secret-stdin` | Connects Gmail and Calendar through your own Google project; the secret comes on standard input |
+| `watchtower google add --gmail --calendar --client-id <id> --client-secret-stdin` | Connects Gmail and Calendar through your own Google project; the secret comes on standard input. Add `--account <id>` to move that existing account onto it |
 
 Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the others with `list`; `rename <id> <name>` exists on Slack, Jira, Google, IMAP, Outlook and CalDAV; `remove` exists on most (Outlook uses `logout`); `enable` / `disable` exist on Slack, Jira and Linear but not on Google, IMAP or CalDAV. Run `--help` on the group. See [Sources and accounts](../concepts/sources-and-accounts.md).
 
@@ -110,7 +111,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | `watchtower hub pair` | Link a phone from this terminal: a QR code, a link, then **Confirm code 1234 on your phone? [y/N]**. Scripts use `--json --stream` |
 | `watchtower hub phones` | Linked phones with their device ids and grants |
 | `watchtower hub diagnostics [--days N]` | How long the hub took to apply phone actions and save what they changed, p50 and p90 per step and transport (and per kind of action) over the last 1–7 days (7 by default), and how many alerts were dropped because too many were waiting. Timings only, kept on this machine; works without a running hub |
-| `watchtower hub allow <device> typing\|permissions\|start_sessions` | Let a phone type into sessions, answer permission prompts or start sessions; `--revoke` takes it back |
+| `watchtower hub allow <device> typing\|permissions\|start_sessions\|chat` | Let a phone type into sessions, answer permission prompts, start sessions or use AI chat; `--revoke` takes it back |
 | `watchtower hub unlink <device>` | Unlink a phone |
 | `watchtower hub name <name>` | The name phones show for this host (the hostname by default) |
 | `watchtower hub enable\|disable` | Turn the hub on or off |

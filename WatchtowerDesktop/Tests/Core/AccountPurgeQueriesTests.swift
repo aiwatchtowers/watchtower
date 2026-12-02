@@ -77,7 +77,7 @@ final class AccountPurgeStatusDecodingTests: XCTestCase {
         let json = """
         {
           "enabled": true,
-          "enabled_by": "build",
+          "enabled_by": "setting",
           "grace_hours": 72,
           "lease_days": 30,
           "purges": [
@@ -88,7 +88,7 @@ final class AccountPurgeStatusDecodingTests: XCTestCase {
         }
         """
         let status = try AccountPurgeStatus.decode(Data(json.utf8))
-        XCTAssertEqual(status, AccountPurgeStatus(enabled: true, enabledBy: "build", graceHours: 72, leaseDays: 30))
+        XCTAssertEqual(status, AccountPurgeStatus(enabled: true, enabledBy: "setting", graceHours: 72, leaseDays: 30))
         XCTAssertFalse(status.isSetByPolicy)
     }
 
@@ -110,7 +110,7 @@ final class AccountPurgeStatusDecodingTests: XCTestCase {
         }
         XCTAssertEqual(message(AccountPurgeStatus(enabled: false, enabledBy: "default")), kept)
         XCTAssertEqual(
-            message(AccountPurgeStatus(enabled: true, enabledBy: "build", leaseDays: 14)),
+            message(AccountPurgeStatus(enabled: true, enabledBy: "setting", leaseDays: 14)),
             kept + " Because deleting data on revoked access is on, it is deleted about 14 days after the account "
                 + "was last reached, plus 72 hours' notice."
         )

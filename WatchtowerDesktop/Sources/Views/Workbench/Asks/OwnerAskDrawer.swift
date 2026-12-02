@@ -52,6 +52,18 @@ enum OwnerAskDrawerLayout {
     }
 }
 
+/// The drawer's body under its header (spec 2026-11-24 "The chat view"):
+/// the question view, and over it the "Not clear?" chat while it is shown.
+/// The question is hidden under the chat, never removed: its scroll
+/// position and the answer bar's state survive.
+enum OwnerAskDrawerExplainLayers {
+    enum Layer { case question, chat }
+
+    static func layers(explaining: Bool) -> [(layer: Layer, visible: Bool)] {
+        explaining ? [(.question, false), (.chat, true)] : [(.question, true)]
+    }
+}
+
 /// Lays an ask drawer beside `workspace` (spec 2026-10-03 Part 8): a
 /// session's terminal, or the whole workspace for an ask filed outside the
 /// app. The drawer is resizable from its leading edge (its width kept by
@@ -192,10 +204,12 @@ struct OwnerAskDrawer: View {
         ScrollViewReader { proxy in
             content
                 .background(OwnerAskKeyCatcher(
-                    onPress: { [asks, projectID = ask.projectID] press in
-                        // Esc in an ask opened from a closed list: back to it (#1713).
+                    onPress: { [asks, ask] press in
                         if press.key == .escape {
-                            return asks.escapeInDrawer(projectID: projectID, otherModifiers: press.otherModifiers,
+                            // Esc outside the chat's composer: back to the question.
+                            if asks.isExplaining(ask.id) { return escapeFromExplain(press) }
+                            // Esc in an ask opened from a closed list: back to it (#1713).
+                            return asks.escapeInDrawer(projectID: ask.projectID, otherModifiers: press.otherModifiers,
                                                        isRepeat: press.isRepeat)
                         }
                         return keys.press(press)
@@ -205,7 +219,7 @@ struct OwnerAskDrawer: View {
                     // Back to a closed list keeps the keyboard in the drawer (#1713).
                     canHandBack: { [asks, projectID = ask.projectID] in asks.drawerIsEmpty(projectID: projectID) },
                     loan: asks.keyboardLoan(projectID: ask.projectID),
-                    onKey: pressAnswerKey
+                    onKey: keys.answerKey(pressAnswerKey)
                 ))
                 .onChange(of: cursor) { _, _ in
                     if let stop = keys.shownStop { withAnimation { proxy.scrollTo(stop) } }
@@ -225,6 +239,17 @@ struct OwnerAskDrawer: View {
         }
     }
 
+    /// The key catcher's Esc while the chat is shown: it reaches the catcher
+    /// only when the composer does not have the keyboard, so the draft does
+    /// not matter.
+    private func escapeFromExplain(_ press: OwnerAskKeyMap.Press) -> Bool {
+        guard asks.drawerKeysActive.contains(ask.projectID), !press.otherModifiers, !press.isRepeat,
+              AskExplainPresentation.escapeLeavesChat(composerFocused: false, draft: "")
+        else { return false }
+        closeExplain()
+        return true
+    }
+
     private var content: some View {
         VStack(spacing: 0) {
             if let origin = asks.closedListOrigins[ask.projectID] {
@@ -232,6 +257,35 @@ struct OwnerAskDrawer: View {
             }
             OwnerAskDrawerHeader(vm: vm, ask: ask)
             Divider()
+            // The question stays in the tree under the chat, hidden: its
+            // scroll and the answer bar's state survive (spec 2026-11-24).
+            ZStack {
+                ForEach(OwnerAskDrawerExplainLayers.layers(explaining: asks.isExplaining(ask.id)), id: \.layer) { entry in
+                    layer(entry.layer)
+                        .opacity(entry.visible ? 1 : 0)
+                        .disabled(!entry.visible)
+                        .allowsHitTesting(entry.visible)
+                        .accessibilityHidden(!entry.visible)
+                }
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    @ViewBuilder
+    private func layer(_ layer: OwnerAskDrawerExplainLayers.Layer) -> some View {
+        switch layer {
+        case .question: questionLayer
+        case .chat:
+            if let item = asks.explainItem(ask.id) {
+                AskExplainPane(asks: asks, ask: ask, item: item, onBack: closeExplain)
+            }
+        }
+    }
+
+    /// The ask's body and its answer bar.
+    private var questionLayer: some View {
+        VStack(spacing: 0) {
             if ask.kind == .review {
                 reviewLayout
             } else {
@@ -254,7 +308,27 @@ struct OwnerAskDrawer: View {
                 statusLine: OwnerAskPresentation.askStatusLine(ask, replacedBy: asks.replacements[ask.projectID]?[ask.id])
             )
         }
-        .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    /// An item's **Not clear?** (spec 2026-11-27 D1): set only for a kind
+    /// that shows the entry, with a CLI.
+    private var explainItem: ((AskExplainItem) -> Void)? {
+        AskExplainPresentation.showsEntry(kind: ask.kind, hasCLI: asks.chats != nil) ? openExplain : nil
+    }
+
+    /// **Not clear?** on an item: the keyboard leaves the question's fields
+    /// before the chat covers them; its composer takes it when it shows.
+    private func openExplain(_ item: AskExplainItem) {
+        fieldFocus = nil
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        let (asks, ask) = (asks, ask)
+        Task { await asks.openExplain(ask, item: item) }
+    }
+
+    /// **Back to question** (or Esc): the drawer's keys work again.
+    private func closeExplain() {
+        asks.closeExplain(ask.id)
+        leaveField()
     }
 
     /// The notice, the agent's header card and the question card.
@@ -280,21 +354,24 @@ struct OwnerAskDrawer: View {
         Self.questionDraft(
             picks: picksBinding, editable: editable,
             onKey: SpecReviewPresentation.fieldAnswersAsk(screenUp: showsSpecReview) ? pressAnswerKey : nil,
-            fieldFocus: fieldFocus, stop: keys.shownStop, onLeaveField: leaveField
+            fieldFocus: fieldFocus, stop: keys.shownStop, onLeaveField: leaveField,
+            explain: explainItem.map { open in (ask, open) }
         )
     }
 
     /// The ask's questions on ChatUI's card: the picks are the ask's draft (or its answer) and the answer bar sends
     /// them. An Other… field is the multi-line editor about three lines tall, whose ⌘↩ (⌘⇧↩) presses the ask's answer
     /// buttons and Esc leaves it; the question under the keyboard cursor is outlined, and an option names its digit
-    /// (board #412).
+    /// (board #412). With `explain` each question of `ask` ends with its **Not clear?**, inside the block the cursor
+    /// outlines (spec 2026-11-27 D2).
     static func questionDraft(
         picks: Binding<[String: ChatQuestionAnswer.Entry]>,
         editable: Bool,
         onKey: ((Bool) -> Void)?,
         fieldFocus: OwnerAskFieldFocus?,
         stop: OwnerAskKeyStop?,
-        onLeaveField: (() -> Void)?
+        onLeaveField: (() -> Void)?,
+        explain: (ask: OwnerAsk, open: (AskExplainItem) -> Void)?
     ) -> ChatQuestionDraft {
         ChatQuestionDraft(
             picks: picks,
@@ -310,12 +387,39 @@ struct OwnerAskDrawer: View {
                 ))
             },
             decorate: { question, body in
-                AnyView(body.ownerAskKeyCursor(stop == .question(question.id)).id(OwnerAskKeyStop.question(question.id)))
+                let block = Group {
+                    if let explain, let entry = explainEntry(for: question, in: explain.ask, open: explain.open) {
+                        VStack(alignment: .leading, spacing: Spacing.compact) {
+                            body
+                            entry
+                        }
+                    } else {
+                        body
+                    }
+                }
+                return AnyView(block.ownerAskKeyCursor(stop == .question(question.id)).id(OwnerAskKeyStop.question(question.id)))
             },
             optionHelp: { index in
                 editable && index < 9 ? "Press \(index + 1) to pick (Tab moves between questions)" : ""
             }
         )
+    }
+
+    /// Opens the chat about `question`, by its position in `ask` (never its
+    /// free-text id); nil when the question is not in the ask.
+    static func explainAction(
+        for question: ChatQuestion, in ask: OwnerAsk, open: @escaping (AskExplainItem) -> Void
+    ) -> (() -> Void)? {
+        explainEntry(for: question, in: ask, open: open)?.action
+    }
+
+    /// `question`'s **Not clear?**, opening it by its position in `ask`; nil
+    /// when the question is not in the ask.
+    private static func explainEntry(
+        for question: ChatQuestion, in ask: OwnerAsk, open: @escaping (AskExplainItem) -> Void
+    ) -> AskExplainEntry? {
+        guard let item = AskExplainItem.forQuestion(id: question.id, in: ask) else { return nil }
+        return AskExplainEntry(item: item) { open(item) }
     }
 
     private var hasTopSections: Bool {
@@ -455,7 +559,8 @@ struct OwnerAskDrawer: View {
                 onKey: pressAnswerKey,
                 keyboardStop: keys.shownStop,
                 fieldFocus: fieldFocus,
-                onLeaveField: leaveField
+                onLeaveField: leaveField,
+                explain: explainItem
             )
         case .question: EmptyView()
         // An open folder suggestion answers on its card (#2003, §6.7); a

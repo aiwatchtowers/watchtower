@@ -223,3 +223,17 @@ func TestSlackAppSetups_PendingFillAndDelete(t *testing.T) {
 	_, err = d.GetSlackAppSetup("T0ACME")
 	assert.True(t, errors.Is(err, sql.ErrNoRows))
 }
+
+func TestSlackAppIDForClient(t *testing.T) {
+	d := OpenTestDB(t)
+	require.NoError(t, d.InsertSlackAppSetup(SlackAppSetup{TeamID: "T0ACME", TeamName: "Acme", AppID: "A0ACME", ClientID: "1.2"}))
+	id, err := d.SlackAppIDForClient("T0ACME", "1.2")
+	require.NoError(t, err)
+	assert.Equal(t, "A0ACME", id)
+	id, err = d.SlackAppIDForClient("T0ACME", "9.9")
+	require.NoError(t, err)
+	assert.Empty(t, id)
+	id, err = d.SlackAppIDForClient("T0NONE", "1.2")
+	require.NoError(t, err)
+	assert.Empty(t, id)
+}

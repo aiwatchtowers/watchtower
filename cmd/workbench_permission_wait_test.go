@@ -729,3 +729,83 @@ func TestProj21_PhoneAndMacUnchangedWithWatchman(t *testing.T) {
 		})
 	}
 }
+
+// The session's row is deleted after the pending read and before the close:
+// its requests go with it, nobody answered, so nothing is printed.
+func TestCheckPermissionRequest_SessionDeletedBetweenReadsIsSilent(t *testing.T) {
+	database, pid, row := briefSessionFixture(t)
+	id, err := database.OpenPermissionRequest(row, pid, briefLaunchID, "Bash", "make", false,
+		time.Now().Add(time.Hour).Truncate(time.Millisecond), db.AgentOrder{})
+	require.NoError(t, err)
+	// A finished session sends the check down the Mac-answered path.
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-10-17T10:00:00Z' WHERE id = ?`, row)
+	require.NoError(t, err)
+	beforePermissionClose = func() {
+		_, derr := database.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, row)
+		require.NoError(t, derr)
+	}
+	t.Cleanup(func() { beforePermissionClose = nil })
+
+	var stderr bytes.Buffer
+	decision, done, err := checkPermissionRequest(&stderr, database, id, pid, briefLaunchID)
+
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Empty(t, decision)
+	assert.Empty(t, stderr.String())
+	assert.Equal(t, 0, permissionRequestCount(t, database))
+}
+
+// checkWithHook runs checkPermissionRequest on a finished session's pending
+// request with hook installed just before the close.
+func checkWithHook(t *testing.T, hook func(database *db.DB, id int64)) string {
+	t.Helper()
+	database, pid, row := briefSessionFixture(t)
+	id, err := database.OpenPermissionRequest(row, pid, briefLaunchID, "Bash", "make", false,
+		time.Now().Add(time.Hour).Truncate(time.Millisecond), db.AgentOrder{})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-10-17T10:00:00Z' WHERE id = ?`, row)
+	require.NoError(t, err)
+	beforePermissionClose = func() { hook(database, id) }
+	t.Cleanup(func() { beforePermissionClose = nil })
+
+	var stderr bytes.Buffer
+	decision, done, err := checkPermissionRequest(&stderr, database, id, pid, briefLaunchID)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Empty(t, decision)
+	return stderr.String()
+}
+
+func TestCheckPermissionRequest_ExpiredBetweenReadsIsSilent(t *testing.T) {
+	errOut := checkWithHook(t, func(database *db.DB, id int64) {
+		ok, err := database.ClosePermissionRequest(id, db.PermissionExpired, "", time.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+	assert.Empty(t, errOut)
+}
+
+func TestCheckPermissionRequest_PhoneAnswerBetweenReadsWarns(t *testing.T) {
+	errOut := checkWithHook(t, func(database *db.DB, id int64) {
+		ok, err := database.ClosePermissionRequest(id, db.PermissionAllowed, "", time.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+	assert.Contains(t, errOut, "the phone answered after the Mac")
+}
+
+// The phone allows after the pending read and the re-read after the Mac's
+// lost close fails: the wait still ends, with no decision and no error, so a
+// later poll never prints the phone's allow for a prompt the Mac settled.
+func TestCheckPermissionRequest_FailedReReadAfterLostCloseEndsTheWait(t *testing.T) {
+	errOut := checkWithHook(t, func(database *db.DB, id int64) {
+		ok, err := database.ClosePermissionRequest(id, db.PermissionAllowed, "", time.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
+		failPermissionReads(t, -1)
+	})
+	assert.Contains(t, errOut, "reading permission request")
+	assert.Contains(t, errOut, "disk I/O error")
+	assert.NotContains(t, errOut, "the phone answered after the Mac")
+}

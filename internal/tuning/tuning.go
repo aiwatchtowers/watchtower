@@ -1,6 +1,7 @@
-// Package tuning holds the tools of the tuning chat (spec
-// 2026-11-03-tuning-chat-design §4.1–§4.2): Analytics' chat about the owner's
-// LLM setup, served on the tools.SurfaceTuning surface. It reads no chat
+// Package tuning holds the tuning tools (spec
+// 2026-11-03-tuning-chat-design §4.1–§4.2): reads of the owner's LLM setup and
+// the one proposal tool, served on the workbench surface (spec
+// 2026-11-28-tuning-as-workbench-session-design §2.1). It reads no chat
 // table itself; every chat or conversation access goes through internal/db.
 package tuning
 
@@ -14,8 +15,9 @@ import (
 	"watchtower/internal/prompts"
 )
 
-// ChatPurpose is the llm_calls purpose of every tuning chat turn (`ai query
-// --purpose`; owner, ask #1132, spec D53).
+// ChatPurpose names the llm_calls rows of the retired tuning chat (owner, ask
+// #1132, spec D53). Nothing writes it now and `ai query --purpose` refuses it;
+// it stays so the ledger rows already written keep their "Tuning chat" name.
 const ChatPurpose = "tuning.chat"
 
 // ContextType is chat_conversations.context_type of a tuning chat; its

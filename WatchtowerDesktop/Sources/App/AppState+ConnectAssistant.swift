@@ -122,7 +122,7 @@ extension AppState {
             // The manual Add is locked when the policy allows no connection (#608).
             return policy.allowedQuickConnections?.isEmpty != true
         default:
-            guard let known = ConnectionService(rawValue: service), known != .companySetup else { return false }
+            guard let known = ConnectionService(rawValue: service), !ConnectionService.pages.contains(known) else { return false }
             return PolicySourceMap.allowed(known.rawValue, policy: policy)
         }
     }
@@ -346,7 +346,7 @@ extension AppState {
             return linearAccountsViewModel.map { LinearConnectDriver(model: $0, policy: policy, daemonPolicy: daemonPolicy) }
         case .quickConnections:
             return externalConnectionsViewModel.map { QuickConnectionConnectDriver(model: $0, policy: policy) }
-        case .companySetup, nil:
+        case .companySetup, .companyInvite, nil:
             return nil
         }
     }
@@ -367,7 +367,7 @@ extension ConnectionService {
     var hasAddSheet: Bool {
         switch self {
         case .slack, .email, .calendar, .linear, .quickConnections: true
-        case .google, .jira, .companySetup: false
+        case .google, .jira, .companySetup, .companyInvite: false
         }
     }
 }

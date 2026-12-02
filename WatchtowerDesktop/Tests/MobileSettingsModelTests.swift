@@ -38,13 +38,12 @@ final class MobileSettingsModelTests: XCTestCase {
     private func makeModel(
         adoption: (any MobileAdoptionSource)? = nil,
         streamer: (any HubPairStreaming)? = nil,
-        corp: Bool = false,
         opened: ((URL) -> Void)? = nil,
         now: Date = Date(),
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
     ) -> Model {
         Model(
-            cli: cli, adoption: adoption, pairStreamer: streamer, showsCorpNotice: corp, defaults: defaults,
+            cli: cli, adoption: adoption, pairStreamer: streamer, defaults: defaults,
             openInFinder: { opened?($0) }, now: { now }, sleep: sleep
         )
     }
@@ -232,7 +231,7 @@ final class MobileSettingsModelTests: XCTestCase {
         await withRelay.load()
         XCTAssertTrue(withRelay.canLink, "a relay links without iCloud")
         // One line replaces the pause line and the account line (ask #1829).
-        let offLine = "iCloud is off on this Mac. A phone with Relay can still link; linking moves this Mac to Relay."
+        let offLine = "iCloud is off on this Mac. Only an iPhone with a Relay subscription can link now; linking moves this Mac to Relay."
         XCTAssertEqual(Model.noICloudRelayLine("no_account"), offLine)
         XCTAssertEqual(withRelay.hubLine, Model.HubLine(text: offLine, tone: .warning))
         XCTAssertNil(withRelay.accountLine)
@@ -262,9 +261,7 @@ final class MobileSettingsModelTests: XCTestCase {
         let cases = [
             ("no_account", "iCloud is off on this Mac.", "Mobile isn't available on this Mac: iCloud is off."),
             ("restricted", "iCloud is restricted by your organization on this Mac.",
-             "Mobile isn't available on this Mac: iCloud is restricted by your organization."),
-            ("temporarily_unavailable", "iCloud is temporarily unavailable on this Mac.",
-             "Mobile isn't available on this Mac: iCloud account temporarily unavailable")
+             "Mobile isn't available on this Mac: iCloud is restricted by your organization.")
         ]
         let pause = Model.HubLine(text: "Paused until iCloud is available on this Mac. It goes on by itself.", tone: .warning)
         for (account, opening, oldAccountLine) in cases {
@@ -275,7 +272,7 @@ final class MobileSettingsModelTests: XCTestCase {
             cli.phones("[]")
             let withRelay = makeModel()
             await withRelay.load()
-            let line = opening + " A phone with Relay can still link; linking moves this Mac to Relay."
+            let line = opening + " Only an iPhone with a Relay subscription can link now; linking moves this Mac to Relay."
             XCTAssertEqual(Model.noICloudRelayLine(account), line, account)
             XCTAssertEqual(withRelay.hubLine, Model.HubLine(text: line, tone: .warning), account)
             XCTAssertNil(withRelay.accountLine, account)
@@ -291,11 +288,97 @@ final class MobileSettingsModelTests: XCTestCase {
         }
     }
 
-    /// An account not read yet (no `cloudkit` object, or an empty account)
-    /// on a no_icloud hub with a relay reads as off, with Link on.
-    func testTheRelayLineWithAnAccountNotReadYet() async {
-        let off = "iCloud is off on this Mac. A phone with Relay can still link; linking moves this Mac to Relay."
-        XCTAssertEqual(Model.noICloudRelayLine(""), off)
+    private func linkedSheet(_ status: String) async -> MobilePairingModel? {
+        cli.status(status)
+        cli.phones("[]")
+        let model = makeModel()
+        await model.load()
+        model.linkPhone()
+        return model.pairing
+    }
+
+    /// #2488 C: the sheet warns when the code this Mac issues is Relay-only.
+    func testThePairingSheetWarnsWhenTheCodeIsRelayOnly() async {
+        let paused = #"{"state":"paused","reason":"no_icloud","transport":"cloudkit","name":"Work Mac","#
+        func cloud(_ account: String) -> String {
+            #""cloudkit":{"account":"\#(account)","throttled_since":"","signed":true}"#
+        }
+        let connected = #""relay":{"state":"connected"}"#
+        let cases: [(String, String?)] = [
+            (paused + cloud("no_account") + "," + connected + "}", MobilePairingModel.relayOnlyNoICloudWarning("no_account")),
+            (paused + cloud("restricted") + "," + connected + "}", MobilePairingModel.relayOnlyNoICloudWarning("restricted")),
+            (paused + cloud("no_account") + #","relay":{"state":"connecting"}}"#, nil),
+            (paused + cloud("no_account") + #","relay":{"state":"unavailable"}}"#, nil),
+            (paused + cloud("temporarily_unavailable") + "," + connected + "}", nil),
+            (paused + cloud("") + "," + connected + "}", nil),
+            (paused + connected + "}", nil),
+            (#"{"state":"running","transport":"relay","name":"Work Mac","# + connected + "}",
+             MobilePairingModel.relayOnlyTransportWarning),
+            (#"{"state":"running","transport":"cloudkit","name":"Work Mac"}"#, nil)
+        ]
+        for (status, expected) in cases {
+            let sheet = await linkedSheet(status)
+            XCTAssertEqual(sheet?.relayOnlyWarning, expected, status)
+        }
+        XCTAssertEqual(
+            MobilePairingModel.relayOnlyNoICloudWarning("no_account"),
+            "iCloud is off on this Mac, so this code links only an iPhone with a Relay subscription. Turn on iCloud to link any iPhone for free."
+        )
+        XCTAssertEqual(
+            MobilePairingModel.relayOnlyNoICloudWarning("no_entitlement"),
+            "iCloud can't be used on this Mac, so this code links only an iPhone with a Relay subscription."
+        )
+        XCTAssertEqual(
+            MobilePairingModel.relayOnlyTransportWarning,
+            "This Mac runs over Relay: only an iPhone with a Relay subscription can link it."
+        )
+    }
+
+    /// F4: a new code follows the hub status at that moment; the one on screen is not relabelled.
+    func testTheRelayOnlyWarningFollowsTheStatusAtEachStart() async {
+        let paused = #"{"state":"paused","reason":"no_icloud","transport":"cloudkit","#
+            + #""cloudkit":{"account":"no_account","throttled_since":"","signed":true},"relay":{"state":"connected"}}"#
+        cli.status(paused)
+        cli.phones("[]")
+        let model = makeModel()
+        await model.load()
+        model.linkPhone()
+        let sheet = model.pairing
+        XCTAssertEqual(sheet?.relayOnlyWarning, MobilePairingModel.relayOnlyNoICloudWarning("no_account"))
+        cli.status(#"{"state":"running","transport":"cloudkit","name":"Work Mac"}"#)
+        await model.load()
+        XCTAssertEqual(sheet?.relayOnlyWarning, MobilePairingModel.relayOnlyNoICloudWarning("no_account"), "on-screen code kept")
+        await sheet?.start()
+        XCTAssertNil(sheet?.relayOnlyWarning, "the next code follows the new status")
+    }
+
+    /// #2488: a relay that is not connected, or an unreachable account, gives no Relay code.
+    func testTemporarilyUnavailableAccountKeepsThePlainPause() async {
+        let paused = #"{"state":"paused","reason":"no_icloud","transport":"cloudkit","#
+        for (account, relay) in [("temporarily_unavailable", "connected"), ("no_account", "connecting"), ("no_account", "unavailable")] {
+            let cloud = #""cloudkit":{"account":"\#(account)","throttled_since":"","signed":true}"#
+            cli.status(paused + cloud + #","relay":{"state":"\#(relay)"}}"#)
+            cli.phones("[]")
+            let model = makeModel()
+            await model.load()
+            XCTAssertFalse(model.canLink, account + relay)
+            XCTAssertEqual(
+                model.hubLine,
+                Model.HubLine(text: "Paused until iCloud is available on this Mac. It goes on by itself.", tone: .warning),
+                account + relay
+            )
+            XCTAssertNotNil(model.accountLine, account + relay)
+            XCTAssertNil(model.relayOnlyCodeWarning, account + relay)
+        }
+    }
+
+    /// An account not read yet (no `cloudkit` object, or an empty account) gets
+    /// no Relay code from the hub (`icloud_unreachable`), so it is a plain pause.
+    func testNoRelayLineWithAnAccountNotReadYet() async {
+        XCTAssertEqual(
+            Model.noICloudRelayLine("no_entitlement"),
+            "iCloud can't be used by this build of Watchtower. " + Model.relayStillLinks
+        )
         let statuses = [
             #"{"state":"paused","reason":"no_icloud","transport":"cloudkit","relay":{"state":"connected"}}"#,
             #"{"state":"paused","reason":"no_icloud","transport":"cloudkit","#
@@ -306,9 +389,8 @@ final class MobileSettingsModelTests: XCTestCase {
             cli.phones("[]")
             let model = makeModel()
             await model.load()
-            XCTAssertEqual(model.hubLine, Model.HubLine(text: off, tone: .warning), status)
-            XCTAssertNil(model.accountLine, status)
-            XCTAssertTrue(model.canLink, status)
+            XCTAssertEqual(model.hubLine, Model.HubLine(text: Model.noICloudLine, tone: .warning), status)
+            XCTAssertFalse(model.canLink, status)
         }
     }
 
@@ -604,12 +686,14 @@ final class MobileSettingsModelTests: XCTestCase {
         XCTAssertEqual(Model.allowQuestion(name: try XCTUnwrap(model.pendingAllow).name),
                        "Allow \"Phone A\" to type into Claude Code sessions?")
         XCTAssertTrue(cli.writes.isEmpty)
-        await model.confirmAllow()
+        await model.confirmAllow(phoneA)
         XCTAssertNil(model.pendingAllow)
         model.requestPermissionsAllow(phoneA)
-        await model.confirmPermissionsAllow()
+        await model.confirmPermissionsAllow(phoneA)
+        XCTAssertNil(model.pendingPermissionsAllow)
         model.requestStartSessionsAllow(phoneB)
-        await model.confirmStartSessionsAllow()
+        await model.confirmStartSessionsAllow(phoneB)
+        XCTAssertNil(model.pendingStartSessionsAllow)
         await model.allow("BBBB0002", Model.typingGrant, false)
         XCTAssertEqual(cli.writes, [
             ["hub", "allow", "AAAA0001", "typing", "--json"],
@@ -622,25 +706,84 @@ final class MobileSettingsModelTests: XCTestCase {
         await model.allow("AAAA0001", Model.typingGrant, false)
         XCTAssertEqual(model.notice, "Couldn't change typing for Phone A. No such phone.")
 
-        // Remove asks first; Cancel keeps the phone.
+        // Remove asks first: the request alone writes nothing.
         model.requestRemove(phoneB)
+        XCTAssertFalse(cli.writes.contains(MobileHubCLI.unlinkArgs("BBBB0002")), "the request alone writes nothing")
         model.pendingRemove = nil
         XCTAssertEqual(model.removeSubject?.name, "Phone B", "the dialog keeps its phone while it dismisses")
-        await model.confirmRemove()
-        XCTAssertFalse(cli.writes.contains(MobileHubCLI.unlinkArgs("BBBB0002")))
 
         model.requestRemove(phoneB)
-        await model.confirmRemove()
+        await model.confirmRemove(phoneB)
+        XCTAssertNil(model.pendingRemove)
         XCTAssertEqual(cli.writes.last, ["hub", "unlink", "BBBB0002", "--json"])
         XCTAssertEqual(model.notice, "Removed Phone B. It can no longer read anything new from this Mac.")
         model.requestRemove(phoneA)
-        await model.confirmRemove()
+        await model.confirmRemove(phoneA)
         XCTAssertEqual(model.notice, "Removed Phone A.")
 
         cli.fail(MobileHubCLI.unlinkArgs("AAAA0001"), stderr: "Error: the hub did not answer")
         model.requestRemove(phoneA)
-        await model.confirmRemove()
+        await model.confirmRemove(phoneA)
         XCTAssertEqual(model.notice, "Couldn't remove Phone A. The hub did not answer.")
+    }
+
+    /// On macOS a dialog's dismissal clears its pending property before the
+    /// button's action runs (#1163): each confirm still writes for the phone
+    /// or recording the dialog presented.
+    func testConfirmsWriteAfterTheDismissalClearedThePending() async throws {
+        runningWith(MobileHubFixture.phone(id: "AAAA0001", name: "Phone A", transport: "relay"))
+        cli.answer(MobileHubCLI.recordingJobsArgs, """
+        {"ready":true,"jobs":[{"upload_id":"u-1","status":"failed","error_class":"not_audio"}]}
+        """)
+        let model = makeModel()
+        await model.load()
+        let phone = try XCTUnwrap(rows(model).first)
+        let recording = try XCTUnwrap(model.failedRecordings.first)
+
+        model.requestAllow(phone)
+        model.pendingAllow = nil
+        await model.confirmAllow(phone)
+        model.requestPermissionsAllow(phone)
+        model.pendingPermissionsAllow = nil
+        await model.confirmPermissionsAllow(phone)
+        model.requestStartSessionsAllow(phone)
+        model.pendingStartSessionsAllow = nil
+        await model.confirmStartSessionsAllow(phone)
+        model.requestDiscard(recording)
+        model.pendingDiscard = nil
+        await model.confirmDiscard(recording)
+        model.requestRemove(phone)
+        model.pendingRemove = nil
+        await model.confirmRemove(phone)
+
+        XCTAssertEqual(cli.writes, [
+            ["hub", "allow", "AAAA0001", "typing", "--json"],
+            ["hub", "allow", "AAAA0001", "permissions", "--json"],
+            ["hub", "allow", "AAAA0001", "start_sessions", "--json"],
+            ["hub", "recording", "discard", "--upload", "u-1", "--json"],
+            ["hub", "unlink", "AAAA0001", "--json"]
+        ])
+    }
+
+    /// The rename field's text outlives the alert's dismissal, so Save writes
+    /// the typed name; a cancelled draft does not come back on the next open.
+    func testRenameSavesTheTypedNameAfterTheDismissal() async {
+        runningWith()
+        let model = makeModel()
+        await model.load()
+        model.requestRename()
+        XCTAssertTrue(model.renaming)
+        XCTAssertEqual(model.renameText, model.macName)
+        model.renameText = "Studio"
+        model.renaming = false
+        await model.saveRename()
+        XCTAssertEqual(cli.writes, [["hub", "name", "Studio", "--json"]])
+
+        model.requestRename()
+        model.renameText = "Draft"
+        model.renaming = false
+        model.requestRename()
+        XCTAssertEqual(model.renameText, model.macName, "the field opens on the hub's name, not the cancelled draft")
     }
 
     func testRenameCallsHubName() async {
@@ -727,16 +870,16 @@ final class MobileSettingsModelTests: XCTestCase {
         model.requestDiscard(model.failedRecordings[0])
         XCTAssertEqual(Model.discardQuestion, "Discard this phone recording?")
         XCTAssertEqual(Model.discardMessage, "Its audio is deleted from this Mac. This can't be undone.")
+        XCTAssertEqual(cli.writes.count, 1, "the request alone discards nothing")
         model.pendingDiscard = nil
-        await model.confirmDiscard()
-        XCTAssertEqual(cli.writes.count, 1, "no discard without the confirmation")
         model.requestDiscard(model.failedRecordings[0])
-        await model.confirmDiscard()
+        await model.confirmDiscard(model.failedRecordings[0])
+        XCTAssertNil(model.pendingDiscard)
         XCTAssertEqual(cli.writes.last, ["hub", "recording", "discard", "--upload", "u-1", "--json"])
 
         cli.fail(MobileHubCLI.discardArgs("u-2"), stderr: "Error: the recording job is not in a state that allows this")
         model.requestDiscard(model.failedRecordings[1])
-        await model.confirmDiscard()
+        await model.confirmDiscard(model.failedRecordings[1])
         XCTAssertEqual(model.notice, "Couldn't discard the recording. The recording job is not in a state that allows this.")
 
         // An older CLI or a hub with no queue yet: the rows hide, nothing else changes.
@@ -785,14 +928,7 @@ final class MobileSettingsModelTests: XCTestCase {
                        "It leaves this Mac at once and loses its data. Linking it again needs a new code.")
     }
 
-    func testCorpNoticeAndKeepAwake() {
-        XCTAssertTrue(makeModel(corp: true).showsCorpNotice)
-        XCTAssertFalse(makeModel().showsCorpNotice)
-        XCTAssertTrue(AppState.isCorpBuild("corp"))
-        XCTAssertFalse(AppState.isCorpBuild("dev"))
-        XCTAssertFalse(AppState.isCorpBuild(nil))
-        XCTAssertEqual(Model.corpNotice, "Work data from this Mac will be stored in your personal iCloud account.")
-
+    func testKeepAwake() {
         let model = makeModel()
         XCTAssertTrue(model.keepAwake, "on unless the owner turned it off")
         model.setKeepAwake(false)

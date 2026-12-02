@@ -193,7 +193,7 @@ extension HomeShotFixtures {
     static func privacySettings() -> AnyView {
         AnyView(Form {
             PrivacySettingsContent(
-                isOn: .constant(true), status: AccountPurgeStatus(enabled: true, enabledBy: "build"), statusError: nil)
+                isOn: .constant(true), status: AccountPurgeStatus(enabled: true, enabledBy: "setting"), statusError: nil)
             Section("Slack Workspaces") {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Acme")

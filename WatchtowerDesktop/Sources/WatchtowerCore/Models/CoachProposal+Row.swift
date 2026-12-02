@@ -3,7 +3,7 @@ import GRDB
 
 extension CoachProposal {
     /// A `coach_proposals` row, for the readers that go to the table rather
-    /// than the CLI (Home, the tuning chat). `workbench_id` NULL (global) reads as 0, the CLI's
+    /// than the CLI (Home). `workbench_id` NULL (global) reads as 0, the CLI's
     /// form; the evidence is not read (nothing there shows it), and
     /// `folderBranch` is the CLI's list-time read, never a column.
     package init(row: Row) {

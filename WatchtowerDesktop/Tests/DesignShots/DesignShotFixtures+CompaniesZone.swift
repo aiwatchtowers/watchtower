@@ -48,7 +48,7 @@ enum CompaniesZoneScenes {
             Pres.zone(companies: [acmeManaged], errors: [], draft: nil, accounts: [], portBusy: false, loading: false)
         case .relogin:
             Pres.zone(companies: [acme], errors: [], draft: nil, accounts: replaced, portBusy: false, loading: false)
-        case .empty:
+        case .empty, .codeOpen:
             Pres.zone(companies: [], errors: [], draft: nil, accounts: [], portBusy: false, loading: false)
         case .loading:
             Pres.zone(companies: [], errors: [], draft: nil, accounts: [], portBusy: false, loading: true)
@@ -61,9 +61,11 @@ enum CompaniesZoneScenes {
             Pres.zone(companies: [acme], errors: [], draft: .inProgress(company: "Acme", step: "Atlassian", index: 3, count: 8),
                       accounts: threeOfFive, portBusy: false, loading: false)
         }
-        let model: CompaniesZoneModel = frame == .codePaste
-            ? .preview(code: "acme-onboarding-2026", codeError: Pres.codeInvalid)
-            : CompaniesZoneModel { nil }
+        let model: CompaniesZoneModel = switch frame {
+        case .codePaste: .preview(code: "acme-onboarding-2026", codeError: Pres.codeInvalid)
+        case .codeOpen: .preview()
+        default: CompaniesZoneModel { nil }
+        }
         return ConnectionsOverviewContent(
             summaries: summaries(frame),
             companies: CompaniesZone(state: zone, model: model, actions: CompaniesZoneActions())

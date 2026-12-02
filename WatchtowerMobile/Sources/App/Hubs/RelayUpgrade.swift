@@ -637,6 +637,9 @@ final class RelayUpgrader {
             return .refused(.notPaying)
         } catch HostedRelayPairing.Refusal.updateRequired {
             return .refused(.vouch(.updateRequired))
+        } catch let failed as RelayRegistrationFailed where failed.refusal == .updateRequired {
+            // The phone's first registration before the read (#2488) asked for an update: the same refusal.
+            return .refused(.vouch(.updateRequired))
         } catch {
             Self.logger.notice("relay upgrade: the account state was not read; the next pass asks again")
             return .unknown

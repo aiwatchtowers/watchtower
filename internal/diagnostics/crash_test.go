@@ -331,3 +331,44 @@ func TestDiagnostics_ScanBudget(t *testing.T) {
 		t.Fatalf("got %+v, want Stopped after about 2 MB with the first crash kept", got)
 	}
 }
+
+// A frame line that does not read as a Go function name is never printed:
+// the report is public, and a truncated or interleaved line could carry a
+// path or other text.
+func TestDiagnostics_CrashPlaceOnlyAFunctionName(t *testing.T) {
+	for _, frame := range []string{
+		"watchtower/internal/sync.(*Syncer).run /Users/someone/secret notes()",
+		"watchtower/internal/sync.run: token=abc()",
+		"watchtower/",
+		"watchtower/internal/sync.(*Syncer).run-private-project()",
+		"watchtower/internal/sync/customer_notes.txt",
+		"watchtower/internal/sync.(*Syncer).run",
+		"watchtower/x.run(0x1)alice",
+		"watchtower/Users/alice/proj()",
+		"watchtower/internal/sync.run/Users/alice/private()",
+		"watchtower/internal/sync.run" + strings.Repeat("x", 200) + "()",
+	} {
+		trace := "panic: boom\n\ngoroutine 1 [running]:\n" + frame + "\n\t/src/x.go:1 +0x1\n"
+		if got := scanUTC(crashFiles(t, trace, "", "")); got.Count != 1 || got.Place != "" {
+			t.Errorf("frame %q: got %+v, want a crash with location unknown", frame, got)
+		}
+	}
+	for frame, want := range map[string]string{
+		"watchtower/internal/sync.(*Syncer).run.func1(0xc0, {0x1})":                                "watchtower/internal/sync.(*Syncer).run.func1",
+		"watchtower/internal/x.Map[...](...)":                                                      "watchtower/internal/x.Map[...]",
+		"watchtower/internal/kb.BuildMatch-range1(...)":                                            "watchtower/internal/kb.BuildMatch-range1",
+		"watchtower/internal/sqlcipher.(*SQLiteConn).Backup.(*SQLiteConn).Backup.func2.func5(...)": "watchtower/internal/sqlcipher.(*SQLiteConn).Backup.(*SQLiteConn).Backup.func2.func5",
+		"watchtower/internal/x.init.0()":                                                           "watchtower/internal/x.init.0",
+		"watchtower/internal/x.run.func1.2()":                                                      "watchtower/internal/x.run.func1.2",
+		"watchtower/internal/x.T.m(...)":                                                           "watchtower/internal/x.T.m",
+		"watchtower/internal/x.glob..func1()":                                                      "watchtower/internal/x.glob..func1",
+		"watchtower/internal/x.(*T).Run-fm(...)":                                                   "watchtower/internal/x.(*T).Run-fm",
+		"watchtower/cmd.runSync.gowrap1()":                                                         "watchtower/cmd.runSync.gowrap1",
+		"watchtower/internal/x.(*Box[...]).Get(...)":                                               "watchtower/internal/x.(*Box[...]).Get",
+	} {
+		trace := "panic: boom\n\ngoroutine 1 [running]:\n" + frame + "\n\t/src/x.go:1 +0x1\n"
+		if got := scanUTC(crashFiles(t, trace, "", "")); got.Place != want {
+			t.Errorf("frame %q: place %q, want %q", frame, got.Place, want)
+		}
+	}
+}

@@ -662,7 +662,7 @@ final class ConnectionsTabTests: XCTestCase {
             portBusy: false, loading: false)
         var rest: [String] = []
         var actions = CompaniesZoneActions()
-        actions.connectRest = { rest.append($0) }
+        actions.connectRest = { slug, _ in rest.append(slug) }
         let model = CompaniesZoneModel { nil }
         let view = ConnectionsOverviewContent(
             summaries: [ConnectionSummary(service: .slack, accounts: [account("acme", ok: true)], blocked: false)],
@@ -680,6 +680,38 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertTrue(model.codeFieldOpen)
     }
 
+    /// Ask #1987: a vendor that refused the client the bundle still carries is listed as not connected,
+    /// but the card's Connect the rest hands it over as unticked, so the confirm does not start it again.
+    func testConnectRestPassesTheRefusedVendorUnticked() throws {
+        let acme = CompanyRef(slug: "acme", name: "Acme", vendors: [.slack: "", .google: "example.com", .linear: ""],
+                              clients: [.google: "g-new.apps"])
+        let refused = AccountRef(vendor: .google, accountID: 2, label: "y", companySlug: "acme", status: "error",
+                                 error: "invalid_client", clientID: "g-new.apps")
+        let state = CompanyConnectionsPresentation.zone(
+            companies: [acme], errors: [], draft: nil,
+            accounts: [AccountRef(vendor: .slack, accountID: 1, label: "acme", companySlug: "acme", status: "ok", error: ""),
+                       refused],
+            portBusy: false, loading: false)
+        var rest: [[CompanyVendor]] = []
+        var actions = CompaniesZoneActions()
+        actions.connectRest = { _, unticked in rest.append(unticked) }
+        let view = CompaniesZone(state: state, model: CompaniesZoneModel { nil }, actions: actions)
+        XCTAssertNoThrow(try view.inspect().find(text: "Not connected: Gmail and Calendar, Linear"))
+        try view.inspect().find(button: "Connect the rest").tap()
+        XCTAssertEqual(rest, [[.google]])
+
+        // The managed card's Connect all hands over the same list.
+        let managed = CompanyRef(slug: "acme", name: "Acme", forced: true,
+                                 vendors: [.slack: "", .google: "example.com"], clients: [.google: "g-new.apps"])
+        let managedState = CompanyConnectionsPresentation.zone(
+            companies: [managed], errors: [], draft: nil, accounts: [refused], portBusy: false, loading: false)
+        var all: [[CompanyVendor]] = []
+        actions.connectAll = { _, unticked in all.append(unticked) }
+        let managedView = CompaniesZone(state: managedState, model: CompaniesZoneModel { nil }, actions: actions)
+        try managedView.inspect().find(button: "Connect all").tap()
+        XCTAssertEqual(all, [[.google]])
+    }
+
     /// The zone's states through the view: loading, read failed with Try
     /// again, the empty invitation, the port-busy line with the code field,
     /// the setup line, and a card's waiting sign-in (with Cancel) while its chain runs.
@@ -691,7 +723,7 @@ final class ConnectionsTabTests: XCTestCase {
         actions.tryAgain = { pressed.append("tryAgain") }
         actions.setUpForCompany = { pressed.append("setUp") }
         actions.continueSetup = { pressed.append("continue") }
-        actions.connectAll = { pressed.append("all:\($0)") }
+        actions.connectAll = { slug, _ in pressed.append("all:\(slug)") }
         actions.stopChain = { pressed.append("stop") }
         func zone(_ state: CompaniesZoneState, connecting: (slug: String, vendor: CompanyVendor)? = nil) -> CompaniesZone {
             CompaniesZone(state: state, model: model, connecting: connecting, actions: actions)
@@ -767,6 +799,26 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertEqual(appState.companiesZoneState.body.cards.first?.problemLine, "Slack: Re-login needed — Acme changed its app")
         let ref = try XCTUnwrap(appState.companyAccountRefs.first { $0.vendor == .slack })
         XCTAssertEqual(appState.companyRowStatus(ref)?.needsAttention, true)
+    }
+
+    /// Spec §5: the company groups receive no removed or purged Slack row.
+    func testCompanyGroupsGetNoGoneSlackRow() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO slack_accounts (id, team_name, status, error, enabled, company_slug) VALUES
+                (1, 'acme', 'ok', '', 1, 'acme'),
+                (2, 'acme-old', 'removed', '', 0, 'acme'),
+                (3, 'acme-dead', 'purged', '', 0, 'acme')
+                """)
+        }
+        let (appState, _) = LinearConnectionDetailTests.wired()
+        appState.initSlackAccounts(dbPool: pool)
+        await appState.slackAccountsViewModel?.refreshAsync()
+
+        let slackRefs = appState.companyAccountRefs.filter { $0.vendor == .slack }
+        XCTAssertEqual(slackRefs.map(\.accountID), [1])
     }
 
     /// Connect… offers only what the policy allows.

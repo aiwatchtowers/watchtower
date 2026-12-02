@@ -82,7 +82,7 @@ struct TerminalSessionRow: View {
             }
         }
         .listRowSeparator(.hidden)
-        .contextMenu { contextMenu }
+        .contextMenu { TerminalSessionRowMenu(session: session, actions: actions) }
     }
 
     /// The dot and the title across the row's whole width; VoiceOver reads
@@ -139,36 +139,6 @@ struct TerminalSessionRow: View {
                 quickDelete()
             }
         }
-    }
-
-    @ViewBuilder private var contextMenu: some View {
-        Button("Rename…") { actions.rename(session) }
-        if let projectID = session.projectID, session.kind.isAgent, let setTarget = actions.setTarget {
-            Menu(SessionTargetMenu.title) {
-                SessionTargetMenuItems(
-                    items: SessionTargetMenu.items(roots: actions.targetRoots(projectID), current: session.targetID)
-                ) { setTarget(session, $0) }
-            }
-        }
-        if session.projectID != nil, let cleanUp = actions.cleanUp {
-            Button("Clean Up…") { cleanUp(session) }
-        }
-        // A placed session's folder is its worktree (spec 2026-10-14
-        // §7, D9); shown only while the directory exists.
-        if session.worktreeBranch != nil, FileManager.default.fileExists(atPath: session.folderPath) {
-            Button("Show Worktree in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.folderPath)])
-            }
-        }
-        if session.projectID != nil, let reviewChanges = actions.reviewChanges {
-            Button("Review Branch") { reviewChanges(session) }
-        }
-        if session.projectID != nil, session.kind.isAgent, let openIn = actions.openIn {
-            Button("Open in Terminal") { openIn(session, false) }
-            Button("Open in Workchat") { openIn(session, true) }
-        }
-        Divider()
-        Button("Delete…", role: .destructive) { actions.delete(session) }
     }
 
     /// The details under the title: the state label and report line (or a
@@ -414,5 +384,44 @@ private struct SessionProgressMiniBar: View {
         .frame(height: 4)
         .accessibilityElement(children: .ignore)
         .accessibilityValue(SessionReportPresentation.miniBarValue(done: done, merged: merged))
+    }
+}
+
+/// A session row's context menu (its own view so tests can read it): an
+/// agent's actions — Session Target, Clean Up…, Review Branch, Open in —
+/// only on a workbench agent row; a shell (spec 2026-11-27 rules 5–6) and a
+/// standalone terminal get Rename… and Delete… as any session does.
+struct TerminalSessionRowMenu: View {
+    let session: TerminalSession
+    let actions: SessionRowActions
+
+    var body: some View {
+        Button("Rename…") { actions.rename(session) }
+        if let projectID = session.projectID, session.kind.isAgent, let setTarget = actions.setTarget {
+            Menu(SessionTargetMenu.title) {
+                SessionTargetMenuItems(
+                    items: SessionTargetMenu.items(roots: actions.targetRoots(projectID), current: session.targetID)
+                ) { setTarget(session, $0) }
+            }
+        }
+        if session.projectID != nil, session.kind.isAgent, let cleanUp = actions.cleanUp {
+            Button("Clean Up…") { cleanUp(session) }
+        }
+        // A placed session's folder is its worktree (spec 2026-10-14
+        // §7, D9); shown only while the directory exists.
+        if session.worktreeBranch != nil, FileManager.default.fileExists(atPath: session.folderPath) {
+            Button("Show Worktree in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.folderPath)])
+            }
+        }
+        if session.projectID != nil, session.kind.isAgent, let reviewChanges = actions.reviewChanges {
+            Button("Review Branch") { reviewChanges(session) }
+        }
+        if session.projectID != nil, session.kind.isAgent, let openIn = actions.openIn {
+            Button("Open in Terminal") { openIn(session, false) }
+            Button("Open in Workchat") { openIn(session, true) }
+        }
+        Divider()
+        Button("Delete…", role: .destructive) { actions.delete(session) }
     }
 }

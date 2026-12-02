@@ -3081,6 +3081,8 @@ CREATE TABLE IF NOT EXISTS terminal_session_worktrees (
     last_at    TEXT,                      -- last run it was seen in (00174), agent_state_at format; NULL = first_at
     PRIMARY KEY (session_id, root, branch)
 );
+-- By root (00213): the cleanup's lookups of the sessions that used a worktree.
+CREATE INDEX IF NOT EXISTS idx_terminal_session_worktrees_root ON terminal_session_worktrees(root);
 
 -- Every agent session id a terminal tab has had (00127); the tab's own
 -- claude_session_id holds only the latest. Filled by AFTER INSERT / AFTER UPDATE
