@@ -376,3 +376,49 @@ func (db *DB) WatchmanItemOpenAndArmed(id int64) (bool, error) {
 	}
 	return db.WatchmanItemArmed(session.Int64, target.Int64)
 }
+
+// WatchmanSessionObsoleteLeaf is the reason of a leaf sessionID worked on
+// branch (its bound target, or a leaf of its subtree on branch in its
+// folder, as WatchmanOwnerChangedLeaves scopes them) that Watchman's own
+// relevance close dismissed as obsolete at or after since and that is still
+// dismissed and not kept by the owner; "" when none.
+func (db *DB) WatchmanSessionObsoleteLeaf(ctx context.Context, sessionID int64, branch string, since time.Time) (string, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return "", fmt.Errorf("reading the leaves of session %d: %w", sessionID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var bound, project, folder sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ?`, sessionID).
+		Scan(&bound, &project, &folder)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !bound.Valid) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading session %d for its leaves: %w", sessionID, err)
+	}
+	var home int64
+	if f, err := homeFolderOn(ctx, tx, project.Int64); err == nil {
+		home = f.ID
+	} else if !errors.Is(err, ErrWorkbenchNotFound) {
+		return "", fmt.Errorf("reading the home folder of workbench %d: %w", project.Int64, err)
+	}
+	if !folder.Valid {
+		folder = sql.NullInt64{Int64: home, Valid: true}
+	}
+	var reason string
+	err = tx.QueryRowContext(ctx, ticketSubtreeCTE+` SELECT r.reason FROM targets JOIN watchman_relevance r ON r.target_id = targets.id
+		JOIN target_status_history h ON h.id = r.closed_history_id
+		WHERE targets.id IN (SELECT id FROM down) AND `+watchmanLeafSQL+`
+		AND (targets.id = ?1 OR (?3 != '' AND trim(targets.branch, ' ' || char(9, 10, 11, 12, 13)) = ?3 AND COALESCE(targets.workbench_folder_id, ?6) = ?5))
+		AND targets.status = 'dismissed' AND r.closed_status = 'dismissed' AND r.owner_kept = 0 AND h.changed_at >= ?4
+		ORDER BY targets.id LIMIT 1`,
+		bound.Int64, project.Int64, strings.TrimSpace(branch), wmTime(since), folder.Int64, home).Scan(&reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading Watchman's dismissals on the leaves of session %d: %w", sessionID, err)
+	}
+	return reason, nil
+}

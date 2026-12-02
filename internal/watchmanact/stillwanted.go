@@ -61,10 +61,13 @@ func (t *Twin) ownerChanged(ctx context.Context, it db.WatchmanItem, p mergePlac
 // model call runs here. Leaves already done
 // or dismissed are not judged; a leaf Watchman closed and the agent works
 // again is an override (kept, not judged); a leaf the owner keeps passes.
-// wait is true when a leaf has no verdict at that head yet: it is enqueued
-// for the relevance pass and the merge waits, up to relevanceWaitMax from
-// the gate's first wait for the item (a failed fetch waits too). done_already
-// passes (the merge closes the leaf).
+// A leaf Watchman's own relevance close dismissed after the review parks
+// the same way. wait is true when a leaf has no verdict at that head yet: it
+// is enqueued for the relevance pass and the merge waits, up to
+// relevanceWaitMax from the gate's first wait for the item. A fetch that
+// fails (or a checkout backed off after one) fails open at once for this
+// attempt, the leaves still owed; with no leaf to judge there is no fetch.
+// done_already passes (the merge closes the leaf).
 func (t *Twin) stillWanted(ctx context.Context, it db.WatchmanItem, p mergePlace, now time.Time) (park string, wait bool, err error) {
 	park, wait, err = t.stillWantedOnce(ctx, it, p, now)
 	if err == nil && !wait {
@@ -81,20 +84,35 @@ func (t *Twin) stillWantedOnce(ctx context.Context, it db.WatchmanItem, p mergeP
 		}
 		return "", false, err
 	}
-	if it.RefKind != "round" || it.SessionID == 0 || t.d.Relevance == nil {
+	if it.RefKind != "round" || it.SessionID == 0 {
+		return "", false, nil
+	}
+	// A leaf Watchman itself dismissed as obsolete after the review (the
+	// leaf-start check may have acted on the verdict this gate asked for)
+	// keeps the PR out, as its verdict would.
+	r, err := t.d.DB.ReviewRoundByID(it.RefID)
+	if err != nil || r == nil {
+		return "", false, err // ownerChanged read the round just now; gone since is a retry
+	}
+	since, err := time.Parse(time.RFC3339, r.CreatedAt)
+	if err != nil {
+		return "", false, fmt.Errorf("parsing the created_at %q of review round %d: %w", r.CreatedAt, r.ID, err)
+	}
+	if reason, err := t.d.DB.WatchmanSessionObsoleteLeaf(ctx, it.SessionID, p.branch, since); err != nil || reason != "" {
+		if reason != "" {
+			return reasonObsoletePrefix + reason, false, nil
+		}
+		return "", false, err
+	}
+	if t.d.Relevance == nil {
 		return "", false, nil
 	}
 	leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, p.branch)
 	if err != nil {
 		return "", false, err
 	}
-	head := ""
-	if mp, err := t.fetchMain(ctx, p.dir, p.def); err == nil {
-		head = mp.head
-	} else {
-		log.Printf("watchman relevance: item %d: %v", it.ID, err)
-	}
-	var missing []int64
+	var want []*db.Target
+	rels := map[int64]*db.WatchmanRelevance{}
 	for i := range leaves {
 		leaf := &leaves[i]
 		if leaf.Status == "done" || leaf.Status == "dismissed" {
@@ -114,7 +132,41 @@ func (t *Twin) stillWantedOnce(ctx context.Context, it db.WatchmanItem, p mergeP
 				return "", false, err
 			}
 			continue
-		case head == "" || rel == nil || rel.MainHead != head:
+		}
+		want = append(want, leaf)
+		rels[int64(leaf.ID)] = rel
+	}
+	if len(want) == 0 {
+		return "", false, nil // nothing to judge: no fetch
+	}
+	ids := make([]int64, len(want))
+	for i, l := range want {
+		ids[i] = int64(l.ID)
+	}
+	// Main's head, fetched under the checkout's shared backoff. A checkout
+	// whose fetch fails (a private repository the unattended fetch cannot
+	// read, say) does not hold the merge: this attempt fails open at once,
+	// the leaves stay owed.
+	if t.backedOff(p.dir) {
+		t.oweLeaves(ids, p.dir, p.def, it)
+		log.Printf("watchman relevance: item %d: main cannot be fetched in its checkout (backed off), merging", it.ID)
+		return "", false, nil
+	}
+	mp, err := t.fetchMain(ctx, p.dir, p.def)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		t.backOff(p.dir)
+		t.oweLeaves(ids, p.dir, p.def, it)
+		log.Printf("watchman relevance: item %d: %v; merging", it.ID, err)
+		return "", false, nil
+	}
+	var missing []int64
+	for _, leaf := range want {
+		rel := rels[int64(leaf.ID)]
+		switch {
+		case rel == nil || rel.MainHead != mp.head:
 			missing = append(missing, int64(leaf.ID))
 		case rel.Verdict == watchman.RelevanceObsolete:
 			return reasonObsoletePrefix + rel.Reason, false, nil

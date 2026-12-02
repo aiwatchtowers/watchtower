@@ -1976,8 +1976,8 @@ func TestMerge_ObsoleteOrDismissedTaskParks(t *testing.T) {
 		m.twin.rel.mu.Lock()
 		owed := len(m.twin.rel.leaves)
 		m.twin.rel.mu.Unlock()
-		if owed != 0 || m.calls != 0 {
-			t.Fatalf("%d owed leaves, %d calls for a done leaf; want none (merged without waiting)", owed, m.calls)
+		if owed != 0 || m.calls != 0 || m.gh.called("git fetch") != 0 {
+			t.Fatalf("%d owed leaves, %d calls, %d fetches for a done leaf; want none (merged without waiting or fetching)", owed, m.calls, m.gh.called("git fetch"))
 		}
 	})
 	t.Run("a leaf Watchman closed and still closed is no override", func(t *testing.T) {
@@ -2042,4 +2042,54 @@ func TestMerge_GateRequestDroppedOnceItsItemEnds(t *testing.T) {
 	if m.calls != 0 || owed != 0 {
 		t.Fatalf("%d calls, %d owed; want the request dropped unjudged", m.calls, owed)
 	}
+}
+
+// TestMerge_GateFetchFailureFailsOpenAtOnce: a checkout whose fetch never
+// succeeds (a private repository the unattended fetch cannot read) does not
+// hold a merge: the first gate call proceeds, the leaf stays owed, and the
+// checkout's backoff spares the next attempts a fetch.
+func TestMerge_GateFetchFailureFailsOpenAtOnce(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+	m.gh.fetchErr = errors.New("could not read Username")
+	m.run()
+	wantOutcome(t, m.item(m.itemID), OutcomeMerged)
+	if m.calls != 0 || m.gh.called("git fetch") != 1 {
+		t.Fatalf("%d calls, %d fetches; want none and one", m.calls, m.gh.called("git fetch"))
+	}
+	m.twin.rel.mu.Lock()
+	owed := len(m.twin.rel.leaves)
+	m.twin.rel.mu.Unlock()
+	if owed != 1 {
+		t.Fatalf("%d owed leaves, want the leaf still owed", owed)
+	}
+	// A second merge on the same checkout within the backoff: no fetch.
+	round := m.approvedRound(m.session, "h1")
+	id := m.queueMerge(m.session, m.target, round, "task/export", "h1")
+	m.gh.pr.State = "OPEN"
+	m.run()
+	if m.gh.called("git fetch") != 1 {
+		t.Fatalf("%d fetches, want the backed-off checkout left alone", m.gh.called("git fetch"))
+	}
+	_ = id
+}
+
+// TestMerge_GateHonoursWatchmansOwnDismissal: the gate asks for the leaf's
+// verdict; in one relevance pass the gate check stores obsolete and the
+// leaf-start check acts on it, dismissing the leaf; the gate's next attempt
+// parks on that dismissal instead of merging past it.
+func TestMerge_GateHonoursWatchmansOwnDismissal(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}, nil)
+	m.must(m.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: m.target, ArmedAt: time.Now().Add(-time.Hour), ArmedBy: "cli"}))
+	m.must(m.db.WithTx(func(tx *sql.Tx) error {
+		return m.db.UpdateTargetStatusAsTx(tx, int(m.target), "in_progress", db.ActorAgent)
+	}))
+	m.judged(t)
+	tg, err := m.db.GetTargetByID(int(m.target))
+	m.must(err)
+	it := m.item(m.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if tg.Status != "dismissed" || it.ParkReason != "the task looks obsolete: the export was removed" || m.calls != 1 {
+		t.Fatalf("leaf %s, park reason %q, %d calls", tg.Status, it.ParkReason, m.calls)
+	}
+	m.wantNoMerge()
 }

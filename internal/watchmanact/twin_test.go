@@ -356,30 +356,41 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			}
 		})
 	}
-	// The merge gate's owed check: a merge item that waits for its verdict,
-	// then its session is taken back — the relevance pass neither fetches
-	// nor calls the model for it, and drops the request.
-	for _, c := range []struct {
-		name  string
-		unarm func(e *twinEnv)
-	}{
-		{"never armed", func(e *twinEnv) { e.disarm() }},
-		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }},
-	} {
-		t.Run(c.name+"/no owed merge-gate check", func(t *testing.T) {
-			m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
-			m.run() // the gate waits and owes the leaf
-			fetches := m.gh.called("git fetch")
-			c.unarm(m.twinEnv)
-			m.twin.RelevancePass(context.Background())
-			m.twin.rel.mu.Lock()
-			owed := len(m.twin.rel.leaves)
-			m.twin.rel.mu.Unlock()
-			if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != fetches {
-				t.Fatalf("acted for an unarmed session: %d calls, %d owed, fetches %d → %d", m.calls, owed, fetches, m.gh.called("git fetch"))
-			}
-		})
-	}
+	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
+	// the relevance pass neither fetches nor calls the model for a request
+	// whose merge item's session is not armed, and drops the request.
+	t.Run("never armed/no owed merge-gate check", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		// A second session on the target that was never armed, with an item
+		// whose request reaches the queue.
+		res, err := m.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+			VALUES (?, 'claude', 'Never armed', '/tmp/acme', 'uuid3', ?)`, m.wb, m.target)
+		m.must(err)
+		never, _ := res.LastInsertId()
+		m.disarm() // the target's only armed session goes too: nothing covers the target
+		id := m.queueMerge(never, m.target, m.approvedRound(never, "h1"), "task/export", "h1")
+		m.twin.oweLeaves([]int64{m.target}, "/tmp/acme", "main", m.full(id))
+		m.twin.RelevancePass(context.Background())
+		m.twin.rel.mu.Lock()
+		owed := len(m.twin.rel.leaves)
+		m.twin.rel.mu.Unlock()
+		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != 0 {
+			t.Fatalf("acted for a never-armed session: %d calls, %d owed, %d fetches", m.calls, owed, m.gh.called("git fetch"))
+		}
+	})
+	t.Run("disarmed/no owed merge-gate check", func(t *testing.T) {
+		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
+		m.run() // the gate waits and owes the leaf
+		fetches := m.gh.called("git fetch")
+		m.disarm() // Take back
+		m.twin.RelevancePass(context.Background())
+		m.twin.rel.mu.Lock()
+		owed := len(m.twin.rel.leaves)
+		m.twin.rel.mu.Unlock()
+		if m.calls != 0 || owed != 0 || m.gh.called("git fetch") != fetches {
+			t.Fatalf("acted for a taken-back session: %d calls, %d owed, fetches %d → %d", m.calls, owed, fetches, m.gh.called("git fetch"))
+		}
+	})
 	// The control for the relevance rows: the same target, armed, is checked.
 	r := newRelEnv(t)
 	r.leaf("Add the export", "")

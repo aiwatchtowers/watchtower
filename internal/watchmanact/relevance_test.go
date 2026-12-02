@@ -813,33 +813,138 @@ func TestRelevance_StartBeforeItsArmingIsNotChecked(t *testing.T) {
 	assert.NotContains(t, judged, "Old task")
 }
 
-// TestRelevance_FailedCloseIsRetried: a close that failed to write is put
-// off and backed off — not judged again every pass — and written after the
-// backoff from the verdict it had, without a second call; the cursor does
-// not wait for it.
+// TestRelevance_FailedCloseIsRetried: a close that failed to write keeps
+// the start's cursor (a restart judges it again) and backs off — nothing is
+// judged again inside the backoff — then is written from the verdict it had
+// while main has not moved, or judged again when main moved.
 func TestRelevance_FailedCloseIsRetried(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		mainMoves bool
+		calls     int
+	}{
+		{"main unchanged: the verdict is reused", false, 2},
+		{"main moved: judged again", true, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRelEnv(t)
+			leaf := e.startedLeaf("Add the export")
+			other := e.startedLeaf("Add the import")
+			_, err := e.db.Exec(`CREATE TRIGGER fail_comment BEFORE INSERT ON project_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+			e.must(err)
+			e.pass()
+			e.wantUntouched(leaf, "in_progress")
+			e.pass()
+			assert.Equal(t, 1, e.calls(), "within the backoff nothing is judged again")
+			e.wantUntouched(other, "in_progress")
+			cur, err := e.db.WatchmanLeafStartCursor(e.wb)
+			e.must(err)
+			assert.Zero(t, cur, "the cursor waits on the failed close")
+			_, err = e.db.Exec(`DROP TRIGGER fail_comment`)
+			e.must(err)
+			if c.mainMoves {
+				e.rmu.Lock()
+				e.head = "m2"
+				e.rmu.Unlock()
+			}
+			e.later(relevanceBackoff + time.Minute)
+			e.pass()
+			e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
+			e.wantClosed(other, "done", "done", "Watchman: the export landed ("+shortA+")")
+			assert.Equal(t, c.calls, e.calls())
+			if r := e.rel(leaf); c.mainMoves {
+				assert.Equal(t, "m2", r.MainHead)
+			} else {
+				assert.Equal(t, "m1", r.MainHead)
+			}
+		})
+	}
+}
+
+// TestRelevance_StartOfABackedOffLeafIsRetried: a leaf backed off by a
+// failed sweep check that is then started gets its start check after the
+// backoff (kept for a retry, not lost); a newer start of the same leaf is
+// kept on its own.
+func TestRelevance_StartOfABackedOffLeafIsRetried(t *testing.T) {
 	e := newRelEnv(t)
-	leaf := e.startedLeaf("Add the export")
-	other := e.startedLeaf("Add the import")
-	_, err := e.db.Exec(`CREATE TRIGGER fail_comment BEFORE INSERT ON project_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
-	e.must(err)
+	leaf := e.leaf("Add the export", "")
+	e.relErr = errors.New("timeout")
+	e.sweep()
+	require.Equal(t, 1, e.calls())
+	e.relErr = nil
+	e.move(leaf, "in_progress", db.ActorAgent)
 	e.pass()
-	e.wantUntouched(leaf, "in_progress")
-	e.wantUntouched(other, "in_progress")
+	assert.Equal(t, 1, e.calls(), "backed off: not judged yet")
+	e.twin.rel.mu.Lock()
+	kept := len(e.twin.rel.pending)
+	e.twin.rel.mu.Unlock()
+	require.Equal(t, 1, kept, "the start is kept for a retry")
+	e.move(leaf, "todo", db.ActorAgent)
+	e.move(leaf, "in_progress", db.ActorAgent) // started again meanwhile
 	e.pass()
-	assert.Equal(t, 2, e.calls(), "within the backoff nothing is judged again")
-	var otherStart int64
-	e.must(e.db.QueryRow(`SELECT id FROM target_status_history WHERE target_id = ? AND to_status = 'in_progress'`, other).Scan(&otherStart))
-	cur, err := e.db.WatchmanLeafStartCursor(e.wb)
-	e.must(err)
-	assert.Equal(t, otherStart, cur, "the later start was not held up")
-	_, err = e.db.Exec(`DROP TRIGGER fail_comment`)
-	e.must(err)
+	e.twin.rel.mu.Lock()
+	kept = len(e.twin.rel.pending)
+	e.twin.rel.mu.Unlock()
+	assert.Equal(t, 2, kept, "the newer start is kept too")
 	e.later(relevanceBackoff + time.Minute)
 	e.pass()
 	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
-	e.wantClosed(other, "done", "done", "Watchman: the export landed ("+shortA+")")
-	assert.Equal(t, 2, e.calls(), "written from the verdicts it had")
+	e.twin.rel.mu.Lock()
+	kept = len(e.twin.rel.pending)
+	e.twin.rel.mu.Unlock()
+	assert.Zero(t, kept, "the older start found the leaf moved on, the newer one closed it")
+}
+
+// TestRelevance_PutOffStartDroppedWhenTakenBack: a start kept for a retry
+// whose target is taken back is dropped before any fetch or call.
+func TestRelevance_PutOffStartDroppedWhenTakenBack(t *testing.T) {
+	e := newRelEnv(t)
+	leaf := e.leaf("Add the export", "")
+	e.badDir = e.addFolder(leaf)
+	e.move(leaf, "in_progress", db.ActorAgent)
+	e.pass()
+	e.twin.rel.mu.Lock()
+	require.Len(t, e.twin.rel.pending, 1)
+	e.twin.rel.mu.Unlock()
+	e.disarmTarget()
+	e.rmu.Lock()
+	e.badDir = ""
+	fetches := len(e.fetches)
+	e.rmu.Unlock()
+	e.later(relevanceBackoff + time.Minute)
+	e.pass()
+	e.rmu.Lock()
+	assert.Equal(t, fetches, len(e.fetches), "no fetch")
+	e.rmu.Unlock()
+	assert.Equal(t, 0, e.calls())
+	e.twin.rel.mu.Lock()
+	assert.Empty(t, e.twin.rel.pending, "dropped")
+	e.twin.rel.mu.Unlock()
+	e.wantUntouched(leaf, "in_progress")
+}
+
+// TestRelevance_PrunesEndedGateWaitsAndBackoffs: a gate wait whose item ended
+// and the backoffs that ran out are forgotten by the next pass.
+func TestRelevance_PrunesEndedGateWaitsAndBackoffs(t *testing.T) {
+	e := newRelEnv(t)
+	id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge", RefKind: "round", RefID: 77})
+	e.must(err)
+	e.twin.gateFirstWait(id, time.Now())
+	e.twin.backOff("/somewhere")
+	e.twin.backOffLeaf(42)
+	e.pass()
+	e.twin.rel.mu.Lock()
+	assert.Len(t, e.twin.rel.gateSince, 1, "an open item keeps its wait")
+	e.twin.rel.mu.Unlock()
+	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded' WHERE id = ?`, id)
+	e.must(err)
+	e.later(relevanceBackoff + time.Minute)
+	e.pass()
+	e.twin.rel.mu.Lock()
+	defer e.twin.rel.mu.Unlock()
+	assert.Empty(t, e.twin.rel.gateSince)
+	assert.Empty(t, e.twin.rel.backoff)
+	assert.Empty(t, e.twin.rel.leafBackoff)
 }
 
 // TestRelevance_LineGoesToTheLeafsSession: the line goes to the live session

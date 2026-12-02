@@ -214,10 +214,43 @@ func (t *Twin) RelevancePass(ctx context.Context) {
 	t.rel.pass.Lock()
 	defer t.rel.pass.Unlock()
 	t.seedSweeps()
+	t.pruneRelevance()
 	ps := &pass{places: map[string]placeResult{}, budget: RelevancePerPass}
 	t.checkOwedLeaves(ctx, ps)
 	t.checkLeafStarts(ctx, ps)
 	t.sweepOwed(ctx, ps)
+}
+
+// pruneRelevance forgets the gate waits of merge items that ended (or are
+// no longer armed) and the backoffs that ran out.
+func (t *Twin) pruneRelevance() {
+	now := t.d.Clock()
+	t.rel.mu.Lock()
+	items := make([]int64, 0, len(t.rel.gateSince))
+	for id := range t.rel.gateSince {
+		items = append(items, id)
+	}
+	for dir, until := range t.rel.backoff {
+		if !now.Before(until) {
+			delete(t.rel.backoff, dir)
+		}
+	}
+	for leaf, until := range t.rel.leafBackoff {
+		if !now.Before(until) {
+			delete(t.rel.leafBackoff, leaf)
+		}
+	}
+	t.rel.mu.Unlock()
+	for _, id := range items {
+		open, err := t.d.DB.WatchmanItemOpenAndArmed(id)
+		if err != nil {
+			log.Printf("watchman relevance: %v", err)
+			continue
+		}
+		if !open {
+			t.gateDone(id)
+		}
+	}
 }
 
 // seedSweeps owes a sweep of every armed target once per process.
@@ -301,10 +334,16 @@ func (t *Twin) backOff(dir string) {
 // leafBackedOff reports whether leaf's last check failed less than
 // relevanceBackoff ago: it waits, so other leaves get the pass's checks.
 func (t *Twin) leafBackedOff(leaf int64) bool {
+	_, ok := t.leafBackoffUntil(leaf)
+	return ok
+}
+
+// leafBackoffUntil is when leaf's backoff ends, when it is backed off.
+func (t *Twin) leafBackoffUntil(leaf int64) (time.Time, bool) {
 	t.rel.mu.Lock()
 	defer t.rel.mu.Unlock()
 	until, ok := t.rel.leafBackoff[leaf]
-	return ok && t.d.Clock().Before(until)
+	return until, ok && t.d.Clock().Before(until)
 }
 
 // backOffLeaf puts leaf's checks off for relevanceBackoff, returning until when.
@@ -696,9 +735,11 @@ const (
 // an arming covering it stood (a workbench without a cursor starts at its
 // first standing arming, so a leaf started while the daemon was down is
 // still checked). The cursor moves past a start that is settled or put off
-// (its checkout backed off, its check failed, or its close failed to write:
-// retried after relevanceBackoff), and stays on one whose board read failed,
-// on a cancelled pass or when the pass's checks run out.
+// (its checkout or leaf backed off, or its check failed: retried in memory
+// after the backoff, only while an arming still covers the leaf), and stays
+// on one whose board read failed or whose close failed to write (retried
+// after the backoff, from its verdict while main has not moved; a restart
+// judges it again), on a cancelled pass or when the pass's checks run out.
 func (t *Twin) checkLeafStarts(ctx context.Context, ps *pass) {
 	t.retryPutOff(ctx, ps)
 	wbs, err := t.d.DB.WatchmanArmedTargetWorkbenches()
@@ -755,8 +796,27 @@ func (t *Twin) retryPutOff(ctx context.Context, ps *pass) {
 		if ctx.Err() != nil {
 			return
 		}
+		// Only while an arming still covers the leaf (WATCHMAN-04): a start
+		// whose target was taken back is dropped before any fetch or call.
+		armed, err := t.d.DB.WatchmanArmedAncestor(due[i].start.LeafID)
+		if err != nil {
+			log.Printf("watchman relevance: %v", err)
+			continue
+		}
+		if armed == 0 {
+			t.settledStart(due[i].start)
+			continue
+		}
 		t.checkStart(ctx, ps, due[i].start, &due[i])
 	}
+}
+
+// failedClose reports whether start s waits to rewrite a close that failed.
+func (t *Twin) failedClose(s db.LeafStart) bool {
+	t.rel.mu.Lock()
+	defer t.rel.mu.Unlock()
+	p, ok := t.rel.pending[s.HistoryID]
+	return ok && p.verdict != nil
 }
 
 // putOff keeps start s for a retry at retryAt (with the verdict whose close
@@ -810,22 +870,30 @@ func (t *Twin) checkStart(ctx context.Context, ps *pass, s db.LeafStart, carried
 	if rel != nil && rel.OwnerKept {
 		return t.settledStart(s)
 	}
-	var v watchman.RelevanceVerdict
-	var p mainPlace
-	switch {
-	case carried != nil && carried.verdict != nil:
-		v, p = *carried.verdict, carried.place // its close failed to write: write it now
-	default:
-		if t.leafBackedOff(s.LeafID) {
-			return startPutOff // its retry is already kept
+	if until, off := t.leafBackoffUntil(s.LeafID); off {
+		if t.failedClose(s) {
+			return startAgain // its close is rewritten after the backoff; the cursor waits
 		}
-		if p, err = t.leafPlace(ctx, ps, leaf); err != nil {
-			log.Printf("watchman relevance: target %d: %v", s.LeafID, err)
-			if errors.Is(err, errCheckout) {
-				return t.putOff(s, t.d.Clock().Add(relevanceBackoff), nil, mainPlace{})
-			}
+		// Backed off by another check's failure: this start is retried then.
+		return t.putOff(s, until, nil, mainPlace{})
+	}
+	var v watchman.RelevanceVerdict
+	p, err := t.leafPlace(ctx, ps, leaf)
+	if err != nil {
+		log.Printf("watchman relevance: target %d: %v", s.LeafID, err)
+		switch {
+		case !errors.Is(err, errCheckout):
+			return startAgain
+		case carried != nil && carried.verdict != nil:
+			t.putOff(s, t.d.Clock().Add(relevanceBackoff), carried.verdict, carried.place)
 			return startAgain
 		}
+		return t.putOff(s, t.d.Clock().Add(relevanceBackoff), nil, mainPlace{})
+	}
+	switch {
+	case carried != nil && carried.verdict != nil && carried.place.head == p.head:
+		v = *carried.verdict // its close failed to write: main has not moved, write it now
+	default:
 		if rel != nil && rel.MainHead == p.head {
 			stored, ok := evidencedVerdict(rel)
 			if !ok {
@@ -845,8 +913,11 @@ func (t *Twin) checkStart(ctx context.Context, ps *pass, s db.LeafStart, carried
 	}
 	closed, err := t.settle(ctx, leaf, "in_progress", s.HistoryID, p, v)
 	if err != nil {
+		// The cursor waits on it (a restart judges it again); the backoff
+		// keeps it from spinning, and the verdict is rewritten after it.
 		log.Printf("watchman relevance: target %d: %v", s.LeafID, err)
-		return t.putOff(s, t.backOffLeaf(s.LeafID), &v, p)
+		t.putOff(s, t.backOffLeaf(s.LeafID), &v, p)
+		return startAgain
 	}
 	if closed {
 		t.tellSession(ctx, leaf, s.ArmedTargetID, relevanceLine(s.LeafID, v.Verdict, v.Reason, shownCommits(v.Commits)))
