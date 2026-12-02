@@ -25,12 +25,12 @@ type fakeTuneRunner struct {
 	starts  []TuneTurn
 	start   func(TuneTurn) (TuneStart, error)
 	cancels []string
-	running map[string]bool // "<conv>/<turn>": the hub's own child runs it
-	held    map[int64]bool  // the conversation's turn lock is held
+	running map[string]string // "<conv>/<turn>" → the device that started the hub's own child
+	held    map[int64]bool    // the conversation's turn lock is held
 }
 
 func newFakeTuneRunner() *fakeTuneRunner {
-	return &fakeTuneRunner{running: map[string]bool{}, held: map[int64]bool{}}
+	return &fakeTuneRunner{running: map[string]string{}, held: map[int64]bool{}}
 }
 
 func (f *fakeTuneRunner) Start(_ context.Context, t TuneTurn) (TuneStart, error) {
@@ -44,15 +44,31 @@ func (f *fakeTuneRunner) Start(_ context.Context, t TuneTurn) (TuneStart, error)
 	return start(t)
 }
 
-func (f *fakeTuneRunner) Cancel(conv int64, turnID string) bool {
+func (f *fakeTuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevice bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := fmt.Sprintf("%d/%s", conv, turnID)
-	if !f.running[key] {
-		return false
+	owner, ok := f.running[key]
+	if !ok {
+		return false, false
+	}
+	if owner != device {
+		return true, true
 	}
 	f.cancels = append(f.cancels, key)
-	return true
+	return true, false
+}
+
+func (f *fakeTuneRunner) HubTurn(conv int64) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	prefix := fmt.Sprintf("%d/", conv)
+	for key := range f.running {
+		if strings.HasPrefix(key, prefix) {
+			return strings.TrimPrefix(key, prefix), true
+		}
+	}
+	return "", false
 }
 
 func (f *fakeTuneRunner) Held(conv int64) (bool, error) {
@@ -241,7 +257,7 @@ func TestTuneTurn_ResendWithTheSameKeyIsAnsweredWithTheFirstTurn(t *testing.T) {
 	if first.Status != wire.StatusApplied || first.Result["already"] != false || first.Result["turn_id"] != "hub-K1" {
 		t.Fatalf("first: %+v", first)
 	}
-	if got := c.tune.starts[0]; got.Folder != "7" || got.TurnID != "hub-K1" || got.Text != "Why is this here?" {
+	if got := c.tune.starts[0]; got.Folder != "7" || got.TurnID != "hub-K1" || got.Text != "Why is this here?" || got.Device != c.device.String() {
 		t.Fatalf("turn %+v", got)
 	}
 	again := c.runTune("tune_turn", params)
@@ -440,18 +456,36 @@ func TestTuneTurn_BusyOnAnOrphanThatCommittedIsApplied(t *testing.T) {
 func TestTuneCancel_StopsOnlyTheHubsTurn(t *testing.T) {
 	c := newChatEnv(t, false)
 	conv := c.tuneChat("7")
-	c.tune.running[fmt.Sprintf("%d/hub-K1", conv)] = true
+	c.tune.running[fmt.Sprintf("%d/hub-K1", conv)] = c.device.String()
 	c.tune.held[conv] = true
+	// A late Stop of an earlier turn while this phone's next turn holds
+	// the lock: that turn already ended.
+	if late := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K0"}); late.Result["already"] != true {
+		t.Fatalf("a late Stop: %+v", late)
+	}
+	other := c.device
+	c.device = secure.ID{0x0e, 0x0f}
+	if err := c.env.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		return state.LinkDevice(tx, state.Device{ID: c.device.String(), Name: "second", Scope: "private", LinkedAt: c.now, ChatAllowed: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"}); out.Reason != reasonNotPermitted ||
+		out.Message != tuneOtherPhoneMessage {
+		t.Fatalf("another phone's turn: %+v", out)
+	}
+	c.device = other
 	out := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"})
 	if out.Status != wire.StatusApplied || out.Result["already"] != false || len(c.tune.cancels) != 1 {
 		t.Fatalf("the hub's own turn: %+v, cancels %v", out, c.tune.cancels)
 	}
+	delete(c.tune.running, fmt.Sprintf("%d/hub-K1", conv))
 	mac := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "mac-turn"})
 	if mac.Reason != reasonNotPermitted || mac.Message != tuneMacTurnMessage {
 		t.Fatalf("a Mac turn: %+v", mac)
 	}
 	if len(c.tune.cancels) != 1 {
-		t.Fatal("a Mac turn was signalled")
+		t.Fatal("a turn of another device was signalled")
 	}
 }
 
@@ -522,7 +556,7 @@ func TestTuneKinds_MatchTheKitFixture(t *testing.T) {
 	c.tune.start = func(tt TuneTurn) (TuneStart, error) {
 		return TuneStart{Started: true, OwnerMessageID: c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text)}, nil
 	}
-	c.tune.running["1/hub-8F1C2B3A-0000-4000-8000-000000000002"] = true
+	c.tune.running["1/hub-8F1C2B3A-0000-4000-8000-000000000002"] = c.device.String()
 	seen := map[string]bool{}
 	for _, tc := range f.Actions {
 		seen[tc.Kind] = true
@@ -563,13 +597,68 @@ func TestTuneTurn_StartPastTheDeadlineIsUnknown(t *testing.T) {
 	if out := c.runTune("tune_turn", params); out.Reason != reasonOutcomeUnknown {
 		t.Fatalf("%+v", out)
 	}
+	// The conversation is free again: the next send starts.
+	c.tune.start = nil
+	if out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "K2"}); out.Status != wire.StatusApplied {
+		t.Fatalf("the next send: %+v", out)
+	}
+}
+
+// TestTuneTurn_ResendWhileItsChildStillStarts: the runner refuses a second
+// child for a key whose first child still runs (never replacing it); the
+// hub answers the first turn once its rows are there, else unknown.
+func TestTuneTurn_ResendWhileItsChildStillStarts(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.tuneChat("7")
+	c.tune.start = func(TuneTurn) (TuneStart, error) { return TuneStart{}, ErrTuneTurnRunning }
+	params := map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "K1"}
+	if out := c.runTune("tune_turn", params); out.Reason != reasonOutcomeUnknown {
+		t.Fatalf("still starting: %+v", out)
+	}
 	var owner int64
 	c.tune.start = func(tt TuneTurn) (TuneStart, error) {
-		owner = c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text) // it started after all
-		return TuneStart{}, context.DeadlineExceeded
+		owner = c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text)
+		return TuneStart{}, ErrTuneTurnRunning
 	}
-	out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "K2"})
-	if out.Status != wire.StatusApplied || resultInt(t, out, "owner_message_id") != owner {
-		t.Fatalf("a late start: %+v", out)
+	out := c.runTune("tune_turn", params)
+	if out.Status != wire.StatusApplied || out.Result["already"] != true || resultInt(t, out, "owner_message_id") != owner {
+		t.Fatalf("committed meanwhile: %+v", out)
+	}
+}
+
+// TestTuneTurn_LookupFailureAfterSpawnIsUnknown: once a child was spawned
+// the hub cannot say it wrote nothing when its turn-id lookup fails.
+func TestTuneTurn_LookupFailureAfterSpawnIsUnknown(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.tuneChat("7")
+	c.tune.start = func(TuneTurn) (TuneStart, error) {
+		_ = c.db.Close() // the lookup after the ambiguous start fails
+		return TuneStart{}, nil
+	}
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "K1"})
+	if out.Reason != reasonOutcomeUnknown {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// TestTuneKinds_ClientKeyIsBounded: a client key is a UUID-like token (it
+// rides argv as the turn id and names the tower request).
+func TestTuneKinds_ClientKeyIsBounded(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.tuneChat("7")
+	for _, key := range []string{"a b", "../x", strings.Repeat("a", maxTuneClientKey+1), "--config", "é"} {
+		if out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": key}); out.Reason != reasonInvalidParams {
+			t.Errorf("tune_turn %q: %+v", key, out)
+		}
+		if out := c.runTune("tune_start", map[string]any{"folder_id": 7, "new": true, "client_key": key}); out.Reason != reasonInvalidParams {
+			t.Errorf("tune_start %q: %+v", key, out)
+		}
+	}
+	if c.tune.startCount() != 0 {
+		t.Fatal("a bad key started a child")
+	}
+	if out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi",
+		"client_key": "8F1C2B3A-0000-4000-8000-000000000001"}); out.Status != wire.StatusApplied {
+		t.Fatalf("a UUID: %+v", out)
 	}
 }

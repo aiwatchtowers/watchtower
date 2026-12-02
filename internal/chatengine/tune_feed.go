@@ -27,7 +27,7 @@ type TuneProposal struct {
 	MessageID int64  `json:"message_id"`
 }
 
-// TuneFeed is a Tune chat read in one snapshot: its last PageSize messages
+// TuneFeed is a Tune chat read in one snapshot: its newest PageSize messages
 // with every part (text, attachments, steps, sources, published links,
 // error; a remember mark only from the recorded outcome, no knowledge mark,
 // no approval part) and its newest maxProposals proposals, oldest first.
@@ -42,19 +42,18 @@ type TuneFeed struct {
 func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, now time.Time) (TuneFeed, error) {
 	var out TuneFeed
 	err := readTx(ctx, d, func(tx *sql.Tx) error {
-		meta, leaf, ok, err := chatFeedConversationTx(ctx, tx, conv, chatstore.TuneContextType, now)
+		meta, _, ok, err := chatFeedConversationTx(ctx, tx, conv, chatstore.TuneContextType, now)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return chatstore.ErrConversationGone
 		}
-		path, err := chatBranchTx(ctx, tx, conv, leaf)
+		path, more, err := tuneWindowTx(ctx, tx, conv)
 		if err != nil {
 			return err
 		}
-		window := path.nodes[max(len(path.nodes)-PageSize, 0):]
-		msgs, err := chatFeedMessagesTx(ctx, tx, path, window)
+		msgs, err := chatFeedMessagesTx(ctx, tx, path, path.nodes)
 		if err != nil {
 			return err
 		}
@@ -68,12 +67,42 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 			}
 		}
 		fillParts(msgs, meta, nil)
-		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes),
+		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: more,
 			Artifacts: []FeedArtifact{}, Actions: []FeedAction{}}
 		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals)
 		return err
 	})
 	return out, err
+}
+
+// tuneWindowTx is a Tune chat's newest PageSize messages, oldest first, and
+// whether older ones exist: a Tune chat is linear (each composed turn
+// appends its rows, no branches), so only the newest PageSize+1 ids are
+// read, never the whole tree.
+func tuneWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?`, conv, PageSize+1)
+	if err != nil {
+		return chatBranch{}, false, fmt.Errorf("reading a Tune chat's messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	b := chatBranch{siblings: map[int64]FeedSiblings{}}
+	for rows.Next() {
+		var n chatNode
+		if err := rows.Scan(&n.id); err != nil {
+			return chatBranch{}, false, fmt.Errorf("reading a Tune chat's messages: %w", err)
+		}
+		b.nodes = append(b.nodes, n)
+		b.siblings[n.id] = FeedSiblings{Index: 1, Count: 1}
+	}
+	if err := rows.Err(); err != nil {
+		return chatBranch{}, false, fmt.Errorf("reading a Tune chat's messages: %w", err)
+	}
+	more := len(b.nodes) > PageSize
+	if more {
+		b.nodes = b.nodes[:PageSize]
+	}
+	slices.Reverse(b.nodes)
+	return b, more, nil
 }
 
 // rememberOutcomesTx is each owner message's recorded remember outcome

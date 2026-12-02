@@ -208,6 +208,7 @@ var displayOnlyReadersAt = map[string]string{
 	"hub/actions/handlers/tune.go:tuneChatFolder": "reads a Tune chat's context_type and context_id (its folder) before a Tune kind acts on it; no text",
 	"hub/actions/handlers/tune.go:newestTuneChat": "reads the id of the newest Tune chat (tune_start's reuse); no text",
 	"hub/actions/handlers/tune.go:tuneTurnOwner":  "an existence probe of a turn id's owner row (tune_turn's resend and start lookups); reads the id, no text",
+	"chatengine/tune_feed.go:tuneWindowTx":        "reads the ids of a Tune chat's newest messages for the phone's Tune sheet (display only); no text",
 	"chatengine/tune_feed.go:tuneProposalsTx":     "maps a Tune chat's proposals to the reply ids of their turns for the phone's Tune sheet (display only); reads ids, no text. A Tune chat mounts no Slack connector",
 	// The phone's chat actions (iPhone chat §4.5): conversation rows the
 	// Mac's Chats panel writes too, and the attachment intake's row.

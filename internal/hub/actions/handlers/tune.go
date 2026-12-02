@@ -27,35 +27,60 @@ import (
 // Every kind sits behind chatGate (chat on, the device's chat grant) and,
 // when it names a conversation, acts only on an inbox_tuning one.
 
-// Wire reason of a Tune Stop of a reply the hub did not start.
+// Wire reason of a Tune Stop of a reply this phone did not start.
 const reasonNotPermitted = "not_permitted"
 
 const (
-	tuneFullMessage     = "Your Mac is answering two Tune chats — try again in a moment"
-	tuneStartFailed     = "Your Mac couldn't start this reply"
-	tuneMacTurnMessage  = "This reply runs on the Mac — stop it there"
-	tuneStoppingMessage = "Your Mac is stopping Inbox Tune right now — try again in a moment"
-	tuneNoRunnerMessage = "Inbox Tune can't run on your Mac right now"
+	tuneFullMessage       = "Your Mac is answering two Tune chats — try again in a moment"
+	tuneStartFailed       = "Your Mac couldn't start this reply"
+	tuneMacTurnMessage    = "This reply runs on the Mac — stop it there"
+	tuneOtherPhoneMessage = "This reply was started from another phone — stop it there"
+	tuneStillStarting     = "Your Mac is still starting this reply — check the chat in a moment"
+	tuneStoppingMessage   = "Your Mac is stopping Inbox Tune right now — try again in a moment"
+	tuneNoRunnerMessage   = "Inbox Tune can't run on your Mac right now"
 )
 
 // The hub's own Tune turn ids: hub-<client_key>.
 const tuneTurnPrefix = "hub-"
+
+// maxTuneClientKey bounds a client key: it rides argv as the turn id and
+// names the tower request, so it is a UUID-like token (letters, digits,
+// hyphens) of at most this many bytes.
+const maxTuneClientKey = 64
+
+// validTuneClientKey says whether key is such a token.
+func validTuneClientKey(key string) bool {
+	if key == "" || len(key) > maxTuneClientKey || key[0] == '-' {
+		return false
+	}
+	for _, r := range key {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 var (
 	// ErrTuneFull: the runner already runs its most children.
 	ErrTuneFull = errors.New("handlers: the Tune runner is full")
 	// ErrTuneStopping: the hub is stopping and starts no child.
 	ErrTuneStopping = errors.New("handlers: the Tune runner is stopping")
+	// ErrTuneTurnRunning: a child of the same turn still runs (a resend
+	// after an unknown answer); no second child is started.
+	ErrTuneTurnRunning = errors.New("handlers: this Tune turn's child still runs")
 )
 
 // TuneTurn is one Tune turn for the runner: its conversation, the folder
-// the conversation was started in (its context_id), its turn id and the
-// owner's words (stdin only, never argv: CHAT-04).
+// the conversation was started in (its context_id), its turn id, the
+// owner's words (stdin only, never argv: CHAT-04) and the phone that sent
+// it (only that phone may stop it).
 type TuneTurn struct {
 	ConversationID int64
 	Folder         string
 	TurnID         string
 	Text           string
+	Device         string
 }
 
 // TuneStart is how a child's start went, read from its events, never from
@@ -73,12 +98,16 @@ type TuneStart struct {
 // TuneRunner runs the hub's Tune children (hub.tuneRunner).
 type TuneRunner interface {
 	// Start spawns t's child and returns once it wrote `started` or an
-	// error, or ended; the child keeps running past the answer. ErrTuneFull
-	// or ErrTuneStopping when none was spawned.
+	// error, or ended; the child keeps running past the answer.
+	// ErrTuneFull, ErrTuneStopping or ErrTuneTurnRunning when none was
+	// spawned.
 	Start(ctx context.Context, t TuneTurn) (TuneStart, error)
-	// Cancel sends SIGTERM to the hub's own child of turnID in conv; false
-	// when the hub runs no such child.
-	Cancel(conv int64, turnID string) bool
+	// Cancel sends SIGTERM to the hub's own child of turnID in conv when
+	// device started it. found is false when the hub runs no such child;
+	// otherDevice is true (and nothing is sent) when another phone did.
+	Cancel(conv int64, turnID, device string) (found, otherDevice bool)
+	// HubTurn is the turn id of a started child of the hub's in conv.
+	HubTurn(conv int64) (string, bool)
 	// Held says whether conv's turn lock is held, by any process.
 	Held(conv int64) (bool, error)
 }
@@ -117,7 +146,7 @@ func (h *Handlers) tuneStart(ctx context.Context, r actions.Request) actions.Out
 	return h.tuneAction(ctx, "tune_start", r, func(ctx context.Context, _ *ChatDeps) actions.Outcome {
 		key, okKey := stringParam(r, "client_key")
 		folder, okFolder := intParam(r, "folder_id")
-		if !okKey || strings.TrimSpace(key) == "" || !okFolder {
+		if !okKey || !validTuneClientKey(key) || !okFolder {
 			return failed(reasonInvalidParams, "tune_start needs a folder_id and a client_key")
 		}
 		fresh := false
@@ -230,7 +259,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		text, okText := stringParam(r, "text")
 		key, okKey := stringParam(r, "client_key")
 		switch {
-		case !okConv || !okKey || strings.TrimSpace(key) == "":
+		case !okConv || !okKey || !validTuneClientKey(key):
 			return failed(reasonInvalidParams, "tune_turn needs a conversation_id, a text and a client_key")
 		case !okText || strings.TrimSpace(text) == "":
 			return failed(reasonInvalidParams, chatTurnInvalidMessage)
@@ -245,23 +274,26 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		mu := h.tuneConversationLock(conv)
 		mu.Lock()
 		defer mu.Unlock()
-		if o, done := h.tuneTurnFound(ctx, conv, turnID, true); done {
+		if o, done := h.tuneTurnFound(ctx, conv, turnID, true, false); done {
 			return o
 		}
-		// The wait for the start is bounded by the handlers' deadline, so a
-		// child stuck before its start never holds the conversation's lock;
-		// the child itself runs on.
+		// The wait for the start is bounded by the handlers' deadline only
+		// to free the conversation's lock when a child is stuck before its
+		// start: by then withTimeout has already answered outcome_unknown,
+		// so this branch answers nothing new (a resend with the same key
+		// finds the turn if it started after all).
 		startCtx, cancel := context.WithTimeout(ctx, h.d.Timeout)
 		defer cancel()
-		st, err := c.Tune.Start(startCtx, TuneTurn{ConversationID: conv, Folder: folder, TurnID: turnID, Text: text})
+		st, err := c.Tune.Start(startCtx, TuneTurn{ConversationID: conv, Folder: folder, TurnID: turnID, Text: text,
+			Device: r.Device.String()})
 		switch {
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
-			// The child may still start: a row now is the turn, else the
-			// phone cannot know (its resend with the same key finds it).
-			if o, done := h.tuneTurnFound(ctx, conv, turnID, false); done {
+			return failed(reasonOutcomeUnknown, aiChatTimeoutMessage)
+		case errors.Is(err, ErrTuneTurnRunning):
+			if o, done := h.tuneTurnFound(ctx, conv, turnID, true, true); done {
 				return o
 			}
-			return failed(reasonOutcomeUnknown, aiChatTimeoutMessage)
+			return failed(reasonOutcomeUnknown, tuneStillStarting)
 		case errors.Is(err, ErrTuneFull):
 			return failed(reasonConversationBusy, tuneFullMessage)
 		case errors.Is(err, ErrTuneStopping):
@@ -286,7 +318,7 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, turnID stri
 		return tuneTurnApplied(conv, turnID, st.OwnerMessageID, false)
 	}
 	already := st.Errored && (st.Reason == chat.ReasonTurnExists || st.Reason == chat.ReasonConversationBusy)
-	if o, done := h.tuneTurnFound(ctx, conv, turnID, already); done {
+	if o, done := h.tuneTurnFound(ctx, conv, turnID, already, true); done {
 		return o
 	}
 	switch {
@@ -299,11 +331,16 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, turnID stri
 }
 
 // tuneTurnFound answers turnID's turn when its owner row is in conv; done
-// is false when it is not (or the read failed: the caller goes on).
-func (h *Handlers) tuneTurnFound(ctx context.Context, conv int64, turnID string, already bool) (actions.Outcome, bool) {
+// is false when it is not. A failed read answers write_failed before a
+// child was spawned and outcome_unknown after (spawned: the child may have
+// written its turn).
+func (h *Handlers) tuneTurnFound(ctx context.Context, conv int64, turnID string, already, spawned bool) (actions.Outcome, bool) {
 	owner, ok, err := tuneTurnOwner(ctx, h.d.DB, conv, turnID)
 	if err != nil {
 		log.Printf("hub tune: looking up a turn of chat %d failed (%s)", conv, errClass(err))
+		if spawned {
+			return failed(reasonOutcomeUnknown, aiChatTimeoutMessage), true
+		}
 		return failed(reasonWriteFailed, chatReadFailedMessage), true
 	}
 	if !ok {
@@ -317,9 +354,11 @@ func tuneTurnApplied(conv int64, turnID string, owner int64, already bool) actio
 }
 
 // tuneCancel is `tune_cancel` (params {conversation_id, turn_id}): a Stop
-// of the hub's own child of that turn (SIGTERM: its reply ends partial).
-// v1: each device stops its own turns, so a reply another process runs is
-// not_permitted; a turn that already ended is already: true.
+// of the hub's own child of that turn, started from this phone (SIGTERM: its
+// reply ends partial). v1: each device stops its own turns, so a reply
+// another phone started, or one no hub child runs (the Mac's, a previous
+// hub's), is not_permitted; a turn that no longer holds the conversation —
+// ended, or followed by another hub turn — is already: true.
 func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.tuneAction(ctx, "tune_cancel", r, func(ctx context.Context, c *ChatDeps) actions.Outcome {
 		conv, okConv := intParam(r, "conversation_id")
@@ -330,7 +369,10 @@ func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Ou
 		if _, refused := h.tuneChat(ctx, conv); refused != nil {
 			return *refused
 		}
-		if c.Tune.Cancel(conv, turnID) {
+		switch found, other := c.Tune.Cancel(conv, turnID, r.Device.String()); {
+		case found && other:
+			return failed(reasonNotPermitted, tuneOtherPhoneMessage)
+		case found:
 			return applied(map[string]any{"already": false})
 		}
 		held, err := c.Tune.Held(conv)
@@ -338,7 +380,7 @@ func (h *Handlers) tuneCancel(ctx context.Context, r actions.Request) actions.Ou
 			log.Printf("hub tune: reading the turn lock of chat %d failed (%s)", conv, errClass(err))
 			return failed(reasonWriteFailed, chatReadFailedMessage)
 		}
-		if held {
+		if _, hub := c.Tune.HubTurn(conv); held && !hub {
 			return failed(reasonNotPermitted, tuneMacTurnMessage)
 		}
 		return applied(map[string]any{"already": true})

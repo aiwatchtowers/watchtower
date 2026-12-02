@@ -87,8 +87,9 @@
       "artifacts": [],
       "actions": []
     },
-    "running": false,
-    "stoppable": false,
+    "running": true,
+    "stoppable": true,
+    "turn_id": "hub-8F1C2B3A-0000-4000-8000-000000000002",
     "proposals": [
       {"action_id": 1, "tool": "propose_inbox_route", "status": "pending", "message_id": 2}
     ],

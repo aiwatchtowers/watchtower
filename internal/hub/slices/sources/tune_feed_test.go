@@ -69,12 +69,15 @@ func (s tuneSeed) ledger(message, conv int64, line string) int64 {
 // fakeTuneTurns is the runner's side of the record: which conversation's
 // running turn is the hub's own, and the hub child's last save_error line.
 type fakeTuneTurns struct {
-	stoppable map[int64]bool
-	notice    map[int64]string
+	hub    map[int64]string
+	notice map[int64]string
 }
 
-func (f fakeTuneTurns) Stoppable(conv int64) bool { return f.stoppable[conv] }
-func (f fakeTuneTurns) Notice(conv int64) string  { return f.notice[conv] }
+func (f fakeTuneTurns) HubTurn(conv int64) (string, bool) {
+	turn, ok := f.hub[conv]
+	return turn, ok
+}
+func (f fakeTuneTurns) Notice(conv int64) string { return f.notice[conv] }
 
 type tuneRig struct {
 	d       *db.DB
@@ -90,7 +93,7 @@ func newTuneRig(t *testing.T) *tuneRig {
 	t.Helper()
 	d := openDB(t)
 	return &tuneRig{d: d, seed: tuneSeed{t, d}, w: NewChatWatches(), granted: true, on: true, locks: t.TempDir(),
-		turns: fakeTuneTurns{stoppable: map[int64]bool{}, notice: map[int64]string{}}}
+		turns: fakeTuneTurns{hub: map[int64]string{}, notice: map[int64]string{}}}
 }
 
 func (r *tuneRig) lockPath(conv int64) (string, error) {
@@ -115,6 +118,7 @@ type tuneFeedWire struct {
 	Feed      chatengine.Feed `json:"feed"`
 	Running   bool            `json:"running"`
 	Stoppable bool            `json:"stoppable"`
+	TurnID    string          `json:"turn_id"`
 	Proposals []struct {
 		ActionID  int64  `json:"action_id"`
 		Tool      string `json:"tool"`
@@ -221,15 +225,15 @@ func TestTuneFeed_RunningFollowsTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := r.records(t)[idStr(conv)]
-	if !got.Running || got.Stoppable {
-		t.Fatalf("a Mac turn holds the lock: running %v stoppable %v", got.Running, got.Stoppable)
+	if !got.Running || got.Stoppable || got.TurnID != "" {
+		t.Fatalf("a Mac turn holds the lock: running %v stoppable %v turn %q", got.Running, got.Stoppable, got.TurnID)
 	}
-	r.turns.stoppable[conv] = true
-	if got := r.records(t)[idStr(conv)]; !got.Stoppable {
-		t.Fatal("the hub's own turn is stoppable")
+	r.turns.hub[conv] = "hub-K1"
+	if got := r.records(t)[idStr(conv)]; !got.Stoppable || got.TurnID != "hub-K1" {
+		t.Fatalf("the hub's own turn is stoppable by its id: %v %q", got.Stoppable, got.TurnID)
 	}
 	release()
-	delete(r.turns.stoppable, conv)
+	delete(r.turns.hub, conv)
 	if got := r.records(t)[idStr(conv)]; got.Running {
 		t.Fatal("a freed lock (the child died) still reads running")
 	}
@@ -420,6 +424,16 @@ func TestTuneFeed_PayloadMatchesTheKitFixture(t *testing.T) {
 	r.seed.step(reply, 0, "Read the Inbox")
 	r.seed.proposal(conv, "hub-a", "propose_inbox_route", "pending")
 	r.turns.notice[conv] = "Your Mac could not save the end of this reply"
+	r.turns.hub[conv] = "hub-a"
+	path, _ := r.lockPath(conv)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := fsutil.LockFile(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
 	r.watch(conv)
 	items, err := r.source().Items(context.Background())
 	if err != nil || len(items) != 1 {
@@ -427,4 +441,42 @@ func TestTuneFeed_PayloadMatchesTheKitFixture(t *testing.T) {
 	}
 	fixture := kitFixture(t, "chat/tune.json")["tune_feed"].(map[string]any)
 	assertWireShape(t, decode(t, items[0].Payload), fixture)
+}
+
+// TestTuneFeed_MultiByteTitleStillFits: a title within the grapheme cap can
+// still be over the byte budget (combining marks); the last fallback cuts
+// it by bytes.
+func TestTuneFeed_MultiByteTitleStillFits(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	grapheme := "e" + strings.Repeat("\u0301", 20_000)
+	exec(t, r.d, `UPDATE chat_conversations SET title = ? WHERE id = ?`, strings.Repeat(grapheme, 40), conv)
+	r.seed.turn(conv, "hub-a", "Hi", "Hello", "complete")
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)] // records fails on a record over the budget
+	if len(got.Feed.Messages) == 0 {
+		t.Fatal("no messages")
+	}
+}
+
+// TestTuneFeed_ReadsOnlyTheNewestPage: a long chat publishes its newest
+// PageSize messages with more, in order.
+func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	var newest int64
+	for i := range chatengine.PageSize {
+		_, newest = r.seed.turn(conv, "t-"+strconv.Itoa(i), "q", "a", "complete")
+	}
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	msgs := got.Feed.Messages
+	if len(msgs) != chatengine.PageSize || !got.More || msgs[len(msgs)-1].ID != newest {
+		t.Fatalf("%d messages, more %v, last %d (want %d)", len(msgs), got.More, msgs[len(msgs)-1].ID, newest)
+	}
+	for i := 1; i < len(msgs); i++ {
+		if msgs[i].ID <= msgs[i-1].ID || msgs[i].Siblings.Count != 1 {
+			t.Fatalf("message %d out of order or branched", i)
+		}
+	}
 }

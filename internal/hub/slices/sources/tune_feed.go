@@ -26,11 +26,11 @@ const (
 	MaxTuneProposals = 50
 )
 
-// TuneTurns is the hub's Tune runner as the record reads it: whether the
-// running turn of a conversation is the hub's own child (the phone may stop
-// it) and that child's last save_error line while the hub lives.
+// TuneTurns is the hub's Tune runner as the record reads it: the turn id
+// of the hub's own started child in a conversation (the phone may stop it
+// by that id) and that child's last save_error line while the hub lives.
 type TuneTurns interface {
-	Stoppable(conv int64) bool
+	HubTurn(conv int64) (string, bool)
 	Notice(conv int64) string
 }
 
@@ -77,13 +77,15 @@ func (s *TuneFeedSource) Kind() hubslices.Kind { return hubslices.KindTuneFeed }
 
 // TuneFeedPayload is the tune_feed record: Feed in chat_feed's shape with
 // full parts on every message; Running while the conversation's turn lock is
-// held (any process); Stoppable while that turn is the hub's own; the
-// conversation's proposals; the hub child's last save_error line; More when
-// older messages were left out.
+// held (any process); Stoppable while a turn of the hub's own runs, TurnID
+// naming it (tune_cancel's turn_id: a phone reopening the sheet mid-reply
+// can stop it); the conversation's proposals; the hub child's last
+// save_error line; More when older messages were left out.
 type TuneFeedPayload struct {
 	Feed      chatengine.Feed           `json:"feed"`
 	Running   bool                      `json:"running"`
 	Stoppable bool                      `json:"stoppable"`
+	TurnID    string                    `json:"turn_id,omitempty"`
 	Proposals []chatengine.TuneProposal `json:"proposals"`
 	Notice    string                    `json:"notice,omitempty"`
 	More      bool                      `json:"more"`
@@ -131,7 +133,9 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 		return nil, false, err
 	}
 	if s.o.Turns != nil {
-		p.Stoppable = p.Running && s.o.Turns.Stoppable(conv)
+		if turn, ok := s.o.Turns.HubTurn(conv); ok && p.Running {
+			p.Stoppable, p.TurnID = true, turn
+		}
 		p.Notice = clipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
 	}
 	b, err := encodeTuneFeed(p)
@@ -150,7 +154,9 @@ func (s *TuneFeedSource) held(conv int64) (bool, error) {
 // encodeTuneFeed encodes p within MaxTuneFeedBytes, the whole record: the
 // oldest messages go first (more then true; the newest one always stays),
 // then chat_feed's last resort on what is left — the largest text cut,
-// then the largest steps cleared — then the title clipped.
+// then the largest steps cleared — then the title clipped, by graphemes and
+// at last by bytes. An envelope that still does not fit is an error, never
+// a record over the budget.
 func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 	b, err := wire.Marshal(p)
 	if err != nil || len(b) <= MaxTuneFeedBytes {
@@ -179,8 +185,10 @@ func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 		case clearSteps(p.Feed.Messages):
 		case uniseg.GraphemeClusterCount(p.Feed.Conversation.Title) > maxChatLabel:
 			p.Feed.Conversation.Title, _ = clipText(p.Feed.Conversation.Title, maxChatLabel)
+		case p.Feed.Conversation.Title != "":
+			p.Feed.Conversation.Title = clipBytes(p.Feed.Conversation.Title, max(len(p.Feed.Conversation.Title)-over, 0))
 		default:
-			return b, nil
+			return nil, fmt.Errorf("the tune_feed record of chat %d is %d bytes with nothing left to cut", p.Feed.Conversation.ID, len(b))
 		}
 	}
 }

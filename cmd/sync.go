@@ -1513,10 +1513,10 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.ChatEngine = eng
 	o.ChatRouting = chatRoutingCatalog(cfg)
 	// The Inbox Tune chat from the phone: each turn is this daemon's own
-	// binary as a composed `ai query` child, on the daemon's --config and
-	// the database the hub reads.
+	// binary as a composed `ai query` child, in the daemon's workspace, on
+	// its --config and the database the hub reads.
 	if exe, err := os.Executable(); err == nil {
-		o.Tune = &hub.TuneOptions{Exe: exe, Config: flagConfig, Provider: daemonProvider(cfg, logger)}
+		o.Tune = &hub.TuneOptions{Exe: exe, Workspace: cfg.ActiveWorkspace, Config: flagConfig, Provider: daemonProvider(cfg, logger)}
 	} else {
 		logger.Printf("hub: no Inbox Tune on the phone (%s)", hub.Refusal(err))
 	}

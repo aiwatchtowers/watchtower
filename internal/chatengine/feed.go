@@ -342,7 +342,7 @@ SELECT c.id, c.title, c.active_leaf_message_id, c.project_id, p.name, c.routing_
 FROM chat_conversations c
 LEFT JOIN chat_projects p ON p.id = c.project_id
 LEFT JOIN chat_turn_leases l ON l.conversation_id = c.id
-WHERE c.id = ? AND COALESCE(c.context_type, '') = ?`, conv, contextType).Scan(&c.ID, &c.Title, &leaf, &projectID, &project, &mode, &provider, &mdl,
+WHERE c.id = ? AND (c.context_type = ? OR (? = '' AND c.context_type IS NULL))`, conv, contextType, contextType).Scan(&c.ID, &c.Title, &leaf, &projectID, &project, &mode, &provider, &mdl,
 		&c.ActualProvider, &c.ActualModel, &c.RoutingReason, &slack, &leaseOwner, &leaseTurnID, &heartbeat)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, leaf, false, nil

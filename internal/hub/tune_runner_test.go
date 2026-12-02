@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -23,7 +24,6 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
 	hubslices "watchtower/internal/hub/slices"
-	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/policy"
@@ -177,7 +177,8 @@ func (g *tuneRunnerRig) marked(turn, name string) bool {
 }
 
 func (g *tuneRunnerRig) start(conv int64, turn string) (handlers.TuneStart, error) {
-	return g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: conv, Folder: "7", TurnID: turn, Text: "secret words"})
+	return g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: conv, Folder: "7", TurnID: turn, Text: "secret words",
+		Device: "phone-A"})
 }
 
 func (g *tuneRunnerRig) publishes() int {
@@ -217,8 +218,12 @@ func TestTuneRunner_ThirdChildIsRefused(t *testing.T) {
 			t.Fatalf("%s: %+v %v", turn, st, err)
 		}
 	}
+	fds := openFDs(t)
 	if _, err := g.start(3, "hub-started-3"); !errors.Is(err, handlers.ErrTuneFull) {
 		t.Fatalf("a third child: %v", err)
+	}
+	if got := openFDs(t); got != fds {
+		t.Fatalf("a refused start left %d descriptors open (%d before)", got, fds)
 	}
 	one()
 	g.r.waitConversation(1)
@@ -236,22 +241,97 @@ func TestTuneRunner_CancelSignalsOnlyItsOwnChild(t *testing.T) {
 	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
 		t.Fatalf("%+v %v", st, err)
 	}
-	if !g.r.Stoppable(5) || g.r.Stoppable(6) {
-		t.Fatal("stoppable: the hub's running turn only")
+	if turn, ok := g.r.HubTurn(5); !ok || turn != "hub-started-1" {
+		t.Fatalf("hub turn %q %v", turn, ok)
 	}
-	if g.r.Cancel(5, "mac-turn") || g.r.Cancel(6, "hub-started-1") {
+	if _, ok := g.r.HubTurn(6); ok {
+		t.Fatal("a hub turn in a chat it does not run")
+	}
+	if found, _ := g.r.Cancel(5, "mac-turn", "phone-A"); found {
 		t.Fatal("cancelled a turn the hub does not run")
 	}
-	if !g.r.Cancel(5, "hub-started-1") {
-		t.Fatal("the hub's own turn was not cancelled")
+	if found, _ := g.r.Cancel(6, "hub-started-1", "phone-A"); found {
+		t.Fatal("cancelled a turn of another chat")
+	}
+	if found, other := g.r.Cancel(5, "hub-started-1", "phone-B"); !found || !other || g.marked("hub-started-1", "term") {
+		t.Fatalf("another phone's Stop: found %v other %v", found, other)
+	}
+	if found, other := g.r.Cancel(5, "hub-started-1", "phone-A"); !found || other {
+		t.Fatal("the phone's own turn was not cancelled")
 	}
 	g.bg.Wait()
 	if !g.marked("hub-started-1", "term") {
 		t.Fatal("the child got no SIGTERM")
 	}
-	if g.r.Stoppable(5) || g.r.Cancel(5, "hub-started-1") {
+	if _, ok := g.r.HubTurn(5); ok {
 		t.Fatal("an ended turn is still the hub's")
 	}
+	if found, _ := g.r.Cancel(5, "hub-started-1", "phone-A"); found {
+		t.Fatal("an ended turn is still the hub's")
+	}
+}
+
+// TestTuneRunner_ResendWhileAliveKeepsTheChild: a second Start of a turn
+// whose child still runs is refused and never replaces it: the count, the
+// Stop and the hub's stop still reach the first child.
+func TestTuneRunner_ResendWhileAliveKeepsTheChild(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	g.fifo("hub-started-1")
+	g.fifo("hub-started-2")
+	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if _, err := g.start(5, "hub-started-1"); !errors.Is(err, handlers.ErrTuneTurnRunning) {
+		t.Fatalf("a resend while the child runs: %v", err)
+	}
+	if st, err := g.start(6, "hub-started-2"); err != nil || !st.Started {
+		t.Fatalf("a second turn: %+v %v", st, err)
+	}
+	if _, err := g.start(7, "hub-started-3"); !errors.Is(err, handlers.ErrTuneFull) {
+		t.Fatalf("the refused resend changed the count: %v", err)
+	}
+	if found, _ := g.r.Cancel(5, "hub-started-1", "phone-A"); !found {
+		t.Fatal("the first child is no longer tracked")
+	}
+	g.r.close()
+	g.bg.Wait()
+	for _, turn := range []string{"hub-started-1", "hub-started-2"} {
+		if !g.marked(turn, "term") {
+			t.Errorf("%s got no SIGTERM", turn)
+		}
+	}
+}
+
+// TestTuneRunner_ChildStderrReachesTheLogRedacted: the child's own
+// diagnostic lines ("ai query: …", ids and error classes only) reach the
+// hub's log; any other stderr line (it may carry content) is dropped.
+func TestTuneRunner_ChildStderrReachesTheLogRedacted(t *testing.T) {
+	var logged strings.Builder
+	w := &tuneStderr{logf: func(format string, args ...any) { fmt.Fprintf(&logged, format+"\n", args...) }}
+	_, _ = w.Write([]byte("ai query: conversation 5: the remember line of message 9 was not stored\nthe owner's secret words\nai query: half"))
+	_, _ = w.Write([]byte(" a line\n"))
+	got := logged.String()
+	if !strings.Contains(got, "ai query: conversation 5: the remember line of message 9 was not stored") ||
+		!strings.Contains(got, "ai query: half a line") || strings.Contains(got, "secret") {
+		t.Fatalf("logged %q", got)
+	}
+	g := newTuneRunnerRig(t)
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	if err != nil || cmd.Stderr == nil {
+		t.Fatalf("the child's stderr goes nowhere (%v)", err)
+	}
+}
+
+// openFDs is how many descriptors this process holds open.
+func openFDs(t *testing.T) int {
+	t.Helper()
+	n := 0
+	for fd := range 4096 {
+		if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0); errno == 0 {
+			n++
+		}
+	}
+	return n
 }
 
 func TestTuneRunner_StopEndsChildrenAsPartial(t *testing.T) {
@@ -317,7 +397,7 @@ func TestTuneRunner_NoticeAndNudges(t *testing.T) {
 
 func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
-		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Workspace: "zenith", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
 	})
 	t.Setenv("HOME", t.TempDir()) // a different default config: never read
 	cmd, _, err := r.w.tune.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
@@ -328,11 +408,12 @@ func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := append([]string{"/opt/hub/watchtower"}, TuneArgv("/hub/config.yaml", dbPath, handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K"}, true)...)
+	want := append([]string{"/opt/hub/watchtower"}, TuneArgv("zenith", "/hub/config.yaml", dbPath,
+		handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K"}, true)...)
 	if !slices.Equal(cmd.Args, want) {
 		t.Fatalf("argv %q\nwant %q", cmd.Args, want)
 	}
-	for _, flag := range []string{"--config /hub/config.yaml", "--db-path " + dbPath, "--compose inbox_tuning", "--owner-instructions",
+	for _, flag := range []string{"--workspace zenith", "--config /hub/config.yaml", "--db-path " + dbPath, "--compose inbox_tuning", "--owner-instructions",
 		"--purpose inbox_tune.chat", "--turn hub-K", "--conversation 5", "--persist", "--events v2", "--prompt-stdin"} {
 		if !strings.Contains(strings.Join(cmd.Args, " "), flag) {
 			t.Errorf("argv lacks %q", flag)
@@ -399,7 +480,7 @@ func TestBGAI02_TuneChildIsOwner(t *testing.T) {
 // says inbox_tune only while chat is on.
 func TestTuneWiring_ServedOnlyWithChat(t *testing.T) {
 	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
-		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Workspace: "zenith", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
 	})
 	if r.w.tune == nil || r.w.set.TuneWatches == nil {
 		t.Fatal("no Tune runner or watches")
@@ -423,27 +504,13 @@ func TestTuneWiring_ServedOnlyWithChat(t *testing.T) {
 	}
 }
 
-// TestTuneFeed_MacTurnAndDecisionRepublish: tune_feed rides on the
-// agent_actions entry of the data_version watch, so it is a database kind
-// every commit marks dirty: a Mac turn's rows and a decision on the Mac
-// republish a watched sheet, with no chat_* table watched.
-func TestTuneFeed_MacTurnAndDecisionRepublish(t *testing.T) {
-	w := hubslices.NewChangeWatch(nil, sources.ChangeTables, nil, nil)
-	if !slices.Contains(w.Kinds(), hubslices.KindTuneFeed) {
-		t.Fatalf("database kinds %v", w.Kinds())
-	}
-	if !slices.Contains(sources.ChangeTables["agent_actions"], hubslices.KindTuneFeed) {
-		t.Fatal("tune_feed is not on agent_actions")
-	}
-}
-
 // TestChatTimer_TuneWatchesLocksAndCapability: the chat timer republishes
 // tune_feed when a Tune watch starts or ends, when a watched conversation's
 // lock changes with no commit (a child killed with kill -9), and with the
 // heartbeat when the capability changes.
 func TestChatTimer_TuneWatchesLocksAndCapability(t *testing.T) {
 	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
-		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Workspace: "zenith", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
 	})
 	tm := r.w.chatTimer
 	tm.check()
@@ -501,7 +568,7 @@ func TestChatTimer_TuneWatchesLocksAndCapability(t *testing.T) {
 // publisher deletes the record.
 func TestTuneFeed_DroppedOnGrantRevoke(t *testing.T) {
 	r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) {
-		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
+		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Workspace: "zenith", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
 	})
 	if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
 		return state.LinkDevice(tx, state.Device{ID: "BBBBBBBB-0000-4000-8000-000000000002", Name: "p", Scope: "private",
@@ -556,7 +623,9 @@ func (r *tuneRunner) pids() []int {
 	defer r.mu.Unlock()
 	var out []int
 	for _, c := range r.children {
-		out = append(out, c.cmd.Process.Pid)
+		if c.cmd != nil {
+			out = append(out, c.cmd.Process.Pid)
+		}
 	}
 	return out
 }
