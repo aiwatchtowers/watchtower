@@ -231,3 +231,28 @@ func TestEnsureWorktreeKeepsTheSubfolderCwd(t *testing.T) {
 	assert.Equal(t, filepath.Join(res.Path, "..tools"), again.Cwd)
 	assert.Equal(t, res.Cwd, again.Cwd)
 }
+
+// A workbench folder that is itself an ignored folder the .worktreeinclude
+// selects (`local/`): the include copies it in whole before the session
+// folder is looked for, on a new worktree and on a restored one alike.
+func TestIncludedWorkbenchFolderIsCopiedBeforeTheCwd(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	commit(t, dir, ".gitignore", "local/\n", "ignore")
+	commit(t, dir, ".worktreeinclude", "local/\n", "include")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "local"), 0o755))
+	writeFile(t, filepath.Join(dir, "local"), "secret.env", "K=v\n")
+	o := options(filepath.Join(dir, "local"), &recorder{})
+
+	res := CreateWorktree(ctx, o, WorktreeRequest{Slug: "s"})
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, filepath.Join(res.Path, "local"), res.Cwd)
+	assert.FileExists(t, filepath.Join(res.Cwd, "secret.env"))
+	assert.NotContains(t, res.Warning, "created it empty")
+
+	gitIn(t, dir, "worktree", "remove", "--force", res.Path) // the test's own cleanup of an ignored copy
+	again := EnsureWorktree(ctx, o, res.Path, res.Branch)
+	require.True(t, again.Created, "%+v", again)
+	assert.Equal(t, res.Cwd, again.Cwd)
+	assert.FileExists(t, filepath.Join(again.Cwd, "secret.env"), "the restored session has the included files")
+}

@@ -140,7 +140,7 @@ func TestMain(m *testing.M) {
 	slackRevokeAPIURL = "http://127.0.0.1:1/"
 	// No cmd test may spawn a real spare worktree prep (the test binary is
 	// the executable); the spare tests run the command in process.
-	workbenchSpareSpawn = func(int64, string) {}
+	workbenchSpareSpawn = func(int64, string) error { return nil }
 	spareStartDelay = 0
 	spareLowerPriority = func() {}
 	// No git a cmd test starts may leave maintenance writing into a

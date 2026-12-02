@@ -156,15 +156,18 @@ func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, 
 	r.finishWorktree(ctx, p, res, prefix, false)
 }
 
-// finishWorktree marks res created, sets its cwd (made empty for a subfolder
-// workbench whose folder holds no committed file) and copies the
-// .worktreeinclude paths into it (replace: see includeInto). The cwd's
+// finishWorktree marks res created, copies the .worktreeinclude paths into
+// it (replace: see includeInto) and then sets its cwd (made empty for a
+// subfolder workbench whose folder holds no committed or included file). The cwd's
 // folders are read and made under the worktree through os.Root, never
 // through a symlink: a component the commit holds as a symlink (or a file)
 // leaves the cwd at the worktree's top with a Warning, and cwdRefused set.
 func (r *repo) finishWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix string, replace bool) {
 	res.Created = true
 	res.Cwd = res.Path
+	// Includes first: a workbench folder that is itself an ignored, included
+	// folder (`local/`) is copied in whole, not skipped as an existing one.
+	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path, replace)
 	if prefix != "" {
 		created, err := realFolderUnder(res.Path, prefix)
 		switch {
@@ -180,7 +183,6 @@ func (r *repo) finishWorktree(ctx context.Context, p paths, res *WorktreeResult,
 			res.Cwd = filepath.Join(res.Path, filepath.FromSlash(prefix))
 		}
 	}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path, replace)
 }
 
 // joinWarning appends next to an earlier warning.

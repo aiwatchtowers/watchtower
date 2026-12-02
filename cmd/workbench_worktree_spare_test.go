@@ -399,15 +399,15 @@ func TestSparePrepGetsTheStartsWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	var got string
 	prev := workbenchSpareSpawn
-	workbenchSpareSpawn = func(_ int64, workspace string) {
+	workbenchSpareSpawn = func(_ int64, workspace string) error {
 		got = workspace
 		assert.FileExists(t, sparePendingPath(cfg.DBPath(), 3), "the request is recorded before the spawn")
+		return nil
 	}
 	t.Cleanup(func() { workbenchSpareSpawn = prev })
 	sessionStartDeps(cfg, database).PrepareSpare(3)
 	require.NoError(t, database.Close())
 	assert.Equal(t, "test", got)
-	assert.FileExists(t, sparePendingPath(cfg.DBPath(), 3), "the request is recorded before the spawn")
 	assert.Equal(t, []string{"workbench", "worktree", "spare", "--workbench", "3", "--config", flagConfig, "--workspace", "test"},
 		spareSpawnArgs(3, "test"))
 }
@@ -609,11 +609,12 @@ func TestSparePrepRunsAgainForAStartThatAskedWhileItBuilt(t *testing.T) {
 		require.True(t, res.Created, "%+v", res)
 		spawned := false
 		prev := workbenchSpareSpawn
-		workbenchSpareSpawn = func(int64, string) {
+		workbenchSpareSpawn = func(int64, string) error {
 			spawned = true
 			_, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, f.id))
 			require.NoError(t, err)
 			assert.False(t, ok, "the start's own prep finds the flock held and exits")
+			return nil
 		}
 		requestSpare(dbPath, f.id, "test")
 		workbenchSpareSpawn = prev
@@ -684,18 +685,74 @@ func TestSpareRequestPendingAtTheCapIsHandedOn(t *testing.T) {
 	t.Cleanup(func() { spareRoundDone = nil })
 	var handedOn []string
 	prev := workbenchSpareSpawn
-	workbenchSpareSpawn = func(id int64, workspace string) {
+	workbenchSpareSpawn = func(id int64, workspace string) error {
 		assert.Equal(t, f.id, id)
 		assert.FileExists(t, sparePendingPath(dbPath, f.id), "the request is still there for it")
-		_, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, f.id))
+		unlock, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, f.id))
 		require.NoError(t, err)
 		assert.True(t, ok, "the flock is free for it")
+		if ok {
+			unlock()
+		}
 		handedOn = append(handedOn, workspace)
+		return errors.New("the hand-off did not start")
 	}
 	t.Cleanup(func() { workbenchSpareSpawn = prev })
-	runSpare(t, f.idArg)
+	stderr := runSpare(t, f.idArg)
 	assert.Equal(t, spareRounds, rounds)
 	assert.Equal(t, []string{"test"}, handedOn)
+	assert.Contains(t, stderr, "the hand-off did not start", "a failed hand-off is the run's error")
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	b, err := os.ReadFile(syncLogFilePath(cfg))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "workbench "+f.idArg+": the spare worktree was not prepared", "and logged")
+}
+
+// A run past its budget never takes a pending request: it hands it to a
+// fresh prep, the request still there.
+func TestSpareRunPastItsBudgetHandsTheRequestOn(t *testing.T) {
+	f := newWorktreeFixture(t)
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	touchPending(t, cfg.DBPath(), f.id)
+	handedOn := 0
+	prev := workbenchSpareSpawn
+	workbenchSpareSpawn = func(int64, string) error { handedOn++; return nil }
+	t.Cleanup(func() { workbenchSpareSpawn = prev })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the budget is spent
+	err = prepareSpare(ctx, cfg, f.id)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, handedOn)
+	assert.FileExists(t, sparePendingPath(cfg.DBPath(), f.id), "the request is still pending")
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareNone, state, "nothing was built")
+}
+
+// A round that finds the spare ready changes nothing: the run still reports
+// the earlier round's "ready, but its install failed".
+func TestSpareNoOpRoundKeepsTheEarlierOutcome(t *testing.T) {
+	f := newWorktreeFixture(t)
+	dbPath := f.dbPath(t)
+	prevRunner := workbenchCommandRunner
+	workbenchCommandRunner = func(_ context.Context, _, name string, _ ...string) ([]byte, error) {
+		return []byte("boom"), fmt.Errorf("%s: %w", name, devpack.ErrCommandExit)
+	}
+	t.Cleanup(func() { workbenchCommandRunner = prevRunner })
+	rounds := 0
+	spareRoundDone = func() {
+		rounds++
+		if rounds == 1 {
+			touchPending(t, dbPath, f.id) // a start asks; the spare is still ready
+		}
+	}
+	t.Cleanup(func() { spareRoundDone = nil })
+	stderr := runSpare(t, f.idArg)
+	assert.Equal(t, 2, rounds)
+	assert.Contains(t, stderr, "ready, but its install failed")
 }
 
 func touchPending(t *testing.T, dbPath string, id int64) {
@@ -745,18 +802,18 @@ func TestSpareLogReportsTheLastRound(t *testing.T) {
 }
 
 // A pending file that cannot be read is reported, not taken as "no
-// request".
+// request": a symlink loop at its path fails the stat with ELOOP, as root
+// too.
 func TestSpareUnreadableRequestIsReported(t *testing.T) {
 	f := newWorktreeFixture(t)
-	dir := filepath.Dir(f.dbPath(t))
+	pending := sparePendingPath(f.dbPath(t), f.id)
 	spareRoundDone = func() {
-		require.NoError(t, os.Chmod(dir, 0o600)) // stat inside it: permission denied, not "does not exist"
+		require.NoError(t, os.Symlink(pending, pending))
 	}
 	t.Cleanup(func() {
 		spareRoundDone = nil
-		_ = os.Chmod(dir, 0o700)
+		_ = os.Remove(pending)
 	})
 	stderr := runSpare(t, f.idArg)
-	require.NoError(t, os.Chmod(dir, 0o700))
 	assert.Contains(t, stderr, "reading the spare request")
 }

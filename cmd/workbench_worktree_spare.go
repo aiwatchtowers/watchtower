@@ -166,20 +166,29 @@ var (
 
 func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 	dbPath := cfg.DBPath()
+	var last error
 	for round := 1; ; round++ {
-		// The run reports its last round's outcome: an earlier round's
-		// warning is no longer the state of the spare.
 		again, err := prepareRound(ctx, cfg, dbPath, id)
-		if !again {
-			return err
+		// The run reports the outcome of its last round that did something:
+		// a round that found the spare ready (or another prep holding the
+		// flock) leaves an earlier round's outcome standing.
+		if !errors.Is(err, errSpareNothingToDo) {
+			last = err
 		}
-		if round == spareRounds {
-			// Still asked for at the cap: a fresh prep takes the request.
-			workbenchSpareSpawn(id, cfg.ActiveWorkspace)
-			return err
+		if !again {
+			return last
+		}
+		if round == spareRounds || ctx.Err() != nil {
+			// Still asked for at the cap, or past this run's budget: a
+			// fresh prep takes the request.
+			return errors.Join(last, workbenchSpareSpawn(id, cfg.ActiveWorkspace))
 		}
 	}
 }
+
+// errSpareNothingToDo: a round changed nothing (the spare was ready, or
+// another prep holds the flock); never returned by prepareSpare.
+var errSpareNothingToDo = errors.New("nothing to do")
 
 // spareRounds bounds the rounds of one prep process; a request still
 // pending past it is handed to a freshly spawned prep.
@@ -198,7 +207,13 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 		return false, err //nolint:wrapcheck // fsutil names the lock file
 	}
 	if !ok {
-		return false, nil // the holder takes the request
+		return false, errSpareNothingToDo // the holder takes the request
+	}
+	if ctx.Err() != nil {
+		// Past the budget: the request stays for the prep handed it.
+		unlock()
+		again, reqErr := spareRequested(dbPath, id)
+		return again, errors.Join(ctx.Err(), reqErr)
 	}
 	if err := os.Remove(sparePendingPath(dbPath, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		unlock()
@@ -223,13 +238,23 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 	}()
 	// A failed round still looks for a request: a start that asked meanwhile
 	// gets another round.
-	switch _, statErr := os.Stat(sparePendingPath(dbPath, id)); {
-	case statErr == nil:
-		return true, err
-	case errors.Is(statErr, os.ErrNotExist):
-		return false, err
+	again, reqErr := spareRequested(dbPath, id)
+	if reqErr != nil {
+		return again, errors.Join(err, reqErr)
+	}
+	return again, err
+}
+
+// spareRequested reports a pending request; only "does not exist" means
+// none, any other failure to read it is an error.
+func spareRequested(dbPath string, id int64) (bool, error) {
+	switch _, err := os.Stat(sparePendingPath(dbPath, id)); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
 	default:
-		return false, errors.Join(err, fmt.Errorf("reading the spare request: %w", statErr))
+		return false, fmt.Errorf("reading the spare request: %w", err)
 	}
 }
 
@@ -247,7 +272,9 @@ func requestSpare(dbPath string, workbenchID int64, workspace string) {
 	} else {
 		_ = f.Close()
 	}
-	workbenchSpareSpawn(workbenchID, workspace)
+	if err := workbenchSpareSpawn(workbenchID, workspace); err != nil {
+		log.Printf("workbench %d: %v", workbenchID, err)
+	}
 }
 
 // spareDelay waits spareStartDelay (0 in tests), so a build never competes
@@ -281,8 +308,11 @@ func prepareOnce(ctx context.Context, cfg *config.Config, database *db.DB, id in
 		return nil
 	}
 	cwd, err := spareToInstall(ctx, dbPath, database, o, id)
-	if err != nil || cwd == "" {
+	if err != nil {
 		return err
+	}
+	if cwd == "" {
+		return errSpareNothingToDo // ready already
 	}
 	claudeErr, codexErr, err := spareInstall(ctx, cfg, database, id, home, cwd)
 	if ownerGone(err) {
@@ -552,22 +582,21 @@ func installWorktreeFiles(ctx context.Context, id int64, folder string, agent ag
 // workbenchSpareSpawn starts `workbench worktree spare` for the workbench
 // of workspace (the start's resolved one; "" = --workspace, if any)
 // detached (its own session, stdio to /dev/null), reaped in the background,
-// never waited for; a failure to start is logged. A test seam: TestMain
+// never waited for; a failure to start is its error. A test seam: TestMain
 // stubs it.
-var workbenchSpareSpawn = func(workbenchID int64, workspace string) {
+var workbenchSpareSpawn = func(workbenchID int64, workspace string) error {
 	bin, err := workbenchExecutable()
 	if err != nil {
-		log.Printf("workbench %d: the spare worktree prep did not start: %v", workbenchID, err)
-		return
+		return fmt.Errorf("the spare worktree prep did not start: %w", err)
 	}
 	c := exec.Command(bin, spareSpawnArgs(workbenchID, workspace)...)
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // stdio stays nil: /dev/null
 	if err := c.Start(); err != nil {
-		log.Printf("workbench %d: the spare worktree prep did not start: %v", workbenchID, err)
-		return
+		return fmt.Errorf("the spare worktree prep did not start: %w", err)
 	}
 	// Reaped when it ends: the hub's daemon outlives many starts.
 	go func() { _ = c.Wait() }()
+	return nil
 }
 
 // spareSpawnArgs is the prep's argv: the config and the workspace the start
