@@ -102,6 +102,9 @@ var VerifyPeer = VerifyDesktop
 // Past it Ask dials again. A var so tests can force the redial.
 var idleConnWindow = 4 * time.Second
 
+// readPeerToken is ReadPeerToken; tests replace it.
+var readPeerToken = ReadPeerToken
+
 // dialPeer connects to the socket and reads the audit token of the process
 // serving it (its pid is the token's).
 func dialPeer(ctx context.Context, socketPath string) (net.Conn, PeerToken, error) {
@@ -112,10 +115,14 @@ func dialPeer(ctx context.Context, socketPath string) (net.Conn, PeerToken, erro
 	if err != nil {
 		return nil, PeerToken{}, fmt.Errorf("%w: %v", ErrNoDesktop, err)
 	}
-	tok, err := ReadPeerToken(conn)
+	tok, err := readPeerToken(conn)
 	if err != nil {
 		_ = conn.Close()
 		return nil, PeerToken{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
+	}
+	if tok.PID() <= 0 {
+		_ = conn.Close()
+		return nil, PeerToken{}, fmt.Errorf("%w: no peer pid", ErrUntrustedPeer)
 	}
 	return conn, tok, nil
 }
@@ -148,8 +155,10 @@ func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
 	}
 	if time.Since(checked) > idleConnWindow {
 		// The Desktop may have closed a connection silent this long; ask
-		// on a new one, served by the very process just checked: its audit
-		// token carries the pid version, so a reused pid does not match.
+		// on a new one, served by the very process just checked. On macOS
+		// the audit token carries the pid version, so a reused pid does not
+		// match; elsewhere it is the pid alone (and no peer is ever trusted
+		// there: VerifyDesktop has no code signing off darwin).
 		_ = conn.Close()
 		again, againTok, err := dialPeer(ctx, socketPath)
 		if err != nil {

@@ -269,51 +269,140 @@ func TestVerifyDesktopPastTheCodesignLimitDidNotFinish(t *testing.T) {
 	assert.NotContains(t, err.Error(), "does not satisfy")
 }
 
-// A check slower than the Desktop's idle limit: the Desktop has closed the
-// first connection, so Ask sends the request on a second one served by the
-// same process.
-func TestAskAfterASlowCheckAsksOnANewConnection(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the peer pid is read on macOS only")
-	}
+// slowCheckServer serves Ask after a check counted as slow: it closes the
+// first connection once the peer was verified (the Desktop's idle close),
+// then on the second hands the request line to got (nothing when the client
+// hangs up first) and confirms it. verified is closed by the test's
+// VerifyPeer.
+func slowCheckServer(t *testing.T, path string, verified <-chan struct{}) (got <-chan []byte) {
+	t.Helper()
 	orig := idleConnWindow
 	t.Cleanup(func() { idleConnWindow = orig })
 	idleConnWindow = -1 // every check counts as slow
-
-	path := shortSocket(t)
 	l, err := net.Listen("unix", path)
 	require.NoError(t, err)
-	got := make(chan Request, 1)
+	lines := make(chan []byte, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() { _ = l.Close(); <-done })
 	go func() {
 		defer close(done)
+		defer close(lines)
 		first, err := l.Accept()
 		if err != nil {
 			return
 		}
-		_ = first.Close() // the Desktop's idle close
+		<-verified // the client read its token: closing now cannot race it
+		_ = first.Close()
 		c, err := l.Accept()
 		if err != nil {
 			return
 		}
 		defer func() { _ = c.Close() }()
-		line, err := bufio.NewReader(c).ReadBytes('\n')
-		if err != nil {
-			return
+		line, _ := bufio.NewReader(c).ReadBytes('\n')
+		if len(line) > 0 {
+			lines <- line
+			_, _ = c.Write([]byte(`{"decision":"confirmed"}` + "\n"))
 		}
-		var req Request
-		_ = json.Unmarshal(line, &req)
-		got <- req
-		_, _ = c.Write([]byte(`{"decision":"confirmed"}` + "\n"))
 	}()
-	seen := trustPeer(t, nil)
+	return lines
+}
+
+// verifyOnce is a VerifyPeer that passes, records the pid and closes
+// verified; run, when set, runs inside it.
+func verifyOnce(t *testing.T, run func()) (verified chan struct{}, seen *int) {
+	t.Helper()
+	orig := VerifyPeer
+	t.Cleanup(func() { VerifyPeer = orig })
+	verified, seen = make(chan struct{}), new(int)
+	VerifyPeer = func(_ context.Context, pid int) error {
+		*seen = pid
+		if run != nil {
+			run()
+		}
+		close(verified)
+		return nil
+	}
+	return verified, seen
+}
+
+// A check slower than the Desktop's idle limit: the Desktop has closed the
+// first connection, so Ask sends the request on a second one served by the
+// same process.
+func TestAskAfterASlowCheckAsksOnANewConnection(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the audit token is read on macOS only")
+	}
+	path := shortSocket(t)
+	verified, seen := verifyOnce(t, nil)
+	got := slowCheckServer(t, path, verified)
 
 	rep, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
 	require.NoError(t, err)
 	assert.Equal(t, Confirmed, rep.Decision)
-	assert.Equal(t, []string{"actions", "approve", "5"}, (<-got).Args)
+	var req Request
+	require.NoError(t, json.Unmarshal(<-got, &req))
+	assert.Equal(t, []string{"actions", "approve", "5"}, req.Args)
 	assert.Equal(t, os.Getpid(), *seen)
+}
+
+// The second connection is served by another process image under the same
+// pid (a reused pid: same pid, another pid version): refused, and the
+// request is never written to it.
+func TestAskRefusesARedialServedByAnotherProcess(t *testing.T) {
+	path := shortSocket(t)
+	verified, _ := verifyOnce(t, nil)
+	got := slowCheckServer(t, path, verified)
+	orig := readPeerToken
+	t.Cleanup(func() { readPeerToken = orig })
+	calls := 0
+	readPeerToken = func(net.Conn) (PeerToken, error) {
+		calls++
+		var tok PeerToken
+		tok[20] = 42          // the pid, the same both times
+		tok[28] = byte(calls) // the pid version, not
+		return tok, nil
+	}
+
+	_, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrUntrustedPeer)
+	assert.Equal(t, 2, calls)
+	assert.Nil(t, <-got, "the request reached the second process")
+}
+
+// A context that ends during the redial is the context's error, not "no
+// Desktop".
+func TestAskWhoseContextEndsBeforeTheRedialSaysSo(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the audit token is read on macOS only")
+	}
+	path := shortSocket(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	verified, _ := verifyOnce(t, cancel)
+	slowCheckServer(t, path, verified) // no second connection: the cleanup's close ends it
+
+	_, err := Ask(ctx, path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, ErrNoDesktop)
+}
+
+// A peer whose token names no pid is refused before any check.
+func TestAskRefusesAPeerWithoutAPid(t *testing.T) {
+	path := shortSocket(t)
+	got := make(chan Request, 1)
+	served := serveOnce(t, path, `{"decision":"confirmed"}`, got)
+	seen := trustPeer(t, nil)
+	orig := readPeerToken
+	t.Cleanup(func() { readPeerToken = orig })
+	readPeerToken = func(net.Conn) (PeerToken, error) { return PeerToken{}, nil }
+
+	_, err := Ask(context.Background(), path, Request{Verb: "x"})
+	assert.ErrorIs(t, err, ErrUntrustedPeer)
+	assert.Zero(t, *seen, "no check ran")
+	<-served
+	assert.Empty(t, got)
 }
 
 // Ask refuses when the check did not finish, without the request reaching
