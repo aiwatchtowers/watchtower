@@ -1082,6 +1082,9 @@ func TestDrive_LaterTaskMergeAfterUmbrellaLanding(t *testing.T) {
 	_, err := e.db.Exec(`UPDATE watchman_items SET question = 'feature/x' WHERE id = ?`, landed)
 	e.must(err)
 	e.mergeOf(e.session, b, OutcomeMerged, "task/b into feature/x", "task/b")
+	landedPR := openPR("h0") // PR #12 merged h0; the umbrella is at h1 since
+	landedPR.Number, landedPR.State, landedPR.MergedAt = 12, "MERGED", time.Now().UTC().Format(time.RFC3339)
+	e.gh.byNumber = map[int]*prRaw{12: landedPR}
 	e.drive()
 	assert.Empty(t, e.finishedEntries())
 	e.wantStarts(umbrellaBrief(e.target, "main")) // the new work needs an approved umbrella head
@@ -1233,11 +1236,48 @@ func TestMerge_UmbrellaRoundWaitsForAnotherItemsMergeCall(t *testing.T) {
 	wantOutcome(t, settled, OutcomeMerged)
 	assert.Equal(t, "mc1", settled.Rationale)
 	assert.Equal(t, "PR #7 into main", settled.Choice)
-	assert.Equal(t, columnDone, e.targetColumn(other), "the settled item's own board moves land with it")
+	assert.Equal(t, columnComplete, e.targetColumn(other), "the peer's PR is not known to cover the Complete leaves")
 	e.advance(ciDefer)
 	e.run()
 	wantOutcome(t, e.item(e.itemID), OutcomeMerged)
 	e.wantNoMerge()
+	assert.Equal(t, columnDone, e.targetColumn(other), "the umbrella's own landing moves them")
+}
+
+// A peer settled merged moves the leaves its own PR covers — its session's
+// leaves still in progress or in review on the branch — in the same write,
+// using this item's place (no read in the peer's saved folder), and nothing
+// else: another Complete leaf of the umbrella stays.
+func TestMerge_PeerSettleMovesOnlyItsOwnLeaves(t *testing.T) {
+	e := newMergeEnv(t)
+	e.board()
+	_, _, other := e.umbrellaSession()
+	_, prev := e.peerCall(other, "done", true)
+	_, err := e.db.Exec(`UPDATE targets SET status = 'in_review', board_column_id = NULL WHERE id = ?`, other)
+	e.must(err)
+	bystander := db.SeedTestWorkbenchTarget(e.t, e.db, e.wb, sql.NullInt64{Int64: e.target, Valid: true}, "bystander")
+	_, err = e.db.Exec(`UPDATE targets SET status = 'done', board_column_id = (SELECT id FROM workbench_board_columns WHERE title = ?) WHERE id = ?`,
+		columnComplete, bystander)
+	e.must(err)
+	e.prState("MERGED")
+	var calls []string
+	run := e.twin.d.Run
+	e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		calls = append(calls, dir+" "+strings.Join(args, " "))
+		return run(ctx, dir, name, args...)
+	}
+	pr, err := ReadPRNumber(context.Background(), e.twin.d.Run, "/work/acme", 7)
+	e.must(err)
+	calls = nil
+	p := mergePlace{dir: "/work/acme", branch: "feature/x", def: "main", umbrella: "feature/x", umbrellaTarget: e.target}
+	e.must(e.twin.settleOtherMerged(context.Background(), p, e.full(prev), pr, e.now()))
+	wantOutcome(t, e.item(prev), OutcomeMerged)
+	assert.Equal(t, "done", e.targetStatus(other))
+	assert.Equal(t, columnDone, e.targetColumn(other), "its own leaf lands with its PR")
+	assert.Equal(t, columnComplete, e.targetColumn(bystander), "another leaf is not known to be covered")
+	for _, c := range calls {
+		assert.True(t, strings.HasPrefix(c, "/work/acme "), "read only in this item's checkout: %q", c)
+	}
 }
 
 // A peer item taken back (never leased again) with an unsettled merge call
@@ -1371,11 +1411,13 @@ func TestDrive_LandedUmbrellaFinishesDespiteLaterItems(t *testing.T) {
 		deleted       bool
 		remote        string
 		finished      bool
+		mergedHead    string // the head PR #7 merged ("" = h1, its approved head)
 	}{
-		{"a leaf item superseded after it", OutcomeSuperseded, "", false, "h1", true},
-		{"a leaf item merged after it, nothing new on the umbrella", OutcomeMerged, "task/b into feature/x", false, "h1", true},
-		{"branch deleted on merge, a leaf item ended after it", OutcomeSuperseded, "", true, "", true},
-		{"work merged onto the umbrella after it", OutcomeMerged, "task/b into feature/x", false, "h2", false},
+		{"a leaf item superseded after it", OutcomeSuperseded, "", false, "h1", true, ""},
+		{"a leaf item merged after it, nothing new on the umbrella", OutcomeMerged, "task/b into feature/x", false, "h1", true, ""},
+		{"branch deleted on merge, a leaf item ended after it", OutcomeSuperseded, "", true, "", true, ""},
+		{"work merged onto the umbrella after it", OutcomeMerged, "task/b into feature/x", false, "h2", false, ""},
+		{"the PR merged a newer head than approved, nothing new after", OutcomeMerged, "task/b into feature/x", false, "h2", true, "h2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newDriveEnv(t)
@@ -1386,6 +1428,13 @@ func TestDrive_LandedUmbrellaFinishesDespiteLaterItems(t *testing.T) {
 			final := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), time.Now().Add(time.Hour))
 			_, err := e.db.Exec(`UPDATE watchman_items SET choice = 'PR #7 into main', rationale = 'mc1' WHERE id = ?`, final)
 			e.must(err)
+			merged := c.mergedHead
+			if merged == "" {
+				merged = "h1"
+			}
+			landedPR := openPR(merged) // what PR #7 merged
+			landedPR.State, landedPR.MergedAt = "MERGED", time.Now().UTC().Format(time.RFC3339)
+			e.gh.byNumber = map[int]*prRaw{7: landedPR}
 			late := e.mergeOf(e.session, b, c.later, c.choice, "task/b")
 			_, err = e.db.Exec(`UPDATE watchman_items SET decided_at = ? WHERE id = ?`, time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339), late)
 			e.must(err)
@@ -1461,4 +1510,46 @@ func TestDrive_OwnerClosedAndDeletedIsHisPark(t *testing.T) {
 	e.wantStarts()
 	assert.Equal(t, OutcomeParked, e.finalItem().Outcome)
 	assert.Empty(t, e.finishedEntries())
+}
+
+// Newer work on the umbrella branch itself after its landing — a later round
+// of it approved on a newer head and deferred — keeps the target open: the
+// umbrella's head is no longer the head the landed PR merged.
+func TestDrive_NewerUmbrellaRoundAfterLandingKeepsItOpen(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.landedBoard()
+	e.approveUmbrella("h1")
+	final := e.finalDone(OutcomeMerged, "h1", "", mergeMark(7, e.now()), time.Now().Add(time.Hour))
+	_, err := e.db.Exec(`UPDATE watchman_items SET choice = 'PR #7 into main' WHERE id = ?`, final)
+	e.must(err)
+	landedPR := openPR("h1")
+	landedPR.State, landedPR.MergedAt = "MERGED", time.Now().UTC().Format(time.RFC3339)
+	e.gh.byNumber = map[int]*prRaw{7: landedPR}
+	later := e.mergeRef(e.session, e.target, 4242, OutcomeDeferredToEnd, "", "feature/x")
+	_, err = e.db.Exec(`UPDATE watchman_items SET approved_head = 'h2', decided_at = ? WHERE id = ?`,
+		time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339), later)
+	e.must(err)
+	e.setRemote("h2")
+	e.drive()
+	assert.Empty(t, e.finishedEntries(), "h2 is not in main")
+}
+
+// A PR whose merge call was settled on its close is never merged by another
+// item, even reopened under the same number: only a new PR frees the branch.
+func TestMerge_ReopenedClosedPRIsNeverMerged(t *testing.T) {
+	e := newMergeEnv(t)
+	_, _, other := e.umbrellaSession()
+	_, prev := e.peerCall(other, "done", true)
+	_, err := e.db.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, reasonPRClosed, prev)
+	e.must(err)
+	// gh.pr is #7 OPEN on h1 again: the owner reopened it.
+	for range 3 {
+		e.run()
+		e.advance(ciDefer)
+	}
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	assert.Equal(t, reasonPRClosed, it.ParkReason)
+	e.wantNoMerge()
 }

@@ -332,4 +332,14 @@ func TestSettleWatchmanMergeCall(t *testing.T) {
 	assert.Equal(t, "parked", it.Outcome)
 	assert.Equal(t, WatchmanParkPRClosed, it.ParkReason)
 	assert.Equal(t, mark, it.Error, "the mark stays")
+	// The pass whose lease ran out writes nothing after the settle: its
+	// finish is a compare-and-set on the lease the settle cleared.
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		done, err := d.FinishWatchmanItemTx(tx, stale, now.Add(-time.Hour), WatchmanOutcome{Outcome: "superseded"})
+		assert.False(t, done, "late finish after the settle")
+		return err
+	}))
+	it, err = d.WatchmanItemByRef("round", 3, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "parked", it.Outcome)
 }

@@ -145,6 +145,19 @@ func TestWatchmanDoneLeavesInColumn(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, int(a), got[0].ID)
+
+	// A leaf in another folder of the workbench is another repository's: it
+	// did not land with root's merge. The home folder's real id reads as NULL.
+	other := addTestFolder(t, d, wb, "/tmp/acme-other", "other", 1)
+	elsewhere := SeedTestWorkbenchTarget(t, d, wb, nullInt(root), "elsewhere")
+	_, err = d.Exec(`UPDATE targets SET status = 'done', board_column_id = ?, workbench_folder_id = ? WHERE id = ?`, complete, other, elsewhere)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, homeFolderID(t, d, wb), a)
+	require.NoError(t, err)
+	got, err = d.WatchmanDoneLeavesInColumn(root, "Complete")
+	require.NoError(t, err)
+	require.Len(t, got, 1, "the other folder's leaf is not root's")
+	assert.Equal(t, int(a), got[0].ID)
 }
 
 func TestWatchmanUnfinishedLeaves(t *testing.T) {

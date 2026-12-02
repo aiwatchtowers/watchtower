@@ -410,8 +410,16 @@ func (db *DB) WatchmanDoneLeavesInColumn(targetID int64, column string) ([]Targe
 	if !ok || status != "done" || colID == nil {
 		return nil, nil
 	}
+	// Only the leaves in targetID's own repository (NULL = the home folder on
+	// both sides): another folder's leaves did not land with its merge.
+	home, err := db.homeFolderOrZero(context.Background(), project.Int64)
+	if err != nil {
+		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", project.Int64, err)
+	}
 	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
-		AND status = 'done' AND board_column_id = ?3 AND `+watchmanLeafSQL+` ORDER BY id`, targetID, project.Int64, *colID)
+		AND status = 'done' AND board_column_id = ?3 AND `+watchmanLeafSQL+`
+		AND COALESCE(workbench_folder_id, ?4) = COALESCE((SELECT workbench_folder_id FROM targets WHERE id = ?1), ?4)
+		ORDER BY id`, targetID, project.Int64, *colID, home)
 	if err != nil {
 		return nil, fmt.Errorf("reading the done leaves of target %d: %w", targetID, err)
 	}

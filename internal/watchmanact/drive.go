@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -229,10 +230,18 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 	if err != nil {
 		return t.readFailed(ctx, a, "the umbrella "+umbrella, err)
 	}
-	if landed != nil && onGitHub && landed.ApprovedHead != "" && head == landed.ApprovedHead {
-		// The merges after the landing brought nothing onto the umbrella.
-		t.readOK(a.TargetID)
-		return t.finishLanded(ctx, a, *landed, umbrella, def, merges)
+	if landed != nil && onGitHub {
+		// The work after the landing is in def only when the umbrella's head
+		// is still the head that PR merged (read again by its number).
+		n, _ := mergedPRNumber(*landed)
+		lpr, err := ReadPRNumber(ctx, t.d.Run, dir, n)
+		if err != nil {
+			return t.readFailed(ctx, a, fmt.Sprintf("the umbrella's PR #%d", n), err)
+		}
+		if lpr.State == "MERGED" && lpr.HeadOID == head {
+			t.readOK(a.TargetID)
+			return t.finishLanded(ctx, a, *landed, umbrella, def, merges)
+		}
 	}
 	if settle, ok := ownerLanded(items, merges, pr, umbrella, def, head, onGitHub); ok {
 		t.readOK(a.TargetID)
@@ -299,9 +308,13 @@ func unsettledCall(m db.WatchmanItem) bool {
 }
 
 // umbrellaLanding reads the umbrella's newest landing in def among its items
-// (nil = none) and whether work merged into another base of the subtree —
-// the umbrella — after it (merges oldest first): later items that did not
-// merge, or merged into def, leave the landing standing.
+// (nil = none) and whether work may have come after it (merges oldest
+// first): a merge of the subtree into another base (the umbrella), or any
+// later item of the umbrella branch itself that did not land in def (a newer
+// round of it, approved on a newer head or not). Later leaf items that did
+// not merge, or merged into def, leave the landing standing. With work after
+// it, the landing stands only when the umbrella's head is still the head its
+// PR merged.
 func umbrellaLanding(items, merges []db.WatchmanItem, umbrella, def string) (landed *db.WatchmanItem, workAfter bool) {
 	for i := len(items) - 1; i >= 0; i-- {
 		if landedIn(items[i], def) {
@@ -318,7 +331,10 @@ func umbrellaLanding(items, merges []db.WatchmanItem, umbrella, def string) (lan
 			after = true
 			continue
 		}
-		if after && strings.TrimSpace(m.Question) != umbrella && m.Outcome == OutcomeMerged && !landedIn(m, def) {
+		if !after || landedIn(m, def) {
+			continue
+		}
+		if strings.TrimSpace(m.Question) == umbrella || m.Outcome == OutcomeMerged {
 			return landed, true
 		}
 	}
@@ -557,6 +573,16 @@ func lastMerge(merges []db.WatchmanItem) *db.WatchmanItem {
 		return nil
 	}
 	return &merges[len(merges)-1]
+}
+
+// mergedPRNumber is the PR a merged item's choice names ("PR #N into <base>").
+func mergedPRNumber(it db.WatchmanItem) (int, bool) {
+	sm := prNumberRE.FindStringSubmatch(it.Choice)
+	if sm == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(sm[1])
+	return n, err == nil
 }
 
 // landedIn reports whether merge item it merged a PR into base.

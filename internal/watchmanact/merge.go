@@ -641,6 +641,16 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 		return
 	}
+	// A PR whose earlier merge call was settled on its close is never merged
+	// (reopened, it keeps its number): only another PR of the branch may be.
+	if closed, err := j.closedCallOn(ctx, pr.Number); err != nil || closed {
+		if err != nil {
+			j.fail(ctx, err)
+		} else {
+			j.park(ctx, reasonPRClosed)
+		}
+		return
+	}
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
 	mark := mergeMark(pr.Number, j.now())
 	if ok, err := j.t.d.DB.NoteDecidingWatchmanItemError(j.it.ID, j.lease, mark); err != nil || !ok {
@@ -814,7 +824,7 @@ func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.Wat
 	}
 	switch pr.State {
 	case "MERGED":
-		if err := j.t.settleOtherMerged(ctx, p.dir, other, pr, j.now()); err != nil {
+		if err := j.t.settleOtherMerged(ctx, p, other, pr, j.now()); err != nil {
 			j.fail(ctx, err)
 			return
 		}
@@ -838,17 +848,36 @@ func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.Wat
 	}
 }
 
+// closedCallOn reports whether a merge call on PR n of this item's branch
+// was settled on that PR's close (db.WatchmanClosedMergeCalls).
+func (j *job) closedCallOn(ctx context.Context, n int) (bool, error) {
+	closed, err := j.t.d.DB.WatchmanClosedMergeCalls(ctx, j.it.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range closed {
+		if m, ok := mergeMarkPR(c.Error); ok && m == n {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // settleOtherMerged records merge item other merged by PR pr (read MERGED by
-// the number its merge call named) together with the board moves its own
-// merge makes — its session's leaves, its target, the base it landed in — in
-// one transaction. The moves are written only while other's session or
-// target is still armed (re-read in the transaction); a Take back leaves the
-// board alone and records the merge only. A settle that matches no row (it
-// reads merged already, or a live pass holds it) writes nothing.
-func (t *Twin) settleOtherMerged(ctx context.Context, dir string, other db.WatchmanItem, pr *PRInfo, now time.Time) error {
+// the number its merge call named) together with the board moves of the
+// leaves that PR covers — other's session's own leaves on the branch, to the
+// column of the base it landed in (p is this item's place: the same branch
+// and folder, read from the checkout that read the PR) — in one
+// transaction. The umbrella's Complete leaves are not swept here: whether
+// that PR covered them is not known; the umbrella's own landing moves them.
+// The moves are written only while other's session or target is still armed
+// (re-read in the transaction); a Take back leaves the board alone and
+// records the merge only. A settle that matches no row (it reads merged
+// already, or a live pass holds it) writes nothing.
+func (t *Twin) settleOtherMerged(ctx context.Context, p mergePlace, other db.WatchmanItem, pr *PRInfo, now time.Time) error {
 	rationale := mergedBySomeoneElse
 	if pr.HeadOID == other.ApprovedHead {
-		rationale = mergeCommit(ctx, t.d.Run, dir, pr.Number)
+		rationale = mergeCommit(ctx, t.d.Run, p.dir, pr.Number)
 	}
 	armed, err := t.d.DB.WatchmanItemArmed(other.SessionID, other.TargetID)
 	if err != nil {
@@ -856,15 +885,11 @@ func (t *Twin) settleOtherMerged(ctx context.Context, dir string, other db.Watch
 	}
 	var moves []leafMove
 	if armed {
-		op, err := t.mergePlaceOf(ctx, other)
-		if err != nil {
-			return fmt.Errorf("reading where merge item %d merged: %w", other.ID, err)
-		}
 		into := intoMain
-		if pr.BaseRef != op.def {
+		if pr.BaseRef != p.def {
 			into = intoUmbrella
 		}
-		if moves, err = t.mergeLeafMoves(ctx, other, op, into); err != nil {
+		if moves, err = t.sessionLeafMoves(ctx, other, p.branch, into); err != nil {
 			return fmt.Errorf("reading the leaves merge item %d closes: %w", other.ID, err)
 		}
 	}
@@ -1121,25 +1146,13 @@ func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcom
 
 // mergeLeafMoves reads the leaves a merge closes (finishMerge); into is where it landed.
 func (t *Twin) mergeLeafMoves(ctx context.Context, it db.WatchmanItem, p mergePlace, into string) ([]leafMove, error) {
-	cols, err := t.d.DB.GetBoardColumns(it.WorkbenchID)
+	moves, err := t.sessionLeafMoves(ctx, it, p.branch, into)
 	if err != nil {
 		return nil, err
 	}
-	column := doneColumn(cols, columnComplete)
-	if into == intoMain {
-		column = doneColumn(cols, columnDone)
-	}
-	var moves []leafMove
-	if it.SessionID != 0 {
-		leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, p.branch)
-		if err != nil {
-			return nil, err
-		}
-		for _, l := range leaves {
-			if l.Status == "in_progress" || l.Status == "in_review" {
-				moves = append(moves, leafMove{id: int64(l.ID), from: l.Status, column: column})
-			}
-		}
+	column, err := t.landingColumn(it.WorkbenchID, into)
+	if err != nil {
+		return nil, err
 	}
 	if into == intoMain && p.mergeCase() == caseUmbrella && column != "" {
 		done, err := t.d.DB.WatchmanDoneLeavesInColumn(p.umbrellaTarget, columnComplete)
@@ -1148,6 +1161,42 @@ func (t *Twin) mergeLeafMoves(ctx context.Context, it db.WatchmanItem, p mergePl
 		}
 		for _, l := range done {
 			moves = append(moves, leafMove{id: int64(l.ID), from: "done", column: column})
+		}
+	}
+	return moves, nil
+}
+
+// landingColumn is the board column a merge lands its leaves in, into being
+// where it landed ("" = the done status's first column).
+func (t *Twin) landingColumn(workbenchID int64, into string) (string, error) {
+	cols, err := t.d.DB.GetBoardColumns(workbenchID)
+	if err != nil {
+		return "", err
+	}
+	if into == intoMain {
+		return doneColumn(cols, columnDone), nil
+	}
+	return doneColumn(cols, columnComplete), nil
+}
+
+// sessionLeafMoves are the moves of the leaves the session of item it worked on
+// branch that are still in progress or in review (none without a session).
+func (t *Twin) sessionLeafMoves(ctx context.Context, it db.WatchmanItem, branch, into string) ([]leafMove, error) {
+	if it.SessionID == 0 {
+		return nil, nil
+	}
+	column, err := t.landingColumn(it.WorkbenchID, into)
+	if err != nil {
+		return nil, err
+	}
+	leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, branch)
+	if err != nil {
+		return nil, err
+	}
+	var moves []leafMove
+	for _, l := range leaves {
+		if l.Status == "in_progress" || l.Status == "in_review" {
+			moves = append(moves, leafMove{id: int64(l.ID), from: l.Status, column: column})
 		}
 	}
 	return moves, nil
