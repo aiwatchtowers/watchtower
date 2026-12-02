@@ -216,6 +216,9 @@ type Handlers struct {
 	releaseHooks func()
 	// chatWG tracks the chat work run after an answer (chatAsync).
 	chatWG sync.WaitGroup
+	// late tracks the work run on past its deadline and the late echoes of
+	// running actions (withLateOutcome, startRunning).
+	late sync.WaitGroup
 }
 
 // Register adds every handler kind of this plan to d and returns the set;
@@ -251,6 +254,7 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	// desktop host.
 	h.releaseHooks = deps.Answerer.SetHooks(askanswer.Hooks{Submitted: h.lines.noteSubmit, NoPasteMode: h.copyLine})
 	h.startHeldLines()
+	h.startRunning()
 	reg := func(kind string, fn actions.Handler) {
 		if n, ok := NudgeTable[kind]; !ok || (len(n) == 0 && !EchoOnlyKinds[kind]) {
 			panic("handlers: " + kind + " has no NudgeTable entry")
@@ -306,6 +310,18 @@ func nudgeNames(kind string) []string {
 // to check on the Mac. name is a fixed label for the log, never
 // payload-derived.
 func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(context.Context) actions.Outcome) actions.Outcome {
+	o, later := h.await(ctx, name, work)
+	if later != nil {
+		return failed(reasonOutcomeUnknown, msg)
+	}
+	return o
+}
+
+// await runs work in its own goroutine on a context the pass cannot cancel
+// and answers its outcome; later is nil then. When the handler's deadline
+// (or the pass) ends first, later delivers the outcome once the work ends: it
+// is never cut mid-write.
+func (h *Handlers) await(ctx context.Context, name string, work func(context.Context) actions.Outcome) (o actions.Outcome, later <-chan actions.Outcome) {
 	done := make(chan actions.Outcome, 1)
 	go func() {
 		defer func() {
@@ -320,11 +336,11 @@ func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(
 	defer t.Stop()
 	select {
 	case o := <-done:
-		return o
+		return o, nil
 	case <-t.C:
 	case <-ctx.Done():
 	}
-	return failed(reasonOutcomeUnknown, msg)
+	return actions.Outcome{}, done
 }
 
 func failed(reason, message string) actions.Outcome {

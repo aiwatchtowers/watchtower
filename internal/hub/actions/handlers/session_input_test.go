@@ -106,7 +106,9 @@ type linePort struct {
 	starts     []StartRequest
 	startRes   StartResult
 	startErr   error
-	stops      []int64
+	// startGate, when set, holds Start until it is closed.
+	startGate chan struct{}
+	stops     []int64
 }
 
 func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
@@ -128,6 +130,12 @@ func (p *linePort) readCount() int {
 }
 
 func (p *linePort) Start(_ context.Context, r StartRequest) (StartResult, error) {
+	p.mu.Lock()
+	gate := p.startGate
+	p.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.starts = append(p.starts, r)

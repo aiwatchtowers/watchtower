@@ -24,7 +24,7 @@ const (
 // Run in the phone's confirmation, AUTO-06). applied carries {run_id,
 // coalesced}.
 func (h *Handlers) automationRun(ctx context.Context, r actions.Request) actions.Outcome {
-	return h.withTimeout(ctx, "automation_run", automationTimeoutMessage, func(context.Context) actions.Outcome {
+	return h.withLateOutcome(ctx, r, "automation_run", automationTimeoutMessage, func(context.Context) actions.Outcome {
 		return h.applyAutomationRun(r)
 	})
 }

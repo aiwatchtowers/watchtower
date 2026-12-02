@@ -1062,3 +1062,23 @@ report milestones of `session_timeline` — still follow the state change's `sig
   (`SessionStateChanged`) and the loop (`takeDue`/`restore`/`requestNow`) under the runner's or the cadence's mutex;
   `restore` ORs a cut run's flags back and skips a run a later pass stamped, so a request that lands during a pass is
   never lost. The wake tokens are lock-free one-slot channels.
+
+## Work past a handler's deadline (2026-12-02, #2572)
+
+- **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through
+  `withLateOutcome`: when their work outlasts the handlers' 30 s `DefaultTimeout` (a start placing a worktree and
+  waiting for its launch check, a write waiting on the database lock) the phone is answered `held` with no reason
+  (the Kit leaves the row as it was: a start stays on "Mac picked it up"), the work runs on, and its own outcome —
+  `applied` with `session_id`, or failed with its message — goes through `Processor.LateEcho` into the same record,
+  replacing the ledger's stored `held`. Before, the deadline answered `outcome_unknown` while the start went on, and
+  the phone's Try again started a second session.
+- **Restart.** From the deadline until that late echo is written the action is kept in sidecar `running_actions`
+  (00019: the record name and the action's identity, params stripped). A hub start echoes every row left there
+  `outcome_unknown` ("Your tower restarted while applying this — check it there") and drops it; a row whose ledger
+  never committed `held` (the hub stopped between the deadline and the apply's commit: the ledger is still begun and
+  the next pass answers it `outcome_unknown` itself) gets `ErrNotDecided` and is dropped silently. A late echo that
+  fails otherwise keeps its row for the next start.
+- **Who wins.** One echo replaces a `held` ledger entry (`decideLate` under `Processor.mu`): the work's own echo or the
+  next start's `outcome_unknown`, whichever comes first; the other gets `ErrNotDecided`. A deadline answered
+  without a late-echo writer, or whose row cannot be stored, stays `outcome_unknown` as before. v1 limit: a late
+  `applied` nudges no slices (as a held line's), so the phone sees the new session at the next publish.
