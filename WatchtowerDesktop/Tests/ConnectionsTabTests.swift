@@ -476,6 +476,38 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertNoThrow(try Self.visibleJiraPage(detail).find(JiraUserMappingSettingsView.self))
     }
 
+    /// Kept-alive pages fire no `onAppear` when shown again, so the page's
+    /// `pageVisible` is the trigger: Boards turns visible when a board
+    /// profile closes or its page is picked (re-read and re-pin), and Jira
+    /// Features when Sync is picked (reload the count).
+    func testShownPageTurnsVisible() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let appState = isolatedWithConfig()
+        appState.initJiraAccounts(dbPool: pool)
+        try await pool.write { db in
+            try db.execute(sql: "INSERT INTO jira_accounts (id, site_url, status) VALUES (1, 'https://acme.atlassian.net', 'ok')")
+        }
+        await appState.jiraAccountsViewModel?.refreshAsync()
+        func flags() throws -> (boards: Bool, features: Bool) {
+            let detail = try JiraConnectionDetail().environment(appState).inspect()
+            return (try detail.find(JiraBoardsSettingsView.self).actualView().pageVisible,
+                    try detail.find(JiraFeaturesSettingsView.self).actualView().pageVisible)
+        }
+
+        appState.selectConnectionPage(.boards, of: .jira)
+        appState.jiraDrillIn = .board(PersonalConnectDriverTests.board(1, 7, selected: true))
+        XCTAssertEqual(try flags().boards, false, "under a board profile Boards is hidden")
+        appState.jiraDrillIn = nil
+        XCTAssertEqual(try flags().boards, true, "closing the profile shows Boards again")
+        appState.selectConnectionPage(.sync, of: .jira)
+        XCTAssertEqual(try flags().boards, false)
+        XCTAssertEqual(try flags().features, true, "picking Sync shows Jira Features")
+        appState.selectConnectionPage(.boards, of: .jira)
+        XCTAssertEqual(try flags().boards, true)
+        XCTAssertEqual(try flags().features, false)
+    }
+
     /// The one Jira page shown.
     static func visibleJiraPage(_ detail: some View) throws -> InspectableView<ViewType.View<JiraPageSlot>> {
         try detail.inspect().find(JiraPageSlot.self) { try $0.actualView().visible }

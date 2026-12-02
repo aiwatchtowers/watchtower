@@ -104,7 +104,7 @@ requires: source:jira
 <!-- learn
 id: jira-features
 title: Pick Jira signals for your role
-text: In **Connections → Jira → Sync**, under **Jira Features**, pick a role to choose which Jira signals the briefing and people cards show.
+text: In **Connections → Jira → Sync**, pick a role under **Jira Features** to choose the signals briefings show.
 area: tasks
 level: power
 kind: tip
@@ -142,9 +142,9 @@ When a token expires or is revoked, its row says "The API token stopped working 
 
 - **A tab says Jira isn't connected.** The tab says "Connect Jira to get this". Press **Connect Jira**; it opens **Connections** → **Jira**.
 - **A tab says "Choose Jira boards to get this".** Jira is connected but no board is picked, so nothing syncs. Press **Choose Jira boards**; it opens **Connections** → **Jira** → **Boards**.
-- **A tab says "No blockers yet", "No workload yet" or similar.** Jira is connected but no data has arrived. Check that a board is switched on in **Connections** → **Jira** and wait for a sync.
+- **A tab says "No blockers yet", "No workload yet" or similar.** Jira is connected but no data has arrived. Check that a board is on in **Connections** → **Jira** → **Boards** and wait for a sync.
 - **Workload is empty though Jira has issues.** No Jira user is matched to a Slack user. Connect Slack, then press **Resolve** in **User Mapping**.
-- **A comment or issue deleted in Jira is still shown.** A comment disappears the next time that issue is synced; an issue within about a day.
+- **A comment or issue deleted in Jira is still shown.** A comment goes when that issue next syncs; an issue within about a day.
 - **A Jira site row shows a Re-login button.** Atlassian revoked the grant, so that site stops syncing until you press **Re-login** in **Connections** → **Jira**.
 - **"Watchtower's shared Atlassian app is retired".** Sign the site in again through your company's app (**Set up for my company** if nobody has) or with an API token.
 - **"Re-login needed — your company changed its app; open the new link".** Your company replaced or rotated its Atlassian app. Paste the new code or open the new link.

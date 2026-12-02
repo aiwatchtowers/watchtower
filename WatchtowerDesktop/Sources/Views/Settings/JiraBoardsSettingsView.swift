@@ -7,8 +7,13 @@ import WatchtowerCore
 struct JiraBoardsSettingsView: View {
     @Environment(AppState.self) private var appState
     var onSelectBoard: (JiraBoard) -> Void = { _ in }
+    /// Whether the Boards page is the one shown (`JiraConnectionDetail` keeps
+    /// it alive hidden): turning true is the "view appears" moment that
+    /// re-reads and re-pins.
+    var pageVisible = true
     /// Boards, enabled sites, the filter and the pinned selection snapshot:
-    /// pinned on the first load, on appear and on a filter change only, so
+    /// pinned on the first load, on appear (or the page shown again) and on a
+    /// filter change only, so
     /// ticking a box neither moves nor hides the row under the cursor.
     @State private var list = JiraBoardList()
     @State private var observationTask: Task<Void, Never>?
@@ -24,7 +29,8 @@ struct JiraBoardsSettingsView: View {
     private var analysisCenter: JiraBoardAnalysisCenter { .shared }
     private static let log = Logger(subsystem: "com.watchtower.desktop", category: "jira-boards")
 
-    init(onSelectBoard: @escaping (JiraBoard) -> Void = { _ in }) {
+    init(pageVisible: Bool = true, onSelectBoard: @escaping (JiraBoard) -> Void = { _ in }) {
+        self.pageVisible = pageVisible
         self.onSelectBoard = onSelectBoard
     }
 
@@ -87,6 +93,13 @@ struct JiraBoardsSettingsView: View {
             }
         }
         .onChange(of: list.filter) { list.repin() }
+        // Shown again after another page or a board profile: re-read and
+        // re-pin, as on appear; a running fetch or toggle keeps its state.
+        .onChange(of: pageVisible) { _, visible in
+            if visible, let db = appState.databaseManager {
+                loadBoards(db: db, repin: true)
+            }
+        }
         // A site removed or disabled by another process fires no board
         // observation; the Connections accounts list re-reads on appear.
         .onChange(of: appState.jiraAccountsViewModel?.accounts, initial: true) { _, accounts in
@@ -378,7 +391,7 @@ struct JiraBoardsSettingsView: View {
         (try JiraQueries.fetchAllBoards(db), JiraBoardPicker.sites(try JiraAccountQueries.fetchAll(db), before: nil))
     }
 
-    /// Reads the list again. Pins only with `repin` (appear) or on the first
+    /// Reads the list again. Pins only with `repin` (appear, page shown) or on the first
     /// load (`JiraBoardList.refresh`), so a sync or analysis that ends after a
     /// toggle does not move the row.
     private func loadBoards(db: DatabaseManager, repin: Bool = false) {

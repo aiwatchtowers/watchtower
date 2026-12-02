@@ -175,6 +175,11 @@ func (s *Syncer) refetchProject(ctx context.Context, p db.JiraFieldRefetch, mapp
 			}
 			return used, err
 		}
+		if result.Issues == nil {
+			// A 200 without an issues list is malformed, not the end: it would
+			// answer the same way next pass, so give the project up.
+			return used, &refetchGiveUp{err: fmt.Errorf("page after id %d has no issues list", after), local: true}
+		}
 		if len(result.Issues) == 0 {
 			if err := s.db.FinishJiraFieldRefetch(s.accountID, p.ProjectKey); err != nil {
 				return used, &refetchWriteError{err}

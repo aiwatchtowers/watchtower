@@ -216,3 +216,17 @@ func TestBuildCustomFields_MixedPickerKeepsOnlyUsersWithIDs(t *testing.T) {
 	assert.Equal(t, map[string]any{"Reviewers": "Ann"}, fields)
 	assert.Equal(t, map[string][]db.CustomFieldPerson{"Reviewers": {{ID: "acme-r1", Name: "Ann"}}}, people)
 }
+
+// A blank per-issue name never replaces the page's name for the field, so
+// the stored key does not flip between syncs; a non-blank one wins.
+func TestCustomFieldsJSON_BlankPerIssueNameKeepsPageName(t *testing.T) {
+	issue := Issue{
+		CustomFields: map[string]json.RawMessage{
+			"customfield_300": json.RawMessage(`"core"`),
+			"customfield_301": json.RawMessage(`"note"`),
+		},
+		Names: map[string]string{"customfield_300": "  ", "customfield_301": "Notes (issue)"},
+	}
+	page := map[string]string{"customfield_300": "Team", "customfield_301": "Notes"}
+	assert.JSONEq(t, `{"Team":"core","Notes (issue)":"note"}`, CustomFieldsJSON(issue, page, nil))
+}

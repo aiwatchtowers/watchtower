@@ -38,6 +38,7 @@ The owner's own conclusion (conversation after ask #2009): rather than a chat th
 - Roles stay only for fields the app computes with (estimate → `story_points`, `planned_end` → due date), still assigned automatically — conversation, ask #2010.
 - Plan: 1) screens per connection, 2) board search and filters, 3) parse all fields — ask #2010.
 - Page layout (Jira: Accounts / Boards / People / Sync, no Fields page since fields need no setup; Slack: Workspaces / Reaction commands), the selected page not kept across relaunches, a 2,000-character cap per stored field value, `raw_json` kept whole — author's calls, shown to the owner in this review (ask #2011) with mockups in `docs/design/mockups/connections-screens/`.
+- Amended in the final review: `raw_json` keeps the standard fields only; the PDR lookup also matches `custom_fields_json`, so picker-only people stay found, and `get_jira_issue` carries no uncapped custom value. The write tools' mirror of a new row fills `custom_fields_json` the same way.
 
 ## Approaches (point 3)
 
@@ -79,7 +80,7 @@ Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceV
 - user pickers keep their people under `_people`, keyed by the same field key, as today's roles do — so `atlassianpdr` reports and erases them unchanged (its erase rewrites by key and does not care whether a key is a role or a name);
 - roles still apply on top: a field mapped to `story_points` still fills `jira_issues.story_points`, `planned_end` still fills an empty due date. Role-only keys (`qa_assignee`, …) are no longer written; the field's own name carries the value. Readers of those keys, checked by grep: only `get_jira_issue` (returns the JSON whole) and the PDR erase (key-agnostic). The board analyzer's prompt (`board_analyzer.go` "qa_assignee, developer") reads roles from `jira_board_field_map` via `CustomFieldContext`, not from issue rows, so it is unaffected. Rows written before the change keep role keys until the refetch below rewrites them.
 
-**Raw payload.** `raw_json` keeps the whole payload, custom fields included. The PDR erase finds an issue's people with `instr(raw_json, <account id>)` (`atlassianCustomFieldIssuesSQL`) to rebuild knowledge documents and to set its raw flag; stripping custom fields would hide people who appear only in a picker field. The cost is larger rows (accepted; the comments/worklog/attachment exclusions keep the heaviest parts out).
+**Raw payload.** *Amended in the final review: `raw_json` keeps the standard fields only; PDR lookup also matches `custom_fields_json`.* (Original text:) `raw_json` keeps the whole payload, custom fields included. The PDR erase finds an issue's people with `instr(raw_json, <account id>)` (`atlassianCustomFieldIssuesSQL`) to rebuild knowledge documents and to set its raw flag; stripping custom fields would hide people who appear only in a picker field. The cost is larger rows (accepted; the comments/worklog/attachment exclusions keep the heaviest parts out).
 
 **Readers.** `get_jira_issue` already returns `custom_fields_json` whole; `list_jira_issues` stays lean (AGENT-04 note, `TestListJiraIssues_LeanRows`). The board analyzer keeps reading roles from `jira_board_field_map`. The chat's Jira prompt section names `custom_fields_json` as "field name → value".
 
@@ -99,7 +100,7 @@ Applies to both `JiraBoardsSettingsView` (the Boards page) and `JiraBoardChoiceV
 - **`names` missing from a response:** fall back to `jira_custom_fields.name`, then the id. Test.
 - **Writers of `custom_fields_json`:** the syncer (normal pass and refetch, one at a time per account under the daemon's Jira phase) and the PDR erase (`atlassian_people.go`, compare-and-swap on the old value). A refetch rewrite racing an erase: the erase's CAS misses and retries on its next run, which then sees the new value with the same `_people` and erases it. Sync wins over a concurrent refetch by construction (same goroutine, sequential). Test: erase after refetch removes picker people stored under a field name.
 - **Account removed mid-refetch:** rows are updated, not inserted, so a purge that already deleted them leaves nothing to update; `jira_sync_state` rows cascade away with the account.
-- **PDR erase and `raw_json`:** unchanged lookup — `raw_json` keeps custom fields, so an issue whose person is only in a picker field is still found. Test: a picker-only person is found and erased from `custom_fields_json` after the change.
+- **PDR erase and `raw_json`:** *(amended in the final review)* `raw_json` holds the standard fields only; the lookup also matches `custom_fields_json`, so an issue whose person is only in a picker field is still found. Test: a picker-only person is found and erased from `custom_fields_json` after the change.
 - **Page picker state:** in memory only; a relaunch opens the first page. No persistence, no migration.
 
 ## Guard tests and existing tests

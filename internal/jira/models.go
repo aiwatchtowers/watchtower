@@ -34,39 +34,16 @@ type Issue struct {
 
 	// CustomFields holds the issue's customfield_* values as the API returned
 	// them (IssueFields decodes only the standard fields). Filled by
-	// UnmarshalJSON and written back into "fields" by MarshalJSON, so
-	// jira_issues.raw_json carries them (the Personal Data Reporting lookup
-	// finds a person named only in a picker field there).
+	// UnmarshalJSON; never re-encoded, so jira_issues.raw_json holds the
+	// standard fields only. The custom fields reach the row readable and
+	// capped through custom_fields_json, where the Personal Data Reporting
+	// lookup finds a person named only in a picker field.
 	CustomFields map[string]json.RawMessage `json:"-"`
 
 	// Names is the issue's own field id → name map, when the search returns
 	// expand=names per issue (issues[].names) rather than per page. Filled
 	// by UnmarshalJSON; not re-encoded into raw_json.
 	Names map[string]string `json:"-"`
-}
-
-// MarshalJSON encodes the issue with its CustomFields back among "fields".
-func (i Issue) MarshalJSON() ([]byte, error) {
-	type plain Issue // no methods: avoids recursing into MarshalJSON
-	if len(i.CustomFields) == 0 {
-		return json.Marshal(plain(i))
-	}
-	std, err := json.Marshal(i.Fields)
-	if err != nil {
-		return nil, err
-	}
-	fields := make(map[string]json.RawMessage, len(i.CustomFields)+32)
-	if err := json.Unmarshal(std, &fields); err != nil {
-		return nil, err
-	}
-	for k, v := range i.CustomFields {
-		fields[k] = v
-	}
-	return json.Marshal(struct {
-		ID     string                     `json:"id"`
-		Key    string                     `json:"key"`
-		Fields map[string]json.RawMessage `json:"fields"`
-	}{i.ID, i.Key, fields})
 }
 
 // UnmarshalJSON decodes the standard fields and keeps every customfield_*

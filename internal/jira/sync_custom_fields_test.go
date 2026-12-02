@@ -301,10 +301,11 @@ func TestSync_SearchRequestsAllNavigableFieldsWithNames(t *testing.T) {
 	}
 }
 
-// raw_json keeps the customfield_* members, so the Personal Data Reporting
-// lookup (instr(raw_json, <account id>)) finds a person who appears only in
-// a picker field.
-func TestSync_RawJSONKeepsCustomFields(t *testing.T) {
+// raw_json holds the standard fields only (no customfield_* members, so
+// get_jira_issue cannot hand the chat an uncapped custom value); a person
+// named only in a picker field lives in custom_fields_json's _people, where
+// the Personal Data Reporting lookup finds them.
+func TestSync_RawJSONHoldsStandardFieldsOnly(t *testing.T) {
 	database := openTestDB(t)
 	seedTestBoard(t, database)
 	issue := syncOneIssue(t, database, map[string]any{
@@ -317,9 +318,10 @@ func TestSync_RawJSONKeepsCustomFields(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(issue.RawJSON), &raw))
 	assert.Equal(t, "TEST-1", raw.Key)
-	assert.JSONEq(t, `{"accountId":"acme-qa","displayName":"Quinn"}`, string(raw.Fields["customfield_400"]))
 	assert.JSONEq(t, `"Estimated work"`, string(raw.Fields["summary"]), "standard fields stay")
-	assert.Contains(t, issue.RawJSON, `"acme-qa"`)
+	assert.NotContains(t, issue.RawJSON, "customfield_")
+	assert.NotContains(t, issue.RawJSON, `"acme-qa"`)
+	assert.JSONEq(t, `{"QA":"Quinn","_people":{"QA":[{"id":"acme-qa","name":"Quinn"}]}}`, issue.CustomFieldsJSON)
 }
 
 // Stored custom field names that cannot be read fail the board too: syncing
