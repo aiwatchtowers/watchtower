@@ -67,6 +67,9 @@ var sidecarColumns = map[string]string{
 	"held_session_lines.launch":      classTimestamp,
 	"held_session_lines.reason":      classEnum,
 
+	"late_echoes.record_name": classID,
+	"late_echoes.echo":        classSealed, // SealLocal of the action's identity and outcome
+
 	"link_codes.nonce":          classLinkSecret,
 	"link_codes.used_by_device": classID,
 

@@ -148,6 +148,10 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
 - `00018_latency_steps` (live link R7, #1992) — `latency_samples` rebuilt in one transaction: `step` gains
   `event_read` and `nudge_saved`, and a `kind` column (`TEXT NOT NULL DEFAULT ''`, the action's kind name such as
   `board_target_create`; '' for `event_read` and for older rows) — still no id and no content.
+- `00019_late_echoes` (#2573) — `late_echoes(id, record_name, echo)`: a held phone line's later echo, owed in the
+  transaction that removes its `held_session_lines` row and removed once the processor decided it (or refused it for
+  good, `ErrNotDecided`); a failed write or a stop in between is written on the next start or `DeliverHeld` pass.
+  `echo` is a `SealLocal` blob of the action's identity and outcome.
 
 New columns hold ids, counters, timestamps and error classes only; envelopes stay sealed. The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift

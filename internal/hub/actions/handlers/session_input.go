@@ -435,6 +435,8 @@ func (h *Handlers) lineFailure(reason string, device secure.ID) actions.Outcome 
 // tried once more. A line held again keeps its row (its new reason stored and
 // echoed when it changed); a line that ends is removed and echoed late.
 func (h *Handlers) deliverHeldLines(ctx context.Context) {
+	// The late echoes a failed write left owed.
+	h.kickEchoes()
 	rows, err := h.heldLines()
 	if err != nil {
 		log.Printf("hub handlers: held lines not read for a retry")

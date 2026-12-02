@@ -159,17 +159,37 @@ func (p *linePort) setResult(r DeliverResult) {
 	p.result = r
 }
 
+type pendingEcho struct {
+	r actions.Request
+	o actions.Outcome
+}
+
 // lineEchoes is the late echoes written.
 type lineEchoes struct {
 	mu    sync.Mutex
 	items []pendingEcho
+	// failing is how many of the next writes fail (a busy sidecar, a hub
+	// stopping before the write) without writing anything.
+	failing int
 }
+
+var errEchoNotWritten = errors.New("test: the late echo was not written")
 
 func (l *lineEchoes) add(_ context.Context, r actions.Request, o actions.Outcome) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failing > 0 {
+		l.failing--
+		return errEchoNotWritten
+	}
 	l.items = append(l.items, pendingEcho{r: r, o: o})
 	return nil
+}
+
+func (l *lineEchoes) failNext(n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failing = n
 }
 
 func (l *lineEchoes) of(r actions.Request) []actions.Outcome {
@@ -1166,6 +1186,9 @@ type relayWorld struct {
 	proc  *actions.Processor
 	phone *hubtest.Phone
 	h     *Handlers
+	// afterLateEcho (nil = none) sees each late echo's result and returns
+	// the handlers' one.
+	afterLateEcho func(error) error
 }
 
 const testHubRelayID = "hubrelayhandlers"
@@ -1186,7 +1209,11 @@ func newRelayWorld(t *testing.T) *relayWorld {
 	rw.h = Register(disp, Deps{
 		DB: le.db, Store: le.store, Sessions: le.lp, Clock: le.clock.Now, Sealer: rw.keys,
 		LateEcho: func(ctx context.Context, r actions.Request, o actions.Outcome) error {
-			return rw.proc.LateEcho(ctx, r, o)
+			err := rw.proc.LateEcho(ctx, r, o)
+			if rw.afterLateEcho != nil {
+				return rw.afterLateEcho(err)
+			}
+			return err
 		},
 	})
 	sealer := secure.NewSealer(rw.keys)
