@@ -210,3 +210,24 @@ func TestChatDelete_LockRemovalFailureLogsNoPath(t *testing.T) {
 	assert.NotContains(t, out, filepath.Dir(file), "no workspace path")
 	assert.NotContains(t, out, "chat_turns")
 }
+
+// TestNewestEmbeddedReplyID_OrdersLikeTheChat: the newest reply is the last
+// in the chat's own order (created_at, then id) — the order the Mac reads
+// its rows in — even when ids and timestamps disagree.
+func TestNewestEmbeddedReplyID_OrdersLikeTheChat(t *testing.T) {
+	d, _, _ := newStore(t)
+	conv := newEmbeddedConversation(t, d)
+	var later, earlier int64
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'assistant', 'later', 'complete', 20, 'a') RETURNING id`, conv).Scan(&later))
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'assistant', 'earlier', 'complete', 10, 'b') RETURNING id`, conv).Scan(&earlier))
+	require.Greater(t, earlier, later, "the ids disagree with the times")
+	got, err := NewestEmbeddedReplyID(context.Background(), d, conv)
+	require.NoError(t, err)
+	assert.Equal(t, later, got)
+	empty := newEmbeddedConversation(t, d)
+	got, err = NewestEmbeddedReplyID(context.Background(), d, empty)
+	require.NoError(t, err)
+	assert.Zero(t, got)
+}

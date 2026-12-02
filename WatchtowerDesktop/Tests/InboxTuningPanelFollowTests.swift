@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import SwiftUI
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -157,6 +158,90 @@ extension InboxTuningPanelTests {
         XCTAssertFalse(chat.foreignTurn, "B's held lock is its own starting turn, not A's holder")
         lockA.release()
         lockB.release()
+        ai.releasePersistStart()
+        await chat.engine.finished()
+    }
+}
+
+/// Task 20b review round 3: the reply this engine offers to Retry is not its
+/// own turn, and a switch back keeps the destination's holder.
+extension InboxTuningPanelTests {
+    /// A stale queued Retry dropped while the phone's child still holds the
+    /// lock: the phone's reply, offered for Retry, is not this Mac's own, so
+    /// the lock reads as the phone's and no Retry shows until it frees.
+    func testStaleDropKeepsThePhonesHeldLockForeign() async throws {
+        let ai = ScriptedAIService()
+        let gate = EmbeddedStreamGate(limit: 1)
+        let chat = try await chat(ai, gate: gate)
+        XCTAssertTrue(chat.engine.send("From the Mac"))
+        await chat.engine.finished()
+        await ai.untilCalls(1)
+        let reads = chat.readsDone
+        ai.emit(.failure(ChatSessionError(turnID: nil, code: .rateLimit, message: "slow down", retryable: true)))
+        ai.finish()
+        _ = await eventually { !chat.engine.isStreaming }
+        await chat.engine.finished()
+        _ = await eventually { chat.readsDone > reads }
+
+        let blocker = UUID()
+        XCTAssertTrue(gate.tryAcquire(blocker))
+        chat.engine.retry()
+        XCTAssertTrue(chat.engine.isQueued)
+        let conv = chat.conversationID
+        try otherProcess { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "From the phone",
+                                                   turnID: "hub-1")
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "",
+                                                           status: "error", turnID: "hub-1")
+            try db.execute(sql: "UPDATE chat_messages SET error_code = 'rate_limit', error_message = 'slow' WHERE id = ?",
+                           arguments: [reply])
+        }
+        let lock = try TestTurnLock(dbPath: dbPath, conversationID: conv)
+        let before = chat.readsDone
+        gate.release(blocker)
+        await chat.engine.finished()
+        for _ in 0..<500 where chat.readsDone == before { await Task.yield() }
+        XCTAssertGreaterThan(chat.readsDone, before, "the panel looked again")
+        XCTAssertTrue(chat.foreignTurn, "the phone's child holds the lock")
+        let last = try XCTUnwrap(chat.engine.messages.last)
+        XCTAssertFalse(EmbeddedChatFeed<EmptyView>.offersRetry(engine: chat.engine, messageID: last.id,
+                                                               lastAssistantID: last.id),
+                       "no Retry while the phone holds the lock")
+        chat.engine.retry()
+        await chat.engine.finished()
+        XCTAssertEqual(ai.calls.count, 1)
+
+        lock.release()
+        chat.followTurns()
+        XCTAssertFalse(chat.foreignTurn)
+        XCTAssertTrue(EmbeddedChatFeed<EmptyView>.offersRetry(engine: chat.engine, messageID: last.id,
+                                                              lastAssistantID: last.id),
+                      "the phone's retryable error once the lock frees")
+    }
+
+    /// A Mac send starting behind the phone's turn, the panel switched away
+    /// and back: the phone's turn still shows as running.
+    func testSwitchingBackKeepsThePhoneRunningBehindAStartingSend() async throws {
+        let vm = inbox()
+        let ai = ScriptedAIService()
+        let chat = try await chat(ai, feed: vm)
+        let convX = chat.conversationID
+        let lock = try TestTurnLock(dbPath: dbPath, conversationID: convX)
+        try phoneTurn(convX, ask: "From the phone", reply: "Half")
+        chat.followTurns()
+        XCTAssertTrue(chat.foreignTurn)
+        ai.holdPersistStart()
+        XCTAssertTrue(chat.engine.send("From the Mac"))
+        XCTAssertTrue(chat.engine.isStarting)
+
+        await chat.startNew()
+        XCTAssertFalse(chat.foreignTurn, "the new chat's lock is free")
+        await chat.refreshCards()
+        chat.switchTo(convX)
+        XCTAssertEqual(chat.conversationID, convX)
+        XCTAssertTrue(chat.engine.isStarting)
+        XCTAssertTrue(chat.foreignTurn, "the phone's turn still holds X's lock")
+        lock.release()
         ai.releasePersistStart()
         await chat.engine.finished()
     }

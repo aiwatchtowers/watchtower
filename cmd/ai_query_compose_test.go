@@ -914,3 +914,56 @@ func TestQueryCompose_ExpectReplyNeedsCompose(t *testing.T) {
 	ev := refusedBeforeStart(t, e, evs)
 	assert.Contains(t, ev.Message, "--expect-reply needs --compose")
 }
+
+// TestQueryCompose_StaleCheckOnADeletedChatIsNotFound: a Retry whose chat
+// was deleted while it waited for the lock is not_found, not stale_retry:
+// the conversation's existence is checked under the lock before the reply.
+func TestQueryCompose_StaleCheckOnADeletedChatIsNotFound(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wt.db")
+	d, err := db.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	composeGlobals(t, conv, "t2", nil)
+	aiFlagExpectReply = 5
+	t.Cleanup(func() { aiFlagExpectReply = 0 })
+	composeWaitHook = func() {
+		_, err := d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { composeWaitHook = nil })
+	turn, err := beginCompose(dbPath, "Hi")
+	require.Nil(t, turn)
+	requireNotFound(t, err)
+}
+
+// TestQueryCompose_ExpectReplyLookupFailureIsStale: when the newest reply
+// cannot be read under the lock, the Retry is refused as stale_retry and
+// nothing is written.
+func TestQueryCompose_ExpectReplyLookupFailureIsStale(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wt.db")
+	d, err := db.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	e := &composeEnv{d: d}
+	conv := e.newChat(t, "inbox_tuning", "3")
+	composeGlobals(t, conv, "t2", nil)
+	aiFlagExpectReply = 5
+	t.Cleanup(func() { aiFlagExpectReply = 0 })
+	saved := newestReplyID
+	newestReplyID = func(context.Context, *db.DB, int64) (int64, error) { return 0, errors.New("disk I/O error") }
+	t.Cleanup(func() { newestReplyID = saved })
+	turn, err := beginCompose(dbPath, "Hi")
+	require.Nil(t, turn)
+	var refusal *composeRefusal
+	require.ErrorAs(t, err, &refusal, "%v", err)
+	assert.Equal(t, chat.CodeInternal, refusal.event.Code)
+	assert.Equal(t, chat.ReasonStaleRetry, refusal.event.Reason)
+	assert.Zero(t, rowCount(t, d, conv), "nothing written")
+	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(dir, conv))
+	require.NoError(t, err)
+	assert.False(t, held, "the lock is let go")
+}

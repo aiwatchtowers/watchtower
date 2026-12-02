@@ -1591,6 +1591,9 @@ extension EmbeddedChatEngineTests {
         await engine.started()
         XCTAssertEqual(ai.calls.count, 2, "the target chat's Retry runs")
         XCTAssertNil(ai.calls.last?.persist?.expectReply, "no --expect-reply outside a composing surface")
+        ai.emit(.text("answer"), call: 1)
+        ai.finish(call: 1)
+        expectTrue(await waitIdle(engine))
     }
 
     /// A composed Retry names the reply it reruns; the CLI checks it under

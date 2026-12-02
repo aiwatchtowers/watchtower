@@ -152,10 +152,14 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private var running: RunningTurn?
     @ObservationIgnored private var pending: TurnRequest?
     @ObservationIgnored private var lastRequest: TurnRequest?
-    /// The reply row of the latest turn this engine started (or whose Retry
-    /// it offers): `refresh()` tells a newer turn another process ran from
-    /// it, and the Tune panel tells its own held lock from a foreign one.
-    @ObservationIgnored package private(set) var lastReplyID: Int64?
+    /// The reply row of the latest turn this engine started itself: the Tune
+    /// panel tells its own held lock (its child exiting after a Stop) from
+    /// another process's. Never a reply this engine only offers to Retry.
+    @ObservationIgnored package private(set) var ownReplyID: Int64?
+    /// The reply the current Retry reruns (this engine's own failed turn,
+    /// or a stored reply it offers): a newer reply drops that Retry, and a
+    /// composed Retry names it to the CLI (`--expect-reply`).
+    @ObservationIgnored private var retryReplyID: Int64?
     /// What the latest failed turn had already applied; a Retry hands it to
     /// the surface. Lives here, not on a surface controller, because the
     /// engine (and its Retry) outlives the screen that made it.
@@ -337,7 +341,7 @@ package final class EmbeddedChatEngine {
         let request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
                                   alreadyApplied: appliedBeforeFailure,
-                                  retriesReplyID: spec.compose == nil ? nil : lastReplyID)
+                                  retriesReplyID: spec.compose == nil ? nil : retryReplyID)
         guard !request.promptText.isEmpty else { return }
         start(request)
     }
@@ -362,7 +366,7 @@ package final class EmbeddedChatEngine {
         let owner = messages.dropLast().last { $0.message.isUser }?.message
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner?.text ?? hiddenPrompt, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
-        lastReplyID = last.id
+        retryReplyID = last.id
         canRetry = true
     }
 
@@ -415,7 +419,7 @@ package final class EmbeddedChatEngine {
     package func retryFromNewestReply() {
         guard spec.compose != nil, !isBusy,
               let newest = messages.last(where: { $0.message.isAssistant })?.message else { return }
-        if newest.id != lastReplyID, lastRequest != nil || canRetry {
+        if newest.id != retryReplyID, lastRequest != nil || canRetry {
             lastRequest = nil
             canRetry = false
             appliedBeforeFailure = []
@@ -425,7 +429,7 @@ package final class EmbeddedChatEngine {
               let owner = messages.last(where: { $0.message.isUser && $0.id < newest.id })?.message else { return }
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner.text, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
-        lastReplyID = newest.id
+        retryReplyID = newest.id
         canRetry = true
     }
 
@@ -632,7 +636,8 @@ package final class EmbeddedChatEngine {
         }
         canRetry = false
         lastRequest = request
-        lastReplyID = ids.assistantID
+        ownReplyID = ids.assistantID
+        retryReplyID = ids.assistantID
         // Still applied if this turn fails before its postTurn runs.
         appliedBeforeFailure = request.alreadyApplied
         let now = clock()

@@ -317,8 +317,6 @@ final class InboxTuningChat {
     // MARK: - Private
 
     private func show(_ conversation: InboxTuningChatSurface.Conversation) {
-        // Another conversation's holder is not this one's.
-        foreignTurn = false
         center.markHidden(engine.spec.key)
         conversationID = conversation.id
         contextID = conversation.contextID
@@ -328,6 +326,9 @@ final class InboxTuningChat {
         // The held-back failures counted for the conversation shown before.
         deferredFailures = nil
         engine = center.engine(for: currentSpec())
+        // The holder this conversation's engine saw last, never the one
+        // seen in the conversation shown before (a starting send keeps it).
+        foreignTurn = engine.turnHeldElsewhere
         center.markShown(engine.spec.key)
         attach(engine)
         followTurns()
@@ -382,11 +383,12 @@ final class InboxTuningChat {
     /// that follows, and the remember marks its turns recorded.
     ///
     /// Whose turn: while this engine's own turn streams, the lock is its
-    /// child's. While its send waits for a slot or for its child's start,
-    /// the holder seen before is kept (the phone's turn still runs). Else a
-    /// held lock is this Mac's own only while the newest reply is this
-    /// engine's (its child may still hold the flock as it exits after a
-    /// Stop); any other holder is another process's turn.
+    /// child's. While its send is starting (its child may be taking the
+    /// lock), the holder seen before is kept. Otherwise — idle, or queued
+    /// for a slot with no child yet — a held lock is this Mac's own only
+    /// while the newest reply is the latest turn this engine ran itself
+    /// (`ownReplyID`; its child may still hold the flock as it exits after a
+    /// Stop), and any other holder is another process's turn.
     func followTurns() {
         guard !closed else { return }
         let held = lockHeld(conversationID)
@@ -399,7 +401,7 @@ final class InboxTuningChat {
         } else if !engine.isStarting {
             // Idle, or queued for a slot (no child yet): a held lock with a
             // newest reply that is not this engine's is another process's.
-            foreignTurn = newest == nil || newest != engine.lastReplyID
+            foreignTurn = newest == nil || newest != engine.ownReplyID
         }
         // (Starting with the lock held: it may be this send's own child or
         // the turn seen before, so what was seen is kept.)
