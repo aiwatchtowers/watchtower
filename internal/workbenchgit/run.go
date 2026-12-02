@@ -112,7 +112,13 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 	} else {
 		argv := gitbin.OwnerArgs(args...)
 		if !ownerWrite(args) {
-			read, readErr := gitbin.ReadArgsIn(ctx, name, dir, args...)
+			guard := gitbin.ReadArgsIn
+			if isSpareWork(ctx) && spareContentWrite(args) {
+				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
+					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
+				}
+			}
+			read, readErr := guard(ctx, name, dir, args...)
 			if readErr != nil {
 				return nil, -1, &runError{args: args, err: readErr}
 			}
@@ -131,6 +137,32 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 	default:
 		return nil, -1, err
 	}
+}
+
+// spareWorkKey marks a context of the spare's prep, claim or repair (#2544):
+// writes nobody watches, whose checkouts run no filter driver of the
+// repository's (gitbin.BackgroundWriteArgsIn).
+type spareWorkKey struct{}
+
+func withSpareWork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, spareWorkKey{}, true)
+}
+
+func isSpareWork(ctx context.Context) bool {
+	v, _ := ctx.Value(spareWorkKey{}).(bool)
+	return v
+}
+
+// spareContentWrite: args write or check a work tree's files —
+// `checkout`, `worktree add`, `worktree remove`.
+func spareContentWrite(args []string) bool {
+	switch {
+	case len(args) > 0 && args[0] == "checkout":
+		return true
+	case len(args) > 1 && args[0] == "worktree":
+		return args[1] == "add" || args[1] == "remove"
+	}
+	return false
 }
 
 // ownerWrite: the call is part of a branch switch or create the owner

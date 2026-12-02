@@ -60,73 +60,114 @@ type WorktreeResult struct {
 // .worktreeinclude paths into it. A failure after the worktree exists is a
 // Warning: the worktree is returned and usable (spec §5).
 func CreateWorktree(ctx context.Context, o Options, req WorktreeRequest) (res WorktreeResult) {
-	res = WorktreeResult{Included: []string{}, IncludeWarnings: []string{}}
-	if !slugPattern.MatchString(req.Slug) || len(req.Slug) > maxSlug {
-		res.Refused, res.RefusedDetail = RefusedInvalidName, "a slug is lowercase letters, digits and dashes, at most 40"
+	if !validSlug(req.Slug) {
+		return refuseSlug()
+	}
+	res, r, p, prefix, ok := openForWorktree(ctx, o)
+	if !ok {
 		return res
 	}
-	st, r := readStatus(ctx, o)
-	switch {
-	case !st.GitAvailable:
-		res.Refused = RefusedGitUnavailable
-		return res
-	case r == nil:
-		res.Refused = RefusedNotGit
-		return res
-	case !st.StatusOK:
-		res.Refused, res.Error = RefusedGitFailed, st.StatusError
-		return res
-	case st.Unborn:
-		res.Refused = RefusedUnborn
-		return res
-	}
-	p := paths{topLevel: st.TopLevel, gitDir: st.GitDir, commonDir: st.CommonDir}
-	base, err := r.git(ctx, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
-		res.Refused, res.Error = RefusedGitFailed, gitError(err)
-		return res
-	}
-	prefix, err := r.git(ctx, "rev-parse", "--show-prefix")
-	if err != nil {
-		res.Refused, res.Error = RefusedGitFailed, gitError(err)
-		return res
-	}
-	res.Base, res.BaseBranch, res.BaseDirty = strings.TrimSpace(string(base)), st.Branch, st.Dirty
 	slug, err := r.freeSlug(ctx, p.topLevel, req.Slug, req.Taken)
 	if err != nil {
 		res.Refused, res.Error = RefusedGitFailed, gitError(err)
 		return res
 	}
+	r.placeWorktree(ctx, p, &res, prefix, slug)
+	return res
+}
+
+// validSlug: lowercase letters, digits and dashes, at most maxSlug, and not
+// a spare's name — "spare" itself is refused too, since a taken wt/spare
+// would be suffixed into one (spare-2).
+func validSlug(slug string) bool {
+	return slugPattern.MatchString(slug) && len(slug) <= maxSlug &&
+		slug != spareSlugRoot && !strings.HasPrefix(slug, spareSlugRoot+"-")
+}
+
+func refuseSlug() WorktreeResult {
+	return WorktreeResult{
+		Included: []string{}, IncludeWarnings: []string{},
+		Refused: RefusedInvalidName, RefusedDetail: "a slug is lowercase letters, digits and dashes, at most 40, and not spare-…",
+	}
+}
+
+// openForWorktree reads the folder's repository for a new worktree: the
+// result carries Base (the folder's HEAD), BaseBranch and BaseDirty, and
+// prefix is the folder's path inside the repository. ok false = res is the
+// refusal.
+func openForWorktree(ctx context.Context, o Options) (res WorktreeResult, r *repo, p paths, prefix string, ok bool) {
+	res = WorktreeResult{Included: []string{}, IncludeWarnings: []string{}}
+	st, r := readStatus(ctx, o)
+	switch {
+	case !st.GitAvailable:
+		res.Refused = RefusedGitUnavailable
+		return res, nil, p, "", false
+	case r == nil:
+		res.Refused = RefusedNotGit
+		return res, nil, p, "", false
+	case !st.StatusOK:
+		res.Refused, res.Error = RefusedGitFailed, st.StatusError
+		return res, nil, p, "", false
+	case st.Unborn:
+		res.Refused = RefusedUnborn
+		return res, nil, p, "", false
+	}
+	p = paths{topLevel: st.TopLevel, gitDir: st.GitDir, commonDir: st.CommonDir}
+	base, err := r.git(ctx, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		res.Refused, res.Error = RefusedGitFailed, gitError(err)
+		return res, nil, p, "", false
+	}
+	pre, err := r.git(ctx, "rev-parse", "--show-prefix")
+	if err != nil {
+		res.Refused, res.Error = RefusedGitFailed, gitError(err)
+		return res, nil, p, "", false
+	}
+	res.Base, res.BaseBranch, res.BaseDirty = strings.TrimSpace(string(base)), st.Branch, st.Dirty
+	return res, r, p, strings.TrimSuffix(strings.TrimSpace(string(pre)), "/"), true
+}
+
+// placeWorktree is `worktree add -b wt/<slug>` at <top>/.claude/worktrees/<slug>
+// from res.Base, then the cwd and the include copies (finishWorktree).
+func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix, slug string) {
 	res.Branch = worktreeBranchRoot + slug
 	res.Path = filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), slug)
-	if err := ensureExcludeLine(p.commonDir, worktreeExcludeLine); err != nil {
+	if err := ensureExcludeLine(p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
 		res.Warning = clip("adding the exclude line: " + err.Error())
+	}
+	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+		res.Warning = joinWarning(res.Warning, "adding the exclude line: "+err.Error())
 	}
 	unlock, err := LockWorktrees(ctx, p.commonDir)
 	if err != nil {
 		res.Error = gitError(err)
-		return res
+		return
 	}
 	_, err = r.git(ctx, "worktree", "add", "-b", res.Branch, res.Path, res.Base)
 	unlock()
 	if err != nil {
 		res.Error = gitError(err)
-		return res
+		return
 	}
+	r.finishWorktree(ctx, p, res, prefix, false)
+}
+
+// finishWorktree marks res created, sets its cwd (made empty for a subfolder
+// workbench whose folder holds no committed file) and copies the
+// .worktreeinclude paths into it (replace: see includeInto).
+func (r *repo) finishWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix string, replace bool) {
 	res.Created = true
-	rel := strings.TrimSuffix(strings.TrimSpace(string(prefix)), "/")
-	res.Cwd = filepath.Join(res.Path, filepath.FromSlash(rel))
+	res.Cwd = filepath.Join(res.Path, filepath.FromSlash(prefix))
 	if _, err := os.Lstat(res.Cwd); errors.Is(err, fs.ErrNotExist) {
 		// A subfolder workbench whose folder holds no committed file: the
 		// session still needs its cwd.
 		if mkErr := os.MkdirAll(res.Cwd, 0o755); mkErr != nil {
-			res.Warning = joinWarning(res.Warning, "creating the workbench folder "+rel+": "+mkErr.Error())
+			res.Warning = joinWarning(res.Warning, "creating the workbench folder "+prefix+": "+mkErr.Error())
 		} else {
-			res.Warning = joinWarning(res.Warning, "the workbench folder "+rel+" is not in the commit; created it empty")
+			res.Warning = joinWarning(res.Warning, "the workbench folder "+prefix+" is not in the commit; created it empty")
 		}
 	}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path)
-	return res
+	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, res.Path, replace)
 }
 
 // joinWarning appends next to an earlier warning.
@@ -169,9 +210,10 @@ func (r *repo) freeSlug(ctx context.Context, top, slug string, taken []string) (
 	return "", fmt.Errorf("no free name for %s", slug)
 }
 
-// ensureExcludeLine appends line to <commonDir>/info/exclude unless a line
-// equal to it is already there; the owner's lines are never rewritten.
-func ensureExcludeLine(commonDir, line string) error {
+// ensureExcludeLine appends line, under a "# watchtower: <comment>" line,
+// to <commonDir>/info/exclude unless a line equal to it is already there;
+// the owner's lines are never rewritten.
+func ensureExcludeLine(commonDir, comment, line string) error {
 	file := filepath.Join(commonDir, "info", "exclude")
 	raw, err := os.ReadFile(file)
 	if err != nil && !os.IsNotExist(err) {
@@ -193,7 +235,7 @@ func ensureExcludeLine(commonDir, line string) error {
 	if len(raw) > 0 && !strings.HasSuffix(string(raw), "\n") {
 		prefix = "\n"
 	}
-	_, werr := f.WriteString(prefix + "# watchtower: session worktrees\n" + line + "\n")
+	_, werr := f.WriteString(prefix + "# watchtower: " + comment + "\n" + line + "\n")
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
@@ -256,7 +298,7 @@ func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res Wo
 	}
 	res.Created = true
 	p := paths{topLevel: st.TopLevel, gitDir: st.GitDir, commonDir: st.CommonDir}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, path)
+	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, path, false)
 	return res
 }
 
@@ -270,6 +312,9 @@ const (
 	OriginPlaced Origin = "placed"
 	// OriginManual is anything else.
 	OriginManual Origin = "manual"
+	// OriginSpare is a workbench's spare worktree (spare-<id>), made ahead
+	// of the session that will claim it.
+	OriginSpare Origin = "spare"
 	// OriginSession is never returned by WorktreeOrigin: the cleanup sweep
 	// sets it on a worktree whose recording session it knows.
 	OriginSession Origin = "session"
@@ -287,6 +332,9 @@ func WorktreeOrigin(topLevel, root, branch string) Origin {
 	}
 	if subagentNamePattern.MatchString(filepath.Base(root)) {
 		return OriginSubagent
+	}
+	if spareNamePattern.MatchString(filepath.Base(root)) {
+		return OriginSpare
 	}
 	if strings.HasPrefix(branch, worktreeBranchRoot) {
 		return OriginPlaced

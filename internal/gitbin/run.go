@@ -177,9 +177,18 @@ func overridesFor(fields []string) ([]string, error) {
 // config.worktree, the one `worktree remove`'s check of it uses), found
 // from gitDir's own records (pinnedAdminDir) — never through the target's
 // checkout, whose mount may have been swapped since the caller looked at
-// it. An error refuses the write rather than run it unprotected.
+// it. An error refuses the write rather than run it unprotected. A write
+// that checks files out into a work tree (`checkout`, `worktree add` — a
+// workbench's spare worktree, #2544) blanks every filter driver dir sees.
 func BackgroundWriteArgsIn(ctx context.Context, bin, dir, gitDir string, args ...string) ([]string, error) {
 	argv := slices.Clone(readConfig)
+	if len(args) > 0 && args[0] == "checkout" || len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
+		overrides, err := filterOverrides(ctx, bin, dir, gitDir)
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, overrides...)
+	}
 	if len(args) > 2 && args[0] == "worktree" && args[1] == "remove" {
 		seen := map[string]bool{}
 		target := args[len(args)-1]
