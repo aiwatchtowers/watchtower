@@ -411,12 +411,16 @@ func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
 	}
 	var spareNotes []string
 	if wasHome {
-		if from, ok := locateRetiresFrom(ctx, oldHome.FolderPath, f.FolderPath); ok {
+		if from, ok, note := locateRetiresFrom(ctx, oldHome.FolderPath, f.FolderPath); ok {
 			oldHome.FolderPath = from
 			spareNotes = retireOldHomeSpare(ctx, cmd.ErrOrStderr(), cfg.DBPath(), database, oldHome, lockNote)
-		} else if lockNote != "" {
-			spareNotes = []string{lockNote}
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", lockNote)
+		} else {
+			for _, n := range []string{lockNote, note} {
+				if n != "" {
+					spareNotes = append(spareNotes, n)
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", n)
+				}
+			}
 		}
 	}
 	releasePlacement()
@@ -433,19 +437,27 @@ func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
 // oldHome, a home folder gone from disk that a locate moved to newHome: its
 // nearest existing folder, only when that folder's checkout is the one
 // that held oldHome (workbenchgit.HeldMissingFolder: oldHome below its top
-// and a file of it tracked there — not an unrelated enclosing repository)
-// and newHome is not in that same checkout (whose spare the new home keeps:
-// one spare path). false: nothing to retire there.
-func locateRetiresFrom(ctx context.Context, oldHome, newHome string) (string, bool) {
-	from := nearestExisting(oldHome)
+// and a file below it tracked there — not an unrelated enclosing
+// repository) and newHome is not in that same checkout (whose spare the
+// new home keeps: one spare path). ok false: nothing is retired; note says
+// why when a probe failed (never taken as leave to retire).
+func locateRetiresFrom(ctx context.Context, oldHome, newHome string) (from string, ok bool, note string) {
+	from = nearestExisting(oldHome)
 	top, held, err := workbenchgit.HeldMissingFolder(ctx, from, oldHome)
-	if err != nil || !held {
-		return "", false
+	if err != nil {
+		return "", false, fmt.Sprintf("The old home's spare worktree was not retired: could not tell whether %s held it (%v).", from, err)
 	}
-	if sameTop(ctx, workbenchgit.Options{Folder: top}, newHome) {
-		return "", false
+	if !held {
+		return "", false, ""
 	}
-	return from, true
+	newTop, inside, err := workbenchgit.CheckoutTop(ctx, newHome)
+	switch {
+	case err != nil:
+		return "", false, fmt.Sprintf("The old home's spare worktree was not retired: could not tell whether %s is in the same checkout (%v).", newHome, err)
+	case inside && newTop == top:
+		return "", false, ""
+	}
+	return from, true, ""
 }
 
 // nearestExisting is path, or its nearest ancestor that is a folder.

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const includeFile = ".worktreeinclude"
@@ -132,6 +133,16 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 	}()
 	var budget int64
 	head := &headPaths{r: r, dest: dest}
+	if replace {
+		// The paths a claim may replace: the ones already in the worktree,
+		// asked of HEAD together (headPaths).
+		for _, rel := range list {
+			clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
+			if _, err := root.Lstat(clean); err == nil {
+				head.candidates = append(head.candidates, filepath.ToSlash(clean))
+			}
+		}
+	}
 	for _, rel := range list {
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		src := filepath.Join(p.topLevel, clean)
@@ -184,29 +195,36 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 }
 
 // headPaths answers "does HEAD of the worktree at dest track rel or a
-// path below it" for one includeInto call. It reads core.ignoreCase and
-// HEAD's paths at most once, on the first question (one config call, one
-// ls-tree), and answers every later one from memory. In a repository that
-// ignores case (a case-insensitive volume) a tracked path differing from
-// rel only in case counts too: on disk it is the same file (ls-tree takes
-// no icase pathspec, so the comparison is made here).
+// path below it" for one includeInto call, for the candidates it was made
+// with (the include paths that exist in the worktree). On the first
+// question it reads core.ignoreCase once, then HEAD once: in a repository
+// that matches case, one `ls-tree -r -t` of the candidates as literal
+// pathspecs (a candidate folder with a tracked child is listed as a tree;
+// ignored include paths seldom hold tracked files, so it stays small); in one
+// that ignores case (a case-insensitive volume), where a path differing
+// only in case is the same file on disk and ls-tree takes no icase
+// pathspec, all of HEAD's paths, compared by their simple-fold keys
+// (foldKey, as strings.EqualFold matches). Later questions are answered
+// from memory.
 type headPaths struct {
-	r      *repo
-	dest   string
-	loaded bool
-	fold   bool
-	set    map[string]bool // every tracked path and every folder above one
-	err    error
+	r          *repo
+	dest       string
+	candidates []string // slash-separated
+	loaded     bool
+	fold       bool
+	set        map[string]bool
+	err        error
 }
 
 func (h *headPaths) key(rel string) string {
 	if h.fold {
-		return strings.ToLower(rel)
+		return foldKey(rel)
 	}
 	return rel
 }
 
-// tracks: HEAD tracks rel (a path of the worktree) or a path below it.
+// tracks: HEAD tracks rel (a path of the worktree, one of the candidates)
+// or a path below it.
 func (h *headPaths) tracks(ctx context.Context, rel string) (bool, error) {
 	if !h.loaded {
 		h.loaded = true
@@ -228,13 +246,28 @@ func (h *headPaths) load(ctx context.Context) error {
 	default:
 		h.fold = strings.TrimSpace(string(fold)) == "true"
 	}
+	h.set = map[string]bool{}
+	if !h.fold {
+		if len(h.candidates) == 0 {
+			return nil
+		}
+		out, err := in.git(ctx, append([]string{"--literal-pathspecs", "ls-tree", "-r", "-t", "-z", "--name-only", "HEAD", "--"}, h.candidates...)...)
+		if err != nil {
+			return err
+		}
+		for name := range bytes.SplitSeq(out, []byte{0}) {
+			if len(name) > 0 {
+				h.set[string(name)] = true
+			}
+		}
+		return nil
+	}
 	all, err := in.git(ctx, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")
 	if err != nil {
 		return err
 	}
-	h.set = map[string]bool{}
 	for name := range bytes.SplitSeq(all, []byte{0}) {
-		for p := h.key(string(name)); p != "" && !h.set[p]; {
+		for p := foldKey(string(name)); p != "" && !h.set[p]; {
 			h.set[p] = true
 			i := strings.LastIndexByte(p, '/')
 			if i < 0 {
@@ -244,6 +277,19 @@ func (h *headPaths) load(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// foldKey maps every rune of s to the smallest rune of its simple case-fold
+// orbit (unicode.SimpleFold), so two strings strings.EqualFold matches have
+// one key (Σ, σ and ς alike).
+func foldKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, s)
 }
 
 // includePaths is what the include copies from the work tree at top: the

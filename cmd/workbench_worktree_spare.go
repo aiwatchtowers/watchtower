@@ -184,6 +184,9 @@ var (
 	// errSpareStatusFailed: the home folder is in a repository whose status
 	// git could not read.
 	errSpareStatusFailed = errors.New("the home folder's git status could not be read")
+	// errSpareRetireFailed: retiring the spare of a home the round began
+	// with, no longer home, failed (not: left on purpose).
+	errSpareRetireFailed = errors.New("retiring the old home's spare failed")
 )
 
 func prepareSpare(ctx context.Context, cfg *config.Config, id int64) (outcome, handOff error) {
@@ -338,15 +341,20 @@ func retireLeftHome(ctx context.Context, cfg *config.Config, database *db.DB, id
 	if err != nil {
 		return fmt.Errorf("retiring the old home's spare: reading the held branches: %w", err)
 	}
-	// What stayed (a spare with changes, a held branch) is RetireSpare's
-	// ordinary outcome, as a folder remove's notes are, not the round's
-	// failure: it is not logged as one.
+	// What stayed on purpose (a spare with changes, a held branch) is
+	// RetireSpare's ordinary outcome, as a folder remove's notes are, not a
+	// failure: it is not reported. A removal that failed, or an outcome
+	// that could not be verified, is (errSpareRetireFailed).
+	var out workbenchgit.SpareRemoval
 	err = underPlacementLock(ctx, cfg.DBPath(), id, func() error {
-		workbenchgit.RetireSpare(ctx, o, id, held, workbenchgit.SpareRetireOptions{OwnedBranchOnly: true})
+		out = workbenchgit.RetireSpare(ctx, o, id, held, workbenchgit.SpareRetireOptions{OwnedBranchOnly: true})
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("retiring the old home's spare: %w", err)
+		return fmt.Errorf("%w: %w", errSpareRetireFailed, err)
+	}
+	if out.Err != nil {
+		return fmt.Errorf("%w: %w", errSpareRetireFailed, out.Err)
 	}
 	return nil
 }
@@ -660,7 +668,7 @@ func spareInstall(ctx context.Context, cfg *config.Config, database *db.DB, id i
 	// The spare must still be its own checkout right before the installer
 	// writes into it (Populate checked it last before handing it over): a
 	// folder put in its place gets nothing. Left unmarked for the repair.
-	if err := workbenchgit.CheckSpareCheckout(ctx, workbenchgit.Options{Folder: home, Run: spareGitRun}, id); err != nil {
+	if err := workbenchgit.CheckSpareCheckout(ctx, workbenchgit.Options{Folder: home, Run: spareGitRun}, id, folder); err != nil {
 		return nil, nil, fmt.Errorf("not installed: %w", err)
 	}
 	// The registration and codex's hook trust go in here, off the click
@@ -739,6 +747,8 @@ func spareFailureClass(err error) string {
 		return "the repository's worktrees stayed busy"
 	case errors.Is(err, errSpareStatusFailed):
 		return "the home folder's git status could not be read"
+	case errors.Is(err, errSpareRetireFailed):
+		return "retiring the old home's spare failed"
 	case errors.Is(err, workbenchgit.ErrSpareForeign):
 		return "another worktree is at the spare's path"
 	case errors.Is(err, context.DeadlineExceeded):

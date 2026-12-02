@@ -125,32 +125,40 @@ func TestSpareBuildRunsNoFullStatus(t *testing.T) {
 }
 
 // On a case-insensitive repository (core.ignoreCase) a path that differs
-// only in case from a tracked one is tracked; with case-sensitive matching
-// it is not.
+// only in case from a tracked one is tracked — by simple folding, as
+// strings.EqualFold matches, non-ASCII too (Σ σ ς); with case-sensitive
+// matching only the exact candidate, or a folder with a tracked child, is.
 func TestHeadPathsFoldCaseWhenTheRepositoryIgnoresIt(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Dir"), 0o755))
 	commit(t, dir, filepath.Join("Dir", "File.txt"), "x\n", "file")
+	commit(t, dir, "Σa.txt", "s\n", "sigma")
 	r, err := open(options(dir, &recorder{}))
 	require.NoError(t, err)
 	gitIn(t, dir, "config", "core.ignorecase", "true")
 	h := &headPaths{r: r, dest: dir}
 	for rel, want := range map[string]bool{
 		"Dir/File.txt": true, "dir/file.txt": true, "DIR": true, "dir/other.txt": false, "di": false, "README.md": true,
+		"σa.txt": true, "ςA.TXT": true, "sa.txt": false,
 	} {
 		got, err := h.tracks(ctx, filepath.FromSlash(rel))
 		require.NoError(t, err)
 		assert.Equal(t, want, got, rel)
 	}
+	assert.Equal(t, foldKey("Σ"), foldKey("ς"))
+	assert.Equal(t, foldKey("σ"), foldKey("ς"))
+
 	gitIn(t, dir, "config", "core.ignorecase", "false")
-	h = &headPaths{r: r, dest: dir}
-	got, err := h.tracks(ctx, filepath.FromSlash("dir/file.txt"))
-	require.NoError(t, err)
-	assert.False(t, got, "case-sensitive: another path")
-	got, err = h.tracks(ctx, filepath.FromSlash("Dir/File.txt"))
-	require.NoError(t, err)
-	assert.True(t, got)
+	cands := []string{"dir/file.txt", "Dir/File.txt", "Dir", "Dir/none", "a*", "σa.txt"}
+	h = &headPaths{r: r, dest: dir, candidates: cands}
+	for rel, want := range map[string]bool{
+		"dir/file.txt": false, "Dir/File.txt": true, "Dir": true, "Dir/none": false, "a*": false, "σa.txt": false,
+	} {
+		got, err := h.tracks(ctx, filepath.FromSlash(rel))
+		require.NoError(t, err)
+		assert.Equal(t, want, got, rel)
+	}
 }
 
 // A claim re-copying N include paths reads core.ignoreCase and HEAD's
@@ -166,24 +174,40 @@ func TestClaimReadsHeadPathsOnceForEveryInclude(t *testing.T) {
 	for _, n := range names {
 		writeFile(t, dir, n, "KEY=1\n")
 	}
-	f := newSpareFixture(t, dir, true)
-	rec := &recorder{}
-	f.rec = rec
-	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
-	require.True(t, ok)
-	require.True(t, res.Created, "%+v", res)
-	assert.ElementsMatch(t, names, res.Included, "%+v", res)
-	config, lsTree := 0, 0
-	for _, c := range rec.argv() {
-		if slices.Contains(c, "core.ignorecase") {
-			config++
-		}
-		if len(c) > 1 && c[0] == "ls-tree" && slices.Contains(c, "-r") {
-			lsTree++
-		}
+	for _, ignoreCase := range []string{"true", "false"} {
+		t.Run("core.ignorecase="+ignoreCase, func(t *testing.T) {
+			dir := dir
+			if ignoreCase == "false" {
+				dir = newRepo(t)
+				writeFile(t, dir, ".gitignore", strings.Join(names, "\n")+"\n")
+				writeFile(t, dir, ".worktreeinclude", strings.Join(names, "\n")+"\n")
+				gitIn(t, dir, "add", ".gitignore", ".worktreeinclude")
+				gitIn(t, dir, "commit", "-q", "-m", "include")
+				for _, n := range names {
+					writeFile(t, dir, n, "KEY=1\n")
+				}
+			}
+			gitIn(t, dir, "config", "core.ignorecase", ignoreCase)
+			f := newSpareFixture(t, dir, true)
+			rec := &recorder{}
+			f.rec = rec
+			res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+			require.True(t, ok)
+			require.True(t, res.Created, "%+v", res)
+			assert.ElementsMatch(t, names, res.Included, "%+v", res)
+			config, lsTree := 0, 0
+			for _, c := range rec.argv() {
+				if slices.Contains(c, "core.ignorecase") {
+					config++
+				}
+				if slices.Contains(c, "ls-tree") {
+					lsTree++
+				}
+			}
+			assert.LessOrEqual(t, config, 1)
+			assert.LessOrEqual(t, lsTree, 1)
+		})
 	}
-	assert.LessOrEqual(t, config, 1)
-	assert.LessOrEqual(t, lsTree, 1)
 }
 
 // A folder reached only through a symlinked component of the destination
@@ -202,27 +226,53 @@ func TestHoldsSeesAncestorsBehindASymlink(t *testing.T) {
 	assert.False(t, holds(filepath.Join(root, "a", "other"), dest))
 }
 
-// The prep's last check before its installer writes: the built spare is its
-// own checkout; one whose .git names another git dir is not.
+// The prep's last check before its installer writes: the built, unmarked
+// spare is its own checkout and the session folder a real folder in it; a
+// .git naming another git dir, a symlinked session folder, a folder outside
+// the spare, or a spare that is not the workbench's built one is refused.
 func TestCheckSpareCheckout(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
 	f := newSpareFixture(t, dir, false)
-	require.NoError(t, CheckSpareCheckout(ctx, f.options(), spareWB))
-	other := addWorktree(t, dir, "other", "main")
+	spare := sparePath(t, dir)
+	require.NoError(t, CheckSpareCheckout(ctx, f.options(), spareWB, spare))
+	require.NoError(t, os.MkdirAll(filepath.Join(spare, "app"), 0o755))
+	require.NoError(t, CheckSpareCheckout(ctx, f.options(), spareWB, filepath.Join(spare, "app")))
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(spare, "linked")))
+	require.Error(t, CheckSpareCheckout(ctx, f.options(), spareWB, filepath.Join(spare, "linked")))
+	require.Error(t, CheckSpareCheckout(ctx, f.options(), spareWB, outside))
+	require.NoError(t, os.Remove(filepath.Join(spare, "linked")))
+
+	admin := spareAdmin(t, dir)
+	require.NoError(t, writeSpareMarker(admin, spareWB, spareMarkerBuilding))
+	require.Error(t, CheckSpareCheckout(ctx, f.options(), spareWB, spare), "not built")
+	require.NoError(t, writeSpareMarker(admin, spareWB+1))
+	require.Error(t, CheckSpareCheckout(ctx, f.options(), spareWB, spare), "another workbench's")
+	require.NoError(t, writeSpareMarker(admin, spareWB))
+	gitIn(t, spare, "switch", "-q", "-c", "other")
+	require.Error(t, CheckSpareCheckout(ctx, f.options(), spareWB, spare), "switched")
+	gitIn(t, spare, "switch", "-q", "wt/spare-7")
+
+	other := addWorktree(t, dir, "other2", "main")
 	gitDir := gitIn(t, other, "rev-parse", "--absolute-git-dir")
-	require.NoError(t, os.WriteFile(filepath.Join(sparePath(t, dir), ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644))
-	require.ErrorContains(t, CheckSpareCheckout(ctx, f.options(), spareWB), "no longer the spare's checkout")
+	require.NoError(t, os.WriteFile(filepath.Join(spare, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644))
+	require.Error(t, CheckSpareCheckout(ctx, f.options(), spareWB, spare))
 }
 
-// Only the checkout that held a missing folder (a file of it tracked
-// there) is the one to retire its spare from: an enclosing repository
-// that merely contains the path, or a submodule path, is not.
+// Only the checkout that held a missing folder (a file strictly below it
+// tracked there) is the one to retire its spare from: an enclosing
+// repository that merely contains the path, a submodule or a blob at the
+// path itself, or a pathspec pattern is not; a symlinked parent of the
+// folder asked from is resolved as git resolves the top level.
 func TestHeldMissingFolder(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "app"), 0o755))
 	commit(t, dir, filepath.Join("app", "a.txt"), "a\n", "app")
+	commit(t, dir, "blob", "b\n", "blob")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "x1"), 0o755))
+	commit(t, dir, filepath.Join("x1", "f.txt"), "f\n", "x1")
 	head := gitIn(t, dir, "rev-parse", "HEAD")
 	gitIn(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
 	gitIn(t, dir, "commit", "-q", "-m", "submodule")
@@ -231,6 +281,8 @@ func TestHeldMissingFolder(t *testing.T) {
 		filepath.Join(dir, "app"):   true,
 		filepath.Join(dir, "inner"): false, // never tracked: another repository's place
 		filepath.Join(dir, "sub"):   false,
+		filepath.Join(dir, "blob"):  false,
+		filepath.Join(dir, "x?"):    false, // a literal name, no pattern
 	} {
 		top, held, err := HeldMissingFolder(ctx, dir, missing)
 		require.NoError(t, err)
@@ -240,4 +292,36 @@ func TestHeldMissingFolder(t *testing.T) {
 	_, held, err := HeldMissingFolder(ctx, dir, filepath.Dir(dir))
 	require.NoError(t, err)
 	assert.False(t, held, "above the top")
+
+	link := filepath.Join(t.TempDir(), "projects")
+	require.NoError(t, os.Symlink(dir, link))
+	top, held, err := HeldMissingFolder(ctx, link, filepath.Join(link, "app"))
+	require.NoError(t, err)
+	assert.Equal(t, dir, top)
+	assert.True(t, held, "asked through a symlinked parent")
+
+	plain := t.TempDir()
+	top, held, err = HeldMissingFolder(ctx, plain, filepath.Join(plain, "app"))
+	require.NoError(t, err)
+	assert.Empty(t, top)
+	assert.False(t, held, "no repository")
+}
+
+// A retirement that keeps something on purpose (work in the spare) is no
+// failure; a git removal that fails is (SpareRemoval.Err).
+func TestRetireSpareTellsKeptFromFailed(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	writeFile(t, sparePath(t, dir), "notes.txt", "mine\n")
+	got := RetireSpare(ctx, f.options(), spareWB, nil, SpareRetireOptions{})
+	assert.NotEmpty(t, got.Notes)
+	assert.NoError(t, got.Err, "kept for its work")
+
+	dir = newRepo(t)
+	f = newSpareFixture(t, dir, false)
+	f.rec.fail = "worktree remove"
+	got = RetireSpare(ctx, f.options(), spareWB, nil, SpareRetireOptions{})
+	assert.Error(t, got.Err)
+	assert.DirExists(t, sparePath(t, dir))
 }

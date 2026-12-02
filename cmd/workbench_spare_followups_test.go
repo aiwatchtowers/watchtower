@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -93,7 +95,7 @@ func TestFolderLocateOfTheHomeRetiresItsSpare(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, workbenchgit.LockSpareAt(ctx, o, pid, head))
 	require.NoError(t, os.RemoveAll(home))
-	moved := repoDir(t, "app-moved")
+	moved := plainDir(t, "app-moved") // a fake .git there would be a probe error: nothing retired
 
 	out, errOut, err := runFolder(t, "locate", "--workbench", f.id(), "--folder", home, "--to", moved, "--json")
 	require.NoError(t, err, errOut)
@@ -194,4 +196,69 @@ func TestFolderLocateWithinTheCheckoutKeepsTheSpare(t *testing.T) {
 	require.NoError(t, err, errOut)
 	require.True(t, decodeFolderResult(t, out).OK, out)
 	assert.DirExists(t, built.Path, "the same checkout's spare stays")
+}
+
+// A retirement at the round's end that fails (not: keeps something on
+// purpose) is the round's failure, logged once by class, with no path.
+func TestSpareRoundRetireFailureIsLogged(t *testing.T) {
+	f := newWorktreeFixture(t)
+	ctx := context.Background()
+	_, _, err := workbenchgit.RegisterSpare(ctx, workbenchgit.Options{Folder: f.folder}, f.id, nil)
+	require.NoError(t, err)
+	spare := filepath.Join(f.folder, ".claude", "worktrees", "spare-"+f.idArg)
+	other := t.TempDir()
+	dbPath := f.dbPath(t)
+	prev := spareGitRun
+	t.Cleanup(func() { spareGitRun = prev })
+	spareGitRun = func(ctx context.Context, dir string, stdin []byte, bin string, args ...string) ([]byte, int, error) {
+		if len(args) > 1 && args[0] == "worktree" && args[1] == "remove" {
+			return nil, 128, errors.New("simulated removal failure")
+		}
+		return workbenchcheck.ExecRunner(ctx, dir, stdin, bin, args...)
+	}
+	spareRoundStarted = func() {
+		spareRoundStarted = nil
+		_, database, err := openJiraCmdDB()
+		require.NoError(t, err)
+		defer database.Close()
+		_, err = database.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, other, f.id)
+		require.NoError(t, err)
+		removeWorkbenchSpare(ctx, dbPath, &db.Workbench{ID: f.id, FolderPath: f.folder}, nil, nil, true)
+	}
+	t.Cleanup(func() { spareRoundStarted = nil })
+
+	assert.Contains(t, runSpare(t, f.idArg), "retiring the old home's spare failed")
+	assert.DirExists(t, spare)
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	b, err := os.ReadFile(syncLogFilePath(cfg))
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(b), "(retiring the old home's spare failed)"), string(b))
+	assert.NotContains(t, string(b), spare, "no path in the log")
+}
+
+// A locate whose new home cannot be probed retires nothing and says why;
+// a probe error is never leave to retire.
+func TestLocateProbeErrorRetiresNothing(t *testing.T) {
+	repo := gitBranchRepo(t)
+	home := filepath.Join(repo, "app")
+	require.NoError(t, os.MkdirAll(home, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "a.txt"), []byte("a\n"), 0o644))
+	gitOut(t, repo, "add", "app")
+	gitOut(t, repo, "commit", "-q", "-m", "app")
+	require.NoError(t, os.RemoveAll(home))
+	locked := filepath.Join(t.TempDir(), "locked")
+	require.NoError(t, os.MkdirAll(filepath.Join(locked, "new"), 0o755))
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	from, ok, note := locateRetiresFrom(context.Background(), home, filepath.Join(locked, "new"))
+	assert.False(t, ok)
+	assert.Empty(t, from)
+	assert.Contains(t, note, "could not tell")
+
+	_, ok, note = locateRetiresFrom(context.Background(), home, t.TempDir())
+	assert.True(t, ok, "a plain new home in no repository: retired")
+	assert.Empty(t, note)
 }
