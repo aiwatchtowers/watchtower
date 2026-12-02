@@ -109,7 +109,7 @@ The owner reviews your changes in Watchtower's diff reviewer and sends a round a
 - A design comment (no file) is about the approach as a whole; answer it before the line comments.
 - Hunks listed as undone by the owner were reverted on purpose: do not redo them without asking.
 - Do not ask the owner to re-review: they open the next round themselves.
-- An approved round arrives as `Review round #N approved — …` (`get_review` starts with `Outcome: approved — no changes requested`): the owner accepted the branch. Read it with `get_review N`, then do the methodology's finishing steps (PR and merge, targets `done`, cleanup, `finish_session`) without asking for another review. In a session handed to Watchman, merge a task branch into its umbrella locally as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI.
+- An approved round arrives as `Review round #N approved — …` (`get_review` starts with `Outcome: approved — no changes requested`): the owner accepted the branch. Read it with `get_review N`, then do the methodology's finishing steps (PR and merge, targets `done`, cleanup, `finish_session`) without asking for another review. In a session handed to Watchman, merge a task branch into its umbrella locally and push the umbrella, as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI.
 
 ## Finishing a session
 

@@ -929,7 +929,7 @@ func TestWorkbenchSkill_TeachesTheMultiFolderBench(t *testing.T) {
 // Pack v22/v24: the Watchman merge rule (v24: Watchman merges, the agent does not) reaches workbenches without the flow preset.
 func TestWorkbenchSkill_WatchmanMergeRule(t *testing.T) {
 	_, core := WorkbenchSkill()
-	rule := "In a session handed to Watchman, merge a task branch into its umbrella locally as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI."
+	rule := "In a session handed to Watchman, merge a task branch into its umbrella locally and push the umbrella, as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI."
 	if !strings.Contains(string(core), rule) {
 		t.Errorf("the core skill lacks the Watchman merge rule")
 	}
