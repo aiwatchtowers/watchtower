@@ -266,6 +266,10 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(UndoChatResult.self, golden: "UndoChatResult")
     }
 
+    func testUndoRelevanceResultRoundTrip() throws {
+        try assertRoundTrip(UndoRelevanceResult.self, golden: "UndoRelevanceResult")
+    }
+
     func testWorkOnResultRoundTrip() throws {
         try assertRoundTrip(WorkOnResult.self, golden: "WorkOnResult")
     }

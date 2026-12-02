@@ -3098,6 +3098,123 @@
     "race": "both"
   },
   {
+    "name": "watchman_undo_relevance",
+    "seed": [
+      "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme-board')",
+      "INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id) VALUES (1, 'Plan', 'custom', 'project', '2026-11-16', '2026-11-16', 'chat', 1)",
+      "INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id, parent_id) VALUES (2, 'Task', 'custom', 'project', '2026-11-16', '2026-11-16', 'chat', 1, 1)",
+      "UPDATE targets SET status = 'in_progress', status_actor = 'agent', progress = 0.5 WHERE id IN (1, 2)",
+      "UPDATE targets SET status = 'done', status_actor = 'system', progress = 1.0 WHERE id = 2",
+      "INSERT INTO watchman_relevance (target_id, main_head, verdict, closed_status, closed_history_id, checked_at) VALUES (2, 'abc', 'done_already', 'done', (SELECT MAX(id) FROM target_status_history WHERE target_id = 2), '2026-11-16T02:00:00Z')",
+      "INSERT INTO watchman_items (id, workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at) VALUES (1, 1, 2, 'relevance', 'target', 2, 'done', 'answered', 'Task closed', 'done', '2026-11-16T02:14:00Z')"
+    ],
+    "now": "2026-11-16T10:00:00Z",
+    "command": "watchman.undo_relevance",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000086",
+      "id": 1
+    },
+    "expect": {
+      "status": "ok",
+      "result": {
+        "applied": true
+      },
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "status": "in_progress"
+          },
+          {
+            "id": 2,
+            "status": "in_progress"
+          }
+        ],
+        "watchman_relevance": [
+          {
+            "target_id": 2,
+            "owner_kept": 1
+          }
+        ],
+        "watchman_items": [
+          {
+            "id": 1,
+            "owner_done_at": "2026-11-16T10:00:00Z"
+          }
+        ],
+        "target_status_history WHERE target_id = 2": [
+          {
+            "to_status": "todo",
+            "actor": "owner"
+          },
+          {
+            "to_status": "in_progress",
+            "actor": "agent"
+          },
+          {
+            "to_status": "done",
+            "actor": "system"
+          },
+          {
+            "to_status": "in_progress",
+            "actor": "owner"
+          }
+        ]
+      }
+    },
+    "race": "both"
+  },
+  {
+    "name": "watchman_undo_relevance_leaf_moved",
+    "seed": [
+      "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme-board')",
+      "INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id) VALUES (1, 'Plan', 'custom', 'project', '2026-11-16', '2026-11-16', 'chat', 1)",
+      "INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id, parent_id) VALUES (2, 'Task', 'custom', 'project', '2026-11-16', '2026-11-16', 'chat', 1, 1)",
+      "UPDATE targets SET status = 'in_progress', status_actor = 'agent', progress = 0.5 WHERE id IN (1, 2)",
+      "UPDATE targets SET status = 'done', status_actor = 'system', progress = 1.0 WHERE id = 2",
+      "INSERT INTO watchman_relevance (target_id, main_head, verdict, closed_status, closed_history_id, checked_at) VALUES (2, 'abc', 'done_already', 'done', (SELECT MAX(id) FROM target_status_history WHERE target_id = 2), '2026-11-16T02:00:00Z')",
+      "INSERT INTO watchman_items (id, workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at) VALUES (1, 1, 2, 'relevance', 'target', 2, 'done', 'answered', 'Task closed', 'done', '2026-11-16T02:14:00Z')",
+      "UPDATE targets SET status = 'todo', status_actor = 'agent' WHERE id = 2"
+    ],
+    "now": "2026-11-16T10:00:00Z",
+    "command": "watchman.undo_relevance",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000087",
+      "id": 1
+    },
+    "expect": {
+      "status": "ok",
+      "result": {
+        "applied": false
+      },
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "status": "todo"
+          },
+          {
+            "id": 2,
+            "status": "todo"
+          }
+        ],
+        "watchman_relevance": [
+          {
+            "target_id": 2,
+            "owner_kept": 0
+          }
+        ],
+        "watchman_items": [
+          {
+            "id": 1,
+            "owner_done_at": null
+          }
+        ]
+      }
+    },
+    "race": "both"
+  },
+  {
     "name": "catchup_acknowledge",
     "seed": [
       "INSERT INTO catchup_recaps (id, period_from, period_to, status) VALUES (1, 1794816000, 1794823200, 'ready')",

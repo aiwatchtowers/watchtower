@@ -82,10 +82,10 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
 
     /// A leaf Watchman closed as the system (from `prior`), its relevance row and the journal item.
     private func closedLeaf(
-        _ db: Database, prior: String, verdict: String = "done_already", closedAs: String = "done", parent: Int64? = nil
+        _ db: Database, prior: String, verdict: String = "done_already", closedAs: String = "done"
     ) throws -> (item: Int64, leaf: Int64) {
         let workbench = try Int64.fetchOne(db, sql: "SELECT id FROM projects LIMIT 1") ?? TestDatabase.insertWorkbench(db)
-        let leaf = try TestDatabase.insertWorkbenchTarget(db, projectID: workbench, status: prior, parentID: parent)
+        let leaf = try TestDatabase.insertWorkbenchTarget(db, projectID: workbench, status: prior)
         try db.execute(sql: "UPDATE targets SET status = ?, status_actor = 'system', progress = 1.0 WHERE id = ?",
                        arguments: [closedAs, leaf])
         try db.execute(sql: """
@@ -100,74 +100,45 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         return (db.lastInsertedRowID, leaf)
     }
 
-    /// Undo on a relevance close reopens the leaf at the status it held before the
-    /// close, as the owner, and keeps it open.
-    func testUndoRelevanceReopensTargetAsOwner() throws {
-        let queue = try TestDatabase.create()
-        let (id, leaf) = try queue.write { try closedLeaf($0, prior: "in_progress") }
-        XCTAssertTrue(try queue.read { try WatchmanJournalQueries.nights($0, limit: 1).first?.decided.first?.undoable } ?? false)
-        XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id, now: first) })
-        try queue.read { db in
-            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT status FROM targets WHERE id = ?", arguments: [leaf]), "in_progress")
-            XCTAssertEqual(try String.fetchOne(db, sql: """
-                SELECT actor FROM target_status_history WHERE target_id = ? ORDER BY id DESC LIMIT 1
-                """, arguments: [leaf]), "owner")
-            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT owner_kept FROM watchman_relevance WHERE target_id = ?",
-                                            arguments: [leaf]), 1)
-            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT owner_done_at FROM watchman_items WHERE id = ?",
-                                               arguments: [id]), "2026-11-17T08:00:00Z")
-        }
-        // Once only.
-        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id, now: second) })
-        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id + 99) })
+    private func undoable(_ queue: DatabaseQueue) throws -> Bool {
+        let item = try queue.read { try WatchmanJournalQueries.nights($0, limit: 1).first?.decided.first }
+        return try XCTUnwrap(item).undoable
     }
 
-    /// An agent finished the task after Watchman closed it as obsolete: Undo changes nothing.
-    func testUndoRelevanceIsNoOpWhenAgentMovedTheLeaf() throws {
+    /// Undo shows on a relevance close that still stands, and only once: an
+    /// undone item (owner_done_at) or a leaf the owner keeps open loses it.
+    /// The write itself is Go's (`watchman.undo_relevance`,
+    /// `TestUndoWatchmanRelevance_*`), which re-checks the same test.
+    func testUndoEligibleOnlyWhileTheCloseStands() throws {
         let queue = try TestDatabase.create()
-        let (id, leaf) = try queue.write { try closedLeaf($0, prior: "todo", verdict: "obsolete", closedAs: "dismissed") }
-        try queue.write { try $0.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'agent' WHERE id = ?", arguments: [leaf]) }
-        XCTAssertFalse(try queue.read { try WatchmanJournalQueries.nights($0, limit: 1).first?.decided.first?.undoable } ?? true)
-        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id, now: first) })
-        try queue.read { db in
-            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT status FROM targets WHERE id = ?", arguments: [leaf]), "done")
-            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT owner_kept FROM watchman_relevance WHERE target_id = ?",
-                                            arguments: [leaf]), 0)
-            XCTAssertNil(try String.fetchOne(db, sql: "SELECT owner_done_at FROM watchman_items WHERE id = ?", arguments: [id]))
+        let (id, leaf) = try queue.write { try closedLeaf($0, prior: "in_progress") }
+        XCTAssertTrue(try undoable(queue))
+        try queue.write { try $0.execute(sql: "UPDATE watchman_relevance SET owner_kept = 1 WHERE target_id = ?", arguments: [leaf]) }
+        XCTAssertFalse(try undoable(queue))
+        try queue.write { db in
+            try db.execute(sql: "UPDATE watchman_relevance SET owner_kept = 0 WHERE target_id = ?", arguments: [leaf])
+            try db.execute(sql: "UPDATE watchman_items SET owner_done_at = '2026-11-17T08:00:00Z' WHERE id = ?", arguments: [id])
         }
+        XCTAssertFalse(try undoable(queue))
+    }
+
+    /// An agent finished the task after Watchman closed it as obsolete: no Undo.
+    func testUndoNotEligibleWhenAgentMovedTheLeaf() throws {
+        let queue = try TestDatabase.create()
+        let (_, leaf) = try queue.write { try closedLeaf($0, prior: "todo", verdict: "obsolete", closedAs: "dismissed") }
+        try queue.write { try $0.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'agent' WHERE id = ?", arguments: [leaf]) }
+        XCTAssertFalse(try undoable(queue))
     }
 
     /// A later system transition to the same status (a sync, a rollup) is not Watchman's close: no Undo.
-    func testUndoRelevanceIsNoOpAfterALaterSystemTransition() throws {
+    func testUndoNotEligibleAfterALaterSystemTransition() throws {
         let queue = try TestDatabase.create()
-        let (id, leaf) = try queue.write { try closedLeaf($0, prior: "in_progress") }
+        let (_, leaf) = try queue.write { try closedLeaf($0, prior: "in_progress") }
         try queue.write { db in
             try db.execute(sql: "UPDATE targets SET status = 'todo', status_actor = 'system' WHERE id = ?", arguments: [leaf])
             try db.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'system' WHERE id = ?", arguments: [leaf])
         }
-        XCTAssertFalse(try queue.read { try WatchmanJournalQueries.nights($0, limit: 1).first?.decided.first?.undoable } ?? true)
-        XCTAssertFalse(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id) })
-        XCTAssertEqual(try queue.read { try String.fetchOne($0, sql: "SELECT status FROM targets WHERE id = ?", arguments: [leaf]) }, "done")
-    }
-
-    /// Reopening a done leaf takes its progress and its parent's back, and touches updated_at.
-    func testUndoRelevanceRecomputesProgress() throws {
-        let queue = try TestDatabase.create()
-        let (id, leaf, parent) = try queue.write { db -> (Int64, Int64, Int64) in
-            let workbench = try Int64.fetchOne(db, sql: "SELECT id FROM projects LIMIT 1") ?? TestDatabase.insertWorkbench(db)
-            let parent = try TestDatabase.insertWorkbenchTarget(db, projectID: workbench, status: "in_progress")
-            let closed = try closedLeaf(db, prior: "todo", parent: parent)
-            try db.execute(sql: "UPDATE targets SET progress = 1.0, updated_at = '2020-01-01T00:00:00Z' WHERE id IN (?, ?)",
-                           arguments: [closed.leaf, parent])
-            return (closed.item, closed.leaf, parent)
-        }
-        XCTAssertTrue(try queue.write { try WatchmanFeedbackQueries.undoRelevance($0, itemID: id) })
-        try queue.read { db in
-            XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT progress FROM targets WHERE id = ?", arguments: [leaf]), 0.0)
-            XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT progress FROM targets WHERE id = ?", arguments: [parent]), 0.0)
-            XCTAssertNotEqual(try String.fetchOne(db, sql: "SELECT updated_at FROM targets WHERE id = ?", arguments: [leaf]),
-                              "2020-01-01T00:00:00Z")
-        }
+        XCTAssertFalse(try undoable(queue))
     }
 
     /// Check done stamps the check once, and it leaves Checks nobody ran.
