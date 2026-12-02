@@ -336,3 +336,86 @@ func TestMerge_FixStartUnderArmedAncestor(t *testing.T) {
 	e.run()
 	assert.Len(t, e.briefs, 1)
 }
+
+// confirmedFixStart records a fix start of the item made at `at` and marked ok.
+func (e *fixStartEnv) confirmedFixStart(at time.Time) {
+	e.t.Helper()
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(),
+		db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix, ItemID: e.itemID, StartedAt: at}, MaxStartsPerDay, at.Add(-time.Hour))
+	e.must(err)
+	require.True(e.t, ok)
+	e.must(e.db.MarkWatchmanStartOK(id, 650))
+}
+
+// A later cycle (the first fix was pushed, the new head is red again) is a
+// new merge item: the earlier item's fix session and 7 h old stamp do not
+// hold it back or park it.
+func TestMerge_FixSecondCycleStartsAgain(t *testing.T) {
+	e := newFixStartEnv(t)
+	old := e.now().Add(-7 * time.Hour)
+	e.confirmedFixStart(old)
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', fix_head = 'h0', fix_requests = 1, fix_requested_at = ?,
+		fix_reason = 'older', not_before = ? WHERE id = ?`, old.UTC().Format(time.RFC3339), old.UTC().Format(time.RFC3339), e.itemID)
+	e.must(err)
+	e.gh.pr.HeadOID = "h2"
+	e.run() // the head moved: the cycle-1 item is superseded
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	e.round = e.approvedRound(e.session, "h2")
+	second := e.queueMerge(e.session, e.target, e.round, "task/export", "h2")
+	e.run()
+	require.Len(t, e.briefs, 1, "the new item starts its own fix session")
+	it := e.full(second)
+	assert.Equal(t, "waiting_fix", it.State, "not parked by the old cycle's stamp")
+	assert.Equal(t, "h2", it.FixHead)
+	require.NotNil(t, it.FixRequestedAt)
+	assert.True(t, it.FixRequestedAt.Equal(e.now()))
+}
+
+// A refused start whose PR head moves meanwhile ends superseded, not parked
+// by its own stale 6 h stamp.
+func TestMerge_FixRefusedStartThenPushSupersedes(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.live[900] = true
+	e.run()
+	e.wantQueued(e.itemID, StartRetryAfter)
+	e.gh.mu.Lock()
+	e.gh.pr.HeadOID, e.gh.pr.Mergeable = "h2", "MERGEABLE"
+	e.gh.mu.Unlock()
+	e.advance(fixWaitMax)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
+	assert.Empty(t, e.briefs)
+}
+
+// A crash after the start leaves the wait counting from the start itself, so
+// a daemon down for hours does not extend the deadline.
+func TestMerge_FixCrashWaitCountsFromTheStart(t *testing.T) {
+	e := newFixStartEnv(t)
+	at := e.now().Add(-7 * time.Hour)
+	e.confirmedFixStart(at)
+	e.run()
+	assert.Empty(t, e.briefs)
+	it := e.full(e.itemID)
+	require.Equal(t, "waiting_fix", it.State)
+	require.NotNil(t, it.FixRequestedAt)
+	assert.True(t, it.FixRequestedAt.Equal(at), "got %v want %v", it.FixRequestedAt, at)
+	e.advance(mergeDefer)
+	e.run()
+	e.wantParked(fixParkPrefix + conflictLine("main"))
+}
+
+// A fix session already started for the request is checked before any line
+// goes into the original session: a session that cannot be typed into does
+// not park the request, and nothing is delivered twice.
+func TestMerge_FixStartedBeforeDeliveryNoSecondDelivery(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.port.mu.Lock()
+	e.port.live[e.session] = true
+	e.port.outcome = askanswer.DeliverNoPasteMode
+	e.port.mu.Unlock()
+	e.confirmedFixStart(e.now())
+	e.run()
+	assert.Empty(t, e.briefs)
+	assert.Empty(t, e.lines())
+	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+}
