@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchgit"
@@ -182,9 +183,9 @@ func TestSPARE03_NoReadySpareCreatesAsToday(t *testing.T) {
 	assert.Equal(t, []int64{sw.wb}, sw.prepared)
 }
 
-// A start in the folder of a git workbench asks for a spare too (the next
-// start that needs a worktree then finds it); one in a folder outside git
-// does not.
+// A start in the home folder of a git workbench asks for a spare too (the
+// next start that needs a worktree then finds it); one in a folder outside
+// git, or in another bench folder, does not.
 func TestSpareAskedForAfterAFolderStartOfAGitWorkbenchOnly(t *testing.T) {
 	sw := newSpareWorld(t)
 	res, err := Start(context.Background(), sw.deps(), handlers.StartRequest{Workbench: sw.wb, Brief: "first"})
@@ -198,6 +199,14 @@ func TestSpareAskedForAfterAFolderStartOfAGitWorkbenchOnly(t *testing.T) {
 	require.NoError(t, err)
 	sw.launched(res.SessionID)
 	assert.Equal(t, []int64{sw.wb}, sw.prepared, "no spare for a folder outside git")
+
+	// Another bench folder's start asks for nothing: the spare is the home
+	// folder's.
+	hub := sw.addFolder(true)
+	res, err = Start(context.Background(), sw.deps(), handlers.StartRequest{Workbench: sw.wb, FolderID: hub.ID, Brief: "hub"})
+	require.NoError(t, err)
+	sw.launched(res.SessionID)
+	assert.Equal(t, []int64{sw.wb}, sw.prepared, "no spare for a start in another bench folder")
 
 	// A launch that fails asks for nothing.
 	d := sw.deps()
@@ -237,13 +246,31 @@ func TestSPARE13_ClaimErrorStartsInTheFolder(t *testing.T) {
 	assert.Equal(t, workbenchgit.SpareBroken, state, "left unlocked for the next prep's repair")
 }
 
-// SPARE10: two starts at once on one workbench (one placement lock file,
-// DBPath) with one ready spare: exactly one claims it, the other makes its
-// worktree as today.
+// SPARE10: two starts at once on one workbench with one ready spare: both
+// wait on the placement lock file (held here, as another process's start
+// would hold it) before either claims or makes anything; once it is free,
+// exactly one claims the spare and the other makes its worktree as today.
 func TestSPARE10_TwoStartsOneClaim(t *testing.T) {
 	sw := newSpareWorld(t)
 	sw.readySpare()
 	sw.firstInFolder()
+
+	lockPath := PlacementLockPath(sw.dbPath, sw.wb)
+	other, err := fsutil.LockFile(context.Background(), lockPath)
+	require.NoError(t, err)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			other()
+		}
+	}
+	t.Cleanup(release)
+	waiting := make(chan string, 2)
+	stubPlacementLock(t, func(ctx context.Context, path string) (func(), error) {
+		waiting <- path
+		return fsutil.LockFile(ctx, path)
+	})
 
 	var wg sync.WaitGroup
 	ids := make([]int64, 2)
@@ -256,6 +283,11 @@ func TestSPARE10_TwoStartsOneClaim(t *testing.T) {
 			ids[i], errs[i] = res.SessionID, err
 		}()
 	}
+	assert.Equal(t, lockPath, <-waiting)
+	assert.Equal(t, lockPath, <-waiting)
+	assert.Zero(t, sw.rec.count("worktree", "move"), "nothing is claimed while another holds the placement lock")
+	assert.Zero(t, sw.rec.count("worktree", "add"))
+	release()
 	wg.Wait()
 	for i := range 2 {
 		require.NoError(t, errs[i])

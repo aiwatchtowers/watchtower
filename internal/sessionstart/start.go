@@ -957,11 +957,13 @@ func (s *newStart) finish(ctx context.Context) error {
 
 // prepareSpare asks for the workbench's next spare once a start's launch
 // passed (#2544): a start in a worktree used one up, and a start in the
-// folder prepares it for the next start that needs a worktree. Only a
-// folder inside a git repository asks (no git runs here: a .git entry in
-// the folder or above it); the command finds a ready spare and does nothing.
+// folder prepares it for the next start that needs a worktree. The spare is
+// the home folder's, so only a start there asks, and only when the folder
+// is in a git repository (no git runs here: a placed start, or a .git entry
+// in the folder or above it); the command finds a ready spare and does
+// nothing.
 func (s *newStart) prepareSpare(placed bool) {
-	if s.d.PrepareSpare == nil || (!placed && !inGitCheckout(s.wb.folder)) {
+	if s.d.PrepareSpare == nil || !s.wb.home || (!placed && !inGitCheckout(s.wb.folder)) {
 		return
 	}
 	s.d.PrepareSpare(s.wb.id)

@@ -3,19 +3,24 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/codex"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -185,7 +190,210 @@ func TestSpareWithCodexStaysCleanAndTheClaimStartsNoAppServer(t *testing.T) {
 	require.True(t, claimed)
 	require.True(t, res.Created, "%+v", res)
 	codexFake.ctx = nil
-	_ = installWorktreeFiles(ctx, f.id, res.Cwd, agentkind.Codex)
+	require.NoError(t, installWorktreeFiles(ctx, f.id, res.Cwd, agentkind.Codex))
 	assert.Nil(t, codexFake.ctx, "no codex app-server on the click path")
 	assert.DirExists(t, filepath.Join(res.Cwd, ".agents", "skills", "watchtower-workbench"))
+}
+
+// spareGitCalls records the prep's git argv, each with whether the prep held
+// the placement lock when it ran.
+type spareGitCalls struct {
+	mu     sync.Mutex
+	locked bool
+	calls  []spareGitCall
+}
+
+type spareGitCall struct {
+	args   []string
+	locked bool
+}
+
+func recordSpareGit(t *testing.T) *spareGitCalls {
+	t.Helper()
+	r := &spareGitCalls{}
+	prevRun, prevLocked := spareGitRun, spareLocked
+	spareGitRun = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+		r.mu.Lock()
+		r.calls = append(r.calls, spareGitCall{args: append([]string(nil), args...), locked: r.locked})
+		r.mu.Unlock()
+		return workbenchcheck.ExecRunner(ctx, dir, stdin, name, args...)
+	}
+	spareLocked = func(held bool) {
+		r.mu.Lock()
+		r.locked = held
+		r.mu.Unlock()
+	}
+	t.Cleanup(func() { spareGitRun, spareLocked = prevRun, prevLocked })
+	return r
+}
+
+// lockedCalls is every git call made under the placement lock; heavy names
+// those that read or write the work tree.
+func (r *spareGitCalls) lockedCalls() (all, heavy [][]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.calls {
+		if !c.locked {
+			continue
+		}
+		all = append(all, c.args)
+		sub := ""
+		if len(c.args) > 1 {
+			sub = c.args[1]
+		}
+		switch {
+		case slices.Contains([]string{"status", "checkout", "ls-files", "diff", "clean"}, c.args[0]),
+			c.args[0] == "worktree" && slices.Contains([]string{"add", "remove", "prune", "move"}, sub):
+			heavy = append(heavy, c.args)
+		}
+	}
+	return all, heavy
+}
+
+// The placement lock — which a click-path start waits on — is held only for
+// a few small git calls: the build, the status reads, a repair's removal
+// and the install all run outside it, in every path (fresh build, repair of
+// a broken spare, a workbench deleted before the mark).
+func TestSparePrepHoldsThePlacementLockOnlyForSmallGitCalls(t *testing.T) {
+	f := newWorktreeFixture(t)
+	rec := recordSpareGit(t)
+	assert.Empty(t, runSpare(t, f.idArg))
+	path, state := spareState(t, f.folder, f.id)
+	require.Equal(t, workbenchgit.SpareReady, state)
+	all, heavy := rec.lockedCalls()
+	assert.NotEmpty(t, all, "the mark is under the placement lock")
+	assert.LessOrEqual(t, len(all), 6, "%v", all)
+	assert.Empty(t, heavy)
+
+	gitOut(t, f.folder, "worktree", "unlock", path) // broken: repaired, built again
+	rec.calls = nil
+	assert.Empty(t, runSpare(t, f.idArg))
+	_, state = spareState(t, f.folder, f.id)
+	require.Equal(t, workbenchgit.SpareReady, state)
+	_, heavy = rec.lockedCalls()
+	assert.Empty(t, heavy, "the repair runs outside the placement lock")
+
+	gitOut(t, f.folder, "worktree", "unlock", path)
+	rec.calls = nil
+	spareBeforeMark = func() { deleteWorkbenchRow(t, f.id) }
+	t.Cleanup(func() { spareBeforeMark = nil })
+	assert.Contains(t, runSpare(t, f.idArg), "the workbench was deleted")
+	_, state = spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareNone, state)
+	_, heavy = rec.lockedCalls()
+	assert.Empty(t, heavy, "the deleted workbench's build is removed outside the placement lock")
+}
+
+func deleteWorkbenchRow(t *testing.T, id int64) {
+	t.Helper()
+	_, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	defer database.Close()
+	_, err = database.Exec(`DELETE FROM projects WHERE id = ?`, id)
+	require.NoError(t, err)
+}
+
+// The prep's install (which registers the main checkout's MCP server) waits
+// for the folder lock a workbench delete holds and reads the workbench
+// again: a delete that ran first leaves no registration to a gone id, and
+// the build is removed.
+func TestSpareInstallWaitsForAWorkbenchDeleteUnderTheFolderLock(t *testing.T) {
+	f := newWorktreeFixture(t)
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	deleting, err := lockFolders(context.Background(), cfg) // the delete holds it
+	require.NoError(t, err)
+	waiting := make(chan struct{})
+	var once sync.Once
+	prev := folderLockWait
+	folderLockWait = func() { once.Do(func() { close(waiting) }) }
+	t.Cleanup(func() { folderLockWait = prev })
+
+	done := make(chan string, 1)
+	go func() {
+		_, stderr, _ := runWorkbench(t, "worktree", "spare", "--workbench", f.idArg)
+		done <- stderr
+	}()
+	<-waiting // built, now waiting to install
+	deleteWorkbenchRow(t, f.id)
+	deleting()
+	stderr := <-done
+	resetSetFlags(workbenchWorktreeCmd.Commands()...)
+	assert.Contains(t, stderr, "the workbench was deleted")
+	assert.NotContains(t, f.joinedCalls(), "mcp add", "nothing is registered for a deleted workbench")
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareNone, state)
+}
+
+// Codex's install failing (its hook trust: the claim skips it) leaves the
+// spare unmarked; the next prep repairs it and marks a new one ready.
+func TestSpareCodexTrustFailureLeavesItUnmarkedUntilTheNextPrep(t *testing.T) {
+	f := newWorktreeFixture(t)
+	useFakeCmdCodex(t)
+	fakeStart := codexAppServerStart
+	codexAppServerStart = func(context.Context, string, []string, []string) (codex.AppServer, error) {
+		return nil, errors.New("app-server down")
+	}
+	stderr := runSpare(t, f.idArg)
+	assert.Contains(t, stderr, "not marked ready")
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareBroken, state)
+
+	codexAppServerStart = fakeStart
+	assert.Empty(t, runSpare(t, f.idArg))
+	_, state = spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareReady, state)
+}
+
+// The claim's install runs claude only when the main checkout's
+// registration cannot be confirmed as this install's (here: Claude's config
+// is missing): one `claude mcp add`, in the main checkout.
+func TestInstallWorktreeFilesAddsTheRegistrationWhenItCannotBeConfirmed(t *testing.T) {
+	f := newWorktreeFixture(t)
+	require.Empty(t, runSpare(t, f.idArg))
+	require.NoFileExists(t, filepath.Join(os.Getenv("HOME"), ".claude.json"))
+	ctx := context.Background()
+	res, claimed := workbenchgit.ClaimSpare(ctx, workbenchgit.Options{Folder: f.folder}, f.id, "s1", nil)
+	require.True(t, claimed)
+	require.True(t, res.Created, "%+v", res)
+	before := len(strings.Split(f.joinedCalls(), "\n"))
+	require.NoError(t, installWorktreeFiles(ctx, f.id, res.Cwd, agentkind.Claude))
+	added := strings.Split(f.joinedCalls(), "\n")[before:]
+	assert.Equal(t, []string{f.folder + " :: claude mcp add --scope local watchtower-workbench -- /usr/local/bin/watchtower mcp --workbench " + f.idArg}, added)
+}
+
+// A prep that fails leaves one line in the workspace's watchtower.log (the
+// daemon's log) with the workbench id and the failure's class: here a
+// spare with the owner's changes, which no prep removes.
+func TestSpareFailureIsLoggedForTheOwner(t *testing.T) {
+	f := newWorktreeFixture(t)
+	require.Empty(t, runSpare(t, f.idArg))
+	path, _ := spareState(t, f.folder, f.id)
+	gitOut(t, f.folder, "worktree", "unlock", path)
+	require.NoError(t, os.WriteFile(filepath.Join(path, "notes.txt"), []byte("mine\n"), 0o600))
+	assert.Contains(t, runSpare(t, f.idArg), "changes")
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	b, err := os.ReadFile(syncLogFilePath(cfg))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "workbench "+f.idArg+": the spare worktree was not prepared (the spare has changes)")
+	assert.NotContains(t, string(b), path, "no path in the log")
+}
+
+// The prep opens the database of the workspace the start ran in.
+func TestSparePrepGetsTheStartsWorkspace(t *testing.T) {
+	writeActionsConfig(t)
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	var got string
+	prev := workbenchSpareSpawn
+	workbenchSpareSpawn = func(_ int64, workspace string) { got = workspace }
+	t.Cleanup(func() { workbenchSpareSpawn = prev })
+	sessionStartDeps(cfg, database).PrepareSpare(3)
+	require.NoError(t, database.Close())
+	assert.Equal(t, "test", got)
+	assert.Equal(t, []string{"workbench", "worktree", "spare", "--workbench", "3", "--config", flagConfig, "--workspace", "test"},
+		spareSpawnArgs(3, "test"))
 }
