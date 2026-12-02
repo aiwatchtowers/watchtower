@@ -544,7 +544,8 @@ func TestAFailedWriteIsWriteFailed(t *testing.T) {
 	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
 
 	wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
-	if !strings.Contains(got.Message, "disk full") {
+	// A sentence, never the database error's text (#2577).
+	if got.Message == "" || strings.Contains(got.Message, "disk full") {
 		t.Fatalf("message = %q", got.Message)
 	}
 	if len(e.port.lines()) != 0 {

@@ -46,6 +46,9 @@ const cannotTypeSavedMessage = "Your answer was saved. " + CannotTypeMessage
 // screen names the ask's state from the reason itself.
 const askNotOpenMessage = "This ask is no longer open on your tower"
 
+// askUnreadableMessage answers an ask the tower could not read.
+const askUnreadableMessage = "Your tower could not read this ask — try again"
+
 // askAnswer is `ask_answer` (params {workbench_id, answer}, entity the ask
 // id): the answer re-validated by Go's own reader, stored in one guarded write
 // (WHERE status = 'open'), then delivered, held or left to the brief
@@ -72,7 +75,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 		return failed(reasonNotFound, "No such ask on this workbench")
 	}
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("ask_answer: reading the ask", err, askUnreadableMessage)
 	}
 	var payload asks.Payload
 	if err := json.Unmarshal([]byte(ask.Payload), &payload); err != nil {
@@ -92,7 +95,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 
 	answer, err := h.specReviewAnswer(ask, given)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the spec review's comments: "+err.Error())
+		return writeFailed("ask_answer: reading the spec review's comments", err, "Your tower could not read the spec review's comments — try again")
 	}
 	answer = normalizeAnswer(answer, payload)
 	if problem := answerProblem(ask.Kind, payload, answer); problem != nil {
@@ -100,7 +103,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 	}
 	res, err := h.d.Answerer.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer})
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not save the answer: "+err.Error())
+		return writeFailed("ask_answer: saving the answer", err, "Your tower could not save the answer — try again")
 	}
 	if !res.Stored {
 		return failed(reasonAskNotOpen, askNotOpenMessage)
@@ -130,7 +133,7 @@ func (h *Handlers) rerun(r actions.Request, ask *db.OwnerAsk, payload asks.Paylo
 	}
 	delivery, err := h.keptDelivery(r.RecordName)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("ask_answer: reading the kept delivery", err, "")
 	}
 	if delivery == deliveryCannotType {
 		return failed(reasonCannotType, cannotTypeSavedMessage)

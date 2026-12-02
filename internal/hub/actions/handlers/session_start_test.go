@@ -311,13 +311,102 @@ func TestBringForwardOffStartsInTheBackground(t *testing.T) {
 
 // MARK: - Stop
 
-func TestStopOnAStoppedSessionIsAppliedWithNoRequest(t *testing.T) {
+// A stop of a session that is not running stops nothing, so it is never
+// applied (#2577).
+func TestStopOnAStoppedSessionFailsNotRunningWithNoRequest(t *testing.T) {
 	le := startEnv(t)
 	sid := le.agentSession("claude")
 
-	wantOutcome(t, le.stopOutcome(sid), wire.StatusApplied, "")
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonSessionNotRunning)
+	if out.Message != notRunningMessage {
+		t.Fatalf("message %q", out.Message)
+	}
 	if len(le.lp.stopCalls()) != 0 {
 		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+}
+
+// hostlessPort is the hub's noSessionHost (internal/hub/wiring.go) over a
+// linePort: no session is live, and a Stop fails.
+type hostlessPort struct{ *linePort }
+
+func (hostlessPort) Live(context.Context, int64) (LiveRun, bool, error) { return LiveRun{}, false, nil }
+func (hostlessPort) Stop(context.Context, int64) error {
+	return errors.New("hub: no session host")
+}
+
+// On a hub without a session host a stop of a board session the phone still
+// lists is failed session_not_running, never applied (#2577).
+func TestStopOnAHostWithoutASessionHostFailsNotRunning(t *testing.T) {
+	le := startEnv(t)
+	sid := le.agentSession("claude")
+	le.lp.start(sid) // live on the fake, but this hub has no host to ask
+	le.last.StopRunning()
+	h := Register(actions.NewDispatcher(), Deps{
+		DB: le.db, Store: le.store, Sessions: hostlessPort{le.lp},
+		Clock: le.clock.Now, LateEcho: le.echoes.add, Timeout: le.timeout, Running: le.running,
+		Unfinished: le.unfinished,
+	})
+	h.StartRunning()
+	le.last, le.h = h, h
+
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonSessionNotRunning)
+	if out.Message == "" {
+		t.Fatal("a failed stop without a sentence")
+	}
+	if len(le.lp.stopCalls()) != 0 {
+		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+}
+
+// A stop needs the start grant (HubSyncState.mayStartSessions), as a start
+// does; a refused one sends no Stop (#2577).
+func TestStopFromADeviceNotAllowedToStartSessionsFailsDeviceNotAllowed(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	for _, g := range []struct{ allowed, granted bool }{{false, true}, {true, false}} {
+		le.setStartGrants(g.allowed, g.granted)
+		out := le.stopOutcome(sid)
+		if out.Status != wire.StatusFailed || out.Reason != reasonDeviceNotAllowed || out.Message != stopNotAllowedLead+macStartAllowStep {
+			t.Fatalf("%+v: %+v", g, out)
+		}
+	}
+	if len(le.lp.stopCalls()) != 0 {
+		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+}
+
+// A database error reaches the log by its class and the phone as a sentence,
+// never as the error's text (#2577).
+func TestAStopsReadFailureAnswersASentenceNotTheErrorText(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	if _, err := le.db.Exec(`ALTER TABLE terminal_sessions RENAME TO terminal_sessions_gone`); err != nil {
+		t.Fatal(err)
+	}
+
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonWriteFailed)
+	if out.Message != sessionUnreadableMessage || strings.Contains(out.Message, "terminal_sessions") {
+		t.Fatalf("message %q", out.Message)
+	}
+}
+
+// A session host that cannot be reached is a sentence too, not the port's
+// error.
+func TestAStopsHostFailureAnswersASentenceNotTheErrorText(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	le.lp.fakePort.mu.Lock()
+	le.lp.liveErr = errors.New("dial unix /tmp/acme/session-host.sock: connect: refused")
+	le.lp.fakePort.mu.Unlock()
+
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonWriteFailed)
+	if out.Message != sessionHostUnreachableMessage {
+		t.Fatalf("message %q", out.Message)
 	}
 }
 

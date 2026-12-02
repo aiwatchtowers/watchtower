@@ -1081,6 +1081,20 @@ decode is answered `outcome_unknown`, not `write_failed`. The Kit's `ActionReaso
 sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and `PendingAction.hubMessage` /
 `failureText(fallback:)` give a screen the hub's sentence, else its reason's, else the screen's own.
 
+## Honest replies for session_stop, trimmed replays and write failures (2026-12-02, #2577)
+
+- **`session_stop`** needs the start grant, as `session_start` does (`startGrant`'s `mayStart`: the owner's grant,
+  typing and the phone's own toggle; else `device_not_allowed` with "This phone is not allowed to stop sessions" and
+  the host's allow step). `applied` now means a Stop was sent: a board session that is not running — and on a hub
+  with no session host (`noSessionHost`) none is — answers `session_not_running` ("This session is not running on your
+  tower"), never `applied`.
+- **A repeat whose ledger row is gone** (pruned after 8 days, a skip's row included, or a stored echo that cannot be
+  read) is answered `outcome_unknown` with its fallback sentence, no longer `applied`: its first answer may have
+  been a refusal (`Processor.repeat`).
+- **A write or read failure never shows its error text.** The handlers answer `write_failed` through `writeFailed(step,
+  err, sentence)`: the log line names the error by its class only (`logreason.With`), the phone gets a sentence ("Your
+  tower could not read this session — try again", …, or `FallbackMessage`). No new reason: the phone needs no change.
+
 ## Work past a handler's deadline (2026-12-02, #2572)
 
 - **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through

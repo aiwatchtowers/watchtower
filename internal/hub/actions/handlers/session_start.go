@@ -22,6 +22,8 @@ const (
 	// without a target, in characters.
 	StartBriefLimit     = 4000
 	startTimeoutMessage = "Your tower did not finish this in time — check the session there"
+	// workbenchUnreadableMessage answers a workbench the tower could not read.
+	workbenchUnreadableMessage = "Your tower could not read this workbench — try again"
 )
 
 // Start refusals the session port answers with (WorkbenchesViewModel's
@@ -61,8 +63,9 @@ var startStopKinds = []string{"session_start", "session_stop"}
 // has no window and ignores it); false moves nothing on the Mac's screen.
 // applied carries {session_id, stage: starting}.
 //
-// session_stop (entity the session id) is a host Stop request on a live
-// board session; one that is not live is applied with no request.
+// session_stop (entity the session id), under the same start grant, is a
+// host Stop request on a live board session; one that is not running is
+// failed session_not_running (#2577).
 func (h *Handlers) sessionStartStop(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.withLateOutcome(ctx, r, "session_start_stop", startTimeoutMessage, func(ctx context.Context) actions.Outcome {
 		if r.Action.Kind == "session_stop" {
@@ -152,7 +155,7 @@ func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workb
 	}
 	exists, err := h.workbenchExists(ctx, workbenchID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the workbench: "+err.Error())
+		return writeFailed("session_start: reading the workbench", err, workbenchUnreadableMessage)
 	}
 	if !exists {
 		return failed(reasonNotFound, "This workbench no longer exists on your tower")
@@ -182,7 +185,7 @@ func (h *Handlers) launch(ctx context.Context, req StartRequest) actions.Outcome
 	case errors.Is(err, ErrStartCleaningUp):
 		return failed(reasonConflict, "This session is being cleaned up on your tower")
 	}
-	return failed(reasonWriteFailed, err.Error())
+	return writeFailed("session_start: starting the session", err, "Your tower could not start this session")
 }
 
 // startGrant reads the request's device's grants: mayStart is
@@ -201,7 +204,7 @@ func (h *Handlers) startGrant(r actions.Request) (mayStart, typing bool) {
 func (h *Handlers) startScope(ctx context.Context, targetID, workbenchID int64) *actions.Outcome {
 	exists, err := h.workbenchExists(ctx, workbenchID)
 	if err != nil {
-		o := failed(reasonWriteFailed, "Could not read the workbench: "+err.Error())
+		o := writeFailed("session_start: reading the workbench", err, workbenchUnreadableMessage)
 		return &o
 	}
 	if !exists {
@@ -215,7 +218,7 @@ func (h *Handlers) startScope(ctx context.Context, targetID, workbenchID int64) 
 		return &o
 	}
 	if err != nil {
-		o := failed(reasonWriteFailed, "Could not read the target: "+err.Error())
+		o := writeFailed("session_start: reading the target", err, "Your tower could not read this target — try again")
 		return &o
 	}
 	if !project.Valid || project.Int64 != workbenchID {
@@ -235,29 +238,36 @@ func (h *Handlers) workbenchExists(ctx context.Context, workbenchID int64) (bool
 }
 
 // stopSession is a host Stop request (SIGHUP to the process group, then
-// SIGKILL after the grace; its Exit carries requested: true). Idempotent: a
-// session that is not live is applied with no request. A board session only:
-// the phone sees the agent sessions of a workbench and nothing else.
+// SIGKILL after the grace; its Exit carries requested: true) on a live board
+// session, under the start grant (HubSyncState.mayStartSessions: whoever may
+// start a session may stop one). A board session only: the phone sees the
+// agent sessions of a workbench and nothing else. Applied means a Stop was
+// sent: a session that is not running — on a host without a session host,
+// none is — answers session_not_running, never applied (#2577).
 func (h *Handlers) stopSession(ctx context.Context, r actions.Request) actions.Outcome {
 	sessionID, ok := entityID(r)
 	if !ok {
 		return failed(reasonInvalidParams, "session_stop needs a session id")
 	}
+	if mayStart, _ := h.startGrant(r); !mayStart {
+		return failed(reasonDeviceNotAllowed, h.startNotAllowed(stopNotAllowedLead, r.Device))
+	}
 	_, onBoard, err := h.boardSession(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the session: "+err.Error())
+		return writeFailed("session_stop: reading the session", err, sessionUnreadableMessage)
 	}
 	if !onBoard {
 		return failed(reasonNotFound, sessionGoneMessage)
 	}
 	live, running, err := h.d.Sessions.Live(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not reach the session host")
+		return writeFailed("session_stop: reaching the session host", err, sessionHostUnreachableMessage)
 	}
-	if running && !live.Exited {
-		if err := h.d.Sessions.Stop(ctx, sessionID); err != nil {
-			return failed(reasonWriteFailed, "Could not stop the session: "+err.Error())
-		}
+	if !running || live.Exited {
+		return failed(reasonSessionNotRunning, notRunningMessage)
+	}
+	if err := h.d.Sessions.Stop(ctx, sessionID); err != nil {
+		return writeFailed("session_stop: stopping the session", err, "Your tower could not stop this session — check it there")
 	}
 	return applied(nil)
 }

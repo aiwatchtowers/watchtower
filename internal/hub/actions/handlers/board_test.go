@@ -348,7 +348,8 @@ func TestAFailedCreateIsWriteFailed(t *testing.T) {
 	got := e.board(e.createAction(wb, "Task", 0, ""))
 
 	wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
-	if !strings.Contains(got.Message, "database is locked") {
+	// A sentence, never the database error's text (#2577).
+	if got.Message != actions.FallbackMessage(reasonWriteFailed) || strings.Contains(got.Message, "database is locked") {
 		t.Fatalf("message = %q", got.Message)
 	}
 }

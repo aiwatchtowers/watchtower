@@ -212,7 +212,7 @@ func (h *Handlers) sendLine(ctx context.Context, r actions.Request, commit func(
 	}
 	agent, onBoard, err := h.boardSession(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the session: "+err.Error())
+		return writeFailed("session_input: reading the session", err, sessionUnreadableMessage)
 	}
 	if !onBoard {
 		return failed(reasonNotFound, sessionGoneMessage)
