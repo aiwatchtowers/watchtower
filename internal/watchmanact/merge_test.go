@@ -2070,7 +2070,70 @@ func TestMerge_GateFetchFailureFailsOpenAtOnce(t *testing.T) {
 	if m.gh.called("git fetch") != 1 {
 		t.Fatalf("%d fetches, want the backed-off checkout left alone", m.gh.called("git fetch"))
 	}
-	_ = id
+	wantOutcome(t, m.item(id), OutcomeMerged)
+}
+
+// TestMerge_GateRereadsAfterTheFetch: a verdict or a close the relevance
+// pass writes while the gate fetches main counts — the gate reads the
+// leaves and their verdicts again after the fetch, in one snapshot.
+func TestMerge_GateRereadsAfterTheFetch(t *testing.T) {
+	obsolete := watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: []string{"abc1234"}}
+	wantParked := func(m *relevantMerge) {
+		t.Helper()
+		it := m.item(m.itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != "the task looks obsolete: the export was removed" || m.calls != 0 {
+			t.Fatalf("park reason %q, %d calls", it.ParkReason, m.calls)
+		}
+		m.wantNoMerge()
+	}
+	t.Run("a verdict stored during the fetch", func(t *testing.T) {
+		m := newRelevantMerge(t, obsolete, nil)
+		m.onHead = func() {
+			m.onHead = nil
+			_, err := m.db.PutWatchmanRelevanceVerdict(db.WatchmanRelevance{TargetID: m.target, MainHead: "h1",
+				Verdict: watchman.RelevanceObsolete, Reason: "the export was removed", Commits: fullA, CheckedAt: m.now()})
+			m.must(err)
+		}
+		m.run()
+		wantParked(m)
+	})
+	t.Run("a close written during the fetch", func(t *testing.T) {
+		m := newRelevantMerge(t, obsolete, nil)
+		m.must(m.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: m.target, ArmedAt: time.Now().Add(-time.Hour), ArmedBy: "cli"}))
+		tg, err := m.db.GetTargetByID(int(m.target))
+		m.must(err)
+		m.onHead = func() {
+			m.onHead = nil
+			hist, err := m.db.LatestTargetStatusHistoryID(m.target)
+			m.must(err)
+			ok, err := m.db.CloseWatchmanLeafForRelevance(context.Background(), db.WatchmanRelevanceClose{WorkbenchID: m.wb, LeafID: m.target,
+				WantStatus: tg.Status, WantHistoryID: hist, NewStatus: "dismissed", Choice: "obsolete", Verdict: watchman.RelevanceObsolete,
+				MainHead: "h1", Reason: "the export was removed", Commits: fullA, Comment: "Watchman: the export was removed",
+				Rationale: "the export was removed", At: m.now()})
+			m.must(err)
+			if !ok {
+				t.Fatal("the close was refused")
+			}
+		}
+		m.run()
+		wantParked(m)
+	})
+}
+
+// TestMerge_GateRoundGoneIsAnError: a round item whose review round is gone
+// is an error (the item is retried), never a merge past the gate.
+func TestMerge_GateRoundGoneIsAnError(t *testing.T) {
+	m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceCurrent}, nil)
+	_, err := m.db.Exec(`DELETE FROM review_rounds WHERE id = ?`, m.round)
+	m.must(err)
+	park, wait, err := m.twin.stillWanted(context.Background(), m.full(m.itemID), mergePlace{dir: "/tmp/acme", branch: "task/export", def: "main"}, m.now())
+	if err == nil || park != "" || wait {
+		t.Fatalf("park %q wait %v err %v; want an error", park, wait, err)
+	}
+	if m.calls != 0 || m.gh.called("git fetch") != 0 {
+		t.Fatalf("%d calls, %d fetches; want none", m.calls, m.gh.called("git fetch"))
+	}
 }
 
 // TestMerge_GateHonoursWatchmansOwnDismissal: the gate asks for the leaf's

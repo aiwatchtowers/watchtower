@@ -861,6 +861,43 @@ func TestRelevance_FailedCloseIsRetried(t *testing.T) {
 	}
 }
 
+// TestRelevance_FailedCloseSurvivesAFailedRetryFetch: a failed close whose
+// retry finds the checkout unfetchable keeps its verdict and the cursor —
+// the cursor scan of the same pass does not take the start over — and is
+// written from that verdict once main can be read again.
+func TestRelevance_FailedCloseSurvivesAFailedRetryFetch(t *testing.T) {
+	e := newRelEnv(t)
+	leaf := e.startedLeaf("Add the export")
+	_, err := e.db.Exec(`CREATE TRIGGER fail_comment BEFORE INSERT ON project_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.pass()
+	e.wantUntouched(leaf, "in_progress")
+	_, err = e.db.Exec(`DROP TRIGGER fail_comment`)
+	e.must(err)
+	e.rmu.Lock()
+	e.fetchErr = errors.New("network down")
+	e.rmu.Unlock()
+	e.later(relevanceBackoff + time.Minute)
+	e.pass()
+	e.wantUntouched(leaf, "in_progress")
+	cur, err := e.db.WatchmanLeafStartCursor(e.wb)
+	e.must(err)
+	assert.Zero(t, cur, "the cursor still waits on the failed close")
+	e.twin.rel.mu.Lock()
+	require.Len(t, e.twin.rel.pending, 1)
+	for _, p := range e.twin.rel.pending {
+		assert.NotNil(t, p.verdict, "the verdict is kept")
+	}
+	e.twin.rel.mu.Unlock()
+	e.rmu.Lock()
+	e.fetchErr = nil
+	e.rmu.Unlock()
+	e.later(2 * (relevanceBackoff + time.Minute)) // later counts from the real now
+	e.pass()
+	e.wantClosed(leaf, "done", "done", "Watchman: the export landed ("+shortA+")")
+	assert.Equal(t, 1, e.calls(), "written from the kept verdict, not judged again")
+}
+
 // TestRelevance_StartOfABackedOffLeafIsRetried: a leaf backed off by a
 // failed sweep check that is then started gets its start check after the
 // backoff (kept for a retry, not lost); a newer start of the same leaf is
@@ -898,15 +935,32 @@ func TestRelevance_StartOfABackedOffLeafIsRetried(t *testing.T) {
 // TestRelevance_PutOffStartDroppedWhenTakenBack: a start kept for a retry
 // whose target is taken back is dropped before any fetch or call.
 func TestRelevance_PutOffStartDroppedWhenTakenBack(t *testing.T) {
+	for _, rearm := range []bool{false, true} {
+		name := "taken back"
+		if rearm {
+			name = "taken back and armed again"
+		}
+		t.Run(name, func(t *testing.T) { putOffStartDroppedWhenTakenBack(t, rearm) })
+	}
+}
+
+func putOffStartDroppedWhenTakenBack(t *testing.T, rearm bool) {
 	e := newRelEnv(t)
 	leaf := e.leaf("Add the export", "")
 	e.badDir = e.addFolder(leaf)
 	e.move(leaf, "in_progress", db.ActorAgent)
+	_, err := e.db.Exec(`UPDATE target_status_history SET changed_at = ? WHERE target_id = ? AND to_status = 'in_progress'`,
+		time.Now().Add(-10*time.Minute).UTC().Format(time.RFC3339), leaf)
+	e.must(err)
 	e.pass()
 	e.twin.rel.mu.Lock()
 	require.Len(t, e.twin.rel.pending, 1)
 	e.twin.rel.mu.Unlock()
 	e.disarmTarget()
+	if rearm {
+		// Armed again after the start: the old start is not under it.
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	}
 	e.rmu.Lock()
 	e.badDir = ""
 	fetches := len(e.fetches)

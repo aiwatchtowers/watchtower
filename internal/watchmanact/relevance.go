@@ -796,14 +796,16 @@ func (t *Twin) retryPutOff(ctx context.Context, ps *pass) {
 		if ctx.Err() != nil {
 			return
 		}
-		// Only while an arming still covers the leaf (WATCHMAN-04): a start
-		// whose target was taken back is dropped before any fetch or call.
-		armed, err := t.d.DB.WatchmanArmedAncestor(due[i].start.LeafID)
+		// Only while an arming that covers the leaf and is no newer than the
+		// start stands (WATCHMAN-04, as the starts are listed): a start whose
+		// target was taken back, even if armed again since, is dropped before
+		// any fetch or call.
+		covered, err := t.d.DB.WatchmanLeafStartCovered(due[i].start.HistoryID)
 		if err != nil {
 			log.Printf("watchman relevance: %v", err)
 			continue
 		}
-		if armed == 0 {
+		if !covered {
 			t.settledStart(due[i].start)
 			continue
 		}
@@ -870,9 +872,15 @@ func (t *Twin) checkStart(ctx context.Context, ps *pass, s db.LeafStart, carried
 	if rel != nil && rel.OwnerKept {
 		return t.settledStart(s)
 	}
+	if carried == nil && t.failedClose(s) {
+		// Its close is rewritten by the retry, from the verdict it keeps: the
+		// cursor scan leaves it alone and waits on it.
+		return startAgain
+	}
 	if until, off := t.leafBackoffUntil(s.LeafID); off {
-		if t.failedClose(s) {
-			return startAgain // its close is rewritten after the backoff; the cursor waits
+		if carried != nil && carried.verdict != nil {
+			t.putOff(s, until, carried.verdict, carried.place)
+			return startAgain
 		}
 		// Backed off by another check's failure: this start is retried then.
 		return t.putOff(s, until, nil, mainPlace{})

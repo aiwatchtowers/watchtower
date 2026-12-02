@@ -251,4 +251,67 @@ func TestWatchmanCoveredLeafStarts(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, la, got[0].LeafID)
 	assert.Equal(t, a, got[0].ArmedTargetID)
+	// One start, as the list counts it.
+	covered, err := d.WatchmanLeafStartCovered(got[0].HistoryID)
+	require.NoError(t, err)
+	assert.True(t, covered)
+	covered, err = d.WatchmanLeafStartCovered(lastHistoryID(t, d, lb))
+	require.NoError(t, err)
+	assert.False(t, covered, "armed after the start")
+}
+
+// TestWatchmanSessionGate: the gate parks on Watchman's own
+// dismissal only while that close is the leaf's newest move — an agent
+// reopen and own dismissal is not Watchman's — and never for a session being
+// deleted (PROJ-17); the owner-change predicate skips such a session too.
+func TestWatchmanSessionGate(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "group")
+	leaf := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "leaf")
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: root, ArmedAt: time.Now().Add(-time.Hour), ArmedBy: "cli"}))
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, wb, leaf)
+	require.NoError(t, err)
+	session, _ := res.LastInsertId()
+	since := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+
+	c := relevanceClose(wb, leaf, "todo", lastHistoryID(t, d, leaf))
+	c.NewStatus, c.Choice, c.Verdict, c.Reason = "dismissed", "obsolete", "obsolete", "superseded"
+	ok, err := d.CloseWatchmanLeafForRelevance(ctx, c)
+	require.NoError(t, err)
+	require.True(t, ok)
+	reason, leaves, err := d.WatchmanSessionGate(ctx, session, "", since)
+	require.NoError(t, err)
+	assert.Equal(t, "superseded", reason)
+	assert.Empty(t, leaves, "parked: nothing more to read")
+
+	_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T12:00:00Z' WHERE id = ?`, session)
+	require.NoError(t, err)
+	reason, leaves, err = d.WatchmanSessionGate(ctx, session, "", since)
+	require.NoError(t, err)
+	assert.Empty(t, reason, "a session being deleted")
+	assert.Empty(t, leaves)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.UpdateTargetStatusAsTx(tx, int(leaf), "todo", ActorOwner) }))
+	changed, err := d.WatchmanOwnerChangedLeaves(ctx, session, "", since)
+	require.NoError(t, err)
+	assert.False(t, changed, "a session being deleted")
+	_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, session)
+	require.NoError(t, err)
+	changed, err = d.WatchmanOwnerChangedLeaves(ctx, session, "", since)
+	require.NoError(t, err)
+	assert.True(t, changed)
+
+	// The agent reopens it and dismisses it itself: Watchman's old reason is
+	// not reused.
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.UpdateTargetStatusAsTx(tx, int(leaf), "in_progress", ActorAgent) }))
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.UpdateTargetStatusAsTx(tx, int(leaf), "dismissed", ActorAgent) }))
+	reason, leaves, err = d.WatchmanSessionGate(ctx, session, "", since)
+	require.NoError(t, err)
+	assert.Empty(t, reason, "the newest move is not Watchman's close")
+	require.Len(t, leaves, 1)
+	assert.Equal(t, "dismissed", leaves[0].Target.Status)
+	require.NotNil(t, leaves[0].Relevance)
+	assert.Equal(t, "dismissed", leaves[0].Relevance.ClosedStatus)
 }

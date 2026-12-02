@@ -244,7 +244,7 @@ func (db *DB) WatchmanOwnerChangedLeaves(ctx context.Context, sessionID int64, b
 	}
 	defer func() { _ = tx.Rollback() }()
 	var bound, project, folder sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ?`, sessionID).
+	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
 		Scan(&bound, &project, &folder)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !bound.Valid) {
 		return false, nil
@@ -310,26 +310,47 @@ func (db *DB) WatchmanArmedTargetIDs() ([]int64, error) {
 	return out, rows.Err()
 }
 
+// watchmanCoveredStartsCTE lists each armed target (armed) with every
+// target of its subtree (id), as sub.
+const watchmanCoveredStartsCTE = `WITH RECURSIVE sub(armed, id) AS (
+			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
+			UNION
+			SELECT sub.armed, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+		) `
+
+// watchmanCoveredStartsFrom (under watchmanCoveredStartsCTE) is the
+// FROM/WHERE of a leaf's move to in_progress (h, its leaf t) made while an
+// arming covering the leaf (a, of the armed target sub.armed) stood: the
+// move's history row is no older than that arming (second precision; a move
+// in the arming's own second counts).
+const watchmanCoveredStartsFrom = `FROM target_status_history h
+		JOIN targets t ON t.id = h.target_id
+		JOIN sub ON sub.id = t.id
+		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.armed
+		WHERE h.to_status = 'in_progress' AND t.project_id IS NOT NULL
+		  AND h.changed_at >= substr(a.armed_at, 1, 19) || 'Z'
+		  AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.status != 'dismissed')`
+
+// WatchmanLeafStartCovered reports whether the leaf start historyID still
+// counts as WatchmanCoveredLeafStarts counts it: an arming covering its
+// leaf stands and is no newer than the move. A take-back and a re-arm since
+// leave an older start uncovered.
+func (db *DB) WatchmanLeafStartCovered(historyID int64) (bool, error) {
+	var ok bool
+	if err := db.QueryRow(watchmanCoveredStartsCTE+`SELECT EXISTS (SELECT 1 `+watchmanCoveredStartsFrom+` AND h.id = ?)`, historyID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("reading whether leaf start %d is covered by an arming: %w", historyID, err)
+	}
+	return ok, nil
+}
+
 // WatchmanCoveredLeafStarts is WatchmanLeafStarts restricted to the moves
 // made while an arming covering the leaf stood: the move's history row is no
 // older than that arming (second precision; a move in the arming's own
 // second counts). Among several such armings the one armed first is
 // ArmedTargetID.
 func (db *DB) WatchmanCoveredLeafStarts(afterHistoryID int64) ([]LeafStart, error) {
-	rows, err := db.Query(`WITH RECURSIVE sub(armed, id) AS (
-			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
-			UNION
-			SELECT sub.armed, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-		)
-		SELECT h.id, t.id, sub.armed, t.project_id
-		FROM target_status_history h
-		JOIN targets t ON t.id = h.target_id
-		JOIN sub ON sub.id = t.id
-		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.armed
-		WHERE h.to_status = 'in_progress' AND h.id > ? AND t.project_id IS NOT NULL
-		  AND h.changed_at >= substr(a.armed_at, 1, 19) || 'Z'
-		  AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.status != 'dismissed')
-		ORDER BY h.id, a.armed_at, sub.armed`, afterHistoryID)
+	rows, err := db.Query(watchmanCoveredStartsCTE+`SELECT h.id, t.id, sub.armed, t.project_id `+watchmanCoveredStartsFrom+`
+		AND h.id > ? ORDER BY h.id, a.armed_at, sub.armed`, afterHistoryID)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman leaf starts: %w", err)
 	}
@@ -377,19 +398,54 @@ func (db *DB) WatchmanItemOpenAndArmed(id int64) (bool, error) {
 	return db.WatchmanItemArmed(session.Int64, target.Int64)
 }
 
-// WatchmanSessionObsoleteLeaf is the reason of a leaf sessionID worked on
-// branch (its bound target, or a leaf of its subtree on branch in its
-// folder, as WatchmanOwnerChangedLeaves scopes them) that Watchman's own
-// relevance close dismissed as obsolete at or after since and that is still
-// dismissed and not kept by the owner; "" when none.
-func (db *DB) WatchmanSessionObsoleteLeaf(ctx context.Context, sessionID int64, branch string, since time.Time) (string, error) {
+// WatchmanGateLeaf is a leaf the merge gate decides on, with its verdict row
+// (nil when it has none).
+type WatchmanGateLeaf struct {
+	Target    Target
+	Relevance *WatchmanRelevance
+}
+
+// WatchmanSessionGate reads, in one read-only transaction, what the merge
+// gate decides on: the reason of a leaf of sessionID Watchman's own
+// relevance close dismissed as obsolete at or after since ("" when none, see
+// watchmanSessionObsoleteLeafTx), and the session's leaves on branch (as
+// WatchmanSessionLeaves) each with its verdict. One snapshot: a close the
+// relevance pass commits meanwhile is seen whole (leaf status, verdict and
+// close) or not at all.
+func (db *DB) WatchmanSessionGate(ctx context.Context, sessionID int64, branch string, since time.Time) (string, []WatchmanGateLeaf, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return "", fmt.Errorf("reading the leaves of session %d: %w", sessionID, err)
+		return "", nil, fmt.Errorf("reading the merge gate of session %d: %w", sessionID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	reason, err := watchmanSessionObsoleteLeafTx(ctx, tx, sessionID, branch, since)
+	if err != nil || reason != "" {
+		return reason, nil, err
+	}
+	leaves, err := watchmanSessionLeavesTx(ctx, tx, sessionID, branch)
+	if err != nil {
+		return "", nil, err
+	}
+	out := make([]WatchmanGateLeaf, len(leaves))
+	for i := range leaves {
+		rel, err := watchmanRelevanceOn(ctx, tx, int64(leaves[i].ID))
+		if err != nil {
+			return "", nil, err
+		}
+		out[i] = WatchmanGateLeaf{Target: leaves[i], Relevance: rel}
+	}
+	return reason, out, nil
+}
+
+// watchmanSessionObsoleteLeafTx is the reason of a leaf sessionID worked on
+// branch (its bound target, or a leaf of its subtree on branch in its
+// folder, as WatchmanOwnerChangedLeaves scopes them) that Watchman's own
+// relevance close dismissed as obsolete at or after since, that is still
+// dismissed by that close (its newest status move) and not kept by the
+// owner; "" when none.
+func watchmanSessionObsoleteLeafTx(ctx context.Context, tx *sql.Tx, sessionID int64, branch string, since time.Time) (string, error) {
 	var bound, project, folder sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ?`, sessionID).
+	err := tx.QueryRowContext(ctx, `SELECT target_id, project_id, workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, sessionID).
 		Scan(&bound, &project, &folder)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !bound.Valid) {
 		return "", nil
@@ -412,6 +468,7 @@ func (db *DB) WatchmanSessionObsoleteLeaf(ctx context.Context, sessionID int64, 
 		WHERE targets.id IN (SELECT id FROM down) AND `+watchmanLeafSQL+`
 		AND (targets.id = ?1 OR (?3 != '' AND trim(targets.branch, ' ' || char(9, 10, 11, 12, 13)) = ?3 AND COALESCE(targets.workbench_folder_id, ?6) = ?5))
 		AND targets.status = 'dismissed' AND r.closed_status = 'dismissed' AND r.owner_kept = 0 AND h.changed_at >= ?4
+		AND h.id = (SELECT MAX(l.id) FROM target_status_history l WHERE l.target_id = targets.id)
 		ORDER BY targets.id LIMIT 1`,
 		bound.Int64, project.Int64, strings.TrimSpace(branch), wmTime(since), folder.Int64, home).Scan(&reason)
 	if errors.Is(err, sql.ErrNoRows) {

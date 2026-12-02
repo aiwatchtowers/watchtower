@@ -39,18 +39,28 @@ func (t *Twin) ownerChanged(ctx context.Context, it db.WatchmanItem, p mergePlac
 	if it.RefKind != "round" || it.SessionID == 0 {
 		return false, nil
 	}
-	r, err := t.d.DB.ReviewRoundByID(it.RefID)
+	since, err := t.roundSince(it)
 	if err != nil {
 		return false, err
 	}
+	return t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
+}
+
+// roundSince is the creation time of a round item's review round; a round
+// that is gone is an error (the item is retried, never merged ungated).
+func (t *Twin) roundSince(it db.WatchmanItem) (time.Time, error) {
+	r, err := t.d.DB.ReviewRoundByID(it.RefID)
+	if err != nil {
+		return time.Time{}, err
+	}
 	if r == nil {
-		return false, fmt.Errorf("review round %d is gone", it.RefID)
+		return time.Time{}, fmt.Errorf("review round %d is gone", it.RefID)
 	}
 	since, err := time.Parse(time.RFC3339, r.CreatedAt)
 	if err != nil {
-		return false, fmt.Errorf("parsing the created_at %q of review round %d: %w", r.CreatedAt, r.ID, err)
+		return time.Time{}, fmt.Errorf("parsing the created_at %q of review round %d: %w", r.CreatedAt, r.ID, err)
 	}
-	return t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
+	return since, nil
 }
 
 // stillWanted is the "task still wanted" check before a round's merge: a
@@ -77,71 +87,27 @@ func (t *Twin) stillWanted(ctx context.Context, it db.WatchmanItem, p mergePlace
 }
 
 func (t *Twin) stillWantedOnce(ctx context.Context, it db.WatchmanItem, p mergePlace, now time.Time) (park string, wait bool, err error) {
-	changed, err := t.ownerChanged(ctx, it, p)
+	if it.RefKind != "round" || it.SessionID == 0 {
+		return "", false, nil
+	}
+	since, err := t.roundSince(it)
+	if err != nil {
+		return "", false, err
+	}
+	changed, err := t.d.DB.WatchmanOwnerChangedLeaves(ctx, it.SessionID, p.branch, since)
 	if err != nil || changed {
 		if changed {
 			return reasonOwnerChanged, false, nil
 		}
 		return "", false, err
 	}
-	if it.RefKind != "round" || it.SessionID == 0 {
-		return "", false, nil
-	}
-	// A leaf Watchman itself dismissed as obsolete after the review (the
-	// leaf-start check may have acted on the verdict this gate asked for)
-	// keeps the PR out, as its verdict would.
-	r, err := t.d.DB.ReviewRoundByID(it.RefID)
-	if err != nil || r == nil {
-		return "", false, err // ownerChanged read the round just now; gone since is a retry
-	}
-	since, err := time.Parse(time.RFC3339, r.CreatedAt)
-	if err != nil {
-		return "", false, fmt.Errorf("parsing the created_at %q of review round %d: %w", r.CreatedAt, r.ID, err)
-	}
-	if reason, err := t.d.DB.WatchmanSessionObsoleteLeaf(ctx, it.SessionID, p.branch, since); err != nil || reason != "" {
-		if reason != "" {
-			return reasonObsoletePrefix + reason, false, nil
-		}
-		return "", false, err
-	}
-	if t.d.Relevance == nil {
-		return "", false, nil
-	}
-	leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, p.branch)
-	if err != nil {
-		return "", false, err
-	}
-	var want []*db.Target
-	rels := map[int64]*db.WatchmanRelevance{}
-	for i := range leaves {
-		leaf := &leaves[i]
-		if leaf.Status == "done" || leaf.Status == "dismissed" {
-			continue
-		}
-		rel, err := t.d.DB.WatchmanRelevanceFor(int64(leaf.ID))
-		if err != nil {
-			return "", false, err
-		}
-		switch {
-		case rel != nil && rel.OwnerKept:
-			continue // the owner keeps it: never obsolete for Watchman
-		case rel != nil && rel.ClosedStatus != "" && leaf.Status != rel.ClosedStatus:
-			// A leaf Watchman closed is being worked again: the agent's move
-			// wins (an override no sweep has seen yet).
-			if err := t.overriddenLeaf(int64(leaf.ID)); err != nil {
-				return "", false, err
-			}
-			continue
-		}
-		want = append(want, leaf)
-		rels[int64(leaf.ID)] = rel
-	}
-	if len(want) == 0 {
-		return "", false, nil // nothing to judge: no fetch
+	park, want, err := t.gateLeaves(ctx, it, p, since)
+	if err != nil || park != "" || len(want) == 0 || t.d.Relevance == nil {
+		return park, false, err // nothing to judge: no fetch
 	}
 	ids := make([]int64, len(want))
 	for i, l := range want {
-		ids[i] = int64(l.ID)
+		ids[i] = int64(l.Target.ID)
 	}
 	// Main's head, fetched under the checkout's shared backoff. A checkout
 	// whose fetch fails (a private repository the unattended fetch cannot
@@ -162,12 +128,17 @@ func (t *Twin) stillWantedOnce(ctx context.Context, it db.WatchmanItem, p mergeP
 		log.Printf("watchman relevance: item %d: %v; merging", it.ID, err)
 		return "", false, nil
 	}
+	// Read the leaves and their verdicts again: a verdict or a close the
+	// relevance pass wrote during the fetch must count, not read as missing.
+	park, want, err = t.gateLeaves(ctx, it, p, since)
+	if err != nil || park != "" {
+		return park, false, err
+	}
 	var missing []int64
-	for _, leaf := range want {
-		rel := rels[int64(leaf.ID)]
-		switch {
+	for _, l := range want {
+		switch rel := l.Relevance; {
 		case rel == nil || rel.MainHead != mp.head:
-			missing = append(missing, int64(leaf.ID))
+			missing = append(missing, int64(l.Target.ID))
 		case rel.Verdict == watchman.RelevanceObsolete:
 			return reasonObsoletePrefix + rel.Reason, false, nil
 		}
@@ -181,6 +152,40 @@ func (t *Twin) stillWantedOnce(ctx context.Context, it db.WatchmanItem, p mergeP
 		return "", false, nil
 	}
 	return "", true, nil
+}
+
+// gateLeaves reads the session's leaves and verdicts in one snapshot: the
+// park reason when Watchman's own relevance close dismissed one after the
+// review (the leaf-start check may have acted on the verdict this gate asked
+// for), else the leaves still to judge. Leaves done or dismissed are not
+// judged; a leaf the owner keeps passes; a leaf Watchman closed that the
+// agent works again is an override (marked, not judged).
+func (t *Twin) gateLeaves(ctx context.Context, it db.WatchmanItem, p mergePlace, since time.Time) (string, []db.WatchmanGateLeaf, error) {
+	reason, leaves, err := t.d.DB.WatchmanSessionGate(ctx, it.SessionID, p.branch, since)
+	if err != nil || reason != "" {
+		if reason != "" {
+			return reasonObsoletePrefix + reason, nil, nil
+		}
+		return "", nil, err
+	}
+	var want []db.WatchmanGateLeaf
+	for _, l := range leaves {
+		rel := l.Relevance
+		switch status := l.Target.Status; {
+		case status == "done" || status == "dismissed":
+			continue
+		case rel != nil && rel.OwnerKept:
+			continue // the owner keeps it: never obsolete for Watchman
+		case rel != nil && rel.ClosedStatus != "" && status != rel.ClosedStatus:
+			// The agent's move wins (an override no sweep has seen yet).
+			if err := t.overriddenLeaf(int64(l.Target.ID)); err != nil {
+				return "", nil, err
+			}
+			continue
+		}
+		want = append(want, l)
+	}
+	return "", want, nil
 }
 
 // sweepAfterMerge owes a sweep of the armed target of a merge item that
