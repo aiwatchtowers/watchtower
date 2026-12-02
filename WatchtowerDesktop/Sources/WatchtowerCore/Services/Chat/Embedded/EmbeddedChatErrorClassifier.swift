@@ -19,7 +19,16 @@ package enum EmbeddedChatErrorClassifier {
         }
     }
 
+    /// What a send refused by the Tune chat's turn lock says (reason
+    /// `conversation_busy` on code `internal`: another device's turn holds
+    /// the conversation); the owner's text goes back to the composer.
+    package static let busySentence = "A reply is already running in this chat. Wait for it or stop it."
+    package static let busyReason = "conversation_busy"
+
     package static func classify(_ error: Error) -> Failure {
+        if let failure = error as? ChatSessionError, failure.code == .internalError, failure.reason == busyReason {
+            return Failure(code: .internalError, message: busySentence, retryable: true)
+        }
         if let failure = error as? ChatSessionError {
             var code = ChatErrorCode(rawValue: failure.persistenceCode) ?? failure.code
             // `ai query --events v2` reports a refusal before the run (config,

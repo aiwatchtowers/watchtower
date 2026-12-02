@@ -80,6 +80,10 @@ final class EmbeddedChatEngineFactory {
         let engine = EmbeddedChatEngine(spec: spec, store: store, aiService: WatchtowerAIService(), gate: gate,
                                         draftMirror: spec.persistence == .memory ? nil : draftMirror,
                                         provider: Constants.aiProviderID())
+        // A composed turn (`ai query --compose`, the Inbox Tune chat) remembers
+        // in its own process and saves no knowledge: nothing to call here, so
+        // the line is written once (its panel shows the recorded mark).
+        guard spec.runOptions().compose == nil else { return engine }
         let savesKnowledge = savesKnowledge(contextType: spec.key.contextType)
         engine.onOwnerMessageStored = { [weak remember] text, conversationID, messageID in
             remember?.ownerMessageStored(text: text, conversationID: conversationID, messageID: messageID,

@@ -174,6 +174,11 @@ package struct ChatRunOptions: Equatable, Sendable {
     /// was taken from (the branch-review reviewer, owner ask #611); never
     /// with `readFolder` or `readFolderAskID`.
     package var readFolderRoundID: Int64?
+    /// `--compose <surface>` (only `inbox_tuning`): the persisted turn's
+    /// `ai query` builds the system prompt, the per-turn blocks and the
+    /// replay from the database itself (spec 2026-11-28, "Where the prompt
+    /// lives"), so the surface sends the owner's text alone.
+    package var compose: String?
 
     package init(
         provider: String? = nil,
@@ -181,8 +186,10 @@ package struct ChatRunOptions: Equatable, Sendable {
         readFolder: String? = nil,
         purpose: String? = nil,
         readFolderAskID: Int64? = nil,
-        readFolderRoundID: Int64? = nil
+        readFolderRoundID: Int64? = nil,
+        compose: String? = nil
     ) {
+        self.compose = compose
         self.provider = provider
         self.model = model
         self.readFolder = readFolder
@@ -268,6 +275,11 @@ package struct ChatSurfaceSpec {
     /// Sent only while the conversation has no provider session yet.
     package let systemPrompt: @MainActor () -> String
     package let turnPrompt: @MainActor (ChatTurnInput) -> String
+    /// Whether the engine writes the Swift replay of the earlier turns
+    /// (`EmbeddedChatReplay`) ahead of `turnPrompt`. False for a surface
+    /// whose `ai query --compose` child builds the replay itself (the Inbox
+    /// Tune chat).
+    package let historyInPrompt: Bool
     /// Runs once, only for a turn that streamed to its end (never a stopped
     /// or failed one). A result with no text to show still fails the turn.
     /// Async, so a surface that writes (the target chat's execute-mode
@@ -299,6 +311,7 @@ package struct ChatSurfaceSpec {
         ownerInstructions: Bool,
         systemPrompt: @escaping @MainActor () -> String,
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
+        historyInPrompt: Bool = true,
         postTurn: @escaping @MainActor (ChatPostTurnInput) async -> ChatPostTurnResult = ChatPostTurnResult.identity,
         willSend: @escaping @MainActor (String) -> Bool = { _ in true },
         mayContinue: @escaping @MainActor () -> Bool = { true },
@@ -313,6 +326,7 @@ package struct ChatSurfaceSpec {
         self.ownerInstructions = ownerInstructions
         self.systemPrompt = systemPrompt
         self.turnPrompt = turnPrompt
+        self.historyInPrompt = historyInPrompt
         self.postTurn = postTurn
         self.willSend = willSend
         self.mayContinue = mayContinue

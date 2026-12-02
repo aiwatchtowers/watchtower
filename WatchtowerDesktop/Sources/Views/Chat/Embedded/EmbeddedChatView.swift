@@ -120,6 +120,9 @@ struct EmbeddedChatFeed<Accessory: View> {
     static var queuedCaption: String { "Queued" }
     static var notSavedLine: String { "Not saved" }
     static var stoppedLine: String { "Stopped" }
+    /// Under the newest reply while another process runs its turn (the Tune
+    /// chat's turn lock held by the phone's turn, through the hub).
+    nonisolated static var runningElsewhereLine: String { "Answering from your iPhone…" }
 
     /// The streaming reply when it is the last row: drawn after the rows by its own view.
     private var streaming: (live: LiveTurn, item: ChatThreadItem)? {
@@ -182,9 +185,10 @@ struct EmbeddedChatFeed<Accessory: View> {
         return actions
     }
 
-    /// Retry sits on the last failed reply only, and only while nothing runs.
+    /// Retry sits on the last failed reply only, and only while nothing runs
+    /// — here or in another process (`turnHeldElsewhere`).
     static func offersRetry(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
-        engine.canRetry && !engine.isBusy && messageID == lastAssistantID
+        engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && messageID == lastAssistantID
     }
 
     /// "model · time" under a row.
@@ -206,7 +210,9 @@ struct EmbeddedChatFeed<Accessory: View> {
         if item.message.isAssistant, item.message.status == "partial", item.message.errorCode == nil,
            engine.liveTurn?.messageID != item.id {
             HStack(spacing: Spacing.regular) {
-                if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
+                if engine.turnHeldElsewhere, item.id == lastAssistantID {
+                    Text(Self.runningElsewhereLine).font(.caption).foregroundStyle(.secondary)
+                } else if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
                     Text(Self.notSavedLine).font(.caption).foregroundStyle(.secondary)
                     Button("Retry") { engine.retry() }.controlSize(.small)
                 } else {

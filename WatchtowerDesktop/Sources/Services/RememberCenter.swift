@@ -116,6 +116,49 @@ final class RememberCenter {
         }
     }
 
+    /// The marks of messages a composed turn remembered in its own process
+    /// (the Inbox Tune chat's `ai query --compose` child, the Mac's or the
+    /// phone's): read from what it recorded (`instruction_chat_outcomes`),
+    /// else from the ledger line for the message (a crash between the two
+    /// writes reads as added). A mark already known is kept (an Undo stays
+    /// undone); a message with neither row gets none.
+    func loadOutcomes(messageIDs: [Int64]) {
+        let ids = messageIDs.filter { marks[$0] == nil }
+        guard !ids.isEmpty, let dbPool else { return }
+        do {
+            let (outcomes, lines) = try dbPool.read { db in
+                (try InstructionChatLineQueries.outcomes(db, ids: ids),
+                 try InstructionChatLineQueries.forMessages(db, ids: ids))
+            }
+            for id in ids {
+                if let outcome = outcomes[id] {
+                    marks[id] = Self.mark(outcome, ledgerLine: lines[id]?.id)
+                } else if let line = lines[id] {
+                    marks[id] = .remembered(lineID: line.id)
+                }
+            }
+        } catch {
+            NSLog("RememberCenter: reading the remember outcomes failed: %@", error.localizedDescription)
+        }
+    }
+
+    /// `failed`'s sentence: the composed turn could not store the line.
+    static let notSaved = "the line couldn't be saved"
+
+    /// A recorded outcome as the chat's mark.
+    static func mark(_ outcome: InstructionChatOutcome, ledgerLine: Int64?) -> RememberMark {
+        switch outcome.outcome {
+        case "added":
+            guard let lineID = outcome.lineID ?? ledgerLine else { return .failed(notSaved) }
+            return .remembered(lineID: lineID)
+        case "already_present": return .alreadyPresent
+        case "too_long": return .full
+        case "empty": return .empty
+        case "not_owner_text": return .failed(notOwnerText)
+        default: return .failed(notSaved)
+        }
+    }
+
     /// Waits for the calls started so far (tests).
     func waitForIdle() async {
         let pending = tasks

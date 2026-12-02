@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Observation
+import WatchtowerChatText
 import WatchtowerCore
 import WatchtowerInterface
 
@@ -21,9 +22,19 @@ import WatchtowerInterface
 /// delete made elsewhere shows here with no click.
 ///
 /// A turn's end reaches every panel open on the engine through
-/// `InboxTuningTurnFanOut` (it titles the conversation and tells each one), and
-/// before a turn every such panel decides AGENT-04's tool access again —
-/// the catalog's kind of the current provider — as after a catalog read.
+/// `InboxTuningTurnFanOut`, and before a turn every such panel decides
+/// AGENT-04's tool access again — the catalog's kind of the current
+/// provider — as after a catalog read.
+///
+/// Turns another process runs in the shown conversation (the phone's,
+/// through the hub's composed `ai query` child) show with no new poll: each
+/// `feedRevision` bump (the daemon's `inbox.watch` publishes other
+/// processes' commits) re-reads the engine's rows (`refresh()`), probes the
+/// conversation's turn lock (`ChatTurnLockProbe`) and reads the remember
+/// marks those turns recorded. While the lock is held by a turn that is not
+/// this Mac's, the newest reply says "Answering from your iPhone…" and no
+/// Retry is offered; a slow backstop tick runs only then, for a child killed
+/// without a commit (spec 2026-11-28, "The turn lock").
 @MainActor
 @Observable
 final class InboxTuningChat {
@@ -45,6 +56,11 @@ final class InboxTuningChat {
     private(set) var figures: InboxTuningTexts.Figures?
     /// Why the last read failed; nil after one that worked.
     private(set) var loadError: String?
+    /// Another process runs a turn in the shown conversation now: its turn
+    /// lock is held while this engine runs none.
+    private(set) var foreignTurn = false
+    /// How often the backstop looks again while a foreign turn shows.
+    static let backstopInterval: Duration = .seconds(15)
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let writes: ChatWrites
@@ -52,6 +68,13 @@ final class InboxTuningChat {
     @ObservationIgnored private let decideTools: @MainActor () -> Bool
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let feedRevision: (@MainActor () -> Int)?
+    @ObservationIgnored private let remember: RememberCenter?
+    @ObservationIgnored private let lockHeld: @MainActor (Int64) -> Bool
+    @ObservationIgnored private let backstopWait: @MainActor () async -> Void
+    /// The backstop's loop while a foreign turn shows; nil otherwise.
+    @ObservationIgnored private var backstop: Task<Void, Never>?
+    /// Test-only reading: the backstop loop runs.
+    var backstopRunning: Bool { backstop != nil }
     @ObservationIgnored private var closed = false
     /// The read on its way (the `InboxFeedLoader.readUntilClean` shape):
     /// one at a time, so a read never lands over a newer one.
@@ -89,6 +112,9 @@ final class InboxTuningChat {
         center: EmbeddedChatCenter,
         decideTools: @escaping @MainActor () -> Bool = { InboxTuningChatSurface.toolsAvailable(provider: nil) },
         feedRevision: (@MainActor () -> Int)? = nil,
+        remember: RememberCenter? = nil,
+        lockHeld: (@MainActor (Int64) -> Bool)? = nil,
+        backstopWait: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: backstopInterval) },
         now: @escaping () -> Date = Date.init
     ) {
         self.folderID = folderID
@@ -99,10 +125,13 @@ final class InboxTuningChat {
         self.center = center
         self.decideTools = decideTools
         self.feedRevision = feedRevision
+        self.remember = remember
+        self.lockHeld = lockHeld ?? Self.probe(dbPath: dbPool.path)
+        self.backstopWait = backstopWait
         self.now = now
         let tools = decideTools()
         toolsAvailable = tools
-        engine = center.engine(for: Self.spec(conversation, tools: tools, dbPool: dbPool, center: center))
+        engine = center.engine(for: Self.spec(conversation, tools: tools, center: center))
         center.markShown(engine.spec.key)
         attach(engine)
         catalogObserver = NotificationCenter.default.addObserver(
@@ -111,6 +140,8 @@ final class InboxTuningChat {
             MainActor.assumeIsolated { self?.refreshToolAccess() }
         }
         watchFeed()
+        // A phone turn may already run when the panel opens.
+        followTurns()
     }
 
     // MARK: - Panel
@@ -123,6 +154,8 @@ final class InboxTuningChat {
         if let catalogObserver { NotificationCenter.default.removeObserver(catalogObserver) }
         catalogObserver = nil
         readLanded = nil
+        backstop?.cancel()
+        backstop = nil
         center.markHidden(engine.spec.key)
     }
 
@@ -289,11 +322,12 @@ final class InboxTuningChat {
         engine = center.engine(for: currentSpec())
         center.markShown(engine.spec.key)
         attach(engine)
+        followTurns()
     }
 
     private func currentSpec() -> ChatSurfaceSpec {
         Self.spec(InboxTuningChatSurface.Conversation(id: conversationID, contextID: contextID),
-                  tools: toolsAvailable, dbPool: dbPool, center: center)
+                  tools: toolsAvailable, center: center)
     }
 
     /// Before a turn, every panel open on the engine decides the tool access
@@ -302,24 +336,70 @@ final class InboxTuningChat {
     private static func spec(
         _ conversation: InboxTuningChatSurface.Conversation,
         tools: Bool,
-        dbPool: DatabasePool,
         center: EmbeddedChatCenter
     ) -> ChatSurfaceSpec {
         let key = EmbeddedChatKey(contextType: InboxTuningChatSurface.contextType, contextID: conversation.contextID,
                                   conversationID: conversation.id)
-        let outcomes: @MainActor (Date?) -> String? = { floor in
-            InboxTuningChatSurface.outcomesBlock(dbPool: dbPool, conversationID: conversation.id, after: floor)
-        }
         let willSend: @MainActor () -> Void = { [weak center] in
             guard let engine = center?.loaded(key) else { return }
             InboxTuningTurnFanOut.existing(for: engine)?.willSend()
         }
         return InboxTuningChatSurface.spec(contextID: conversation.contextID, conversationID: conversation.id,
-                                           tools: tools, outcomes: outcomes, onWillSend: willSend)
+                                           tools: tools, onWillSend: willSend)
     }
 
     private func attach(_ engine: EmbeddedChatEngine) {
-        InboxTuningTurnFanOut.of(engine, dbPool: dbPool, writes: writes, conversationID: conversationID).add(self)
+        InboxTuningTurnFanOut.of(engine, conversationID: conversationID, remember: remember).add(self)
+    }
+
+    // MARK: - Turns another process runs
+
+    /// The production probe: the shown conversation's turn lock beside the
+    /// database file. A probe that fails reads as free (logged): the panel
+    /// then shows the stored rows as they are.
+    private static func probe(dbPath: String) -> @MainActor (Int64) -> Bool {
+        { conversationID in
+            do {
+                return try ChatTurnLockProbe.isHeld(dbPath: dbPath, conversationID: conversationID)
+            } catch {
+                NSLog("InboxTuningChat: probing the turn lock of %lld failed: %@", conversationID, "\(error)")
+                return false
+            }
+        }
+    }
+
+    /// One look at the shown conversation as other processes left it: the
+    /// lock first (so `refresh()` and the feed know whether the newest reply
+    /// still streams elsewhere), then its rows and the remember marks its
+    /// turns recorded. A turn can start and finish between two looks, so
+    /// the rows are re-read whatever the lock says.
+    func followTurns() {
+        guard !closed else { return }
+        foreignTurn = !engine.isBusy && lockHeld(conversationID)
+        engine.setTurnHeldElsewhere(foreignTurn)
+        engine.refresh()
+        let remembers = engine.messages.filter { item in
+            item.message.isUser && RememberCommand.parse(ChatOwnerText.displayParts(item.message.text).body) != nil
+        }
+        remember?.loadOutcomes(messageIDs: remembers.map { $0.id })
+        armBackstop()
+    }
+
+    /// While a foreign turn shows, looks again every `backstopInterval`: a
+    /// child killed with `kill -9` commits nothing, so no watch event comes.
+    /// Stops once the turn is gone or the panel closed.
+    private func armBackstop() {
+        guard foreignTurn, backstop == nil else { return }
+        let wait = backstopWait
+        backstop = Task { [weak self] in
+            while !Task.isCancelled {
+                await wait()
+                guard let self, !Task.isCancelled, !self.closed else { return }
+                self.followTurns()
+                guard self.foreignTurn else { break }
+            }
+            self?.backstop = nil
+        }
     }
 
     /// Re-reads the cards on every new Inbox feed while open: a decision or
@@ -336,6 +416,7 @@ final class InboxTuningChat {
                 guard let self, !self.closed else { return }
                 self.watchFeed()
                 self.scheduleRefresh()
+                self.followTurns()
             }
         }
     }

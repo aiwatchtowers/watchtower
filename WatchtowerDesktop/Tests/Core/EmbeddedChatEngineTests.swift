@@ -1447,3 +1447,93 @@ extension EmbeddedChatEngineTests {
         XCTAssertEqual(engine.messages.count, 1)
     }
 }
+
+// MARK: - Tune turns composed in Go (spec 2026-11-28, "Phone Tune over the hub")
+
+extension EmbeddedChatEngineTests {
+    private func composedSpec() -> ChatSurfaceSpec {
+        let base = spec()
+        let options = { @MainActor () -> ChatRunOptions in
+            ChatRunOptions(purpose: "inbox_tune.chat", compose: "inbox_tuning")
+        }
+        let system = { @MainActor () -> String in "" }
+        return ChatSurfaceSpec(key: base.key, persistence: base.persistence, toolAccess: .draftOnly,
+                               ownerInstructions: true, systemPrompt: system, historyInPrompt: false,
+                               emptyHint: "", runOptions: options)
+    }
+
+    /// Every other surface keeps its Swift replay and sends no compose flag;
+    /// a surface whose history the CLI builds (`historyInPrompt: false`)
+    /// sends the text alone.
+    func testOtherSurfacesStillSendTheirReplay() async throws {
+        let engine = makeEngine()
+        engine.send("first")
+        await engine.finished()
+        ai.emit(.text("one"))
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+        engine.send("second")
+        await engine.finished()
+        let replayed = try XCTUnwrap(ai.calls.last)
+        XCTAssertTrue(replayed.prompt.hasPrefix(EmbeddedChatReplay.header), replayed.prompt)
+        XCTAssertNil(replayed.persist?.compose, "no --compose for another surface")
+        ai.emit(.text("two"))
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+
+        let composed = makeEngine(spec: composedSpec())
+        composed.send("third")
+        await composed.finished()
+        let call = try XCTUnwrap(ai.calls.last)
+        XCTAssertEqual(call.prompt, "third", "Go builds the replay: none from Swift")
+        XCTAssertEqual(call.persist?.compose, "inbox_tuning")
+        XCTAssertEqual(call.systemPrompt ?? "", "", "Go builds the system prompt")
+    }
+
+    /// A turn another process ran after this engine's failed one: Retry no
+    /// longer resends the old text over the newer turn.
+    func testRefreshAfterAForeignTurnDropsTheOldRetry() async throws {
+        let engine = makeEngine(spec: composedSpec())
+        engine.send("old question")
+        await engine.finished()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        expectTrue(await waitIdle(engine))
+        XCTAssertTrue(engine.canRetry)
+
+        let conv = conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "from the phone",
+                                                   turnID: "hub-1")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "phone answer",
+                                                   turnID: "hub-1")
+        }
+        engine.refresh()
+        XCTAssertEqual(engine.messages.last?.message.text, "phone answer")
+        XCTAssertFalse(engine.canRetry, "the newest reply is not this engine's failed one")
+        engine.retry()
+        await engine.finished()
+        XCTAssertEqual(ai.calls.count, 1, "nothing resent")
+    }
+
+    /// While another process holds the turn, no Retry is offered: neither
+    /// the engine's own nor a stored reply's (its `partial` row still streams).
+    func testNoStoredRetryWhileTheTurnIsHeldElsewhere() async throws {
+        let conv = conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "Why?", turnID: "hub-1")
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "Half",
+                                                   status: "partial", turnID: "hub-1")
+        }
+        let engine = makeEngine()
+        engine.setTurnHeldElsewhere(true)
+        engine.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertFalse(engine.canRetry)
+        engine.setTurnHeldElsewhere(false)
+        engine.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertTrue(engine.canRetry)
+        engine.setTurnHeldElsewhere(true)
+        engine.retry()
+        await engine.finished()
+        XCTAssertTrue(ai.calls.isEmpty, "no Retry while another process holds the turn")
+    }
+}

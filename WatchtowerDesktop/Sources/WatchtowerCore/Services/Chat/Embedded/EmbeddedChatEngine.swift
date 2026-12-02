@@ -71,6 +71,10 @@ package final class EmbeddedChatEngine {
     package private(set) var postTurnResults: [Int64: ChatPostTurnResult] = [:]
     /// The latest turn failed on the provider's side: Retry may rerun it.
     package private(set) var canRetry = false
+    /// Another process runs a turn in this conversation now (the Inbox Tune
+    /// chat's turn lock, probed by its panel): no Retry is offered, so a
+    /// reply that still streams elsewhere is never called stopped early.
+    package private(set) var turnHeldElsewhere = false
     package private(set) var reviewedMessageID: Int64?
     package private(set) var reviewedActions: [AgentAction] = []
 
@@ -148,6 +152,9 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private var running: RunningTurn?
     @ObservationIgnored private var pending: TurnRequest?
     @ObservationIgnored private var lastRequest: TurnRequest?
+    /// The reply row of the latest turn this engine started: `refresh()`
+    /// tells a newer turn another process ran from it.
+    @ObservationIgnored private var lastReplyID: Int64?
     /// What the latest failed turn had already applied; a Retry hands it to
     /// the surface. Lives here, not on a surface controller, because the
     /// engine (and its Retry) outlives the screen that made it.
@@ -321,7 +328,7 @@ package final class EmbeddedChatEngine {
     /// Reruns the failed latest turn under a new reply row, with every
     /// follow-up waiting since; the owner row is never written twice.
     package func retry() {
-        guard canRetry, !isBusy, let last = lastRequest, spec.mayContinue() else { return }
+        guard canRetry, !isBusy, !turnHeldElsewhere, let last = lastRequest, spec.mayContinue() else { return }
         let request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
                                   alreadyApplied: appliedBeforeFailure)
@@ -342,12 +349,14 @@ package final class EmbeddedChatEngine {
     /// an app quit (`finishAsPartial`) from the owner's Stop — both are
     /// finished `partial` with no code.
     package func offerRetryOfStoredReply(hiddenPrompt: String) {
-        guard !isBusy, lastRequest == nil, !canRetry, let last = messages.last?.message, last.isAssistant,
+        guard !isBusy, !turnHeldElsewhere, lastRequest == nil, !canRetry, let last = messages.last?.message,
+              last.isAssistant,
               last.status == "partial" || last.status == "error",
               ChatErrorPresentation.isRetryable(last.errorCode) else { return }
         let owner = messages.dropLast().last { $0.message.isUser }?.message
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner?.text ?? hiddenPrompt, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
+        lastReplyID = last.id
         canRetry = true
     }
 
@@ -377,10 +386,26 @@ package final class EmbeddedChatEngine {
         await writes.idle()
     }
 
-    /// Re-reads the rows (another surface wrote to the conversation).
+    /// Re-reads the rows (another surface or process wrote to the
+    /// conversation). Skipped while this engine's own turn streams. When the
+    /// newest reply is no longer this engine's latest turn's (another
+    /// process ran a turn after it), that turn's Retry goes: it would resend
+    /// the old text over the newer turn.
     package func refresh() {
         guard !isStreaming else { return }
         refreshRows()
+        guard !isBusy, lastRequest != nil || canRetry,
+              let newest = messages.last(where: { $0.message.isAssistant })?.id, newest != lastReplyID else { return }
+        lastRequest = nil
+        canRetry = false
+        appliedBeforeFailure = []
+    }
+
+    /// The panel's probe of the turn lock: whether another process runs a
+    /// turn in this conversation now.
+    package func setTurnHeldElsewhere(_ held: Bool) {
+        guard held != turnHeldElsewhere else { return }
+        turnHeldElsewhere = held
     }
 
     /// App quit, step 1: a queued turn never starts during termination. Its
@@ -502,7 +527,8 @@ package final class EmbeddedChatEngine {
         var cursor: StreamCursor?
         do {
             if let conversationID = store.persistedConversationID {
-                let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID, ownerText: request.ownerText)
+                let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
+                                               ownerText: request.ownerText, compose: options.compose)
                 let opened = StreamCursor(makeStream(request, turnID: turnID, options: options, persist: persist))
                 ids = try await opened.started()
                 cursor = opened
@@ -523,8 +549,20 @@ package final class EmbeddedChatEngine {
             }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
             hiddenTurnNotStarted = request.ownerText == nil
-            report(error, prefix: "Couldn't send")
-            onTurnFinished?(.notStarted(message: "Couldn't send: \(error.localizedDescription)"))
+            if let refusal = error as? ChatSessionError,
+               case let failure = EmbeddedChatErrorClassifier.classify(refusal),
+               failure.message == EmbeddedChatErrorClassifier.busySentence {
+                // Another device's turn holds the conversation (the Tune
+                // chat's turn lock): nothing was written, the text is back.
+                log("send refused: \(EmbeddedChatErrorClassifier.busyReason)")
+                bannerError = failure.message
+                onTurnFinished?(.notStarted(message: failure.message))
+                return
+            }
+            // Any other refusal before `started` reads as before: its sentence.
+            let shown = (error as? ChatSessionError).map { ChatWriteError(sentence: $0.message) } ?? error
+            report(shown, prefix: "Couldn't send")
+            onTurnFinished?(.notStarted(message: "Couldn't send: \(shown.localizedDescription)"))
             return
         }
         isStarting = false
@@ -536,6 +574,7 @@ package final class EmbeddedChatEngine {
         }
         canRetry = false
         lastRequest = request
+        lastReplyID = ids.assistantID
         // Still applied if this turn fails before its postTurn runs.
         appliedBeforeFailure = request.alreadyApplied
         let now = clock()
@@ -566,7 +605,8 @@ package final class EmbeddedChatEngine {
         let input = ChatTurnInput(text: request.promptText,
                                   previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
                                   alreadyApplied: request.alreadyApplied)
-        let prompt = (replayBlock(before: turnID, prompt: request.promptText) ?? "") + spec.turnPrompt(input)
+        let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText) : nil
+        let prompt = (replay ?? "") + spec.turnPrompt(input)
         if let connectArgs = spec.toolAccess.connectArgs {
             // A connect run is a memory chat: it never persists, and its
             // socket and token go in the child's environment only.
@@ -1073,7 +1113,9 @@ private final class StreamCursor {
 
     /// Reads up to the process's `started`: the turn's rows are on disk.
     /// Anything else first — a failure, the end, or a run that saves nothing
-    /// — means nothing was written.
+    /// — means nothing was written. A failure event is thrown as it came
+    /// (`ChatSessionError`), so its reason (`conversation_busy`) reaches
+    /// the classifier.
     func started() async throws -> (ownerID: Int64?, assistantID: Int64) {
         while let event = try await next() {
             switch event {
@@ -1082,7 +1124,7 @@ private final class StreamCursor {
             case .routing:
                 continue
             case let .failure(failure):
-                throw ChatWriteError(sentence: failure.message)
+                throw failure
             case let .error(message):
                 throw ChatWriteError(sentence: message)
             default:
