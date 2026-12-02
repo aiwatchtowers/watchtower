@@ -415,7 +415,8 @@ func TestJiraAPITokenReauthPurgeStartsAfterCheck_Refused(t *testing.T) {
 }
 
 func TestLinearReloginPurgeStartsAfterCheck_RefusedAndFilesDropped(t *testing.T) {
-	cfg := linearTestEnv(t, &acmeViewer)
+	viewer := acmeViewer
+	cfg := linearTestEnv(t, &viewer)
 	database := db.OpenTestDB(t)
 	id, _, err := connectLinearAccount(context.Background(), cfg, database, &linear.Token{AccessToken: "old"}, "", linearTie{})
 	require.NoError(t, err)
@@ -423,9 +424,15 @@ func TestLinearReloginPurgeStartsAfterCheck_RefusedAndFilesDropped(t *testing.T)
 	require.NoError(t, err)
 	before := accessOKAt(t, database, "linear_accounts", id)
 	onLoginPurgeCheck(t, "linear", id, 2, func() { startRunningPurge(t, database, "linear", id) })
+	// The re-login's viewer: a renamed workspace and another owner.
+	viewer.OrgName, viewer.UserID = "Acme Renamed", "user-2"
 
 	err = relinkLinearAccount(context.Background(), cfg, database, acct, &linear.Token{AccessToken: "fresh"}, nil)
 	require.ErrorIs(t, err, errLoginDuringPurge)
+	after, err := database.GetLinearAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, acct.OrgName, after.OrgName, "a refusal leaves the workspace")
+	assert.Equal(t, acct.OwnerUserID, after.OwnerUserID, "a refusal leaves the owner")
 	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the refused login dropped the token")
 	assert.Equal(t, before, accessOKAt(t, database, "linear_accounts", id), "no access stamped")
 	assert.Equal(t, "running", openPurge(t, database, "linear", id).State)
@@ -869,4 +876,19 @@ func TestSlackLoginOKWriteFails_LoginFails(t *testing.T) {
 	assert.NotErrorIs(t, err, errLoginDuringPurge)
 	assert.Contains(t, err.Error(), "recording auth state")
 	assert.Empty(t, accessOKAt(t, database, "slack_accounts", id))
+}
+
+// The same failure on a new row (`slack add`): the row is rolled back and
+// keeps no token on disk.
+func TestSlackLoginOKWriteFails_NewRowKeepsNoToken(t *testing.T) {
+	cfg, database, id := slackLoginEnv(t)
+	_, err := database.Exec(`CREATE TEMP TRIGGER fail_login_ok BEFORE UPDATE OF access_ok_at ON slack_accounts
+		BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
+	require.NoError(t, err)
+
+	_, err = connectSlackAccount(context.Background(), cfg, database, id,
+		&auth.OAuthResult{AccessToken: "xoxp-new"}, true, "", &bytes.Buffer{})
+	require.Error(t, err)
+	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "no token left for the rolled-back row")
+	assert.Equal(t, "removed", rowStatus(t, database, "slack_accounts", id))
 }

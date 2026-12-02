@@ -406,13 +406,13 @@ func sameWorkspaceAccount(accounts []db.LinearAccount, newID int64, orgID string
 // lockedLinearLogin is a Linear re-login's one token-lock hold (lockedLogin): the
 // purge check since checkedAt, the client file and token (and tieRow, when
 // set), the conditional ok; a refusal deletes both files.
-func lockedLinearLogin(ctx context.Context, workspaceDir string, database *db.DB, id int64, checkedAt string, token *linear.Token, client *oauthclient.Client, tieRow func() error) error {
+func lockedLinearLogin(ctx context.Context, workspaceDir string, database *db.DB, id int64, checkedAt string, token *linear.Token, client *oauthclient.Client, tieRow, afterOK func() error) error {
 	store := linear.NewTokenStore(workspaceDir, id)
 	save := func() error { return saveLinearToken(workspaceDir, id, token, client, tieRow) }
 	drop := func() error {
 		return errors.Join(store.Delete(), oauthclient.NewStore(workspaceDir, linearClientVendor, id).Delete())
 	}
-	return lockedLogin(ctx, store.Lock, database, "linear", id, checkedAt, save, drop, nil)
+	return lockedLogin(ctx, store.Lock, database, "linear", id, checkedAt, save, drop, afterOK)
 }
 
 // reviveLinearAccount moves a fresh sign-in onto the existing account a of
@@ -425,7 +425,7 @@ func reviveLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 		return err
 	}
 	tieRow := func() error { return database.SetAccountCompany("linear", a.ID, tie.slug) }
-	if err := lockedLinearLogin(ctx, cfg.WorkspaceDir(), database, a.ID, checkedAt, token, tie.client, tieRow); err != nil {
+	if err := lockedLinearLogin(ctx, cfg.WorkspaceDir(), database, a.ID, checkedAt, token, tie.client, tieRow, nil); err != nil {
 		return err
 	}
 	if err := database.SetLinearAccountEnabled(a.ID, true); err != nil {
@@ -608,14 +608,16 @@ func relinkLinearAccount(ctx context.Context, cfg *config.Config, database *db.D
 	if err != nil {
 		return err
 	}
-	if err := lockedLinearLogin(ctx, cfg.WorkspaceDir(), database, account.ID, checkedAt, token, client, nil); err != nil {
-		return err
+	// The workspace (a renamed one is picked up on every re-login) and the
+	// owner go with this login's token: under the same lock hold, right
+	// after the ok, never on a refusal (#2521).
+	recordViewer := func() error {
+		if err := database.UpdateLinearAccountConnection(account.ID, viewer.OrgID, viewer.URLKey, viewer.OrgName); err != nil {
+			return err
+		}
+		return database.SetLinearAccountOwner(account.ID, viewer.UserID, viewer.Email, viewer.Name)
 	}
-	// A renamed workspace (name or URL key) is picked up on every re-login.
-	if err := database.UpdateLinearAccountConnection(account.ID, viewer.OrgID, viewer.URLKey, viewer.OrgName); err != nil {
-		return err
-	}
-	if err := database.SetLinearAccountOwner(account.ID, viewer.UserID, viewer.Email, viewer.Name); err != nil {
+	if err := lockedLinearLogin(ctx, cfg.WorkspaceDir(), database, account.ID, checkedAt, token, client, nil, recordViewer); err != nil {
 		return err
 	}
 	if err := enableLinearPhase(); err != nil {

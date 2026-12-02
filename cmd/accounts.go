@@ -329,8 +329,9 @@ func loginOKError(source string, accountID int64, err error) error {
 // belong with them), the conditional ok, and on a refusal drop (deleting
 // what save wrote), all under lock; afterOK (nil for none) runs once the ok
 // is written, still under the lock, for row writes that must pair with this
-// login's files and never land on a refusal. Network calls belong before it.
-func lockedLogin(ctx context.Context, lock func(context.Context) (func(), error), database *db.DB, source string, accountID int64, checkedAt string, save, drop func() error, afterOK func()) error {
+// login's files and never land on a refusal — its error is the login's.
+// Network calls belong before it.
+func lockedLogin(ctx context.Context, lock func(context.Context) (func(), error), database *db.DB, source string, accountID int64, checkedAt string, save, drop, afterOK func() error) error {
 	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	unlock, err := lock(lockCtx)
@@ -351,7 +352,7 @@ func lockedLogin(ctx context.Context, lock func(context.Context) (func(), error)
 		}
 	}
 	if err == nil && afterOK != nil {
-		afterOK()
+		err = afterOK()
 	}
 	return err
 }

@@ -622,13 +622,14 @@ func connectJiraAccount(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	}
 	// The owner goes with this login's token: under the same lock hold, once
 	// the ok is written (a refusal leaves the old owner).
-	recordOwner := func() {
+	recordOwner := func() error {
 		if !haveMe {
-			return
+			return nil
 		}
 		if err := database.SetJiraAccountOwner(accountID, me.AccountID, me.EmailAddress, me.DisplayName); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not save your Jira identity (/myself): %v; it will be retried on the next sync\n", err)
 		}
+		return nil // best effort, as the lazy fill retries it
 	}
 	if err := lockedLogin(cmd.Context(), store.Lock, database, "jira", accountID, checkedAt, save, drop, recordOwner); err != nil {
 		rollback()

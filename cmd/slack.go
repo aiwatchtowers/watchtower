@@ -245,7 +245,8 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 		// (it precedes FinishAccountPurge), so the refused login deletes the
 		// file it saved — its own, as it has held the lock since.
 		if err := recordLoginOK(database, "slack", id, checkedAt); err != nil {
-			if errors.Is(err, errLoginDuringPurge) {
+			// A new row is rolled back below: it keeps no token either.
+			if errors.Is(err, errLoginDuringPurge) || isNewRow {
 				if delErr := store.Delete(); delErr != nil {
 					err = errors.Join(err, fmt.Errorf("removing the token of slack account %d: %w", id, delErr))
 				}
