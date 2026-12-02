@@ -38,7 +38,9 @@ public struct ChatPartRegistry {
             (try? part.decodePayload(ChatErrorPayload.self)).map { AnyView(ErrorPartView(payload: $0, context: context)) }
         }),
         ChatPartKind.rememberMark: (RememberMarkPartView.self, { part, _ in
-            (try? part.decodePayload(ChatRememberPayload.self)).map { AnyView(RememberMarkPartView(payload: $0)) }
+            (try? part.decodePayload(ChatRememberPayload.self)).map {
+                AnyView(RememberMarkPartView(payload: $0, fallback: part.fallback.text))
+            }
         }),
         ChatPartKind.knowledgeMark: (KnowledgeMarkPartView.self, { part, _ in
             (try? part.decodePayload(ChatKnowledgePayload.self)).map { AnyView(KnowledgeMarkPartView(payload: $0)) }

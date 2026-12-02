@@ -58,6 +58,11 @@ var NudgeTable = map[string][]slices.Kind{
 	// (EchoOnlyKinds).
 	"chat_entity_search": {},
 	"chat_skills_list":   {},
+	// The Inbox Tune chat (#2427): every kind moves the sheet's record.
+	"tune_start":        {slices.KindTuneFeed},
+	"tune_turn":         {slices.KindTuneFeed},
+	"tune_cancel":       {slices.KindTuneFeed},
+	"tune_feed_request": {slices.KindTuneFeed},
 }
 
 // EchoOnlyKinds are the kinds whose whole result is the applied echo's

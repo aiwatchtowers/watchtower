@@ -79,3 +79,31 @@ func flockNB(fd, how int) error {
 		}
 	}
 }
+
+// ProbeLockFile reports whether another holder has the flock on path right
+// now, without creating anything: it opens the file without O_CREAT
+// (O_RDONLY|O_CLOEXEC), so a missing file or directory is a free lock, then
+// tries flock(LOCK_EX|LOCK_NB) and releases a lock it got at once. It is
+// the liveness probe of a lock a process holds until it exits (the Tune
+// chat's turn lock, chat_turns/<conversation>.lock); TryLockFile would
+// create the file, and fail without its directory. The Swift twin is
+// ChatTurnLockProbe, with the same open flags and rule.
+func ProbeLockFile(path string) (held bool, err error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, syscall.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("opening lock file: %w", err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	switch err := flockNB(fd, syscall.LOCK_EX); {
+	case err == nil:
+		_ = syscall.Flock(fd, syscall.LOCK_UN)
+		return false, nil
+	case errors.Is(err, syscall.EWOULDBLOCK):
+		return true, nil
+	default:
+		return false, fmt.Errorf("probing %s: %w", path, err)
+	}
+}

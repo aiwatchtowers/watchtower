@@ -1,20 +1,20 @@
 import Foundation
-import GRDB
-import os
 import WatchtowerCore
 
-private let inboxTuningFanOutLog = Logger(subsystem: Constants.bundleID, category: "inbox-tuning-chat")
-
-/// One per Inbox Tune engine: titles the conversation after each turn —
-/// whether or not a panel is still open — then tells every live panel on it.
-/// Two panels may share a conversation's engine (it lives in the center), so
+/// One per Inbox Tune engine: tells every live panel on it that a turn
+/// ended (a sent `remember:`'s mark is read at `started` by the factory's
+/// hook, `EmbeddedChatEngineFactory.ownerMessageHandler`). Two
+/// panels may share a conversation's engine (it lives in the center), so
 /// neither sets the engine's one `onTurnFinished` for itself.
+///
+/// The conversation's title and the `remember:` line are the composed
+/// `ai query --compose inbox_tuning` child's writes (spec 2026-11-28, "Who
+/// writes which rows"): the line and its outcome before its `started`, the
+/// title in its `complete` end transaction. The Mac only reads them.
 @MainActor
 final class InboxTuningTurnFanOut {
     private static let byEngine = NSMapTable<EmbeddedChatEngine, InboxTuningTurnFanOut>.weakToStrongObjects()
 
-    private let dbPool: DatabasePool
-    private let writes: ChatWrites
     private let conversationID: Int64
     private var panels: [WeakPanel] = []
 
@@ -22,19 +22,15 @@ final class InboxTuningTurnFanOut {
         weak var chat: InboxTuningChat?
     }
 
-    private init(dbPool: DatabasePool, writes: ChatWrites, conversationID: Int64) {
-        self.dbPool = dbPool
-        self.writes = writes
+    private init(conversationID: Int64) {
         self.conversationID = conversationID
     }
 
-    static func of(
-        _ engine: EmbeddedChatEngine, dbPool: DatabasePool, writes: ChatWrites, conversationID: Int64
-    ) -> InboxTuningTurnFanOut {
+    static func of(_ engine: EmbeddedChatEngine, conversationID: Int64) -> InboxTuningTurnFanOut {
         if let existing = byEngine.object(forKey: engine) { return existing }
-        let fanOut = InboxTuningTurnFanOut(dbPool: dbPool, writes: writes, conversationID: conversationID)
+        let fanOut = InboxTuningTurnFanOut(conversationID: conversationID)
         byEngine.setObject(fanOut, forKey: engine)
-        engine.onTurnFinished = { _ in Task { await fanOut.turnFinished() } }
+        engine.onTurnFinished = { [weak fanOut] _ in fanOut?.notify() }
         return fanOut
     }
 
@@ -56,16 +52,17 @@ final class InboxTuningTurnFanOut {
         panels.append(WeakPanel(chat: chat))
     }
 
+    /// Test-only reading: the notices sent so far, and the latest one's
+    /// task (a turn's end or a start that never came, told to each panel).
+    private(set) var noticesSent = 0
+    private(set) var lastNotice: Task<Void, Never>?
+
+    private func notify() {
+        noticesSent += 1
+        lastNotice = Task { await turnFinished() }
+    }
+
     private func turnFinished() async {
-        let conversationID = self.conversationID
-        do {
-            try await InboxTuningChatSurface.setTitleIfEmpty(dbPool: dbPool, writes: writes,
-                                                             conversationID: conversationID)
-        } catch {
-            // Cosmetic: the chat stays untitled until a later turn titles it.
-            inboxTuningFanOutLog.error(
-                "titling Tune conversation \(conversationID): \(error.localizedDescription, privacy: .private)")
-        }
         for panel in panels {
             await panel.chat?.turnFinished(conversationID: conversationID)
         }

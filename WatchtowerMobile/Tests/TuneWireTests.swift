@@ -1,0 +1,127 @@
+import ChatWire
+import WatchtowerKit
+import WatchtowerSync
+import XCTest
+@testable import WatchtowerMobile
+
+/// The phone's types for the Inbox Tune kinds (`TuneWire.swift`), read from the shared fixture
+/// `WatchtowerKit/Tests/Fixtures/chat/tune.json` that the hub is pinned to (`TestTuneKinds_MatchTheKitFixture`,
+/// `TestTuneFeed_PayloadMatchesTheKitFixture`).
+final class TuneWireTests: XCTestCase {
+    private static let fixtureURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // WatchtowerMobile
+        .deletingLastPathComponent()
+        .appendingPathComponent("WatchtowerKit/Tests/Fixtures/chat/tune.json")
+
+    private func fixture() throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixtureURL)) as? [String: Any])
+    }
+
+    /// One fixture case's `params`, as the request carries them.
+    private func params(kind: String) throws -> [String: JSONValue] {
+        let actions = try XCTUnwrap(try fixture()["actions"] as? [[String: Any]])
+        let action = try XCTUnwrap(actions.first { $0["kind"] as? String == kind }, kind)
+        let data = try JSONSerialization.data(withJSONObject: try XCTUnwrap(action["params"]))
+        return try JSONDecoder().decode([String: JSONValue].self, from: data)
+    }
+
+    /// Each kind's params encode to the fixture's keys and values, and read back.
+    func testParamsMatchTheGoFixture() throws {
+        let start = TuneStartParams(folderID: 7, new: false, clientKey: "8F1C2B3A-0000-4000-8000-000000000001")
+        let turn = TuneTurnParams(
+            conversationID: 1, text: "Why is this card in Needs reply?", clientKey: "8F1C2B3A-0000-4000-8000-000000000002"
+        )
+        let cancel = TuneCancelParams(conversationID: 1, turnID: "hub-8F1C2B3A-0000-4000-8000-000000000002")
+        let feed = TuneFeedRequestParams(conversationID: 1, purpose: .open)
+
+        XCTAssertEqual(try start.wireParams(), try params(kind: "tune_start"))
+        XCTAssertEqual(try turn.wireParams(), try params(kind: "tune_turn"))
+        XCTAssertEqual(try cancel.wireParams(), try params(kind: "tune_cancel"))
+        XCTAssertEqual(try feed.wireParams(), try params(kind: "tune_feed_request"))
+
+        XCTAssertEqual(try TuneStartParams(wireParams: try params(kind: "tune_start")), start)
+        XCTAssertEqual(try TuneTurnParams(wireParams: try params(kind: "tune_turn")), turn)
+        XCTAssertEqual(try TuneCancelParams(wireParams: try params(kind: "tune_cancel")), cancel)
+        XCTAssertEqual(try TuneFeedRequestParams(wireParams: try params(kind: "tune_feed_request")), feed)
+
+        XCTAssertEqual(TuneStartParams.actionKind, .tuneStart)
+        XCTAssertEqual(TuneTurnParams.actionKind, .tuneTurn)
+        XCTAssertEqual(TuneCancelParams.actionKind, .tuneCancel)
+        XCTAssertEqual(TuneFeedRequestParams.actionKind, .tuneFeedRequest)
+
+        let actions = try XCTUnwrap(try fixture()["actions"] as? [[String: Any]])
+        XCTAssertEqual(
+            Set(actions.compactMap { $0["kind"] as? String }),
+            ["tune_start", "tune_turn", "tune_cancel", "tune_feed_request"],
+            "a new fixture kind needs its params type here"
+        )
+    }
+
+    /// The `tune_feed` record decodes through the Kit's SliceMirror, its `feed` as ChatWire's `ChatFeed`.
+    func testTuneFeedDecodesTheGoFixture() throws {
+        let data = try JSONSerialization.data(withJSONObject: try XCTUnwrap(try fixture()["tune_feed"]))
+        let tune = try TuneFeed.decode(payload: data)
+
+        XCTAssertEqual(TuneFeed.sliceKind, .tuneFeed)
+        XCTAssertEqual(TuneFeed.recordName(conversationID: 1), "tune_feed-1")
+
+        XCTAssertEqual(tune.feed.conversation.id, 1)
+        XCTAssertEqual(tune.feed.conversation.title, "Why is this card in Needs reply?")
+        XCTAssertEqual(tune.feed.messages.map(\.id), [1, 2])
+        XCTAssertFalse(tune.feed.hasMore)
+        let owner = tune.feed.messages[0]
+        XCTAssertEqual(owner.parts?.map(\.kind), [ChatPartKind.text, ChatPartKind.rememberMark])
+        XCTAssertEqual(
+            owner.parts?.last?.payload,
+            .object(["rule": .string("keep replies short"), "outcome": .string("added")])
+        )
+        XCTAssertEqual(tune.feed.messages[1].steps.map(\.name), ["inbox_overview"])
+
+        XCTAssertTrue(tune.running)
+        XCTAssertTrue(tune.stoppable)
+        XCTAssertEqual(tune.turnID, "hub-8F1C2B3A-0000-4000-8000-000000000002")
+        XCTAssertEqual(tune.startedBy, "AAAAAAAA-0000-4000-8000-0000000000A1")
+        XCTAssertEqual(
+            tune.proposals,
+            [TuneFeed.Proposal(actionID: 1, tool: "propose_inbox_route", status: "pending", messageID: 2)]
+        )
+        XCTAssertEqual(tune.notice, "Your Mac could not save the end of this reply")
+        XCTAssertFalse(tune.more)
+    }
+
+    /// A record with nothing running: the optional keys are absent and `proposals` may be null (a Go nil slice).
+    func testIdleFeedWithoutOptionalKeysDecodes() throws {
+        let json = #"""
+        {"feed":{"conversation":{"id":3,"title":"","routing":{"mode":"auto"},"actual_provider":"","actual_model":"",
+        "routing_reason":""},"messages":[],"has_more":false,"artifacts":[],"actions":[]},
+        "running":false,"stoppable":false,"proposals":null,"more":true}
+        """#
+        let tune = try TuneFeed.decode(payload: Data(json.utf8))
+        XCTAssertFalse(tune.running)
+        XCTAssertFalse(tune.stoppable)
+        XCTAssertNil(tune.turnID)
+        XCTAssertNil(tune.startedBy)
+        XCTAssertNil(tune.notice)
+        XCTAssertEqual(tune.proposals, [])
+        XCTAssertTrue(tune.more)
+    }
+
+    /// The fixture's refusal, as the relay echo carries it, is the chat's busy reason with the hub's sentence.
+    func testRefusalDecodes() throws {
+        let refusal = try XCTUnwrap(try fixture()["refusal"] as? [String: Any])
+        let echo: [String: Any] = [
+            "created_at": 1_700_000_000, "id": "A1", "params": [String: Any](),
+            "kind": try XCTUnwrap(refusal["kind"]), "status": try XCTUnwrap(refusal["status"]),
+            "reason": try XCTUnwrap(refusal["reason"]), "error_message": try XCTUnwrap(refusal["message"])
+        ]
+        let decoded = try RelayCoder.makeDecoder().decode(
+            ActionRequestPayload.self, from: try JSONSerialization.data(withJSONObject: echo)
+        )
+        XCTAssertEqual(decoded.kind, .tuneTurn)
+        XCTAssertEqual(decoded.status, .failed)
+        XCTAssertEqual(decoded.reason, .conversationBusy)
+        XCTAssertEqual(ChatActionReason(decoded.reason), .conversationBusy)
+        XCTAssertEqual(decoded.errorMessage, "This chat is already answering. Wait for it or stop it.")
+    }
+}

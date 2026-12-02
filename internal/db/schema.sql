@@ -3650,6 +3650,19 @@ CREATE TABLE IF NOT EXISTS instruction_chat_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_instruction_chat_lines_message ON instruction_chat_lines(message_id);
 
+-- The outcome of each `remember:` owner message a composed Tune turn ran
+-- (00214, `ai query --persist --compose inbox_tuning`), by owner message id;
+-- written only by that turn's process. outcome: added (line_id = its
+-- instruction_chat_lines row) | already_present | too_long | empty |
+-- not_owner_text | failed. No foreign key: chat rows may be deleted.
+CREATE TABLE IF NOT EXISTS instruction_chat_outcomes (
+    message_id      INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL,
+    outcome         TEXT NOT NULL CHECK (outcome IN ('added','already_present','too_long','empty','not_owner_text','failed')),
+    line_id         INTEGER NULL,
+    added_at        TEXT NOT NULL
+);
+
 -- Database maintenance (00145, #850): compaction state for `watchtower db compact`.
 -- Keys: last_compacted_version, compacted_at (RFC 3339 UTC), compact_failures,
 -- compact_failures_version. Absent key = never compacted / no failures.

@@ -12,7 +12,8 @@ extension AppState {
         // Each new Inbox feed re-reads the cards: a decision made elsewhere shows here.
         let inbox = actionStripViewModel
         let chat = InboxTuningChat(folderID: folderID, conversation: conversation, dbPool: pool, writes: chatWrites,
-                                   center: embeddedChatCenter, feedRevision: { [weak inbox] in inbox?.feedRevision ?? 0 }, now: Date.init)
+                                   center: embeddedChatCenter, feedRevision: { [weak inbox] in inbox?.feedRevision ?? 0 },
+                                   remember: embeddedChats.rememberCenter, now: Date.init)
         await chat.refreshCards()
         return chat
     }

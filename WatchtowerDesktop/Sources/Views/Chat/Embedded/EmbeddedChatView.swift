@@ -120,6 +120,9 @@ struct EmbeddedChatFeed<Accessory: View> {
     static var queuedCaption: String { "Queued" }
     static var notSavedLine: String { "Not saved" }
     static var stoppedLine: String { "Stopped" }
+    /// The surface's line under the newest reply while another process runs
+    /// its turn (`EmbeddedChatEngine.turnHeldElsewhere`); nil draws none.
+    var runningElsewhereLine: String?
 
     /// The streaming reply when it is the last row: drawn after the rows by its own view.
     private var streaming: (live: LiveTurn, item: ChatThreadItem)? {
@@ -130,14 +133,24 @@ struct EmbeddedChatFeed<Accessory: View> {
     /// The rows the feed lays out; the streaming reply is drawn in the footer instead.
     var messages: [ChatFeed.Message] {
         let rows = streaming == nil ? engine.messages : Array(engine.messages.dropLast())
-        return EmbeddedChatFeedAdapter.messages(rows: rows, live: streaming == nil ? engine.liveTurn : nil)
+        return EmbeddedChatFeedAdapter.messages(rows: rows, live: streaming == nil ? engine.liveTurn : nil,
+                                                runningElsewhere: runningElsewhereID)
+    }
+
+    /// The newest reply while another process still writes it.
+    private var runningElsewhereID: Int64? {
+        guard engine.turnHeldElsewhere else { return nil }
+        return engine.messages.last { $0.message.isAssistant }?.id
     }
 
     func context(follows: Bool) -> ChatFeedContext {
         let items = Dictionary(engine.messages.map { ($0.id, $0) }) { _, last in last }
         let lastAssistantID = engine.messages.last { $0.message.isAssistant }?.id
         var context = ChatFeedContext(
-            isTurnRunning: engine.isBusy,
+            // A reply another process still writes is running too (no
+            // answerable question card); the composer's Stop stays the
+            // engine's own (`EmbeddedChatComposer`).
+            isTurnRunning: engine.isBusy || engine.turnHeldElsewhere,
             partActions: partActions(lastAssistantID: lastAssistantID),
             rowActions: rowActions
         )
@@ -182,9 +195,10 @@ struct EmbeddedChatFeed<Accessory: View> {
         return actions
     }
 
-    /// Retry sits on the last failed reply only, and only while nothing runs.
+    /// Retry sits on the last failed reply only, and only while nothing runs
+    /// — here or in another process (`turnHeldElsewhere`).
     static func offersRetry(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
-        engine.canRetry && !engine.isBusy && messageID == lastAssistantID
+        engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && messageID == lastAssistantID
     }
 
     /// "model · time" under a row.
@@ -206,7 +220,11 @@ struct EmbeddedChatFeed<Accessory: View> {
         if item.message.isAssistant, item.message.status == "partial", item.message.errorCode == nil,
            engine.liveTurn?.messageID != item.id {
             HStack(spacing: Spacing.regular) {
-                if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
+                if engine.turnHeldElsewhere, item.id == lastAssistantID {
+                    if let runningElsewhereLine {
+                        Text(runningElsewhereLine).font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
                     Text(Self.notSavedLine).font(.caption).foregroundStyle(.secondary)
                     Button("Retry") { engine.retry() }.controlSize(.small)
                 } else {

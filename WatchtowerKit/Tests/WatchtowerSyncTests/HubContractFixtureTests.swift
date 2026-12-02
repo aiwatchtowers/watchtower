@@ -84,7 +84,7 @@ final class HubContractFixtureTests: XCTestCase {
             XCTAssertEqual(heartbeat.backgroundAI?.rawValue, kit["background_ai"] as? String, name)
             XCTAssertEqual(encoded["background_ai"] as? String, json["background_ai"] as? String, name)
             // Re-encoded, the capabilities this build knows are what the hub wrote (an unknown key is dropped).
-            let knownKeys = ["recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions"]
+            let knownKeys = ["recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune"]
             let known = (json["capabilities"] as? [String: Any])?.filter { knownKeys.contains($0.key) }
             XCTAssertEqual(encoded["capabilities"] as? NSDictionary, known as NSDictionary?, name)
         }
