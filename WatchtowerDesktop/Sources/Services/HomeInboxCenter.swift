@@ -160,7 +160,7 @@ struct HomeInboxSender {
         let failure: String? = if let writes {
             switch await writes.act(target: request.target, verb: request.verb, params: request.params) {
             case .done: nil
-            case let .failed(sentence): sentence
+            case let .failed(sentence, _): sentence
             }
         } else {
             TowerText.couldNotSend

@@ -25,7 +25,10 @@ final class RememberMarkPartTests: XCTestCase {
         )
         XCTAssertEqual(try line(added), "Remembering for all chats: keep replies short", "added reads as the main chat")
         XCTAssertFalse(RememberMarkPartView.isRefusal(nil))
+        XCTAssertFalse(RememberMarkPartView.isRefusal(""), "an empty outcome is an absent one")
         XCTAssertFalse(RememberMarkPartView.isRefusal("added"))
+        let empty = part(["rule": .string("keep replies short"), "outcome": .string("")], fallback: "")
+        XCTAssertEqual(try line(empty), "Remembering for all chats: keep replies short")
     }
 
     func testRefusedOutcomeShowsItsSentence() throws {

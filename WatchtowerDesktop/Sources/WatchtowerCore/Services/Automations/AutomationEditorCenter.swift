@@ -457,6 +457,8 @@ package final class AutomationEditorCenter {
         checkTasks[key]?.cancel()
         checkTasks[key] = nil
         await draft.buffer.flush()
+        // A save that started during the flush owns the state now.
+        guard saving[key] != .saving else { return }
         let generation = (checkGenerations[key] ?? 0) + 1
         checkGenerations[key] = generation
         let text = draft.renderedText()

@@ -1140,5 +1140,41 @@
       "recipe_text": "",
       "diff": []
     }
+  },
+  {
+    "name": "propose_inbox_route_title_with_curly_quotes",
+    "tool": "propose_inbox_route",
+    "args": "{\"automation_id\": 4, \"folder_id\": 12, \"reason\": \"\", \"expect_revision\": 5, \"past_cards\": 0, \"automation_name\": \"PR watch\", \"folder_title\": \"A” / “B\", \"folder_path\": [\"Work\", \"A” / “B\"]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "Folder · “Work” / “A\" / \"B”",
+        "Move “PR watch” here"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "propose_inbox_route_curly_and_straight_quoted_titles",
+    "tool": "propose_inbox_route",
+    "args": "{\"automation_id\": 4, \"folder_id\": 13, \"reason\": \"\", \"expect_revision\": 5, \"past_cards\": 0, \"automation_name\": \"PR watch\", \"folder_title\": \"Team \\\"A\\\"\", \"folder_path\": [\"Team “A”\", \"Team \\\"A\\\"\"]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Move to a folder",
+      "summary": [
+        "Folder · “Team \"A\"” / “Team \\\"A\\\"”",
+        "Move “PR watch” here"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
   }
 ]

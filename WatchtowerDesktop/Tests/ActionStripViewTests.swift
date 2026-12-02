@@ -195,15 +195,16 @@ final class ActionStripViewTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.close() }
-        // Lays out and lets `onAppear`/`onChange` run, as `ViewRenderProbe` does (the window is never ordered in).
-        func settle() {
+        // Lays out (the window is never ordered in), then lets the `onAppear`/`onChange` the layout queued
+        // on the main queue run: one hop through it, behind them — no wait on the clock.
+        func settle() async {
             host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
         }
-        settle()
+        await settle()
         XCTAssertNotNil(vm.shownPrimaries[ShownPrimary.cardKey("o5")])
         host.rootView = AnyView(drawn("o6"))
-        settle()
+        await settle()
         XCTAssertNil(vm.shownPrimaries[ShownPrimary.cardKey("o5")], "o5's press left with its card")
         XCTAssertNotNil(vm.shownPrimaries[ShownPrimary.cardKey("o6")])
 
@@ -239,8 +240,13 @@ final class ActionStripViewTests: XCTestCase {
         // The first primary is a target proposal: drawn as a target button, never pressed by the key.
         XCTAssertNil(shown([action("Make a task", primary: true, target: true), action("Ship", primary: true)],
                            pressable: 2))
-        // A primary only in a block (no card-level primary): nothing is drawn prominent.
-        XCTAssertNil(shown([action("Later", primary: false)], pressable: 3))
+        // A primary only in a block: the card's pressable actions hold one (index 1, a block's button), the
+        // card-level actions none — nothing is drawn prominent, so the key presses nothing.
+        var blockPrimary = pressable(2)
+        blockPrimary[1] = InboxCardAction(index: 1, label: "a1", kind: .reply(value: "a1"), primary: true)
+        XCTAssertNil(InboxArtifactCard.shownPrimary(cardActions: [action("Later", primary: false)],
+                                                    pressable: blockPrimary, cardID: 9, contentHash: "v1",
+                                                    environment: env))
         // Disabled or not pressable: nothing.
         var disabled = env
         disabled.isActionEnabled = { _ in false }

@@ -18,7 +18,8 @@ final class WorkbenchesViewModelMethodologyTests: XCTestCase {
     }
 
     override func tearDown() {
-        TestDatabase.cleanup(path: path)
+        // nil when setUp failed before the database was made.
+        if let path { TestDatabase.cleanup(path: path) }
         super.tearDown()
     }
 

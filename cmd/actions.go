@@ -561,7 +561,7 @@ func runActionsDismiss(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer database.Close()
-	if err := reg.Dismiss(id); err != nil {
+	if _, err := reg.Dismiss(id); err != nil {
 		if errors.Is(err, tools.ErrNotFound) {
 			return fmt.Errorf("no action #%d", id)
 		}

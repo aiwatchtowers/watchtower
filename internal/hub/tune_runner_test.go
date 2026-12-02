@@ -468,6 +468,11 @@ func TestTuneRunner_ConcurrentStopsShareOneSignal(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	inSignal, release := make(chan struct{}), make(chan struct{})
+	// Released on every path, a failed assertion included: the first Stop
+	// never stays stuck in its signal.
+	var releaseOnce sync.Once
+	releaseSignal := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseSignal)
 	var calls atomic.Int32
 	g.r.signal = func(*os.Process) error {
 		if calls.Add(1) == 1 {
@@ -487,10 +492,18 @@ func TestTuneRunner_ConcurrentStopsShareOneSignal(t *testing.T) {
 		results <- err
 	}
 	go stop()
-	<-inSignal
+	select {
+	case <-inSignal:
+	case err := <-results:
+		t.Fatalf("the first Stop answered %v without signalling", err)
+	}
 	go stop()
-	<-waiting // the second Stop waits on the first one's signal
-	close(release)
+	select {
+	case <-waiting: // the second Stop waits on the first one's signal
+	case err := <-results:
+		t.Fatalf("the second Stop answered %v without waiting on the first one's signal", err)
+	}
+	releaseSignal()
 	for range 2 {
 		if err := <-results; err == nil || err.Error() != "operation not permitted" {
 			t.Fatalf("a Stop answered %v", err)

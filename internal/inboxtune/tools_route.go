@@ -12,6 +12,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
+	"watchtower/internal/inboxfeed"
 	"watchtower/internal/inboxfolders"
 	"watchtower/internal/tools"
 )
@@ -272,7 +273,7 @@ func folderPath(tree inboxfolders.Tree, f inboxfolders.Folder) []string {
 func pathText(path []string) string {
 	quoted := make([]string, len(path))
 	for i, t := range path {
-		quoted[i] = "“" + t + "”"
+		quoted[i] = inboxfeed.QuoteTitle(t)
 	}
 	return strings.Join(quoted, " / ")
 }

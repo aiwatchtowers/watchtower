@@ -55,7 +55,8 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     public let historyLink: String?
     /// Approve and Reject may be drawn in the row: true only for a pending
     /// approval whose content need not be seen first; false for a Confluence
-    /// edit or a claude.ai connector call (`contentMustBeSeen`), for an
+    /// edit or a claude.ai connector call (`contentMustBeSeen`) and a
+    /// save_automation (its row opens the draft), for an
     /// approval that is not pending (failed, settled) and for every
     /// non-approval.
     public let canDecideInline: Bool
@@ -101,15 +102,18 @@ extension InboxListEntry {
 
     /// An approval: "<proposer> · <age>", the reason, and its next step by
     /// state: a pending one "Approve or reject" (or "Review the edit" when its
-    /// content must be seen); a failed one by `failedStep`: "Retry", as
+    /// content must be seen, "Review" for a save_automation, whose row opens
+    /// its draft); a failed one by `failedStep`: "Retry", as
     /// `InboxApprovalModel` offers it (none on a superseded row), but a
     /// connector call gets "Dismiss" or nothing; never an inline decision but
     /// on a pending one.
     static func approval(_ card: Card, now: Date) -> Self {
         let approval = card.approval
         let pending = approval?.status == "pending"
-        let inline = pending && approval.map { !contentMustBeSeen.contains($0.tool) } == true
+        let opensDraft = approval?.tool == "save_automation"
+        let inline = pending && !opensDraft && approval.map { !contentMustBeSeen.contains($0.tool) } == true
         let nextStep: String? = switch approval?.status {
+        case "pending"? where opensDraft: TowerText.reviewStep
         case "pending"?: inline ? TowerText.approveOrReject : TowerText.reviewTheEdit
         case "failed"?: failedStep(approval)
         default: nil

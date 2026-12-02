@@ -11,8 +11,8 @@ struct RememberMarkPartView: View {
     /// The sentence a refused outcome shows when the part carries none.
     static let refusedLine = "Couldn't remember this"
 
-    /// Whether `outcome` is anything but the line kept (absent = the main chat's mark).
-    static func isRefusal(_ outcome: String?) -> Bool { outcome.map { $0 != "added" } ?? false }
+    /// Whether `outcome` is anything but the line kept (absent or empty = the main chat's mark).
+    static func isRefusal(_ outcome: String?) -> Bool { outcome.map { !$0.isEmpty && $0 != "added" } ?? false }
 
     static func line(_ payload: ChatRememberPayload, fallback: String) -> String {
         guard isRefusal(payload.outcome) else { return line(payload.rule) }

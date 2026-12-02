@@ -500,6 +500,33 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertFalse(fx.vm.selectedCardGone)
     }
 
+    /// The feed that settles an approval can land before the act's answer:
+    /// the selection stays the owner's meanwhile, and once the press answers
+    /// (`approve` reads again after the decision) the next waiting row opens.
+    func testOwnApproveWhoseFeedLandsFirstStillOpensTheNextRow() async throws {
+        let fx = try await following("desktop_rows_action_kinds")
+        await fx.vm.selectListEntry("a1", byOwner: true)
+        let digest = try XCTUnwrap(fx.vm.feedCard("a1")?.approval?.argsSHA256)
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        fx.tower.actGate = { for await _ in gate { break } }
+        let approve = Task { await fx.vm.approve(1, digest: digest) }
+        await waitUntil { fx.tower.acts.contains { $0.target == "a1" } }
+        var feed = try XCTUnwrap(fx.vm.towerFeed)
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == "a1" })
+        feed.cards[index].approval?.status = "applied"
+        feed.cards[index].waiting = 0
+        feed.cards[index].group = .earlier
+        fx.vm.receiveTowerFeed(feed)
+        await fx.vm.refresh()
+        XCTAssertEqual(fx.vm.selectedEntryID, "a1", "still the owner's while the press is on its way")
+        open.yield()
+        open.finish()
+        await approve.value
+        let next = try XCTUnwrap(fx.vm.listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
+        XCTAssertEqual(fx.vm.selectedEntryID, next, "the next waiting row")
+        XCTAssertNotEqual(fx.vm.paneEntry?.id, "a1", "not stranded on the approved card")
+    }
+
     /// The same for Done on a waiting output of an owner folder, seen in All.
     func testOwnDoneOnAFolderOutputInAllOpensTheNextRow() async throws {
         let output = try InboxListFeeds.artifact("o5", folder: 10, automation: 7, title: "Release status",

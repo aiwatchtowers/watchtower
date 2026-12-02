@@ -99,9 +99,8 @@ extension ActionStripViewModel {
     }
 
     /// The rows `item`'s press acts on: its card's own row (an output, a
-    /// proposal, a reminder) or the thread rows of its ref. Recorded as
-    /// this Mac's own (`pressedEntryIDs`) and returned so a failure can
-    /// take them back.
+    /// proposal, a reminder) or the thread rows of its ref, taken when the
+    /// press starts; `settlePress` records them as this Mac's own once it lands.
     func markPressed(_ item: InboxSelection) -> Set<String> {
         let ref = InboxRef(item)
         let shown = selectedEntryID.flatMap { id in listEntries.contains { $0.id == id } ? nil : paneEntry }
@@ -118,15 +117,12 @@ extension ActionStripViewModel {
             default: return false
             }
         }
-        let ids = Set(rows.map(\.id))
-        pressingEntryIDs.formUnion(ids)
-        return ids
+        return Set(rows.map(\.id))
     }
 
     /// A press made here answered: landed rows become this Mac's own
     /// (`pressedEntryIDs`); a failed one's rows are nobody's.
     func settlePress(_ rows: Set<String>, landed: Bool) {
-        pressingEntryIDs.subtract(rows)
         if landed { pressedEntryIDs.formUnion(rows) }
     }
 
@@ -136,7 +132,6 @@ extension ActionStripViewModel {
         cardSegment = .card
         selectionIsOwners = false
         pressedEntryIDs = []
-        pressingEntryIDs = []
         movedEntryIDs = []
         historyDayOpen = false
         dayReadFailure = nil

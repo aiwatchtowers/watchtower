@@ -73,12 +73,11 @@ final class WatchmanMockCopyTests: XCTestCase {
         XCTAssertEqual([Copy.start, Copy.notNow], ["Start", "Not now"])
     }
 
-    func testTrayPanelAndInboxEntryCopy() {
+    func testTrayAndPanelCopy() {
         XCTAssertEqual(Copy.trayHandAll, "Hand all running sessions to Watchman")
         XCTAssertEqual(Copy.trayGoingToSleep, "Going to sleep")
         XCTAssertEqual(Copy.trayWatchmanStatus, "Watchman · since 01:40 · 3 sessions")
         XCTAssertEqual(Copy.targetArmed, "Watchman has this target · since 01:40")
-        XCTAssertEqual(Copy.inboxWatchmanSummary, "2 waiting")
     }
 
     func testNotLearnedCopy() {
@@ -121,7 +120,7 @@ final class WatchmanMockCopyTests: XCTestCase {
                      "journal-narrow", "journal-correct-sheet", "home-row", "strip-armed", "strip-unarmed",
                      "arm-first-time", "settings-results", "settings-never-run", "settings-running",
                      "settings-failed", "tray-menu", "target-panel-armed", "target-panel-unarmed",
-                     "inbox-entry", "settings-not-learned", "journal-not-running", "journal-night-unsure"] {
+                     "settings-not-learned", "journal-not-running", "journal-night-unsure"] {
             XCTAssertTrue(names.contains("watchman-\(name)"), name)
         }
     }

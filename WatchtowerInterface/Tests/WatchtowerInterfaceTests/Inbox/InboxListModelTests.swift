@@ -398,6 +398,14 @@ final class InboxListModelTests: XCTestCase {
 
     // MARK: - Row words
 
+    /// A pending save_automation's row opens its draft (Open Draft): its step reads "Review", never a decision.
+    func testSaveAutomationRowReadsReview() throws {
+        let card = try Fix.approval("a6", folder: 1) { $0.tool = "save_automation" }
+        let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [card])).groups.first?.entries.first)
+        XCTAssertEqual(entry.nextStep, "Review")
+        XCTAssertFalse(entry.canDecideInline, "never decided from its row")
+    }
+
     func testApprovalRowWords() throws {
         let card = try Fix.approval("a5", folder: 1) {
             $0.title = "Create target “Upgrade SDK to 4.2”"

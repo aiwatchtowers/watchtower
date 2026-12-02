@@ -245,6 +245,37 @@ final class InboxBriefHistoryTests: XCTestCase {
         XCTAssertEqual(Set(center.briefDays.keys), ["2026-11-27"])
     }
 
+    /// A retry superseded by a version change answers no later ask: a feed read after the newer read failed keeps
+    /// its retry, which runs once the superseded one ends.
+    func testARetryAskedAfterTheRunningRetryWasSupersededRunsWhenItEnds() async throws {
+        let newest = try encoded("2026-11-27")
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let calls = Counter()
+        let center = center {
+            switch calls.next() {
+            case 2:
+                await entered.open()
+                await release.wait()
+                throw CocoaError(.fileReadCorruptFile)
+            case 4:
+                return newest
+            default:
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        await center.reloadBriefDays()
+        let feed = try feed(history: history(1))
+        center.apply(feed) // the retry (read 2), held
+        await entered.wait()
+        await center.reloadBriefDays() // a version change: read 3 fails, the retry is superseded
+        center.apply(feed)
+        XCTAssertEqual(calls.value, 3, "the new retry waits for the superseded one")
+        await release.open()
+        try await pollBounded({ center.briefDays.count == 1 }, "the kept retry ran once the superseded one ended")
+        XCTAssertEqual(calls.value, 4)
+    }
+
     /// While the brief days fail to read, the feed reads share one retry at a time: several in a row start one
     /// read, never one each (each would supersede the last).
     func testFeedReadsShareOneBriefDayRetry() async throws {
@@ -261,6 +292,7 @@ final class InboxBriefHistoryTests: XCTestCase {
         center.apply(feed)
         try await pollBounded({ center.briefDayReads == 2 }, "the one retry")
         XCTAssertEqual(calls.value, 2, "three feed reads, one retry")
+        XCTAssertEqual(center.briefDayReading, 0, "the reads of the retry's own turn asked for no second one")
         XCTAssertTrue(center.briefDays.isEmpty)
     }
 
