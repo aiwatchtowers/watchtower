@@ -337,7 +337,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	if err != nil {
 		return fmt.Errorf("saving your own Google project: %w", err)
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, matched, checkedAt)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, matched, checkedAt)
 	if err != nil {
 		// A late refusal (a purge started since the check above) is the
 		// same result line; the bundle saved above stays (#2521).
@@ -769,7 +769,7 @@ func addGoogleAccountForCompany(cmd *cobra.Command, cfg *config.Config, database
 	if err != nil {
 		return err
 	}
-	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, 0, grant.since)
+	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, grant.since)
 	return err
 }
 
@@ -828,29 +828,19 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 // a new row tied to slug, and returns the row. since is the caller's
 // earlier purge check of the row ("" for none): the row's check and ok write
 // hold every purge that started since then against this login (#2521).
-// matched is the row the caller's earlier pass found (googleCompanyGrantRow,
-// 0 for none or no earlier pass), loaded again by its id (googleGrantStillFits):
-// removed since (`google remove`), the grant is refused (errGoogleAccountGone)
-// and never landed on a new row in its place; signed in as another address
-// since (a concurrent `google login --account`), it is errGrantOtherLogin
-// (#2559).
-func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID, matched int64, since string) (int64, error) {
+// A caller whose earlier pass found the row by the grant's address passes
+// that row as accountID, so it stays the row: removed since, the grant is
+// refused (errGoogleAccountGone), never landed on a new row in its place.
+// The checks here answer early; the last word on the row's identity is
+// lockedGoogleLogin's, under the token lock right before the save
+// (googleGrantRowIdentity, #2559).
+func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *db.DB, grant googleCompanyGrant, slug, label string, accountID int64, since string) (int64, error) {
 	r := grant.result
-	if matched != 0 {
-		if err := googleGrantStillFits(database, matched, r.email); err != nil {
-			return 0, err
-		}
-	}
 	id, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
 	if err != nil {
 		return 0, err
 	}
-	if matched != 0 && id != matched {
-		// The matched row still holds the address, yet the lookup lands
-		// elsewhere: another row took that address since.
-		return 0, fmt.Errorf("%w: %s is google account %d now; move that account instead", errGrantAccountExists, r.email, id)
-	}
-	login := googleLogin{cfg: grant.cfg, token: grant.token, recordClient: true, newRow: id == 0}
+	login := googleLogin{cfg: grant.cfg, token: grant.token, recordClient: true, newRow: id == 0, fitsEmail: true}
 	if login.newRow {
 		if id, err = database.CreateGoogleAccount(db.GoogleAccount{Label: label, ClientID: grant.cfg.ClientID, CompanySlug: slug}); err != nil {
 			return 0, fmt.Errorf("creating account: %w", err)
@@ -942,20 +932,24 @@ func googleCompanyGrantRow(database *db.DB, grant googleCompanyGrant, accountID 
 	return id, checkedAt, nil
 }
 
-// googleGrantStillFits refuses landing a grant for address email on the row
-// id an earlier pass matched when that row is gone (errGoogleAccountGone) or
-// now has another address on record (errGrantOtherLogin, as
-// googleGrantFitsAccount words it).
-func googleGrantStillFits(database *db.DB, id int64, email string) error {
-	acct, err := loadGrantRow(database, id)
-	if err != nil {
+// googleGrantRowIdentity is a Google login's row-identity decision, made in
+// its token-lock hold right before the save (lockedGoogleLogin, #2559): the
+// row must exist (errGoogleAccountGone) and, with fitsEmail, still fit the
+// grant's address — googleGrantFitsAccount: another address on record is
+// errGrantOtherLogin, another row holding the address is
+// errGrantAccountExists; a Calendar-only row with no address passes. The
+// checks a grant makes before the lock only answer early; a login that
+// changed the row in between is caught here.
+func googleGrantRowIdentity(database *db.DB, id int64, email string, fitsEmail bool) error {
+	if !fitsEmail {
+		_, err := loadGrantRow(database, id)
 		return err
 	}
-	if acct.Email != "" && !strings.EqualFold(acct.Email, email) {
-		return fmt.Errorf("%w: google account %d is %s, the sign-in was %s; sign in as %s",
-			errGrantOtherLogin, id, acct.Email, cmp.Or(email, "an unknown address"), acct.Email)
+	accounts, err := database.ListGoogleAccounts()
+	if err != nil {
+		return fmt.Errorf("listing accounts: %w", err)
 	}
-	return nil
+	return googleGrantFitsAccount(database, accounts, id, email)
 }
 
 // loadGrantRow loads account id, a row a grant was asked to land on and
@@ -1111,6 +1105,11 @@ type googleLogin struct {
 	// newRow: a row this command created, rolled back when the login does
 	// not land (rollbackNewGoogleRow).
 	newRow bool
+	// fitsEmail: the grant must still fit the row by its address under the
+	// lock (googleGrantRowIdentity) — a company's or an own project's grant,
+	// which lands on the row its address names. A Re-login of a known row
+	// (connectGoogleAccount) only needs the row to exist.
+	fitsEmail bool
 }
 
 // errGoogleAccountGone is a login whose row was removed (`google remove`)
@@ -1186,13 +1185,10 @@ func lockedGoogleLogin(ctx context.Context, workspaceDir string, database *db.DB
 		}
 		return err
 	}
-	if _, err := database.GetGoogleAccount(accountID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return undo(fmt.Errorf("google account %d: %w", accountID, errGoogleAccountGone))
-		}
-		return undo(fmt.Errorf("loading account %d: %w", accountID, err))
-	}
 	if checkedAt, err = refuseLoginDuringPurgeSince(database, "google", accountID, checkedAt); err != nil {
+		return undo(err)
+	}
+	if err := googleGrantRowIdentity(database, accountID, r.email, l.fitsEmail); err != nil {
 		return undo(err)
 	}
 	if err := saveGoogleGrant(workspaceDir, accountID, l.cfg, l.recordClient, l.token); err != nil {

@@ -546,3 +546,53 @@ func TestGoogleNewRowRollbackDeleteFails_ConfirmedRowKeepsFiles(t *testing.T) {
 	assert.True(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), accounts[0].ID).Exists(), "the token stays")
 	assert.True(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), accounts[0].ID).Exists(), "the credentials stay")
 }
+
+// The row's identity is decided under the token lock, right before the
+// save: a concurrent `google login --account` that moved the matched row to
+// another address after every check before the lock (here, at the grant's
+// locked purge check) refuses the stale grant as other_login, and that
+// login's address and token stay.
+func TestCompanyCheckGoogle_AddressChangedBeforeLockedSave_OtherLoginNewerKept(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	store := calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)
+	// Checks 1 and 2 are the grant's lookups before the lock; 3 is its
+	// check in the lock hold.
+	onLoginPurgeCheck(t, "google", id, 3, func() {
+		_, err := h.database.Exec(`UPDATE google_accounts SET email = 'b@example.com' WHERE id = ?`, id)
+		require.NoError(t, err)
+		require.NoError(t, store.Save(&calendar.OAuthToken{AccessToken: "newer", RefreshToken: "r"}))
+	})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "other_login", res.Code)
+	tok, err := store.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "newer", tok.AccessToken, "the newer login's token stays")
+	acct, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.Equal(t, "b@example.com", acct.Email, "the newer login's address stays")
+}
+
+// A row removed at that same last point before the save is the removed-row
+// result line, not a command error, and nothing is written.
+func TestCompanyCheckGoogle_RowRemovedBeforeLockedSave_IsAResult(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	onLoginPurgeCheck(t, "google", id, 3, func() {
+		// The remove's own lock is held by the grant here: delete the row
+		// as a remove that won the lock just before would have.
+		require.NoError(t, h.database.DeleteGoogleAccount(id))
+	})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Empty(t, res.Code)
+	assert.Contains(t, res.Message, "removed during the sign-in")
+	assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()))
+}
