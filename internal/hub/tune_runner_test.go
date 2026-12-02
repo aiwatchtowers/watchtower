@@ -351,6 +351,8 @@ func TestTuneRunner_CancelBeforeTheProcessIsInstalled(t *testing.T) {
 				}
 				return p.Signal(syscall.SIGTERM)
 			}
+			pending := make(chan struct{})
+			g.r.cancelPending = func() { close(pending) }
 			done := make(chan error, 1)
 			go func() { _, err := g.start(5, "hub-started-1"); done <- err }()
 			<-entered
@@ -362,6 +364,7 @@ func TestTuneRunner_CancelBeforeTheProcessIsInstalled(t *testing.T) {
 				}
 				cancelled <- err
 			}()
+			<-pending // the Stop is registered before the fork goes on
 			close(release)
 			err := <-cancelled
 			if fail != (err != nil) {
@@ -390,11 +393,20 @@ func TestTuneRunner_OneSignalPerChild(t *testing.T) {
 	g.r.beforeFork = func() { close(entered); <-release }
 	var signalled atomic.Int32
 	g.r.signal = func(p *os.Process) error { signalled.Add(1); return p.Signal(syscall.SIGTERM) }
+	pending := make(chan struct{})
+	g.r.cancelPending = func() { close(pending) }
 	done := make(chan error, 1)
 	go func() { _, err := g.start(5, "hub-started-1"); done <- err }()
 	<-entered
 	cancelled := make(chan error, 1)
-	go func() { _, _, err := g.r.Cancel(5, "hub-started-1", "phone-A"); cancelled <- err }()
+	go func() {
+		found, _, err := g.r.Cancel(5, "hub-started-1", "phone-A")
+		if !found {
+			err = errors.New("the Stop found no child")
+		}
+		cancelled <- err
+	}()
+	<-pending // the Stop is registered before the hub's stop and the fork
 	g.r.close()
 	close(release)
 	if err := <-cancelled; err != nil {
@@ -416,8 +428,8 @@ func TestTuneRunner_OneSignalPerChild(t *testing.T) {
 	if st, err := g2.start(6, "hub-started-2"); err != nil || !st.Started {
 		t.Fatalf("%+v %v", st, err)
 	}
-	if _, _, err := g2.r.Cancel(6, "hub-started-2", "phone-A"); err != nil {
-		t.Fatal(err)
+	if found, _, err := g2.r.Cancel(6, "hub-started-2", "phone-A"); !found || err != nil {
+		t.Fatalf("found %v err %v", found, err)
 	}
 	g2.r.close()
 	g2.bg.Wait()
@@ -442,6 +454,78 @@ func TestTuneRunner_FailedSignalIsAnError(t *testing.T) {
 	if _, _, err := g.r.Cancel(5, "hub-started-1", "phone-A"); err != nil {
 		t.Fatal(err)
 	}
+	g.bg.Wait()
+}
+
+// TestTuneRunner_ConcurrentStopsShareOneSignal: a second Stop while the
+// first one's signal is in flight waits for it and gets its result — one
+// signal, the same failure for both — and a failure leaves the child
+// stoppable again.
+func TestTuneRunner_ConcurrentStopsShareOneSignal(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	g.fifo("hub-started-1")
+	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	inSignal, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	g.r.signal = func(*os.Process) error {
+		if calls.Add(1) == 1 {
+			close(inSignal)
+			<-release
+		}
+		return errors.New("operation not permitted")
+	}
+	waiting := make(chan struct{})
+	g.r.signalWaiting = func() { close(waiting) }
+	results := make(chan error, 2)
+	stop := func() {
+		found, _, err := g.r.Cancel(5, "hub-started-1", "phone-A")
+		if !found {
+			err = errors.New("the Stop found no child")
+		}
+		results <- err
+	}
+	go stop()
+	<-inSignal
+	go stop()
+	<-waiting // the second Stop waits on the first one's signal
+	close(release)
+	for range 2 {
+		if err := <-results; err == nil || err.Error() != "operation not permitted" {
+			t.Fatalf("a Stop answered %v", err)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d signals", n)
+	}
+	g.r.signal, g.r.signalWaiting = nil, nil
+	if _, _, err := g.r.Cancel(5, "hub-started-1", "phone-A"); err != nil {
+		t.Fatalf("a Stop after a failure retries: %v", err)
+	}
+	g.bg.Wait()
+}
+
+// TestTuneRunner_RepeatedStopAfterProcessDone: once the signal found the
+// child gone, a repeated Stop answers the same ErrProcessDone (already:
+// true at the handler) without signalling again.
+func TestTuneRunner_RepeatedStopAfterProcessDone(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	releaseStub := g.fifo("hub-started-1")
+	if st, err := g.start(5, "hub-started-1"); err != nil || !st.Started {
+		t.Fatalf("%+v %v", st, err)
+	}
+	var calls atomic.Int32
+	g.r.signal = func(*os.Process) error { calls.Add(1); return os.ErrProcessDone }
+	for i := range 2 {
+		if found, _, err := g.r.Cancel(5, "hub-started-1", "phone-A"); !found || !errors.Is(err, os.ErrProcessDone) {
+			t.Fatalf("Stop %d: found %v err %v", i+1, found, err)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d signals", n)
+	}
+	releaseStub()
 	g.bg.Wait()
 }
 

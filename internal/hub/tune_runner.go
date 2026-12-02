@@ -78,10 +78,14 @@ type tuneRunner struct {
 	stopping bool
 	lastPub  time.Time
 
-	// beforeFork (tests) runs between a child's admission and its fork;
-	// signal (nil = SIGTERM) stops a child.
-	beforeFork func()
-	signal     func(*os.Process) error
+	// Test seams: beforeFork runs between a child's admission and its fork;
+	// cancelPending once a Stop was recorded for a child not yet forked;
+	// signalWaiting when a Stop waits on another's signal in flight; signal
+	// (nil = SIGTERM) stops a child.
+	beforeFork    func()
+	cancelPending func()
+	signalWaiting func()
+	signal        func(*os.Process) error
 }
 
 // tuneKey names one child: its conversation and turn id.
@@ -107,9 +111,19 @@ type tuneChild struct {
 	cancel    bool
 	cancelErr error
 	forked    chan struct{}
-	// signalled: a SIGTERM was delivered; no path sends a second one.
-	signalled bool
+	// The child's SIGTERM, sent once (signalOnce): sigDone with its
+	// terminal result (delivered: nil, or os.ErrProcessDone), else the
+	// attempt in flight that other callers wait on.
+	sigDone   bool
+	sigErr    error
+	sigFlight *signalAttempt
 	done      chan struct{}
+}
+
+// signalAttempt is one signal in flight: done closes once err is set.
+type signalAttempt struct {
+	done chan struct{}
+	err  error
 }
 
 func newTuneRunner(c tuneRunnerConfig) *tuneRunner {
@@ -381,6 +395,9 @@ func (r *tuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevi
 		c.cancel = true
 	}
 	r.mu.Unlock()
+	if pending && r.cancelPending != nil {
+		r.cancelPending()
+	}
 	switch {
 	case !ok:
 		return false, false, nil
@@ -395,15 +412,35 @@ func (r *tuneRunner) Cancel(conv int64, turnID, device string) (found, otherDevi
 	return true, false, r.signalOnce(c)
 }
 
-// signalOnce sends c SIGTERM unless one was delivered already (nil then);
-// a failed signal leaves it unsent, so a later Stop may try again.
+// signalOnce sends c SIGTERM once, whoever asks (a Stop, the pending Stop,
+// the hub's stop). A caller that finds a signal in flight waits for it and
+// gets its result; once a signal was delivered, or found the child gone,
+// every later caller gets that terminal result (nil or os.ErrProcessDone)
+// without a second signal. A real failure is returned to the callers of
+// that attempt and leaves the child to be signalled again. The signal is
+// never sent under r.mu. A child not yet forked is not signalled here (its
+// Stop is pending: Start sends it).
 func (r *tuneRunner) signalOnce(c *tuneChild) error {
 	r.mu.Lock()
-	if c.signalled || c.cmd == nil {
+	switch {
+	case c.sigDone:
+		err := c.sigErr
+		r.mu.Unlock()
+		return err
+	case c.sigFlight != nil:
+		a := c.sigFlight
+		r.mu.Unlock()
+		if r.signalWaiting != nil {
+			r.signalWaiting()
+		}
+		<-a.done
+		return a.err
+	case c.cmd == nil:
 		r.mu.Unlock()
 		return nil
 	}
-	c.signalled = true
+	a := &signalAttempt{done: make(chan struct{})}
+	c.sigFlight = a
 	p := c.cmd.Process
 	r.mu.Unlock()
 	var err error
@@ -412,11 +449,13 @@ func (r *tuneRunner) signalOnce(c *tuneChild) error {
 	} else {
 		err = p.Signal(syscall.SIGTERM)
 	}
-	if err != nil && !errors.Is(err, os.ErrProcessDone) {
-		r.mu.Lock()
-		c.signalled = false
-		r.mu.Unlock()
+	r.mu.Lock()
+	a.err, c.sigFlight = err, nil
+	if err == nil || errors.Is(err, os.ErrProcessDone) {
+		c.sigDone, c.sigErr = true, err
 	}
+	r.mu.Unlock()
+	close(a.done)
 	return err
 }
 
