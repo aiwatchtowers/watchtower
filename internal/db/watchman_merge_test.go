@@ -191,8 +191,8 @@ func TestWatchmanBranchFixRequests_SinceLastMergeInItsFolder(t *testing.T) {
 	}
 	homeSess, otherSess := sess(nil), sess(other)
 	add := func(ref, session int64, branch, outcome string, fixes int) int64 {
-		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, fix_requests, created_at)
-			VALUES (?, ?, 'merge', 'round', ?, 'done', ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, session, ref, outcome, branch, fixes)
+		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, fix_requests, created_at, workbench_folder_id)
+			VALUES (?, ?, 'merge', 'round', ?, 'done', ?, ?, ?, '2026-12-01T09:00:00Z', (SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?2))`, wb, session, ref, outcome, branch, fixes)
 		require.NoError(t, err)
 		id, _ := res.LastInsertId()
 		return id
@@ -231,8 +231,8 @@ func TestWatchmanMergedPRNumbers_OnlyWatchmansOwn(t *testing.T) {
 		{otherSess, "done", "merged", "PR #10 into main", "abc", ""},                            // another repository
 		{nil, "done", "parked", "", "", ""},
 	} {
-		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, error, created_at)
-			VALUES (?, ?, 'merge', 'round', ?, ?, ?, ?, ?, ?, '2026-12-01T09:00:00Z')`, wb, row.session, i+1, row.state, row.outcome, row.choice, row.rationale, row.errTxt)
+		_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, error, created_at, workbench_folder_id)
+			VALUES (?, ?, 'merge', 'round', ?, ?, ?, ?, ?, ?, '2026-12-01T09:00:00Z', (SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?2))`, wb, row.session, i+1, row.state, row.outcome, row.choice, row.rationale, row.errTxt)
 		require.NoError(t, err)
 	}
 	got, err := d.WatchmanMergedPRNumbers(ctx, wb, home)
@@ -241,6 +241,43 @@ func TestWatchmanMergedPRNumbers_OnlyWatchmansOwn(t *testing.T) {
 	got, err = d.WatchmanMergedPRNumbers(ctx, wb, other)
 	require.NoError(t, err)
 	assert.Equal(t, map[int64]bool{10: true}, got)
+}
+
+// A merge item keeps the repository it was queued in: once its session row is
+// deleted, its PR is still Watchman's in that folder (never the home
+// folder's), and its fix budget still counts there (WATCHMAN-03).
+func TestWatchmanMergeItem_FolderSurvivesSessionDelete(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	ctx := context.Background()
+	home, err := d.HomeFolderID(ctx, wb)
+	require.NoError(t, err)
+	other := addOtherFolder(t, d, wb)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, workbench_folder_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, wb, other)
+	require.NoError(t, err)
+	sess, _ := res.LastInsertId()
+	id := queueMergeItem(t, d, WatchmanItem{WorkbenchID: wb, SessionID: sess, RefKind: "round", RefID: 1, Question: "task/a",
+		CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)})
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded', fix_requests = 2,
+		error = ? WHERE id = ?`, WatchmanMergeCallPrefix+"#12 at 2026-12-01T10:00:00Z", id)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, sess)
+	require.NoError(t, err)
+
+	got, err := d.WatchmanMergedPRNumbers(ctx, wb, other)
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]bool{12: true}, got)
+	got, err = d.WatchmanMergedPRNumbers(ctx, wb, home)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	next := queueMergeItem(t, d, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 2, Question: "task/a",
+		CreatedAt: time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)})
+	_, err = d.Exec(`UPDATE watchman_items SET workbench_folder_id = ? WHERE id = ?`, other, next)
+	require.NoError(t, err)
+	n, err := d.WatchmanBranchFixRequests(ctx, next)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
 }
 
 func TestWatchmanLatestRound_AnyState(t *testing.T) {

@@ -4133,6 +4133,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_head      TEXT NOT NULL DEFAULT '',  -- merge: the PR head when the fix was requested
     fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
     fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
+    workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);

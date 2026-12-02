@@ -3,7 +3,8 @@
 -- Watchman autofinish (spec 2026-12-01-watchman-autofinish-design.md, Data).
 -- watchman_items gains kinds merge/relevance/drive, ref kinds target/start, the
 -- state waiting_fix, the outcomes merged/deferred_to_end/overridden and the
--- columns approved_head, fix_reason, fix_head, fix_requests, fix_requested_at: SQLite cannot
+-- columns approved_head, fix_reason, fix_head, fix_requests, fix_requested_at,
+-- workbench_folder_id: SQLite cannot
 -- change a CHECK in place, so the table is rebuilt with every row, its id and
 -- its AUTOINCREMENT high-water mark (sqlite_sequence carry) and its three
 -- indexes. One transaction as one goose statement (see 00150); foreign keys
@@ -57,6 +58,7 @@ CREATE TABLE watchman_items_new (
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
     fix_requested_at TEXT,
+    workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time (NULL = the home folder)
     UNIQUE (ref_kind, ref_id, kind)
 );
 INSERT INTO watchman_items_new (id, workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, attempts, lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category, unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at, feedback, feedback_text, feedback_at, check_done_at, owner_done_at, correction_sent_at, moves)

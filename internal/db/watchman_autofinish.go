@@ -22,7 +22,9 @@ const watchmanLeafStartSource = "leaf_starts"
 // QueueWatchmanMergeTx queues a merge item inside tx. A plain insert that
 // conflicts only with another merge item on the same ref: a review_code row
 // on the same (ref_kind, ref_id) never blocks it. inserted is false when the
-// merge item already exists; id is then the existing item's.
+// merge item already exists; id is then the existing item's. The item's
+// workbench folder is read here, once (watchmanMergeFolderTx), so a session
+// deleted later never moves its merges to another repository.
 func QueueWatchmanMergeTx(tx *sql.Tx, it WatchmanItem) (id int64, inserted bool, err error) {
 	created := it.CreatedAt
 	if created.IsZero() {
@@ -32,11 +34,15 @@ func QueueWatchmanMergeTx(tx *sql.Tx, it WatchmanItem) (id int64, inserted bool,
 	if len(q) > watchmanQuestionMax {
 		q = q[:watchmanQuestionMax]
 	}
-	res, err := tx.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, not_before, question, approved_head, created_at)
-		VALUES (?, ?, ?, 'merge', ?, ?, ?, ?, ?, ?)
+	folder, err := watchmanMergeFolderTx(tx, it)
+	if err != nil {
+		return 0, false, err
+	}
+	res, err := tx.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, not_before, question, approved_head, created_at, workbench_folder_id)
+		VALUES (?, ?, ?, 'merge', ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
 		it.WorkbenchID, wmNullID(it.SessionID), wmNullID(it.TargetID), it.RefKind, it.RefID, wmNullTime(it.NotBefore),
-		string(q), it.ApprovedHead, wmTime(created))
+		string(q), it.ApprovedHead, wmTime(created), folder)
 	if err != nil {
 		return 0, false, fmt.Errorf("queueing watchman merge item %s/%d: %w", it.RefKind, it.RefID, err)
 	}
@@ -503,13 +509,34 @@ func (db *DB) WatchmanUnfinishedLeaves(targetID int64) ([]Target, error) {
 	return scanTargetRows(rows)
 }
 
-// watchmanMergeFolderSQL is a merge item's (alias wi) workbench folder: its
-// session's folder, or the umbrella target's for a target item; NULL reads
-// as the home folder ?home. Two repositories of one workbench may share a
-// branch name or a PR number, so a merge is always keyed by its folder too.
-const watchmanMergeFolderSQL = `COALESCE(CASE WHEN wi.ref_kind = 'target'
-		THEN (SELECT tg.workbench_folder_id FROM targets tg WHERE tg.id = wi.ref_id)
-		ELSE (SELECT ts.workbench_folder_id FROM terminal_sessions ts WHERE ts.id = wi.session_id) END, :home)`
+// watchmanMergeFolderSQL is a merge item's (alias wi) workbench folder, the
+// one stored when it was queued; NULL reads as the home folder :home. Two
+// repositories of one workbench may share a branch name or a PR number, so a
+// merge is always keyed by its folder too.
+const watchmanMergeFolderSQL = `COALESCE(wi.workbench_folder_id, :home)`
+
+// watchmanMergeFolderTx is the workbench folder a new merge item is queued
+// for: its session's folder, or the umbrella target's for a final item (ref
+// target); NULL = the home folder.
+func watchmanMergeFolderTx(tx *sql.Tx, it WatchmanItem) (sql.NullInt64, error) {
+	var folder sql.NullInt64
+	var err error
+	switch {
+	case it.RefKind == "target":
+		err = tx.QueryRow(`SELECT workbench_folder_id FROM targets WHERE id = ?`, it.RefID).Scan(&folder)
+	case it.SessionID != 0:
+		err = tx.QueryRow(`SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?`, it.SessionID).Scan(&folder)
+	default:
+		return folder, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return sql.NullInt64{}, nil
+	}
+	if err != nil {
+		return folder, fmt.Errorf("reading the folder of merge item %s/%d: %w", it.RefKind, it.RefID, err)
+	}
+	return folder, nil
+}
 
 // homeFolderOrZero is workbenchID's home folder id, 0 when it has none.
 func (db *DB) homeFolderOrZero(ctx context.Context, workbenchID int64) (int64, error) {

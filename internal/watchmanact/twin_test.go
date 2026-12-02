@@ -1794,8 +1794,11 @@ func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error
 		}
 		return v
 	}
-	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, question, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
+	// A merge item stores its folder at queue time, as QueueWatchmanMergeTx does.
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, question, created_at, workbench_folder_id)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?4 != 'merge' THEN NULL WHEN ?5 = 'target'
+			THEN (SELECT workbench_folder_id FROM targets WHERE id = ?6)
+			ELSE (SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?2) END) ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
 		it.WorkbenchID, nullID(it.SessionID), nullID(it.TargetID), it.Kind, it.RefKind, it.RefID, it.Question,
 		time.Now().UTC().Format(time.RFC3339))
 	if err != nil {

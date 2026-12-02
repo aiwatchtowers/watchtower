@@ -2711,6 +2711,7 @@ CREATE TABLE IF NOT EXISTS "watchman_items" (
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
     fix_requested_at TEXT,
+    workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time (NULL = the home folder)
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE TABLE IF NOT EXISTS watchman_relevance (
