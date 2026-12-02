@@ -85,8 +85,7 @@ enum NowAnswer: Equatable {
             return .notDelivered(rowID: row.id)
         }
         if row.reason == .askNotOpen { return .refused(AskText.notOpen(ask), rowID: row.id, canRetry: false) }
-        let message = row.errorMessage.flatMap { $0.isEmpty || $0 == ActionOutbox.noMessageFallback ? nil : $0 }
-        return .refused(message ?? AskText.genericFailure, rowID: row.id, canRetry: retryableReasons.contains(row.reason))
+        return .refused(row.hubMessage ?? AskText.genericFailure, rowID: row.id, canRetry: retryableReasons.contains(row.reason))
     }
 
     /// The row **Retry** writes again; nil when the line offers no Retry.

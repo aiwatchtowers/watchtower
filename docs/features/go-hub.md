@@ -1071,6 +1071,16 @@ report milestones of `session_timeline` — still follow the state change's `sig
   `restore` ORs a cut run's flags back and skips a run a later pass stamped, so a request that lands during a pass is
   never lost. The wake tokens are lock-free one-slot channels.
 
+## Every failed echo carries a sentence (2026-12-02, #2570)
+
+A failed or expired echo always carries a message the phone can show as it is: a handler's empty message becomes
+`actions.FallbackMessage(reason)` (`failed`), an expiry `expiredOutcome()` ("Your tower did not get this in time —
+send it again"), an unknown or refused kind its own sentence, and a refusal that names nothing more specific
+`actions.RefusedMessage`. `outcome_unknown` never says the action did not happen; an `inbox_act` result the hub cannot
+decode is answered `outcome_unknown`, not `write_failed`. The Kit's `ActionReason.failureText` mirrors these
+sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and `PendingAction.hubMessage` /
+`failureText(fallback:)` give a screen the hub's sentence, else its reason's, else the screen's own.
+
 ## Work past a handler's deadline (2026-12-02, #2572)
 
 - **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through

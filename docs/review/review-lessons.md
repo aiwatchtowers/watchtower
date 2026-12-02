@@ -3484,3 +3484,13 @@ Entry format:
 - rule-gap (candidate, dim 6/9): *a diagnostic probe keyed on a view's data (a `.task(id:)` over a first/last id) is checked against every producer that changes that key without the user event it means to catch (paging windows, trims, streaming appends); its key is the user event, not a derived value.*
 - rule-gap (candidate, Swift/Desktop): *app-activation triggers in ChatUI use `onAppActivation` (macOS `didBecomeActiveNotification`), never `@Environment(\.scenePhase)`, which on macOS does not change on an app switch.*
 - outcome: TBD
+
+## 2026-12-02 — fix/2551-command-state (umbrella final, ade889ce8 vs origin/main: #2570 failure messages, #2571 Now refusals, #2572 deadline → held → late echo + running_actions 00020, #2573 late_echoes 00019, #2574 phone grant problems, #2576 overlay timing / StartStage.unconfirmed; panel: prosecutor (8) only — codex timed out at 590 s, pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: approve
+
+- contested: whether stale feature-note lines (F2 plain expiry "carries none", F6 "Your Mac restarted…" vs the code's "Your tower restarted…") should block. Held as minor/nit: no behaviour is wrong, each target converged alone, and the mismatches are text-only. [8]
+- false-positive: none; all eight prosecutor findings held when read against the code.
+- miss: none found by a second lane, because there was none; an umbrella final with one lane cannot show what a cross-lane review would have caught. [all]
+- weak-dimension: 8 (docs). Six targets, each reviewed to convergence, still left four doc gaps between them (#2570 contract unrecorded, #2571 Now states, #2574 grantProblem/noteKeyRefusal, a stale #2570 expiry line). Per-target reviews check the target's own note and miss notes that a sibling target's change makes stale.
+- rule-gap (candidate, dim 8): *an umbrella final greps every feature note the umbrella's targets touch for each new public name (types, reasons, message constants) and for every quoted user-facing string, and checks them against the code.*
+- rule-gap (candidate, dim 3): *one store keys a time the same way as its sibling stores: a zero `time.Time` goes through the shared helper (`linkMillis`), never a raw `UnixMilli()` (running_actions vs late_echoes, F8).*
+- outcome: TBD
