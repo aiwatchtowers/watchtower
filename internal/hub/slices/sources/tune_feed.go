@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 
@@ -139,7 +138,7 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 		if turn, device, ok := s.o.Turns.HubTurn(conv); ok && p.Running {
 			p.Stoppable, p.TurnID, p.StartedBy = true, turn, device
 		}
-		p.Notice = clipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
+		p.Notice = chatengine.ClipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
 	}
 	b, err := encodeTuneFeed(p)
 	return b, err == nil, err
@@ -189,21 +188,9 @@ func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 		case uniseg.GraphemeClusterCount(p.Feed.Conversation.Title) > maxChatLabel:
 			p.Feed.Conversation.Title, _ = clipText(p.Feed.Conversation.Title, maxChatLabel)
 		case p.Feed.Conversation.Title != "":
-			p.Feed.Conversation.Title = clipBytes(p.Feed.Conversation.Title, max(len(p.Feed.Conversation.Title)-over, 0))
+			p.Feed.Conversation.Title = chatengine.ClipBytes(p.Feed.Conversation.Title, max(len(p.Feed.Conversation.Title)-over, 0))
 		default:
 			return nil, fmt.Errorf("the tune_feed record of chat %d is %d bytes with nothing left to cut", p.Feed.Conversation.ID, len(b))
 		}
 	}
-}
-
-// clipBytes is s cut to at most limit bytes on a rune boundary.
-func clipBytes(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	cut := s[:limit]
-	for !utf8.ValidString(cut) {
-		cut = cut[:len(cut)-1]
-	}
-	return cut
 }

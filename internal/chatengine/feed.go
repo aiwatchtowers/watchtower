@@ -738,13 +738,13 @@ func cardResult(resultJSON string) map[string]string {
 		if out == nil {
 			out = map[string]string{}
 		}
-		out[k] = clipBytes(v, maxResultValueBytes)
+		out[k] = ClipBytes(v, maxResultValueBytes)
 	}
 	return out
 }
 
-// clipBytes is s cut to at most limit bytes on a rune boundary.
-func clipBytes(s string, limit int) string {
+// ClipBytes is s cut to at most limit bytes on a rune boundary.
+func ClipBytes(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}

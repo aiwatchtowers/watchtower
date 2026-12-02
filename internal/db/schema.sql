@@ -4116,7 +4116,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     session_id    INTEGER,
     target_id     INTEGER,
-    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),  -- 'stall': a handed agent that stopped and did not go on after 3 pings (00212); 'merge': merge an approved PR, 'relevance': close a leaf main already did, 'drive': start the next open leaf (00214)
+    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),  -- 'stall': a handed agent that stopped and did not go on after 3 pings (00212); 'merge': merge an approved PR, 'relevance': close a leaf main already did, 'drive': start the next open leaf (00215)
     ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard','target','start')),  -- 'guard': a guard hook denial, ref_id its own number (00205); 'target' / 'start': autofinish items (00215)
     ref_id        INTEGER NOT NULL,
     state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','waiting_fix','done')),  -- 'waiting_fix': a merge item waits for the agent's fix (00215)

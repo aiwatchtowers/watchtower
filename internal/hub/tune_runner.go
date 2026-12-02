@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -144,17 +145,13 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 	if workspace != "" {
 		args = append(args, "--workspace", workspace)
 	}
-	args = append(args, "--config", config, "--db-path", dbPath, "--purpose", tunePurpose)
+	args = append(args, "--config", config, "--db-path", dbPath, "--purpose", inboxtune.ChatPurpose)
 	if withTools {
 		args = append(args, "--tools", "chat", "--surface", tools.SurfaceInboxTuning,
 			"--context-type", chatstore.TuneContextType, "--context-id", t.Folder)
 	}
 	return args
 }
-
-// tunePurpose is the usage ledger's tag of a Tune turn (the Mac panel's
-// InboxTuningChatSurface.purpose).
-const tunePurpose = "inbox_tune.chat"
 
 // command is t's child and its stdin: the daemon's binary in its own process
 // group (a crash of the hub leaves it running to its end), as an owner call
