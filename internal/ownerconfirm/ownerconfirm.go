@@ -100,7 +100,8 @@ var VerifyPeer = VerifyDesktop
 
 // Ask sends req to the Desktop on socketPath and waits for its reply until
 // ctx ends. ErrNoDesktop when nothing listens there; ErrUntrustedPeer when
-// the listener fails VerifyPeer — checked before the request is sent, so an
+// the listener fails VerifyPeer (ErrCheckDidNotFinish, not ErrUntrustedPeer,
+// when the check ran out of time) — checked before the request is sent, so an
 // impostor never sees it and its answer is never read; ErrRequestTooLarge,
 // before dialing, when the request is over MaxRequestBytes.
 func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
@@ -125,6 +126,9 @@ func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
 		return Reply{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
 	}
 	if err := VerifyPeer(ctx, pid); err != nil {
+		if errors.Is(err, ErrCheckDidNotFinish) {
+			return Reply{}, fmt.Errorf("checking that Watchtower Desktop answers: %w", err)
+		}
 		return Reply{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
 	}
 	if dl, ok := ctx.Deadline(); ok {

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -214,6 +216,59 @@ func TestVerifyDesktopDevOverrideStillChecksTheIdentifier(t *testing.T) {
 
 	fakeCodesign(t, "not set", 3)
 	assert.Error(t, VerifyDesktop(context.Background(), 7), "a failed identifier check refuses")
+}
+
+// A codesign that has not answered when the check's context ends is cut
+// short: the check refuses with ErrCheckDidNotFinish wrapping the context's
+// error, never with a verdict about the peer, so the tower socket does not
+// keep it and Ask does not call the Desktop an impostor.
+func TestVerifyDesktopCutShortIsNotAFailedCheck(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	require.NoError(t, syscall.Mkfifo(started, 0o600))
+	script := filepath.Join(dir, "codesign")
+	body := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-d\" ]; then echo \"TeamIdentifier=ABCDE12345\" >&2; exit 0; fi\n" +
+		"echo up > '" + started + "'\n" +
+		"exec sleep 600\n" // exec: the killed process is the sleep itself, nothing is orphaned
+	require.NoError(t, os.WriteFile(script, []byte(body), 0o700))
+	orig := codesignPath
+	t.Cleanup(func() { codesignPath = orig })
+	codesignPath = script
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		if f, err := os.Open(started); err == nil { // blocks until the -v call is running
+			_ = f.Close()
+		}
+		cancel()
+	}()
+	err := VerifyDesktop(ctx, 4242)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCheckDidNotFinish)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// Ask refuses when the check did not finish, without the request reaching
+// the listener, and says so instead of ErrUntrustedPeer.
+func TestAskWhoseSignatureCheckDidNotFinishIsNotAnUntrustedPeer(t *testing.T) {
+	path := shortSocket(t)
+	got := make(chan Request, 1)
+	served := serveOnce(t, path, `{"decision":"confirmed"}`, got)
+	trustPeer(t, fmt.Errorf("%w: %w", ErrCheckDidNotFinish, context.DeadlineExceeded))
+
+	_, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCheckDidNotFinish)
+	assert.NotErrorIs(t, err, ErrUntrustedPeer)
+	assert.NotContains(t, err.Error(), "not the signed Watchtower app")
+	<-served
+	select {
+	case <-got:
+		t.Fatal("the request was sent before the peer was checked")
+	default:
+	}
 }
 
 func TestVerifyDesktopFailsClosedWithoutCodesign(t *testing.T) {
