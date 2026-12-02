@@ -27,8 +27,7 @@ extension AskFormModel {
             if row.reason == .askNotOpen {
                 return .notOpen(AskText.notOpen(ask), rowID: row.id, successor: successor(of: ask.id, in: snapshot)?.id)
             }
-            let message = row.errorMessage.flatMap { $0.isEmpty || $0 == ActionOutbox.noMessageFallback ? nil : $0 }
-            return .failed(message ?? AskText.genericFailure, rowID: row.id)
+            return .failed(row.hubMessage ?? AskText.genericFailure, rowID: row.id)
         }
     }
 

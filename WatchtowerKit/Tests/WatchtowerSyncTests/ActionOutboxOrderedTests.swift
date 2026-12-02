@@ -416,6 +416,35 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(try pending(phone, one.id)?.echoStatus, .received)
     }
 
+    /// #2570: `hubMessage` is the hub's own sentence only; `failureText` falls back to the reason, then the screen's.
+    func testHubMessageIsTheHubsOwnSentenceOnly() {
+        func row(_ message: String?, _ reason: ActionReason? = nil) -> PendingAction {
+            let action = ActionRequestPayload(
+                id: "a", kind: .sessionInput, entityID: nil, params: [:], createdAt: Date(timeIntervalSince1970: 0), deviceID: "phone"
+            )
+            return PendingAction(
+                id: "a", action: action, entityRecordName: nil, createdAt: action.createdAt, state: .failed,
+                errorMessage: message, reason: reason, result: nil, echoStatus: nil,
+                actionSeq: nil, epoch: nil, delivery: nil, undeliveredReason: nil
+            )
+        }
+        XCTAssertNil(row(nil).hubMessage)
+        XCTAssertNil(row("").hubMessage)
+        XCTAssertNil(row(ActionOutbox.noMessageFallback).hubMessage)
+        XCTAssertEqual(row("The ask was closed").hubMessage, "The ask was closed")
+
+        XCTAssertEqual(row("The ask was closed", .expired).failureText(fallback: "x"), "The ask was closed")
+        XCTAssertEqual(
+            row(ActionOutbox.noMessageFallback, .expired).failureText(fallback: "x"), "Your tower did not get this in time — send it again"
+        )
+        XCTAssertEqual(row("", .outcomeUnknown).failureText(fallback: "x"), "Your tower may have done this — check it there")
+        XCTAssertEqual(row(nil, .notFound).failureText(fallback: "x"), "x")
+        // The go hub's actions.FallbackMessage words the same reasons (TestFallbackMessagesMatchThePhone).
+        XCTAssertEqual(row(nil, .notSupported).failureText(fallback: "x"), "Your tower can't do this from the phone")
+        XCTAssertEqual(row(nil, .unsupportedInPOC).failureText(fallback: "x"), "Your tower's Watchtower can't do this yet — update it")
+        XCTAssertEqual(row(nil, .writeFailed).failureText(fallback: "x"), "Your tower could not save this")
+    }
+
     /// A final echo settles a sent row (never through `dismissAction`, which refuses a row on its way): `applied`
     /// removes it and tells the observer, a failure settles it. Only an ordered final echo reads as final.
     func testAFinalEchoSettlesASentRow() async throws {
@@ -437,6 +466,7 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(settled.delivery, .settled)
         XCTAssertEqual(settled.state, .failed)
         XCTAssertEqual(settled.errorMessage, ActionOutbox.noMessageFallback)
+        XCTAssertNil(settled.hubMessage, "the fallback is no sentence of the hub's (#2570)")
 
         var legacy = echo("legacy", seq: 1, status: .applied)
         legacy.actionSeq = nil

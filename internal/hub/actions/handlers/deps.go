@@ -327,7 +327,12 @@ func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(
 	return failed(reasonOutcomeUnknown, msg)
 }
 
+// failed is a failed outcome; an empty message becomes reason's
+// actions.FallbackMessage (#2570).
 func failed(reason, message string) actions.Outcome {
+	if message == "" {
+		message = actions.FallbackMessage(reason)
+	}
 	return actions.Outcome{Status: wire.StatusFailed, Reason: reason, Message: message}
 }
 
