@@ -283,12 +283,23 @@ func TestSPARE10_TwoStartsOneClaim(t *testing.T) {
 			ids[i], errs[i] = res.SessionID, err
 		}()
 	}
-	assert.Equal(t, lockPath, <-waiting)
-	assert.Equal(t, lockPath, <-waiting)
+	finished := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(finished)
+	}()
+	for range 2 { // both wait on the lock file — or a regression ends them without waiting
+		select {
+		case path := <-waiting:
+			assert.Equal(t, lockPath, path)
+		case <-finished:
+			t.Fatal("the starts ended without waiting on the placement lock file")
+		}
+	}
 	assert.Zero(t, sw.rec.count("worktree", "move"), "nothing is claimed while another holds the placement lock")
 	assert.Zero(t, sw.rec.count("worktree", "add"))
 	release()
-	wg.Wait()
+	<-finished
 	for i := range 2 {
 		require.NoError(t, errs[i])
 		sw.launched(ids[i])

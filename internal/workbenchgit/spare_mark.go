@@ -2,9 +2,13 @@ package workbenchgit
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+
+	"watchtower/internal/fsutil"
 )
 
 // MarkSpareReady in two steps, so a caller that marks under a lock starts
@@ -36,17 +40,27 @@ func SpareCleanHead(ctx context.Context, o Options, workbenchID int64) (string, 
 	return r.spareHead(ctx, path)
 }
 
+// ErrWorktreesBusy means another Watchtower process holds the repository's
+// worktree lock (a `worktree add` or `remove` running); LockSpareAt does not
+// wait for it.
+var ErrWorktreesBusy = errors.New("the repository's worktrees are busy")
+
 // LockSpareAt locks the spare with SpareReadyReason when git still lists it
 // unlocked, as a checkout of its own, at head — a few small git calls, no
-// read of the work tree.
+// read of the work tree. It never waits for the repository's worktree lock
+// (its caller holds a lock starts wait on): busy is ErrWorktreesBusy, and
+// WaitWorktrees waits for it once that lock is let go.
 func LockSpareAt(ctx context.Context, o Options, workbenchID int64, head string) error {
 	r, p, err := openPaths(ctx, o)
 	if err != nil {
 		return err
 	}
-	unlock, err := LockWorktrees(ctx, p.commonDir)
+	unlock, ok, err := tryLockWorktrees(p.commonDir)
 	if err != nil {
 		return err
+	}
+	if !ok {
+		return ErrWorktreesBusy
 	}
 	defer unlock()
 	e, err := r.spareEntry(ctx, p.topLevel, workbenchID)
@@ -75,4 +89,50 @@ func (r *repo) spareHead(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// tryLockWorktrees is LockWorktrees without the wait.
+func tryLockWorktrees(commonDir string) (func(), bool, error) {
+	path := filepath.Join(commonDir, worktreeLockName)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}, true, nil //nolint:nilerr // no lock file can be created: git runs unserialized, as LockWorktrees does
+	}
+	_ = f.Close()
+	unlock, ok, err := fsutil.TryLockFile(path)
+	if err != nil {
+		return nil, false, err //nolint:wrapcheck // fsutil names the lock file
+	}
+	return unlock, ok, nil
+}
+
+// WaitWorktrees waits until the repository's worktree lock is free, and
+// lets it go at once.
+func WaitWorktrees(ctx context.Context, o Options) error {
+	_, p, err := openPaths(ctx, o)
+	if err != nil {
+		return err
+	}
+	unlock, err := LockWorktrees(ctx, p.commonDir)
+	if err != nil {
+		return err
+	}
+	unlock()
+	return nil
+}
+
+// SpareUnmarked reports a spare left by an install that failed rather than
+// a broken build: listed, unlocked, a checkout of its own on wt/spare-<id>.
+// Whether its tree is whole and clean is SpareCleanHead's.
+func SpareUnmarked(ctx context.Context, o Options, workbenchID int64) (path string, unmarked bool, err error) {
+	r, p, err := openPaths(ctx, o)
+	if err != nil {
+		return "", false, err
+	}
+	e, err := r.spareEntry(ctx, p.topLevel, workbenchID)
+	if err != nil {
+		return "", false, err
+	}
+	ok := e.found && !e.locked && !e.prunable && e.branch == spareBranch(workbenchID) && r.ownCheckout(ctx, p, e.path)
+	return e.path, ok, nil
 }

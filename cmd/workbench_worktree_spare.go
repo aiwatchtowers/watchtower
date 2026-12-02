@@ -7,7 +7,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -82,15 +84,22 @@ func spareLockPath(dbPath string, workbenchID int64) string {
 
 // runWorkbenchWorktreeSpare makes the workbench's spare ready: one builder
 // at a time (a non-blocking flock), after spareStartDelay, in the
-// background band. A ready spare is the end; a broken one is repaired
-// (RepairSpare) and a new one built (BuildSpare); its install runs under
-// the folder lock a workbench delete holds, after the workbench is read
-// again. The full-tree check (SpareCleanHead) runs before the placement
-// lock, which then is held only for the workbench check and LockSpareAt's
-// few small git calls — a start waiting on it never waits behind a checkout
-// or a status read. A workbench deleted meanwhile gets its build removed;
-// a codex install that failed leaves it unmarked for the next prep. A
-// folder outside git, missing or unborn prepares nothing.
+// background band. A ready spare is the end. One an install left unmarked
+// (unlocked, clean, on wt/spare-<id>) gets the install again in place; any
+// other broken one is repaired (RepairSpare) and a new one built
+// (BuildSpare). The install runs under the folder lock a workbench delete
+// holds, after the workbench and its home folder are read again. The
+// full-tree check (SpareCleanHead) runs before the placement lock, which
+// then is held only briefly: the workbench check and LockSpareAt's few
+// small git calls, which never wait for the repository's worktree lock
+// (busy: the placement lock is let go, the prep waits for the worktree lock
+// and tries again, at most spareMarkAttempts times). So a start never waits
+// on the placement lock behind a checkout, a status read or a removal — it
+// can still wait on the repository's worktree lock behind a prep's
+// `worktree add` or `remove`, as it waits behind any other's. A workbench
+// deleted or re-homed meanwhile gets its build removed; a codex install that
+// failed leaves the spare unmarked for the next prep. A folder outside git,
+// missing or unborn prepares nothing.
 //
 // Every failure is one stderr line and one line in the workspace's
 // watchtower.log (the daemon's log: the spawned prep's stderr is
@@ -130,9 +139,22 @@ func spareConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-// errSpareWorkbenchGone: the workbench was deleted while its spare was
-// prepared.
-var errSpareWorkbenchGone = errors.New("the workbench was deleted: its build is removed")
+// spareMarkAttempts bounds the tries to mark the spare while the
+// repository's worktrees stay busy; past it the spare stays unmarked and the
+// next prep marks it.
+const spareMarkAttempts = 3
+
+var (
+	// errSpareWorkbenchGone: the workbench was deleted while its spare was
+	// prepared.
+	errSpareWorkbenchGone = errors.New("the workbench was deleted: its build is removed")
+	// errSpareHomeMoved: the workbench's home folder is no longer the one
+	// the spare was built for (a folder remove promoted another).
+	errSpareHomeMoved = errors.New("the workbench's home folder changed: its build is removed")
+	// errSpareReadyInstallFailed: the spare is ready, but the Claude install
+	// in it failed; the claim installs the files again.
+	errSpareReadyInstallFailed = errors.New("ready, but its install failed (the claim installs the files again)")
+)
 
 func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 	dbPath := cfg.DBPath()
@@ -164,36 +186,17 @@ func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 	if info, err := os.Stat(wb.FolderPath); err != nil || !info.IsDir() {
 		return nil // the folder is gone: nothing to prepare
 	}
-	o := workbenchgit.Options{Folder: wb.FolderPath, Run: spareGitRun}
+	home := wb.FolderPath
+	o := workbenchgit.Options{Folder: home, Run: spareGitRun}
 	if st := workbenchgit.ReadStatus(ctx, o); !st.GitAvailable || !st.Git || !st.StatusOK || st.Unborn {
 		return nil
 	}
-	// No lock for the look: only this prep (one builder, the flock) makes a
-	// spare ready, and a claim only takes a ready one.
-	_, state, err := workbenchgit.FindSpare(ctx, o, id)
-	switch {
-	case err != nil:
-		return err //nolint:wrapcheck // workbenchgit's message
-	case state == workbenchgit.SpareReady:
-		return nil
-	case state == workbenchgit.SpareBroken:
-		// Outside the placement lock: a claim takes only a ready spare, and
-		// its git steps and RepairSpare's both run under the repository's
-		// worktree lock, so neither sees the other half done.
-		if err := repairSpare(ctx, database, o, id); err != nil {
-			return err
-		}
+	cwd, err := spareToInstall(ctx, database, o, id)
+	if err != nil || cwd == "" {
+		return err
 	}
-	held, err := database.HeldWorktreeBranches(ctx)
-	if err != nil {
-		return fmt.Errorf("reading the held branches: %w", err)
-	}
-	res, err := workbenchgit.BuildSpare(ctx, o, id, held)
-	if err != nil {
-		return err //nolint:wrapcheck // workbenchgit's message
-	}
-	claudeErr, codexErr, err := spareInstall(ctx, cfg, database, id, res.Cwd)
-	if errors.Is(err, errSpareWorkbenchGone) {
+	claudeErr, codexErr, err := spareInstall(ctx, cfg, database, id, home, cwd)
+	if ownerGone(err) {
 		return errors.Join(err, repairSpare(ctx, database, o, id))
 	}
 	if err != nil {
@@ -203,22 +206,35 @@ func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 		spareBeforeMark()
 	}
 	head, cleanErr := workbenchgit.SpareCleanHead(ctx, o, id)
-	gone := false
-	err = underPlacementLock(ctx, dbPath, id, func() error {
-		if _, err := database.GetWorkbench(id); errors.Is(err, db.ErrWorkbenchNotFound) {
-			gone = true
-			return nil
-		} else if err != nil {
-			return err //nolint:wrapcheck // db names the workbench
+	var gone error
+	for attempt := 1; ; attempt++ {
+		err = underPlacementLock(ctx, dbPath, id, func() error {
+			if err := spareOwnerGone(database, id, home); err != nil {
+				if !ownerGone(err) {
+					return err
+				}
+				gone = err
+				return nil // the build is removed after the lock
+			}
+			if cleanErr != nil || codexErr != nil {
+				return nil //nolint:nilerr // left unmarked, reported after the lock: the next prep installs again
+			}
+			return workbenchgit.LockSpareAt(ctx, o, id, head) //nolint:wrapcheck // workbenchgit's message
+		})
+		if !errors.Is(err, workbenchgit.ErrWorktreesBusy) || attempt == spareMarkAttempts {
+			break
 		}
-		if cleanErr != nil || codexErr != nil {
-			return nil //nolint:nilerr // left unmarked, reported after the lock: the next prep repairs and builds again
+		// Busy: wait for the repository's worktree lock without the
+		// placement lock, then try again.
+		if err = workbenchgit.WaitWorktrees(ctx, o); err != nil {
+			break
 		}
-		return workbenchgit.LockSpareAt(ctx, o, id, head) //nolint:wrapcheck // workbenchgit's message
-	})
+	}
 	switch {
-	case gone:
-		return errors.Join(errSpareWorkbenchGone, repairSpare(ctx, database, o, id))
+	case gone != nil:
+		return errors.Join(gone, repairSpare(ctx, database, o, id))
+	case errors.Is(err, workbenchgit.ErrWorktreesBusy):
+		return fmt.Errorf("not marked ready, the next prep marks it: %w", err)
 	case err != nil:
 		return err
 	case cleanErr != nil:
@@ -226,9 +242,68 @@ func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 	case codexErr != nil:
 		return fmt.Errorf("not marked ready, the next prep tries again: codex's install failed: %w", codexErr)
 	case claudeErr != nil:
-		return fmt.Errorf("ready, but its install failed (the claim installs the files again): %w", claudeErr)
+		return fmt.Errorf("%w: %w", errSpareReadyInstallFailed, claudeErr)
 	}
 	return nil
+}
+
+// spareToInstall is the folder the prep installs in: an unmarked spare (an
+// install that failed left it clean and unlocked on its own branch) is
+// reused as it is; any other broken one is repaired; then a new one is
+// built. "" with no error: a ready spare is there, nothing to do.
+func spareToInstall(ctx context.Context, database *db.DB, o workbenchgit.Options, id int64) (string, error) {
+	// No lock for the look: only this prep (one builder, the flock) makes a
+	// spare ready, and a claim only takes a ready one.
+	_, state, err := workbenchgit.FindSpare(ctx, o, id)
+	switch {
+	case err != nil:
+		return "", err //nolint:wrapcheck // workbenchgit's message
+	case state == workbenchgit.SpareReady:
+		return "", nil
+	case state == workbenchgit.SpareBroken:
+		if path, unmarked, err := workbenchgit.SpareUnmarked(ctx, o, id); err == nil && unmarked {
+			if _, cerr := workbenchgit.SpareCleanHead(ctx, o, id); cerr == nil {
+				return sessionCwdIn(ctx, o, path), nil
+			}
+		}
+		// Outside the placement lock: a claim takes only a ready spare, and
+		// its git steps and RepairSpare's both run under the repository's
+		// worktree lock, so neither sees the other half done.
+		if err := repairSpare(ctx, database, o, id); err != nil {
+			return "", err
+		}
+	}
+	held, err := database.HeldWorktreeBranches(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the held branches: %w", err)
+	}
+	res, err := workbenchgit.BuildSpare(ctx, o, id, held)
+	if err != nil {
+		return "", err //nolint:wrapcheck // workbenchgit's message
+	}
+	return res.Cwd, nil
+}
+
+// spareOwnerGone is errSpareWorkbenchGone or errSpareHomeMoved when the
+// workbench no longer exists or its home folder is no longer home (the
+// folder the spare was built from), the read's error when the row cannot be
+// read, nil while both hold.
+func spareOwnerGone(database *db.DB, id int64, home string) error {
+	wb, err := database.GetWorkbench(id)
+	switch {
+	case errors.Is(err, db.ErrWorkbenchNotFound):
+		return errSpareWorkbenchGone
+	case err != nil:
+		return err //nolint:wrapcheck // db names the workbench
+	case !strings.EqualFold(filepath.Clean(wb.FolderPath), filepath.Clean(home)):
+		return errSpareHomeMoved
+	}
+	return nil
+}
+
+// ownerGone: err says the spare's workbench or home is gone.
+func ownerGone(err error) bool {
+	return errors.Is(err, errSpareWorkbenchGone) || errors.Is(err, errSpareHomeMoved)
 }
 
 // repairSpare is RepairSpare with the held branches read just before it.
@@ -240,22 +315,22 @@ func repairSpare(ctx context.Context, database *db.DB, o workbenchgit.Options, i
 	return workbenchgit.RepairSpare(ctx, o, id, held) //nolint:wrapcheck // workbenchgit's message
 }
 
-// spareInstall installs the workbench integration in the new spare under
-// the folder lock a workbench delete holds (PROJ-02), after reading the
-// workbench again: the install registers the main checkout's MCP server,
-// which a delete that ran first would otherwise leave registered to a gone
-// id (errSpareWorkbenchGone, nothing installed). A delete that waits for the
-// lock removes that install with the rest.
-func spareInstall(ctx context.Context, cfg *config.Config, database *db.DB, id int64, folder string) (claudeErr, codexErr, err error) {
+// spareInstall installs the workbench integration in the spare (folder)
+// under the folder lock a workbench delete and a folder remove hold
+// (PROJ-02), after reading the workbench again: the install registers the
+// main checkout's MCP server, which a delete that ran first would leave
+// registered to a gone id (errSpareWorkbenchGone), or a remove that made
+// another folder home would leave for a folder no longer home
+// (errSpareHomeMoved) — nothing is installed then. A delete or remove that
+// waits for the lock undoes that install with the rest.
+func spareInstall(ctx context.Context, cfg *config.Config, database *db.DB, id int64, home, folder string) (claudeErr, codexErr, err error) {
 	unlock, err := lockFolders(ctx, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer unlock()
-	if _, err := database.GetWorkbench(id); errors.Is(err, db.ErrWorkbenchNotFound) {
-		return nil, nil, errSpareWorkbenchGone
-	} else if err != nil {
-		return nil, nil, err //nolint:wrapcheck // db names the workbench
+	if err := spareOwnerGone(database, id, home); err != nil {
+		return nil, nil, err
 	}
 	// The registration and codex's hook trust go in here, off the click
 	// path; the claim then installs the files alone (installWorktreeFiles).
@@ -283,16 +358,20 @@ func underPlacementLock(ctx context.Context, dbPath string, id int64, fn func() 
 
 // logSpareFailure puts one line in the workspace's watchtower.log, the
 // daemon's log, which the owner and diagnostics read: the workbench id and
-// the failure's class, no path (FILES-01); the command run by hand prints
-// the whole error.
+// the failure's class, no path (FILES-01), and the command (with its
+// workspace) that prints the whole error.
 func logSpareFailure(cfg *config.Config, id int64, err error) {
 	f, ferr := os.OpenFile(syncLogFilePath(cfg), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s workbench %d: the spare worktree was not prepared (%s); run `watchtower workbench worktree spare --workbench %d` to see why\n",
-		time.Now().Format("2006/01/02 15:04:05"), id, spareFailureClass(err), id)
+	what := "was not prepared (" + spareFailureClass(err) + ")"
+	if errors.Is(err, errSpareReadyInstallFailed) {
+		what = "is ready, but its install failed (the claim installs it again)"
+	}
+	fmt.Fprintf(f, "%s workbench %d: the spare worktree %s; run `watchtower workbench worktree spare --workbench %d --workspace %s` to see why\n",
+		time.Now().Format("2006/01/02 15:04:05"), id, what, id, cfg.ActiveWorkspace)
 }
 
 func spareFailureClass(err error) string {
@@ -303,6 +382,10 @@ func spareFailureClass(err error) string {
 		return "a session holds the spare's branch"
 	case errors.Is(err, errSpareWorkbenchGone):
 		return "the workbench was deleted"
+	case errors.Is(err, errSpareHomeMoved):
+		return "the workbench's home folder changed"
+	case errors.Is(err, workbenchgit.ErrWorktreesBusy):
+		return "the repository's worktrees stayed busy"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timed out"
 	}
