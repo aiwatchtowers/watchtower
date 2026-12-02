@@ -39,6 +39,7 @@ var (
 	cmdNameRe     = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
 	mateOpenRe    = regexp.MustCompile(`(?s)^<teammate-message\b([^>]*)>`)
 	mateSummaryRe = regexp.MustCompile(`summary="([^"]*)"`)
+	mateIDRe      = regexp.MustCompile(`teammate_id="([^"]*)"`)
 	taskTokensRe  = regexp.MustCompile(`<subagent_tokens>\s*(\d+)\s*</subagent_tokens>`)
 	taskUsesRe    = regexp.MustCompile(`<tool_uses>\s*(\d+)\s*</tool_uses>`)
 	taskDurRe     = regexp.MustCompile(`<duration_ms>\s*(\d+)\s*</duration_ms>`)
@@ -343,22 +344,21 @@ func userEntries(rec record) []Entry {
 // text as dropping them from the joined message) and every notice is complete
 // in its own block; otherwise it is the one notice read from the joined text.
 func contentEntries(uuid string, c userContent) []Entry {
+	c = unwrapMateEnvelope(c)
 	joined := strings.Join(c.texts, "\n")
 	if strings.Contains(joined, taskOpen) || strings.Contains(joined, mateOpen) {
 		stripped := reminderRe.ReplaceAllString(joined, "")
 		if text := strings.TrimSpace(stripped); isNotice(text) {
-			if len(c.texts) > 1 {
-				clean := make([]string, len(c.texts))
-				for i, t := range c.texts {
-					clean[i] = reminderRe.ReplaceAllString(t, "")
-				}
-				if strings.Join(clean, "\n") == stripped {
-					if es := blockEntries(uuid, c.index, clean); len(es) > 0 {
-						if c.image {
-							es = es[:1] // an image beside the notices: one entry
-						}
-						return es
+			clean := make([]string, len(c.texts))
+			for i, t := range c.texts {
+				clean[i] = reminderRe.ReplaceAllString(t, "")
+			}
+			if strings.Join(clean, "\n") == stripped {
+				if es, lead := blockEntries(uuid, c.index, clean); len(es) > 0 {
+					if c.image {
+						es = es[:lead] // an image beside the notices: the leading block's
 					}
+					return es
 				}
 			}
 			return []Entry{noticeEntry(uuid, text)}
@@ -375,8 +375,11 @@ func contentEntries(uuid string, c userContent) []Entry {
 // blocks are notices, the leading notice alone when other text follows it, and
 // nothing when the message does not start with a notice or a notice is not
 // complete in its block (it may continue in the next one).
-func blockEntries(uuid string, index []int, clean []string) []Entry {
-	var out []Entry
+//
+// lead is the number of entries the leading notice block gave (several when
+// it holds sibling teammate messages); a cut to the leading notice keeps them
+// all.
+func blockEntries(uuid string, index []int, clean []string) (out []Entry, lead int) {
 	for i, text := range clean {
 		text = strings.TrimSpace(text)
 		switch {
@@ -384,20 +387,32 @@ func blockEntries(uuid string, index []int, clean []string) []Entry {
 		case isNotice(text):
 			kids, ok := noticeComplete(text)
 			if !ok {
-				return nil
+				return nil, 0
 			}
-			id := uuid
-			if len(out) > 0 {
-				id = uuid + "#" + strconv.Itoa(index[i])
+			parts := []string{text}
+			if strings.HasPrefix(text, mateOpen) {
+				parts = splitMates(text) // sibling teammate messages in one block
 			}
-			out = append(out, parsedNoticeEntry(id, text, kids, true))
+			for j, part := range parts {
+				id := uuid
+				if len(out) > 0 {
+					id = uuid + "#" + strconv.Itoa(index[i])
+					if j > 0 {
+						id += "." + strconv.Itoa(j)
+					}
+				}
+				out = append(out, parsedNoticeEntry(id, part, kids, true))
+			}
+			if lead == 0 {
+				lead = len(out)
+			}
 		case len(out) > 0:
-			return out[:1] // a notice beside other text: one entry
+			return out[:lead], lead // a notice beside other text: the leading one
 		default:
-			return nil
+			return nil, 0
 		}
 	}
-	return out
+	return out, lead
 }
 
 const (
@@ -555,12 +570,19 @@ func parsedNoticeEntry(uuid, text string, kids []taskChild, ok bool) Entry {
 		e.Title = taskFields(kids)["summary"]
 	} else {
 		e.EventType = EventTeammate
-		body := strings.TrimPrefix(text, "<teammate-message")
+		body, teammateID := strings.TrimPrefix(text, mateOpen), ""
 		if m := mateOpenRe.FindStringSubmatch(text); m != nil {
 			e.Title = firstGroup(mateSummaryRe, m[1])
+			teammateID = firstGroup(mateIDRe, m[1])
 			body = text[len(m[0]):]
 		}
-		e.Text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</teammate-message>"))
+		e.Text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), mateClose))
+		if title, text, ok := readMateJSON(e.Text, teammateID); ok {
+			e.Text = text
+			if e.Title == "" {
+				e.Title = title
+			}
+		}
 	}
 	if e.Title == "" {
 		e.Title = "Notice"
