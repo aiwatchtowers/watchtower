@@ -7,6 +7,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sqlcipher"
 	"watchtower/internal/tower"
 )
 
@@ -371,8 +373,24 @@ func failed(reason, message string) actions.Outcome {
 // gets message, or the reason's FallbackMessage when it is empty — a
 // database error's text never reaches the phone (#2577).
 func writeFailed(step string, err error, message string) actions.Outcome {
-	log.Printf("hub handlers: %s", logreason.With(step, err))
+	log.Printf("hub handlers: %s", failureClass(step, err))
 	return failed(reasonWriteFailed, message)
+}
+
+// failureClass is step followed by err's class for the log: a SQLite error's
+// codes, a context's end by name, else logreason's (a Go type name) — never
+// the error's text.
+func failureClass(step string, err error) string {
+	var se sqlcipher.Error
+	switch {
+	case errors.As(err, &se):
+		return fmt.Sprintf("%s: sqlite code %d extended %d", step, int(se.Code), int(se.ExtendedCode))
+	case errors.Is(err, context.Canceled):
+		return step + ": context canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return step + ": context deadline exceeded"
+	}
+	return logreason.With(step, err)
 }
 
 func applied(result map[string]any) actions.Outcome {

@@ -121,8 +121,9 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 
 // rerun answers an ask no longer open: applied again when it holds this very
 // answer (answered, or delivered by the brief since), echoing the delivery the
-// sidecar kept — none when the hub stopped before keeping it; otherwise
-// ask_not_open.
+// sidecar kept — none when the hub stopped before keeping it, or when the
+// sidecar cannot be read (the answer is saved: the phone is never told it is
+// not); otherwise ask_not_open.
 func (h *Handlers) rerun(r actions.Request, ask *db.OwnerAsk, payload asks.Payload, given asks.Answer) actions.Outcome {
 	if ask.Status != "answered" && ask.Status != "delivered" {
 		return failed(reasonAskNotOpen, askNotOpenMessage)
@@ -133,7 +134,8 @@ func (h *Handlers) rerun(r actions.Request, ask *db.OwnerAsk, payload asks.Paylo
 	}
 	delivery, err := h.keptDelivery(r.RecordName)
 	if err != nil {
-		return writeFailed("ask_answer: reading the kept delivery", err, "")
+		log.Printf("hub handlers: %s", failureClass("ask_answer: reading the kept delivery", err))
+		delivery = ""
 	}
 	if delivery == deliveryCannotType {
 		return failed(reasonCannotType, cannotTypeSavedMessage)

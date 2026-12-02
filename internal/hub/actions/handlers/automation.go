@@ -12,7 +12,8 @@ import (
 
 // AutomationRunHandler's messages, verbatim.
 const (
-	automationTimeoutMessage = "Your tower did not finish this in time — check the automation there"
+	automationTimeoutMessage    = "Your tower did not finish this in time — check the automation there"
+	automationUnreadableMessage = "Your tower could not read this automation — try again"
 )
 
 // automationRun is `automation_run` (ask #692; entity the automation id,
@@ -50,7 +51,7 @@ func (h *Handlers) applyAutomationRun(r actions.Request) actions.Outcome {
 		return failed(reasonNotFound, "This automation no longer exists on your tower")
 	}
 	if err != nil {
-		return writeFailed("automation_run: reading the automation", err, "Your tower could not read this automation — try again")
+		return writeFailed("automation_run: reading the automation", err, automationUnreadableMessage)
 	}
 	if a.Scope != "workbench" || a.ProjectID != workbenchID {
 		return failed(reasonNotOnBoard, "That automation is not on this workbench")
@@ -62,7 +63,7 @@ func (h *Handlers) applyAutomationRun(r actions.Request) actions.Outcome {
 	}
 	active, err := h.activeRun(a.ID)
 	if err != nil {
-		return writeFailed("automation_run: reading its runs", err, "Your tower could not read this automation — try again")
+		return writeFailed("automation_run: reading its runs", err, automationUnreadableMessage)
 	}
 	if active != 0 {
 		return applied(map[string]any{"run_id": active, "coalesced": true})

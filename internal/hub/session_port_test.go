@@ -71,13 +71,12 @@ VALUES (?, 'claude', 'Session', '/tmp/hubtest-acme', '00000000-0000-4000-8000-00
 		o.DB = d
 		o.SessionStart = sessionstart.Deps{Socket: socket, CLIPath: "/usr/bin/false"}
 	})
-	// A stop needs the start grant, as a start does (#2577).
+	// A stop needs the typing grant, as an interrupt does; the start grant
+	// is not asked for (#2577).
 	c := e.rig.dial()
 	defer func() { _ = c.Close() }()
-	for _, g := range []link.Grant{link.GrantTyping, link.GrantStartSessions} {
-		if a, err := c.Do(ControlRequest{Op: OpAllow, Device: e.phone.ID().String(), Grant: string(g), On: true}); err != nil || !a.OK {
-			t.Fatalf("allow %s: %+v, %v", g, a, err)
-		}
+	if a, err := c.Do(ControlRequest{Op: OpAllow, Device: e.phone.ID().String(), Grant: string(link.GrantTyping), On: true}); err != nil || !a.OK {
+		t.Fatalf("allow typing: %+v, %v", a, err)
 	}
 	a := e.phone.NewAction("session_stop")
 	id := strconv.FormatInt(session, 10)
