@@ -502,23 +502,22 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	// The held branches are read while the rows still exist: a session row
 	// that holds the spare's branch keeps the spare.
 	held, heldErr := database.HeldWorktreeBranches(cmd.Context())
-	// The folders are read while their rows exist; the installs come out
-	// after the row and the spare are gone (below).
+	// The folders are read while their rows exist.
 	folders := installFolders(cmd.Context(), cmd.ErrOrStderr(), database, p)
-	if err := database.DeleteWorkbench(id); err != nil {
-		return err
-	}
-	// Once the row is gone, so nothing starts a session of it, the spare
-	// goes under the workbench's placement lock (PROJ-02). It goes before the
-	// installs: their exclude lines are what keeps a clean spare's own
-	// install files out of `git status`, and a spare with them untracked
-	// would read as dirty and stay.
+	// PROJ-02's order, spare first: the spare goes under the workbench's
+	// placement lock while the shared exclude lines still hide its own
+	// install files (else a clean spare reads as dirty and stays), then the
+	// folder installs, then the row. The folder lock held above keeps a
+	// prep from installing meanwhile; once it is released the row is gone,
+	// so a prep's final re-check under the placement lock marks nothing
+	// ready. An interruption after the spare step leaves a live workbench
+	// without a spare, which the next prep rebuilds.
 	spare := removeWorkbenchSpare(cmd.Context(), cfg.DBPath(), p, held, heldErr)
 	if spare.Kept != "" && !slices.Contains(kept, spare.Kept) {
 		kept = append(kept, spare.Kept)
 	}
 	for _, n := range spare.Notes {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s (the workbench is deleted anyway)\n", n)
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", n)
 	}
 	rerr := removeFolderInstalls(cmd.Context(), cmd.ErrOrStderr(), cfg, folders, p)
 	// A file or directory linked outside the folder is never written through
@@ -527,6 +526,9 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	hints := devpack.OutsideFolderHints(rerr)
 	for _, h := range hints {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", h)
+	}
+	if err := database.DeleteWorkbench(id); err != nil {
+		return err
 	}
 	// The rows are gone; the target images' stored copies go next (PROJ-02).
 	// A failure leaves only files no row names — reported, never undoing the
@@ -692,12 +694,14 @@ func removeWorkbenchSpare(ctx context.Context, dbPath string, p *db.Workbench, h
 		defer unlock()
 	}
 	if heldErr != nil {
-		out.Notes = append(out.Notes, fmt.Sprintf("The workbench's spare worktree was not touched: listing the held branches failed: %v.", heldErr))
+		where := ""
 		if path, state, ferr := workbenchgit.FindSpare(ctx, o, p.ID); ferr == nil && state != workbenchgit.SpareNone {
 			if _, serr := os.Lstat(path); serr == nil {
 				out.Kept = path
+				where = " " + path
 			}
 		}
+		out.Notes = append(out.Notes, fmt.Sprintf("The workbench's spare worktree%s was not touched: listing the held branches failed: %v.", where, heldErr))
 		return out
 	}
 	r := workbenchgit.DeleteSpare(ctx, o, p.ID, held)

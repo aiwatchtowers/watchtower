@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"watchtower/internal/gitbin"
 )
@@ -565,7 +566,12 @@ type SpareRemoval struct {
 func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []string) SpareRemoval {
 	var out SpareRemoval
 	// A plain folder has no spare, whether or not git is installed.
-	if !gitbin.InsideRepository(o.Folder) {
+	inside, werr := insideRepository(o.Folder)
+	if werr != nil {
+		out.Notes = append(out.Notes, "The workbench's spare worktree could not be checked: "+werr.Error()+".")
+		return out
+	}
+	if !inside {
 		return out
 	}
 	err := repairSpare(ctx, o, workbenchID, held, true)
@@ -633,4 +639,25 @@ func (r *repo) spareHeadReachable(ctx context.Context, path string, workbenchID 
 		}
 	}
 	return fmt.Errorf("%w: %s holds the commit %s found nowhere else", ErrSpareDirty, path, head[:min(12, len(head))])
+}
+
+// insideRepository is gitbin.InsideRepository, except that a failure to look
+// (permissions, I/O) is an error rather than "no repository".
+func insideRepository(dir string) (bool, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false, err
+	}
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		_, err := os.Lstat(filepath.Join(cur, ".git"))
+		switch {
+		case err == nil:
+			return true, nil
+		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+			return false, err
+		}
+		if filepath.Dir(cur) == cur {
+			return false, nil
+		}
+	}
 }

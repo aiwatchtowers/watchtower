@@ -1016,7 +1016,7 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 		require.Len(t, res.CleanupNotes, 1)
 		assert.NotEmpty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
 	})
-	t.Run("the spare goes under the placement lock, after the row", func(t *testing.T) {
+	t.Run("the spare goes under the placement lock, before the folder installs and the row", func(t *testing.T) {
 		f := newCleanupFixture(t)
 		stubWorkbenchInstall(t)
 		spare := f.spare(f.wb)
@@ -1025,7 +1025,7 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 		lockSparePlacement = func(_ context.Context, path string) (func(), error) {
 			assert.True(t, strings.HasSuffix(path, "workbench-"+strconv.FormatInt(f.wb, 10)+".place.lock"), path)
 			_, err := f.database.GetWorkbench(f.wb)
-			assert.ErrorIs(t, err, db.ErrWorkbenchNotFound, "the row is gone before the lock is taken")
+			assert.NoError(t, err, "PROJ-02's order: the spare goes before the row")
 			assert.DirExists(t, spare, "the spare is still there when the lock is taken")
 			order = append(order, "lock")
 			return func() {
@@ -1144,4 +1144,36 @@ func TestSPARE06_DeleteRemovesAnInstalledSpareBeforeTheExcludesGo(t *testing.T) 
 	assert.NoDirExists(t, spare, raw)
 	assert.Empty(t, res.KeptWorktrees)
 	assert.Empty(t, res.CleanupNotes)
+}
+
+// PROJ-02's order is spare, folder installs, row. A row delete that fails
+// leaves the installs already removed (as before the spare existed): the
+// workbench stays, without a spare the next prep rebuilds.
+func TestSPARE06_FailedRowDeleteKeepsPROJ02Order(t *testing.T) {
+	f := newCleanupFixture(t)
+	spare := f.spare(f.wb)
+	prevRun, prevExe, prevRemove, prevLock := workbenchCommandRunner, workbenchExecutable, workbenchRemoveInstall, lockSparePlacement
+	var order []string
+	workbenchCommandRunner = func(context.Context, string, string, ...string) ([]byte, error) { return nil, nil }
+	workbenchExecutable = func() (string, error) { return "/usr/local/bin/watchtower", nil }
+	workbenchRemoveInstall = func(context.Context, *config.Config, *db.Workbench) error {
+		assert.NoDirExists(t, spare, "the spare is gone before the installs")
+		order = append(order, "install")
+		return nil
+	}
+	lockSparePlacement = func(context.Context, string) (func(), error) {
+		order = append(order, "spare")
+		return func() {}, nil
+	}
+	t.Cleanup(func() {
+		workbenchCommandRunner, workbenchExecutable, workbenchRemoveInstall, lockSparePlacement = prevRun, prevExe, prevRemove, prevLock
+	})
+	_, err := f.database.Exec(`CREATE TRIGGER no_delete BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	require.NoError(t, err)
+
+	_, _, err = runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+	require.Error(t, err)
+	assert.Equal(t, []string{"spare", "install"}, order)
+	_, err = f.database.GetWorkbench(f.wb)
+	assert.NoError(t, err, "the workbench stays")
 }

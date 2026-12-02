@@ -2,6 +2,7 @@ package workbenchgit
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -62,4 +63,19 @@ func TestSPARE_DeleteSaysWhenGitIsMissing(t *testing.T) {
 	// A folder that is no repository is silent.
 	got = DeleteSpare(context.Background(), Options{Folder: t.TempDir(), Locate: func() (string, bool) { return "", false }}, spareWB, nil)
 	assert.Empty(t, got.Notes)
+}
+
+// A folder the walk to the root cannot look through is not "no repository".
+func TestSPARE_DeleteNotesAFolderItCannotLookIn(t *testing.T) {
+	base := t.TempDir()
+	sub := filepath.Join(base, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	require.NoError(t, os.Chmod(base, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(base, 0o755) })
+	if _, err := os.Lstat(filepath.Join(sub, ".git")); err == nil || os.IsNotExist(err) {
+		t.Skip("permissions are not enforced here")
+	}
+	got := DeleteSpare(context.Background(), Options{Folder: sub}, spareWB, nil)
+	require.Len(t, got.Notes, 1)
+	assert.Contains(t, got.Notes[0], "could not be checked")
 }
