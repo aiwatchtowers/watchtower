@@ -15,9 +15,9 @@ struct ChatsGateInputs: Equatable {
     var mac: MacReachability
     /// On Relay, the relay stopped answering this session's fetches.
     var relayUnreachable = false
-    /// `WorkbenchReplicaSnapshot.grantUnreadable`: a refusal with no readable grant then says the permissions could
+    /// `WorkbenchReplicaSnapshot.grantProblem`: a refusal with no readable grant then says the permissions could
     /// not be read, not that chat is off (#2574).
-    var grantUnreadable = false
+    var grantProblem: GrantProblem?
 
     var host: TowerHost { TowerHost(heartbeat, device: grant?.deviceID) }
 }
@@ -120,8 +120,8 @@ struct ChatsGateModel: Equatable {
         } else if inputs.route?.cloudKitScope != nil {
             (state, title, line, action) = (.needsRelay, Self.relayTitle, ChatText.relayLine, .switchToRelay)
         } else if Self.notAllowed(grant: inputs.grant, refusal: inputs.refusal) {
-            (state, title, line) = if inputs.grant == nil, inputs.grantUnreadable {
-                (.notAllowed, Self.grantUnreadableTitle, TowerText.grantUnreadable)
+            (state, title, line) = if inputs.grant == nil, let problem = inputs.grantProblem {
+                (.notAllowed, Self.grantUnreadableTitle, problem.text(inputs.heartbeat?.macName ?? ""))
             } else {
                 (.notAllowed, Self.notAllowedTitle, Self.notAllowedLine(host, refusal: inputs.refusal))
             }

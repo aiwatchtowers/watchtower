@@ -332,11 +332,26 @@ extension ChatsGateInputs {
             )
         }
         let session = env.activeSession
-        let replica = env.workbenchReplica.snapshot
         return Self(
-            heartbeat: replica.heartbeat, route: session.route, grant: replica.grant(for: env.linkedDevice?.deviceID),
+            replica: env.workbenchReplica.snapshot, deviceID: env.linkedDevice?.deviceID, route: session.route,
             refusal: center.refusal, list: snapshot.list, mac: env.macReachability(now: now),
-            relayUnreachable: session.relayUnansweredSince != nil, grantUnreadable: replica.grantUnreadable
+            relayUnreachable: session.relayUnansweredSince != nil
+        )
+    }
+
+    /// The live hub's inputs from the Workbench replica: its heartbeat, this phone's grant, or why it did not read.
+    init(
+        replica: WorkbenchReplicaSnapshot,
+        deviceID: String?,
+        route: HubRoute?,
+        refusal: String?,
+        list: ChatList?,
+        mac: MacReachability,
+        relayUnreachable: Bool
+    ) {
+        self.init(
+            heartbeat: replica.heartbeat, route: route, grant: replica.grant(for: deviceID), refusal: refusal, list: list, mac: mac,
+            relayUnreachable: relayUnreachable, grantProblem: replica.grantProblem
         )
     }
 }

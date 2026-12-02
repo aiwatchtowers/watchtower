@@ -503,15 +503,17 @@ final class StartSheetWiringTests: XCTestCase {
     /// of sending the owner to allow what may already be allowed.
     func testAnUnreadableGrantSaysSoInsteadOfNotAllowed() throws {
         var unreadable = try snapshot(try TestPhone.replica(), grant: nil)
-        unreadable.grantUnreadable = true
+        unreadable.grantProblem = .unreadable
         let model = try form(400, unreadable)
         XCTAssertFalse(model.canStart)
-        XCTAssertEqual(model.startCaption, TowerText.grantUnreadable)
+        XCTAssertEqual(model.startCaption, "Couldn't read this phone's permissions from Acme Mac.", "names the hub")
         XCTAssertEqual(
             WorkbenchAutomationsModel(workbenchID: DemoSeed.acmeID, snapshot: unreadable, grant: nil, inFlight: [], now: now).notAllowed,
-            TowerText.grantUnreadable
+            "Couldn't read this phone's permissions from Acme Mac."
         )
-        unreadable.grantUnreadable = false
+        unreadable.grantProblem = .newerFormat
+        XCTAssertEqual(try form(400, unreadable).startCaption, SettingsViewModel.newerFormatNotice)
+        unreadable.grantProblem = nil
         XCTAssertEqual(try form(400, unreadable).startCaption, SessionStartText.notAllowed(.mac), "no record yet: not allowed")
     }
 

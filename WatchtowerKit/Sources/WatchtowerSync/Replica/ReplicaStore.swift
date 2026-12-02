@@ -693,10 +693,7 @@ public final class ReplicaStore: Sendable {
     }
 
     private static func isNewerFormat(_ error: EnvelopeError) -> Bool {
-        switch error {
-        case .unsupportedVersion, .unsupportedSuite: return true
-        default: return false
-        }
+        error.isNewerFormat
     }
 
     /// A short code for logs (`signatureInvalid`, `wrongHub`, ...); never key material.

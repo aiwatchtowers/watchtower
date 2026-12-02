@@ -60,8 +60,8 @@ struct WorkbenchAutomationsModel: Equatable {
         let allowed = StartGrant(grant).startSessionsAllowed
         notAllowed = if allowed {
             nil
-        } else if grant == nil, snapshot.grantUnreadable {
-            TowerText.grantUnreadable
+        } else if grant == nil, let problem = snapshot.grantProblem {
+            problem.text(snapshot.heartbeat?.macName ?? "")
         } else {
             AutomationRunText.notAllowed(TowerHost(snapshot.heartbeat, device: grant?.deviceID))
         }

@@ -193,18 +193,24 @@ struct SettingsView: View {
             typing: settings.typingRequested, start: settings.startSessions,
             permissions: settings.permissionsRequested, grant: model.snapshot.grant,
             host: TowerHost(model.snapshot.heartbeat, device: model.snapshot.grant?.deviceID),
-            grantUnreadable: model.snapshot.grantUnreadable
+            grantProblem: model.snapshot.grantProblem, hubName: model.snapshot.heartbeat?.macName ?? ""
         )
     }
 
     /// The Workbench card's footer: the Mac's answer to each switch that is
     /// on and, while permission answers are off, what that means (#1790 —
     /// the default stays off; the owner learns the cost before an agent waits).
-    /// With the grant record unreadable (#2574) a switch that is on says so instead of "waiting".
+    /// With the grant record unreadable (#2574) a switch that is on says why instead of "waiting".
     static func workbenchFooter(
-        typing: Bool, start: Bool, permissions: Bool, grant: DeviceGrant?, host: TowerHost, grantUnreadable: Bool = false
+        typing: Bool,
+        start: Bool,
+        permissions: Bool,
+        grant: DeviceGrant?,
+        host: TowerHost,
+        grantProblem: GrantProblem? = nil,
+        hubName: String = ""
     ) -> String? {
-        if grant == nil, grantUnreadable, typing || start || permissions { return TowerText.grantUnreadable }
+        if grant == nil, let grantProblem, typing || start || permissions { return grantProblem.text(hubName) }
         let lines = [
             typing ? "Typing: \(typingCaption(grant: grant))" : nil,
             start ? "Starting sessions: \(startSessionsCaption(grant: grant, host: host))" : nil,

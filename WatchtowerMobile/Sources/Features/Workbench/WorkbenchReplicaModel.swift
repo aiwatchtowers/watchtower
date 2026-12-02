@@ -22,10 +22,10 @@ struct WorkbenchReplicaSnapshot: Equatable {
     /// The hub's `device_grant` records (spec §4.13); `grant(for:)` picks
     /// this phone's. An undecodable one is left out.
     var grants: [DeviceGrant] = []
-    /// A `device_grant` record is stored but did not open or decode (#2574). The replica keeps only this phone's
-    /// keybox, so a screen whose `grant(for:)` is nil says it could not read the permissions (`TowerText
-    /// .grantUnreadable`) instead of "not allowed"; false while no record has arrived.
-    var grantUnreadable = false
+    /// Why a stored `device_grant` record did not read (#2574); nil when none failed, while none has arrived, and
+    /// while the keys are locked. The replica keeps only this phone's keybox, so a screen whose `grant(for:)` is
+    /// nil shows `GrantProblem.text` instead of "not allowed".
+    var grantProblem: GrantProblem?
     /// The outbox overlay: the phone's actions the Mac has not yet applied
     /// (pending) or refused (failed), oldest first.
     var pending: [PendingAction] = []
@@ -61,7 +61,7 @@ struct WorkbenchReplicaSnapshot: Equatable {
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
             try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
         }
-        (snapshot.grants, snapshot.grantUnreadable) = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
+        (snapshot.grants, snapshot.grantProblem) = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
             try readGrants(store: store, from: db)
         }
         snapshot.pending = try store.pendingActions(from: db)
@@ -70,22 +70,28 @@ struct WorkbenchReplicaSnapshot: Equatable {
 
     private static let logger = Logger(subsystem: "WatchtowerMobile", category: "WorkbenchReplicaSnapshot")
 
-    /// The decoded `device_grant` records, and whether a stored one did not open (the store skips and counts it)
-    /// or decode. Each failure is logged: "unreadable" never passes for "no record yet".
-    private static func readGrants(store: ReplicaStore, from db: Database) throws -> (grants: [DeviceGrant], unreadable: Bool) {
+    /// The decoded `device_grant` records, and why a stored one did not read: an envelope that does not open
+    /// (`EnvelopeError`, a newer format apart) or a grant that does not decode. Keys that are locked or not here
+    /// yet are no problem of the record's (the store notes them) and leave it nil. Each problem is logged.
+    private static func readGrants(store: ReplicaStore, from db: Database) throws -> (grants: [DeviceGrant], problem: GrantProblem?) {
         let decoder = RelayCoder.makeDecoder()
         var grants: [DeviceGrant] = []
-        for payload in try store.payloads(of: .deviceGrant, from: db) {
+        var problem: GrantProblem?
+        for name in try store.recordSeqs(of: .deviceGrant, from: db).keys.sorted() {
             do {
+                guard let payload = try store.payload(forRecordName: name, from: db) else { continue }
                 grants.append(try decoder.decode(DeviceGrant.self, from: payload))
+            } catch let error as EnvelopeError {
+                logger.error("device_grant did not open: \(String(describing: error), privacy: .public)")
+                problem = error.isNewerFormat ? .newerFormat : (problem ?? .unreadable)
+            } catch is DecodingError {
+                logger.error("device_grant did not decode")
+                problem = problem ?? .unreadable
             } catch {
-                logger.error("device_grant did not decode: \(String(describing: error), privacy: .public)")
+                // Locked or missing keys: the record is fine, its answer just cannot be read now.
             }
         }
-        let stored = try store.recordSeqs(of: .deviceGrant, from: db).count
-        guard stored > grants.count else { return (grants, false) }
-        logger.error("\(stored - grants.count, privacy: .public) device_grant record(s) unreadable: permissions read as unknown")
-        return (grants, true)
+        return (grants, problem)
     }
 
     /// One kind's decoded records and how many did not decode.

@@ -52,8 +52,8 @@ struct SettingsSnapshot: Equatable {
     var heartbeat: HeartbeatPayload?
     /// The hub's grant for this phone; nil while unlinked or not answered.
     var grant: DeviceGrant?
-    /// This phone's grant record is stored but did not decode (#2574); `grant` is then nil.
-    var grantUnreadable = false
+    /// Why this phone's stored grant record did not read (#2574); `grant` is then nil.
+    var grantProblem: GrantProblem?
     /// Outbox rows still waiting for the Mac (failed rows are not queued).
     var queuedCount = 0
 
@@ -79,16 +79,17 @@ struct SettingsSnapshot: Equatable {
         }
         if let deviceID {
             let recordName = SliceKind.deviceGrant.recordName(id: deviceID)
-            (snapshot.grant, snapshot.grantUnreadable) = try cache.value(recordName, version: versions[.deviceGrant] ?? 0) {
+            (snapshot.grant, snapshot.grantProblem) = try cache.value(recordName, version: versions[.deviceGrant] ?? 0) {
                 // A keybox that does not open (the store counts it) is unreadable, never "not answered yet".
                 let grant: DeviceGrant?
                 do {
                     grant = try decode(DeviceGrant.self, recordName: recordName, store: store, from: db)
                 } catch let error as EnvelopeError {
                     logger.error("this phone's grant did not open: \(String(describing: error), privacy: .public)")
-                    return (nil, true)
+                    return (nil, error.isNewerFormat ? GrantProblem.newerFormat : .unreadable)
                 }
-                return (grant, try grant == nil && store.modifiedAt(forRecordName: recordName, from: db) != nil)
+                let stored = try store.modifiedAt(forRecordName: recordName, from: db) != nil
+                return (grant, grant == nil && stored ? GrantProblem.unreadable : nil)
             }
         }
         snapshot.queuedCount = try store.pendingActions(from: db).filter { $0.state == .pending }.count

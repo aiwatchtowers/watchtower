@@ -77,12 +77,31 @@ final class ChatsGateModelTests: XCTestCase {
     /// chat is off (the owner may have allowed it since).
     func testAnUnreadableGrantSaysSoInsteadOfNotAllowed() {
         var inputs = Fixture.inputs(grant: nil, refusal: "This phone may not use chat")
-        inputs.grantUnreadable = true
+        inputs.grantProblem = .unreadable
         let model = gate(inputs)
         XCTAssertEqual(model.title, "Couldn't read this phone's permissions")
-        XCTAssertEqual(model.line, "Couldn't read this phone's permissions from your tower.")
+        XCTAssertEqual(model.line, "Couldn't read this phone's permissions from \(try XCTUnwrap(inputs.heartbeat).macName).")
         inputs.refusal = nil
         XCTAssertEqual(gate(inputs).state, .ready, "no refusal: chat is not held back")
+    }
+
+    /// #2574 review: the live inputs carry the replica's grant problem (and its grant), so the gate above sees it.
+    func testTheLiveInputsCarryTheReplicasGrantProblem() {
+        var replica = WorkbenchReplicaSnapshot()
+        replica.heartbeat = Fixture.heartbeat()
+        replica.grantProblem = .unreadable
+        let inputs = ChatsGateInputs(
+            replica: replica, deviceID: "phone-1", route: .hostedRelay(macDeviceID: "mac"), refusal: "refused",
+            list: Fixture.list, mac: .online, relayUnreachable: false
+        )
+        XCTAssertEqual(inputs.grantProblem, .unreadable)
+        XCTAssertEqual(gate(inputs).title, "Couldn't read this phone's permissions")
+        replica.grants = [Fixture.grant(chat: true)]
+        let granted = ChatsGateInputs(
+            replica: replica, deviceID: "phone-1", route: .hostedRelay(macDeviceID: "mac"), refusal: nil,
+            list: Fixture.list, mac: .online, relayUnreachable: false
+        )
+        XCTAssertEqual(granted.grant, Fixture.grant(chat: true))
     }
 
     /// Review fix 1: the grant record decides once it exists; a refusal left in the outbox never outlives an allow.
