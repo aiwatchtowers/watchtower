@@ -428,8 +428,8 @@ func TestExecOwnerNetwork_KillsTheProcessGroup(t *testing.T) {
 // TestBackgroundWriteArgsIn_NoHookAndNoFilter (#2402): a write Watchtower
 // runs on its own runs no hook (a reference-transaction hook on update-ref
 // included) and no fsmonitor; one that inspects the work tree (worktree
-// remove) also blanks the folder's filter drivers. Other writes list no
-// config.
+// remove) or writes its files (a spare's read-tree, a claim's checkout)
+// also blanks the folder's filter drivers. Other writes list no config.
 func TestBackgroundWriteArgsIn_NoHookAndNoFilter(t *testing.T) {
 	bin, ok := Locate()
 	if !ok {
@@ -443,6 +443,8 @@ func TestBackgroundWriteArgsIn_NoHookAndNoFilter(t *testing.T) {
 		{"config", "--remove-section", "branch.x"},
 		{"worktree", "unlock", wt},
 		{"worktree", "remove", wt},
+		{"read-tree", "-m", "-u", "HEAD"},
+		{"checkout", "-q", "-b", "wt/x", "HEAD"},
 	} {
 		argv, err := BackgroundWriteArgsIn(context.Background(), bin, dir, "", args...)
 		if err != nil {
@@ -458,7 +460,7 @@ func TestBackgroundWriteArgsIn_NoHookAndNoFilter(t *testing.T) {
 			t.Errorf("argv %q does not end with the subcommand", joined)
 		}
 		blanks := strings.Contains(joined, "-c filter.planted.clean=")
-		if want := args[0] == "worktree" && args[1] == "remove"; blanks != want {
+		if want := args[0] == "worktree" && args[1] == "remove" || args[0] == "read-tree" || args[0] == "checkout"; blanks != want {
 			t.Errorf("argv %q: filters blanked %v, want %v", joined, blanks, want)
 		}
 	}

@@ -144,6 +144,11 @@ func TestMain(m *testing.M) {
 	// No cmd test may call Slack: `slack remove` revokes at a refused local
 	// port unless a test points slackRevokeAPIURL at its own server.
 	slackRevokeAPIURL = "http://127.0.0.1:1/"
+	// No cmd test may spawn a real spare worktree prep (the test binary is
+	// the executable); the spare tests run the command in process.
+	workbenchSpareSpawn = func(int64, string) error { return nil }
+	spareStartDelay = 0
+	spareBackground = func(bool) {}
 	// No git a cmd test starts may leave maintenance writing into a
 	// t.TempDir repository after it returns.
 	gittest.DisableBackgroundGit()

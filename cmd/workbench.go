@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -18,11 +20,14 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/kb"
 	"watchtower/internal/sessioncleanup"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/workbenchfiles"
 	"watchtower/internal/workbenchfolders"
+	"watchtower/internal/workbenchgit"
 )
 
 var workbenchCmd = &cobra.Command{
@@ -494,8 +499,37 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The placement lock is held from before the placed-session snapshot
+	// through the row delete: a start of this workbench waits a few seconds
+	// rather than place a worktree between the snapshot and the delete, where
+	// its row would cascade away and its worktree be orphaned.
+	releasePlacement, lockNote := lockWorkbenchPlacement(cmd.Context(), cfg.DBPath(), id)
+	defer releasePlacement()
 	kept := cleanPlacedWorktrees(cmd.Context(), cmd.ErrOrStderr(), database, id)
-	rerr := removeEveryFolderInstall(cmd.Context(), cmd.ErrOrStderr(), cfg, database, p)
+	// The held branches are read while the rows still exist: a session row
+	// that holds the spare's branch keeps the spare.
+	held, heldErr := database.HeldWorktreeBranches(cmd.Context())
+	// The folders are read while their rows exist.
+	folders := installFolders(cmd.Context(), cmd.ErrOrStderr(), database, p)
+	// PROJ-02's order, spare first: the spare goes while the shared exclude
+	// lines still hide its own install files (else a clean spare reads as
+	// dirty and stays), then the folder installs, then the row. The
+	// placement lock is held from the spare through the row delete (a start
+	// of this workbench waits a few seconds), and the folder lock held above
+	// keeps a prep from installing meanwhile. An interruption after the
+	// spare step leaves a live workbench without a spare, which the next
+	// prep rebuilds.
+	spare := removeWorkbenchSpare(cmd.Context(), cfg.DBPath(), p, held, heldErr, false)
+	if lockNote != "" {
+		spare.Notes = append([]string{lockNote}, spare.Notes...)
+	}
+	if spare.Kept != "" && !slices.Contains(kept, spare.Kept) {
+		kept = append(kept, spare.Kept)
+	}
+	for _, n := range spare.Notes {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", n)
+	}
+	rerr := removeFolderInstalls(cmd.Context(), cmd.ErrOrStderr(), cfg, folders, p)
 	// A file or directory linked outside the folder is never written through
 	// (PROJ-04), so what Watchtower put there stays: name it and what to
 	// remove by hand (PROJ-02's exception, ask #118).
@@ -506,6 +540,7 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	if err := database.DeleteWorkbench(id); err != nil {
 		return err
 	}
+	releasePlacement() // the row is gone: a prep that takes the lock now marks nothing ready
 	// The rows are gone; the target images' stored copies go next (PROJ-02).
 	// A failure leaves only files no row names — reported, never undoing the
 	// delete.
@@ -514,7 +549,7 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: removing the workbench's stored images failed: %v (the workbench is deleted anyway)\n", ferr)
 	}
 	if workbenchFlagJSON {
-		out := workbenchDeleteJSON{ID: id, Deleted: true, RemovalOK: rerr == nil, RemovalHints: hints, FilesOK: ferr == nil, KeptWorktrees: kept}
+		out := workbenchDeleteJSON{ID: id, Deleted: true, RemovalOK: rerr == nil, RemovalHints: hints, FilesOK: ferr == nil, KeptWorktrees: kept, CleanupNotes: spare.Notes}
 		// The hints already say what the link refusals left; the error
 		// carries every other failure, so none is hidden behind them.
 		if rest := devpack.WithoutHinted(rerr); rest != nil {
@@ -529,11 +564,11 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// removeEveryFolderInstall runs the folder removal in every live folder of
-// the workbench (PROJ-02 extends to every folder; a removed folder's install
-// went with its Remove) and joins the failures, each warned on stderr. A
-// folder list that cannot be read falls back to the home folder alone.
-func removeEveryFolderInstall(ctx context.Context, stderr io.Writer, cfg *config.Config, database *db.DB, p *db.Workbench) error {
+// installFolders is every live folder of the workbench, home first (PROJ-02
+// extends to every folder; a removed folder's install went with its
+// Remove). A folder list that cannot be read falls back to the home folder
+// alone, warned on stderr.
+func installFolders(ctx context.Context, stderr io.Writer, database *db.DB, p *db.Workbench) []string {
 	paths := []string{p.FolderPath}
 	if folders, err := database.WorkbenchFolders(ctx, p.ID, false); err != nil {
 		fmt.Fprintf(stderr, "warning: listing the workbench's folders failed: %v (only %s is cleaned)\n", err, p.FolderPath)
@@ -543,12 +578,18 @@ func removeEveryFolderInstall(ctx context.Context, stderr io.Writer, cfg *config
 			paths = append(paths, f.FolderPath)
 		}
 	}
+	return paths
+}
+
+// removeFolderInstalls runs the folder removal in each of paths and joins
+// the failures, each warned on stderr.
+func removeFolderInstalls(ctx context.Context, stderr io.Writer, cfg *config.Config, paths []string, p *db.Workbench) error {
 	var errs []error
 	for _, path := range paths {
 		in := *p
 		in.FolderPath = path
 		if err := workbenchRemoveInstall(ctx, cfg, &in); err != nil {
-			fmt.Fprintf(stderr, "warning: removing Watchtower's install from %s failed: %v (the workbench is deleted anyway)\n", path, err)
+			fmt.Fprintf(stderr, "warning: removing Watchtower's install from %s failed: %v (the delete continues)\n", path, err)
 			errs = append(errs, err)
 		}
 	}
@@ -588,6 +629,9 @@ type workbenchDeleteJSON struct {
 	// kept (uncommitted or unpushed work, in use, or a cleanup error): they
 	// stay on disk. Never null.
 	KeptWorktrees []string `json:"kept_worktrees"`
+	// CleanupNotes are sentences the Desktop shows beside the delete's other
+	// warnings: what of the workbench's spare worktree stayed, and why.
+	CleanupNotes []string `json:"cleanup_notes,omitempty"`
 }
 
 // cleanPlacedWorktrees runs the session cleanup (PROJ-18) for every placed
@@ -600,13 +644,13 @@ func cleanPlacedWorktrees(ctx context.Context, stderr io.Writer, database *db.DB
 	kept := []string{}
 	placed, err := database.PlacedSessions(id)
 	if err != nil {
-		fmt.Fprintf(stderr, "warning: listing the workbench's session worktrees failed: %v (the workbench is deleted anyway)\n", err)
+		fmt.Fprintf(stderr, "warning: listing the workbench's session worktrees failed: %v (the delete continues)\n", err)
 		return kept
 	}
 	for _, s := range placed {
 		root, removed, err := cleanPlacedSession(ctx, database, id, s)
 		if err != nil {
-			fmt.Fprintf(stderr, "warning: cleaning up session %d's worktree %s failed: %v (the workbench is deleted anyway)\n", s.ID, s.FolderPath, err)
+			fmt.Fprintf(stderr, "warning: cleaning up session %d's worktree %s failed: %v (the delete continues)\n", s.ID, s.FolderPath, err)
 		}
 		if err != nil || !removed {
 			if root == "" {
@@ -624,6 +668,84 @@ func cleanPlacedWorktrees(ctx context.Context, stderr io.Writer, database *db.DB
 		}
 	}
 	return kept
+}
+
+// spareLockWait bounds the wait for the placement lock; a test seam.
+var spareLockWait = 60 * time.Second
+
+// lockSparePlacement is fsutil.LockFile, a seam for the tests that watch the
+// order of the lock and the removal.
+var lockSparePlacement = fsutil.LockFile
+
+// lockWorkbenchPlacement takes the workbench's placement lock, the one a
+// spare's prep holds while it re-checks that the workbench still exists and
+// marks the spare ready. A delete holds it from the spare's removal through
+// the folder installs and the row delete, so a prep that gets it afterwards
+// always finds the workbench gone and marks nothing ready, and one that held
+// it first has finished marking before the removal reads the spare. A lock
+// that cannot be taken within spareLockWait is a note and the delete goes on
+// without it (best effort). The returned release is safe to call twice.
+func lockWorkbenchPlacement(ctx context.Context, dbPath string, id int64) (release func(), note string) {
+	lctx, cancel := context.WithTimeout(ctx, spareLockWait)
+	defer cancel()
+	unlock, err := lockSparePlacement(lctx, sessionstart.PlacementLockPath(dbPath, id))
+	if err != nil {
+		return func() {}, fmt.Sprintf("The workbench's spare worktree was handled without the placement lock: %v.", err)
+	}
+	var once sync.Once
+	return func() { once.Do(unlock) }, ""
+}
+
+// removeWorkbenchSpare removes the workbench's own spare worktree
+// (spare-<id> on wt/spare-<id>, made ahead of its next session; PROJ-02,
+// ask #2028), looking at nothing else in the repository: only a checkout of
+// that branch, and only its own registration (workbenchgit.DeleteSpare).
+// A ready spare is unlocked and removed; one with work in it, or one a
+// session row holds, stays and is reported in Kept and Notes. The caller
+// holds the placement lock (lockWorkbenchPlacement); the repository's
+// worktree lock inside DeleteSpare orders it against a claim of the same
+// spare. When the held branches could not be read (heldErr) nothing is
+// removed and an existing spare is only named.
+//
+// A spare whose build a prep is running (the workbench's builder flock is
+// held) and that is still marked "building" is left to that prep, whose own
+// re-checks of the workbench and its home remove it. ownedBranchOnly (a
+// folder remove) also keeps a wt/spare-<id> branch the build did not make.
+func removeWorkbenchSpare(ctx context.Context, dbPath string, p *db.Workbench, held []string, heldErr error, ownedBranchOnly bool) workbenchgit.SpareRemoval {
+	o := workbenchgit.Options{Folder: p.FolderPath}
+	if heldErr != nil {
+		var out workbenchgit.SpareRemoval
+		where := ""
+		if path, state, ferr := workbenchgit.FindSpare(ctx, o, p.ID); ferr == nil && state != workbenchgit.SpareNone {
+			if _, serr := os.Lstat(path); serr == nil {
+				out.Kept = path
+				where = " " + path
+			}
+		}
+		out.Notes = append(out.Notes, fmt.Sprintf("The workbench's spare worktree%s was not touched: listing the held branches failed: %v.", where, heldErr))
+		return out
+	}
+	opt := workbenchgit.SpareRetireOptions{OwnedBranchOnly: ownedBranchOnly}
+	// Held across the removal, so no prep starts a build meanwhile. A lock
+	// held is a prep running; one that cannot be read at all is not taken
+	// for one, but a "building" spare is still left (nothing proves no
+	// build runs) and the failure is a note.
+	var lockNote string
+	switch unlock, free, err := fsutil.TryLockFile(spareLockPath(dbPath, p.ID)); {
+	case err != nil:
+		opt.BuildRunning = true
+		lockNote = fmt.Sprintf("Whether a prep is building the workbench's spare worktree could not be checked: %v.", err)
+	case free:
+		defer unlock()
+	default:
+		opt.BuildRunning = true
+	}
+	out := workbenchgit.RetireSpare(ctx, o, p.ID, held, opt)
+	if lockNote != "" && out.Kept != "" {
+		// Only when something stayed: the note says why it may have.
+		out.Notes = append(out.Notes, lockNote)
+	}
+	return out
 }
 
 // cleanPlacedSession plans the session's cleanup, finds its worktree (the

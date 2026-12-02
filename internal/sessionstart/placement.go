@@ -3,6 +3,7 @@ package sessionstart
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 
 	"watchtower/internal/workbenchgit"
@@ -66,11 +67,13 @@ func unavailableReason(st *workbenchgit.Status) string {
 
 // Prepared is where a placed session starts: Dir (the folder, or the new
 // worktree's cwd), the worktree made (nil in the folder) and the line to
-// show the owner ("" = nothing to say).
+// show the owner ("" = nothing to say). Claimed: the worktree is the
+// workbench's spare, claimed (#2544), not one made by `git worktree add`.
 type Prepared struct {
 	Dir      string
 	Worktree *workbenchgit.WorktreeResult
 	Notice   string
+	Claimed  bool
 }
 
 // HeldBranches lists every wt/… branch a session row still holds, in any
@@ -91,7 +94,16 @@ type HeldBranches func(ctx context.Context) ([]string, error)
 // fails later (spec 2026-10-31 §11; `workbench cleanup` lists it). The agent
 // integration of the new worktree is the caller's; pass its error to
 // WorktreeNotice.
-func Prepare(ctx context.Context, o workbenchgit.Options, p Placement, slug, folder string, held HeldBranches) Prepared {
+//
+// workbenchID > 0 with folder "" (the workbench folder itself, so o.Folder
+// is the workbench's home folder): the workbench's ready spare is claimed
+// first (workbenchgit.ClaimSpare, #2544) and CreateWorktree runs only when
+// none was handed out. A claim whose move failed is a failed create
+// ("Started in the folder: …"); one that failed before the move leaves the
+// spare for the next prep's repair and creates as usual. 0 never claims.
+func Prepare(ctx context.Context, o workbenchgit.Options, p Placement, slug, folder string, held HeldBranches,
+	workbenchID int64,
+) Prepared {
 	if !p.Worktree {
 		return Prepared{Dir: o.Folder, Notice: p.Note}
 	}
@@ -104,7 +116,17 @@ func Prepare(ctx context.Context, o workbenchgit.Options, p Placement, slug, fol
 		} else {
 			wo := o
 			wo.Folder = resolved.Root
-			res = workbenchgit.CreateWorktree(ctx, wo, workbenchgit.WorktreeRequest{Slug: slug, Taken: taken})
+			claimed, handedOut := false, false
+			if workbenchID > 0 && folder == "" {
+				res, handedOut = claimSpare(ctx, wo, workbenchID, slug, taken)
+				claimed = handedOut && res.Created
+			}
+			if !handedOut {
+				res = workbenchgit.CreateWorktree(ctx, wo, workbenchgit.WorktreeRequest{Slug: slug, Taken: taken})
+			}
+			if claimed {
+				return Prepared{Dir: res.Cwd, Worktree: &res, Notice: WorktreeNotice(res, ""), Claimed: true}
+			}
 		}
 	}
 	if !res.Created {
@@ -118,6 +140,20 @@ func Prepare(ctx context.Context, o workbenchgit.Options, p Placement, slug, fol
 		return Prepared{Dir: o.Folder, Notice: "Started in the folder: " + reason}
 	}
 	return Prepared{Dir: res.Cwd, Worktree: &res, Notice: WorktreeNotice(res, "")}
+}
+
+// claimSpare is workbenchgit.ClaimSpare; a spare that was there but not
+// handed out is logged by its workbench id alone (FILES-01: git's words name
+// paths).
+func claimSpare(ctx context.Context, o workbenchgit.Options, workbenchID int64, slug string, taken []string) (workbenchgit.WorktreeResult, bool) {
+	res, handedOut := workbenchgit.ClaimSpare(ctx, o, workbenchID, slug, taken)
+	if !handedOut {
+		if res.Warning != "" {
+			log.Printf("sessionstart: workbench %d: the spare was not claimed; making a worktree", workbenchID)
+		}
+		return workbenchgit.WorktreeResult{}, false
+	}
+	return res, true
 }
 
 func heldBranches(ctx context.Context, held HeldBranches) ([]string, error) {
