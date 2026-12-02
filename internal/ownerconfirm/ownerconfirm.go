@@ -25,8 +25,6 @@ import (
 	"net"
 	"path/filepath"
 	"time"
-
-	"watchtower/internal/platform"
 )
 
 // FileName is the socket's name in the workspace directory, next to
@@ -102,28 +100,24 @@ var VerifyPeer = VerifyDesktop
 // is checked: the Desktop closes a connection that sends no line within 5 s
 // (OwnerConfirmServer.readTimeout), and a check under load can take longer.
 // Past it Ask dials again. A var so tests can force the redial.
-var idleConnWindow = 3 * time.Second
+var idleConnWindow = 4 * time.Second
 
-// dialPeer connects to the socket and reads the pid serving it.
-func dialPeer(ctx context.Context, socketPath string) (net.Conn, int, error) {
+// dialPeer connects to the socket and reads the audit token of the process
+// serving it (its pid is the token's).
+func dialPeer(ctx context.Context, socketPath string) (net.Conn, PeerToken, error) {
 	var d net.Dialer
 	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	conn, err := d.DialContext(dialCtx, "unix", socketPath)
 	cancel()
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrNoDesktop, err)
+		return nil, PeerToken{}, fmt.Errorf("%w: %v", ErrNoDesktop, err)
 	}
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		_ = conn.Close()
-		return nil, 0, fmt.Errorf("%w: not a unix socket", ErrUntrustedPeer)
-	}
-	pid, err := platform.PeerPID(uc)
+	tok, err := ReadPeerToken(conn)
 	if err != nil {
 		_ = conn.Close()
-		return nil, 0, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
+		return nil, PeerToken{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
 	}
-	return conn, pid, nil
+	return conn, tok, nil
 }
 
 // Ask sends req to the Desktop on socketPath and waits for its reply until
@@ -131,7 +125,7 @@ func dialPeer(ctx context.Context, socketPath string) (net.Conn, int, error) {
 // the listener fails VerifyPeer (ErrCheckDidNotFinish, not ErrUntrustedPeer,
 // when the check ran out of time; a check slower than the Desktop's idle
 // limit is followed by a second connection, which must be served by the
-// same pid) — checked before the request is sent, so an
+// same process, by its audit token) — checked before the request is sent, so an
 // impostor never sees it and its answer is never read; ErrRequestTooLarge,
 // before dialing, when the request is over MaxRequestBytes.
 func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
@@ -139,10 +133,11 @@ func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	conn, pid, err := dialPeer(ctx, socketPath)
+	conn, tok, err := dialPeer(ctx, socketPath)
 	if err != nil {
 		return Reply{}, err
 	}
+	pid := tok.PID()
 	defer func() { _ = conn.Close() }()
 	checked := time.Now()
 	if err := VerifyPeer(ctx, pid); err != nil {
@@ -152,17 +147,21 @@ func Ask(ctx context.Context, socketPath string, req Request) (Reply, error) {
 		return Reply{}, fmt.Errorf("%w: %v", ErrUntrustedPeer, err)
 	}
 	if time.Since(checked) > idleConnWindow {
-		// The Desktop has closed a connection silent this long; ask on a
-		// new one, served by the process just checked.
+		// The Desktop may have closed a connection silent this long; ask
+		// on a new one, served by the very process just checked: its audit
+		// token carries the pid version, so a reused pid does not match.
 		_ = conn.Close()
-		again, againPID, err := dialPeer(ctx, socketPath)
+		again, againTok, err := dialPeer(ctx, socketPath)
 		if err != nil {
+			if ctx.Err() != nil {
+				return Reply{}, fmt.Errorf("asking Watchtower Desktop again after the signature check: %w", ctx.Err())
+			}
 			return Reply{}, err
 		}
 		conn = again
-		if againPID != pid {
+		if againTok != tok {
 			return Reply{}, fmt.Errorf("%w: the process answering changed during the signature check (pid %d, then %d)",
-				ErrUntrustedPeer, pid, againPID)
+				ErrUntrustedPeer, pid, againTok.PID())
 		}
 	}
 	if dl, ok := ctx.Deadline(); ok {
