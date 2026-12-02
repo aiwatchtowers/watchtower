@@ -340,3 +340,50 @@ func TestPrepareClaimsOnlyForTheWorkbenchFolder(t *testing.T) {
 	assert.FileExists(t, filepath.Join(claimed.Dir, ".env"), ".worktreeinclude paths are in the claimed worktree")
 	assert.Equal(t, 1, rec.count("worktree", "add"), "the claim made no worktree")
 }
+
+// A start queued on the placement lock while a workbench delete holds it
+// finds its row gone once it gets the lock: it makes no worktree and claims
+// no spare (nothing would clean them up, PROJ-02) and ends as "deleted
+// before it started".
+func TestStartWhoseRowWentWhileItWaitedMakesNoWorktree(t *testing.T) {
+	sw := newSpareWorld(t)
+	sw.readySpare()
+	sw.firstInFolder()
+
+	lockPath := PlacementLockPath(sw.dbPath, sw.wb)
+	deleting, err := fsutil.LockFile(context.Background(), lockPath)
+	require.NoError(t, err)
+	waiting := make(chan struct{}, 1)
+	stubPlacementLock(t, func(ctx context.Context, path string) (func(), error) {
+		waiting <- struct{}{}
+		return fsutil.LockFile(ctx, path)
+	})
+	type result struct {
+		res handlers.StartResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := Start(context.Background(), sw.deps(), handlers.StartRequest{Workbench: sw.wb, Brief: "late"})
+		done <- result{res, err}
+	}()
+	select {
+	case <-waiting:
+	case r := <-done:
+		deleting()
+		t.Fatalf("the start ended without waiting on the placement lock: %+v", r)
+	}
+	_, err = sw.db.Exec(`DELETE FROM terminal_sessions WHERE id = (SELECT MAX(id) FROM terminal_sessions)`)
+	require.NoError(t, err)
+	deleting()
+	r := <-done
+	require.Error(t, r.err)
+	assert.Contains(t, r.err.Error(), "was deleted before it started")
+	assert.Zero(t, sw.rec.count("worktree", "add"), "no worktree made")
+	assert.Zero(t, sw.rec.count("worktree", "move"), "no spare claimed")
+	assert.Empty(t, sw.files)
+	assert.Empty(t, sw.integrated)
+	_, state, err := workbenchgit.FindSpare(context.Background(), workbenchgit.Options{Folder: sw.folder}, sw.wb)
+	require.NoError(t, err)
+	assert.Equal(t, workbenchgit.SpareReady, state, "the spare is still there for the next start")
+}

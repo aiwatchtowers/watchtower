@@ -193,7 +193,7 @@ func sessionCwdIn(ctx context.Context, main workbenchgit.Options, worktreeTop st
 		return worktreeTop
 	}
 	rel, err := filepath.Rel(top, main.Folder)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return worktreeTop
 	}
 	return filepath.Join(worktreeTop, rel)

@@ -895,6 +895,19 @@ func (s *newStart) finish(ctx context.Context) error {
 		}
 	}
 	defer release()
+	// A start that waited on the lock while a workbench delete held it gets
+	// it after the row went: it must not make or claim a worktree nobody
+	// would clean up (PROJ-02).
+	var one int
+	err = s.d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
+		s.id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("Session #%d was deleted before it started.", s.id) //nolint:staticcheck // Swift's sentence, verbatim
+	}
+	if err != nil {
+		s.markFailed(ctx, "the session could not be read before its launch")
+		return fmt.Errorf("reading session %d: %w", s.id, err)
+	}
 	dir, placed, notice, err := s.place(ctx, c)
 	if err != nil {
 		hostErr = err
@@ -911,7 +924,6 @@ func (s *newStart) finish(ctx context.Context) error {
 	}
 	// Deleted (or its delete requested, #1716) while its place was decided:
 	// it never launches.
-	var one int
 	// Read past a cancelled ctx: the launch below then fails and is recorded.
 	err = s.d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
 		s.id).Scan(&one)

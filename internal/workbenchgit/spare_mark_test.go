@@ -2,6 +2,8 @@ package workbenchgit
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -95,4 +97,70 @@ func TestSpareUnmarked(t *testing.T) {
 	_, unmarked, err = SpareUnmarked(ctx, f.options(), spareWB)
 	require.NoError(t, err)
 	assert.False(t, unmarked)
+}
+
+// SpareReusable allows exactly an unmarked spare RepairSpare would remove
+// without refusing: not held, no changes, no ignored work.
+func TestSpareReusableUsesRepairSparesRules(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	cwd, ok, err := SpareReusable(ctx, f.options(), spareWB, nil)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, sparePath(t, dir), cwd)
+
+	_, ok, err = SpareReusable(ctx, f.options(), spareWB, []string{"wt/spare-" + strconv.FormatInt(spareWB, 10)})
+	require.NoError(t, err)
+	assert.False(t, ok, "a session holds its branch")
+
+	writeFile(t, sparePath(t, dir), "notes.txt", "mine\n")
+	_, ok, err = SpareReusable(ctx, f.options(), spareWB, nil)
+	require.NoError(t, err)
+	assert.False(t, ok, "untracked work")
+	require.NoError(t, os.Remove(filepath.Join(sparePath(t, dir), "notes.txt")))
+
+	writeFile(t, dir, ".gitignore", "*.log\n")
+	gitIn(t, dir, "add", ".gitignore")
+	gitIn(t, dir, "commit", "-q", "-m", "ignore")
+	gitIn(t, sparePath(t, dir), "merge", "-q", "--ff-only", "main")
+	writeFile(t, sparePath(t, dir), "debug.log", "kept\n")
+	_, ok, err = SpareReusable(ctx, f.options(), spareWB, nil)
+	require.NoError(t, err)
+	assert.False(t, ok, "ignored work")
+
+	require.NoError(t, MarkSpareReady(ctx, f.options(), spareWB))
+	_, ok, err = SpareReusable(ctx, f.options(), spareWB, nil)
+	require.NoError(t, err)
+	assert.False(t, ok, "a ready spare is not reinstalled")
+}
+
+// The session folder in a reused spare is the workbench folder's path below
+// the top level, as BuildSpare's: a subfolder named `..tools` is inside it;
+// one missing from the spare is created.
+func TestSpareReusableCwdOfASubfolderWorkbench(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "..tools"), 0o755))
+	commit(t, dir, "..tools/a.txt", "a\n", "tools")
+	sub := filepath.Join(dir, "..tools")
+	o := options(sub, &recorder{})
+	_, err := BuildSpare(ctx, o, spareWB, nil)
+	require.NoError(t, err)
+	cwd, ok, err := SpareReusable(ctx, o, spareWB, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, filepath.Join(sparePath(t, dir), "..tools"), cwd)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "empty"), 0o755))
+	eo := options(filepath.Join(dir, "empty"), &recorder{})
+	require.NoError(t, RepairSpare(ctx, o, spareWB, nil))
+	_, err = BuildSpare(ctx, eo, spareWB, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(sparePath(t, dir), "empty")))
+	cwd, ok, err = SpareReusable(ctx, eo, spareWB, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.DirExists(t, cwd)
+	assert.Equal(t, filepath.Join(sparePath(t, dir), "empty"), cwd)
 }

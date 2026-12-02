@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchgit"
 )
@@ -519,4 +520,69 @@ func TestSpareReadyWithAFailedInstallIsLoggedAsReady(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), "workbench "+f.idArg+": the spare worktree is ready, but its install failed")
 	assert.NotContains(t, string(b), "was not prepared")
+}
+
+// A claim working on the spare (unlocked, not yet moved) holds the
+// placement lock; the prep reads whether the spare is one to install into
+// again only under that lock, so it never adopts the claim's tree: it waits,
+// then finds the spare gone and builds a new one.
+func TestSparePrepNeverAdoptsASpareAClaimIsWorkingOn(t *testing.T) {
+	f := newWorktreeFixture(t)
+	require.Empty(t, runSpare(t, f.idArg))
+	spare, _ := spareState(t, f.folder, f.id)
+	claiming, err := fsutil.LockFile(context.Background(), sessionstart.PlacementLockPath(f.dbPath(t), f.id))
+	require.NoError(t, err)
+	gitOut(t, f.folder, "worktree", "unlock", spare) // the claim's first step
+	waiting := make(chan struct{})
+	var once sync.Once
+	sparePlacementWaiting = func() { once.Do(func() { close(waiting) }) }
+	t.Cleanup(func() { sparePlacementWaiting = nil })
+
+	done := make(chan string, 1)
+	go func() {
+		_, stderr, _ := runWorkbench(t, "worktree", "spare", "--workbench", f.idArg)
+		done <- stderr
+	}()
+	select {
+	case <-waiting:
+	case stderr := <-done:
+		claiming()
+		t.Fatalf("the prep ended without waiting for the placement lock: %s", stderr)
+	}
+	// The claim goes on: its checkout and move, then the session's own
+	// files (here: none yet).
+	claimed := filepath.Join(f.folder, ".claude", "worktrees", "s1")
+	gitOut(t, spare, "checkout", "-q", "-b", "wt/s1")
+	gitOut(t, f.folder, "worktree", "move", spare, claimed)
+	require.NoError(t, os.RemoveAll(filepath.Join(claimed, ".claude", "skills")))
+	claiming()
+	stderr := <-done
+	resetSetFlags(workbenchWorktreeCmd.Commands()...)
+	assert.Empty(t, stderr)
+	assert.NoDirExists(t, filepath.Join(claimed, ".claude", "skills"), "nothing installed into the claimed session's tree")
+	assert.Contains(t, gitOut(t, f.folder, "worktree", "list", "--porcelain"), "worktree "+claimed+"\n")
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareReady, state, "a new spare was built")
+}
+
+// A folder remove that makes another folder home right after the mark
+// (it takes the folder lock, not the placement lock): the prep reads the
+// home again under the folder lock and removes the spare it just marked.
+func TestSpareMarkedForAnOldHomeIsRemovedAfterTheMark(t *testing.T) {
+	f := newWorktreeFixture(t)
+	other := t.TempDir()
+	spareAfterMark = func() {
+		_, state := spareState(t, f.folder, f.id)
+		require.Equal(t, workbenchgit.SpareReady, state)
+		_, database, err := openJiraCmdDB()
+		require.NoError(t, err)
+		defer database.Close()
+		_, err = database.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, other, f.id)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { spareAfterMark = nil })
+	assert.Contains(t, runSpare(t, f.idArg), "home folder changed")
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareNone, state)
+	assert.Empty(t, strings.TrimSpace(gitOut(t, f.folder, "branch", "--list", "wt/spare-"+f.idArg)))
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"watchtower/internal/fsutil"
@@ -123,7 +124,10 @@ func WaitWorktrees(ctx context.Context, o Options) error {
 
 // SpareUnmarked reports a spare left by an install that failed rather than
 // a broken build: listed, unlocked, a checkout of its own on wt/spare-<id>.
-// Whether its tree is whole and clean is SpareCleanHead's.
+// A few small git calls (no tree read, no worktree lock), for a caller
+// holding the placement lock: a claim holds it from its unlock to its move,
+// so under it an unlocked spare is never one a claim is working on. Whether
+// it may be installed into again is SpareReusable's.
 func SpareUnmarked(ctx context.Context, o Options, workbenchID int64) (path string, unmarked bool, err error) {
 	r, p, err := openPaths(ctx, o)
 	if err != nil {
@@ -135,4 +139,47 @@ func SpareUnmarked(ctx context.Context, o Options, workbenchID int64) (path stri
 	}
 	ok := e.found && !e.locked && !e.prunable && e.branch == spareBranch(workbenchID) && r.ownCheckout(ctx, p, e.path)
 	return e.path, ok, nil
+}
+
+// SpareReusable reports whether an unmarked spare (SpareUnmarked) may be
+// installed into again instead of being removed and rebuilt: still
+// unmarked, and exactly what RepairSpare would remove without refusing — no
+// session holds wt/spare-<id> (held), no modified or untracked file, no
+// ignored work (the same judge as RepairSpare's). cwd is the session folder
+// in it, the workbench folder's path below its top level as BuildSpare
+// derives it (`rev-parse --show-prefix`), created empty when missing as a
+// new worktree's is. false = repair it (which reports a refusal).
+func SpareReusable(ctx context.Context, o Options, workbenchID int64, held []string) (cwd string, ok bool, err error) {
+	r, p, err := openPaths(ctx, o)
+	if err != nil {
+		return "", false, err
+	}
+	pre, err := r.git(ctx, "rev-parse", "--show-prefix")
+	if err != nil {
+		return "", false, err
+	}
+	prefix := strings.TrimSuffix(strings.TrimSpace(string(pre)), "/")
+	if slices.Contains(held, spareBranch(workbenchID)) {
+		return "", false, nil
+	}
+	e, err := r.spareEntry(ctx, p.topLevel, workbenchID)
+	if err != nil {
+		return "", false, err
+	}
+	if !e.found || e.locked || e.prunable || e.branch != spareBranch(workbenchID) || !r.ownCheckout(ctx, p, e.path) {
+		return "", false, nil
+	}
+	if dirty, err := r.spareDirty(ctx, e.path); err != nil || dirty {
+		return "", false, err
+	}
+	if work, err := r.spareIgnoredWork(ctx, p, e.path, prefix, workbenchID); err != nil || work != "" {
+		return "", false, err
+	}
+	cwd = filepath.Join(e.path, filepath.FromSlash(prefix))
+	if _, err := os.Lstat(cwd); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(cwd, 0o755); err != nil {
+			return "", false, nil //nolint:nilerr // no session folder: repaired and built again
+		}
+	}
+	return cwd, true, nil
 }
