@@ -121,6 +121,21 @@ func (s *TokenStore) Delete() error {
 	return err
 }
 
+// Lock takes the cross-process lock on this account's sign-in files
+// (google_token_<id>.json and google_credentials_<id>.json) through a
+// sibling .lock file. Google never rotates the refresh token, so no refresh
+// takes it; the writers that do are listed in cmd's lockGoogleToken.
+func (s *TokenStore) Lock(ctx context.Context) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return nil, fmt.Errorf("creating token directory: %w", err)
+	}
+	unlock, err := fsutil.LockFile(ctx, s.path+".lock")
+	if err != nil {
+		return nil, fmt.Errorf("locking google token: %w", err)
+	}
+	return unlock, nil
+}
+
 // Exists checks whether a token file is present.
 func (s *TokenStore) Exists() bool {
 	_, err := os.Stat(s.path)

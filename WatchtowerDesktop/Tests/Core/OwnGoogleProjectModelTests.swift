@@ -140,6 +140,14 @@ final class OwnGoogleProjectModelTests: XCTestCase {
         XCTAssertEqual(m.status, .problem("Could not connect your Google project: sign in as carol@example.org."))
     }
 
+    func testAccountGoneIsALocalFailure() async {
+        let gone = "google account 3: the account was removed during the sign-in; add it again"
+        let (m, _) = model([.init(lines: [#"{"result":"rejected","code":"account_gone","message":"\#(gone)"}"#])])
+        dropped(m)
+        await m.connect()
+        XCTAssertEqual(m.status, .problem("Could not connect your Google project: \(gone)."))
+    }
+
     func testRejectedClient() async {
         let (m, _) = model([.init(lines: [#"{"result":"rejected","code":"invalid_client","message":"token exchange failed"}"#])])
         var connected = 0
