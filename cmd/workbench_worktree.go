@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -141,9 +140,6 @@ func runWorkbenchWorktreeEnsure(cmd *cobra.Command, _ []string) error {
 		res.Refused, res.RefusedDetail = refused, detail
 	} else {
 		res = workbenchgit.EnsureWorktree(ctx, o, workbenchWorktreeFlagPath, workbenchWorktreeFlagBranch)
-		if res.Created {
-			res.Cwd = sessionCwdIn(ctx, o, res.Path)
-		}
 	}
 	return writeWorktreeEnvelope(ctx, cmd, id, res, agent)
 }
@@ -183,20 +179,6 @@ func runWorkbenchWorktreeForget(cmd *cobra.Command, _ []string) error {
 	res.Forgot = true
 	res.MCP = "kept: the registration is the main checkout's"
 	return writeJSON(cmd.OutOrStdout(), res)
-}
-
-// sessionCwdIn is the worktree top joined with the main folder's path below
-// its own top level (a workbench bound to a repository subfolder).
-func sessionCwdIn(ctx context.Context, main workbenchgit.Options, worktreeTop string) string {
-	top := workbenchgit.ReadStatus(ctx, main).TopLevel
-	if top == "" {
-		return worktreeTop
-	}
-	rel, err := filepath.Rel(top, main.Folder)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return worktreeTop
-	}
-	return filepath.Join(worktreeTop, rel)
 }
 
 // installWorktreeIntegration is `integrate claude-code` (and codex's skill

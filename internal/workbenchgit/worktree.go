@@ -259,8 +259,9 @@ func ensureExcludeLine(commonDir, comment, line string) error {
 // branch — a resume after #535's cleanup removed it, or after the owner
 // deleted the directory (spec §7) — and copies the include paths again. An
 // existing directory at path is left alone (Created false, no error); a
-// missing branch is RefusedUnknownBranch. It writes nothing but the new
-// worktree: no remove, reset or checkout, and no force flag.
+// missing branch is RefusedUnknownBranch. Cwd is found as CreateWorktree's
+// (finishWorktree). It writes nothing but the new worktree: no remove,
+// reset or checkout, and no force flag.
 func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res WorktreeResult) {
 	res = WorktreeResult{Path: path, Branch: branch, Included: []string{}, IncludeWarnings: []string{}}
 	st, r := readStatus(ctx, o)
@@ -309,9 +310,17 @@ func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res Wo
 		res.Error = gitError(err)
 		return res
 	}
-	res.Created = true
 	p := paths{topLevel: st.TopLevel, gitDir: st.GitDir, commonDir: st.CommonDir}
-	res.Included, res.IncludeWarnings = includeInto(ctx, r, p, path, false)
+	// The session folder is found as a new worktree's is (finishWorktree:
+	// the workbench folder's path below the top, never through a symlink),
+	// so a restored worktree's session lands where it first did.
+	prefix := ""
+	if pre, err := r.git(ctx, "rev-parse", "--show-prefix"); err == nil {
+		prefix = showPrefix(pre)
+	} else {
+		res.Warning = joinWarning(res.Warning, "reading the workbench folder's place in the repository: "+gitError(err)+"; the session starts at the worktree's top")
+	}
+	r.finishWorktree(ctx, p, &res, prefix, false)
 	return res
 }
 

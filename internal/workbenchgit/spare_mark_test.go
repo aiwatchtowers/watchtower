@@ -197,6 +197,13 @@ func TestSymlinkedWorkbenchFolderIsNeverFollowed(t *testing.T) {
 	assert.Equal(t, res.Path, res.Cwd, "the session starts at the worktree's top")
 	assert.Contains(t, res.Warning, "the session starts at its top")
 
+	// Restored after a cleanup removed it: the same cwd, the same refusal.
+	gitIn(t, dir, "worktree", "remove", res.Path)
+	again := EnsureWorktree(ctx, o, res.Path, res.Branch)
+	require.True(t, again.Created, "%+v", again)
+	assert.Equal(t, res.Cwd, again.Cwd, "a restored worktree's session lands where it first did")
+	assert.Contains(t, again.Warning, "the session starts at its top")
+
 	after, err := os.ReadDir(outside)
 	require.NoError(t, err)
 	assert.Empty(t, after, "nothing created outside the worktrees")
@@ -206,4 +213,21 @@ func TestShowPrefixKeepsSpaces(t *testing.T) {
 	assert.Equal(t, " tools", showPrefix([]byte(" tools/\n")))
 	assert.Equal(t, "a/b ", showPrefix([]byte("a/b /\n")))
 	assert.Empty(t, showPrefix([]byte("\n")))
+}
+
+// A restored worktree of a subfolder workbench gets the same session folder
+// as when it was made.
+func TestEnsureWorktreeKeepsTheSubfolderCwd(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "..tools"), 0o755))
+	commit(t, dir, "..tools/a.txt", "a\n", "tools")
+	o := options(filepath.Join(dir, "..tools"), &recorder{})
+	res := CreateWorktree(ctx, o, WorktreeRequest{Slug: "s"})
+	require.True(t, res.Created, "%+v", res)
+	gitIn(t, dir, "worktree", "remove", res.Path)
+	again := EnsureWorktree(ctx, o, res.Path, res.Branch)
+	require.True(t, again.Created, "%+v", again)
+	assert.Equal(t, filepath.Join(res.Path, "..tools"), again.Cwd)
+	assert.Equal(t, res.Cwd, again.Cwd)
 }
