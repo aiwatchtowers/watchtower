@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/gmail"
 	"watchtower/internal/oauthpage"
 	"watchtower/internal/policy"
+	"watchtower/internal/purge"
 
 	"github.com/spf13/cobra"
 )
@@ -285,15 +286,27 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cmd.SetContext(ctx)
-	grant, err := googleCompanyConsent(cmd, g, wantCalendar, wantGmail)
+	// A named row (--account) is checked before the consent opens: a purge
+	// running refuses at once, and one that starts during the consent is
+	// held against this check (#2559).
+	var since string
+	var err error
+	if accountID != 0 {
+		if since, err = refuseLoginDuringPurge(database, "google", accountID); err != nil {
+			if res, rerr := refusedGrant(err); asJSON && rerr == nil {
+				return writeCompanyResult(cmd, res, nil)
+			}
+			return err
+		}
+	}
+	grant, err := googleCompanyConsent(cmd, g, wantCalendar, wantGmail, since)
 	if err != nil {
 		if asJSON {
 			return writeCompanyResult(cmd, classifySignInError(cmd.Context(), err), nil)
 		}
 		return err
 	}
-	var since string
-	if accountID, since, err = googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, accountID, cmd.ErrOrStderr()); err != nil {
+	if accountID, err = googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, accountID, cmd.ErrOrStderr()); err != nil {
 		// A stopped command (SIGTERM) is the cancelled result line; a
 		// database error stays the command's.
 		if asJSON && cmd.Context().Err() != nil {
@@ -301,7 +314,7 @@ func addOwnGoogleProject(cmd *cobra.Command, cfg *config.Config, database *db.DB
 		}
 		return err
 	}
-	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
+	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, grant.since)
 	if err != nil {
 		if res, rerr := refusedGrant(err); asJSON && rerr == nil {
 			return writeCompanyResult(cmd, res, nil)
@@ -427,68 +440,76 @@ func runGoogleRemove(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// removeGoogleAccount revokes id's OAuth grant at Google (best-effort — a
-// revoke failure is logged and swallowed, since a stale grant on Google's
-// side never blocks the local removal), purges the Gmail data that has no FK
-// back to the account row, deletes id's google_accounts row (cascading its
+// removeGoogleAccount removes account id, all under its token lock
+// (lockGoogleToken, #2559) so it never lands inside a login's check → save
+// → ok: it reads the token, purges the Gmail data that has no FK back to
+// the account row, deletes id's google_accounts row (cascading its
 // calendars/events/messages — an event a recording or recap references is
-// kept, its calendar detached; see db.DeleteGoogleAccount), then deletes its token and
-// credentials files. It also deletes any lingering legacy
+// kept, its calendar detached; see db.DeleteGoogleAccount), then its token
+// and credentials files. A login whose consent ran meanwhile finds the row
+// gone under the lock and writes nothing. When the lock cannot be taken
+// nothing changes and the error is returned: the user retries. Once the
+// lock is released it revokes the grant at Google (best-effort — a revoke
+// failure is logged and swallowed, since a stale grant on Google's side
+// never blocks the local removal), and it deletes any lingering legacy
 // google_token.json/gmail_token.json (belt-and-braces: after the C1 fix to
 // ensureLegacyGoogleAccount these shouldn't exist once any account is
 // connected, but a leftover legacy file must never keep granting silent
 // access after the account it was migrated into is removed).
 func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, warnOut io.Writer) ([]string, error) {
 	tokenStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
-	if token, loadErr := tokenStore.Load(); loadErr == nil && token.RefreshToken != "" {
-		if revokeErr := calendar.Revoke(ctx, token.RefreshToken); revokeErr != nil {
+	var removed []string
+	var refreshToken string
+	err := func() error {
+		unlock, err := lockGoogleToken(ctx, tokenStore)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if token, loadErr := tokenStore.Load(); loadErr == nil {
+			refreshToken = token.RefreshToken
+		}
+		// Before the row goes: the Gmail inbox items, their situations and
+		// the learned rules keyed to them hang off the "gmail:<id>:"
+		// channel-id convention, not off a foreign key, so nothing cascades
+		// them. They also become unreachable once the account row is gone —
+		// `gmail purge` resolves its account first — so a failure here must
+		// abort the removal rather than leave orphans no command can ever
+		// clean up. ClearGmailData is transactional and idempotent: the user
+		// can just retry.
+		if err := database.ClearGmailData(id); err != nil {
+			return err
+		}
+		if err := database.DeleteGoogleAccount(id); err != nil {
+			return err
+		}
+		removed = append(removed, deleteFileStore(tokenStore, "token file", warnOut)...)
+		removed = append(removed, deleteFileStore(calendar.NewCredentialStore(cfg.WorkspaceDir(), id), "credentials file", warnOut)...)
+		return nil
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if refreshToken != "" {
+		if revokeErr := calendar.Revoke(ctx, refreshToken); revokeErr != nil {
 			fmt.Fprintf(warnOut, "warning: could not revoke the grant at Google: %v\n", revokeErr)
 		}
 	}
-
-	// Before the row goes: the Gmail inbox items, their situations and the
-	// learned rules keyed to them hang off the "gmail:<id>:" channel-id
-	// convention, not off a foreign key, so nothing cascades them. They also
-	// become unreachable once the account row is gone — `gmail purge` resolves
-	// its account first — so a failure here must abort the removal rather than
-	// leave orphans no command can ever clean up. ClearGmailData is
-	// transactional and idempotent: the user can just retry.
-	if err := database.ClearGmailData(id); err != nil {
-		return nil, err
-	}
-
-	if err := database.DeleteGoogleAccount(id); err != nil {
-		return nil, err
-	}
-
-	var removed []string
-	unlock := lockGoogleToken(ctx, tokenStore, warnOut)
-	removed = append(removed, deleteFileStore(tokenStore, "token file", warnOut)...)
-	removed = append(removed, deleteFileStore(calendar.NewCredentialStore(cfg.WorkspaceDir(), id), "credentials file", warnOut)...)
-	unlock()
 	removed = append(removed, deleteFileStore(calendar.NewTokenStore(cfg.WorkspaceDir()), "legacy calendar token", warnOut)...)
 	removed = append(removed, deleteFileStore(gmail.NewTokenStore(cfg.WorkspaceDir()), "legacy gmail token", warnOut)...)
 	return removed, nil
 }
 
-// googleTokenLockWait bounds the wait for a Google account's token lock,
-// which a login holds for its check → save → ok (lockedGoogleLogin).
-const googleTokenLockWait = time.Minute
-
-// lockGoogleToken takes store's token lock for a delete of the account's
-// sign-in files (google remove, logout), so the delete never lands between
-// a login's save and its ok (#2559), and returns its release. When the lock
-// cannot be taken the delete still runs, with a warning to warnOut: a
-// removed account must not keep its token.
-func lockGoogleToken(ctx context.Context, store *calendar.TokenStore, warnOut io.Writer) func() {
-	lockCtx, cancel := context.WithTimeout(ctx, googleTokenLockWait)
+// lockGoogleToken takes store's token lock (calendar.TokenStore.Lock),
+// waiting at most purge.TokenLockTimeout, and returns its release. Every
+// write or delete of the account's sign-in files and every write of its row
+// that must pair with them runs under it: a login's check → save → ok, a
+// purge's delete, `google remove`, a logout and the legacy migration
+// (#2559). A caller that cannot take it changes nothing.
+func lockGoogleToken(ctx context.Context, store *calendar.TokenStore) (func(), error) {
+	lockCtx, cancel := context.WithTimeout(ctx, purge.TokenLockTimeout)
 	defer cancel()
-	unlock, err := store.Lock(lockCtx)
-	if err != nil {
-		fmt.Fprintf(warnOut, "warning: deleting the Google sign-in files without their lock: %v\n", err)
-		return func() {}
-	}
-	return unlock
+	return store.Lock(lockCtx)
 }
 
 // fileStore is the common shape of calendar.TokenStore/CredentialStore and
@@ -546,10 +567,13 @@ var googleOAuthLogin = calendar.Login
 // createEmailAccountWithCredentials (cmd/imap.go): a caller-visible account
 // id must never be created and then left un-loginable.
 func googleLoginConsent(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, googleCfg calendar.GoogleOAuthConfig, scopes []string, noOpen, appReturn, isNewRow bool) (token *calendar.OAuthToken, checkedAt string, err error) {
-	if checkedAt, err = refuseLoginDuringPurge(database, "google", accountID); err == nil {
-		token, err = runGoogleConsent(cmd, googleCfg, scopes, noOpen, appReturn)
+	if checkedAt, err = refuseLoginDuringPurge(database, "google", accountID); err != nil {
+		if isNewRow {
+			rollbackGoogleAccount(database, cfg.WorkspaceDir(), accountID, cmd.ErrOrStderr())
+		}
+		return nil, "", err
 	}
-	if err != nil {
+	if token, err = runGoogleConsent(cmd, googleCfg, scopes, noOpen, appReturn); err != nil {
 		if isNewRow {
 			rollbackGoogleAccount(database, cfg.WorkspaceDir(), accountID, cmd.ErrOrStderr())
 		}
@@ -734,18 +758,18 @@ func connectGoogleAccount(cmd *cobra.Command, cfg *config.Config, database *db.D
 // always gets a new row; a Gmail grant whose address cannot be read creates
 // nothing.
 func addGoogleAccountForCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB, g *companybundle.Google, slug, label string, wantCalendar, wantGmail bool) error {
-	grant, err := googleCompanyConsent(cmd, g, wantCalendar, wantGmail)
+	grant, err := googleCompanyConsent(cmd, g, wantCalendar, wantGmail, "")
 	if errors.Is(err, errGmailNeedsOwnProject) {
 		return fmt.Errorf("company %s: %w", slug, err)
 	}
 	if err != nil {
 		return err
 	}
-	accountID, since, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
+	accountID, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
-	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, since)
+	_, err = recordGoogleCompanyGrant(cmd, cfg, database, grant, slug, label, accountID, grant.since)
 	return err
 }
 
@@ -755,11 +779,24 @@ type googleCompanyGrant struct {
 	cfg    calendar.GoogleOAuthConfig
 	token  *calendar.OAuthToken
 	result googleConnectResult
+	// since is the grant's first purge check, taken before the consent
+	// opened: the named row's check, or for a row found only by the grant
+	// (its address, a Calendar-only row's login) the clock at the opening.
+	// The row's checks and ok write hold every purge that started since
+	// then against this grant (#2559).
+	since string
 }
 
+// googleConsentOpened is the clock at a consent's opening (RFC 3339 UTC,
+// second precision, as account_purges.started_at); a var so tests move it
+// before a purge they run during the consent.
+var googleConsentOpened = func() string { return time.Now().UTC().Format(time.RFC3339) }
+
 // googleCompanyConsent runs the consent through g and reads the account's
-// Gmail address; it stores nothing.
-func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalendar, wantGmail bool) (googleCompanyGrant, error) {
+// Gmail address; it stores nothing. since is the named row's purge check
+// taken before it ("" for none: the clock right before the consent opens,
+// as Slack's connectSince takes its sign-in's opening).
+func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalendar, wantGmail bool, since string) (googleCompanyGrant, error) {
 	noOpen, _ := cmd.Flags().GetBool("no-open")
 	appReturn, _ := cmd.Flags().GetBool("app-return")
 	googleCfg := calendar.GoogleOAuthConfig{ClientID: g.ClientID, ClientSecret: g.ClientSecret}
@@ -767,6 +804,9 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 	scopes, err := googleScopesFor(googleCfg.ClientID, wantCalendar, wantGmail)
 	if err != nil {
 		return googleCompanyGrant{}, err
+	}
+	if since == "" {
+		since = googleConsentOpened()
 	}
 	token, err := runGoogleConsent(cmd, googleCfg, scopes, noOpen, appReturn)
 	if err != nil {
@@ -778,7 +818,7 @@ func googleCompanyConsent(cmd *cobra.Command, g *companybundle.Google, wantCalen
 		// second row for the same user is worse than asking again.
 		return googleCompanyGrant{}, errors.New("google sign-in: could not read the Gmail address of the account — try again")
 	}
-	return googleCompanyGrant{cfg: googleCfg, token: token, result: googleConnectResult{
+	return googleCompanyGrant{cfg: googleCfg, token: token, since: since, result: googleConnectResult{
 		wantCalendar: wantCalendar, wantGmail: wantGmail, calEnabled: calEnabled, gmEnabled: gmEnabled, email: email,
 	}}, nil
 }
@@ -804,9 +844,9 @@ func recordGoogleCompanyGrant(cmd *cobra.Command, cfg *config.Config, database *
 			if err := database.SetGoogleAccountClient(id, grant.cfg.ClientID, slug); err != nil {
 				return fmt.Errorf("tying account %d to %s: %w", id, slug, err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Google account %d (%s) now signs in through %s's app.\n", id, r.email, slug)
 			return nil
 		}
+		login.notice = fmt.Sprintf("Google account %d (%s) now signs in through %s's app.", id, r.email, slug)
 	}
 	if err := recordGoogleConnection(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), flagConfig, cfg, database, id, checkedAt, login, r); err != nil {
 		return 0, err
@@ -912,26 +952,23 @@ const googleLoginLookupTimeout = 20 * time.Second
 // refreshed, POLICY-03). A row whose token cannot answer (none on disk,
 // revoked, offline) or whose policy verdict cannot be read is skipped with a
 // warning to warnOut: the grant then adds a row, as before. A cancelled ctx
-// ends the lookup with its error. since is the database clock taken right
-// before the found row was asked (db.LoginPurgeCheck), "" when none was:
-// the caller passes it on as the row's first purge check, so a purge that
-// starts during the lookup — and runs to its end — refuses the login
-// (#2559); a purge already running when the row was asked is refused by
-// the caller's own check while it runs. It writes nothing.
-func googleGrantCalendarRow(ctx context.Context, workspaceDir string, database *db.DB, grant googleCompanyGrant, accountID int64, warnOut io.Writer) (id int64, since string, err error) {
+// ends the lookup with its error. The row's purge checks hold every purge
+// that started since the grant's consent opened (grant.since), so one that
+// starts during this lookup refuses the grant (#2559). It writes nothing.
+func googleGrantCalendarRow(ctx context.Context, workspaceDir string, database *db.DB, grant googleCompanyGrant, accountID int64, warnOut io.Writer) (int64, error) {
 	email := grant.result.email
 	// A grant without Calendar adds a row, as before: it could not replace a
 	// Calendar row's grant (errGrantTooNarrow).
 	if accountID != 0 || email == "" || !grant.result.calEnabled {
-		return accountID, "", nil
+		return accountID, nil
 	}
 	accounts, err := database.ListGoogleAccounts()
 	if err != nil {
-		return 0, "", fmt.Errorf("listing accounts: %w", err)
+		return 0, fmt.Errorf("listing accounts: %w", err)
 	}
 	for _, a := range accounts {
 		if strings.EqualFold(a.Email, email) {
-			return 0, "", nil // googleCompanyGrantRow finds it by address
+			return 0, nil // googleCompanyGrantRow finds it by address
 		}
 	}
 	for _, a := range accounts {
@@ -946,25 +983,21 @@ func googleGrantCalendarRow(ctx context.Context, workspaceDir string, database *
 		if stopped {
 			continue
 		}
-		_, askedAt, err := database.LoginPurgeCheck("google", a.ID, "")
-		if err != nil {
-			return 0, "", err
-		}
 		login, err := googleRowLogin(ctx, workspaceDir, a)
 		if err != nil {
 			// A stopped command (SIGTERM, a cancelled sign-in) ends here,
 			// before anything is written, instead of adding a row.
 			if ctx.Err() != nil {
-				return 0, "", fmt.Errorf("finding the account of %s: %w", email, ctx.Err())
+				return 0, fmt.Errorf("finding the account of %s: %w", email, ctx.Err())
 			}
 			fmt.Fprintf(warnOut, "warning: could not tell which Google login account %d is: %v\n", a.ID, err)
 			continue
 		}
 		if strings.EqualFold(login, email) {
-			return a.ID, askedAt, nil
+			return a.ID, nil
 		}
 	}
-	return 0, "", nil
+	return 0, nil
 }
 
 // googleRowLogin asks Google which login account a's stored token signs in
@@ -1026,9 +1059,16 @@ type googleLogin struct {
 	// afterSave (nil for none) is the row writes that go with the files
 	// (the company tie), run under the token lock right after the save.
 	afterSave func() error
-	// newRow: a row this command created, rolled back when the save fails.
+	// notice (empty for none) is printed once the login landed.
+	notice string
+	// newRow: a row this command created, rolled back when the login does
+	// not land (rollbackNewGoogleRow).
 	newRow bool
 }
+
+// errGoogleAccountGone is a login whose row was removed (`google remove`)
+// while its consent ran: it writes nothing.
+var errGoogleAccountGone = errors.New("the account was removed during the sign-in; add it again")
 
 // recordGoogleConnection stores a finished consent for accountID — token,
 // client, granted services, email, auth state — in one token-lock hold
@@ -1043,6 +1083,9 @@ func recordGoogleConnection(ctx context.Context, out, errOut io.Writer, configPa
 	if err := lockedGoogleLogin(ctx, cfg.WorkspaceDir(), database, accountID, checkedAt, l, r, errOut); err != nil {
 		return err
 	}
+	if l.notice != "" {
+		fmt.Fprintln(out, l.notice)
+	}
 	printGoogleConnectionResult(out, r.wantCalendar, r.wantGmail, r.calEnabled, r.gmEnabled, accountID)
 	if err := enableGoogleSyncSwitches(configPath, cfg, r.calEnabled, r.gmEnabled); err != nil {
 		fmt.Fprintf(errOut, "warning: account connected, but turning its sync on failed: %v\n", err)
@@ -1050,49 +1093,112 @@ func recordGoogleConnection(ctx context.Context, out, errOut io.Writer, configPa
 	return nil
 }
 
-// lockedGoogleLogin is a Google login's one token-lock hold
-// (calendar.TokenStore.Lock, lockedLoginWith, PURGE-02 #2559): the purge
-// check since checkedAt, the save (the token and, with recordClient, its
-// client first — saveGoogleGrant — then afterSave), the conditional ok that
-// also writes the address and services (db.SetGoogleAccountLoginOK; a login
+// lockedGoogleLogin is a Google login's one token-lock hold (lockGoogleToken,
+// PURGE-02 #2559): the row must still exist (else errGoogleAccountGone —
+// `google remove` deletes it under the same lock), the purge check since
+// checkedAt, the save (the token and, with recordClient, its client first —
+// saveGoogleGrant — then afterSave), and the conditional ok that also
+// writes the address and services (db.SetGoogleAccountLoginOK; a login
 // always clears a Re-login mark, and a check relies on it to clear its own
-// Replace mark) and, on a purge's refusal, the deletion of exactly what
-// this login saved. A purge's delete takes the same lock, so it never lands
+// Replace mark). A purge's delete takes the same lock, so it never lands
 // between the save and the ok; a stale login is refused before it saves, so
-// a newer login's token stays. A new row whose save failed, or never ran,
-// is rolled back.
+// a newer login's token stays. When the login does not land:
+//   - refused by a purge, or its row gone: what it saved is deleted;
+//   - a new row (any other failure): it is rolled back with what it saved,
+//     while nothing else used it (rollbackNewGoogleRow);
+//   - an existing row whose save or ok write failed for another reason
+//     keeps what was saved, as before: its status is left as it was.
 func lockedGoogleLogin(ctx context.Context, workspaceDir string, database *db.DB, accountID int64, checkedAt string, l googleLogin, r googleConnectResult, warnOut io.Writer) error {
 	store := calendar.NewAccountTokenStore(workspaceDir, accountID)
-	saveRan := false
-	save := func() error {
-		saveRan = true
-		if err := saveGoogleGrant(workspaceDir, accountID, l.cfg, l.recordClient, l.token); err != nil {
-			if l.newRow {
-				rollbackGoogleAccount(database, workspaceDir, accountID, warnOut)
+	unlock, err := lockGoogleToken(ctx, store)
+	if err != nil {
+		if l.newRow {
+			rollbackNewGoogleRow(database, workspaceDir, accountID, false, false, warnOut)
+		}
+		return fmt.Errorf("saving token: %w", err)
+	}
+	defer unlock()
+	saved := false
+	undo := func(err error) error {
+		gone := errors.Is(err, errGoogleAccountGone)
+		if !gone && !errors.Is(err, errLoginDuringPurge) {
+			// An ok write on a row deleted since reads as a plain failure.
+			if _, gerr := database.GetGoogleAccount(accountID); errors.Is(gerr, sql.ErrNoRows) {
+				gone = true
 			}
-			return err
 		}
-		if l.afterSave != nil {
-			return l.afterSave()
-		}
-		return nil
-	}
-	okWrite := func(checkedAt string) error {
-		return loginOKError("google", accountID, database.SetGoogleAccountLoginOK(accountID, checkedAt, r.email, r.calEnabled, r.gmEnabled))
-	}
-	drop := func() error {
-		err := store.Delete()
-		if l.recordClient {
-			err = errors.Join(err, calendar.NewCredentialStore(workspaceDir, accountID).Delete())
+		switch {
+		case gone || errors.Is(err, errLoginDuringPurge):
+			if saved {
+				if dropErr := dropGoogleLogin(workspaceDir, accountID, l.recordClient); dropErr != nil {
+					err = errors.Join(err, fmt.Errorf("removing the sign-in files of google account %d: %w", accountID, dropErr))
+				}
+			}
+		case l.newRow:
+			rollbackNewGoogleRow(database, workspaceDir, accountID, saved, true, warnOut)
 		}
 		return err
 	}
-	err := lockedLoginWith(ctx, store.Lock, database, "google", accountID, checkedAt, save, okWrite, drop, nil)
-	if err != nil && l.newRow && !saveRan {
-		// The lock or the check failed: nothing of the login landed.
-		rollbackGoogleAccount(database, workspaceDir, accountID, warnOut)
+	if _, err := database.GetGoogleAccount(accountID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return undo(fmt.Errorf("google account %d: %w", accountID, errGoogleAccountGone))
+		}
+		return undo(fmt.Errorf("loading account %d: %w", accountID, err))
+	}
+	if checkedAt, err = refuseLoginDuringPurgeSince(database, "google", accountID, checkedAt); err != nil {
+		return undo(err)
+	}
+	if err := saveGoogleGrant(workspaceDir, accountID, l.cfg, l.recordClient, l.token); err != nil {
+		return undo(err) // saveGoogleGrant wrote no token and put the previous client back
+	}
+	saved = true
+	if l.afterSave != nil {
+		if err := l.afterSave(); err != nil {
+			return undo(err)
+		}
+	}
+	if err := loginOKError("google", accountID, database.SetGoogleAccountLoginOK(accountID, checkedAt, r.email, r.calEnabled, r.gmEnabled)); err != nil {
+		return undo(err)
+	}
+	return nil
+}
+
+// dropGoogleLogin deletes what a login saved: the token and, when it wrote
+// one (recordClient), the credentials file. The caller holds the lock.
+func dropGoogleLogin(workspaceDir string, accountID int64, recordClient bool) error {
+	err := calendar.NewAccountTokenStore(workspaceDir, accountID).Delete()
+	if recordClient {
+		err = errors.Join(err, calendar.NewCredentialStore(workspaceDir, accountID).Delete())
 	}
 	return err
+}
+
+// rollbackNewGoogleRow undoes a login on a row its command created, only
+// while nothing else used the row: no ok written on it (access_ok_at empty)
+// and no token file but this login's (ours: it saved one). locked: the
+// caller holds the token lock, so the row's files go too
+// (rollbackGoogleAccount); without it only the row goes and no file is
+// touched — another login mid-hold on that id then finds its ok refused
+// (row gone) and drops its own files.
+func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64, ours, locked bool, warnOut io.Writer) {
+	var okAt string
+	if err := database.QueryRow(`SELECT access_ok_at FROM google_accounts WHERE id = ?`, accountID).Scan(&okAt); err != nil || okAt != "" {
+		return
+	}
+	store := calendar.NewAccountTokenStore(workspaceDir, accountID)
+	if !ours && store.Exists() {
+		return
+	}
+	if !locked {
+		if err := database.DeleteGoogleAccount(accountID); err != nil {
+			fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d: %v\n", accountID, err)
+		}
+		return
+	}
+	if err := store.Delete(); err != nil {
+		fmt.Fprintf(warnOut, "warning: failed to remove token file for account %d: %v\n", accountID, err)
+	}
+	rollbackGoogleAccount(database, workspaceDir, accountID, warnOut)
 }
 
 // enableGoogleSyncSwitches turns on the global `calendar.enabled` /
@@ -1160,45 +1266,66 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 		fmt.Fprintln(out, "No Google account connected.")
 		return 0, nil
 	}
-	acct := accounts[0]
+	id := accounts[0].ID
 
-	calendarEnabled, gmailEnabled := acct.CalendarEnabled, acct.GmailEnabled
-	switch service {
-	case "calendar":
-		calendarEnabled = false
-	case "gmail":
-		gmailEnabled = false
-	}
-
-	if err := database.UpdateGoogleAccountConnection(acct.ID, acct.Email, calendarEnabled, gmailEnabled); err != nil {
-		return 0, fmt.Errorf("updating account: %w", err)
-	}
-
-	if !calendarEnabled && !gmailEnabled {
-		store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), acct.ID)
-		if token, loadErr := store.Load(); loadErr == nil && token.RefreshToken != "" {
-			if revokeErr := calendar.Revoke(cmd.Context(), token.RefreshToken); revokeErr != nil {
-				fmt.Fprintf(out, "Warning: could not revoke the grant at Google: %v\n", revokeErr)
-			}
+	// The flags and the token file change in one token-lock hold, so no
+	// login's check → save → ok lands between them: a login before it is
+	// logged out with its own token, one after it turns the service back on
+	// with its token (#2559). Revoking is network: after the lock.
+	store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
+	var refreshToken string
+	allOff := false
+	err = func() error {
+		unlock, err := lockGoogleToken(cmd.Context(), store)
+		if err != nil {
+			return err
 		}
-		unlock := lockGoogleToken(cmd.Context(), store, cmd.ErrOrStderr())
+		defer unlock()
+		acct, err := database.GetGoogleAccount(id)
+		if err != nil {
+			return fmt.Errorf("loading account %d: %w", id, err)
+		}
+		calendarEnabled, gmailEnabled := acct.CalendarEnabled, acct.GmailEnabled
+		switch service {
+		case "calendar":
+			calendarEnabled = false
+		case "gmail":
+			gmailEnabled = false
+		}
+		if err := database.UpdateGoogleAccountConnection(acct.ID, acct.Email, calendarEnabled, gmailEnabled); err != nil {
+			return fmt.Errorf("updating account: %w", err)
+		}
+		if calendarEnabled || gmailEnabled {
+			// Clear a previously recorded plain error so the Desktop popup
+			// dismisses. No authenticated call was made: the access facts
+			// stay (a revocation, and a purge it scheduled, are not cleared
+			// by a disconnect, #601).
+			return database.ClearGoogleAccountError(acct.ID)
+		}
+		allOff = true
+		if token, loadErr := store.Load(); loadErr == nil {
+			refreshToken = token.RefreshToken
+		}
 		if err := store.Delete(); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to remove token file: %v\n", err)
 		}
-		unlock()
-		fmt.Fprintf(out, "%s disconnected. No Google services remain connected on account %d — run 'watchtower google remove %d' to remove it entirely.\n",
-			googleServiceLabel(service), acct.ID, acct.ID)
-		return acct.ID, nil
-	}
-
-	// Clear a previously recorded plain error so the Desktop popup dismisses.
-	// No authenticated call was made: the access facts stay (a revocation, and
-	// a purge it scheduled, are not cleared by a disconnect, #601).
-	if err := database.ClearGoogleAccountError(acct.ID); err != nil {
+		return nil
+	}()
+	if err != nil {
 		return 0, err
 	}
-	fmt.Fprintf(out, "%s disconnected.\n", googleServiceLabel(service))
-	return acct.ID, nil
+	if !allOff {
+		fmt.Fprintf(out, "%s disconnected.\n", googleServiceLabel(service))
+		return id, nil
+	}
+	if refreshToken != "" {
+		if revokeErr := calendar.Revoke(cmd.Context(), refreshToken); revokeErr != nil {
+			fmt.Fprintf(out, "Warning: could not revoke the grant at Google: %v\n", revokeErr)
+		}
+	}
+	fmt.Fprintf(out, "%s disconnected. No Google services remain connected on account %d — run 'watchtower google remove %d' to remove it entirely.\n",
+		googleServiceLabel(service), id, id)
+	return id, nil
 }
 
 func googleServiceLabel(service string) string {

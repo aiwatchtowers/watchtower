@@ -415,12 +415,12 @@ func signInCheckCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 // bundle with the account's Workspace domain, and lands the grant on the
 // same user's row (Gmail address) or a new one tied to the company.
 func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB, store company.Store, p companyCheckPlan, companyName string) (companyCheckResult, error) {
-	grant, err := googleCompanyConsent(cmd, p.next.Google, true, true)
+	grant, err := googleCompanyConsent(cmd, p.next.Google, true, true, "")
 	if err != nil {
 		return classifySignInError(cmd.Context(), err), nil
 	}
 	// A Calendar-only row of the same login is moved, not doubled (#2522).
-	accountID, since, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
+	accountID, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
 	if err != nil {
 		// A stopped command (SIGTERM) is the cancelled result; a database
 		// error stays the command's.
@@ -430,7 +430,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		return companyCheckResult{}, err
 	}
 	// Refusals of the grant come before anything is stored.
-	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
+	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, grant.since)
 	if err != nil {
 		return refusedGrant(err)
 	}
@@ -479,6 +479,9 @@ func refusedGrant(err error) (companyCheckResult, error) {
 		return companyCheckResult{Result: checkRejected, Code: "other_login", Message: err.Error()}, nil
 	case errors.Is(err, errGrantAccountExists):
 		return companyCheckResult{Result: checkRejected, Code: "account_exists", Message: err.Error()}, nil
+	case errors.Is(err, context.Canceled):
+		// A stop while the grant waited for the account's token lock.
+		return companyCheckResult{Result: checkCancelled, Message: "the sign-in was stopped"}, nil
 	}
 	return companyCheckResult{}, err
 }

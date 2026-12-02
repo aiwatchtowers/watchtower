@@ -16,9 +16,10 @@ import (
 	"watchtower/internal/slack"
 )
 
-// tokenLockTimeout bounds the wait for a token lock (a refresh in another
-// process holds it for one request, a login for its check → save → ok).
-const tokenLockTimeout = time.Minute
+// TokenLockTimeout bounds every wait for an account's token lock — the
+// purge's, a login's and a remove's or logout's: a refresh in another
+// process holds it for one request, a login for its check → save → ok.
+const TokenLockTimeout = time.Minute
 
 // ErrNoLongerDue is returned by Run for a scheduled row that, re-read just
 // before it would start, is cancelled or no longer due (a reconnect since the
@@ -106,6 +107,9 @@ func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
 	}
 	if !back {
 		if err := deleteTokens(ctx, workspaceDir, p.Source, p.AccountID); err != nil {
+			if ctx.Err() != nil {
+				return false, nil //nolint:nilerr // shutdown while waiting for a token lock is a pause: resume next cycle
+			}
 			return false, fail(d, p.ID, err)
 		}
 	}
@@ -214,9 +218,10 @@ func fail(d *db.DB, id int64, err error) error {
 	return err
 }
 
-// DeleteSignInFiles removes the account's sign-in files as a purge does
-// (deleteTokens), under the same token lock; tests use it to stand in for
-// the purge's delete.
+// DeleteSignInFiles is test support for the cmd login race tests (another
+// package): it removes the account's sign-in files exactly as a purge does
+// (deleteTokens, under the same token lock). Production code does not call
+// it.
 func DeleteSignInFiles(ctx context.Context, dir, source string, id int64) error {
 	return deleteTokens(ctx, dir, source, id)
 }
@@ -258,7 +263,7 @@ func withClientFile(deleteToken func() error, dir, vendor string, id int64) func
 }
 
 func deleteLocked(ctx context.Context, lock func(context.Context) (func(), error), del func() error) error {
-	lockCtx, cancel := context.WithTimeout(ctx, tokenLockTimeout)
+	lockCtx, cancel := context.WithTimeout(ctx, TokenLockTimeout)
 	defer cancel()
 	unlock, err := lock(lockCtx)
 	if err != nil {

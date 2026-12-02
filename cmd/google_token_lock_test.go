@@ -1,0 +1,391 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/calendar"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/gmail"
+	"watchtower/internal/policy/policytest"
+)
+
+// Tests of the Google token lock's writers beside the login (#2559 review
+// round 1): the early purge check of a row named or found by the grant,
+// `google remove` and logout under the lock, the new-row rollback, a stop
+// while a grant waits for the lock, and the legacy token migration.
+
+// duringGoogleConsent runs fn once the consent of the harness's stubbed
+// sign-in is open, then answers it with token access.
+func duringGoogleConsent(t *testing.T, access string, fn func()) {
+	t.Helper()
+	orig := googleOAuthLogin
+	t.Cleanup(func() { googleOAuthLogin = orig })
+	googleOAuthLogin = func(context.Context, calendar.GoogleOAuthConfig, io.Writer, ...calendar.LoginOptions) (*calendar.OAuthToken, error) {
+		fn()
+		return &calendar.OAuthToken{AccessToken: access, RefreshToken: access + "-refresh",
+			Scope: calendar.ScopeCalendarReadonly + " " + gmail.ScopeGmailReadonly}, nil
+	}
+}
+
+// lastResult is the result line a --json command printed last.
+func lastResult(t *testing.T, out string) companyCheckResult {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var res companyCheckResult
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &res), out)
+	return res
+}
+
+// holdGoogleTokenLock takes account id's token lock as another process
+// would and returns its release.
+func holdGoogleTokenLock(t *testing.T, workspaceDir string, id int64) func() {
+	t.Helper()
+	unlock, ok, err := fsutil.TryLockFile(calendar.NewAccountTokenStore(workspaceDir, id).Path() + ".lock")
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(unlock)
+	return unlock
+}
+
+// doneCtx is a context already cancelled: a lock wait under it fails at
+// once instead of waiting.
+func doneCtx() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+// A: `google add --client-id --account N` checks the named row before the
+// consent opens. A purge that starts and runs to its end during the consent,
+// after which a newer login revived the row, refuses this stale grant under
+// the lock before it saves: the newer token and the ok row stay.
+func TestGoogleAddClientIDAccount_PurgeDoneDuringConsentRefusedNewerKept(t *testing.T) {
+	h := newGoogleAddHarness(t, "bob@example.org")
+	policytest.Set(t, nil)
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "bob@example.org", GmailEnabled: true, CalendarEnabled: true})
+	require.NoError(t, err)
+	store := calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)
+	// The first check is moved before the purge, which is backdated to
+	// before now: the clock alone (a same-second tie) cannot refuse it.
+	onLoginPurgeCheckAt(t, "google", id, 1, func(string) string { return earlierCheck })
+	duringGoogleConsent(t, "stale", func() {
+		startAndFinishPurge(t, h.database, h.cfg.WorkspaceDir(), "google", id)
+		backdatePurge(t, h.database, "google", id)
+		// A newer login revives the purged row meanwhile.
+		require.NoError(t, store.Save(&calendar.OAuthToken{AccessToken: "newer", RefreshToken: "r"}))
+		require.NoError(t, h.database.SetGoogleAccountLoginOK(id, "", "bob@example.org", true, true))
+	})
+	c, out := cmdWithFlags(t, googleAddCmd, map[string]string{
+		"client-id": ownClientID, "client-secret-stdin": "true", "gmail": "true", "calendar": "true", "json": "true",
+		"account": strconv.FormatInt(id, 10),
+	})
+	c.SetIn(strings.NewReader("own-secret\n"))
+
+	require.NoError(t, runGoogleAdd(c, nil), out.String())
+	res := lastResult(t, out.String())
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "purge_running", res.Code)
+	tok, err := store.Load()
+	require.NoError(t, err, "the newer login's token stays")
+	assert.Equal(t, "newer", tok.AccessToken)
+	assert.Equal(t, "ok", rowStatus(t, h.database, "google_accounts", id))
+}
+
+// A: a row found only by the grant's address (`company check google`) holds
+// every purge that started since the consent opened: one that runs to its
+// end during the consent refuses the grant before anything is written.
+func TestCompanyCheckGoogle_PurgeDoneDuringConsentRefused(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	// The consent opened before the purge, which is backdated to before
+	// now: the clock alone (a same-second tie) cannot refuse it.
+	orig := googleConsentOpened
+	t.Cleanup(func() { googleConsentOpened = orig })
+	googleConsentOpened = func() string { return earlierCheck }
+	duringGoogleConsent(t, "a", func() {
+		startAndFinishPurge(t, h.database, h.cfg.WorkspaceDir(), "google", id)
+		backdatePurge(t, h.database, "google", id)
+	})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "purge_running", res.Code)
+	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "no token written")
+	assert.Equal(t, "purged", rowStatus(t, h.database, "google_accounts", id))
+}
+
+// B: `google remove` landing while a Re-login's consent is open: the login
+// finds the row gone under the lock and writes nothing.
+func TestGoogleLoginRowRemovedDuringConsent_WritesNothing(t *testing.T) {
+	h, id, _ := googleReloginEnv(t, db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	duringGoogleConsent(t, "a", func() {
+		_, err := removeGoogleAccount(context.Background(), h.cfg, h.database, id, io.Discard)
+		require.NoError(t, err)
+	})
+	cmd, _ := cmdWithFlags(t, googleLoginCmd, nil)
+
+	err := connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false)
+	require.ErrorIs(t, err, errGoogleAccountGone)
+	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "no token for the removed id")
+	assert.False(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id).Exists(), "no credentials for the removed id")
+	_, err = h.database.GetGoogleAccount(id)
+	require.Error(t, err, "the row stays removed")
+}
+
+// googleFilesOf lists the workspace's per-account Google sign-in files.
+func googleFilesOf(t *testing.T, workspaceDir string) []string {
+	t.Helper()
+	var files []string
+	for _, pattern := range []string{"google_token_*.json", "google_credentials_*.json"} {
+		m, err := filepath.Glob(filepath.Join(workspaceDir, pattern))
+		require.NoError(t, err)
+		files = append(files, m...)
+	}
+	return files
+}
+
+// failGoogleLoginOK makes every ok write on google_accounts fail, as a lock
+// timeout would (a persistent trigger: the pool may run the write on
+// another connection than a TEMP trigger's).
+func failGoogleLoginOK(t *testing.T, database *db.DB) {
+	t.Helper()
+	_, err := database.Exec(`CREATE TRIGGER fail_google_login_ok BEFORE UPDATE OF access_ok_at ON google_accounts
+		BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
+	require.NoError(t, err)
+}
+
+// C: a new row (`google add --company`) whose ok write fails is rolled back
+// in the lock hold with what its login saved: no row, no token, no
+// credentials file.
+func TestGoogleNewRowOKWriteFails_RolledBackNoFiles(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	saveCompany(t, h.cfg.WorkspaceDir(), companySample("Acme"))
+	failGoogleLoginOK(t, h.database)
+	cmd, out := cmdWithFlags(t, googleAddCmd, map[string]string{"company": "acme", "gmail": "true", "calendar": "true"})
+
+	require.Error(t, runGoogleAdd(cmd, nil), out.String())
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	assert.Empty(t, accounts, "the new row is rolled back")
+	assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()), "no sign-in file left")
+}
+
+// C: a new row that something else confirmed meanwhile (its access_ok_at
+// written) is not the creator's to roll back when the creator's ok write
+// fails: the row stays.
+func TestGoogleNewRowTouchedMeanwhile_NotRolledBack(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	saveCompany(t, h.cfg.WorkspaceDir(), companySample("Acme"))
+	orig := afterLoginPurgeCheck
+	t.Cleanup(func() { afterLoginPurgeCheck = orig })
+	afterLoginPurgeCheck = func(source string, id int64, checkedAt string) string {
+		if source == "google" {
+			_, err := h.database.Exec(`UPDATE google_accounts SET access_ok_at = '2026-06-01T00:00:00Z' WHERE id = ?`, id)
+			require.NoError(t, err)
+			failGoogleLoginOK(t, h.database)
+		}
+		return checkedAt
+	}
+	cmd, out := cmdWithFlags(t, googleAddCmd, map[string]string{"company": "acme", "gmail": "true", "calendar": "true"})
+
+	require.Error(t, runGoogleAdd(cmd, nil), out.String())
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	assert.Len(t, accounts, 1, "a row another writer confirmed stays")
+}
+
+// logoutCmd is a command for disconnectGoogleService under ctx.
+func logoutCmd(t *testing.T, ctx context.Context) *cobra.Command {
+	t.Helper()
+	cmd, _ := cmdWithFlags(t, googleLoginCmd, nil)
+	cmd.SetContext(ctx)
+	return cmd
+}
+
+// D: a logout cannot land inside a login's lock hold (between its save and
+// its ok): tried there it fails and changes nothing, and the login lands
+// whole. A logout after it turns the service off with its token; a login
+// after that turns it back on with a token — never ok, on and tokenless.
+func TestGoogleLogoutAndLogin_OneLockHoldEach(t *testing.T) {
+	h, id, next := googleReloginEnv(t, db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true})
+	store := calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)
+	var logoutErr error
+	onLoginPurgeCheck(t, "google", id, 2, func() {
+		_, logoutErr = disconnectGoogleService(logoutCmd(t, doneCtx()), h.cfg, h.database, "calendar")
+	})
+	cmd, _ := cmdWithFlags(t, googleLoginCmd, nil)
+	require.NoError(t, connectGoogleAccount(cmd, h.cfg, h.database, id, true, false, false))
+	require.Error(t, logoutErr, "the logout waits for the login's hold")
+	acct, err := h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.True(t, acct.CalendarEnabled)
+	assert.True(t, store.Exists())
+
+	_, err = disconnectGoogleService(logoutCmd(t, context.Background()), h.cfg, h.database, "calendar")
+	require.NoError(t, err)
+	acct, err = h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.False(t, acct.CalendarEnabled)
+	assert.False(t, store.Exists(), "the logout took the login's token")
+
+	*next = "again"
+	cmd, _ = cmdWithFlags(t, googleLoginCmd, nil)
+	require.NoError(t, connectGoogleAccount(cmd, h.cfg, h.database, id, true, false, false))
+	acct, err = h.database.GetGoogleAccount(id)
+	require.NoError(t, err)
+	assert.True(t, acct.CalendarEnabled)
+	tok, err := store.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "again", tok.AccessToken)
+}
+
+// E: `google remove` and a logout fail closed while another process (a
+// login) holds the account's token lock: nothing changes — row, flags and
+// files stay — and once the lock is free they succeed.
+func TestGoogleRemoveAndLogout_FailClosedWhileTokenLockHeld(t *testing.T) {
+	setup := func(t *testing.T) (*googleAddHarness, int64, *calendar.TokenStore) {
+		h := newGoogleAddHarness(t, "a@example.com")
+		id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true})
+		require.NoError(t, err)
+		store := calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)
+		// No refresh token: nothing is revoked at Google.
+		require.NoError(t, store.Save(&calendar.OAuthToken{AccessToken: "a"}))
+		require.NoError(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id).Save(&calendar.Credentials{ClientID: "c", ClientSecret: "s"}))
+		return h, id, store
+	}
+	t.Run("remove", func(t *testing.T) {
+		h, id, store := setup(t)
+		unlock := holdGoogleTokenLock(t, h.cfg.WorkspaceDir(), id)
+		_, err := removeGoogleAccount(doneCtx(), h.cfg, h.database, id, io.Discard)
+		require.Error(t, err)
+		_, err = h.database.GetGoogleAccount(id)
+		require.NoError(t, err, "the row stays")
+		assert.True(t, store.Exists())
+		assert.True(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id).Exists())
+
+		unlock()
+		_, err = removeGoogleAccount(context.Background(), h.cfg, h.database, id, io.Discard)
+		require.NoError(t, err)
+		_, err = h.database.GetGoogleAccount(id)
+		require.Error(t, err, "removed")
+		assert.Empty(t, googleFilesOf(t, h.cfg.WorkspaceDir()))
+	})
+	t.Run("logout", func(t *testing.T) {
+		h, id, store := setup(t)
+		unlock := holdGoogleTokenLock(t, h.cfg.WorkspaceDir(), id)
+		_, err := disconnectGoogleService(logoutCmd(t, doneCtx()), h.cfg, h.database, "calendar")
+		require.Error(t, err)
+		acct, err := h.database.GetGoogleAccount(id)
+		require.NoError(t, err)
+		assert.True(t, acct.CalendarEnabled, "the flag stays")
+		assert.True(t, store.Exists())
+
+		unlock()
+		_, err = disconnectGoogleService(logoutCmd(t, context.Background()), h.cfg, h.database, "calendar")
+		require.NoError(t, err)
+		acct, err = h.database.GetGoogleAccount(id)
+		require.NoError(t, err)
+		assert.False(t, acct.CalendarEnabled)
+		assert.False(t, store.Exists())
+	})
+}
+
+// F: a stop that lands while the grant waits for the row's token lock
+// (another process holds it) is the `cancelled` result line, for `company
+// check google` and for `google add --client-id --json`.
+func TestGoogleGrantStoppedWaitingForTokenLock_IsCancelledResult(t *testing.T) {
+	setup := func(t *testing.T) (*googleAddHarness, int64, context.Context) {
+		h := newGoogleAddHarness(t, "a@example.com")
+		policytest.Set(t, nil)
+		id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+		require.NoError(t, err)
+		holdGoogleTokenLock(t, h.cfg.WorkspaceDir(), id)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		// The second check comes after the last stop check, right before
+		// the lock: the stop lands while the grant waits for it.
+		onLoginPurgeCheck(t, "google", id, 2, cancel)
+		return h, id, ctx
+	}
+	t.Run("company check", func(t *testing.T) {
+		h, id, ctx := setup(t)
+		cmd, _ := cmdWithFlags(t, companyCheckCmd, nil)
+		cmd.SetContext(ctx)
+		res, err := signInCheckCompany(cmd, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+		require.NoError(t, err)
+		assert.Equal(t, checkCancelled, res.Result)
+		assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists())
+	})
+	t.Run("own project json", func(t *testing.T) {
+		h, id, ctx := setup(t)
+		c, out := cmdWithFlags(t, googleAddCmd, map[string]string{
+			"client-id": ownClientID, "client-secret-stdin": "true", "gmail": "true", "calendar": "true", "json": "true",
+		})
+		c.SetIn(strings.NewReader("own-secret\n"))
+		c.SetContext(ctx)
+		require.NoError(t, runGoogleAdd(c, nil), out.String())
+		assert.Equal(t, checkCancelled, lastResult(t, out.String()).Result)
+		assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists())
+	})
+}
+
+// H: the legacy token migration never lands a token on an account the
+// purge holds (purged, or a purge running): the legacy file stays where it
+// is and the account gets no token. An account not held gets it.
+func TestEnsureLegacyGoogleAccount_NotOntoAHeldAccount(t *testing.T) {
+	setup := func(t *testing.T) (*legacyEnv, int64) {
+		stubGoogleAccountEmailFetcher(t, noEmailFetcher)
+		t.Setenv("HOME", t.TempDir())
+		c := &legacyEnv{database: db.OpenTestDB(t)}
+		c.cfg.ActiveWorkspace = "test"
+		id, err := c.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+		require.NoError(t, err)
+		require.NoError(t, calendar.NewTokenStore(c.cfg.WorkspaceDir()).Save(&calendar.OAuthToken{AccessToken: "legacy", RefreshToken: "r"}))
+		return c, id
+	}
+	for name, hold := range map[string]func(t *testing.T, c *legacyEnv, id int64){
+		"purged": func(t *testing.T, c *legacyEnv, id int64) {
+			_, err := c.database.Exec(`UPDATE google_accounts SET status = 'purged' WHERE id = ?`, id)
+			require.NoError(t, err)
+		},
+		"purge running": func(t *testing.T, c *legacyEnv, id int64) { startRunningPurge(t, c.database, "google", id) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, id := setup(t)
+			hold(t, c, id)
+			got, err := ensureLegacyGoogleAccount(context.Background(), &c.cfg, c.database, quietTestLogger())
+			require.NoError(t, err)
+			assert.Equal(t, id, got)
+			assert.False(t, calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id).Exists(), "no token on a held account")
+			assert.True(t, calendar.NewTokenStore(c.cfg.WorkspaceDir()).Exists(), "the legacy file stays")
+		})
+	}
+	t.Run("not held", func(t *testing.T) {
+		c, id := setup(t)
+		_, err := ensureLegacyGoogleAccount(context.Background(), &c.cfg, c.database, quietTestLogger())
+		require.NoError(t, err)
+		tok, err := calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id).Load()
+		require.NoError(t, err)
+		assert.Equal(t, "legacy", tok.AccessToken)
+	})
+}
+
+// legacyEnv is a workspace and database for the legacy migration tests.
+type legacyEnv struct {
+	cfg      config.Config
+	database *db.DB
+}

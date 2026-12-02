@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -332,16 +331,7 @@ func loginOKError(source string, accountID int64, err error) error {
 // login's files and never land on a refusal — its error is the login's.
 // Network calls belong before it.
 func lockedLogin(ctx context.Context, lock func(context.Context) (func(), error), database *db.DB, source string, accountID int64, checkedAt string, save, drop, afterOK func() error) error {
-	okWrite := func(checkedAt string) error { return recordLoginOK(database, source, accountID, checkedAt) }
-	return lockedLoginWith(ctx, lock, database, source, accountID, checkedAt, save, okWrite, drop, afterOK)
-}
-
-// lockedLoginWith is lockedLogin with the source's own conditional ok write
-// (Google's db.SetGoogleAccountLoginOK also writes its address and services):
-// okWrite gets the login's checkedAt and answers errLoginDuringPurge for a
-// purge's refusal (loginOKError).
-func lockedLoginWith(ctx context.Context, lock func(context.Context) (func(), error), database *db.DB, source string, accountID int64, checkedAt string, save func() error, okWrite func(checkedAt string) error, drop, afterOK func() error) error {
-	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	lockCtx, cancel := context.WithTimeout(ctx, purge.TokenLockTimeout)
 	defer cancel()
 	unlock, err := lock(lockCtx)
 	if err != nil {
@@ -354,7 +344,7 @@ func lockedLoginWith(ctx context.Context, lock func(context.Context) (func(), er
 	if err := save(); err != nil {
 		return err
 	}
-	err = okWrite(checkedAt)
+	err = recordLoginOK(database, source, accountID, checkedAt)
 	if errors.Is(err, errLoginDuringPurge) {
 		if dropErr := drop(); dropErr != nil {
 			err = errors.Join(err, fmt.Errorf("removing the sign-in files of %s account %d: %w", source, accountID, dropErr))

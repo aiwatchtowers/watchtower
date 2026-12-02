@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 
@@ -10,6 +11,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/gmail"
 	"watchtower/internal/policy"
+	"watchtower/internal/purge"
 )
 
 // ensureLegacyGoogleAccount seeds google_accounts from a pre-multi-account
@@ -77,21 +79,8 @@ func ensureLegacyGoogleAccount(ctx context.Context, cfg *config.Config, database
 	// migrate) or no legacy file remains.
 	accountStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
 	if !accountStore.Exists() && (calExists || gmExists) {
-		if calExists {
-			if err := os.Rename(calStore.Path(), accountStore.Path()); err != nil {
-				logger.Printf("google: failed to migrate legacy calendar token: %v", err)
-				return id, err
-			}
-			if gmExists {
-				if err := gmStore.Delete(); err != nil {
-					logger.Printf("google: failed to remove legacy gmail token: %v", err)
-				}
-			}
-		} else {
-			if err := os.Rename(gmStore.Path(), accountStore.Path()); err != nil {
-				logger.Printf("google: failed to migrate legacy gmail token: %v", err)
-				return id, err
-			}
+		if err := migrateLegacyGoogleToken(ctx, database, id, accountStore, calStore, gmStore, calExists, gmExists, logger); err != nil {
+			return id, err
 		}
 	}
 
@@ -143,4 +132,74 @@ func fillLegacyAccountEmail(ctx context.Context, cfg *config.Config, database *d
 	if err := database.UpdateGoogleAccountConnection(id, email, acct.CalendarEnabled, acct.GmailEnabled); err != nil {
 		logger.Printf("google: account %d: failed to persist resolved email: %v", id, err)
 	}
+}
+
+// migrateLegacyGoogleToken moves the legacy token file onto account id's
+// google_token_<id>.json under the account's token lock (lockGoogleToken),
+// re-checking there that the account has no token yet, so it never
+// interleaves with a login's save or a purge's delete (#2559). It never
+// lands a token on an account the purge holds (googlePurgeHolds: purged, a
+// purge running, or held after a failed verify): the legacy files are then
+// left where they are, unused — only this one-time move reads them, and
+// `google remove` deletes them; the purge does not, since the legacy files
+// map to an account only through this move.
+func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, accountStore, calStore *calendar.TokenStore, gmStore *gmail.TokenStore, calExists, gmExists bool, logger *log.Logger) error {
+	unlock, err := lockGoogleToken(ctx, accountStore)
+	if err != nil {
+		return fmt.Errorf("migrating the legacy google token: %w", err)
+	}
+	defer unlock()
+	if accountStore.Exists() {
+		return nil
+	}
+	held, err := googlePurgeHolds(database, id)
+	if err != nil {
+		return fmt.Errorf("migrating the legacy google token: %w", err)
+	}
+	if held {
+		logger.Printf("google: legacy token left in place: the purge holds account %d", id)
+		return nil
+	}
+	if calExists {
+		if err := os.Rename(calStore.Path(), accountStore.Path()); err != nil {
+			logger.Printf("google: failed to migrate legacy calendar token: %v", err)
+			return err
+		}
+		if gmExists {
+			if err := gmStore.Delete(); err != nil {
+				logger.Printf("google: failed to remove legacy gmail token: %v", err)
+			}
+		}
+		return nil
+	}
+	if err := os.Rename(gmStore.Path(), accountStore.Path()); err != nil {
+		logger.Printf("google: failed to migrate legacy gmail token: %v", err)
+		return err
+	}
+	return nil
+}
+
+// googlePurgeHolds reports whether the purge holds Google account id, as the
+// daemon's purgeHold does: purged, a purge running, or a verify failure
+// holding it (purge.VerifyHeld, whatever the purge switch).
+func googlePurgeHolds(database *db.DB, id int64) (bool, error) {
+	acct, err := database.GetGoogleAccount(id)
+	if err != nil {
+		return false, err
+	}
+	if acct.Status == "purged" {
+		return true, nil
+	}
+	if running, err := database.AccountPurgeRunning("google", id); err != nil || running {
+		return running, err
+	}
+	accounts, err := database.ListPurgeAccounts()
+	if err != nil {
+		return false, err
+	}
+	ledger, err := database.ListAccountPurges(false)
+	if err != nil {
+		return false, err
+	}
+	return purge.VerifyHeld(accounts, ledger)("google", id), nil
 }

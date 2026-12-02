@@ -122,12 +122,9 @@ func (s *TokenStore) Delete() error {
 }
 
 // Lock takes the cross-process lock on this account's sign-in files
-// (fsutil.LockFile on a sibling .lock file): a login's check → save →
-// conditional ok → drop-on-refusal and a purge's delete of the token and
-// credentials files run under it, so a purge never deletes between a login's
-// save and its ok, and a stale login never saves over a newer one's token
-// (PURGE-02, #2559). Google never rotates the refresh token, so no refresh
-// writes the file and none takes it.
+// (google_token_<id>.json and google_credentials_<id>.json) through a
+// sibling .lock file. Google never rotates the refresh token, so no refresh
+// takes it; the writers that do are listed in cmd's lockGoogleToken.
 func (s *TokenStore) Lock(ctx context.Context) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return nil, fmt.Errorf("creating token directory: %w", err)

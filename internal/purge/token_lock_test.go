@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 )
 
@@ -73,5 +75,56 @@ func TestDeleteTokens_GoogleWaitsForTheTokenLock(t *testing.T) {
 		if _, err := os.Stat(f); !os.IsNotExist(err) {
 			t.Fatalf("%s is still there: %v", filepath.Base(f), err)
 		}
+	}
+}
+
+// A daemon stop while the purge waits for a token lock (here held by another
+// process, a login or a refresh) is a pause, as in the chunk and verify
+// steps: the row stays running with no failure counted, the token stays,
+// and the next cycle finishes it.
+func TestPurgeRun_StopWhileWaitingForTokenLockPauses(t *testing.T) {
+	d := openPurgeDB(t)
+	execAll(t, d, `INSERT INTO slack_accounts (id, team_id, status) VALUES (1, 'T1', 'revoked')`)
+	dir := t.TempDir()
+	token := filepath.Join(dir, "slack_token_1.json")
+	if err := os.WriteFile(token, []byte(`{"access_token":"xoxp-a"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok, err := fsutil.TryLockFile(token + ".lock")
+	if err != nil || !ok {
+		t.Fatalf("taking the lock: ok=%v err=%v", ok, err)
+	}
+	p := scheduledRow(t, d, "slack", 1)
+	ctx, stop := context.WithCancel(context.Background())
+	purgeLeft = func(d *db.DB, c context.Context, steps []db.PurgeStep) (map[string]int64, error) {
+		left, err := d.PurgeLeft(c, steps)
+		stop() // the daemon stops once the verify passed, before the token delete
+		return left, err
+	}
+	t.Cleanup(func() { purgeLeft = (*db.DB).PurgeLeft })
+
+	done, err := Run(ctx, d, dir, p, setting(true), time.Minute)
+	if done || err != nil {
+		t.Fatalf("Run = %v, %v; want a pause", done, err)
+	}
+	open, err := d.ListAccountPurges(true)
+	if err != nil || len(open) != 1 || open[0].State != "running" || open[0].Error != "" {
+		t.Fatalf("after the stop: %+v %v; want running, no failure", open, err)
+	}
+	var failures int
+	if err := d.QueryRow(`SELECT failures FROM account_purges WHERE id = ?`, open[0].ID).Scan(&failures); err != nil || failures != 0 {
+		t.Fatalf("failures = %d %v; want 0", failures, err)
+	}
+	if _, err := os.Stat(token); err != nil {
+		t.Fatalf("the token stays while the lock is held: %v", err)
+	}
+	unlock()
+	purgeLeft = (*db.DB).PurgeLeft
+	done, err = Run(context.Background(), d, dir, open[0], setting(true), time.Minute)
+	if err != nil || !done {
+		t.Fatalf("next cycle = %v, %v; want done", done, err)
+	}
+	if _, err := os.Stat(token); !os.IsNotExist(err) {
+		t.Fatalf("the token file is still there: %v", err)
 	}
 }
