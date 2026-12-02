@@ -1174,31 +1174,30 @@ func dropGoogleLogin(workspaceDir string, accountID int64, recordClient bool) er
 }
 
 // rollbackNewGoogleRow undoes a login on a row its command created, only
-// while nothing else used the row: no ok written on it (access_ok_at empty)
-// and no token file but this login's (ours: it saved one). locked: the
-// caller holds the token lock, so the row's files go too
-// (rollbackGoogleAccount); without it only the row goes and no file is
-// touched — another login mid-hold on that id then finds its ok refused
-// (row gone) and drops its own files.
+// while nothing else used the row: no token file but this login's (ours: it
+// saved one), and no ok ever written on it — checked in the delete's own
+// statement (db.DeleteUnconfirmedGoogleAccount), so an ok that lands first
+// keeps the row and one that comes after finds it gone. locked: the caller
+// holds the token lock, so once the row is gone its files go too (the
+// token, and the credentials file the login wrote — rollbackGoogleAccount's
+// pair); without it no file is touched — another login mid-hold on that id
+// then finds its ok refused (row gone) and drops its own files.
 func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64, ours, locked bool, warnOut io.Writer) {
-	var okAt string
-	if err := database.QueryRow(`SELECT access_ok_at FROM google_accounts WHERE id = ?`, accountID).Scan(&okAt); err != nil || okAt != "" {
-		return
-	}
 	store := calendar.NewAccountTokenStore(workspaceDir, accountID)
 	if !ours && store.Exists() {
 		return
 	}
-	if !locked {
-		if err := database.DeleteGoogleAccount(accountID); err != nil {
-			fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d: %v\n", accountID, err)
-		}
+	deleted, err := database.DeleteUnconfirmedGoogleAccount(accountID)
+	if err != nil {
+		fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d: %v\n", accountID, err)
 		return
 	}
-	if err := store.Delete(); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to remove token file for account %d: %v\n", accountID, err)
+	if !deleted || !locked {
+		return
 	}
-	rollbackGoogleAccount(database, workspaceDir, accountID, warnOut)
+	if err := errors.Join(store.Delete(), calendar.NewCredentialStore(workspaceDir, accountID).Delete()); err != nil {
+		fmt.Fprintf(warnOut, "warning: failed to remove the sign-in files of account %d: %v\n", accountID, err)
+	}
 }
 
 // enableGoogleSyncSwitches turns on the global `calendar.enabled` /
@@ -1271,7 +1270,10 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 	// The flags and the token file change in one token-lock hold, so no
 	// login's check → save → ok lands between them: a login before it is
 	// logged out with its own token, one after it turns the service back on
-	// with its token (#2559). Revoking is network: after the lock.
+	// with its token (#2559). Revoking is network: after the lock — so a
+	// Re-login whose hold completes between this unlock and the revoke can
+	// have its new grant killed by Google's revoke (accepted, PURGE-02: the
+	// sync then marks the account revoked and it asks for another Re-login).
 	store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
 	var refreshToken string
 	allOff := false

@@ -479,6 +479,10 @@ func refusedGrant(err error) (companyCheckResult, error) {
 		return companyCheckResult{Result: checkRejected, Code: "other_login", Message: err.Error()}, nil
 	case errors.Is(err, errGrantAccountExists):
 		return companyCheckResult{Result: checkRejected, Code: "account_exists", Message: err.Error()}, nil
+	case errors.Is(err, errGoogleAccountGone):
+		// No code: the Desktop shows the message of a code-less refusal
+		// (a code there reads as Google's verdict on the client).
+		return companyCheckResult{Result: checkRejected, Message: err.Error()}, nil
 	case errors.Is(err, context.Canceled):
 		// A stop while the grant waited for the account's token lock.
 		return companyCheckResult{Result: checkCancelled, Message: "the sign-in was stopped"}, nil

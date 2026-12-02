@@ -389,3 +389,23 @@ type legacyEnv struct {
 	cfg      config.Config
 	database *db.DB
 }
+
+// A row removed (`google remove`) after the grant's checks and before its
+// lock hold is a rejected result line with the reason in its message — no
+// code, so the Desktop shows the message — for `company check google`.
+func TestCompanyCheckGoogle_RowRemovedBeforeLockIsAResult(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	require.NoError(t, err)
+	onLoginPurgeCheck(t, "google", id, 2, func() {
+		_, err := removeGoogleAccount(context.Background(), h.cfg, h.database, id, io.Discard)
+		require.NoError(t, err)
+	})
+
+	res := runSignInCheck(t, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
+
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Empty(t, res.Code)
+	assert.Contains(t, res.Message, "removed during the sign-in")
+	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "nothing written")
+}

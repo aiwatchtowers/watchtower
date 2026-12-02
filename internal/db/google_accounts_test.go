@@ -345,3 +345,31 @@ func TestGmailDeletionsCheckedAt_RoundTrip(t *testing.T) {
 		t.Fatalf("got %v, %v want %v", got, err, want)
 	}
 }
+
+// DeleteUnconfirmedGoogleAccount deletes a row no ok ever confirmed and
+// leaves one whose access_ok_at is set — decided in its own statement, so a
+// login's ok that lands first keeps the row (#2559).
+func TestDeleteUnconfirmedGoogleAccount_OnlyWhileNoOK(t *testing.T) {
+	d := openTestDB(t)
+	fresh, err := d.CreateGoogleAccount(GoogleAccount{})
+	require.NoError(t, err)
+	confirmed, err := d.CreateGoogleAccount(GoogleAccount{})
+	require.NoError(t, err)
+	require.NoError(t, d.SetGoogleAccountLoginOK(confirmed, "", "a@example.com", true, false))
+
+	deleted, err := d.DeleteUnconfirmedGoogleAccount(confirmed)
+	require.NoError(t, err)
+	assert.False(t, deleted, "a confirmed row stays")
+	_, err = d.GetGoogleAccount(confirmed)
+	require.NoError(t, err)
+
+	deleted, err = d.DeleteUnconfirmedGoogleAccount(fresh)
+	require.NoError(t, err)
+	assert.True(t, deleted)
+	_, err = d.GetGoogleAccount(fresh)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	deleted, err = d.DeleteUnconfirmedGoogleAccount(fresh)
+	require.NoError(t, err)
+	assert.False(t, deleted, "a missing row is no error")
+}

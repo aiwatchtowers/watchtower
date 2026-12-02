@@ -94,6 +94,7 @@ func TestPurgeRun_StopWhileWaitingForTokenLockPauses(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("taking the lock: ok=%v err=%v", ok, err)
 	}
+	t.Cleanup(unlock) // released below too; a second release is a no-op
 	p := scheduledRow(t, d, "slack", 1)
 	ctx, stop := context.WithCancel(context.Background())
 	purgeLeft = func(d *db.DB, c context.Context, steps []db.PurgeStep) (map[string]int64, error) {
