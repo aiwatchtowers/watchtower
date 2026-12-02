@@ -115,7 +115,7 @@ struct InboxTuneSheet: View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 screen(
-                    gateInputs: shot?.gate ?? ChatsGateInputs.current(env, shot: nil, snapshot: chats.snapshot, now: context.date),
+                    gateInputs: shot?.gate ?? ChatsGateInputs.current(env, shot: nil, center: chats, now: context.date),
                     inbox: shot?.inbox ?? InboxInputs.current(env, now: context.date)
                 )
             }
