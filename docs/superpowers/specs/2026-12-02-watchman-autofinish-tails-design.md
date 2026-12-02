@@ -5,15 +5,19 @@
 
 ## Goal
 
-Close the items the autofinish final review deferred (target #2568 intent, groups 1–7). Each one is either fixed here with a test or dropped with a reason. No new feature and no new owner-visible screen. The one visible change: a few silent stalls now end in the cards Watchman already shows.
+Close the items the autofinish final review deferred (target #2568 intent, groups 1–7). Each one is either fixed here with a test or dropped with a reason. No new feature and no new screen. The visible changes:
+- a few silent stalls now end in the cards Watchman already shows (§3, §6b, §6c, §6d);
+- the Watchman journal shows one new line when an Undo finds nothing to undo (§5), in the journal's existing error line.
 
 ## Decisions
 
 - D1 — do the follow-ups now, as a separate session with a spec, a plan and reviews — ask #2035 ("Сделать сейчас").
 - D2 — umbrella procedure: task branches merge into one umbrella branch locally after every CI job has run locally; one PR from the umbrella into `main` — target procedure of #2568 / conversation.
-- D3 — the "armed root" for the start cap and the one-live-session rule is the **topmost** armed ancestor of the session's target. One armed tree gets one budget of 10 starts a day and one live session — proposed, confirm in this review.
-- D4 — repository filter drivers are switched off only for worktrees made by **unattended** starts (Watchman's fix, umbrella and restart places). A worktree the owner asked for keeps the owner's filters, so nothing changes for the owner's own clicks — proposed, confirm in this review.
-- D5 — a `.claude/worktrees/br-<branch>` worktree that Watchman made is removed automatically once its target or PR is finished. Removal only goes through the existing cleanup catches. This adds one ownership rule to PROJ-18 ("kept unless Watchtower made it and recorded that"); it never loosens an existing keep rule — proposed, needs the owner's OK on the PROJ-18 amendment in this review.
+- D3 — the "armed root" for the start cap and the one-live-session rule is the **nearest** armed ancestor of the session's target (`WatchmanArmedAncestor`). Leaves share their armed target's budget; a nested target armed on its own keeps its own budget, as its drive does today — ask #2055 (pending).
+- D4 — repository filter drivers are switched off only for worktrees made by **unattended** starts (Watchman's fix, umbrella and restart places), except a local `filter.lfs.*` whose value is exactly git-lfs's standard one. A worktree the owner asked for keeps the owner's filters — ask #2055 (pending).
+- D5 — after a retarget away from `main` and back, Watchman never calls merge on that PR again; it parks and the owner merges by hand — ask #2055 (pending).
+- D6 — a purged session whose merge item is still queued on an armed target parks with the "session deleted" card instead of a silent supersede — ask #2055 (pending).
+- D7 — `br-` worktree removal needs no new rule: the automatic repository pass already removes it (see §4) — ask #2055 summary; spec review ask #2046.
 
 ## Recon: what is still real
 
@@ -25,7 +29,7 @@ Checked on b77e74591. Items that are not real are dropped.
 | 2a | Filters run during `git worktree add` | real for filters → §2. Hooks are already off: `readConfig` sets `core.hooksPath=/dev/null` (`internal/gitbin/run.go:34`) |
 | 2b | Symlink escape | real for a symlinked `.claude` / `.claude/worktrees` → §2. The session cwd and include copies are already guarded (`realFolderUnder`, `os.Root` copies) |
 | 3 | Open retarget vs merged into the wrong base share one park prefix | real → §3 |
-| 4 | `br-<branch>` worktrees never removed automatically | real → §4 |
+| 4 | `br-<branch>` worktrees never removed automatically | **dropped as a bug, locked with a test (§4).** The automatic repository pass (`internal/sessioncleanup/repopass.go`, #2402/#2414) removes any worktree under `<main checkout>/.claude/worktrees/` that is idle for 72 h with no session or process in it, clean and pushed, through the sweep catches; `br-<branch>` is one of them |
 | 5 | Undo: owner-write report, stable key, `applied=false`, helper errors, docs | real, except `notFeedTables` (fixed as F9) and the watchman.md Undo mention (present at :204/:216) → §5 |
 | 6a | Fix line typed again after a failed `WaitFix` | real → §6 |
 | 6b | `errPlaceDeferred` repeats forever without a card | real on the drive path → §6. The fix path ends in the 6 h park |
@@ -45,21 +49,27 @@ Checked on b77e74591. Items that are not real are dropped.
 - each leaf gets its own budget of 10 a day.
 
 **Change.**
-- `canStartCarded` resolves `root := topmost armed ancestor of r.TargetID` (D3; a new `db.WatchmanArmedRoot`, the same CTE as `WatchmanArmedAncestor` with the order reversed).
+- `canStartCarded` resolves `root := db.WatchmanArmedAncestor(r.TargetID)`, the nearest armed ancestor (D3; the target itself when it is armed).
 - The live check runs on `root`: any live session on the root or its subtree blocks the start. This is the existing `LiveForTarget` rule, now on the root.
 - The count (`CountWatchmanStartsUnder(root)`, the subtree CTE), the claim's in-transaction count, the cap card and `targetStarts` all key on `root`.
 - `watchman_starts.target_id` keeps the leaf. The retry count (`WatchmanFailedStarts`) and `WatchmanFixStartMade` stay per leaf, because they describe that leaf's start.
 
 **Failure modes.**
 - The target is disarmed between resolve and claim: the claim's own arming check (`ClaimWatchmanStartArmed`) refuses, as today.
-- The target moves to another parent between resolve and claim: the count may use the old root once; the next pass uses the new one. Bounded, no double start, because the live check runs again in the claim.
+- The target moves to another parent between resolve and claim: the claim re-resolves the armed ancestor inside its transaction and counts under that one, so the count and the arming read the same tree. A changed root since the resolve refuses this pass ("target moved"), with no start and no card; the next pass resolves again.
 - No armed ancestor: no start, as today (WATCHMAN-04).
+- The ancestor read fails: no start this pass; the error is logged like any other `canStart` read error.
 
 **Writers.** Only `claimWatchmanStart` writes `watchman_starts`. Drive, restart and fix starts race on the same root: `targetStarts` per root serializes them in-process, and the claim transaction (BEGIN IMMEDIATE) serializes them across processes.
 
 **Tests.**
 - db: `CountWatchmanStartsUnder` counts starts on sibling leaves and the root; a claim is refused at 10 across leaves; `WatchmanArmedRoot` picks the topmost armed ancestor.
 - watchmanact: a restart on L1 is refused while L2 is live; a fix start on L2 is refused after 10 starts split across R and L1.
+- Failure modes, each with a test:
+  - db: disarm R between the resolve and the claim (the test calls the claim after disarming) → refused, no row.
+  - db: move L1 under an unarmed parent between the resolve and the claim → refused, no row; and the next resolve returns 0 → no start.
+  - watchmanact: an ancestor read error (a fake DB hook) → no start, no card.
+  - D3 nesting: R and its child C both armed; 10 starts under R outside C do not block a start on C's leaf.
 - The existing tests are re-run unchanged: `TestStart_OneLivePerTarget`, `TestStart_SecondLiveSessionBlocksARestart`, `TestDrive_CapHitParksOnceWithCause`, `TestStart_ConcurrentCapHitsWriteOneCard`, `TestCountWatchmanStarts_Window`, `TestClaimWatchmanStart_CapAndZeroTime`, `TestMerge_FixStartWaitsForOtherLiveSession`, `TestDrive_NoStartWhileASessionLives`.
 
 **Docs.** watchman.md and the guide's Watchman page say "per target" → "per armed target, counting its sub-targets".
@@ -71,12 +81,14 @@ Checked on b77e74591. Items that are not real are dropped.
 **Now.** Every `git worktree add` that is not an owner write runs through `gitbin.ReadArgsIn` (`internal/workbenchgit/run.go:115-136`). That turns hooks off but leaves filter drivers on. Only spare work goes through `gitbin.BackgroundWriteArgsIn`, which blanks the repository's own (non-global) `filter.*` keys. An agent can write `filter.x.smudge`/`.process` into the shared `.git/config` and route files to it via `.gitattributes`; the next unattended Watchman start then runs that command in the daemon.
 
 **Change (D4).**
-- A context marker for unattended checkouts. Spare work and Watchman's places set it: `BranchWorktreeIn`, and the placement of a session Watchman starts.
-- Under that marker, `execRunner` guards `worktree add` (and the `checkout` it implies) with `BackgroundWriteArgsIn`, the same as spare work.
+- A new context marker for unattended checkouts, separate from spare work's: Watchman's places set it (`BranchWorktreeIn`, and the placement of a session Watchman starts).
+- Under that marker, `execRunner` guards `worktree add` (and the `checkout` it implies) with `BackgroundWriteArgsIn`'s filter blanking, plus the LFS exception below.
 - A leading `-c k=v` pair (`BranchWorktree` passes `-c branch.autoSetupMerge=true`) is kept in front of the guarded argv.
 - The owner's own worktree clicks and owner-started sessions are unchanged.
+- LFS (D4): a local `filter.lfs.clean`, `.smudge`, `.process` or `.required` whose value is exactly git-lfs's standard one (`git-lfs clean -- %f`, `git-lfs smudge -- %f`, `git-lfs filter-process`, `true`) is not blanked under this marker. Any other value, or any other filter, is blanked. A planted command cannot pass, because changing the command changes the value. A global `git lfs install` keeps working as today, since global filters are never blanked.
+- Spare work keeps its current rule (every local filter blanked); this spec does not change spares.
 
-**Cost.** A repository with LFS installed only locally (`git lfs install --local`) gets pointer files in a Watchman-made worktree until `git lfs pull`. That is already the v1 limit for spares (docs/features/workbench.md, "Session place"). A global `git lfs install` keeps working, because global filters are not blanked.
+**Out of scope.** The guard covers only the checkout Watchtower runs. The session Watchman starts then runs its own git commands in that worktree, and those still run whatever filters `.git/config` names. A filter planted by one agent session can therefore still run inside a later agent session. That is the agent sandbox's concern, not the daemon's, and it is unchanged by this spec.
 
 ### 2b. Symlinked worktrees folder
 
@@ -86,10 +98,12 @@ Checked on b77e74591. Items that are not real are dropped.
 
 **Failure modes.**
 - The folder becomes a symlink after the check: the check and the add run under the same worktree lock. A swap from outside Watchtower in that window is out of scope, as it is for spares.
-- `.claude/worktrees` does not exist yet: `realFolderUnder` accepts a missing tail; git creates it.
+- `.claude/worktrees` (or `.claude`) does not exist yet: `realFolderUnder` accepts a missing tail; git creates it. Test: a repository without `.claude` → the worktree is created under `.claude/worktrees`.
+- The check itself fails to read (permission): the add is refused. Test: an unreadable `.claude` → refused, nothing created.
 
 **Tests.**
 - Copy `TestUntrustedConfig_NoFilterDriverRuns` (`untrusted_test.go:72`): a planted `filter.planted.smudge`/`.process` and `info/attributes`, then `BranchWorktree` (local branch and `origin/` cases) and an unattended `CreateWorktree`. The marker file is never written and the worktree is created.
+- A local `filter.lfs.smudge` with the standard value is kept (the argv carries no override for it); the same key with any other value is blanked. Unit test on the override builder; no real git-lfs needed.
 - The owner's `CreateWorktree` still runs the filter (no UX change).
 - Add `worktree add` rows to `TestExecRunner_HooksOnlyForTheOwnersWrites` (`untrusted_test.go:49`).
 - Copy `TestSpareBuildRefusesASymlinkedWorktreesFolder` (`spare_owner_test.go:406`) for the three entry points.
@@ -112,6 +126,7 @@ Checked on b77e74591. Items that are not real are dropped.
 - `WatchmanClosedMergeCalls` (renamed `WatchmanReleasedMergeCalls`) holds `the PR was closed` **and** "the PR targets ". `closedCallOn` therefore refuses PR #N after an open retarget, while a new PR on the branch may still merge.
 - At `merge.go:671`, a refusal for a PR that is not closed parks with an "earlier merge call" reason, not `reasonPRClosed`.
 - Rows written before this change carry "the PR targets " for both fates. That fails safe: a PR already merged elsewhere cannot merge again.
+- Consequence (D5): a PR retargeted away from `main` after Watchman's merge call and then pointed back is never merged by Watchman again. The item parks with the earlier-call card and the owner merges it by hand.
 
 **Tests.**
 - Extend `TestWatchmanUnsettledMergeCalls` (`db/watchman_drive_test.go:300`) with both prefixes, plus a released-calls case.
@@ -120,37 +135,27 @@ Checked on b77e74591. Items that are not real are dropped.
 
 **Guard.** `TestWATCHMAN01_MergeOnlyThroughGate` gets one more refusal row. Nothing is relaxed.
 
-## 4. Removing Watchman-made `br-` worktrees
+## 4. `br-` worktrees: already removed, lock it with a test
 
-**Now.** `branchCheckout` → `BranchWorktreeIn` → `workbenchgit.BranchWorktree` makes `.claude/worktrees/br-<branch>` when no checkout holds the branch. Session cleanup keeps it, because it existed before the session (`ReasonExistedBeforeSession`). `WorktreeOrigin` reads it as `manual`. Only the owner's manual sweep can remove it. Until then it holds the branch checked out (`git branch -d` or a checkout elsewhere fails) and uses disk.
+**Now.** `branchCheckout` → `BranchWorktreeIn` → `workbenchgit.BranchWorktree` makes `.claude/worktrees/br-<branch>` when no checkout holds the branch. The per-session cleanup keeps it (it existed before the session). The automatic repository pass (`internal/sessioncleanup/repopass.go`, PROJ-18 as amended by #2402/#2414) is what removes it:
+- it plans every linked worktree under `<main checkout>/.claude/worktrees/`;
+- the worktree must be idle for `idleFor` (72 h) with no session working in it;
+- the sweep catches apply: no recent owner session, clean, no ignored work, pushed, no process, not locked, no git operation.
 
-**Change (D5).**
-- `BranchWorktree` writes an ownership marker into the new worktree's admin dir (`<common>/worktrees/<name>/`), the same mechanism spares use (`spare.go:24-25, 461`). It writes only when it created the worktree; reusing an existing one writes nothing.
-- `WorktreeOrigin` gains `OriginWatchmanBranch` (a `br-` name and the marker).
-- Removal is triggered from Watchman's side. When a merge item finishes `merged`, or a target is journalled finished, Watchman asks sessioncleanup to remove that worktree.
-- Removal runs only through the existing catches: no uncommitted or ignored work (W5), no unpushed commits, no running process, no live or unfinished session whose cwd is inside it, not locked, no git operation in progress.
-- It uses `git worktree remove` without `--force`, under `LockWorktrees`. The branch is never deleted, because it predates the worktree.
-- A refusal leaves the worktree; the owner's manual sweep still sees it.
+The final review's follow-up was written against the per-session cleanup only. No code change and no PROJ-18 amendment.
 
-**Failure modes.**
-- The daemon restarts between the merge finishing and the removal: the next drive pass for a finished target, or the cleanup sweep for a marked `br-` worktree whose target is finished, removes it.
-- A worktree is reused by a later fix session while the removal is pending: the removal sees the live session and keeps it.
-- The marker write fails after `worktree add`: the worktree stays unmarked, which keeps today's behaviour (kept until a manual sweep), and the failure is logged.
-- An unmarked `br-` worktree (made before this change, or by the owner) is never removed automatically.
+**Test.** A sessioncleanup repository-pass test locks this in:
+- a `br-<branch>` worktree, clean, pushed and idle past `idleFor` → removed, its branch kept;
+- the same worktree with a live session in it → kept.
 
-**PROJ-18.** Additive rule: "a worktree Watchtower made and marked as its own may be removed by the automatic cleanup when every catch passes". `TestCleanupUnplacedOldWorktreeStillKept` and `TestProj18_CommandNamedBranchOlderThanSessionIsKept` stay unchanged and must pass. The inventory entry gets an amendment line naming this spec and the approving ask.
-
-**Tests.**
-- workbenchgit: `BranchWorktree` writes the marker only when it creates the worktree; `WorktreeOrigin` classifies it.
-- sessioncleanup: a marked `br-` worktree is removed after its target finishes; it is kept when dirty, unpushed, in use by a live session, or locked; its branch always stays; an unmarked `br-` stays.
-- watchmanact: `finishMerged` triggers the removal once; a removal refusal is logged and not retried in a loop.
+**Docs.** docs/features/watchman.md (:196) says a `br-` worktree is kept "so a session cleanup never removes it". It gains "the repository pass removes it once idle for 72 h, clean and pushed".
 
 ## 5. Undo in the Watchman journal
 
 - **Owner-write report.** `AppState+Watchman.swift:26-31` drops `result.rolledUp`, never calls `onOwnerWrite` and never bumps `boardReloads`. The parents moved by the rollup trigger get `actor=system` history rows, so the owner is notified about their own Undo, and the open board shows the leaf as done until its next poll.
   - Fix: `Actions.undo` gets the item's workbench and target ids. On `applied`, it reports `[target] + rolledUp` through `onOwnerWrite` and bumps `boardReloads[workbench]`, the same as `markInProgressOnWorkOn` (`WorkbenchesViewModel+Sessions.swift:414-421`). One small shared helper serves both call sites.
 - **Stable press key.** `perform(.watchmanUndoRelevance, key: "watchman.undo_relevance:<itemID>")`, so a retried press after a lost answer is the same press.
-- **`applied=false`.** `WatchmanJournalViewModel.save` (:497-507) discards the Bool. On false it shows a journal line: "This task changed after Watchman closed it, so there is nothing to undo."
+- **`applied=false`.** `WatchmanJournalViewModel.save` (:497-507) discards the Bool. On false it sets `actionError`, the journal's existing error line (the one `WatchmanJournalCopy.saveFailed` already uses), to a new `WatchmanJournalCopy.undoNothing`: "This task changed after Watchman closed it, so there is nothing to undo." No new component. The Desktop has no localization catalog; the copy lives in `WatchmanJournalCopy` and is checked by `WatchmanJournalCopyTests`. A design shot of the journal with this line is added to the Watchman DesignShots fixtures and looked at with `make desktop-shots` before review.
 - **Helper errors.** `setTargetStatusOn` (`internal/db/targets.go:519, 537`) drops the parent-id read error and the progress UPDATE error. Both join `cascadeErr`, as lines 548-566 do. This is a shared helper: owner writes, MCP and the CLI all get the error instead of a silently wrong parent progress.
 - **Docs.** docs/features/inbox-core.md (:126, the `targets.status` writers list) adds Watchman's relevance close (system) and its Undo (owner).
 
@@ -161,7 +166,9 @@ Checked on b77e74591. Items that are not real are dropped.
   - The inboxfeed golden `screen_writes.json` gets a rolled-up case.
   - A fake querier whose progress Exec fails → the error is returned.
 - Swift:
-  - `WatchmanJournalViewModelTests`: a fake undo returning false → the message is shown.
+  - `WatchmanJournalViewModelTests`: a fake undo returning false → `actionError == WatchmanJournalCopy.undoNothing`; true → no error.
+  - `WatchmanJournalCopyTests`: the new line.
+  - DesignShots: the journal with the line.
   - An AppState test: an applied Undo reports the rolled-up ids and bumps `boardReloads`.
 
 **Guard tests.** PROJ-05/06: the writes still go through `SetTargetStatusOwnerTx`, so they do not change. Returning an error that was dropped before is the only behaviour change in the shared helper; its callers already handle an error.
@@ -180,8 +187,13 @@ Checked on b77e74591. Items that are not real are dropped.
 **Failure modes.**
 - The note write fails → nothing is delivered on this pass (deferred like any DB error).
 - A crash after the note and before delivery → no line, and the 6 h park card follows (the stall watch's rule, `TestStall_DeliveredNotSavedNoStuckPark`).
+- The lease is lost at the note (`ok=false`) → nothing is delivered; another holder owns the item.
 
-**Test.** The trigger technique (`stall_test.go:956`): abort the `waiting_fix` update, run a pass, drop the trigger, expire the lease with the fake clock, run again. Exactly one `DeliverLine`.
+**Tests.** All with the fake clock, no wall-clock waits.
+- The trigger technique (`stall_test.go:956`): abort the `waiting_fix` update, run a pass, drop the trigger, expire the lease, run again → exactly one `DeliverLine`.
+- A trigger that aborts the note's update → zero `DeliverLine`; the item stays `deciding` and is retried on the next lease.
+- Noted but not delivered (simulate the crash: write the note, skip the delivery), then pass `fixWaitMax` → parked with the fix card, and still zero `DeliverLine`.
+- A stale lease at the note → zero `DeliverLine`.
 
 ### 6b. Place deferred forever on the drive path
 
@@ -195,7 +207,7 @@ Checked on b77e74591. Items that are not real are dropped.
 
 **Now.** `handleMerge` checks `mergeOwed` (`merge.go:217-224`, and :656) before `stillWanted`, which is the only place that parks with `reasonSessionDeleted`. After a purge, `review_rounds.session_id` is NULL, `roundStillApproved` is false, and the item is superseded with no card.
 
-**Change.** When not owed, `RefKind == "round"`, `SessionID != 0`, the target is still armed and the session row is gone or deleting, Watchman parks with `reasonSessionDeleted` instead of superseding. The arming check stays first.
+**Change (D6).** When not owed, `RefKind == "round"`, `SessionID != 0`, the target is still armed and the session row is gone or deleting, Watchman parks with `reasonSessionDeleted` instead of superseding. The arming check stays first. Consequence: the owner gets one card per such item where today there is none.
 
 **Tests.**
 - Armed target with a purged session → parked with the card.
@@ -244,18 +256,17 @@ Checked on b77e74591. Items that are not real are dropped.
 | PROJ-05/06 (target status writes) | §5 | unchanged, must pass |
 | PROJ-10 `TestProj10_*` | §2 | unchanged, must pass |
 | PROJ-17 (delete/purge) | §6c reads only | unchanged |
-| PROJ-18 (`internal/sessioncleanup`, `TestProj18_*`) | §4 | additive amendment (D5); every existing test passes unchanged |
+| PROJ-18 (`internal/sessioncleanup`, `TestProj18_*`) | §4 | no change; one test added for the existing rule |
 | REVIEW-05 (`ReadArgsIn`, `readsContent`) | §2 | unchanged |
 
-No migration: §4 uses a marker file and §6d an existing column.
+No migration: §6d uses an existing column.
 
 ## Docs
 
-- docs/features/watchman.md: cap/live per armed root; `br-` worktree removal; the place card; folder drift.
-- docs/features/workbench.md: the unattended-checkout filter rule and its LFS limit; the symlinked worktrees folder refusal.
+- docs/features/watchman.md: cap/live per armed target; `br-` worktree removal by the repository pass; the place card; folder drift; the retarget-back park.
+- docs/features/workbench.md: the unattended-checkout filter rule and its standard-LFS exception; the symlinked worktrees folder refusal.
 - docs/features/inbox-core.md: `targets.status` writers.
 - docs/features/README.md: summary lines touched by the above.
-- docs/inventory/workbench.md: PROJ-18 amendment line.
 - docs/guide Watchman page: cap wording.
 
 ## Tasks (for the plan)
@@ -263,7 +274,7 @@ No migration: §4 uses a marker file and §6d an existing column.
 1. Cap and live per armed root (§1) — db, watchmanact.
 2. Merge guard: split the wrong-base fates; test tightening (§3, §7 merged-elsewhere test) — db, watchmanact.
 3. Worktree hardening: unattended filter guard, symlinked worktrees folder (§2) — workbenchgit, sessionstart, watchmanact.
-4. `br-` worktree marker and removal (§4) — workbenchgit, sessioncleanup, watchmanact. Depends on 3.
+4. `br-` worktree: repository-pass test and docs line (§4) — sessioncleanup, docs.
 5. Undo in the journal (§5) — Swift, db, inboxfeed.
 6. Silent spots 6a–6d (§6) — watchmanact, db. Depends on 1 and 2 (both touch merge.go and starts.go).
 7. Small items (§7) — daemon, watchmanact, db.
