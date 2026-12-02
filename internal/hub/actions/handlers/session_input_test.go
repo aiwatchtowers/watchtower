@@ -106,7 +106,9 @@ type linePort struct {
 	starts     []StartRequest
 	startRes   StartResult
 	startErr   error
-	stops      []int64
+	// startGate, when set, holds Start until it is closed.
+	startGate chan struct{}
+	stops     []int64
 }
 
 func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
@@ -128,6 +130,12 @@ func (p *linePort) readCount() int {
 }
 
 func (p *linePort) Start(_ context.Context, r StartRequest) (StartResult, error) {
+	p.mu.Lock()
+	gate := p.startGate
+	p.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.starts = append(p.starts, r)
@@ -168,9 +176,8 @@ type pendingEcho struct {
 type lineEchoes struct {
 	mu    sync.Mutex
 	items []pendingEcho
-	// failing is how many of the next writes fail (a busy sidecar, a hub
-	// stopping before the write) without writing anything.
-	failing int
+	// fail, when set, refuses every echo with it (nothing recorded).
+	fail error
 }
 
 var errEchoNotWritten = errors.New("test: the late echo was not written")
@@ -178,18 +185,17 @@ var errEchoNotWritten = errors.New("test: the late echo was not written")
 func (l *lineEchoes) add(_ context.Context, r actions.Request, o actions.Outcome) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.failing > 0 {
-		l.failing--
-		return errEchoNotWritten
+	if l.fail != nil {
+		return l.fail
 	}
 	l.items = append(l.items, pendingEcho{r: r, o: o})
 	return nil
 }
 
-func (l *lineEchoes) failNext(n int) {
+func (l *lineEchoes) failWith(err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.failing = n
+	l.fail = err
 }
 
 func (l *lineEchoes) of(r actions.Request) []actions.Outcome {
@@ -212,6 +218,9 @@ type lineEnv struct {
 	sealer *lineSealer
 	// timeout is the handlers' deadline (0: DefaultTimeout).
 	timeout time.Duration
+	// running, when set, is shared by every (re)start: one process; nil
+	// gives each start its own (a process restart).
+	running *Running
 	wb      int64
 }
 
@@ -241,12 +250,14 @@ func (le *lineEnv) registerWith(sealer LocalSealer) *Handlers {
 		DB: le.db, Store: le.store, Sessions: le.lp,
 		DesktopHost: func() bool { return le.desktop },
 		Clipboard:   func(s string) error { le.clip = append(le.clip, s); return nil },
-		Clock:       le.clock.Now, LateEcho: le.echoes.add, Timeout: le.timeout,
+		Clock:       le.clock.Now, LateEcho: le.echoes.add, Timeout: le.timeout, Running: le.running,
 	}
 	if sealer != nil {
 		d.Sealer = sealer
 	}
-	return Register(actions.NewDispatcher(), d)
+	h := Register(actions.NewDispatcher(), d)
+	h.StartRunning() // as the runtime does once its gate is set
+	return h
 }
 
 // liveSession is a running claude session of the env's workbench.
@@ -1189,6 +1200,15 @@ type relayWorld struct {
 	// afterLateEcho (nil = none) sees each late echo's result and returns
 	// the handlers' one.
 	afterLateEcho func(error) error
+	// nudged is every slice kind the processor nudged.
+	nudgeMu sync.Mutex
+	nudged  []string
+}
+
+func (rw *relayWorld) nudges() []string {
+	rw.nudgeMu.Lock()
+	defer rw.nudgeMu.Unlock()
+	return slices.Clone(rw.nudged)
 }
 
 const testHubRelayID = "hubrelayhandlers"
@@ -1220,7 +1240,13 @@ func newRelayWorld(t *testing.T) *relayWorld {
 	rw.proc = actions.NewProcessor(actions.Config{
 		Store: le.store, Transport: rw.fake, Sealer: sealer, Opener: secure.NewOpener(rw.keys, rw.keys), Keys: rw.keys,
 		Dispatcher: disp, HubRelayID: testHubRelayID, Clock: le.clock.Now,
+		Nudge: func(kinds []string) {
+			rw.nudgeMu.Lock()
+			defer rw.nudgeMu.Unlock()
+			rw.nudged = append(rw.nudged, kinds...)
+		},
 	})
+	rw.h.StartRunning()
 	rw.phone = rw.newPhone()
 	dev := rw.phone.Device()
 	dev.TypingAllowed = true

@@ -10,10 +10,6 @@ import (
 	"watchtower/internal/hub/wire"
 )
 
-// writesFail is a failNext count no test reaches: every write fails until
-// failNext(0).
-const writesFail = 1 << 20
-
 // owedEchoes is how many late echoes the sidecar still owes.
 func (le *lineEnv) owedEchoes() int {
 	le.t.Helper()
@@ -43,7 +39,7 @@ func TestAFailedLateEchoIsWrittenOnTheNextPass(t *testing.T) {
 	le := newLineEnv(t)
 	sid, line := le.heldLine("Ship the fix")
 	le.setState(sid, "stopped")
-	le.echoes.failNext(writesFail)
+	le.echoes.failWith(errEchoNotWritten)
 
 	le.h.DeliverHeld(context.Background())
 	settled(le.h)
@@ -54,7 +50,7 @@ func TestAFailedLateEchoIsWrittenOnTheNextPass(t *testing.T) {
 		t.Fatalf("%d owed echoes, want the failed one kept", n)
 	}
 
-	le.echoes.failNext(0)
+	le.echoes.failWith(nil)
 	le.h.DeliverHeld(context.Background())
 	settled(le.h)
 	wantEchoes(t, le, line, "applied:submitted")
@@ -73,7 +69,7 @@ func TestALateEchoOwedAtAStopIsWrittenAfterTheRestart(t *testing.T) {
 	le := newLineEnv(t)
 	sid, line := le.heldLine("Before the stop")
 	le.setState(sid, "stopped")
-	le.echoes.failNext(writesFail)
+	le.echoes.failWith(errEchoNotWritten)
 	le.h.DeliverHeld(context.Background())
 	settled(le.h)
 	wantEchoes(t, le, line)
@@ -81,7 +77,7 @@ func TestALateEchoOwedAtAStopIsWrittenAfterTheRestart(t *testing.T) {
 		t.Fatalf("%d held lines, want the delivered one gone", n)
 	}
 
-	le.echoes.failNext(0)
+	le.echoes.failWith(nil)
 	after := le.register()
 	settled(after)
 
@@ -100,7 +96,7 @@ func TestALateEchoOwedAtAStopIsWrittenAfterTheRestart(t *testing.T) {
 func TestACancelledLineIsEchoedOnceAfterAFailedWrite(t *testing.T) {
 	le := newLineEnv(t)
 	_, line := le.heldLine("Never mind")
-	le.echoes.failNext(writesFail)
+	le.echoes.failWith(errEchoNotWritten)
 
 	wantOutcome(t, le.send(le.h, le.cancel(line)), wire.StatusApplied, "")
 	settled(le.h)
@@ -109,7 +105,7 @@ func TestACancelledLineIsEchoedOnceAfterAFailedWrite(t *testing.T) {
 		t.Fatalf("%d held lines after the cancel", n)
 	}
 
-	le.echoes.failNext(0)
+	le.echoes.failWith(nil)
 	le.h.DeliverHeld(context.Background())
 	settled(le.h)
 	le.h.DeliverHeld(context.Background())

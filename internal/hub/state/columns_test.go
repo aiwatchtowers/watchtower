@@ -152,6 +152,14 @@ var sidecarColumns = map[string]string{
 	// started_at is REAL (not listed).
 	"recording_jobs.event_id": classID,
 
+	// Actions running past their deadline (00020): identity only, never
+	// params. linked_at and action_seq are INTEGER, created_at REAL.
+	"running_actions.record_name": classID,
+	"running_actions.device_id":   classID,
+	"running_actions.action_id":   classID,
+	"running_actions.kind":        classEnum,
+	"running_actions.entity_id":   classID,
+
 	// held_at and settled_at are REAL (no text, so not listed).
 	"held_uploads.upload_id": classID,
 	"held_uploads.device_id": classID,

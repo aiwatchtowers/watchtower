@@ -373,7 +373,7 @@ func Run(ctx context.Context, o Options) error {
 	if err := checkDir(o.Dir); err != nil {
 		return err
 	}
-	s := &supervisor{o: o, run: newRunID(), wake: make(chan struct{}, 1), pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{}}
+	s := &supervisor{o: o, run: newRunID(), wake: make(chan struct{}, 1), running: handlers.NewRunning(), pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{}}
 	for {
 		if o.Desktop != nil && !s.awaitDesktop(ctx) {
 			// Never two hubs: no lock was taken and no sidecar opened.
@@ -457,6 +457,9 @@ type supervisor struct {
 	st     *state.Store
 	locked bool
 	wake   chan struct{}
+	// running is the phone actions still running past their deadline,
+	// handed from a stopped hub to the next one in this process (#2572).
+	running *handlers.Running
 
 	// hubMu: the control handlers hold it for reading while they use the
 	// running hub; starting and stopping take it for writing.
