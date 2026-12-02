@@ -51,6 +51,24 @@ enum SessionStartText {
         }
         return row.reason == .outcomeUnknown ? outcomeUnknown : fallback
     }
+
+    static let startExpired = "Your tower did not pick this start up in time — send it again"
+    static let startUnsupported = "Your tower's Watchtower cannot do this yet — update it"
+    static let startWrongHub = "This start was sent to a different tower"
+    static let startNotLinked = "This phone is no longer linked to that tower"
+
+    /// A start's refusal: the hub's message, else the reason it ended on, else `startFailed`. Only the
+    /// start sheet names reasons: stop, interrupt and permission answers have other windows and rules.
+    static func startFailure(_ row: PendingAction) -> String {
+        let named: String? = switch row.reason {
+        case .expired: startExpired
+        case .unsupportedInPOC: startUnsupported
+        case .wrongHub: startWrongHub
+        case .deviceNotLinked: startNotLinked
+        default: nil
+        }
+        return failure(row, fallback: named ?? startFailed)
+    }
 }
 
 /// What this phone may do on the Mac (spec §4.13): the hub's grant, or the
@@ -108,7 +126,7 @@ enum StartStage: Equatable {
     private init(_ row: PendingAction) {
         switch row.state {
         case .failed:
-            self = .failed(message: SessionStartText.failure(row, fallback: SessionStartText.startFailed), row: row)
+            self = .failed(message: SessionStartText.startFailure(row), row: row)
         case .pending:
             self = row.echoStatus == nil ? .sent : .pickedUp
         }

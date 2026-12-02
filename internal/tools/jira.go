@@ -169,10 +169,28 @@ func mirrorCreatedIssue(ctx context.Context, d *db.DB, client JiraIssueClient, a
 	if err != nil {
 		return "created, but the local mirror was not updated: " + err.Error()
 	}
-	if err := d.UpsertJiraIssue(issueRow(accountID, issue)); err != nil {
+	row, err := newIssueRow(d, accountID, issue)
+	if err != nil {
+		return "created, but the local mirror was not updated: " + err.Error()
+	}
+	if err := d.UpsertJiraIssue(row); err != nil {
 		return "created, but the local mirror was not updated: " + err.Error()
 	}
 	return ""
+}
+
+// newIssueRow is issueRow with custom_fields_json filled the way the sync
+// fills it (jira.CustomFieldsJSON over the account's stored field names), so
+// a person named only in a picker of a project the sync does not walk is
+// still reported and erased by Personal Data Reporting.
+func newIssueRow(d *db.DB, accountID int64, issue jira.Issue) (db.JiraIssue, error) {
+	row := issueRow(accountID, issue)
+	stored, err := jira.StoredFieldNames(d, accountID)
+	if err != nil {
+		return db.JiraIssue{}, err
+	}
+	row.CustomFieldsJSON = jira.CustomFieldsJSON(issue, nil, stored)
+	return row, nil
 }
 
 // landedIssueSearchLimit bounds the retry lookup: the owner's issues in one

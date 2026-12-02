@@ -29,8 +29,10 @@ extension AppState {
         switch action {
         case .turnOn(let featureID):
             Task { await turnOnFeatureFromEmptyState(featureID) }
+        case .connect(.jiraBoards):
+            openJiraBoards()
         case .connect(let source):
-            openConnections(ConnectionService(readinessSource: source))
+            openConnectionAccounts(ConnectionService(readinessSource: source))
         case .openSettings("connections", _):
             // The services moved to the main window's Connections tab (#899).
             openConnections()

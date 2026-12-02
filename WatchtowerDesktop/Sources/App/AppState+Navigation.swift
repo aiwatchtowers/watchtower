@@ -133,7 +133,7 @@ extension AppState {
                 navigateToDayPlan(plan?.planDate)
             }
         case .jira:
-            openConnections(.jira)
+            openJiraBoards()
         case .linear:
             // Open the Linear issue itself, else Blockers.
             if !openTrackerIssue(tracker: .linear, key: sid) {
