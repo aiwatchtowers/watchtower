@@ -235,12 +235,15 @@ struct SessionInputModel: Equatable {
         case waitingForMac(TowerHost)
         /// The session takes no line from the phone (an older Mac's Codex session, PROJ-16).
         case macOnly(TerminalSessionState.Agent)
+        /// Asked, and this phone's grant record did not read (#2574): whether the Mac allowed it is unknown.
+        case grantProblem(GrantProblem, hubName: String)
 
         var text: String {
             switch self {
             case .turnOn: "Turn on typing to tell this session something from your phone."
             case let .waitingForMac(host): host.typingWait
             case let .macOnly(agent): agent == .codexCLI ? "Write to Codex sessions on the tower." : "Write to this session on the tower."
+            case let .grantProblem(problem, hubName): problem.text(hubName)
             }
         }
     }
@@ -311,8 +314,14 @@ struct SessionInputModel: Equatable {
             nil
         } else if !takesLines {
             .macOnly(session.agent)
+        } else if allowed {
+            nil
+        } else if !typingRequested {
+            .turnOn
+        } else if grant == nil, let problem = snapshot.grantProblem {
+            .grantProblem(problem, hubName: snapshot.heartbeat?.macName ?? "")
         } else {
-            allowed ? nil : (typingRequested ? .waitingForMac(TowerHost(snapshot.heartbeat, device: grant?.deviceID)) : .turnOn)
+            .waitingForMac(TowerHost(snapshot.heartbeat, device: grant?.deviceID))
         }
         approvalText = session.stateKind == .needsApproval ? (answersPermission ? Self.answerAbove : Self.needsApproval) : nil
         notice = delivered?.text

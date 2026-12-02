@@ -142,6 +142,129 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertTrue(error.toneUses.allSatisfy { $0.role == .info })
     }
 
+    /// #2574: this phone's grant record stored but not readable (a keybox whose grant does not decode) is a
+    /// `GrantProblem.unreadable` in both snapshots — counted, logged, and never the spec defaults' "not allowed" —
+    /// while a readable record that arrives next clears it.
+    func testAGrantRecordThatDoesNotReadIsUnreadableNotAbsent() async throws {
+        let store = try makePoolStore()
+        let transport = InMemoryCloudTransport()
+        let hub = TestPhone.hub(over: transport)
+        let deviceID = TestPhone.deviceID()
+        let now = Date()
+        func read() async throws -> (WorkbenchReplicaSnapshot, SettingsSnapshot) {
+            _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
+            return try await store.reader.read { db in
+                (try WorkbenchReplicaSnapshot.read(from: db, store: store), try SettingsSnapshot.read(from: db, store: store, deviceID: deviceID))
+            }
+        }
+        let empty = try await read()
+        XCTAssertNil(empty.0.grantProblem, "no record yet is no problem")
+        XCTAssertNil(empty.1.grantProblem)
+
+        try await hub.save([Self.corruptKeybox(deviceID: deviceID, at: now)])
+        let (workbench, settings) = try await read()
+        XCTAssertTrue(workbench.grants.isEmpty)
+        XCTAssertEqual(workbench.grantProblem, .unreadable)
+        XCTAssertNil(settings.grant)
+        XCTAssertEqual(settings.grantProblem, .unreadable)
+        XCTAssertGreaterThan(store.corruptCount(), 0, "the store counts the keybox that did not open")
+        XCTAssertEqual(
+            SettingsView.workbenchFooter(
+                typing: true, start: true, permissions: false, grant: settings.grant, host: .mac,
+                grantProblem: settings.grantProblem, hubName: "Acme Mac"
+            ),
+            "Couldn't read this phone's permissions from Acme Mac."
+        )
+
+        try await hub.save([try TestE2E.keyboxRecord(deviceID: try XCTUnwrap(UUID(uuidString: deviceID)), modifiedAt: now.addingTimeInterval(1))])
+        let (fixed, fixedSettings) = try await read()
+        XCTAssertEqual(fixed.grants.count, 1)
+        XCTAssertNil(fixed.grantProblem)
+        XCTAssertNotNil(fixedSettings.grant)
+        XCTAssertNil(fixedSettings.grantProblem)
+    }
+
+    /// #2574 review: keys that are locked leave a good keybox unread, but that is no problem of the record's — the
+    /// Workbench snapshot reports none (the screens keep their usual wording) and reads the grant once unlocked.
+    func testLockedKeysAreNoGrantProblem() async throws {
+        let keys = try TestPhone.keys()
+        let opener = LockingOpener(EnvelopeReplicaOpener(
+            hubID: keys.hubID, deviceID: try keys.store.identity().deviceID, keys: keys.store))
+        let store = try ReplicaStore.inMemory(opener: opener)
+        let transport = InMemoryCloudTransport()
+        let deviceID = try XCTUnwrap(UUID(uuidString: TestPhone.deviceID()))
+        try await TestPhone.hub(over: transport).save([try TestE2E.keyboxRecord(deviceID: deviceID, modifiedAt: Date())])
+        _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
+
+        // One cache across both reads, as the model keeps it: the locked read must not be kept for the unlocked one.
+        let cache = ReplicaDecodeCache()
+        opener.locked = true
+        let locked = try await store.reader.read { db in try WorkbenchReplicaSnapshot.read(from: db, store: store, cache: cache) }
+        XCTAssertTrue(locked.grants.isEmpty)
+        XCTAssertNil(locked.grantProblem, "locked is not unreadable")
+        opener.locked = false
+        let open = try await store.reader.read { db in try WorkbenchReplicaSnapshot.read(from: db, store: store, cache: cache) }
+        XCTAssertEqual(open.grants.count, 1, "the grant reads once unlocked, not the locked read's empty list")
+        XCTAssertNil(open.grantProblem)
+    }
+
+    /// #2574 review: a keychain item that cannot be read (not locked: corrupt) leaves the snapshot readable, the
+    /// grant unknown and the problem `.unreadable`.
+    func testACorruptKeyIsAnUnreadableGrantNotAFailedSnapshot() async throws {
+        let keys = try TestPhone.keys()
+        let opener = LockingOpener(EnvelopeReplicaOpener(
+            hubID: keys.hubID, deviceID: try keys.store.identity().deviceID, keys: keys.store))
+        let store = try ReplicaStore.inMemory(opener: opener)
+        let transport = InMemoryCloudTransport()
+        let deviceID = try XCTUnwrap(UUID(uuidString: TestPhone.deviceID()))
+        try await TestPhone.hub(over: transport).save([try TestE2E.keyboxRecord(deviceID: deviceID, modifiedAt: Date())])
+        _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
+
+        opener.failure = KeyStoreError.corrupt("test")
+        let snapshot = try await store.reader.read { db in try WorkbenchReplicaSnapshot.read(from: db, store: store) }
+        XCTAssertTrue(snapshot.grants.isEmpty)
+        XCTAssertEqual(snapshot.grantProblem, .unreadable)
+    }
+
+    /// #2574 review: a keybox in a newer envelope format than this build opens asks for an app update (the same line
+    /// as Settings' format notice), never a re-allow on the tower.
+    func testANewerFormatKeyboxAsksForAnUpdate() async throws {
+        let store = try makePoolStore()
+        let deviceID = TestPhone.deviceID()
+        let scratch = InMemoryCloudTransport()
+        let now = Date()
+        try await TestPhone.hub(over: scratch).save([try TestE2E.keyboxRecord(deviceID: try XCTUnwrap(UUID(uuidString: deviceID)), modifiedAt: now)])
+        let changed = try await scratch.changes(in: .data, since: nil).changed
+        let sealed = try XCTUnwrap(changed.first)
+        var newer = sealed.payload
+        newer[newer.startIndex + 3] &+= 1 // the envelope's `ver` byte, after the "WTE" magic
+        let transport = InMemoryCloudTransport()
+        try await transport.save([CloudRecord(
+            recordName: sealed.recordName, zone: .data, kind: sealed.kind, modifiedAt: now, payload: newer)])
+        _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
+
+        let (workbench, settings) = try await store.reader.read { db in
+            (try WorkbenchReplicaSnapshot.read(from: db, store: store), try SettingsSnapshot.read(from: db, store: store, deviceID: deviceID))
+        }
+        XCTAssertEqual(workbench.grantProblem, .newerFormat)
+        XCTAssertEqual(settings.grantProblem, .newerFormat)
+        XCTAssertEqual(GrantProblem.newerFormat.text("Acme Mac"), SettingsViewModel.newerFormatNotice)
+        XCTAssertNil(
+            SettingsView.workbenchFooter(
+                typing: true, start: true, permissions: false, grant: nil, host: .mac, grantProblem: .newerFormat
+            ),
+            "Settings says it once, in its format row"
+        )
+    }
+
+    /// A keybox whose grant lacks required fields: it does not open as a `Keybox`.
+    private static func corruptKeybox(deviceID: String, at date: Date) -> CloudRecord {
+        CloudRecord(
+            recordName: SliceKind.deviceGrant.recordName(id: deviceID), zone: .data, kind: SliceKind.deviceGrant.rawValue,
+            modifiedAt: date, payload: Data(#"{"grant":{"device_id":"\#(deviceID)"}}"#.utf8)
+        )
+    }
+
     /// The snapshot reads the DataZone heartbeat the hydrator stored, with
     /// its name and read-only accounts.
     func testSnapshotReadsTheHydratedHeartbeat() async throws {
@@ -981,5 +1104,43 @@ private actor SpyTransport: CloudSyncTransport {
 
     func changes(in zone: CloudZoneID, since token: CloudChangeToken?) async throws -> CloudChangeBatch {
         CloudChangeBatch(changed: [], deletedRecordNames: [], newToken: CloudChangeToken(value: 0))
+    }
+}
+
+/// The test pairing's opener whose secret reads can be locked, as the Keychain is while the phone is locked.
+private final class LockingOpener: ReplicaOpening, @unchecked Sendable {
+    private let inner: EnvelopeReplicaOpener
+    private let lock = NSLock()
+    private var isLocked = false
+    private var thrown: (any Error)?
+    var locked: Bool {
+        get { lock.withLock { isLocked } }
+        set { lock.withLock { isLocked = newValue } }
+    }
+    /// Thrown by `open` instead of `locked`'s error when set (a keychain item that cannot be read).
+    var failure: (any Error)? {
+        get { lock.withLock { thrown } }
+        set { lock.withLock { thrown = newValue } }
+    }
+
+    init(_ inner: EnvelopeReplicaOpener) { self.inner = inner }
+
+    func verify(wireName: String, envelope: Data) throws -> EnvelopeHeader { try inner.verify(wireName: wireName, envelope: envelope) }
+    func fixedName(_ wireName: String) -> (kind: String, plainName: String)? { inner.fixedName(wireName) }
+
+    func open(wireName: String, envelope: Data) throws -> InnerFrame {
+        if let failure { throw failure }
+        if locked { throw KeyStoreError.locked }
+        return try inner.open(wireName: wireName, envelope: envelope)
+    }
+
+    func openOwnRelay(wireName: String, envelope: Data) throws -> InnerFrame {
+        if locked { throw KeyStoreError.locked }
+        return try inner.openOwnRelay(wireName: wireName, envelope: envelope)
+    }
+
+    func openKeybox(wireName: String, envelope: Data) throws -> Keybox {
+        if locked { throw KeyStoreError.locked }
+        return try inner.openKeybox(wireName: wireName, envelope: envelope)
     }
 }
