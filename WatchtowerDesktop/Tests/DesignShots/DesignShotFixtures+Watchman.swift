@@ -43,11 +43,15 @@ enum WatchmanShotFixtures {
         case journalNightUnsure = "journal-night-unsure"
         case settingsAddLimit = "settings-add-limit"
         case settingsProfileEdit = "settings-profile-edit"
+        case journalMerge = "journal-merge"
+        case journalRelevance = "journal-relevance"
+        case journalDrivePark = "journal-drive-park"
 
         /// A zero height means "as tall as the content".
         var size: NSSize {
             switch self {
-            case .journalNight, .journalBusy, .journalNotRunning, .journalNightUnsure: NSSize(width: 1000, height: 0)
+            case .journalNight, .journalBusy, .journalNotRunning, .journalNightUnsure, .journalMerge, .journalRelevance,
+                 .journalDrivePark: NSSize(width: 1000, height: 0)
             case .journalEmpty, .journalLoading, .journalError: NSSize(width: 1000, height: 420)
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
@@ -80,6 +84,9 @@ enum WatchmanShotFixtures {
                                                         daemon: .stopped))
             case .journalNightUnsure:
                 JournalShot(model: JournalFixture.model([JournalFixture.unsureNight] + JournalFixture.older))
+            case .journalMerge: JournalShot(model: JournalFixture.model([JournalFixture.mergeNight]))
+            case .journalRelevance: JournalShot(model: JournalFixture.model([JournalFixture.relevanceNight]))
+            case .journalDrivePark: JournalShot(model: JournalFixture.model([JournalFixture.drivePark]))
             case .journalCorrectSheet: CorrectSheetShot()
             case .homeRow: HomeRowShot()
             case .stripArmed: WatchmanArmingShotFixture.strip(armed: true)
@@ -172,7 +179,7 @@ private enum JournalFixture {
 
     static let parked = item(
         1830, "2026-11-17T05:12:00Z", session: 4, outcome: "parked", question: "Merge feature/store-window → main",
-        parkReason: "merging to main is yours")
+        parkReason: "the PR was closed")
     static let handed = item(
         1834, "2026-11-17T03:47:00Z", session: 5, outcome: "handed", question: "Rotate the deploy token",
         rationale: "issue a new token in the provider's console")
@@ -195,6 +202,23 @@ private enum JournalFixture {
     ]
     static let check = item(
         1831, "2026-11-17T06:20:00Z", kind: "check", question: "Check the tray menu on a second display", cost: 0.1)
+    /// A merge Watchman made itself (autofinish): the PR, its base.
+    static let merged = item(
+        1840, "2026-11-17T04:40:00Z", session: 4, kind: "merge", outcome: "merged",
+        question: "Merge PR #12 feature/store-window", choice: "PR #12 into main",
+        rationale: "Approved at 04:31, every check green, merged at the approved commit.", unsure: false)
+    /// A task Watchman closed as already done; the owner can Undo.
+    static let relevance = item(
+        1841, "2026-11-17T05:05:00Z", target: 31, kind: "relevance", outcome: "answered",
+        question: "Task #31 Rename the window title is done already", choice: "done",
+        rationale: "main already renames the title (1f3a9c2); nothing is left to do.",
+        unsure: true)
+    /// A target stopped at the day's cap of automatic starts.
+    static let driveCap = item(
+        1842, "2026-11-17T06:50:00Z", session: 0, target: 40, kind: "drive", outcome: "parked",
+        question: "Target #40 Store window per workbench",
+        unsure: false,
+        parkReason: "the target keeps restarting — last cause: the session ended without a finish")
     static let deciding = item(
         1835, "2026-11-17T02:58:00Z", state: "deciding", outcome: "", question: "Store window per workbench?")
 
@@ -229,6 +253,9 @@ private enum JournalFixture {
     static let unsureNight = night(
         "2026-11-16T12:00:00Z", waiting: [parked], checks: [check],
         decided: [unsure1, unsure2] + sure.map { var item = $0; item.unsure = true; return item })
+    static let mergeNight = night("2026-11-16T12:00:00Z", decided: [merged])
+    static let relevanceNight = night("2026-11-16T12:00:00Z", decided: [{ var item = relevance; item.undoable = true; return item }()])
+    static let drivePark = night("2026-11-16T12:00:00Z", waiting: [driveCap], decided: [])
     /// Tonight, still running.
     static let liveNight = night("2026-11-16T12:00:00Z", waiting: [parked], decided: [unsure1] + sure,
                                  pending: [deciding])

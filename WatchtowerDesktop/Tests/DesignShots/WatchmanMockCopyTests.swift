@@ -12,7 +12,7 @@ final class WatchmanMockCopyTests: XCTestCase {
 
     func testJournalCopy() {
         XCTAssertEqual(Copy.journalTitle, "Watchman")
-        XCTAssertEqual(Copy.parkedReason, "Parked: merging to main is yours")
+        XCTAssertEqual(Copy.parkedReason, "Parked: the PR was closed")
         XCTAssertTrue(Copy.handedReason.hasPrefix("Handed to you: "))
         XCTAssertTrue(Copy.unsure1Rationale.contains("#1201, #1288"))
         XCTAssertEqual(Copy.unsure1Meta, "confidence low · design · strong 84 %")

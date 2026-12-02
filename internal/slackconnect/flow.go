@@ -80,6 +80,10 @@ type Result struct {
 	// SignedInTeam is, for team_mismatch, the workspace the person signed
 	// in to (its name, else its id); "" otherwise. No token comes with it.
 	SignedInTeam string
+	// Opened is when the flow's sign-in opened (Begin for a flow without a
+	// confirm, Confirm for a link): the account write holds a purge that
+	// started since against the connect (PURGE-02, #2521).
+	Opened time.Time
 }
 
 // Registry holds the one connect flow in progress. A flow lives in memory
@@ -237,7 +241,7 @@ func (r *Registry) Callback(state, code, slackErr string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	res := Result{Flow: f.id, Target: f.target}
+	res := Result{Flow: f.id, Target: f.target, Opened: f.waitingSince}
 	if slackErr != "" || code == "" {
 		r.finish(f)
 		o, detail := slackErrorOutcome(slackErr)

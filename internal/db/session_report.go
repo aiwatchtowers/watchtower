@@ -206,20 +206,25 @@ func (db *DB) FinishTerminalSession(sessionID int64, summary string, at time.Tim
 // closed. A finish that fails leaves every hold as it was.
 func (db *DB) FinishTerminalSessionSettling(sessionID int64, summary string, at time.Time, handoverAskID int64) (released bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE terminal_sessions SET finished_at = ?, finish_summary = ? WHERE id = ?`,
-			at.UTC().Format(agentStateAtLayout), summary, sessionID)
-		if err != nil {
-			return fmt.Errorf("finishing terminal session %d: %w", sessionID, err)
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return fmt.Errorf("finishing terminal session %d: %w", sessionID, err)
-		} else if n == 0 {
-			return ErrTerminalSessionNotFound
-		}
-		released, err = db.SettleWatchmanHandoversTx(tx, sessionID, handoverAskID, at)
+		released, err = db.finishTerminalSessionTx(tx, sessionID, summary, at, handoverAskID)
 		return err
 	})
 	return released, err
+}
+
+// finishTerminalSessionTx is FinishTerminalSessionSettling inside tx.
+func (db *DB) finishTerminalSessionTx(tx *sql.Tx, sessionID int64, summary string, at time.Time, handoverAskID int64) (released bool, err error) {
+	res, err := tx.Exec(`UPDATE terminal_sessions SET finished_at = ?, finish_summary = ? WHERE id = ?`,
+		at.UTC().Format(agentStateAtLayout), summary, sessionID)
+	if err != nil {
+		return false, fmt.Errorf("finishing terminal session %d: %w", sessionID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, fmt.Errorf("finishing terminal session %d: %w", sessionID, err)
+	} else if n == 0 {
+		return false, ErrTerminalSessionNotFound
+	}
+	return db.SettleWatchmanHandoversTx(tx, sessionID, handoverAskID, at)
 }
 
 // UpsertPRState stores s, replacing the cached row of the same workbench,

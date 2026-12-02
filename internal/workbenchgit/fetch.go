@@ -3,6 +3,7 @@ package workbenchgit
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -54,6 +55,23 @@ func isUnattended(ctx context.Context) bool {
 // automatic one): ssh then signs in without the ssh agent or the Keychain,
 // so an agent that approves each use never shows its prompt.
 func Fetch(ctx context.Context, o Options, unattended bool) FetchResult {
+	return fetch(ctx, o, unattended)
+}
+
+// FetchBranch is Fetch of one branch by its exact refspec
+// (+refs/heads/<branch>:refs/remotes/origin/<branch>), so origin/<branch>
+// is updated even in a clone whose configured fetch refspec leaves it out
+// (a single-branch clone); every protection of Fetch holds. A branch name
+// git could read as an option or a refspec pair is refused (Error set,
+// nothing run).
+func FetchBranch(ctx context.Context, o Options, branch string, unattended bool) FetchResult {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, ": \t\n*?[\\^~") {
+		return FetchResult{Remote: Remote, Error: "not a branch name: " + branch}
+	}
+	return fetch(ctx, o, unattended, "+refs/heads/"+branch+":refs/remotes/"+Remote+"/"+branch)
+}
+
+func fetch(ctx context.Context, o Options, unattended bool, refspecs ...string) FetchResult {
 	res := FetchResult{Remote: Remote}
 	r, _, available, note, err := probe(ctx, o)
 	res.GitAvailable, res.Note = available, note
@@ -80,8 +98,9 @@ func Fetch(ctx context.Context, o Options, unattended bool) FetchResult {
 	// the folder's remote.origin.uploadpack would win over a -c. (A path
 	// remote, whose upload-pack would run here, is refused outright:
 	// gitbin's GIT_ALLOW_PROTOCOL has no file.)
-	if _, err := r.git(fetchCtx, "fetch", "--prune", "--quiet", "--no-recurse-submodules", "--no-auto-maintenance",
-		"--upload-pack=git-upload-pack", Remote); err != nil {
+	args := append([]string{"fetch", "--prune", "--quiet", "--no-recurse-submodules", "--no-auto-maintenance",
+		"--upload-pack=git-upload-pack", Remote}, refspecs...)
+	if _, err := r.git(fetchCtx, args...); err != nil {
 		res.TimedOut = errors.Is(err, context.DeadlineExceeded)
 		res.Error = gitError(err)
 		return res

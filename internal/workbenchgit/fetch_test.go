@@ -307,3 +307,21 @@ func (c *expiringCtx) Err() error {
 		return nil
 	}
 }
+
+// FetchBranch updates origin/<branch> by its exact refspec, even when the
+// configured fetch refspec leaves the branch out (a single-branch clone),
+// and refuses a name git could read as an option.
+func TestFetchBranch_ExactRefInSingleBranchClone(t *testing.T) {
+	dir := newRepo(t)
+	elsewhere(t, withOrigin(t, dir))
+	gitIn(t, dir, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	res := FetchBranch(context.Background(), Options{Folder: dir}, "topic", true)
+	require.True(t, res.Fetched, "%+v", res)
+	gitIn(t, dir, "rev-parse", "--verify", "refs/remotes/origin/topic")
+
+	for _, bad := range []string{"", "--upload-pack=x", "a:b", "a b"} {
+		res := FetchBranch(context.Background(), Options{Folder: dir}, bad, true)
+		assert.False(t, res.Fetched, bad)
+		assert.NotEmpty(t, res.Error, bad)
+	}
+}

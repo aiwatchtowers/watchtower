@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -112,7 +113,24 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 	} else {
 		argv := gitbin.OwnerArgs(args...)
 		if !ownerWrite(args) {
-			read, readErr := gitbin.ReadArgsIn(ctx, name, dir, args...)
+			guard := gitbin.ReadArgsIn
+			if gitDir, workTree, sub, ok := pinnedArgs(args); ok && isSpareWork(ctx) && spareContentWrite(sub) {
+				// A pinned spare write (Populate): the filter listing and git
+				// itself name the spare's own admin dir and work tree.
+				guard = func(ctx context.Context, bin, dir string, _ ...string) ([]string, error) {
+					argv, err := gitbin.BackgroundWriteArgsIn(ctx, bin, dir, gitDir, sub...)
+					if err != nil {
+						return nil, err
+					}
+					head := slices.Clone(argv[:len(argv)-len(sub)])
+					return append(append(head, "--work-tree="+workTree), sub...), nil
+				}
+			} else if isSpareWork(ctx) && spareContentWrite(args) {
+				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
+					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
+				}
+			}
+			read, readErr := guard(ctx, name, dir, args...)
 			if readErr != nil {
 				return nil, -1, &runError{args: args, err: readErr}
 			}
@@ -131,6 +149,48 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 	default:
 		return nil, -1, err
 	}
+}
+
+// spareWorkKey marks a context of the spare's prep, claim or repair (#2544):
+// writes nobody watches, whose checkouts run no filter driver of the
+// repository's (gitbin.BackgroundWriteArgsIn).
+type spareWorkKey struct{}
+
+func withSpareWork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, spareWorkKey{}, true)
+}
+
+func isSpareWork(ctx context.Context) bool {
+	v, _ := ctx.Value(spareWorkKey{}).(bool)
+	return v
+}
+
+// spareContentWrite: args write or check a work tree's files —
+// `checkout`, `read-tree` (a spare's populate), `worktree add`, `worktree
+// remove`.
+func spareContentWrite(args []string) bool {
+	switch {
+	case len(args) > 0 && (args[0] == "checkout" || args[0] == "read-tree"):
+		return true
+	case len(args) > 1 && args[0] == "worktree":
+		return args[1] == "add" || args[1] == "remove"
+	}
+	return false
+}
+
+// pinnedArgs splits a call that names its repository up front —
+// "--git-dir=<dir>", "--work-tree=<dir>", then the subcommand — into its
+// parts; ok only when both are there, in that order, with values.
+func pinnedArgs(args []string) (gitDir, workTree string, sub []string, ok bool) {
+	if len(args) < 3 {
+		return "", "", nil, false
+	}
+	gitDir, okDir := strings.CutPrefix(args[0], "--git-dir=")
+	workTree, okTree := strings.CutPrefix(args[1], "--work-tree=")
+	if !okDir || !okTree || gitDir == "" || workTree == "" {
+		return "", "", nil, false
+	}
+	return gitDir, workTree, args[2:], true
 }
 
 // ownerWrite: the call is part of a branch switch or create the owner

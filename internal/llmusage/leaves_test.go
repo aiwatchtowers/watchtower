@@ -41,6 +41,7 @@ var knownNonLLMExec = map[string]string{
 	"cmd.runSubSessionStart":             "starts this binary's `workbench session start --parent` for a sub-session; the child agent's model calls record in its own process",
 	"cmd.LaunchWatchmanBacktest":         "starts this binary's detached `watchman backtest`, whose own model calls record in that process",
 	"cmd.LaunchSpecReview":               "starts this binary's `workbench spec-review run`, whose reviewer call records in that process",
+	"cmd.workbenchSpareSpawn":            "starts this binary's detached `workbench worktree spare` (git and the workbench install; no model call)",
 	"cmd.execCommandRunner":              "claude mcp add/remove/get for the workbench install (MCP config, no model call)",
 	"cmd.execCommandOutput":              "gh api for Watchman's branch-protection check (no model call)",
 	"cmd.gitCurrentBranch":               "git rev-parse --abbrev-ref HEAD for the watchman-guard hook (no model call)",

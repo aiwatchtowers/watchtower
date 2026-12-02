@@ -1,4 +1,5 @@
 import SwiftUI
+import DesignKit
 import ViewInspector
 import XCTest
 @testable import WatchtowerDesktop
@@ -413,29 +414,222 @@ final class ConnectionsTabTests: XCTestCase {
 
     // MARK: - Jira detail
 
-    /// The Boards tab's sections live in the Jira detail once a site is
-    /// connected (#899); with no site there is nothing to choose.
-    func testJiraDetailHoldsTheBoardsOnceASiteIsConnected() async throws {
+    /// Once a site is connected Jira has four pages (spec §1): Accounts
+    /// holds the sites, Boards the board switches, People the user mapping,
+    /// Sync the sync info and Jira Features; the split shows the picker.
+    func testJiraPagesOnceASiteIsConnected() async throws {
+        XCTAssertEqual(ConnectionPage.pages(for: .jira, hasJiraSite: true), [.accounts, .boards, .people, .sync])
+        XCTAssertEqual(ConnectionPage.allCases.map(\.title),
+                       ["Accounts", "Boards", "People", "Sync", "Workspaces", "Reaction commands"])
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
-        let appState = AppState.isolated()
+        let appState = isolatedWithConfig()
         appState.initJiraAccounts(dbPool: pool)
-        await appState.jiraAccountsViewModel?.refreshAsync()
-        let empty = JiraConnectionDetail().environment(appState)
-        XCTAssertThrowsError(try empty.inspect().find(JiraBoardsSettingsView.self))
-
         try await pool.write { db in
             try db.execute(sql: "INSERT INTO jira_accounts (id, site_url, status) VALUES (1, 'https://acme.atlassian.net', 'ok')")
         }
         await appState.jiraAccountsViewModel?.refreshAsync()
-        let connected = JiraConnectionDetail().environment(appState)
-        XCTAssertNoThrow(try connected.inspect().find(JiraBoardsSettingsView.self))
-        XCTAssertNoThrow(try connected.inspect().find(JiraFeaturesSettingsView.self))
-        XCTAssertNoThrow(try connected.inspect().find(JiraUserMappingSettingsView.self))
-        XCTAssertNoThrow(try connected.inspect().find(JiraSyncInfoView.self))
+        XCTAssertEqual(appState.availablePages(.jira), [.accounts, .boards, .people, .sync])
+        XCTAssertEqual(appState.connectionPage(.jira), .accounts, "the first page by default")
+        let split = ConnectionsDetailSplit(service: .jira).environment(appState)
+        XCTAssertNoThrow(try split.inspect().find(KitSegmentedPicker<ConnectionPage>.self))
+
+        func shows(_ page: ConnectionPage) throws -> InspectableView<ViewType.View<JiraPageSlot>> {
+            appState.selectConnectionPage(page, of: .jira)
+            return try Self.visibleJiraPage(JiraConnectionDetail().environment(appState))
+        }
+        let accounts = try shows(.accounts)
+        XCTAssertThrowsError(try accounts.find(JiraBoardsSettingsView.self))
+        XCTAssertNoThrow(try accounts.find(ConfluenceSpacesSection.self))
+        let boards = try shows(.boards)
+        XCTAssertNoThrow(try boards.find(JiraBoardsSettingsView.self))
+        XCTAssertThrowsError(try boards.find(JiraUserMappingSettingsView.self))
+        XCTAssertThrowsError(try boards.find(ConfluenceSpacesSection.self))
+        let people = try shows(.people)
+        XCTAssertNoThrow(try people.find(JiraUserMappingSettingsView.self))
+        XCTAssertThrowsError(try people.find(JiraSyncInfoView.self))
+        let sync = try shows(.sync)
+        XCTAssertNoThrow(try sync.find(JiraSyncInfoView.self))
+        XCTAssertNoThrow(try sync.find(JiraFeaturesSettingsView.self))
+        XCTAssertThrowsError(try sync.find(JiraBoardsSettingsView.self))
+    }
+
+    /// Switching pages keeps every page alive under the one shown, so a
+    /// running Sync, Fetch or Resolve keeps its state and error (codex 2).
+    func testHiddenPagesStayAlive() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let appState = isolatedWithConfig()
+        appState.initJiraAccounts(dbPool: pool)
+        try await pool.write { db in
+            try db.execute(sql: "INSERT INTO jira_accounts (id, site_url, status) VALUES (1, 'https://acme.atlassian.net', 'ok')")
+        }
+        await appState.jiraAccountsViewModel?.refreshAsync()
+        appState.selectConnectionPage(.boards, of: .jira)
+        appState.selectConnectionPage(.people, of: .jira)
+        let detail = JiraConnectionDetail().environment(appState)
+        let slots = try detail.inspect().findAll(JiraPageSlot.self)
+        XCTAssertEqual(try slots.map { try $0.actualView().page }, [.accounts, .boards, .people, .sync])
+        XCTAssertEqual(try slots.map { try $0.actualView().visible }, [false, false, true, false])
+        let boards = try XCTUnwrap(slots.first { try $0.actualView().page == .boards })
+        XCTAssertNoThrow(try boards.find(JiraBoardsSettingsView.self), "Boards is still there, hidden")
+        XCTAssertNoThrow(try Self.visibleJiraPage(detail).find(JiraUserMappingSettingsView.self))
+    }
+
+    /// Kept-alive pages fire no `onAppear` when shown again, so the page's
+    /// `pageVisible` is the trigger: Boards turns visible when a board
+    /// profile closes or its page is picked (re-read and re-pin), and Jira
+    /// Features when Sync is picked (reload the count).
+    func testShownPageTurnsVisible() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let appState = isolatedWithConfig()
+        appState.initJiraAccounts(dbPool: pool)
+        try await pool.write { db in
+            try db.execute(sql: "INSERT INTO jira_accounts (id, site_url, status) VALUES (1, 'https://acme.atlassian.net', 'ok')")
+        }
+        await appState.jiraAccountsViewModel?.refreshAsync()
+        func flags() throws -> (boards: Bool, features: Bool) {
+            let detail = try JiraConnectionDetail().environment(appState).inspect()
+            return (try detail.find(JiraBoardsSettingsView.self).actualView().pageVisible,
+                    try detail.find(JiraFeaturesSettingsView.self).actualView().pageVisible)
+        }
+
+        appState.selectConnectionPage(.boards, of: .jira)
+        appState.jiraDrillIn = .board(PersonalConnectDriverTests.board(1, 7, selected: true))
+        XCTAssertEqual(try flags().boards, false, "under a board profile Boards is hidden")
+        appState.jiraDrillIn = nil
+        XCTAssertEqual(try flags().boards, true, "closing the profile shows Boards again")
+        appState.selectConnectionPage(.sync, of: .jira)
+        XCTAssertEqual(try flags().boards, false)
+        XCTAssertEqual(try flags().features, true, "picking Sync shows Jira Features")
+        appState.selectConnectionPage(.boards, of: .jira)
+        XCTAssertEqual(try flags().boards, true)
+        XCTAssertEqual(try flags().features, false)
+    }
+
+    /// The one Jira page shown.
+    static func visibleJiraPage(_ detail: some View) throws -> InspectableView<ViewType.View<JiraPageSlot>> {
+        try detail.inspect().find(JiraPageSlot.self) { try $0.actualView().visible }
+    }
+
+    /// Before a site is connected only Accounts exists: no picker, and a
+    /// page stored by a deep link shows Accounts until a site connects.
+    func testJiraWithoutSiteHasNoPicker() async throws {
+        XCTAssertEqual(ConnectionPage.pages(for: .jira, hasJiraSite: false), [.accounts])
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let appState = isolatedWithConfig()
+        appState.initJiraAccounts(dbPool: pool)
+        await appState.jiraAccountsViewModel?.refreshAsync()
+        appState.openConnections(.jira, page: .boards)
+        XCTAssertEqual(appState.availablePages(.jira), [.accounts])
+        XCTAssertEqual(appState.connectionPage(.jira), .accounts)
+        let split = ConnectionsDetailSplit(service: .jira).environment(appState)
+        XCTAssertThrowsError(try split.inspect().find(KitSegmentedPicker<ConnectionPage>.self))
+        XCTAssertThrowsError(try split.inspect().find(JiraBoardsSettingsView.self))
+    }
+
+    /// Slack: Workspaces (mode, setup, connect, accounts, the legacy block)
+    /// and Reaction commands, under one picker.
+    func testSlackPages() throws {
+        XCTAssertEqual(ConnectionPage.pages(for: .slack, hasJiraSite: false), [.workspaces, .reactionCommands])
+        let appState = isolatedWithConfig()
+        XCTAssertEqual(appState.connectionPage(.slack), .workspaces)
+        let split = ConnectionsDetailSplit(service: .slack).environment(appState)
+        XCTAssertNoThrow(try split.inspect().find(KitSegmentedPicker<ConnectionPage>.self))
+        let reactionLine = "Reaction commands live in Automations → Built in → Reactions"
+        let workspaces = try split.inspect()
+        XCTAssertNoThrow(try workspaces.find(text: "Workspace"))
+        XCTAssertThrowsError(try workspaces.find(text: reactionLine))
+
+        appState.selectConnectionPage(.reactionCommands, of: .slack)
+        let reactions = try ConnectionsDetailSplit(service: .slack).environment(appState).inspect()
+        XCTAssertNoThrow(try reactions.find(text: reactionLine))
+        XCTAssertThrowsError(try reactions.find(text: "Workspace"))
+    }
+
+    /// Every other service keeps its one page and no picker.
+    func testOtherServicesHaveNoPicker() throws {
+        let appState = isolatedWithConfig()
+        for service in ConnectionService.allCases where service != .jira && service != .slack {
+            XCTAssertEqual(ConnectionPage.pages(for: service, hasJiraSite: true), [], "\(service)")
+            XCTAssertNil(appState.connectionPage(service), "\(service)")
+        }
+        let google = ConnectionsDetailSplit(service: .google).environment(appState)
+        XCTAssertThrowsError(try google.inspect().find(KitSegmentedPicker<ConnectionPage>.self))
+    }
+
+    /// Home's Jira card, Choose Jira boards, a day plan's Jira item and an
+    /// agent action's board link (`openJiraBoards`) open Jira on Boards.
+    func testBoardsLinksOpenBoardsPage() {
+        func landsOnBoards(_ what: String, _ open: (AppState) -> Void) {
+            let appState = AppState.isolated()
+            appState.selectedDestination = .home
+            appState.selectConnectionPage(.people, of: .jira)
+            open(appState)
+            XCTAssertEqual(appState.selectedDestination, .connections, what)
+            XCTAssertEqual(appState.selectedConnection, .jira, what)
+            XCTAssertEqual(appState.connectionPages[.jira], .boards, what)
+        }
+        landsOnBoards("Home's Jira card") { $0.openHomeLink(.feature(.jira)) }
+        landsOnBoards("Choose Jira boards") { $0.openHomeLink(.connect(.jiraBoards)) }
+        landsOnBoards("the action strip's board link") { $0.openAgentActionDestination(.boards) { _ in } }
+        landsOnBoards("a day plan's Jira item") {
+            $0.openDayPlanItemSource(DayPlanItem(row: ["id": 1, "day_plan_id": 1, "kind": "backlog", "source_type": "jira",
+                                                       "source_id": "PROJ-1", "title": "Ship it"]))
+        }
+    }
+
+    /// Picking a page is per service and survives switching services.
+    func testPageSurvivesSwitchingServices() throws {
+        let appState = isolatedWithConfig()
+        appState.openConnections(.slack)
+        let split = ConnectionsDetailSplit(service: .slack).environment(appState)
+        let picker = try split.inspect().find(KitSegmentedPicker<ConnectionPage>.self)
+        let segment = try picker.find(ViewType.Toggle.self) { try $0.labelView().find(text: "Reaction commands") != nil }
+        try segment.tap()
+        XCTAssertEqual(appState.connectionPage(.slack), .reactionCommands)
+        appState.openConnections(.google)
+        appState.selectedConnection = .slack
+        XCTAssertEqual(appState.connectionPage(.slack), .reactionCommands)
+        appState.openConnections(.slack)
+        XCTAssertEqual(appState.connectionPage(.slack), .reactionCommands, "no page asked: the page stays")
     }
 
     // MARK: - Overview
+
+    /// A banner's Reconnect and the Connect… menu open the service's
+    /// accounts page with any drill-in closed; a card keeps the page it had
+    /// (codex 1).
+    func testOverviewConnectOpensTheAccountsPage() throws {
+        var connected: [ConnectionService] = []
+        var opened: [ConnectionService] = []
+        let summaries = [ConnectionSummary(service: .slack, accounts: [account("acme", ok: false, error: "token expired")],
+                                           blocked: false)]
+        let content = ConnectionsOverviewContent(summaries: summaries, companies: EmptyView(),
+                                                 onConnect: { connected.append($0) }, onOpen: { opened.append($0) })
+        try content.inspect().find(button: "Reconnect").tap()
+        try content.inspect().find(ViewType.Menu.self).find(button: "Slack").tap()
+        try content.inspect().find(ConnectionCard.self).find(ViewType.Button.self).tap()
+        XCTAssertEqual(connected, [.slack, .slack])
+        XCTAssertEqual(opened, [.slack])
+
+        let appState = isolatedWithConfig()
+        let host = try ConnectionsOverview().environment(appState).inspect()
+        let overview = try host.find(ConnectionsOverviewContent<CompaniesZone>.self).actualView()
+        appState.openConnections(.jira, page: .people)
+        appState.jiraDrillIn = .features
+        overview.onConnect?(.jira)
+        XCTAssertEqual(appState.connectionPages[.jira], .accounts)
+        XCTAssertNil(appState.jiraDrillIn)
+        appState.selectConnectionPage(.reactionCommands, of: .slack)
+        overview.onConnect?(.slack)
+        XCTAssertEqual(appState.selectedConnection, .slack)
+        XCTAssertEqual(appState.connectionPages[.slack], .workspaces)
+        overview.onOpen(.jira)
+        XCTAssertEqual(appState.connectionPages[.jira], .accounts, "a card keeps the page")
+    }
 
     func testOverviewShowsABannerOnlyForServicesThatNeedTheOwner() throws {
         var opened: [ConnectionService] = []

@@ -28,10 +28,10 @@ func readChatOutcome(t *testing.T, d *DB, messageID int64) (chatOutcomeRow, bool
 	return r, true
 }
 
-// TestMigration00214_InstructionChatOutcomes: the table exists with its
+// TestMigration00217_InstructionChatOutcomes: the table exists with its
 // CHECK on outcome and no foreign key (the chat rows it names may be
 // deleted); Down drops it.
-func TestMigration00214_InstructionChatOutcomes(t *testing.T) {
+func TestMigration00217_InstructionChatOutcomes(t *testing.T) {
 	d := openTestDB(t)
 	_, err := d.Exec(`INSERT INTO instruction_chat_outcomes (message_id, conversation_id, outcome, line_id, added_at)
 		VALUES (99, 98, 'added', 5, '2026-11-30T10:00:00Z')`)

@@ -517,6 +517,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench worktree create":        true,
 	"workbench worktree ensure":        true,
 	"workbench worktree forget":        true,
+	"workbench worktree spare":         true,
 	"workspace init":                   true,
 
 	// Discuss thread writes: each prints an id or a key only.

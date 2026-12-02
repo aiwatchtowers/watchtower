@@ -252,6 +252,7 @@ Workbench
 - Agent coach (features/agent-coach.md)
 - Tuning session (features/tuning-session.md)
 - Watchman (features/watchman.md)
+- Watchman finishes the target (features/watchman-finish.md)
 
 Automations & AI
 - Chats (features/ai-chat.md)

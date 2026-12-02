@@ -95,6 +95,9 @@ struct FolderResult: Decodable, Equatable {
     /// `other_bench`: the workbench the folder is on.
     let otherBench: OtherBench?
     let install: Step?
+    /// What a remove of the home folder left of its spare worktree, as plain
+    /// sentences (empty when nothing stayed; an older CLI sends none).
+    let notes: [String]
 
     /// The refusal's code when this build knows it.
     var code: WorkbenchRefusalCode? { WorkbenchRefusalCode(rawValue: errorCode) }
@@ -103,7 +106,7 @@ struct FolderResult: Decodable, Equatable {
     var reason: String { WorkbenchRefusalCode.sentence(error, code: errorCode) }
 
     enum CodingKeys: String, CodingKey {
-        case ok, error, folder, install
+        case ok, error, folder, install, notes
         case errorCode = "error_code"
         case otherBench = "other_bench"
     }
@@ -116,6 +119,7 @@ struct FolderResult: Decodable, Equatable {
         folder = try c.decodeIfPresent(FolderInfo.self, forKey: .folder)
         otherBench = try c.decodeIfPresent(OtherBench.self, forKey: .otherBench)
         install = try c.decodeIfPresent(Step.self, forKey: .install)
+        notes = try c.decodeIfPresent([String].self, forKey: .notes) ?? []
     }
 }
 

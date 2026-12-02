@@ -74,7 +74,7 @@ struct ScreenTowerWrites {
         .targetsSetStatus: "change the status", .targetsSetColumn: "move it", .targetsSnooze: "snooze it",
         .targetsWorkOn: "start it", .catchupAcknowledge: "mark it caught up", .digestsRead: "mark it read",
         .digestsStreamRead: "mark it read", .digestsDecisionRead: "mark it read",
-        .digestsDecisionsReadAll: "mark them read"
+        .digestsDecisionsReadAll: "mark them read", .watchmanUndoRelevance: "undo it"
     ]
 
     /// Go's `ErrRowNotFound` and the other refusals, worded as `screenFault`.
@@ -250,6 +250,8 @@ struct ScreenTowerWrites {
             else { return ["moved": false, "rolled_up": [Int64]()] }
             let rolled = try rolledUp(db, p.id()) { try setTargetStatus(db, p.id(), "in_progress", column: nil) }
             return ["moved": true, "rolled_up": rolled]
+        case .watchmanUndoRelevance:
+            return try undoRelevance(db, p.id())
         // Catch-Up and Digests.
         case .catchupAcknowledge:
             try acknowledge(db, p.id())
@@ -664,6 +666,24 @@ struct ScreenTowerWrites {
         try write()
         let after = try WorkbenchQueries.ancestorStatuses(db, of: id)
         return after.filter { before[$0.key] != $0.value }.map(\.key).sorted()
+    }
+
+    /// `UndoWatchmanRelevanceTx`: while Watchman's close still stands
+    /// (`WatchmanFeedbackQueries.undoEligibleSQL`), the leaf back to the
+    /// status before the close as the owner, kept open, the item marked.
+    private func undoRelevance(_ db: Database, _ item: Int64) throws -> [String: Any] {
+        guard let leaf = try Int64.fetchOne(db, sql: """
+            SELECT i.ref_id FROM watchman_items i WHERE i.id = ? AND \(WatchmanFeedbackQueries.undoEligibleSQL("i"))
+            """, arguments: [item]) else { return ["applied": false, "rolled_up": [Int64]()] }
+        let previous = try String.fetchOne(db, sql: """
+            SELECT h.from_status FROM target_status_history h
+            JOIN watchman_relevance r ON r.closed_history_id = h.id WHERE r.target_id = ?
+            """, arguments: [leaf]) ?? ""
+        let rolled = try rolledUp(db, leaf) { try setTargetStatus(db, leaf, previous.isEmpty ? "todo" : previous, column: nil) }
+        try db.execute(sql: "UPDATE watchman_relevance SET owner_kept = 1 WHERE target_id = ?", arguments: [leaf])
+        try db.execute(sql: "UPDATE watchman_items SET owner_done_at = ? WHERE id = ?",
+                       arguments: [Self.iso.string(from: now), item])
+        return ["applied": true, "rolled_up": rolled]
     }
 
     // MARK: - catch-up and digests

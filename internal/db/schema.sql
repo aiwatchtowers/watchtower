@@ -986,7 +986,8 @@ CREATE TABLE IF NOT EXISTS jira_issues (
     labels TEXT NOT NULL DEFAULT '[]', components TEXT NOT NULL DEFAULT '[]',
     fix_versions TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT '',
-    raw_json TEXT NOT NULL DEFAULT '', custom_fields_json TEXT NOT NULL DEFAULT '',
+    raw_json TEXT NOT NULL DEFAULT '',
+    custom_fields_json TEXT NOT NULL DEFAULT '', -- custom field name → readable value; "_people" holds picker account ids
     synced_at TEXT NOT NULL, is_deleted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, key)
 );
@@ -1071,6 +1072,10 @@ CREATE TABLE IF NOT EXISTS jira_sync_state (
     project_key TEXT NOT NULL, last_synced_at TEXT NOT NULL DEFAULT '',
     issues_synced INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
     last_error_at TEXT NOT NULL DEFAULT '',
+    -- One-time field refetch (00214): cursor = last Jira issue id rewritten;
+    -- pending = 1 until a page comes back empty.
+    fields_refetch_after_id INTEGER NOT NULL DEFAULT 0,
+    fields_refetch_pending INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, project_key)
 );
 
@@ -3651,7 +3656,7 @@ CREATE TABLE IF NOT EXISTS instruction_chat_lines (
 CREATE INDEX IF NOT EXISTS idx_instruction_chat_lines_message ON instruction_chat_lines(message_id);
 
 -- The outcome of each `remember:` owner message a composed Tune turn ran
--- (00214, `ai query --persist --compose inbox_tuning`), by owner message id;
+-- (00217, `ai query --persist --compose inbox_tuning`), by owner message id;
 -- written only by that turn's process. outcome: added (line_id = its
 -- instruction_chat_lines row) | already_present | too_long | empty |
 -- not_owner_text | failed. No foreign key: chat rows may be deleted.
@@ -4111,11 +4116,11 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     session_id    INTEGER,
     target_id     INTEGER,
-    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall')),  -- 'stall': a handed agent that stopped and did not go on after 3 pings (00212)
-    ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard')),  -- 'guard': a guard hook denial, ref_id its own number (00205)
+    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),  -- 'stall': a handed agent that stopped and did not go on after 3 pings (00212); 'merge': merge an approved PR, 'relevance': close a leaf main already did, 'drive': start the next open leaf (00214)
+    ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard','target','start')),  -- 'guard': a guard hook denial, ref_id its own number (00205); 'target' / 'start': autofinish items (00215)
     ref_id        INTEGER NOT NULL,
-    state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','done')),
-    outcome       TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded')),
+    state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','waiting_fix','done')),  -- 'waiting_fix': a merge item waits for the agent's fix (00215)
+    outcome       TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded','merged','deferred_to_end','overridden')),
     attempts      INTEGER NOT NULL DEFAULT 0,
     lease_until   TEXT,
     not_before    TEXT,
@@ -4141,6 +4146,12 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
+    approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
+    fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix
+    fix_head      TEXT NOT NULL DEFAULT '',  -- merge: the PR head when the fix was requested
+    fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
+    fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
+    workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
@@ -4158,8 +4169,37 @@ CREATE TABLE IF NOT EXISTS watchman_stalls (
     head         TEXT NOT NULL DEFAULT '',     -- the worktree's HEAD at the last ping
     asks_seen    INTEGER NOT NULL DEFAULT 0,   -- the session's ask count at the last ping
     parked_at    TEXT,                         -- the stall was journalled (kind 'stall')
-    last_delivery TEXT NOT NULL DEFAULT ''     -- the last counted ping: 'submitted' or 'typed'
+    last_delivery TEXT NOT NULL DEFAULT '',    -- the last counted ping: 'submitted' or 'typed'
+    restarted_from INTEGER NOT NULL DEFAULT 0  -- the session a stall restart replaced (00216)
 );
+
+-- Watchman autofinish (00215): the last relevance verdict per leaf; owner_kept
+-- = 1 (the owner reopened it) means Watchman never closes the leaf again.
+CREATE TABLE IF NOT EXISTS watchman_relevance (
+    target_id     INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    main_head     TEXT NOT NULL,
+    verdict       TEXT NOT NULL CHECK (verdict IN ('current','done_already','obsolete')),
+    reason        TEXT NOT NULL DEFAULT '',
+    commits       TEXT NOT NULL DEFAULT '',
+    closed_status TEXT NOT NULL DEFAULT '',
+    closed_history_id INTEGER NOT NULL DEFAULT 0,  -- the target_status_history row Watchman's close wrote; Undo only reverses that row
+    owner_kept    INTEGER NOT NULL DEFAULT 0,
+    checked_at    TEXT NOT NULL
+);
+
+-- Watchman autofinish (00215): the automatic starts per target, counted per day.
+CREATE TABLE IF NOT EXISTS watchman_starts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_id  INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+    cause      TEXT NOT NULL CHECK (cause IN ('drive','fix','restart')),
+    item_id    INTEGER NOT NULL DEFAULT 0,
+    session_id INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    ok         INTEGER NOT NULL DEFAULT 0,
+    replaces_session_id INTEGER NOT NULL DEFAULT 0, -- a restart: the stalled session it replaces
+    failed     INTEGER NOT NULL DEFAULT 0 -- the start's launch failed (set when StartSession returned an error)
+);
+CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_id, started_at);
 
 CREATE TABLE IF NOT EXISTS watchman_gaps (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

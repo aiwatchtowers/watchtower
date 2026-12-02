@@ -369,6 +369,22 @@ final class CleanupScreenModelTests: XCTestCase {
         XCTAssertEqual(row("branch:old", in: m)?.ownerText, "—")
     }
 
+    func testSpareWorktreeRowSaysWhatItIs() {
+        // A ready spare is locked and has no owner: the sweep lists it kept.
+        let spare = worktree("spare-3", branch: "wt/spare-3", merged: false, origin: .spare, keep: .locked)
+        let m = model([spare])
+        let spareRow = row(spare.key, in: m)
+        XCTAssertEqual(spareRow?.ownerText, "Spare worktree for new sessions")
+        XCTAssertEqual(spareRow?.hasOwner, true)
+        XCTAssertEqual(spareRow?.canChoose, false)
+        XCTAssertEqual(m.selectAll(filters: CleanupFilters(), into: []), [])
+        var filters = CleanupFilters()
+        filters.owner = .spare
+        XCTAssertEqual(all(m, filters: filters).map(\.id), [spare.key])
+        filters.owner = .manual
+        XCTAssertTrue(all(m, filters: filters).isEmpty)
+    }
+
     func testTotalsAndConfirmation() {
         let a = worktree("a", branch: "wt/a", gb: 12)
         let b = worktree("b", branch: "wt/b", gb: 9.8)

@@ -1,7 +1,9 @@
 package db
 
 import (
+	"errors"
 	"testing"
+	"time"
 )
 
 type accessRow struct {
@@ -191,5 +193,216 @@ func TestAuthState_RevokedAfterAccessRestamps(t *testing.T) {
 				t.Fatalf("revoked after access must restamp revoked_at past access_ok_at, got %+v", got)
 			}
 		})
+	}
+}
+
+// scheduleRevokedPurge gives source's account 1 (revoked) a scheduled
+// revoked purge and returns its ledger id.
+func scheduleRevokedPurge(t *testing.T, d *DB, source string) int64 {
+	t.Helper()
+	if _, err := d.ScheduleAccountPurge(source, 1, "revoked", "2026-10-24T12:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListAccountPurges(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Source == source && r.AccountID == 1 {
+			return r.ID
+		}
+	}
+	t.Fatalf("no %s purge row", source)
+	return 0
+}
+
+// A login's ok lands only while the account has no running purge (#2521):
+// a running purge refuses it and the row stays as it was; the same id of
+// another source is not blocked.
+func TestSetAccountLoginOK_RunningPurgeRefuses(t *testing.T) {
+	for _, src := range accessSources {
+		t.Run(src.source, func(t *testing.T) {
+			d := OpenTestDB(t)
+			seedAccessAccounts(t, d)
+			for _, s := range accessSources {
+				if err := setAccessAuth(d, s.source, 1, "revoked"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := scheduleRevokedPurge(t, d, src.source)
+			if ok, err := d.StartAccountPurge(id, time.Now(), false); err != nil || !ok {
+				t.Fatalf("start: %v %v", ok, err)
+			}
+			before := readAccess(t, d, src.table, 1)
+
+			err := d.SetAccountLoginOK(src.source, 1, "")
+			if !errors.Is(err, ErrLoginDuringPurge) {
+				t.Fatalf("SetAccountLoginOK = %v, want ErrLoginDuringPurge", err)
+			}
+			if got := readAccess(t, d, src.table, 1); got != before {
+				t.Fatalf("refused write changed the row: %+v -> %+v", before, got)
+			}
+			for _, s := range accessSources {
+				if s.source == src.source {
+					continue
+				}
+				if err := d.SetAccountLoginOK(s.source, 1, ""); err != nil {
+					t.Fatalf("%s account 1 has no purge: %v", s.source, err)
+				}
+				if got := readAccess(t, d, s.table, 1); got.Status != "ok" || got.AccessOKAt == "" || got.RevokedAt != "" {
+					t.Fatalf("%s account 1 = %+v, want ok with access stamped", s.source, got)
+				}
+			}
+		})
+	}
+}
+
+// With only a scheduled purge the login's ok is written — and then the
+// start's own re-check refuses that purge: whichever statement runs first
+// wins (#2521).
+func TestSetAccountLoginOK_ScheduledPurgeWritesAndStartRefuses(t *testing.T) {
+	for _, src := range accessSources {
+		t.Run(src.source, func(t *testing.T) {
+			d := OpenTestDB(t)
+			seedAccessAccounts(t, d)
+			if err := setAccessAuth(d, src.source, 1, "revoked"); err != nil {
+				t.Fatal(err)
+			}
+			id := scheduleRevokedPurge(t, d, src.source)
+
+			if err := d.SetAccountLoginOK(src.source, 1, ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := readAccess(t, d, src.table, 1); got.Status != "ok" || got.AccessOKAt == "" || got.RevokedAt != "" {
+				t.Fatalf("row = %+v, want ok with access stamped", got)
+			}
+			if ok, err := d.StartAccountPurge(id, time.Now(), false); err != nil || ok {
+				t.Fatalf("start after the login = %v %v, want refused", ok, err)
+			}
+		})
+	}
+}
+
+// A purged row is revived by a login's ok like by Set*AccountAuthState;
+// a missing row or an unknown source is an error.
+func TestSetAccountLoginOK_RevivesPurgedAndErrors(t *testing.T) {
+	d := OpenTestDB(t)
+	seedAccessAccounts(t, d)
+	mustExecAll(t, d, `UPDATE slack_accounts SET status = 'purged', enabled = 0 WHERE id = 1`)
+	if err := d.SetAccountLoginOK("slack", 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAccess(t, d, "slack_accounts", 1); got.Status != "ok" || got.Enabled != 1 {
+		t.Fatalf("purged row after login = %+v, want ok and enabled", got)
+	}
+	if err := d.SetAccountLoginOK("slack", 99, ""); err == nil || errors.Is(err, ErrLoginDuringPurge) {
+		t.Fatalf("missing row = %v, want a plain error", err)
+	}
+	if err := d.SetAccountLoginOK("imap", 1, ""); err == nil {
+		t.Fatal("unknown source must be an error")
+	}
+}
+
+// A purge that started at or after the login's check refuses its ok even
+// once it is no longer running (done or failed; a tie refuses), while one
+// that started before the check does not: a Re-login after a purge revives
+// the account (#2521).
+func TestSetAccountLoginOK_PurgeSinceCheckRefuses(t *testing.T) {
+	const checkedAt = "2026-06-01T10:00:00Z"
+	cases := []struct {
+		name, state, startedAt string
+		refused                bool
+	}{
+		{"done after the check", "done", "2026-06-01T10:00:05Z", true},
+		{"done in the check's second", "done", checkedAt, true},
+		{"failed after the check", "failed", "2026-06-01T10:00:05Z", true},
+		{"done before the check", "done", "2026-06-01T09:59:59Z", false},
+		{"failed before the check", "failed", "2026-05-01T00:00:00Z", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := OpenTestDB(t)
+			seedAccessAccounts(t, d)
+			mustExecAll(t, d, `UPDATE jira_accounts SET status = 'purged', enabled = 0 WHERE id = 1`,
+				`INSERT INTO account_purges (source, account_id, reason, state, scheduled_at, due_at, started_at, finished_at)
+				 VALUES ('jira', 1, 'revoked', '`+tc.state+`', '2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z', '`+tc.startedAt+`', '`+tc.startedAt+`')`)
+
+			// The pre-write re-check since the first check agrees with the write.
+			if refused, _, err := d.LoginPurgeCheck("jira", 1, checkedAt); err != nil || refused != tc.refused {
+				t.Fatalf("LoginPurgeCheck since the check = %v %v, want %v", refused, err, tc.refused)
+			}
+			err := d.SetAccountLoginOK("jira", 1, checkedAt)
+			got := readAccess(t, d, "jira_accounts", 1)
+			if tc.refused {
+				if !errors.Is(err, ErrLoginDuringPurge) {
+					t.Fatalf("SetAccountLoginOK = %v, want ErrLoginDuringPurge", err)
+				}
+				if got.Status != "purged" || got.Enabled != 0 || got.AccessOKAt != "" {
+					t.Fatalf("refused write changed the row: %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != "ok" || got.Enabled != 1 || got.AccessOKAt == "" {
+				t.Fatalf("row = %+v, want revived", got)
+			}
+		})
+	}
+}
+
+// LoginPurgeCheck reads the running flag and the database's clock in the
+// format started_at is written with.
+func TestLoginPurgeCheck_ClockAndRunning(t *testing.T) {
+	d := OpenTestDB(t)
+	seedAccessAccounts(t, d)
+	running, at, err := d.LoginPurgeCheck("slack", 1, "")
+	if err != nil || running {
+		t.Fatalf("LoginPurgeCheck = %v %q %v", running, at, err)
+	}
+	if _, err := time.Parse(time.RFC3339, at); err != nil || len(at) != len("2026-01-01T00:00:00Z") {
+		t.Fatalf("checkedAt %q is not RFC 3339 UTC seconds: %v", at, err)
+	}
+	if err := setAccessAuth(d, "slack", 1, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.StartAccountPurge(scheduleRevokedPurge(t, d, "slack"), time.Now(), false); err != nil || !ok {
+		t.Fatalf("start: %v %v", ok, err)
+	}
+	if running, _, err := d.LoginPurgeCheck("slack", 1, ""); err != nil || !running {
+		t.Fatalf("LoginPurgeCheck after the start = %v %v, want running", running, err)
+	}
+}
+
+// A Google login's ok and its connection are one statement: refused, none
+// of it is written; written, all of it (#2521).
+func TestSetGoogleAccountLoginOK_OneStatement(t *testing.T) {
+	d := OpenTestDB(t)
+	mustExecAll(t, d, `INSERT INTO google_accounts (id, email, status, gmail_enabled, calendar_enabled) VALUES (1, '', 'purged', 0, 0)`)
+	id := scheduleRevokedPurge(t, d, "google")
+	mustExecAll(t, d, `UPDATE account_purges SET state = 'running', started_at = '2026-06-01T00:00:00Z' WHERE id = `+itoa(id))
+
+	err := d.SetGoogleAccountLoginOK(1, "", "a@example.com", true, true)
+	if !errors.Is(err, ErrLoginDuringPurge) {
+		t.Fatalf("SetGoogleAccountLoginOK = %v, want ErrLoginDuringPurge", err)
+	}
+	a, err := d.GetGoogleAccount(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != "purged" || a.Email != "" || a.GmailEnabled || a.CalendarEnabled {
+		t.Fatalf("refused write changed the row: %+v", a)
+	}
+
+	mustExecAll(t, d, `UPDATE account_purges SET state = 'done' WHERE id = `+itoa(id))
+	if err := d.SetGoogleAccountLoginOK(1, "2026-06-02T00:00:00Z", "a@example.com", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if a, err = d.GetGoogleAccount(1); err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != "ok" || a.Email != "a@example.com" || !a.CalendarEnabled || a.GmailEnabled {
+		t.Fatalf("row = %+v, want ok with the connection", a)
 	}
 }

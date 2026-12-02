@@ -28,10 +28,13 @@ final class SlackAuthFlowState {
 }
 
 /// Slack detail pane in the Connections tab (screens spec
-/// `2026-11-15-slack-full-live-screens-design.md` §1): the Slack mode with
-/// its Live block on top, then the legacy single-workspace
-/// connect/reconnect/disconnect block, the multi-account Slack Workspaces
-/// list (`slack_accounts` table, migration 00048) and the reaction commands.
+/// `2026-11-15-slack-full-live-screens-design.md` §1), in two pages
+/// (connections screens spec §1): **Workspaces** — the Slack mode with its
+/// Live block on top, then the legacy single-workspace
+/// connect/reconnect/disconnect block and the multi-account Slack Workspaces
+/// list (`slack_accounts` table, migration 00048) — and **Reaction
+/// commands**. The shared-app banner sits above the page picker
+/// (`SlackSharedAppBannerSlot`); the sheets hang on the whole pane.
 struct SlackConnectionDetail: View {
     @Environment(AppState.self) private var appState
     /// The organization's policy forbids this source (#608): nothing new
@@ -52,14 +55,11 @@ struct SlackConnectionDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.large) {
-                sharedAppBanner
-                modeSection
-                SlackSetupRecordRows(model: appState.slackAppSetup, blocked: sourceBlocked) { appState.routeSlackSetupRecord($0) }
-                connectSection
-                workspaceSection
-                FileVaultLine()
-                slackAccountsSection
-                reactionDictionarySection
+                if appState.connectionPage(.slack) == .reactionCommands {
+                    reactionCommandsPage
+                } else {
+                    workspacesPage
+                }
             }
             .controlSize(.small)
             .padding(Spacing.page)
@@ -81,6 +81,8 @@ struct SlackConnectionDetail: View {
         // On appear too: a Reconnect that opened this pane asked before it mounted.
         .task(id: appState.slackConnectFlow?.connectSectionRequest) {
             if appState.slackConnectFlow?.takeConnectSectionRequest() == true {
+                // The connect section lives on Workspaces.
+                appState.selectConnectionPage(.workspaces, of: .slack)
                 connectExpanded = true
                 connectFieldFocused = true
             }
@@ -104,6 +106,17 @@ struct SlackConnectionDetail: View {
         }
     }
 
+    /// Slack mode, setup rows, connect section, the legacy Workspace block
+    /// and Slack Workspaces.
+    @ViewBuilder private var workspacesPage: some View {
+        modeSection
+        SlackSetupRecordRows(model: appState.slackAppSetup, blocked: sourceBlocked) { appState.routeSlackSetupRecord($0) }
+        connectSection
+        workspaceSection
+        FileVaultLine()
+        slackAccountsSection
+    }
+
     /// The chip, the summary and the Live block; the ages re-read the clock
     /// once a minute.
     @ViewBuilder private var modeSection: some View {
@@ -117,28 +130,8 @@ struct SlackConnectionDetail: View {
         }
     }
 
-    /// §5: while an account syncs through the retired shared app. Its
-    /// **Paste a connect link** asks for the connect section as a Reconnect
-    /// with no app to sign in with does: unfolded, field focused.
-    @ViewBuilder private var sharedAppBanner: some View {
-        if let center = appState.slackLiveStatusCenter,
-           let banner = modePresentation(center, now: Date()).sharedAppBanner {
-            SlackSharedAppBanner(
-                banner: banner, blocked: sourceBlocked,
-                setUpForCompany: { appState.openCompanySetup() },
-                pasteLink: appState.slackConnectFlow.map { flow in { flow.reconnect(.connectSection) } })
-        }
-    }
-
     private func modePresentation(_ center: SlackLiveStatusCenter, now: Date) -> SlackModePresentation {
-        SlackModePresentation(
-            accounts: appState.slackAccountsViewModel?.accounts ?? [],
-            sharedAppAccountIDs: appState.slackAccountsViewModel?.sharedAppAccountIDs ?? [],
-            liveStatuses: center.statuses,
-            isRunning: center.isRunning,
-            hasRead: center.hasRead,
-            lastError: center.lastError,
-            now: now)
+        appState.slackModePresentation(center, now: now)
     }
 
     /// Connect your workspace's app (screens spec §4.2): open in Live, Off and
@@ -507,7 +500,7 @@ struct SlackConnectionDetail: View {
     }
 
     /// The dictionary editor lives only on the Reactions built-in's card (ask #366, C3).
-    private var reactionDictionarySection: some View {
+    private var reactionCommandsPage: some View {
         SettingsSection(title: "Reaction commands") {
             HStack {
                 Text("Reaction commands live in Automations → Built in → Reactions")
@@ -696,5 +689,39 @@ struct SlackConnectionDetail: View {
         process.arguments = arguments
         process.environment = await Constants.resolvedEnvironmentAsync()
         return await ProcessPipes.run(process).trimmed
+    }
+}
+
+/// §5: while an account syncs through the retired shared app, above the
+/// Slack page picker. Its **Paste a connect link** asks for the connect
+/// section as a Reconnect with no app to sign in with does: Workspaces,
+/// unfolded, field focused.
+struct SlackSharedAppBannerSlot: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        if let center = appState.slackLiveStatusCenter,
+           let banner = appState.slackModePresentation(center, now: Date()).sharedAppBanner {
+            SlackSharedAppBanner(
+                banner: banner, blocked: !appState.managedPolicy.policy.sourceAllowed("slack"),
+                setUpForCompany: { appState.openCompanySetup() },
+                pasteLink: appState.slackConnectFlow.map { flow in { flow.reconnect(.connectSection) } })
+            .padding(.horizontal, Spacing.page)
+            .padding(.top, Spacing.medium)
+        }
+    }
+}
+
+extension AppState {
+    /// The Slack pane's mode, over the accounts and the Live statuses.
+    func slackModePresentation(_ center: SlackLiveStatusCenter, now: Date) -> SlackModePresentation {
+        SlackModePresentation(
+            accounts: slackAccountsViewModel?.accounts ?? [],
+            sharedAppAccountIDs: slackAccountsViewModel?.sharedAppAccountIDs ?? [],
+            liveStatuses: center.statuses,
+            isRunning: center.isRunning,
+            hasRead: center.hasRead,
+            lastError: center.lastError,
+            now: now)
     }
 }

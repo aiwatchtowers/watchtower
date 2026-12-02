@@ -12,7 +12,7 @@ Digests, Tracks, People, Catch-Up and the Inbox need Slack synced, and only Full
 - **The link comes back to your Mac.** The link opens `127.0.0.1:18551` on your own Mac, so Watchtower must be open when you click it. Slack's sign-in page opens in your browser and then returns to Watchtower; no Watchtower server is in between.
 - **No app secret is kept.** Watchtower keeps only your own Slack sign-in, on your Mac; never the app's secret, never the setup token.
 - **Your sign-in renews itself.** Slack's sign-in expires every 12 hours and Watchtower renews it in the background. A Mac that stays off for about 30 days loses the sign-in; the account row then asks you to **Re-login**.
-- **Which mode you are in** shows at the top of **Connections → Slack**: **Full**, **Full · Live on**, **Live**, **Off** or **Shared app**.
+- **Which mode you are in** shows at the top of **Connections → Slack**, on its **Workspaces** page: **Full**, **Full · Live on**, **Live**, **Off** or **Shared app**. The **Reaction commands** page points to where those live.
 
 ## Using it
 

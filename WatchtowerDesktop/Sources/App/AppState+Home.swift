@@ -123,7 +123,7 @@ extension AppState {
         if let route = InboxRoute.forFeature(feature, today: Self.inboxToday()) {
             openInbox(route)
         } else if feature == .jira {
-            openConnections(.jira)
+            openJiraBoards()
         } else if let destination = Self.homeDestination(for: feature) {
             selectedDestination = destination
         }

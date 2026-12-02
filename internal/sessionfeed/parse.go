@@ -23,8 +23,12 @@ const (
 )
 
 const (
-	reviewPrefix   = "Review round #"
-	handoffPrefix  = "From a Watchtower code question:"
+	reviewPrefix  = "Review round #"
+	handoffPrefix = "From a Watchtower code question:"
+	// watchmanPrefix opens every line Watchman types into a session (a
+	// stall ping, a fix request, a closed-task note): Watchtower's words,
+	// never the owner's.
+	watchmanPrefix = "Watchman: "
 	briefPrefix    = "Watchtower workbench #"
 	interruptStart = "[Request interrupted"
 )
@@ -502,6 +506,8 @@ func classifyUserText(uuid, text string) (Entry, bool) {
 		e.Kind, e.Via = KindWatchtower, ViaReview
 	case strings.HasPrefix(text, handoffPrefix):
 		e.Kind, e.Via = KindWatchtower, ViaHandoff
+	case strings.HasPrefix(text, watchmanPrefix):
+		e.Kind, e.Via = KindWatchtower, ViaWatchman
 	default:
 		// Unwrapped only now: a paste is the owner's text, never a notice or a command record.
 		if e.Text = strings.TrimSpace(unwrapPasted(text)); e.Text == "" {

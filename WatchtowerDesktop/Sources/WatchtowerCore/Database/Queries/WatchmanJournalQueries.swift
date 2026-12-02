@@ -9,14 +9,17 @@ package enum WatchmanJournalQueries {
     /// the wait-for-learning count and the stall card read that this
     /// process writes (an ask answered here, a session renamed or deleted).
     /// The rest (arming, learning) follow the 30 s tick.
-    package static let observedTables = ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions"]
+    package static let observedTables = ["watchman_items", "watchman_gaps", "owner_asks", "terminal_sessions", "targets",
+                                         "target_status_history", "watchman_relevance"]
 
     private static let itemColumns = """
         i.id, i.workbench_id, p.name AS workbench_name, i.session_id, ts.title AS session_title,
         ts.id IS NOT NULL AS session_exists, i.target_id, i.kind, i.state, i.outcome,
         i.question, i.choice, i.rationale, i.precedent_ids, i.confidence, i.category, i.unsure, i.park_reason,
         i.delivery, i.error, i.cost_usd, i.created_at, i.decided_at, i.feedback, i.feedback_text, i.check_done_at,
-        i.owner_done_at, i.correction_sent_at
+        i.owner_done_at, i.correction_sent_at,
+        i.approved_head, i.fix_reason, i.fix_head, i.fix_requests, i.fix_requested_at,
+        \(WatchmanFeedbackQueries.undoEligibleSQL("i")) AS undo_ok
         """
 
     /// The newest `limit` nights that have an item, newest first. A night
@@ -160,13 +163,13 @@ package enum WatchmanJournalQueries {
 
     /// The WHERE of Go's `WatchmanWaitingForLearning` over `watchman_items`
     /// joined to its `watchman_workbenches` row `w`, but the workbench: a
-    /// queued item of a kind that waits (not permission, not stall), its
-    /// workbench still learning (`db.WatchmanLearningSQL`), its wait point
+    /// queued item of a kind that waits (not permission, stall, merge,
+    /// relevance or drive), its workbench still learning (`db.WatchmanLearningSQL`), its wait point
     /// still waiting (an ask-bound item's ask open, or a handover whose ask
     /// the twin answered), its session armed (`watchmanItemArmedSQL`).
     private static let waitingForLearningSQL = """
         watchman_items.state = 'queued'
-          AND watchman_items.kind NOT IN ('permission', 'stall')
+          AND watchman_items.kind NOT IN ('permission', 'stall', 'merge', 'relevance', 'drive')
           AND (w.learned_through IS NULL OR EXISTS (SELECT 1 FROM watchman_precedents p
                WHERE p.workbench_id = w.workbench_id AND p.flags_at IS NULL AND p.source IN ('ask','turn','permission')))
           AND (watchman_items.ref_kind <> 'ask' OR EXISTS (SELECT 1 FROM owner_asks a

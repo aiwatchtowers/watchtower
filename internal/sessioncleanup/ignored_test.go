@@ -193,7 +193,7 @@ func TestProj18_OwnersIntegrationEditsKeepTheWorktree(t *testing.T) {
 }
 
 // The integration installed under the workbench's subfolder of the
-// repository (cmd's sessionCwdIn) is judged there; `build/` counts as a
+// repository (finishWorktree's cwd) is judged there; `build/` counts as a
 // cache at that root too, and deeper it does not.
 func TestProj18_SubfolderIntegrationLetsTheWorktreeGo(t *testing.T) {
 	t.Parallel()

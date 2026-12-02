@@ -91,6 +91,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Agent coach](features/agent-coach.md) — weekly suggestions to improve your instructions, prompts and agent settings, each applied only when you accept it
 - [Tuning session](features/tuning-session.md) — press Tune to start an agent session that finds why your agents or Watchtower's prompts cost or fail, and accept the edits it proposes to a prompt, skill or instruction file
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
+- [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved pull requests, closes tasks that main already covers, starts the next task and tells you when the target is finished
 
 ## Automations & AI
 

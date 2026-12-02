@@ -40,7 +40,7 @@ enum WatchmanMockCopy {
     static let decidedTitle = "Decided"
     static let decidedSummary = "2 unsure · 12 sure"
     static let parkedTitle = "#1830 Merge feature/store-window → main"
-    static let parkedReason = "Parked: merging to main is yours"
+    static let parkedReason = "Parked: the PR was closed"
     static let parkedSession = "acme-api · session 4 · 05:12"
     // Phase 1b (§4, ask #1486): only what needs the owner's own hands.
     static let handedTitle = "#1834 Rotate the deploy token"

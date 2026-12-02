@@ -35,6 +35,9 @@ func TestWATCHMAN03_SourcesAreOwnerOnly(t *testing.T) {
 	// Rows nobody owner-made stand in the database next to one the owner
 	// answered: the ask sources must return the owner's alone.
 	d := openSourceDB(t)
+	// The autofinish leaf-start cursor (00215) lives in watchman_cursors next
+	// to the learning sources' rows; no source reads it.
+	require.NoError(t, d.SetWatchmanLeafStartCursor(1, 99))
 	run := seedAutomationRun(t, d)
 	keepAsk := seedAsk(t, d, askSeed{answeredAt: srcT0})
 	seedAsk(t, d, askSeed{automationRun: run, answeredAt: srcT0})                 // an automation's ask

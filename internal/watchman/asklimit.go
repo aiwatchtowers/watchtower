@@ -19,18 +19,12 @@ var askLimits = []struct {
 	re    *regexp.Regexp
 	and   *regexp.Regexp // also required when set
 }{
-	// A merge, push or rebase whose destination is main/master — never one
-	// from main into a feature branch.
-	{limit: LimitMainRef, re: regexp.MustCompile(`(?i)\b(merge|merging|merged|push|pushing|rebase|rebasing|land|landing)\b[^.\n]*?\b(into|onto|to|on)\s+(the\s+)?(origin/|upstream/)?(main|master)\b`)},
+	// A push or rebase whose destination is main/master. A merge is the twin's
+	// to decide: Watchman merges the session's PR itself after its Approve and
+	// green CI (autofinish); the permission side still parks `gh pr merge`.
+	{limit: LimitMainRef, re: regexp.MustCompile(`(?i)\b(push|pushing|rebase|rebasing)\b[^.\n]*?\b(into|onto|to|on)\s+(the\s+)?(origin/|upstream/)?(main|master)\b`)},
 	{limit: LimitMainRef, re: regexp.MustCompile(`(?i)\bgit\s+push\s+(-\S+\s+)*\S+\s+(\S+:)?(main|master)\b`)},
-	{limit: LimitMainRef, re: regexp.MustCompile(`(?i)(смерж|смердж|мерж|мердж|влить|влей|влива|запуш|пушн|пуша|ребейз)\p{L}*[^.\n]*?(^|[^\p{L}])(в|на|into|onto)\s+(origin/)?(main|master)\b`)},
-	// Every PR merge is the owner's in phase 2, whatever its base (the
-	// permission side's main_ref): a merge word with a PR, and the
-	// permission backstop's words — a merge word with gh, hub, api,
-	// graphql, pulls or curl.
-	{limit: LimitMainRef, re: regexp.MustCompile(`(?i)\b(merg\w*|squash|land)\b[^.\n]*?(\b(pr|prs|mr|pull[\s-]+requests?)\b|#\d+)|\b(pr|pull[\s-]+requests?)\b[^.\n]*?\bmerg\w*`)},
-	{limit: LimitMainRef, re: mergeWords, and: mergeTools},
-	{limit: LimitMainRef, re: regexp.MustCompile(`(?i)(смерж|смердж|мерж|мердж|влить|влей|влива)\p{L}*[^.\n]*?((^|[^\p{L}])(pr|пр|мр)([^\p{L}]|$)|пул+-?реквест|pull[\s-]+request)`)},
+	{limit: LimitMainRef, re: regexp.MustCompile(`(?i)(запуш|пушн|пуша|ребейз)\p{L}*[^.\n]*?(^|[^\p{L}])(в|на|into|onto)\s+(origin/)?(main|master)\b`)},
 	// A forced push, to any branch.
 	{limit: LimitForcePush, re: regexp.MustCompile(`(?i)\bforce[\s-]?push\w*|\bpush\b[^.\n]*?(\s--force(-with-lease|-if-includes)?\b|\s-[a-z]*f[a-z]*\b|\s\+\S)`)},
 	{limit: LimitForcePush, re: regexp.MustCompile(`(?i)форс[\s-]?пуш|пуш\p{L}*\s+(с\s+)?форс`)},
