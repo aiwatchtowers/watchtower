@@ -298,6 +298,9 @@ extension WorkbenchesViewModel {
         )
         // A failed insert leaves no notice beside its error.
         setStartNotice(row == nil ? nil : place.notice, projectID: projectID, start: ticket)
+        // Its start folder is its place (an agent's worktree included, board
+        // #1189): read it now, for code navigation and ⌘-click.
+        if row != nil { sessionPlaces.cwdsMayHaveChanged() }
     }
 
     /// A terminal outside any project, in `folder`, put on screen (a
