@@ -208,6 +208,7 @@
 		800DA14D11276C412F67F8F0 /* InboxCardDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C541622A53F69CE0F9053F /* InboxCardDetailView.swift */; };
 		80B0BD82A7280A1574E94711 /* RelayConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC2F522FC1F6E775AB62D3A /* RelayConfig.swift */; };
 		80B679DC462012FD3C8DA200 /* ReviewAskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B49C9F3C607137081E616A5F /* ReviewAskView.swift */; };
+		8257E69F67175889318C77E0 /* TuneWireTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDD32515CBADC42F19EFD005 /* TuneWireTests.swift */; };
 		82E1B2966847B84D12131831 /* NotifyContent.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C3F9240000D56B30D4AB7332 /* NotifyContent.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		83E54C7910CD4FD323B27158 /* ChatsGateModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8349EEC6E4D08022C76D9B89 /* ChatsGateModel.swift */; };
 		83F6C97B186026D626D2BDBF /* RelayBannerModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4155D18D7CC6D321AF695AA4 /* RelayBannerModelTests.swift */; };
@@ -307,6 +308,7 @@
 		C341C37F6264E34CCAB8BB5F /* BoardWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC12186E8FC140813F1BFDBF /* BoardWriter.swift */; };
 		C37AF0379C0CA9C8B5E6C82E /* ChatWire in Frameworks */ = {isa = PBXBuildFile; productRef = A31597B9AAE404824EB76D2E /* ChatWire */; };
 		C38D922B0CFEFFE8F1E41701 /* MacStatusChip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4848648462D5CFE94D4E58D3 /* MacStatusChip.swift */; };
+		C46891B60C8E78A5889FE010 /* TuneWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 811785FACAA13EA980142B73 /* TuneWire.swift */; };
 		C54517C9A6E1196BFAD5EE21 /* RelayCardModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FC40A2129FAD7E956AE98BE /* RelayCardModelTests.swift */; };
 		C5A4DBFA5BA08D2CEE2ABA22 /* WatchtowerE2ETesting in Frameworks */ = {isa = PBXBuildFile; productRef = 6D38595E8CBDC60347EDAD0B /* WatchtowerE2ETesting */; };
 		C67A728ACCCFB27B4CB007F4 /* AccountStatusStyleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B9B71FC5F7D9ACF453FFB26 /* AccountStatusStyleTests.swift */; };
@@ -631,6 +633,7 @@
 		800E401925AF17732AD9C8F1 /* MacTransportModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTransportModel.swift; sourceTree = "<group>"; };
 		8060EE68F5A9E7FAEA29B27B /* RelayAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayAvailability.swift; sourceTree = "<group>"; };
 		80E5D6B23496B65F60CFCFF5 /* ChatArtifactWebRTCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatArtifactWebRTCTests.swift; sourceTree = "<group>"; };
+		811785FACAA13EA980142B73 /* TuneWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TuneWire.swift; sourceTree = "<group>"; };
 		8273B56D197DE1234DF9D87B /* Pill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pill.swift; sourceTree = "<group>"; };
 		828223C703770CCACD8A611C /* WorkchatAgentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkchatAgentsTests.swift; sourceTree = "<group>"; };
 		8349EEC6E4D08022C76D9B89 /* ChatsGateModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsGateModel.swift; sourceTree = "<group>"; };
@@ -743,6 +746,7 @@
 		BD20EE9A45C3DA848BF4C3CF /* RecordingsListModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingsListModel.swift; sourceTree = "<group>"; };
 		BD391FA751F38532CCD56FB0 /* StoreKitRelayStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreKitRelayStoreTests.swift; sourceTree = "<group>"; };
 		BD7C29E7FA56B9E7A085F69C /* MacDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDetailView.swift; sourceTree = "<group>"; };
+		BDD32515CBADC42F19EFD005 /* TuneWireTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TuneWireTests.swift; sourceTree = "<group>"; };
 		BE39270EDDD7222835BC7B62 /* DesignSystemGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystemGallery.swift; sourceTree = "<group>"; };
 		BEB38A13D1FADDABACF8A959 /* MacTransportModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTransportModelTests.swift; sourceTree = "<group>"; };
 		BEDADC4689182E2C4442544B /* ScreenshotTourTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotTourTests.swift; sourceTree = "<group>"; };
@@ -1078,6 +1082,7 @@
 				29D81A81B240E676E80E724C /* TransportFollowerWiringTests.swift */,
 				95542DB73942F56F675F128A /* TransportRequestCopyTests.swift */,
 				83A0245800A1A535181F35C9 /* TransportRequestWiringTests.swift */,
+				BDD32515CBADC42F19EFD005 /* TuneWireTests.swift */,
 				AABA83461C8013610E3BDCB4 /* WelcomeTests.swift */,
 				06939E899729BD12C86EE8EE /* WorkbenchSessionsOrderTests.swift */,
 				5EDE2898F38881978E85D337 /* WorkbenchWiringTests.swift */,
@@ -1461,6 +1466,7 @@
 				A3F0DC4735450B18E3CCA99F /* InboxReplySheet.swift */,
 				CD10B5C4864F26486FFF75E2 /* InboxSwipeActions.swift */,
 				DDA9315541AC7E448FE360EC /* InboxTabView.swift */,
+				811785FACAA13EA980142B73 /* TuneWire.swift */,
 			);
 			path = Inbox;
 			sourceTree = "<group>";
@@ -1881,6 +1887,7 @@
 				1E1CC9DFE2FE5F4F0B567F5A /* TransportFactory.swift in Sources */,
 				02256DE705F39E629063D8C3 /* TransportFollower.swift in Sources */,
 				772241DF8C99B5627B4AEE7D /* TransportRequest.swift in Sources */,
+				C46891B60C8E78A5889FE010 /* TuneWire.swift in Sources */,
 				410E27EFD2AA0AAFCF607AA3 /* TypeScale.swift in Sources */,
 				7F9588991B27615DF8BAC9FC /* UploadRetryGate.swift in Sources */,
 				DD8721FE3C3E934F209AF425 /* WatchtowerMobileApp.swift in Sources */,
@@ -2046,6 +2053,7 @@
 				2593FC7270AB69224136A860 /* TransportFollowerWiringTests.swift in Sources */,
 				D6854570BDEB1DDD7B0EF389 /* TransportRequestCopyTests.swift in Sources */,
 				AB2E1BD0456C81BDE3906CD6 /* TransportRequestWiringTests.swift in Sources */,
+				8257E69F67175889318C77E0 /* TuneWireTests.swift in Sources */,
 				95993A2ACA777AC4F7B95FBB /* WelcomeTests.swift in Sources */,
 				EF815CB0B85756C4BAAE485A /* WorkbenchFixtures.swift in Sources */,
 				BB7B446082CF5A851F4A972D /* WorkbenchSessionsOrderTests.swift in Sources */,
