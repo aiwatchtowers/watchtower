@@ -55,6 +55,20 @@ final class RelayPayloadTests: XCTestCase {
         )
     }
 
+    /// The Tune kinds are Go's: the shared contract fixture's effect table (`action_effect_kinds`, pinned to the hub's
+    /// registered handlers by `TestNudgeTableMatchesTheSharedFixture` and `TestNudgeTableCoversEveryRegisteredKind`)
+    /// lists exactly these raw values.
+    func testTuneKindsAreTheHubsKindStrings() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let url = tests.appendingPathComponent("Fixtures/link/hub_contract_cases.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let cases = try XCTUnwrap(root["action_effect_kinds"] as? [[String: Any]])
+        let hubTune = Set(cases.compactMap { $0["action_kind"] as? String }.filter { $0.hasPrefix("tune_") })
+        let tune: [ActionKind] = [.tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest]
+        XCTAssertEqual(Set(tune.map(\.rawValue)), hubTune)
+        XCTAssertEqual(Set(ActionKind.allCases.filter { $0.rawValue.hasPrefix("tune_") }), Set(tune))
+    }
+
     /// The digest mark-as-read actions ship no params — entity id only. The
     /// literal pins the whole record so the wire cannot drift.
     func testDigestReadWireFormatIsFrozen() throws {
