@@ -16,6 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/proctest"
 )
 
 func fakeStdioSpec(t *testing.T, env map[string]string) ServerSpec {
@@ -179,7 +181,7 @@ func requireGrandchildGone(t *testing.T, raw string) {
 			_ = syscall.Kill(grandchild, syscall.SIGKILL)
 		}
 	})
-	waitProcessExit(t, grandchild)
+	proctest.WaitProcessExit(t, grandchild)
 	gone = true
 }
 

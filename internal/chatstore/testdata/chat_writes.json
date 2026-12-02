@@ -164,55 +164,6 @@
       ]
     },
     {
-      "name": "set_title_if_empty_writes_an_empty_title",
-      "command": "chat.set_title",
-      "swift": "TuningChatSurface.setTitleIfEmpty",
-      "seed": [
-        "INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (1, '', 'analytics_tuning', '2', 1, 1)",
-        "INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (1, 'user', 'Why so slow', 2)"
-      ],
-      "params": {
-        "conversation_id": 1,
-        "title": "Why so slow",
-        "if_empty": true
-      },
-      "check": [
-        {
-          "sql": "SELECT title, updated_at FROM chat_conversations",
-          "rows": [
-            [
-              "Why so slow",
-              1.0
-            ]
-          ]
-        }
-      ]
-    },
-    {
-      "name": "set_title_if_empty_keeps_a_title",
-      "command": "chat.set_title",
-      "swift": "TuningChatSurface.setTitleIfEmpty",
-      "seed": [
-        "INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (1, 'Kept', 'analytics_tuning', '2', 1, 1)",
-        "INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (1, 'user', 'Why so slow', 2)"
-      ],
-      "params": {
-        "conversation_id": 1,
-        "title": "Why so slow",
-        "if_empty": true
-      },
-      "check": [
-        {
-          "sql": "SELECT title FROM chat_conversations",
-          "rows": [
-            [
-              "Kept"
-            ]
-          ]
-        }
-      ]
-    },
-    {
       "name": "delete_a_main_chat_is_refused",
       "command": "chat.delete",
       "swift": "ChatConversationQueries.delete",

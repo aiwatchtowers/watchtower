@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -124,4 +125,19 @@ func (db *DB) updateSlackAppSetup(team, set string, args ...any) error {
 		return fmt.Errorf("updating slack app setup: no slack_app_setups row %s", team)
 	}
 	return nil
+}
+
+// SlackAppIDForClient is the app id of team's setup whose client id is
+// clientID; "" when this install holds no such record. A plain read, so it
+// works on a query-only handle.
+func (db *DB) SlackAppIDForClient(team, clientID string) (string, error) {
+	var appID string
+	err := db.QueryRow(`SELECT app_id FROM slack_app_setups WHERE team_id = ? AND client_id = ?`, team, clientID).Scan(&appID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("getting slack app id for %s: %w", team, err)
+	}
+	return appID, nil
 }

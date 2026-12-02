@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -72,7 +73,8 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) binding(contextID string) tools.Binding {
-	return tools.Binding{Surface: tools.SurfaceTuning, ConversationID: 1, ContextType: ContextType, ContextID: contextID, DirectApply: true}
+	wb, _ := strconv.ParseInt(contextID, 10, 64)
+	return tools.Binding{Surface: tools.WorkbenchSurface, WorkbenchID: wb, DirectApply: true}
 }
 
 // call runs a read tool on the panel's workbench and returns its JSON.
@@ -96,7 +98,7 @@ func TestReadTools_SurfaceAndMarks(t *testing.T) {
 	var names []string
 	for _, tl := range ts {
 		names = append(names, tl.Name)
-		assert.Equal(t, []string{tools.SurfaceTuning}, tl.Surfaces, tl.Name)
+		assert.Equal(t, []string{tools.WorkbenchSurface}, tl.Surfaces, tl.Name)
 		assert.Equal(t, tools.AccessRead, tl.Access, tl.Name)
 		assert.True(t, tl.CompanyData, tl.Name)
 	}
@@ -140,7 +142,7 @@ func TestGetAgentReport_Args(t *testing.T) {
 	}
 }
 
-func TestGetAgentReport_WorkbenchFromContext(t *testing.T) {
+func TestGetAgentReport_WorkbenchFromBinding(t *testing.T) {
 	f := newFixture(t)
 	other, err := f.d.CreateWorkbench("other", t.TempDir())
 	require.NoError(t, err)
@@ -151,13 +153,8 @@ func TestGetAgentReport_WorkbenchFromContext(t *testing.T) {
 	assert.Equal(t, []int64{other, f.wb}, []int64{f.reports[0].wb, f.reports[1].wb})
 
 	_, err = f.reg.CallRead(context.Background(), "get_agent_report", json.RawMessage(`{"days":7}`),
-		tools.Binding{Surface: tools.SurfaceTuning, ConversationID: 1})
+		tools.Binding{Surface: tools.WorkbenchSurface})
 	require.ErrorContains(t, err, "workbench_id is required")
-
-	_, err = f.reg.CallRead(context.Background(), "get_agent_report", json.RawMessage(`{"days":7}`), f.binding("x"))
-	var ve *tools.ValidationError
-	require.ErrorAs(t, err, &ve)
-	assert.Contains(t, err.Error(), `"x" is not a workbench id`)
 	assert.Len(t, f.reports, 2, "the report is never read")
 }
 

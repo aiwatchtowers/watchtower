@@ -50,6 +50,8 @@ Plans uses two columns from 800pt, one column below it. Weekly/5-hour selection 
 
 The existing `planUsage.showInMenuBar` toggle/default controls both provider counters. Names/order are Claude then Codex. Claude retains its 5h/7d counters; Codex shows one most restrictive quota across every bucket: reached limit first, otherwise the nearest eligible hit, otherwise highest percent, with stable-key ties. Its duration is real. Fresh unknown-identity numbers may participate without forecast; stale/unconfirmed Codex numbers and warnings are hidden.
 
+The main window's bottom status line (`StatusBarView`) shows the same `PlansPresentation.menuBar` text regardless of the menu bar toggle (hidden only when the feature is off or no provider has numbers); a click opens Usage → Plans.
+
 The popup keeps each provider's loading/error/empty/busy state, all current quota rows and independent refresh/retry actions. Quota/navigation actions open Plans. Claude notifications retain the existing once-per-kind/window ledger, pause handling and navigation route; Codex adds no system notifications. The persisted tab raw value remains `Claude plan`, displayed as **Plans**.
 
 ## CLI

@@ -8,13 +8,19 @@ import WatchtowerCore
 /// reason when the folder's last git status says none can be made. On a
 /// bench of several folders (spec 2026-11-18 §6.4) the top entries start in
 /// the context folder, each other folder gets an `in <folder>` submenu with
-/// the same agents, and the placement submenus list the folders.
+/// the same agents, and the placement submenus list the folders. New
+/// Terminal (spec 2026-11-27 workbench shell session) follows the top
+/// agents and ends each `in <folder>` submenu; the placement submenus keep
+/// agents only.
 struct NewSessionMenuItems: View {
     let vm: WorkbenchesViewModel
     let projectID: Int64
     /// The folder is nil for the top entries: the page's context
     /// (`WorkbenchesViewModel.shortcutFolder`).
     let start: (AgentKind, WorktreeChoice, NewSessionFolder.Context?) -> Void
+    /// New Terminal: nil for the top entry (the page's context), the
+    /// folder for an `in <folder>` entry.
+    let startShell: (NewSessionFolder.Context?) -> Void
 
     var body: some View {
         let choices = AgentChoicePresentation.newSessionAgentChoices(policy: vm.managedPolicy()) {
@@ -22,10 +28,16 @@ struct NewSessionMenuItems: View {
         }
         let menu = vm.newSessionMenu(projectID: projectID)
         agentButtons(choices, placement: .auto, folder: nil)
+        Divider()
+        Button("New Terminal") { startShell(nil) }
         if let menu, !menu.otherFolders.isEmpty {
             Divider()
             ForEach(menu.otherFolders, id: \.folderID) { item in
-                Menu(item.title) { agentButtons(choices, placement: .auto, folder: .menu(folderID: item.folderID)) }
+                Menu(item.title) {
+                    agentButtons(choices, placement: .auto, folder: .menu(folderID: item.folderID))
+                    Divider()
+                    Button("New Terminal") { startShell(.menu(folderID: item.folderID)) }
+                }
             }
         }
         Divider()

@@ -95,8 +95,9 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("home-") })
     }
 
-    func testTuningChatShotsRender() throws {
-        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-chat-") })
+    /// The tuning session panel's four states (spec 2026-11-28 §2.3).
+    func testTuningSessionShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
     }
 
     /// The coach's pull-request states (spec 2026-11-19 §4.6).
@@ -298,6 +299,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(MultiFolderShotFixtures.shots)
     }
 
+    /// The workbench terminal session's states (spec 2026-11-27).
+    func testWorkbenchShellShotsRender() throws {
+        try renderShots(WorkbenchShellShotFixtures.shots)
+    }
+
     /// The workbench FILES tree's states (#2017).
     func testFilesSectionShotsRender() throws {
         try renderShots(FilesSectionShotFixtures.shots)
@@ -346,6 +352,23 @@ final class DesignShotsTests: XCTestCase {
     /// The company setup screens spec's mockups (#1887).
     func testCompanySetupShotsRender() throws {
         try renderShots(CompanySetupShotFixtures.shots)
+    }
+
+    /// Invite colleagues (#2184): its page, the cards that open it, and
+    /// Publish's invitation block.
+    func testCompanyInviteShotsRender() throws {
+        let touched: Set<String> = ["company-wizard-publish-done", "company-wizard-publish-done-narrow",
+                                    "company-overview-companies", "company-overview-companies-narrow",
+                                    "company-overview-mdm", "company-overview-relogin"]
+        try renderShots(CompanyInviteShots.shots + CompanySetupShotFixtures.shots.filter { touched.contains($0.name) })
+    }
+
+    /// The hints for joining a company (#2510): the empty zone's line and
+    /// the code field's caption.
+    func testCompanyJoinHintShotsRender() throws {
+        let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
+                                  "company-overview-codeOpen-narrow", "company-overview-codePaste"]
+        try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
@@ -532,6 +555,11 @@ private actor ShotGate {
 }
 
 extension DesignShotsTests {
+    /// The Clean Up screen's states only (#1107, leftovers #2404).
+    func testCleanupShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
+    }
+
     /// The auto-cleanup states only (board #1716), for iterating on them.
     func testAutoCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("auto-cleanup-") })

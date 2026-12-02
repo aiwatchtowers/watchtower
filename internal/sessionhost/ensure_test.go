@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"watchtower/internal/proctest"
 )
 
 // serveOn runs an in-process host on socket (a stand-in for a host that a
@@ -211,7 +213,12 @@ func TestEnsureOnDarwinSpawnsDetached(t *testing.T) {
 	}
 	pid := cl.Pid()
 	_ = cl.Close()
-	t.Cleanup(func() { reap(t, pid) }) // setsid: the host leads its own group
+	// setsid: the host leads its own group. Ensure reaps it on a goroutine
+	// that reports nothing, so the wait is for its exit, not the reap.
+	t.Cleanup(func() {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		proctest.WaitProcessExit(t, pid)
+	})
 	if pid == os.Getpid() || pid <= 0 {
 		t.Fatalf("host pid = %d, want a started process", pid)
 	}

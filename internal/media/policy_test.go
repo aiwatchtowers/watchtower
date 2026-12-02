@@ -27,24 +27,21 @@ func fetchable(raw string, refused map[string]bool) bool {
 // TestDenyHosts_BundleOnlyAdds pins D18: a company bundle's deny hosts join
 // the refused set, and a bundle can never take a host off it.
 func TestDenyHosts_BundleOnlyAdds(t *testing.T) {
-	prev := BuildDenyHosts
-	BuildDenyHosts = "seed.example"
-	t.Cleanup(func() { BuildDenyHosts = prev })
 	cfg := &config.Config{Knowledge: config.KnowledgeConfig{LinkFetchDenyHosts: []string{"cfg.example"}}}
 
 	base := DenyHosts(cfg, nil)
-	assert.Equal(t, []string{"seed.example", "cfg.example"}, base)
+	assert.Equal(t, []string{"cfg.example"}, base)
 	assert.Equal(t, base, DenyHosts(cfg, []companybundle.Bundle{}), "an empty bundle list changes nothing")
 	assert.Equal(t, base, DenyHosts(cfg, []companybundle.Bundle{{V: 1, Company: "Acme"}}), "a bundle without a deny list changes nothing")
 
 	acme := companybundle.Bundle{V: 1, Company: "Acme", LinkDenyHosts: []string{"intranet.example.com", "cfg.example"}}
 	other := companybundle.Bundle{V: 1, Company: "Other", LinkDenyHosts: []string{"wiki.other.example"}}
 	got := DenyHosts(cfg, []companybundle.Bundle{acme, other})
-	assert.Subset(t, got, base, "a bundle never drops the seed or the config list")
+	assert.Subset(t, got, base, "a bundle never drops the config list")
 	set := linkrule.NormalizeHostSet(got)
 	for _, raw := range []string{
 		"https://intranet.example.com/a", "https://docs.intranet.example.com/", "https://wiki.other.example/p",
-		"https://seed.example/", "https://cfg.example/", "https://x.cfg.example/",
+		"https://cfg.example/", "https://x.cfg.example/",
 	} {
 		assert.False(t, fetchable(raw, set), "%s must be refused", raw)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/proctest"
 	"watchtower/internal/providers"
 )
 
@@ -108,7 +109,7 @@ func contains(list []string, s string) bool {
 
 // childFIFO makes the FIFO a real fake's grandchild (stubborn and grandchild
 // modes) writes its pid to, set in opts. The returned started waits for that
-// line — the grandchild runs — and returns its pid; waitProcessExit then
+// line — the grandchild runs — and returns its pid; proctest.WaitProcessExit then
 // waits for its end. Process events only, never a poll. (EOF on the FIFO is
 // not used: macOS was seen to leave a reader blocked after its SIGKILLed
 // writer was gone.)
@@ -821,7 +822,7 @@ func TestChat03_CloseReapsStubbornChild(t *testing.T) {
 		"EOF, TERM, then KILL — two grace steps, nothing else waited on")
 	// Close returns only once the leader was reaped.
 	assert.ErrorIs(t, syscall.Kill(leader, 0), syscall.ESRCH, "the stubborn child is gone")
-	waitProcessExit(t, child) // the grandchild is gone too (it would sleep a day)
+	proctest.WaitProcessExit(t, child) // the grandchild is gone too (it would sleep a day)
 }
 
 // controlGrace takes over b's CloseGrace timer: the first fired steps run
@@ -867,7 +868,7 @@ func TestClaudeBackend_StdinEOFEndsSessionAndSweepsGroup(t *testing.T) {
 	require.NoError(t, inW.Close())
 	err := <-done
 	assert.NoError(t, err)
-	waitProcessExit(t, child) // swept with the group (it would sleep a day)
+	proctest.WaitProcessExit(t, child) // swept with the group (it would sleep a day)
 }
 
 func TestClaudeBackend_ContextCancelEndsSession(t *testing.T) {

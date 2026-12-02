@@ -132,7 +132,7 @@ struct CompanyRowStatusButton: View {
         let button = Button(action.title) { perform(action) }.disabled(disabled)
         switch action {
         case .relogin, .pasteNewToken: button.buttonStyle(.kitPrimary)
-        case .pasteCode, .connect: button.buttonStyle(.kitSecondary)
+        case .pasteCode, .connect, .useOwnGoogle: button.buttonStyle(.kitSecondary)
         }
     }
 }

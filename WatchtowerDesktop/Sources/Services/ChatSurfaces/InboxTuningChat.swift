@@ -4,9 +4,9 @@ import Observation
 import WatchtowerCore
 import WatchtowerInterface
 
-/// One open Inbox Tune panel (Inbox redesign spec §4, the `TuningChat`
-/// shape): the engine of the shown conversation (from the app-wide
-/// `EmbeddedChatCenter`, so a turn keeps streaming after the panel goes),
+/// One open Inbox Tune panel (Inbox redesign spec §4): the engine of the
+/// shown conversation (from the app-wide `EmbeddedChatCenter`, so a turn
+/// keeps streaming after the panel goes),
 /// the recent Tune conversations, the empty state's figures and the shown
 /// conversation's proposals — its `agent_actions` rows. Made when the panel
 /// opens, `close()`d when it goes.
@@ -21,12 +21,12 @@ import WatchtowerInterface
 /// delete made elsewhere shows here with no click.
 ///
 /// A turn's end reaches every panel open on the engine through
-/// `TuningTurnFanOut` (it titles the conversation and tells each one), and
+/// `InboxTuningTurnFanOut` (it titles the conversation and tells each one), and
 /// before a turn every such panel decides AGENT-04's tool access again —
 /// the catalog's kind of the current provider — as after a catalog read.
 @MainActor
 @Observable
-final class InboxTuningChat: TuningTurnPanel {
+final class InboxTuningChat {
     /// The folder open when the panel opened: a new conversation's context.
     let folderID: Int64
     private(set) var engine: EmbeddedChatEngine
@@ -253,7 +253,7 @@ final class InboxTuningChat: TuningTurnPanel {
         }
     }
 
-    // MARK: - TuningTurnPanel
+    // MARK: - Turns (InboxTuningTurnFanOut)
 
     func isShowing(_ conversationID: Int64) -> Bool {
         !closed && conversationID == self.conversationID
@@ -312,14 +312,14 @@ final class InboxTuningChat: TuningTurnPanel {
         }
         let willSend: @MainActor () -> Void = { [weak center] in
             guard let engine = center?.loaded(key) else { return }
-            TuningTurnFanOut.existing(for: engine)?.willSend()
+            InboxTuningTurnFanOut.existing(for: engine)?.willSend()
         }
         return InboxTuningChatSurface.spec(contextID: conversation.contextID, conversationID: conversation.id,
                                            tools: tools, outcomes: outcomes, onWillSend: willSend)
     }
 
     private func attach(_ engine: EmbeddedChatEngine) {
-        TuningTurnFanOut.of(engine, dbPool: dbPool, writes: writes, conversationID: conversationID).add(self)
+        InboxTuningTurnFanOut.of(engine, dbPool: dbPool, writes: writes, conversationID: conversationID).add(self)
     }
 
     /// Re-reads the cards on every new Inbox feed while open: a decision or

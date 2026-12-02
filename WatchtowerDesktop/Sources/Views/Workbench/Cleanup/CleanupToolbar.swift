@@ -9,6 +9,8 @@ struct CleanupToolbar: View {
     let projectID: Int64
     let state: CleanupScreenState
     @Binding var filters: CleanupFilters
+    /// The plan lists a leftover: the **Leftovers** segment shows.
+    var showsLeftovers = false
     /// The Search field took (true) or left (false) the keyboard.
     var onSearchFocus: (Bool) -> Void = { _ in }
     @State private var hovered: String?
@@ -19,11 +21,7 @@ struct CleanupToolbar: View {
                 sessionChip(sessionID)
             }
             search
-            KitSegmentedPicker(title: "Kind", selection: $filters.kind, segments: [
-                KitSegment(value: .all, title: "All"),
-                KitSegment(value: .worktrees, title: "Worktrees"),
-                KitSegment(value: .branches, title: "Branches")
-            ])
+            KitSegmentedPicker(title: "Kind", selection: $filters.kind, segments: kinds)
             ageMenu
             ownerMenu
             toggle("Merged only", isOn: $filters.mergedOnly,
@@ -33,6 +31,20 @@ struct CleanupToolbar: View {
             Spacer(minLength: 0)
         }
         .controlSize(.small)
+    }
+
+    /// All, Worktrees, Branches, and Leftovers while the plan has one (the
+    /// filter falls back to All otherwise, `CleanupScreenModel.shownFilters`).
+    private var kinds: [KitSegment<CleanupFilters.Kind>] {
+        var segments = [
+            KitSegment(value: CleanupFilters.Kind.all, title: "All"),
+            KitSegment(value: .worktrees, title: "Worktrees"),
+            KitSegment(value: .branches, title: "Branches")
+        ]
+        if showsLeftovers {
+            segments.append(KitSegment(value: .leftovers, title: "Leftovers"))
+        }
+        return segments
     }
 
     /// The session's chip: its ✕ widens the screen to the whole workbench

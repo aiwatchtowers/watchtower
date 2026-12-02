@@ -49,31 +49,6 @@ extension ReviewerCenter {
     }
 }
 
-extension TuningChat {
-    convenience init(
-        workbenchID: Int64,
-        conversationID: Int64,
-        dbPool: DatabasePool,
-        center: EmbeddedChatCenter,
-        coach: CoachCenter?,
-        decideTools: @escaping @MainActor () -> Bool = { TuningChatSurface.toolsAvailable(provider: nil) },
-        period: @escaping @MainActor () -> AgentAnalyticsCenter.Period
-    ) {
-        self.init(workbenchID: workbenchID, conversationID: conversationID, dbPool: dbPool, writes: .fake(dbPool),
-                  center: center, coach: coach, decideTools: decideTools, period: period)
-    }
-}
-
-extension TuningChatSurface {
-    static func latestOrNewConversation(dbPool: DatabasePool, workbenchID: Int64) async throws -> Int64 {
-        try await latestOrNewConversation(dbPool: dbPool, writes: .fake(dbPool), workbenchID: workbenchID)
-    }
-
-    static func newConversation(dbPool: DatabasePool, workbenchID: Int64) async throws -> Int64 {
-        try await newConversation(writes: .fake(dbPool), workbenchID: workbenchID)
-    }
-}
-
 extension CodeQuestionSurface {
     static func createConversation(
         workbenchID: Int64, origin: CodeQuestionOrigin, choice: ModelChoice, dbPool: DatabasePool

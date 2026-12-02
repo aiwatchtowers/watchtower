@@ -16,7 +16,6 @@ state has a light and a dark PNG. All data is synthetic (`acme/repo`, PR #12 and
 | Accept refused with `push_failed`: git's words, Retry | `coach-repo-prs-accept-push-failed-{light,dark}.png` |
 | Accept refused with `pr_failed`: gh's words, Retry | `coach-repo-prs-accept-pr-failed-{light,dark}.png` |
 | Accept refused with `timeout`: Retry | `coach-repo-prs-accept-timeout-{light,dark}.png` |
-| The tuning panel's folded card: "Accepted · waiting for PR #12 to merge" and the PR link | `coach-repo-prs-folded-waiting-{light,dark}.png` |
 | Roll Back of a merged PR whose file moved on the default branch (`changed_since`, final review fix wave): the diff, "<file> on the default branch changed since the merge — revert it by hand in a pull request.", only **Close** (no Roll Back Anyway); added after the first drawing, so its mockup is the real view's render | `coach-repo-prs-rollback-pr-changed-{light,dark}.png` |
 
 The renders of the real views after the change are in `after/`, under the same names.
@@ -24,8 +23,7 @@ The renders of the real views after the change are in `after/`, under the same n
 After the review round (Task 5 fix round 1), the real views differ from these mockups as follows. The mockups are
 kept as the record of the first drawing.
 - A row with its "PR #N" link no longer names the PR again in its text: "Waiting for the merge", "Not merged in 30
-  days — not measured", "Rolled back · PR closed". The folded tuning card reads "Accepted · waiting for the PR to
-  merge" beside its link.
+  days — not measured", "Rolled back · PR closed".
 - The revert line ends "— merge it to remove the edit." (no "from main": the default branch may differ).
 - The sync line is one sentence chosen by `sync_code`, never the CLI's joined `sync_error`.
 - An open repository card's caption is the file alone (no branch): before Accept the Desktop cannot tell a pull

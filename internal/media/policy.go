@@ -18,26 +18,16 @@ import (
 	"watchtower/internal/media/linkrule"
 )
 
-// BuildDenyHosts is the build's seed of hosts whose links are never fetched,
-// comma-separated, set by ldflags (`-X watchtower/internal/media.BuildDenyHosts=…`
-// from WATCHTOWER_LINK_FETCH_DENY_HOSTS; the purge.BuildDefault precedent).
-// Optional: the owner's company domains are refused anyway (OrgDomains, ask
-// #598); a build may seed further hosts here.
-var BuildDenyHosts = ""
-
-// DenyHosts is the build seed united with the config's
-// knowledge.link_fetch_deny_hosts and every company bundle's link_deny_hosts
-// (D18): a config list or a bundle only adds hosts, it never drops one.
-// Normalize the result with NormalizeHostSet.
+// DenyHosts is the config's knowledge.link_fetch_deny_hosts united with
+// every company bundle's link_deny_hosts (D18): a bundle only adds hosts, it
+// never drops one. The owner's company domains are refused anyway
+// (OrgDomains, ask #598). Normalize the result with NormalizeHostSet.
 func DenyHosts(cfg *config.Config, companies []companybundle.Bundle) []string {
 	var out []string
 	add := func(h string) {
 		if h = strings.TrimSpace(h); h != "" {
 			out = append(out, h)
 		}
-	}
-	for _, h := range strings.Split(BuildDenyHosts, ",") {
-		add(h)
 	}
 	if cfg != nil {
 		for _, h := range cfg.Knowledge.LinkFetchDenyHosts {

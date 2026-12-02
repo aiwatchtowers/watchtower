@@ -52,11 +52,12 @@ package final class CompaniesZoneModel {
         self.makeStreamer = makeStreamer
     }
 
-    /// The zone over `accounts` (every vendor's rows).
-    package func zone(accounts: [AccountRef], portBusy: Bool) -> CompaniesZoneState {
+    /// The zone over `accounts` (every vendor's rows); `policy` keeps a
+    /// card from offering Connect for vendors it forbids.
+    package func zone(accounts: [AccountRef], portBusy: Bool, policy: ManagedPolicy = .none) -> CompaniesZoneState {
         CompanyConnectionsPresentation.zone(
             companies: companies, errors: errors, draft: draft, accounts: accounts,
-            portBusy: portBusy, loading: !hasRead, listError: listError)
+            portBusy: portBusy, loading: !hasRead, listError: listError, policy: policy)
     }
 
     // MARK: - Reading
@@ -202,8 +203,10 @@ package final class CompaniesZoneModel {
             /// What identifies each app in a group caption (Slack's app is named by the view, which knows the setup record).
             var ref: CompanyRef {
                 var out: [CompanyVendor: String] = [:]
+                var clients: [CompanyVendor: String] = [:]
                 for (name, block) in vendors ?? [:] {
                     guard let vendor = CompanyVendor(rawValue: name) else { continue }
+                    clients[vendor] = block.clientID ?? ""
                     out[vendor] = switch vendor {
                     case .google: block.domain ?? ""
                     case .atlassian: block.site ?? ""
@@ -211,7 +214,8 @@ package final class CompaniesZoneModel {
                     case .slack, .linear: ""
                     }
                 }
-                return CompanyRef(slug: slug, name: company, forced: forced, personal: personal, vendors: out)
+                return CompanyRef(slug: slug, name: company, forced: forced, personal: personal, vendors: out,
+                                  clients: clients)
             }
         }
 

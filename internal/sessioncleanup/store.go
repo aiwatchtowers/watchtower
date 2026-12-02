@@ -159,6 +159,11 @@ func (s DBStore) WorkbenchSessionWorktrees(ctx context.Context, workbenchID int6
 	return s.DB.WorkbenchSessionWorktrees(ctx, workbenchID)
 }
 
+// SessionWorktreeOwnersOf is db.DB.SessionWorktreeOwnersOf.
+func (s DBStore) SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error) {
+	return s.DB.SessionWorktreeOwnersOf(ctx, roots) //nolint:wrapcheck // names the read
+}
+
 // SessionWorktreeOwners is db.DB.SessionWorktreeOwners.
 func (s DBStore) SessionWorktreeOwners(ctx context.Context) (map[string][]int64, error) {
 	return s.DB.SessionWorktreeOwners(ctx) //nolint:wrapcheck // names the read

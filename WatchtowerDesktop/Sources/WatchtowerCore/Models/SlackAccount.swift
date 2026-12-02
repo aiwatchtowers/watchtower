@@ -46,8 +46,9 @@ package struct SlackAccount: FetchableRecord, Identifiable, Equatable {
     /// (board #601); a Re-login revives it. Never healthy.
     package var isPurged: Bool { status == "purged" }
 
-    /// Removed, or purged — a purged account counts as removed outside
-    /// Settings (ask #491), where it stays listed for its Re-login.
+    /// Removed, or purged — the account leaves the Connections list
+    /// (#2509); connecting its workspace again re-binds the row and it shows
+    /// again. Its data is untouched (SLACK-01).
     package var isGone: Bool { status == "removed" || isPurged }
 
     /// A note an ok account still carries in its error column — the search

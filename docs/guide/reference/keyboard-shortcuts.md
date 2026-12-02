@@ -141,6 +141,7 @@ The Workbench menu lists most of these; ⌘1–⌘9 and ⌘[ are in the View men
 | Keys | Action |
 |---|---|
 | **⌘T** | New session |
+| **⇧⌘T** | New terminal |
 | **⌘1–⌘9** | Open session 1–9 of the sessions list |
 | **⌘K** | Go to… (the Files editor keeps ⌘K) |
 | **⌥⌘S** | Show or hide the sessions panel |

@@ -182,7 +182,7 @@ func TestQueryReserveCapable_SurfacesWithoutQuickConnections(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AI.Provider = "claude"
 	missing := t.TempDir() // a folder: opening it as a database fails
-	for _, surface := range []string{tools.SurfaceTuning, tools.AutomationEditorSurface} {
+	for _, surface := range []string{tools.AutomationEditorSurface} {
 		ok, err := queryReserveCapable(cfg, missing, "chat", surface)("codex")
 		require.NoError(t, err, surface)
 		assert.True(t, ok, surface)

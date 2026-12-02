@@ -203,13 +203,20 @@ final class ReplicaWiringTests: XCTestCase {
     /// launch two hours ago would have left it.
     func testRelaunchedDemoShowsAFreshHeartbeatAndTheSeedTally() async throws {
         let path = try makeReplicaPath()
+        let staleNow = Date().addingTimeInterval(-7_200)
         do {
             let stale = InMemoryCloudTransport()
             let staleHub = TestPhone.hub(over: stale, .demo)
-            try await DemoSeed.load(into: staleHub, now: Date().addingTimeInterval(-7_200))
+            try await DemoSeed.load(into: staleHub, now: staleNow)
             _ = try await ReplicaHydrator(transport: stale, store: try TestPhone.replica(path: path, .demo)).hydrateOnce()
         }
 
+        // Near midnight the stale seed's civil brief days span one date more
+        // than the fresh seed's; the replica keeps both (past days stay
+        // visible, ask #1923), so the expected count is their union.
+        let briefDays = Set(DemoSeed.Inbox.briefDays(now: staleNow).keys)
+            .union(DemoSeed.Inbox.briefDays(now: Date()).keys).count
+        let expectedCounts = bootCounts.merging([.inboxBriefDay: briefDays]) { _, new in new }
         for launch in 1...2 {
             let env = try demoEnvironment(at: path)
             try await poll { env.lastSyncAt != nil }
@@ -224,7 +231,7 @@ final class ReplicaWiringTests: XCTestCase {
                 .online(macName: DemoSeed.macName),
                 "launch \(launch) must show the fresh heartbeat"
             )
-            for (kind, expected) in bootCounts {
+            for (kind, expected) in expectedCounts {
                 let rows = try await count(kind, in: store)
                 XCTAssertEqual(rows, expected, "launch \(launch): unexpected \(kind.rawValue) count")
             }

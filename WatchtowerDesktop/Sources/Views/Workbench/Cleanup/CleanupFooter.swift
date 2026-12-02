@@ -38,11 +38,14 @@ struct CleanupFooter: View {
         let otherRuns = vm.cleanupBlockedByAnotherRun(projectID: projectID)
         let keys = Self.shortcuts(searchFocused: searchFocused)
         HStack(spacing: Spacing.regular) {
+            let filters = model.shownFilters(state.filters)
             Button("Select All That Can Go") {
-                ticks = model.selectAll(filters: state.filters, into: ticks)
+                ticks = model.selectAll(filters: filters, into: ticks)
             }
             .keyboardShortcut(keys.selectAll)
             .buttonStyle(.kitQuiet)
+            // Under Leftovers it could tick nothing: each is ticked by itself.
+            .disabled(!CleanupScreenModel.canSelectAll(filters: filters))
             if Self.showsClear(live: live) {
                 Button("Clear") { ticks = [] }
                     .keyboardShortcut(keys.clear)
@@ -84,18 +87,37 @@ struct CleanupFooter: View {
 
 /// **Clean Up…**'s one question (spec §5): what goes, and that each item is
 /// checked again right before it goes.
+/// Ticked leftovers are listed by name (the first few, then "and N
+/// more") with their warning lines. Every text is `CleanupScreenModel`'s.
 struct CleanupConfirmSheet: View {
     let title: String
+    var leftovers: [CleanupNamedLine] = []
+    var moreLeftovers: String?
+    var warnings: [String] = []
+    var message = CleanupScreenModel.worktreeMessage
     let onRemove: () -> Void
     @Environment(\.dismiss) private var dismiss
-
-    static let message = "Each one is checked again right before it goes: anything with unsaved or unpushed work, "
-        + "or that changed since the check, is kept."
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             Text(title).font(.headline)
-            Text(Self.message)
+            if !leftovers.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    ForEach(leftovers) { line in
+                        Text(line.text).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                    }
+                    if let moreLeftovers {
+                        Text(moreLeftovers).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(warnings, id: \.self) { warning in
+                    Text(warning)
+                        .font(.callout)
+                        .foregroundStyle(Tone.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Text(message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

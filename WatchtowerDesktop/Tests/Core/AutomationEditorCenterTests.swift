@@ -1019,7 +1019,7 @@ final class AutomationEditorCenterTests: XCTestCase {
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         let plan = try await checkedPlan(center, 7)
-        await center.confirmShown(7, plan: plan, turnOn: true)
+        await center.confirmShown(7, plan: plan, switching: .enable)
         XCTAssertEqual(runner.invocations.suffix(2),
                        [["automations", "confirm", "7", "--hash", "h1"], ["automations", "enable", "7"]])
         XCTAssertFalse(subcommands.contains("save"), "unchanged bytes are confirmed, not saved")

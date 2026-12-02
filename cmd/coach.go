@@ -389,12 +389,14 @@ type coachProposalJSON struct {
 	RevertsID    int64               `json:"reverts_id"`
 	// Budget is the destination's rune budget (0: none), the same number Validate uses.
 	Budget int `json:"budget"`
-	// Origin is "weekly" (the coach run) or "chat" (the tuning chat).
+	// Origin is "weekly" (the coach run) or "chat" (the tuning session; the
+	// retired tuning chat filed them too).
 	Origin string `json:"origin"`
 	// Skill names the skill of a skill destination ("" for the others).
 	Skill string `json:"skill"`
-	// ConversationID is the tuning chat a chat proposal came from; null for
-	// a weekly one and once that conversation is deleted.
+	// ConversationID is the retired tuning chat a chat proposal came from;
+	// null for a weekly one, a tuning session's and once that conversation
+	// is deleted.
 	ConversationID *int64 `json:"conversation_id"`
 	// WrittenBranch is the branch a workbench repository file was written on
 	// at Accept ("" for every other destination).

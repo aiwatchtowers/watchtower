@@ -16,7 +16,7 @@ Relay carries the same sealed records iCloud does, so our server can't read anyt
 
 A subscribed iPhone newly linking a Mac on iCloud links over Relay. An older Mac or one without Relay links over iCloud, as does a full subscription (3 other Macs) if iCloud works, else the phone asks you to remove one. An already linked phone doesn't move by scanning again: use **Connection** → **Relay**.
 
-If other phones use the Mac over iCloud, it warns first: "Linking this iPhone moves Work Mac to Relay. iPhones linked over iCloud without Relay lose their connection until they subscribe." After **Link**, the Mac moves once Relay confirms the phone pays: in seconds, or up to 5 minutes after a recent switch; until Relay answers it stays on iCloud, and the phone is linked either way. A Mac without usable iCloud still links it, and Settings → **Mobile** says so, such as "iCloud is off on this Mac. A phone with Relay can still link; linking moves this Mac to Relay."
+If other phones use the Mac over iCloud, it warns first: "Linking this iPhone moves Work Mac to Relay. iPhones linked over iCloud without Relay lose their connection until they subscribe." After **Link**, the Mac moves once Relay confirms the phone pays: in seconds, or up to 5 minutes after a recent switch; until Relay answers it stays on iCloud, and the phone is linked either way. If the Mac's iCloud is off or restricted, only a subscribed iPhone can link it; Settings → **Mobile** and the link code say so.
 
 A phone with no subscription gets no updates from a Mac on Relay. A Relay you cannot reach never switches a Mac by itself, however long it lasts: changes wait on the phone until it is back or you switch (except a phone whose subscription ended, below).
 
@@ -64,12 +64,13 @@ The old iPhone says the subscription moved and goes back to iCloud. A subscripti
 - **"The App Store didn't finish. Nothing changed; you can try again."** Press **Load the Price** if the price is gone, then subscribe again.
 - **"Couldn't reach Relay. You weren't charged."** Press **Try Again**.
 - **"Couldn't reach Relay."** after **Restore Purchases**. Press **Try Again**, which restores again.
-- **"You're subscribed. Relay turns on as soon as Watchtower reaches it."** Apple charged you and Relay hasn't heard yet. It retries each time you open the app (**Try Again** does it now); until then **Towers** and **Connection** say "Your purchase isn't confirmed yet." and offer no second **Subscribe** for that period.
+- **"You're subscribed. Relay turns on as soon as Watchtower reaches it."** Relay hasn't confirmed your purchase, or confirmed it or a restore but Watchtower couldn't check your subscription after. **Try Again** checks now; opening the app retries. No second **Subscribe** shows meanwhile; if Relay hasn't heard of a charge, **Towers** and **Connection** also say "Your purchase isn't confirmed yet."
 - **The App Store sheet closed as if you cancelled, but Apple charged you.** It goes on: the screen shows **Confirming with Relay…**, then the answer.
 - **"Waiting for approval. Relay turns on when it's approved."** Someone must approve it, such as with Ask to Buy.
 - **"Relay couldn't confirm this purchase. Try Restore Purchases."** Press it. If it still fails, **Manage Subscription** cancels it at Apple, and [Apple's refund page](https://reportaproblem.apple.com) refunds it.
 - **"Relay can't take purchases right now. You're not charged again; try again later."** Try later, or cancel and ask for a refund as above.
 - **"No subscription found on this Apple ID."** Check the Apple ID.
+- **"Couldn't check your subscription. Check your connection."** Relay didn't answer, so there's no **Subscribe** until it does. Press **Retry**.
 - **"Update Watchtower from the App Store to use Relay."** Update the app.
 
 ### "Relay unavailable" and Switch to iCloud

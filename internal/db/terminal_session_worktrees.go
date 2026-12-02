@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -211,6 +212,41 @@ func (db *DB) SessionWorktreeOwners(ctx context.Context) (map[string][]int64, er
 	return out, nil
 }
 
+// SessionWorktreeOwnersOf are the sessions, of any workbench, that
+// recorded any of roots (spelled exactly as stored), ascending and
+// distinct; nil for none. The repository pass reads it right before each
+// removal and build delete (#2414): one indexed lookup
+// (terminal_session_worktrees_root_idx) instead of the whole ledger.
+// Rows marked for deletion count, as in SessionWorktreeOwners.
+func (db *DB) SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(roots))
+	for i, r := range roots {
+		args[i] = r
+	}
+	q := `SELECT DISTINCT session_id FROM terminal_session_worktrees WHERE root IN (?` +
+		strings.Repeat(", ?", len(roots)-1) + `) ORDER BY session_id`
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the owners of %v: %w", roots, err)
+	}
+	return out, nil
+}
+
 // SaveCleanupResult stores the JSON of session sessionID's last cleanup
 // apply and its time at (agent_state_at format). Only that row changes;
 // ErrTerminalSessionNotFound when there is none.
@@ -366,15 +402,22 @@ type FinishedSessionForCleanup struct {
 // or before quietBefore. The never-cleaned first, then by last cleanup,
 // oldest first. The stamps have different layouts (last_active_at has
 // whole seconds, agent_state_at milliseconds), so quietness is decided in
-// Go, not by string order; a stamp that does not parse skips its row (it
-// is not known to have ended), an unreadable cleanup_at reads as never.
+// Go, not by string order. SQL only drops the rows no stamp of which
+// reaches since, comparing the first 19 characters (to the second, the
+// layouts' common part; every writer stores UTC with a Z), so it never
+// drops a row Go would keep, and a long-quiet history is not read. A stamp
+// that does not parse skips its row (it is not known to have ended), an
+// unreadable cleanup_at reads as never.
 func (db *DB) EndedSessionsForCleanup(ctx context.Context, since, quietBefore time.Time) ([]FinishedSessionForCleanup, error) {
+	sinceStamp := AgentStateStamp(since)
 	rows, err := db.QueryContext(ctx, `SELECT id, project_id, COALESCE(finished_at, ''), COALESCE(last_active_at, ''),
 		COALESCE(agent_state_at, ''), COALESCE(closed_at, ''), COALESCE(cleanup_at, ''), COALESCE(cleanup_result, '')
 		FROM terminal_sessions
 		WHERE project_id IS NOT NULL AND kind IN `+agentkind.SQLKinds()+`
 		AND (finished_at IS NULL OR finished_at >= ?) AND `+NotDeletingSQL+`
-		ORDER BY cleanup_at IS NOT NULL, cleanup_at, id`, AgentStateStamp(since))
+		AND (finished_at IS NOT NULL OR substr(last_active_at, 1, 19) >= ?
+			OR substr(agent_state_at, 1, 19) >= ? OR substr(closed_at, 1, 19) >= ?)
+		ORDER BY cleanup_at IS NOT NULL, cleanup_at, id`, sinceStamp, sinceStamp[:19], sinceStamp[:19], sinceStamp[:19])
 	if err != nil {
 		return nil, fmt.Errorf("reading ended sessions: %w", err)
 	}

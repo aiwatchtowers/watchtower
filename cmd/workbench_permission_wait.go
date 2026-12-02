@@ -223,8 +223,12 @@ func pollPermissionRequest(ctx context.Context, stderr io.Writer, database *db.D
 // fails safe) or the session left the board or finished: the request is
 // closed answered_on_mac and nothing is printed. A request closed by
 // anything else (a newer prompt of the session, the Desktop's expiry) or
-// gone with its session prints nothing. done is false while it waits, and
-// on a failed read (err).
+// gone with its session prints nothing, also when that happens between
+// the pending read and the close; only an allow or deny landing in that
+// window prints a line, and a failed re-read in that window prints only
+// a diagnostic line: once the Mac's close has lost, done is true with no
+// decision and no error. done is false while it waits, and on a failed
+// read before the close (err).
 func checkPermissionRequest(stderr io.Writer, database *db.DB, id, workbenchID int64,
 	sessionID string) (decision string, done bool, err error) {
 	req, err := readPermissionRequest(database, id)
@@ -257,13 +261,35 @@ func checkPermissionRequest(stderr io.Writer, database *db.DB, id, workbenchID i
 		(row.AgentStateAt.Before(req.CreatedAt) || row.AgentState.String == agentStateApproval) {
 		return "", false, nil
 	}
+	if beforePermissionClose != nil {
+		beforePermissionClose()
+	}
 	closed, err := database.ClosePermissionRequest(id, db.PermissionAnsweredOnMac, "", hookNow())
 	if err == nil && !closed {
-		// The phone's answer landed after the Mac's: Claude Code keeps the Mac's.
-		fmt.Fprintf(stderr, "watchtower: permission request %d: the phone answered after the Mac; the Mac's answer stands\n", id)
+		// Not closed: something else settled the request after the pending
+		// read. Only an allow or deny (phone or Watchman) is worth a line;
+		// a deleted session, an expiry or another close says nothing.
+		// The Mac's close lost, so the wait is over whatever this re-read
+		// says: a failed re-read is only a diagnostic line, never a reason
+		// to poll again (a later read could print the phone's late allow).
+		cur, rerr := readPermissionRequest(database, id)
+		switch {
+		case errors.Is(rerr, db.ErrPermissionRequestNotFound):
+			return "", true, nil
+		case rerr != nil:
+			fmt.Fprintf(stderr, "watchtower: reading permission request %d back: %v\n", id, rerr)
+			return "", true, nil
+		case cur.Status == db.PermissionAllowed || cur.Status == db.PermissionDenied:
+			// The phone's answer landed after the Mac's: Claude Code keeps the Mac's.
+			fmt.Fprintf(stderr, "watchtower: permission request %d: the phone answered after the Mac; the Mac's answer stands\n", id)
+		}
 	}
 	return "", true, err
 }
+
+// beforePermissionClose runs just before checkPermissionRequest closes a
+// request answered on the Mac; nil outside tests.
+var beforePermissionClose func()
 
 // expirePermissionRequest closes request id expired: no hook reads it any
 // more. The database calls take no context, so a cancelled wait still

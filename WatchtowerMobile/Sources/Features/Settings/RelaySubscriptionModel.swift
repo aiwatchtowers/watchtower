@@ -9,7 +9,11 @@ import WatchtowerHostedRelay
 /// during a period someone already paid for, and an owner already charged is not told "Nothing changed", "You weren't
 /// charged" or "Waiting for approval". A press's own answer about the same thing (S26, S27, S28, S42, S43) and S29 keep
 /// their frame. Then an app too old for the relay (S43), before Apple can charge: over the states whose press can lead to a
-/// purchase only, because the latch stops a sale and does not rewrite an answer. Then the press's result.
+/// purchase only, because the latch stops a sale and does not rewrite an answer. Then the press's result, except that an
+/// account the relay gave no answer about (`.unknown`) sells nothing and says nothing is done: the phone may be paying
+/// (ask #1954, board #1752). The frames that would become "Couldn't check" with **Retry**; StoreKit's own answers (S45,
+/// S57) and a Buy's account failure (S46) keep their line, and their button becomes that **Retry** too. While the first
+/// read is out (`.checking`) the same frames show "Checking your subscription…" in its place.
 struct RelaySubscriptionModel: Equatable {
     struct Button: Equatable {
         enum Action: Equatable {
@@ -20,6 +24,8 @@ struct RelaySubscriptionModel: Equatable {
             case retryAccount
             /// `retryConfirm()`, S26.
             case retryConfirm
+            /// `recheck()`: the account read again, on the frames of an unknown account.
+            case refreshAccount
             case manageSubscription
             case done
         }
@@ -59,16 +65,28 @@ struct RelaySubscriptionModel: Equatable {
 
     /// `product`: the center's last loaded one, for the frames with **Subscribe** that carry none of their own (S45, S57).
     /// Without it they offer **Load the Price** in S22's shape: no price is written in code. `updateRequired`: the center's latch.
+    /// `entitlementPending`: the relay entitled a press and no later answer settled it (`pendingEntitlementSince != nil`):
+    /// S26 over any finished press, never **Subscribe**, and its **Try Again** only checks the account (#1752).
     init(
         purchase: RelayAccountCenter.PurchaseState,
         unconfirmed: RelayAccountCenter.UnconfirmedPurchase?,
         phase: RelayAccountCenter.Phase,
         config: RelayConfig,
         product: RelayProduct? = nil,
-        updateRequired: Bool = false
+        updateRequired: Bool = false,
+        entitlementPending: Bool = false
     ) {
-        let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired)
-        let frame = Self.frame(of: shown, product: product)
+        let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired, entitlementPending: entitlementPending)
+        var own = Self.frame(of: shown, product: product)
+        if entitlementPending, own.primary?.action == .retryConfirm {
+            own.primary = Button(title: "Try Again", action: .refreshAccount)
+        }
+        let frame: Frame
+        switch phase {
+        case .unknown: frame = Self.unchecked(shown, own, with: Self.retryCheck)
+        case .checking: frame = Self.unchecked(shown, own, with: Self.checking)
+        default: frame = own
+        }
         lead = frame.sells ? Self.leadLine : nil
         bullets = frame.sells ? Self.pitchBullets : []
         primary = frame.primary
@@ -107,13 +125,15 @@ struct RelaySubscriptionModel: Equatable {
         _ purchase: RelayAccountCenter.PurchaseState,
         _ unconfirmed: RelayAccountCenter.UnconfirmedPurchase?,
         _ phase: RelayAccountCenter.Phase,
-        updateRequired: Bool
+        updateRequired: Bool,
+        entitlementPending: Bool
     ) -> RelayAccountCenter.PurchaseState {
         switch purchase {
         case .buying, .confirming, .restoring: return purchase
         default: break
         }
         if isPaying(phase) { return .done }
+        if entitlementPending { return .boughtNotConfirmed }
         guard let unconfirmed else {
             return updateRequired && canLeadToAPurchase(purchase) ? .updateRequired : purchase
         }
@@ -137,6 +157,23 @@ struct RelaySubscriptionModel: Equatable {
         switch purchase {
         case .idle, .loadingProduct, .ready, .productFailed, .storeFailed, .noSubscriptionFound, .accountFailed, .restoreFailed: true
         default: false
+        }
+    }
+
+    private static let retryCheck = Button(title: "Retry", action: .refreshAccount)
+    private static let checking = Button(title: "Checking your subscription…", action: nil)
+
+    /// An account with no answer yet (`.unknown`, or `.checking` while the first read is out): nothing sells, nothing
+    /// says Relay is on, and a Buy's retry opens no payment sheet. `button` is **Retry**, or the check's progress label.
+    private static func unchecked(_ shown: RelayAccountCenter.PurchaseState, _ own: Frame, with button: Button) -> Frame {
+        switch shown {
+        case .idle, .loadingProduct, .ready, .productFailed, .done:
+            guard button.action != nil else { return Frame(primary: button) }
+            return Frame(primary: button, line: "Couldn't check your subscription. Check your connection.", isError: true)
+        case .noSubscriptionFound, .storeFailed, .accountFailed:
+            return Frame(primary: button, line: own.line, isError: own.isError)
+        default:
+            return own
         }
     }
 
@@ -237,7 +274,7 @@ enum RelaySubscriptionPress {
             open()
             return nil
         case .retry:
-            return Task { await center?.refresh() }
+            return Task { await center?.recheck() }
         case .restore:
             return restore(center: center, open: open)
         }

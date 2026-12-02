@@ -131,15 +131,14 @@ relaunches it after the copy. Neither script ever quits or kills the app.
 
 ### Build profiles
 
-OAuth credentials come from `.env` (gitignored) and are baked in via ldflags.
-An alternative credential profile can be selected per build with
-`ENV_FILE=<file> make app`. A non-default profile must set `BUILD_FLAVOR`
-(`[A-Za-z0-9._-]+`): the flavor is stamped into the binary
-(`watchtower version`), the app bundle (`WTBuildFlavor` in Info.plist), and the
-artifact names (`Watchtower-<flavor>-arm64.dmg`), keeping builds with different
-credential sets distinguishable. Flavored builds are distributed out-of-band —
-they never ship via the public release feed, `scripts/install.sh`, or the
-in-app updater (which they deliberately skip).
+OAuth credentials come from `.env` (gitignored) and are baked in via ldflags;
+that profile has no `BUILD_FLAVOR` and makes the public build, the only one
+that is released. The one other profile is the development one,
+`.env.dev` (the default of `make app-dev`, or `ENV_FILE=.env.dev make app`),
+which sets `BUILD_FLAVOR=dev`: the flavor is stamped into the binary
+(`watchtower version`) and the app bundle (`WTBuildFlavor` in Info.plist), and
+a dev build never updates itself. Any other flavor is refused by the Makefile
+and `scripts/build-app.sh` — the corp build is retired (#1988).
 
 ## License
 

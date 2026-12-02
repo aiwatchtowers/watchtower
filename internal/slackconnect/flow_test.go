@@ -317,6 +317,9 @@ func TestRegistry_TeamMismatch(t *testing.T) {
 	if res.Grant != (Grant{}) {
 		t.Fatalf("a mismatched grant was handed out: %+v", res.Grant)
 	}
+	if res.SignedInTeam != "Acme" { // the grant's team name, not its id T0OTHER1
+		t.Fatalf("SignedInTeam = %q, want the grant's team name", res.SignedInTeam)
+	}
 	if _, ok := reg.WaitingSince(id); ok {
 		t.Fatal("flow still live after a team mismatch")
 	}

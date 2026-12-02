@@ -386,6 +386,8 @@ struct WatchtowerApp: App {
             .frame(minWidth: 800, minHeight: 600)
             // "Run Automation…" (⌃⌘R) over every destination, never per tab.
             .modifier(RunAutomationPaletteHost(appState: appState))
+            // Help → Report a Problem…'s one sheet (#1527).
+            .modifier(ReportProblemSheetHost(appState: appState))
             // Hand to Watchman's arm sheet, from a strip, a target panel or the tray.
             .modifier(WatchmanArmSheetHost(center: appState.watchmanCenter))
             .background(OpaqueWindowBackground())

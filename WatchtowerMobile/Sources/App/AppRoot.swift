@@ -316,6 +316,7 @@ final class AppRoot {
             env.map { Array($0.sessions.values) } ?? []
         }
         env.relayAccount = center
+        linking.followSubscription(center)
         center.start()
     }
 

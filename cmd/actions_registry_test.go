@@ -265,7 +265,7 @@ func TestBuildToolRegistry_ChatHistoryReadsOnChatsOnly(t *testing.T) {
 		for _, surface := range []string{"main", "target", tools.AutomationEditorSurface} {
 			assert.True(t, surfaceToolNames(reg, surface)[name], "%s missing on %s", name, surface)
 		}
-		for _, surface := range []string{tools.AutomationSurface, "inbox", "project", "reaction", tools.SurfaceTuning} {
+		for _, surface := range []string{tools.AutomationSurface, "inbox", "project", "reaction"} {
 			assert.False(t, surfaceToolNames(reg, surface)[name], "%s leaked onto %s", name, surface)
 		}
 		for _, rt := range tools.ReadTools() {
@@ -294,6 +294,10 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 		"ask_owner", "get_ask", "get_review", "get_spec_review", "list_asks", "withdraw_ask", "finish_session", "set_session_target",
 		"annotate_changes", "reply_review_comment", "answer_review_question", "send_to_session",
 		"start_session", "list_sessions", "suggest_workbench_folder",
+		// The tuning session's tools (spec 2026-11-28 §2.1).
+		"get_agent_report", "list_agent_sessions", "get_agent_session", "get_llm_usage",
+		"list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
+		"list_coach_proposals", "propose_tuning_edit",
 	}
 	project := surfaceToolNames(reg, "project")
 	for _, p := range workbenchTools {
@@ -426,10 +430,9 @@ func TestRead01_BuildRegistryReadToolsDecided(t *testing.T) {
 	assert.Empty(t, tools.UndecidedReadTools(all))
 }
 
-// The tuning chat's surface (spec 2026-11-03-tuning-chat-design §4.2) mounts
-// exactly its ten reads and propose_tuning_edit: no surface-less source read
-// (D62) and none of them on main.
-func TestBuildToolRegistry_TuningSurfaceTools(t *testing.T) {
+// The workbench surface carries the tuning session's ten reads and
+// propose_tuning_edit, and none of them reaches main.
+func TestBuildToolRegistry_TuningToolsOnWorkbench(t *testing.T) {
 	database, err := db.Open(":memory:")
 	require.NoError(t, err)
 	database.SetMaxOpenConns(1)
@@ -442,11 +445,10 @@ func TestBuildToolRegistry_TuningSurfaceTools(t *testing.T) {
 	want := []string{"get_agent_report", "list_agent_sessions", "get_agent_session", "get_llm_usage",
 		"list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
 		"list_coach_proposals", "propose_tuning_edit"}
-	var got []string
-	for name := range surfaceToolNames(reg, tools.SurfaceTuning) {
-		got = append(got, name)
+	onWorkbench := surfaceToolNames(reg, tools.WorkbenchSurface)
+	for _, name := range want {
+		assert.True(t, onWorkbench[name], "%s missing on the workbench surface", name)
 	}
-	assert.ElementsMatch(t, want, got)
 	main := surfaceToolNames(reg, "main")
 	for _, name := range want {
 		assert.False(t, main[name], "%s leaked onto main", name)

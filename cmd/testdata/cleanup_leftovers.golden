@@ -1,0 +1,13 @@
+Cleanup plan: sweep of workbench 3
+  remove  worktree agent-live [worktree-agent-live] ~2.0 MB (owner unknown)
+  remove  branch   worktree-agent-live (owner unknown)
+  remove  leftover agent-gone (former worktree) (size unknown) changed 2026-11-28T10:00:00Z — git does not know it
+  remove  leftover build.log (file) ~4.1 KB changed 2026-11-28T10:00:00Z — git does not know it
+  keep    leftover busy (folder) changed 2026-11-28T10:00:00Z — a process is running in it
+  keep    leftover fresh (folder) changed 2026-11-28T11:50:00Z — changed in the last hour
+  keep    leftover linked (link) changed 2026-11-28T10:00:00Z — a link, not a folder
+  keep    leftover own-repo (folder) changed 2026-11-28T10:00:00Z — has git data of its own
+  keep    leftover pipe (file) changed 2026-11-28T10:00:00Z — not a regular file or folder
+  remove  leftover release-1.removing-by-watchtower-0a1b2c3d4e5f6071 (interrupted removal) ~900 MB changed 2026-11-28T11:59:00Z — git does not know it
+  remove  leftover scratch (folder) ~120 KB changed 2026-11-28T10:00:00Z — git does not know it
+1 worktree, 1 branch, 4 leftovers to remove (~902 MB, some sizes unknown)

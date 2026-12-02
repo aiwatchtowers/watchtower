@@ -39,7 +39,7 @@ const (
 var (
 	textDestinations = map[string]bool{DestSession: true, DestProcedure: true, DestChat: true,
 		DestPromptAdd: true, DestSettingsAllow: true, DestClaudeMDUser: true}
-	// chatDestinations are the ones a tuning chat may name: the weekly ones
+	// chatDestinations are the ones a tuning session may name: the weekly ones
 	// plus the five only a chat proposes.
 	chatDestinations = map[string]bool{DestSession: true, DestProcedure: true, DestChat: true,
 		DestPromptAdd: true, DestSettingsAllow: true, DestClaudeMDUser: true,
@@ -50,7 +50,7 @@ var (
 		DestClaudeMDUser: true, DestClaudeSkillUser: true, DestCodexSkillUser: true, DestPackOverlay: true,
 		DestCodexAgentsMDUser: true, DestCodexRulesAllow: true}
 	// repoDestinations are the workbench repository files (spec §4.3a): a
-	// tuning chat may name them too, but they are per workbench and kept apart
+	// tuning session may name them too, but they are per workbench and kept apart
 	// from chatDestinations, the owner's home and Watchtower texts.
 	repoDestinations = map[string]bool{DestRepoClaudeMD: true, DestRepoAgentsMD: true,
 		DestRepoClaudeSkill: true, DestRepoCodexSkill: true, DestRepoWorkflow: true}

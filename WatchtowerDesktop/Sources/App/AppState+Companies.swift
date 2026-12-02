@@ -15,14 +15,14 @@ extension AppState {
             let shared = vm.sharedAppAccountIDs
             refs += vm.accounts.map { a in
                 AccountRef(vendor: .slack, accountID: a.id, label: a.displayName, companySlug: a.companySlug,
-                           status: a.status, error: a.error, sharedApp: shared.contains(a.id))
+                           status: a.status, error: a.error, sharedApp: shared.contains(a.id), clientID: a.clientID)
             }
         }
         if let vm = googleAccountsViewModel {
             let shared = vm.sharedFlags.accountIDs
             refs += vm.accounts.map { a in
                 AccountRef(vendor: .google, accountID: a.id, label: a.displayName, companySlug: a.companySlug,
-                           status: a.status, error: a.error, sharedApp: shared.contains(a.id))
+                           status: a.status, error: a.error, sharedApp: shared.contains(a.id), clientID: a.clientID)
             }
         }
         if let vm = jiraAccountsViewModel {
@@ -55,13 +55,15 @@ extension AppState {
             var vendors = company.vendors
             vendors[.slack] = CompanyConnectionsPresentation.slackAppDetail(appID: record.appID)
             return CompanyRef(slug: company.slug, name: company.name, forced: company.forced,
-                              personal: company.personal, vendors: vendors)
+                              personal: company.personal, vendors: vendors, clients: company.clients)
         }
     }
 
-    /// The overview's zone over the live accounts and the listener's port.
+    /// The overview's zone over the live accounts, the listener's port and
+    /// the organization's policy.
     var companiesZoneState: CompaniesZoneState {
-        companiesZone.zone(accounts: companyAccountRefs, portBusy: slackConnectListener?.state == .portBusy)
+        companiesZone.zone(accounts: companyAccountRefs, portBusy: slackConnectListener?.state == .portBusy,
+                           policy: managedPolicy.policy)
     }
 
     /// `vendor`'s §4.2 sections; Google's own-project group follows Go's
@@ -79,7 +81,8 @@ extension AppState {
     /// no purge is scheduled yet — then the purge line takes over (§6.3, A17).
     func companyRowStatus(_ account: AccountRef) -> RowStatus? {
         CompanyConnectionsPresentation.rowStatus(account, purgeLease: companyPurgeLease(account), companies: companyRefs,
-                                                 stoppedByPolicy: companyRowStoppedByPolicy(account))
+                                                 stoppedByPolicy: companyRowStoppedByPolicy(account),
+                                                 ownGoogleProject: isOwnGoogleProject(account))
     }
 
     private func companyPurgeLease(_ account: AccountRef) -> Date? {
@@ -111,9 +114,14 @@ extension AppState {
             setUpForCompany: { [weak self] in self?.openCompanySetup() },
             continueSetup: { [weak self] in self?.openCompanySetup() },
             tryAgain: { [weak self] in self?.reloadCompanies() },
-            connectAll: { [weak self] slug in self?.runCompanyFlow { await $0.connectAll(slug: slug) } },
-            connectRest: { [weak self] slug in self?.runCompanyFlow { await $0.connectRest(slug: slug) } },
+            connectAll: { [weak self] slug, unticked in
+                self?.runCompanyFlow { await $0.connectAll(slug: slug, unticked: unticked) }
+            },
+            connectRest: { [weak self] slug, unticked in
+                self?.runCompanyFlow { await $0.connectRest(slug: slug, unticked: unticked) }
+            },
             relogin: { [weak self] slug, vendors in self?.reloginCompany(slug: slug, vendors: vendors) },
+            invite: { [weak self] slug in self?.openCompanyInvite(slug: slug) },
             // The chain's own end re-reads the companies and the accounts (`onChainEnded`).
             stopChain: { [weak self] in self?.companyConnect?.stop() },
             submitCode: { [weak self] in self?.submitCompanyCode() }
@@ -151,7 +159,8 @@ extension AppState {
     /// A §4.3 status's own button on a row: **Re-login** after a Replace runs
     /// the vendor's login through the company's new app (a chain of one);
     /// **Paste a company code** opens the overview's code field, or `paste`
-    /// where the detail has a field of its own (Slack's connect section).
+    /// where the detail has a field of its own (Slack's connect section);
+    /// **Use my own Google project** opens that page in the Google detail.
     func companyRowAction(_ action: RowStatus.Action, account: AccountRef, paste: (() -> Void)? = nil) {
         switch action {
         case .relogin where !account.companySlug.isEmpty:
@@ -162,6 +171,9 @@ extension AppState {
             if let paste { paste() } else { pasteCompanyCode() }
         case .pasteNewToken:
             openAtlassianTokenReplace(accountID: account.accountID)
+        case .useOwnGoogle:
+            // The row's own sign-in moves that row (#2519: a Calendar-only row has no address to match).
+            ownGoogleProject.open(accountID: account.vendor == .google ? account.accountID : nil)
         }
     }
 

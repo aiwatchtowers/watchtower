@@ -102,10 +102,15 @@ extension WorkbenchesViewModel {
     /// visible and keeps the keyboard), and never moves the keyboard.
     func openNewAsk(projectID: Int64) {
         guard selectedWorkbenchID == projectID, asks.drawerIsEmpty(projectID: projectID) else { return }
-        let onScreen = Set(layout(projectID: projectID).visiblePanes.compactMap { pane -> Int64? in
+        var onScreen = Set(layout(projectID: projectID).visiblePanes.compactMap { pane -> Int64? in
             // A terminal or a Workchat (#711).
             WorkspaceLayout.sessionID(of: pane).flatMap { asks.roomySessions.contains($0) ? $0 : nil }
         })
+        // The tuning session the Analytics pane's panel shows, which hosts
+        // its drawer there (`tuningDrawerAsk`, measured by `tuningPaneMeasured`).
+        if let tuning = visibleTuningSessionID(projectID: projectID), asks.roomySessions.contains(tuning) {
+            onScreen.insert(tuning)
+        }
         guard let ask = asks.stack(projectID: projectID).askToOpen(
             sessionsOnScreen: onScreen, dismissed: asks.dismissedAskIDs[projectID] ?? []
         ) else { return }

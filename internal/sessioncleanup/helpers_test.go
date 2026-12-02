@@ -217,6 +217,13 @@ type fakeStore struct {
 	// SessionWorktreeOwners read (1-based; 0 = never), once.
 	activityFailAt, ownersFailAt int
 	activityReads, ownersReads   int
+	// ownersOfReads counts SessionWorktreeOwnersOf reads; recordedLater
+	// are ledger rows only that scoped lookup sees (written after the
+	// pass's first read and every evaluation's).
+	ownersOfReads int
+	recordedLater map[string][]int64
+	// ownersOfErr fails every SessionWorktreeOwnersOf read.
+	ownersOfErr error
 	// agentIDs are the session's agent session ids; uuidOwners the rows
 	// holding each uuid (absent = none, which adopts nothing); idsErr and
 	// ownersErr fail those reads.
@@ -302,6 +309,26 @@ func (s *fakeStore) SessionWorktreeOwners(ctx context.Context) (map[string][]int
 		return s.WorkbenchSessionWorktrees(ctx, 0)
 	}
 	return s.ledgerOwners, nil
+}
+
+func (s *fakeStore) SessionWorktreeOwnersOf(ctx context.Context, roots []string) ([]int64, error) {
+	s.ownersOfReads++
+	if s.ownersOfErr != nil {
+		return nil, s.ownersOfErr
+	}
+	m := s.ledgerOwners
+	if m == nil {
+		m, _ = s.WorkbenchSessionWorktrees(ctx, 0)
+	}
+	var out []int64
+	for _, r := range roots {
+		for _, id := range slices.Concat(m[r], s.recordedLater[r]) {
+			if !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *fakeStore) AllSessionActivity(context.Context) ([]SessionActivity, error) {

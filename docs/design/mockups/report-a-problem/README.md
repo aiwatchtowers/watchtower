@@ -15,7 +15,6 @@ Real SwiftUI renders of `ReportProblemShotFixtures` (`WatchtowerDesktop/Tests/De
 | Link too long, Copy Report | ![](report-problem-tooLong-light.png) | ![](report-problem-tooLong-dark.png) |
 | Browser did not open, Copy Link | ![](report-problem-browserFailed-light.png) | ![](report-problem-browserFailed-dark.png) |
 | Save failed | ![](report-problem-saveFailed-light.png) | ![](report-problem-saveFailed-dark.png) |
-| Corporate build, Save only | ![](report-problem-corp-light.png) | ![](report-problem-corp-dark.png) |
 | Narrow (360 pt) | ![](report-problem-filled-narrow-light.png) | ![](report-problem-filled-narrow-dark.png) |
 | Settings → System → Logs entry | ![](report-problem-settings-entry-light.png) | ![](report-problem-settings-entry-dark.png) |
 
