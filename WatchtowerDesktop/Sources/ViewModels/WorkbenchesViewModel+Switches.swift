@@ -12,12 +12,44 @@ extension WorkbenchesViewModel {
     /// — else an earlier, slower click lands after a later one and puts its
     /// session back on screen (board #187). nil = standalone: its selection
     /// is set at once (`showStandalone`), nothing to order.
+    /// The ticket also snapshots the start notice (`noticeSerialAtTicket`)
+    /// for a start that takes it.
     @discardableResult
     func beginSwitch(projectID: Int64?) -> Int {
+        let ticket = takeTicket()
+        if let projectID { latestSwitch[projectID] = ticket }
+        return ticket
+    }
+
+    /// A background start's ticket (automation, Ask Claude in the
+    /// background, a background Work on it), taken at its entry point as a
+    /// switch's is: it orders the start and snapshots the start notice. It
+    /// is not a switch, so it never moves the layout or reports an error.
+    func beginBackgroundStart() -> Int {
+        takeTicket()
+    }
+
+    /// A start whose ticket was replaced after its first await (`startTarget`
+    /// re-tickets for the target's own workbench) keeps the notice snapshot
+    /// of the ticket it took first.
+    func carryNoticeSnapshot(from old: Int?, to new: Int) {
+        guard let old, let serial = noticeSerialAtTicket[old] else { return }
+        noticeSerialAtTicket[new] = serial
+    }
+
+    private func takeTicket() -> Int {
         switchSerial += 1
-        if let projectID { latestSwitch[projectID] = switchSerial }
+        noticeSerialAtTicket[switchSerial] = startNoticeSerial
+        // Tickets that never started a session (switches, layout changes)
+        // are forgotten once far behind.
+        if noticeSerialAtTicket.count > 2 * Self.ticketSnapshotsKept {
+            noticeSerialAtTicket = noticeSerialAtTicket.filter { $0.key > switchSerial - Self.ticketSnapshotsKept }
+        }
         return switchSerial
     }
+
+    /// How many recent tickets keep their notice snapshot.
+    static let ticketSnapshotsKept = 256
 
     /// Whether no later switch was asked for in `projectID` since `ticket`.
     func isLatestSwitch(_ ticket: Int, projectID: Int64?) -> Bool {
@@ -30,16 +62,15 @@ extension WorkbenchesViewModel {
     /// out of order like switches do, so of a workbench's starts the one that
     /// began last (the highest ticket) is the latest, whichever records first.
     /// A layout change or a session switch does not count: it is not a start.
-    /// The start also remembers what `startNotice` shows now: as the latest
-    /// it replaces or clears only those lines (`setStartNotice`).
+    /// The start also remembers what `startNotice` showed when its ticket
+    /// was taken (`noticeSerialAtTicket`, now for a start without one): as
+    /// the latest it replaces or clears only those lines (`setStartNotice`).
     func beginStart(projectID: Int64?, ticket: Int?) -> Int {
-        let start = ticket ?? {
-            switchSerial += 1
-            return switchSerial
-        }()
+        let start = ticket ?? takeTicket()
+        let shownAtTicket = noticeSerialAtTicket.removeValue(forKey: start) ?? startNoticeSerial
         guard let projectID else { return start }
         var begun = startsBegun[projectID] ?? [:]
-        begun[start] = startNoticeSerial
+        begun[start] = shownAtTicket
         // Only the highest tickets can still be the latest: an older one
         // matters only if every later start is withdrawn.
         if begun.count > Self.startsKept {
@@ -53,7 +84,9 @@ extension WorkbenchesViewModel {
     static let startsKept = 16
 
     /// A start refused before it did anything (no CLI, Go's refusal): it no
-    /// longer counts, so the start that was latest before it stays latest.
+    /// longer counts, so the start that was latest before it is the latest
+    /// again (v1: within `startsKept`; a finish that start already made as
+    /// a superseded one is not replayed).
     func withdrawStart(_ start: Int, projectID: Int64?) {
         guard let projectID else { return }
         startsBegun[projectID]?[start] = nil

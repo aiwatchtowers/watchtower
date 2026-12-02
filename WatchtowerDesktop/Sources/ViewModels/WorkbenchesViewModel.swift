@@ -448,6 +448,10 @@ final class WorkbenchesViewModel {
     /// Counts the lines `setStartNotice` has shown, so a start knows which
     /// lines came after it began.
     @ObservationIgnored var startNoticeSerial = 0
+    /// `startNoticeSerial` when each recent ticket was taken (`beginSwitch`,
+    /// `beginBackgroundStart`): a start's snapshot of the notice is taken
+    /// with its ticket, at its entry point, before its first await.
+    @ObservationIgnored var noticeSerialAtTicket: [Int: Int] = [:]
     /// Per workbench, the ticket of the session switch the owner asked for
     /// last (`beginSwitch`); only that switch may still move the layout.
     @ObservationIgnored var latestSwitch: [Int64: Int] = [:]

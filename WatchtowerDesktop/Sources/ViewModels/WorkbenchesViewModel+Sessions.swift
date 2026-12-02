@@ -496,6 +496,7 @@ extension WorkbenchesViewModel {
         ticket: Int?,
         makeRow: (Workbench) -> TerminalSessionQueries.NewSession
     ) async throws -> TerminalSession {
+        let backgroundStart = ticket == nil ? beginBackgroundStart() : nil
         func fail(_ message: String) -> TargetStartError {
             reportStartError(message, projectID: projectID, ticket: ticket)
             return .failed(message)
@@ -510,7 +511,7 @@ extension WorkbenchesViewModel {
         guard let project = fetched else { throw fail("Workbench #\(projectID) is gone.") }
         return try await createAndActivate(
             makeRow(project), prompt: prompt, placement: placement, ticket: ticket, checkLaunch: true,
-            placing: (project, .auto, nil, .home)
+            placing: (project, .auto, nil, .home), backgroundStart: backgroundStart
         )
     }
 
@@ -540,6 +541,7 @@ extension WorkbenchesViewModel {
             throw TargetStartError.failed(message)
         }
         var ticket = placement == .background ? nil : beginSwitch(projectID: askedIn)
+        let backgroundStart = ticket == nil ? beginBackgroundStart() : nil
         let found: TargetSessions?
         do {
             found = try await readTargetSessions(targetID)
@@ -552,7 +554,10 @@ extension WorkbenchesViewModel {
             reportStartError("Target #\(targetID) is not on a workbench board.", projectID: askedIn, ticket: ticket)
             throw TargetStartError.notOnBoard
         }
-        if ticket != nil, found.project.id != askedIn { ticket = beginSwitch(projectID: found.project.id) }
+        if let asked = ticket, found.project.id != askedIn {
+            ticket = beginSwitch(projectID: found.project.id)
+            if let ticket { carryNoticeSnapshot(from: asked, to: ticket) }
+        }
         let candidates = agent.map { picked in found.rows.filter { $0.kind.agent == picked } } ?? found.rows
         if mode == .openExisting, let existing = TerminalSessionPolicy.sessionForTarget(targetID, in: candidates) {
             return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
@@ -573,7 +578,8 @@ extension WorkbenchesViewModel {
             placement: placement,
             ticket: ticket,
             checkLaunch: checkLaunch,
-            placing: (found.project, worktree, text, startFolder(.workOnIt(target: found.target), bench: found.folders))
+            placing: (found.project, worktree, text, startFolder(.workOnIt(target: found.target), bench: found.folders)),
+            backgroundStart: backgroundStart
         )
     }
 
@@ -1018,7 +1024,9 @@ extension WorkbenchesViewModel {
 
     /// `createAndStart` that throws `TargetStartError.failed` once the
     /// failure is reported, and with `checkLaunch` also when the launch did
-    /// not run (`launchCheck`). `ticket` is nil only for `.background`.
+    /// not run (`launchCheck`). `ticket` is nil only for `.background`;
+    /// `backgroundStart` is then the start's own ticket when its caller took
+    /// one at its entry point (`beginBackgroundStart`).
     /// `placing` (a workbench agent row): the row is inserted in the
     /// workbench folder and put on screen at once ("Starting…"), then moved
     /// where `placementForNewSession` decides, in the workbench's placement
@@ -1034,7 +1042,8 @@ extension WorkbenchesViewModel {
         placement: Placement,
         ticket: Int?,
         checkLaunch: Bool,
-        placing: SessionPlacing? = nil
+        placing: SessionPlacing? = nil,
+        backgroundStart: Int? = nil
     ) async throws -> TerminalSession {
         if let ticket { clearSwitchError(projectID: new.projectID, ticket: ticket) }
         // Every new agent session passes here (New Session, Work on It, the
@@ -1046,7 +1055,7 @@ extension WorkbenchesViewModel {
             reportStartError(refusal, projectID: new.projectID, ticket: ticket)
             throw TargetStartError.failed(refusal)
         }
-        let start = beginStart(projectID: new.projectID, ticket: ticket)
+        let start = beginStart(projectID: new.projectID, ticket: ticket ?? backgroundStart)
         if let placing, let wait = goSessionStart {
             return try await startInGo(
                 new, prompt: prompt, placement: placement, ticket: ticket, start: start, checkLaunch: checkLaunch,
