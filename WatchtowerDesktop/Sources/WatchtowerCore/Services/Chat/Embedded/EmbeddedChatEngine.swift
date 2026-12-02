@@ -419,7 +419,10 @@ package final class EmbeddedChatEngine {
     package func retryFromNewestReply() {
         guard spec.compose != nil, !isBusy,
               let newest = messages.last(where: { $0.message.isAssistant })?.message else { return }
-        if newest.id != retryReplyID, lastRequest != nil || canRetry {
+        // A newer reply, or one written later with an earlier created_at
+        // (the Retry's reply is no longer the last written), drops it.
+        let retriedIsLastWritten = retryReplyID.map(isLastWrittenReply) ?? true
+        if newest.id != retryReplyID || !retriedIsLastWritten, lastRequest != nil || canRetry {
             lastRequest = nil
             canRetry = false
             appliedBeforeFailure = []

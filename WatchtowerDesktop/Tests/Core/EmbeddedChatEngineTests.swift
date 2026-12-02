@@ -1659,3 +1659,31 @@ extension EmbeddedChatEngineTests {
         XCTAssertFalse(engine.canRetry)
     }
 }
+
+extension EmbeddedChatEngineTests {
+    /// A Retry already shown, then a reply written later with an earlier
+    /// created_at (a clock that went back): the failed reply is still last
+    /// in the chat's order but no longer the last written, so the CLI would
+    /// refuse its Retry; it goes.
+    func testShownRetryDroppedByABackdatedLaterWrite() async throws {
+        let engine = makeEngine(spec: composedSpec())
+        engine.send("old question")
+        await engine.finished()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        expectTrue(await waitIdle(engine))
+        XCTAssertTrue(engine.canRetry)
+        let failed = try XCTUnwrap(engine.messages.last?.id)
+
+        let conv = conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "backdated",
+                                                   turnID: "hub-1", createdAt: 1)
+        }
+        engine.refresh()
+        XCTAssertEqual(engine.messages.last?.id, failed, "still last in the chat's order")
+        XCTAssertFalse(engine.canRetry, "no longer the last written")
+        engine.retry()
+        await engine.finished()
+        XCTAssertEqual(ai.calls.count, 1)
+    }
+}

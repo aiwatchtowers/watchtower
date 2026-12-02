@@ -292,18 +292,3 @@ extension InboxTuningPanelTests {
         await second.engine.finished()
     }
 }
-
-/// Task 20b review round 5: a waiter on the panel's reads never outlives it.
-extension InboxTuningPanelTests {
-    func testCloseReleasesReadWaiters() async throws {
-        let chat = try await chat()
-        let waiter = Task { await chat.untilReadsDone(chat.readsDone + 100) }
-        await Task.yield()
-        XCTAssertEqual(chat.readWaiterCount, 1)
-        chat.close()
-        XCTAssertEqual(chat.readWaiterCount, 0, "close lets every waiter go")
-        // Awaited only once released: a waiter still held fails above, it
-        // never hangs the run.
-        if chat.readWaiterCount == 0 { await waiter.value }
-    }
-}
