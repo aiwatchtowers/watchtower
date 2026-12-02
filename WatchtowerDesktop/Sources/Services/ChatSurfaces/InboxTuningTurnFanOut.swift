@@ -30,7 +30,7 @@ final class InboxTuningTurnFanOut {
         if let existing = byEngine.object(forKey: engine) { return existing }
         let fanOut = InboxTuningTurnFanOut(conversationID: conversationID)
         byEngine.setObject(fanOut, forKey: engine)
-        engine.onTurnFinished = { _ in Task { await fanOut.turnFinished() } }
+        engine.onTurnFinished = { [weak fanOut] _ in fanOut?.notify() }
         return fanOut
     }
 
@@ -50,6 +50,16 @@ final class InboxTuningTurnFanOut {
     func add(_ chat: InboxTuningChat) {
         panels.removeAll { $0.chat == nil || $0.chat === chat }
         panels.append(WeakPanel(chat: chat))
+    }
+
+    /// Test-only reading: the notices sent so far, and the latest one's
+    /// task (a turn's end or a start that never came, told to each panel).
+    private(set) var noticesSent = 0
+    private(set) var lastNotice: Task<Void, Never>?
+
+    private func notify() {
+        noticesSent += 1
+        lastNotice = Task { await turnFinished() }
     }
 
     private func turnFinished() async {

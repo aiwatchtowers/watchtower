@@ -88,7 +88,7 @@ final class InboxTuningChat {
     /// Test-only reading: the reads that published (cards or the error).
     @ObservationIgnored private(set) var readsDone = 0
     /// Test-only: callers of `untilReadsDone`, each resumed once that many
-    /// reads published.
+    /// reads published, or at `close()`.
     @ObservationIgnored private var readCountWaiters: [(count: Int, resume: CheckedContinuation<Void, Never>)] = []
     /// The reads started; an awaited ask waits for the one after it.
     @ObservationIgnored private var readsStarted = 0
@@ -162,6 +162,10 @@ final class InboxTuningChat {
         if let catalogObserver { NotificationCenter.default.removeObserver(catalogObserver) }
         catalogObserver = nil
         readLanded = nil
+        // A waiter on reads that will no longer come is let go.
+        let waiting = readCountWaiters
+        readCountWaiters = []
+        waiting.forEach { $0.resume.resume() }
         backstop?.cancel()
         backstop = nil
         center.markHidden(engine.spec.key)
@@ -224,10 +228,14 @@ final class InboxTuningChat {
         reading = Task { await readUntilClean() }
     }
 
+    /// Test-only reading: callers of `untilReadsDone` still waiting.
+    var readWaiterCount: Int { readCountWaiters.count }
+
     /// Test-only: returns once `count` reads have published (a panel's
-    /// re-look after a turn ends reads its cards), with no clock.
+    /// re-look after a turn ends reads its cards), or once the panel closed,
+    /// with no clock.
     func untilReadsDone(_ count: Int) async {
-        guard readsDone < count else { return }
+        guard !closed, readsDone < count else { return }
         await withCheckedContinuation { readCountWaiters.append((count, $0)) }
     }
 

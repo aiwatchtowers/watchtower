@@ -1635,3 +1635,27 @@ extension EmbeddedChatEngineTests {
         if case .notStarted? = outcomes.first {} else { XCTFail("not started, got \(outcomes)") }
     }
 }
+
+extension EmbeddedChatEngineTests {
+    /// A clock that went back: the reply last in the chat's order is not the
+    /// last written. The CLI refuses a Retry of it (`--expect-reply` needs
+    /// both), so none is offered.
+    func testNoRetryOfferedWhenTheNewestByTimeIsNotTheLastWritten() async throws {
+        let conv = conversationID
+        try await pool.write { db in
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "Why?",
+                                                   turnID: "hub-1", createdAt: 9)
+            let failed = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "",
+                                                            status: "error", turnID: "hub-1", createdAt: 10)
+            try db.execute(sql: "UPDATE chat_messages SET error_code = 'rate_limit' WHERE id = ?", arguments: [failed])
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "later write",
+                                                   turnID: "hub-2", createdAt: 5)
+        }
+        let engine = makeEngine(spec: composedSpec())
+        engine.refresh()
+        XCTAssertEqual(engine.messages.last?.message.status, "error", "last in the chat's order")
+        XCTAssertFalse(engine.canRetry, "not the last written: no Retry the CLI would refuse")
+        engine.offerRetryOfStoredReply(hiddenPrompt: "")
+        XCTAssertFalse(engine.canRetry)
+    }
+}

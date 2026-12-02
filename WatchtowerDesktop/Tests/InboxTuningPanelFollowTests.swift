@@ -72,11 +72,16 @@ extension InboxTuningPanelTests {
         XCTAssertTrue(chat.engine.isQueued)
         try phoneError(chat.conversationID, ask: "From the phone", turnID: "hub-1")
         let looked = chat.readsDone
+        let fanOut = try XCTUnwrap(InboxTuningTurnFanOut.existing(for: chat.engine))
+        let notices = fanOut.noticesSent
         gate.release(blocker)
         await chat.engine.finished()
-        // The fan-out tells the panel on a task of its own; its re-look ends
-        // with a read of the cards.
-        await chat.untilReadsDone(looked + 1)
+        // The drop tells the panel through the fan-out's task: it must have
+        // been scheduled (a missing notice fails here, never hangs), and
+        // the panel's re-look ends with a read of the cards.
+        XCTAssertEqual(fanOut.noticesSent, notices + 1, "the drop told the panel")
+        await fanOut.lastNotice?.value
+        XCTAssertGreaterThan(chat.readsDone, looked)
         XCTAssertTrue(chat.engine.canRetry)
         XCTAssertFalse(chat.engine.isBusy)
         XCTAssertEqual(ai.calls.count, 1, "the stale Retry never ran")
@@ -203,9 +208,13 @@ extension InboxTuningPanelTests {
         }
         let lock = try TestTurnLock(dbPath: dbPath, conversationID: conv)
         let before = chat.readsDone
+        let fanOut = try XCTUnwrap(InboxTuningTurnFanOut.existing(for: chat.engine))
+        let notices = fanOut.noticesSent
         gate.release(blocker)
         await chat.engine.finished()
-        await chat.untilReadsDone(before + 1)
+        XCTAssertEqual(fanOut.noticesSent, notices + 1, "the drop told the panel")
+        await fanOut.lastNotice?.value
+        XCTAssertGreaterThan(chat.readsDone, before, "the panel looked again")
         XCTAssertTrue(chat.foreignTurn, "the phone's child holds the lock")
         let last = try XCTUnwrap(chat.engine.messages.last)
         XCTAssertFalse(EmbeddedChatFeed<EmptyView>.offersRetry(engine: chat.engine, messageID: last.id,
@@ -281,5 +290,20 @@ extension InboxTuningPanelTests {
         ai.finish()
         _ = await eventually { !second.engine.isStreaming }
         await second.engine.finished()
+    }
+}
+
+/// Task 20b review round 5: a waiter on the panel's reads never outlives it.
+extension InboxTuningPanelTests {
+    func testCloseReleasesReadWaiters() async throws {
+        let chat = try await chat()
+        let waiter = Task { await chat.untilReadsDone(chat.readsDone + 100) }
+        await Task.yield()
+        XCTAssertEqual(chat.readWaiterCount, 1)
+        chat.close()
+        XCTAssertEqual(chat.readWaiterCount, 0, "close lets every waiter go")
+        // Awaited only once released: a waiter still held fails above, it
+        // never hangs the run.
+        if chat.readWaiterCount == 0 { await waiter.value }
     }
 }

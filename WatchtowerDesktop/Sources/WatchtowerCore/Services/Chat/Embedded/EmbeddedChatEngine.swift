@@ -360,7 +360,7 @@ package final class EmbeddedChatEngine {
     /// finished `partial` with no code.
     package func offerRetryOfStoredReply(hiddenPrompt: String) {
         guard !isBusy, !turnHeldElsewhere, lastRequest == nil, !canRetry, let last = messages.last?.message,
-              last.isAssistant,
+              last.isAssistant, isLastWrittenReply(last.id),
               last.status == "partial" || last.status == "error",
               ChatErrorPresentation.isRetryable(last.errorCode) else { return }
         let owner = messages.dropLast().last { $0.message.isUser }?.message
@@ -425,12 +425,22 @@ package final class EmbeddedChatEngine {
             appliedBeforeFailure = []
         }
         guard !turnHeldElsewhere, !canRetry, lastRequest == nil, newest.status == "error",
-              ChatErrorPresentation.isRetryable(newest.errorCode),
+              ChatErrorPresentation.isRetryable(newest.errorCode), isLastWrittenReply(newest.id),
               let owner = messages.last(where: { $0.message.isUser && $0.id < newest.id })?.message else { return }
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner.text, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
         retryReplyID = newest.id
         canRetry = true
+    }
+
+    /// On a composing surface, the CLI's `--expect-reply` rule: a stored
+    /// reply is retried only when it is both the newest in the chat's order
+    /// (created_at, then id) and the last written (the highest reply id). A
+    /// clock that went back otherwise offers a Retry the CLI can only
+    /// refuse. Every other surface keeps its rule.
+    private func isLastWrittenReply(_ id: Int64) -> Bool {
+        guard spec.compose != nil else { return true }
+        return id == messages.filter { $0.message.isAssistant }.map { $0.id }.max()
     }
 
     /// A Retry refused as stale (a newer reply landed while it waited, seen
