@@ -88,7 +88,7 @@ and the slice record (data zone) came first; the echo alone never clears an over
 | Case | Overlay goes when |
 |---|---|
 | Change of an existing entity | the replica's value equals the requested one |
-| Applied, but the value differs (overtaken) | after the echo, a value of the written field (status, priority, ask status, automation state and last run) other than the one the write was first judged against at the tap — also when that record came before the echo; other fields of the record never count. Else 10 min after the echo (`appliedWait`: the tower made the change, so a late slice keeps it showing, #2576) |
+| Applied, but the value differs (overtaken) | after the echo, a value of the written field (status with its `last_status_at`, priority, ask status, automation state and last run) other than the one the write was first judged against at the tap — also when that record came before the echo; other fields of the record never count. A status moved away and back on the tower reads as overtaken by its newer stamp; priority has no stamp of its own, so a priority moved away and back (A→B→A) is not seen: the card keeps the phone's value until `appliedWait`. Else 10 min after the echo (`appliedWait`: the tower made the change, so a late slice keeps it showing, #2576) |
 | Create / comment, slice first | a record with the same title and parent (body and target) newer than the tap hides it; the echo's `target_id` / `comment_id` confirms the match |
 | Create / comment, echo first | the replica has a record with the echo's id |
 | Refused echo, or the save threw | at once; today's refusal line with Dismiss shows |

@@ -187,6 +187,25 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertTrue(book.reconcile(with: try replica(targets: set(415, status: .inReview)), now: t0.addingTimeInterval(4)).isEmpty)
     }
 
+    /// A tower-side move away and back (A→B→A) after the phone's write: the status is the one at the tap, but its
+    /// newer `last_status_at` reads as overtaken at the echo.
+    func testAStatusMovedAwayAndBackIsOvertaken() throws {
+        let book = book()
+        status(book)
+        _ = book.reconcile(with: try replica(), now: t0)
+        let movedBack = try replica { targets in
+            let json = DemoSeed.JSON.target(415, workbench: DemoSeed.acmeID, [
+                "parent_id": 400, "text": "Archive Closed Targets Now", "status": "in_progress", "priority": "high",
+                "last_status_at": DemoSeed.JSON.stamp(self.t0.addingTimeInterval(1)), "last_status_actor": "agent"
+            ])
+            let changed = try mirror(WorkbenchTarget.self, json)
+            targets = targets.map { $0.id == 415 ? changed : $0 }
+        }
+        XCTAssertEqual(book.reconcile(with: movedBack, now: t0.addingTimeInterval(1)).count, 1, "not applied yet")
+        book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertTrue(book.reconcile(with: movedBack, now: t0.addingTimeInterval(3)).isEmpty)
+    }
+
     /// Status, then priority on one card: the status record is not an overtake of the priority write.
     func testAPriorityWriteSurvivesTheStatusRecordBeforeItsEcho() throws {
         let book = book()

@@ -276,7 +276,10 @@ final class OverlayBook {
         switch overlay.expected {
         case let .status(status):
             let target = snapshot.targets.first { $0.id == overlay.entityID }
-            return change(&overlay, field: target?.status, shows: target.map { $0.status == status } ?? true)
+            // With the status move's stamp: a tower-side A→B→A after the write still reads as overtaken.
+            return change(
+                &overlay, field: target.map { [AnyHashable($0.status), AnyHashable($0.lastStatusAt)] },
+                shows: target.map { $0.status == status } ?? true)
         case let .priority(priority):
             let target = snapshot.targets.first { $0.id == overlay.entityID }
             return change(&overlay, field: target?.priority, shows: target.map { $0.priority == priority } ?? true)
