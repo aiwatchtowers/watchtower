@@ -76,7 +76,7 @@ kind: feature
 since: 0.24.0
 -->
 
-- **Now** shows your tower's status, then **Waiting for you**, **Working**, **Ended** and the next meeting (see [Now and sessions](iphone-workbench.md#now-and-sessions)).
+- **Now** shows your tower's status, then **Waiting for you**, **Working**, **Ended** and the next meeting (see [Now and sessions](iphone-workbench.md#now-and-sessions)). The gear opens Settings.
 - **Inbox**: **Waiting for you**, **Today**, **Earlier**; **All ▾** picks a filter or folder. The badge counts what waits. Swipe a row to act; an approval only opens. **Tune** asks your Mac to change what lands there. See [Inbox](inbox.md), [Tune](inbox-tune.md).
 - **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Now) or **Board** (targets with status, priority and comments). A group's done sub-targets hide behind **Show done (N)** (remembered).
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).

@@ -61,7 +61,7 @@ replaces: [inbox-proposals]
 changed: Proposals and due reminders moved from Needs your decision to their own folder.
 -->
 
-**Needs approval** holds every action waiting for you, whatever started it (a reaction, a chat, an automation, a terminal, a **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. Each approval is one card with **Approve**, **Reject** and **Edit…** in its body, **Retry** after a failure (**Dismiss** where retrying is unsafe); a reminder has **Done** and **Snooze 1h**. An approval a row can't show (a Confluence edit) has no **Approve** there: open the card. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve; a dismissed failure no longer waits. If the built-in is off or failed, approvals show in the standard card under a line saying why.
+**Needs approval** holds every action waiting for you, whatever started it (a reaction, a chat, an automation, a terminal, a **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. Each approval is one card with **Approve**, **Reject** and **Edit…** in its body, **Retry** after a failure (**Dismiss** where retrying is unsafe); a reminder has **Done** and **Snooze 1h**. An approval a row can't show (a Confluence edit) has no **Approve** there: open the card. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve; a dismissed failure no longer waits.
 
 ### Waiting for me
 <!-- learn
@@ -145,7 +145,7 @@ Click a row, or step with **↑**/**↓**: the card opens and counts as read (op
 
 A message card has **Open in Slack** (or Mail, Jira, Linear), **Reply…**, **Done**, **Hide**, **Snooze** (**Tomorrow**, **In 3 days**, **Next week**), **Discuss in Chat** and **Hand to Agent…**. A track has **Done** and **⋯**, an idea its verdict buttons. A failed press shows the error and **Retry**. The list re-reads every 30 seconds.
 
-The card's **⋯** (or a right-click on a row) has **Mark as Read**, **Move Automation to Folder** and **Done**. An automation's card has its own **⋯** with the Automations tab's commands, such as **Run Now** and **Turn Off**.
+The card's **⋯** (or a right-click on a row) has **Mark as Read**, **Move Automation to Folder** and **Done**.
 
 ### Reply to a message
 <!-- learn
@@ -168,6 +168,10 @@ action: nav:inbox
 - **New Folder…** in the **Inbox ⌄** menu, or **⋯** on a folder: **Rename…**, **Icon**, **New Folder Inside**, **Hide** / **Show**, **Delete…**. Delete never deletes content: it moves up to the parent.
 - Drag a folder to reorder it, or onto another to nest it.
 - **Show Hidden Folders** draws hidden ones dimmed; their cards still arrive.
+
+### Manage an automation from its card
+
+An automation's card has its own **⋯** with the Automations tab's commands, such as **Run Now**, **Schedule…** and **Turn Off**.
 
 ### Tune what lands here
 
@@ -197,6 +201,7 @@ changed: Learned Rules moved to the Inbox menu.
 - **"Showing approvals in the standard card — …".** The built-in Needs approval is off, stopped, or its last run failed. **Turn On** or **Run History**.
 - **"The menu changed — reloaded. Drag again if needed."** Another change landed first; nothing moved.
 - **"Couldn't refresh the Inbox: …".** The list stays. **Retry** (or **Restart**).
+- **A message you answered is still listed.** It leaves at the next sync after your answer arrives.
 - **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Without it, detection and the brief never run. Click **Open Connections**.
 - **A reaction did nothing.** Check the emoji is in the dictionary and enabled and Slack is connected, then **Sync Now**.
 

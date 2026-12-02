@@ -20,12 +20,12 @@ Your Inbox fills with a status report you never open. Ask Tune "why do I never r
 
 Tune reads the cards your Inbox holds, the last 14 days of what you pressed on them, your automations, their runs and your folders. It can propose two changes, and both wait for you:
 
-- **A folder move**: an automation's cards, its open past cards included, go to a folder. Moving them to a hidden folder keeps them out of sight.
+- **A folder move**: an automation's new cards, and its open past cards, go to a folder; cards its recipe placed in a folder of their own stay. Moving them to a hidden folder keeps them out of sight.
 - **A recipe edit**: an automation's schedule, filter or look. It never turns an automation off; that is your own switch.
 
 Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider; the tools need Claude or Codex. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
 
-Tune chats are not listed in **Chats**. The newest one opens each time; your iPhone opens the same chat.
+Tune chats are not listed in **Chats**. The newest one opens each time, whichever folder it started in; your iPhone opens the same chat. A new chat starts in the folder you are looking at.
 
 ## Using it
 
@@ -40,17 +40,17 @@ Tune chats are not listed in **Chats**. The newest one opens each time; your iPh
 
 ### On the iPhone
 
-In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet for the folder you are looking at. Type in **Tell me what to change…**; your Mac answers. A folder move shows its Needs approval card under the chat, with **Approve** and **Decline** (Approve needs **Answer permission prompts from this phone**; without it the card says **Approve on the Mac**). A recipe edit opens on the Mac with **Open Draft**.
+In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest Tune chat (a new one starts in the folder you are looking at). Type in **Tell me what to change…**; your Mac answers. A folder move shows its Needs approval card under the chat, with **Approve** and **Decline** (Approve needs **Answer permission prompts from this phone**; without it the card says **Approve on the Mac**). A recipe edit opens on the Mac with **Open Draft**.
 
 **Stop** shows only for a reply you started from this phone. A `remember:` line shows whether it was remembered or why not; there is no **Undo** on the phone.
 
 ## When it's empty or wrong
 
-- **No Tune on the iPhone.** Tune shows only when your Mac runs an up-to-date Watchtower and this phone is allowed **Chat** (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
+- **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, which isn't in the current version of Watchtower for iPhone, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
 - **"Tuning tools need Claude or Codex — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
 - **"A reply is already running in this chat. Wait for it or stop it."** The Mac or a phone is answering in this chat. Your text stays; send again when it ends.
 - **"Answering from your iPhone…"** A reply runs from your phone. The Mac has no **Stop** or **Retry** for it; it shows the answer when it ends.
-- **"Waiting for your Mac…"** on the iPhone. Your Mac is away; your text stays and goes when it answers. A reply that ends after you closed the sheet sends no notification; open Tune again to read it.
+- **"Waiting for your Mac…"** on the iPhone. Your Mac is away; **Send** is off and your text stays. Press **Send** once the chat opens. A reply that ends after you closed the sheet sends no notification; open Tune again to read it.
 - **"This reply runs on the Mac — stop it there".** Each device stops only the replies it started.
 - **"The recipe changed since this proposal. Decline it and ask the assistant for a new one."** The automation was edited after the proposal; nothing was saved.
 - **"This proposal is gone. It was removed before you decided."** It was deleted, for example with its automation.
