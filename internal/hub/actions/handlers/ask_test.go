@@ -330,6 +330,7 @@ func TestAskAnswerIsStoredBeforeAnythingIsDelivered(t *testing.T) {
 	before := len(e.port.lines())
 	got := e.h.askAnswer(context.Background(), e.answerAction(hidden, yes))
 	wantOutcome(t, got, wire.StatusFailed, reasonAskNotOpen)
+	wantMessage(t, got, askNotOpenMessage)
 	if len(e.port.lines()) != before {
 		t.Fatal("nothing is delivered for an answer not stored")
 	}
@@ -348,6 +349,7 @@ func TestASupersededAskIsNotOpen(t *testing.T) {
 	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
 
 	wantOutcome(t, got, wire.StatusFailed, reasonAskNotOpen)
+	wantMessage(t, got, askNotOpenMessage)
 	if _, a := e.stored(s.ask); a != "" {
 		t.Fatalf("answer = %q", a)
 	}
@@ -366,6 +368,7 @@ func TestAnAskAnsweredOnTheMacIsNotOpen(t *testing.T) {
 	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
 
 	wantOutcome(t, got, wire.StatusFailed, reasonAskNotOpen)
+	wantMessage(t, got, askNotOpenMessage)
 	if _, a := e.stored(s.ask); a != mac {
 		t.Fatal("the Mac's answer stays")
 	}

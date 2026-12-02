@@ -81,7 +81,7 @@ enum AskText {
 
     /// An `ask_not_open` echo, with the replica's status.
     static func notOpen(_ ask: OwnerAsk) -> String {
-        ask.status == .open ? "This ask is no longer open on the tower" : "This ask is no longer open: \(status(ask))"
+        ask.status == .open ? "This ask is no longer open on your tower" : "This ask is no longer open: \(status(ask))"
     }
 
     /// A check mark in the Mac drawer's words (`OwnerAskPresentation.checkStates`).

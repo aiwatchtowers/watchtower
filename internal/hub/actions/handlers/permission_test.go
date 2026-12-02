@@ -634,6 +634,7 @@ func TestAStaleInterruptExpires(t *testing.T) {
 	if got.Status != wire.StatusExpired || got.Reason != reasonExpired {
 		t.Fatalf("outcome = %+v, want expired", got)
 	}
+	wantMessage(t, got, actions.FallbackMessage(reasonExpired))
 	wantOutcome(t, p.interrupt(sid, InterruptMaxAge), wire.StatusApplied, "")
 	if got := p.esc.interrupts(); len(got) != 1 {
 		t.Fatalf("interrupts = %v, want only the fresh one", got)

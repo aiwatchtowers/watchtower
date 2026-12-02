@@ -163,7 +163,7 @@ func TestASkippedActionIsAnsweredExpired(t *testing.T) {
 		seq := w.act("test_noop")
 		w.settle()
 		w.wantCalls()
-		w.wantEcho(seq, wire.StatusExpired, "expired")
+		wantEchoMessage(t, w.wantEcho(seq, wire.StatusExpired, "expired"), expiredMessage)
 		sw.skipped = false
 		w.act("test_noop")
 		w.settle()

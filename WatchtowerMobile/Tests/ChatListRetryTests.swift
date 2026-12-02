@@ -71,4 +71,23 @@ final class ChatListRetryTests: XCTestCase {
         )
         XCTAssertEqual(ChatsSnapshot.refusal(in: [refused, otherKind]), "This phone may not use chat", "other kinds do not count")
     }
+
+    /// #2570: a chat action's echo without a message reads as its reason, never as the outbox's "(no message)"
+    /// placeholder; another reason leaves the chat's own line ("Couldn't send that").
+    func testAChatFailureWithoutAMessageReadsAsItsReason() {
+        func failed(_ id: String, _ reason: ActionReason) -> PendingAction {
+            let action = ActionRequestPayload(
+                id: id, kind: .chatSearch, entityID: nil, params: [:], createdAt: ChatFixture.now, deviceID: "phone"
+            )
+            return PendingAction(
+                id: id, action: action, entityRecordName: nil, createdAt: ChatFixture.now, state: .failed,
+                errorMessage: ActionOutbox.noMessageFallback, reason: reason, result: nil, echoStatus: nil,
+                actionSeq: nil, epoch: nil, delivery: nil, undeliveredReason: nil
+            )
+        }
+        let failures = ChatsSnapshot.failures(in: [failed("a", .expired), failed("b", .notFound)])
+        XCTAssertEqual(failures["a"], ChatActionFailure(reason: .expired, message: "Your tower did not get this in time — send it again"))
+        XCTAssertEqual(failures["b"], ChatActionFailure(reason: .notFound, message: ""))
+        XCTAssertEqual(RelayChatClient.refusal(.notFound, ""), .refused(code: "not_found", message: ChatSendCoordinator.couldNotSend))
+    }
 }
