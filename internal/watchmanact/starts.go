@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -62,20 +63,40 @@ func knownAgent(kind string) string {
 	return ""
 }
 
+// errPlaceDeferred marks a start whose place could not be made now (the
+// worktree list unreadable, the branch not fetched, its worktree not made):
+// the start is asked again after StartRetryAfter, no attempt spent.
+var errPlaceDeferred = errors.New("the start's place could not be made")
+
 // branchCheckout is the checkout of folder's repository that has branch
-// checked out (git worktree list, from folder), "" when none does or the
-// list cannot be read: the start then makes its own worktree in the
-// workbench folder and the brief names the branch.
-func (t *Twin) branchCheckout(ctx context.Context, folder, branch string) string {
-	if folder == "" || branch == "" || t.d.Run == nil {
-		return ""
+// checked out (git worktree list, from folder). When none does, it fetches
+// the branch and makes a worktree with that branch checked out
+// (TwinDeps.BranchWorktree), so a session on it works on the branch itself,
+// never on a fresh one. Any failure is errPlaceDeferred: the caller defers
+// the start, never starts it elsewhere.
+func (t *Twin) branchCheckout(ctx context.Context, folder, branch string) (string, error) {
+	if folder == "" || branch == "" {
+		return "", fmt.Errorf("%w: no folder or branch to start on", errPlaceDeferred)
 	}
-	out, err := t.d.Run(ctx, folder, "git", "worktree", "list", "--porcelain")
+	out, err := t.read(ctx, folder, "git", "worktree", "list", "--porcelain")
 	if err != nil {
-		log.Printf("watchman start: listing the worktrees of %s: %v", folder, err)
-		return ""
+		return "", fmt.Errorf("%w: listing the worktrees of %s: %w", errPlaceDeferred, folder, err)
 	}
-	return worktreeOfBranch(string(out), branch)
+	if dir := worktreeOfBranch(string(out), branch); dir != "" {
+		return dir, nil
+	}
+	if t.d.BranchWorktree == nil {
+		return "", fmt.Errorf("%w: no checkout holds %s and no worktree maker is wired", errPlaceDeferred, branch)
+	}
+	if err := t.d.Fetch(ctx, folder, branch); err != nil {
+		return "", fmt.Errorf("%w: fetching %s: %w", errPlaceDeferred, branch, err)
+	}
+	dir, err := t.d.BranchWorktree(ctx, folder, branch)
+	if err != nil {
+		return "", fmt.Errorf("%w: making a worktree on %s: %w", errPlaceDeferred, branch, err)
+	}
+	log.Printf("watchman start: made a worktree on %s at %s", branch, dir)
+	return dir, nil
 }
 
 // worktreeOfBranch reads `git worktree list --porcelain`: the path of the

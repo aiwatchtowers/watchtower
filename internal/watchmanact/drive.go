@@ -47,11 +47,13 @@ const (
 	driveMaxFailures = MaxAttempts
 )
 
-// umbrellaBrief is the first prompt of a session that brings an umbrella to
-// an approved head (spec ruling: never merge a tip the twin did not
-// approve); def is the repository's default branch.
-func umbrellaBrief(target int64, def string) string {
-	return fmt.Sprintf("Bring the umbrella of #%d to %s: merge %s in if needed, run the gate, finish the session.", target, def, def)
+// umbrellaBrief is the first prompt of a session that brings umbrella to an
+// approved head (spec ruling: never merge a tip the twin did not approve);
+// the session starts with umbrella checked out; def is the repository's
+// default branch.
+func umbrellaBrief(target int64, umbrella, def string) string {
+	return fmt.Sprintf("Bring the umbrella of #%d to %s. You are on its branch %s: pull it from origin, merge %s in if needed, run the gate, push %s, finish the session.",
+		target, def, umbrella, def, umbrella)
 }
 
 // prNumberRE reads the PR and base a merge item merged from its choice
@@ -358,16 +360,26 @@ func (t *Twin) finishLanded(ctx context.Context, a db.WatchmanArmedTarget, it db
 
 // startUmbrellaSession starts a session that brings the umbrella to a head
 // the twin approves (never a tip it did not approve): for the target's
-// folder, in the checkout of dir's repository that has the umbrella checked
-// out (none: a worktree of its own).
+// folder, on the umbrella branch itself — in the checkout of dir's
+// repository that has it checked out, else in a worktree made for it
+// (branchCheckout). Never on a fresh branch: its review would not be the
+// umbrella's. A place that cannot be made defers the start to the next
+// look; one the start path would refuse anyway is not made.
 func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string) error {
 	folderID, err := t.targetFolderID(a.TargetID)
 	if err != nil {
 		return err
 	}
-	_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
-		Brief: umbrellaBrief(a.TargetID, def), CapCause: fmt.Sprintf("bring the umbrella of #%d to %s", a.TargetID, def),
-		FolderID: folderID, Dir: t.branchCheckout(ctx, dir, umbrella)})
+	r := StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
+		Brief: umbrellaBrief(a.TargetID, umbrella, def), CapCause: fmt.Sprintf("bring the umbrella of #%d to %s", a.TargetID, def),
+		FolderID: folderID}
+	if ok, err := t.canStart(ctx, r); err != nil || !ok {
+		return err
+	}
+	if r.Dir, err = t.branchCheckout(ctx, dir, umbrella); err != nil {
+		return err
+	}
+	_, _, err = t.startForTarget(ctx, r)
 	return err
 }
 

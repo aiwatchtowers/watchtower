@@ -442,7 +442,7 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 		j.finishMerge(ctx, p, o, intoUmbrella)
 		return
 	}
-	head, err := localHead(ctx, j.t.d.Run, p.dir, p.branch)
+	head, err := localHead(ctx, j.t.read, p.dir, p.branch)
 	if err != nil {
 		j.fail(ctx, err)
 		return
@@ -476,7 +476,7 @@ func (j *job) inUmbrella(ctx context.Context, p mergePlace) (bool, error) {
 	if err := j.t.d.Fetch(ctx, p.dir, p.umbrella); err != nil {
 		return false, ghErr(err)
 	}
-	in, err := IsAncestor(ctx, j.t.d.Run, p.dir, p.head, "origin/"+p.umbrella)
+	in, err := IsAncestor(ctx, j.t.read, p.dir, p.head, "origin/"+p.umbrella)
 	return in, ghErr(err)
 }
 
@@ -498,7 +498,7 @@ func (j *job) tipIsApproved(ctx context.Context, p mergePlace) (bool, error) {
 	if remote != p.head {
 		return false, nil
 	}
-	local, ok, err := optionalRef(ctx, run, p.dir, "refs/heads/"+p.branch)
+	local, ok, err := optionalRef(ctx, j.t.read, p.dir, "refs/heads/"+p.branch)
 	if err != nil {
 		return false, ghErr(err)
 	}
@@ -1018,7 +1018,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			j.finishMerge(ctx, p, o, intoUmbrella)
 			return
 		}
-		head, err := localHead(ctx, run, p.dir, p.branch)
+		head, err := localHead(ctx, j.t.read, p.dir, p.branch)
 		if err != nil {
 			j.fail(ctx, err)
 			return
@@ -1198,6 +1198,10 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 			log.Printf("watchman twin: item %d: %v", j.it.ID, err)
 		}
 		return true
+	case errors.Is(err, errPlaceDeferred):
+		// No place on the branch now (the worktree list, the fetch or the
+		// worktree failed): asked again like a refused start, nothing spent.
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
 	case err != nil:
 		// A failed start with tries left is retried by waitFix; an error before
 		// any start was claimed is the item's own failure.
@@ -1230,6 +1234,10 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
 	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
 		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}
+	// A start the start path would refuse anyway makes no worktree.
+	if ok, err := t.canStart(ctx, r); err != nil || !ok {
+		return false, err
+	}
 	if err := t.fixPlace(ctx, j.it, p, &r); err != nil {
 		return false, err
 	}
@@ -1237,12 +1245,17 @@ func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason
 	return started, err
 }
 
-// fixPlace places a fix session: in the checkout that has the item's branch
-// checked out (none found: a worktree of its own, the brief naming the
-// branch), for the workbench folder and of the agent kind of the item's
-// session; with no session row (none, or deleted), for the target's folder.
+// fixPlace places a fix session on the item's branch itself: in the
+// checkout that has it checked out, else in a worktree made for it
+// (branchCheckout; a failure is errPlaceDeferred), for the workbench folder
+// and of the agent kind of the item's session; with no session row (none,
+// or deleted), for the target's folder.
 func (t *Twin) fixPlace(ctx context.Context, it db.WatchmanItem, p mergePlace, r *StartReq) error {
-	r.Dir = t.branchCheckout(ctx, p.dir, p.branch)
+	dir, err := t.branchCheckout(ctx, p.dir, p.branch)
+	if err != nil {
+		return err
+	}
+	r.Dir = dir
 	if it.SessionID != 0 {
 		s, err := t.d.DB.GetTerminalSession(it.SessionID)
 		switch {
@@ -1414,6 +1427,21 @@ func (t *Twin) afterMerge(ctx context.Context, it db.WatchmanItem, into string) 
 // askpass or repository hook. A fetch that did not happen is an error.
 func UnattendedFetch(ctx context.Context, folder, branch string) error {
 	return fetchError(workbenchgit.FetchBranch(ctx, workbenchgit.Options{Folder: folder}, branch, true))
+}
+
+// BranchWorktreeIn is TwinDeps.BranchWorktree in the daemon: a worktree of
+// folder's repository with branch checked out (workbenchgit.BranchWorktree),
+// its session directory returned.
+func BranchWorktreeIn(ctx context.Context, folder, branch string) (string, error) {
+	res := workbenchgit.BranchWorktree(ctx, workbenchgit.Options{Folder: folder}, branch)
+	if !res.Created {
+		why := res.Error
+		if why == "" {
+			why = strings.TrimSpace(res.Refused + " " + res.RefusedDetail)
+		}
+		return "", fmt.Errorf("making a worktree on %s: %s", branch, why)
+	}
+	return res.Cwd, nil
 }
 
 // fetchError is a FetchBranch result as an error (nil when fetched): a ref

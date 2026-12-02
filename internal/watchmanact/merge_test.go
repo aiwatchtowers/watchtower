@@ -58,9 +58,32 @@ type fakeGH struct {
 	listErrAfterMerge error
 	// onList runs on each PR read (a hook for races).
 	onList func()
-	// worktrees answers git worktree list --porcelain ("" = the command
-	// fails, as an unknown one does).
-	worktrees string
+	// worktrees answers git worktree list --porcelain ("" = only the main
+	// checkout on main); worktreesErr fails it.
+	worktrees    string
+	worktreesErr error
+	// made are the branches a worktree was made for (branchWorktree);
+	// makeErr fails the making.
+	made    []string
+	makeErr error
+}
+
+// branchWorktree is TwinDeps.BranchWorktree: the worktree made for branch
+// is /tmp/acme/.claude/worktrees/br-<branch>.
+func (f *fakeGH) branchWorktree(_ context.Context, folder, branch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.makeErr != nil {
+		return "", f.makeErr
+	}
+	f.made = append(f.made, branch)
+	return folder + "/.claude/worktrees/br-" + strings.ReplaceAll(branch, "/", "-"), nil
+}
+
+func (f *fakeGH) madeFor() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.made...)
 }
 
 // prMsg is the approved head's commit message; createCall is the PR Watchman
@@ -195,7 +218,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 		return nil, nil
 	case strings.HasPrefix(cmd, "git fetch"):
 		return nil, f.fetchErr
-	case cmd == "git worktree list --porcelain" && f.worktrees != "":
+	case cmd == "git worktree list --porcelain":
+		switch {
+		case f.worktreesErr != nil:
+			return nil, f.worktreesErr
+		case f.worktrees == "":
+			return []byte("worktree /tmp/acme\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n"), nil
+		}
 		return []byte(f.worktrees), nil
 	case strings.HasPrefix(cmd, "git merge-base --is-ancestor"):
 		if f.inUmb {
@@ -233,7 +262,7 @@ func newMergeEnv(t *testing.T) *mergeEnv {
 		// the real now (whole seconds, as stored) and only moves forward.
 		clock: time.Now().UTC().Truncate(time.Second)}
 	e.twin.d.Clock = e.now
-	e.twin.d.Run, e.twin.d.Fetch = e.gh.run, e.gh.fetch
+	e.twin.d.Run, e.twin.d.Fetch, e.twin.d.BranchWorktree = e.gh.run, e.gh.fetch, e.gh.branchWorktree
 	e.round = e.approvedRound(e.session, "h1")
 	e.itemID = e.queueMerge(e.session, e.target, e.round, "task/export", "h1")
 	return e

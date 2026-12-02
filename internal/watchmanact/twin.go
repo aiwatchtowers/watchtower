@@ -54,6 +54,11 @@ type TwinDeps struct {
 	Parked       func(ctx context.Context, text string) (bool, string, error) // light-tier label: may only add a park; an error or timeout parks
 	StartSession func(ctx context.Context, workbenchID, targetID int64, brief string) (sessionID int64, err error)
 	Run          func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
+	// ReadRun runs the background git reads of the merge, drive, relevance
+	// and restart steps (rev-parse, merge-base, log, worktree list, branch)
+	// through gitbin's hardened read path (GitRead: no fsmonitor command,
+	// no hook, no signature program from the checkout's config); nil = Run.
+	ReadRun func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 	// ReviewPlace reads a session's review place for a diff review round
 	// (LiveReviewPlace); nil leaves review_code items queued.
 	ReviewPlace func(ctx context.Context, workbenchID, sessionID int64) (ReviewPlace, error)
@@ -71,7 +76,12 @@ type TwinDeps struct {
 	// refspec, unattended (no prompts, no credential helpers, no repository
 	// hooks); nil = UnattendedFetch.
 	Fetch func(ctx context.Context, folder, branch string) error
-	Clock func() time.Time
+	// BranchWorktree makes a worktree of folder's repository with branch (an
+	// existing branch, fetched) checked out and returns the directory a
+	// session starts in (workbenchgit.BranchWorktree); nil = a start on a
+	// branch no checkout holds is deferred.
+	BranchWorktree func(ctx context.Context, folder, branch string) (string, error)
+	Clock          func() time.Time
 	// StopSession stops a session's run (the stall restart); nil = none.
 	// launch is the run the decision saw: a stop of any other run (the owner
 	// relaunched meanwhile) is ErrRunChanged, nothing stopped.
@@ -142,6 +152,14 @@ type Twin struct {
 	merging sync.Mutex
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
+}
+
+// read runs a background git read through ReadRun (Run when it is nil).
+func (t *Twin) read(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if t.d.ReadRun != nil {
+		return t.d.ReadRun(ctx, dir, name, args...)
+	}
+	return t.d.Run(ctx, dir, name, args...)
 }
 
 // NewTwin builds the twin worker.

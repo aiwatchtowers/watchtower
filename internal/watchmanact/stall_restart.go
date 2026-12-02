@@ -318,7 +318,7 @@ func (t *Twin) agentWorktree(ctx context.Context, s db.ArmedSession, bench strin
 func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Target #%d.\n", s.TargetID)
-	if out, err := t.d.Run(ctx, dir, "git", "branch", "--show-current"); err == nil {
+	if out, err := t.read(ctx, dir, "git", "branch", "--show-current"); err == nil {
 		if branch := strings.TrimSpace(string(out)); branch != "" {
 			fmt.Fprintf(&b, "Branch: %s\n", branch)
 		}

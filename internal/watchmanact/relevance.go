@@ -369,7 +369,7 @@ func (t *Twin) fetchMain(ctx context.Context, dir, def string) (mainPlace, error
 
 // localMain reads origin/<def>'s head in dir as it is, without a fetch.
 func (t *Twin) localMain(ctx context.Context, dir, def string) (mainPlace, error) {
-	out, err := t.d.Run(ctx, dir, "git", "rev-parse", "--verify", "refs/remotes/origin/"+def+"^{commit}")
+	out, err := t.read(ctx, dir, "git", "rev-parse", "--verify", "refs/remotes/origin/"+def+"^{commit}")
 	if err != nil {
 		return mainPlace{}, fmt.Errorf("reading origin/%s: %w", def, err)
 	}
@@ -492,7 +492,7 @@ func (t *Twin) mainLog(ctx context.Context, p mainPlace, since string, paths []s
 		args = append(args, "--")
 		args = append(args, paths...)
 	}
-	out, err := t.d.Run(ctx, p.dir, "git", args...)
+	out, err := t.read(ctx, p.dir, "git", args...)
 	if err != nil {
 		return "", nil, fmt.Errorf("reading the log of origin/%s: %w", p.def, err)
 	}

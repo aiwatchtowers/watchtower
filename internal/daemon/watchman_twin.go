@@ -78,10 +78,12 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 		LiveForTarget: func(ctx context.Context, targetID, except int64) (int64, bool, error) {
 			return liveOnTarget(ctx, d.db, live, targetID, except)
 		},
-		ReviewPlace: watchmanact.LiveReviewPlace(d.db),
-		PRBase:      watchmanact.GHPRBase(watchmanact.ExecRun),
-		Live:        live,
-		Wake:        d.wakeWatchmanTwin,
+		ReviewPlace:    watchmanact.LiveReviewPlace(d.db),
+		PRBase:         watchmanact.GHPRBase(watchmanact.ExecRun),
+		ReadRun:        watchmanact.GitRead,
+		BranchWorktree: watchmanact.BranchWorktreeIn,
+		Live:           live,
+		Wake:           d.wakeWatchmanTwin,
 		Relevance: func(ctx context.Context, in watchman.RelevanceInput) (watchman.RelevanceVerdict, error) {
 			return watchmanact.LiveRelevance(d.watchmanTwinGenerator(ctx), prompts.New(d.db, nil))(ctx, in)
 		},

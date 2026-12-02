@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/gitbin"
 	"watchtower/internal/reviewai"
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/specreview"
@@ -546,7 +547,7 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 // headIsTree reports whether round's head commit has exactly the tree the
 // round reviewed (git, in the round's folder).
 func (j *job) headIsTree(ctx context.Context, round *db.ReviewRound) (bool, error) {
-	out, err := j.t.d.Run(ctx, round.FolderRoot, "git", "rev-parse", "--verify", "--quiet", round.HeadSHA+"^{tree}")
+	out, err := j.t.read(ctx, round.FolderRoot, "git", "rev-parse", "--verify", "--quiet", round.HeadSHA+"^{tree}")
 	if err != nil {
 		return false, fmt.Errorf("reading the tree of %s: %w", round.HeadSHA, err)
 	}
@@ -883,4 +884,28 @@ func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	c := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed binaries (gh, git), explicit args
 	c.Dir = dir
 	return c.Output()
+}
+
+// GitRead is TwinDeps.ReadRun in the daemon: a git read runs the git
+// gitbin.Locate found with gitbin.ReadArgs (no fsmonitor command, no hook,
+// no signature program, whatever the checkout's config says) under
+// gitbin.Exec's non-interactive environment; any other command runs as
+// ExecRun does. A failed git keeps exec's error (its exit code) and adds
+// git's stderr.
+func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if name != "git" {
+		return ExecRun(ctx, dir, name, args...)
+	}
+	bin, ok := gitbin.Locate()
+	if !ok {
+		return nil, gitbin.ErrUnavailable
+	}
+	out, stderr, err := gitbin.Exec(ctx, dir, nil, bin, gitbin.ReadArgs(args...)...)
+	if err != nil {
+		if msg := strings.TrimSpace(string(stderr)); msg != "" {
+			return out, fmt.Errorf("%w: %s", err, msg)
+		}
+		return out, err
+	}
+	return out, nil
 }

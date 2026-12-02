@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -72,19 +73,47 @@ func TestMerge_FixSessionStartsInTheBranchCheckout(t *testing.T) {
 	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
 }
 
-// No checkout holds the branch (or the list cannot be read): the fix
-// session gets a worktree of its own in the session's folder; the brief
-// names the branch.
-func TestMerge_FixSessionWithoutACheckoutStartsInTheFolder(t *testing.T) {
+// No checkout holds the branch: the fix session starts on the branch itself,
+// in a worktree made for it (never a fresh branch), for the session's folder.
+func TestMerge_FixSessionWithoutACheckoutStartsOnTheBranch(t *testing.T) {
 	e := newFixStartEnv(t)
 	e.gh.worktrees = "worktree /tmp/acme\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n"
 	e.run()
 	require.Len(t, e.places, 1)
 	p := e.places[0]
-	assert.Empty(t, p.Dir)
+	assert.Equal(t, "/tmp/acme/.claude/worktrees/br-task-export", p.Dir)
+	assert.Equal(t, []string{"task/export"}, e.gh.madeFor())
+	assert.Equal(t, 1, e.gh.called("git fetch origin +refs/heads/task/export:refs/remotes/origin/task/export"))
 	assert.Equal(t, "claude", p.Agent)
 	assert.Zero(t, p.FolderID, "the session's NULL folder is the home folder")
 	assert.Contains(t, p.Brief, fixSuffix("task/export"))
+}
+
+// The worktree list cannot be read, or the branch's worktree cannot be made:
+// no session starts anywhere else; the fix start is deferred, no attempt
+// spent, and tried again once StartRetryAfter passed.
+func TestMerge_FixSessionPlaceFailureDefers(t *testing.T) {
+	for name, fail := range map[string]func(e *fixStartEnv){
+		"worktree list fails": func(e *fixStartEnv) { e.gh.worktreesErr = errors.New("not a git repository") },
+		"worktree not made":   func(e *fixStartEnv) { e.gh.makeErr = errors.New("already checked out") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFixStartEnv(t)
+			fail(e)
+			e.run()
+			assert.Empty(t, e.places)
+			assert.Empty(t, e.briefs)
+			it := e.full(e.itemID)
+			assert.Equal(t, "queued", it.State, "deferred, not failed: %+v", it)
+			assert.Zero(t, it.Attempts)
+			require.NotNil(t, it.NotBefore)
+			assert.Equal(t, e.now().Add(StartRetryAfter), *it.NotBefore)
+			e.gh.worktreesErr, e.gh.makeErr = nil, nil
+			e.advance(StartRetryAfter)
+			e.run()
+			require.Len(t, e.places, 1, "asked again once the retry time passed")
+		})
+	}
 }
 
 // With the fixed session's row gone, the fix is placed for the target's
@@ -94,16 +123,17 @@ func TestFixPlace_SessionGoneUsesTheTargetsFolder(t *testing.T) {
 	folder := e.addFolder("/tmp/acme-api")
 	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, folder, e.target)
 	e.must(err)
+	e.gh.worktrees = porcelain
 	p := mergePlace{dir: "/tmp/acme", branch: "task/export"}
 	var r StartReq
 	require.NoError(t, e.twin.fixPlace(context.Background(), db.WatchmanItem{SessionID: 999999, TargetID: e.target}, p, &r))
-	assert.Equal(t, StartReq{FolderID: folder}, r)
+	assert.Equal(t, StartReq{FolderID: folder, Dir: "/tmp/acme-export"}, r)
 
 	_, err = e.db.Exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?`, e.session)
 	e.must(err)
 	r = StartReq{}
 	require.NoError(t, e.twin.fixPlace(context.Background(), db.WatchmanItem{SessionID: e.session, TargetID: e.target}, p, &r))
-	assert.Equal(t, StartReq{}, r, "the session's NULL folder, an agent kind no start runs")
+	assert.Equal(t, StartReq{Dir: "/tmp/acme-export"}, r, "the session's NULL folder, an agent kind no start runs")
 }
 
 // The drive's next session is started for the target's workbench folder.
@@ -119,12 +149,16 @@ func TestDrive_NextSessionStartsInTheTargetsFolder(t *testing.T) {
 	assert.Equal(t, StartPlace{WorkbenchID: e.wb, TargetID: e.target, Brief: e.group(), FolderID: folder}, e.places[0])
 }
 
-// The umbrella session starts in the umbrella's checkout, for the target's
-// folder; with no checkout of the umbrella, in a worktree of that folder.
+// The umbrella session starts on the umbrella branch, for the target's
+// folder: in the checkout that has it, else in a worktree made for it; the
+// brief names the branch.
 func TestDrive_UmbrellaSessionStartsOnTheUmbrella(t *testing.T) {
-	for name, c := range map[string]struct{ worktrees, dir string }{
-		"checkout holds the umbrella": {porcelain, "/tmp/acme-x"},
-		"no checkout holds it":        {"", ""},
+	for name, c := range map[string]struct {
+		worktrees, dir string
+		made           []string
+	}{
+		"checkout holds the umbrella": {porcelain, "/tmp/acme-x", nil},
+		"no checkout holds it":        {"", "/tmp/acme-api/.claude/worktrees/br-feature-x", []string{"feature/x"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
@@ -135,10 +169,38 @@ func TestDrive_UmbrellaSessionStartsOnTheUmbrella(t *testing.T) {
 			e.umbrella()
 			e.leaf("only", "done")
 			e.drive()
-			e.wantStarts(umbrellaBrief(e.target, "main"))
+			brief := umbrellaBrief(e.target, "feature/x", "main")
+			assert.Contains(t, brief, "You are on its branch feature/x")
+			e.wantStarts(brief)
 			require.Len(t, e.places, 1)
-			assert.Equal(t, StartPlace{WorkbenchID: e.wb, TargetID: e.target, Brief: umbrellaBrief(e.target, "main"),
-				Dir: c.dir, FolderID: folder}, e.places[0])
+			assert.Equal(t, StartPlace{WorkbenchID: e.wb, TargetID: e.target, Brief: brief, Dir: c.dir, FolderID: folder}, e.places[0])
+			assert.Equal(t, c.made, e.gh.madeFor())
 		})
 	}
+}
+
+// With the worktree list unreadable (or the umbrella's worktree not made),
+// the umbrella session is not started on a fresh branch: nothing starts and
+// no start is claimed; the next look tries again.
+func TestDrive_UmbrellaPlaceFailureDefersTheStart(t *testing.T) {
+	e := newDriveEnv(t)
+	e.gh.worktreesErr = errors.New("not a git repository")
+	e.umbrella()
+	e.leaf("only", "done")
+	e.drive()
+	e.wantStarts()
+	n, err := e.db.CountWatchmanStarts(e.target, e.now().Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n, "no start claimed, so nothing counts against the cap")
+
+	e.gh.worktreesErr = nil
+	e.gh.makeErr = errors.New("already checked out")
+	e.advance(driveLookEvery)
+	e.drive()
+	e.wantStarts()
+
+	e.gh.makeErr = nil
+	e.advance(driveLookEvery)
+	e.drive()
+	e.wantStarts(umbrellaBrief(e.target, "feature/x", "main"))
 }

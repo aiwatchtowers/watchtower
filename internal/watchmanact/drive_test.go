@@ -45,7 +45,7 @@ func newDriveEnv(t *testing.T) *driveEnv {
 	e.finishSession(e.session)
 	e.armTarget(e.target)
 	e.twin.d.Clock = e.now
-	e.twin.d.Run, e.twin.d.Fetch = e.gh.run, e.gh.fetch
+	e.twin.d.Run, e.twin.d.Fetch, e.twin.d.BranchWorktree = e.gh.run, e.gh.fetch, e.gh.branchWorktree
 	e.twin.d.Live = e.port.Live
 	e.twin.d.StartSession = e.startSession
 	e.twin.d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
@@ -521,8 +521,8 @@ func TestDrive_UnapprovedUmbrellaStartsUmbrellaSession(t *testing.T) {
 			approve(e)
 			e.drive()
 			assert.Nil(t, e.finalItem(), "no final merge on an unapproved tip")
-			brief := fmt.Sprintf("Bring the umbrella of #%d to trunk: merge trunk in if needed, run the gate, finish the session.", e.target)
-			assert.Equal(t, brief, umbrellaBrief(e.target, "trunk"))
+			brief := fmt.Sprintf("Bring the umbrella of #%d to trunk. You are on its branch feature/x: pull it from origin, merge trunk in if needed, run the gate, push feature/x, finish the session.", e.target)
+			assert.Equal(t, brief, umbrellaBrief(e.target, "feature/x", "trunk"))
 			e.wantStarts(brief)
 			// The session lives: nothing more.
 			e.advance(driveLookEvery)
@@ -654,7 +654,7 @@ func TestDrive_UmbrellaRoundParksAreTheOwners(t *testing.T) {
 			assert.Nil(t, e.finalItem(), "no final merge over the owner's park")
 			assert.Empty(t, e.gh.mergeCalls())
 			if c.start {
-				e.wantStarts(umbrellaBrief(e.target, "main")) // the pushed head needs its Approve
+				e.wantStarts(umbrellaBrief(e.target, "feature/x", "main")) // the pushed head needs its Approve
 			} else {
 				e.wantStarts()
 			}
@@ -996,7 +996,7 @@ func TestDrive_VoidedApproval(t *testing.T) {
 			}
 			assert.Empty(t, e.gh.mergeCalls())
 			if c.start {
-				e.wantStarts(umbrellaBrief(e.target, "main"))
+				e.wantStarts(umbrellaBrief(e.target, "feature/x", "main"))
 			} else {
 				e.wantStarts()
 			}
@@ -1094,7 +1094,7 @@ func TestDrive_LaterTaskMergeAfterUmbrellaLanding(t *testing.T) {
 	e.gh.byNumber = map[int]*prRaw{12: landedPR}
 	e.drive()
 	assert.Empty(t, e.finishedEntries())
-	e.wantStarts(umbrellaBrief(e.target, "main")) // the new work needs an approved umbrella head
+	e.wantStarts(umbrellaBrief(e.target, "feature/x", "main")) // the new work needs an approved umbrella head
 }
 
 // A settle that cannot land (the target taken back meanwhile) writes no board
@@ -1491,7 +1491,7 @@ func TestDrive_ChildFinalItemDoesNotFinishTheParent(t *testing.T) {
 	e.must(err)
 	e.drive()
 	assert.Empty(t, e.finishedEntries(), "the parent's umbrella has not landed")
-	e.wantStarts(umbrellaBrief(e.target, "main"))
+	e.wantStarts(umbrellaBrief(e.target, "feature/x", "main"))
 }
 
 // The owner closed the umbrella's PR and deleted its branch: his park is
