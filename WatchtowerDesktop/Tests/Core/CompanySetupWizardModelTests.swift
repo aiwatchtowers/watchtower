@@ -1146,10 +1146,11 @@ final class CompanySetupWizardModelTests: XCTestCase {
         cli.on(["company", "publish"], [#"{"step":"pack","state":"running"}"#, #"{"step":"pack","state":"done"}"#,
                                         #"{"step":"write_link","state":"done"}"#,
                                         #"{"result":"ok","slug":"acme","link":"http://127.0.0.1:18551/company/connect?b=eyJ2","#
-                                            + #""code":"eyJ2"}"#])
+                                            + #""code":"eyJ2","invitation":"Connect Watchtower to Acme:"}"#])
         await model.next()
         XCTAssertEqual(model.publishState, .done(.init(slug: "acme", link: "http://127.0.0.1:18551/company/connect?b=eyJ2",
-                                                       code: "eyJ2", onSlackPage: true)))
+                                                       code: "eyJ2", onSlackPage: true,
+                                                       invitation: "Connect Watchtower to Acme:")))
         XCTAssertEqual(model.publishSteps.map(\.mark), [.done, .done])
         XCTAssertEqual(model.publishSteps.map(\.label), ["Packing the company setup", "Writing the link to the Slack app's About page"])
         XCTAssertEqual(model.marks()[.publish], .done)

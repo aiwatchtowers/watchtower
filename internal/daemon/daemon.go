@@ -134,6 +134,7 @@ type Daemon struct {
 	watchmanWakeCh      chan struct{}    // the twin's wake, ticked by every AutomationWakeSignal (forwardWakes)
 	watchmanTwin        WatchmanTwin     // nil = the twin worker is not wired (SetWatchmanTwin)
 	watchmanTwinCycle   chan struct{}    // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
+	watchmanRelWake     chan struct{}    // the relevance pass's wake (wakeWatchmanRelevance)
 	watchmanLearnWake   chan struct{}    // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
 	watchmanLearnCycle  chan struct{}    // each cycle's nudge to the learner (nudgeWatchmanLearner)
 	watchmanLearnFailed map[int64]bool   // workbenches whose learner pass failed, retried next cycle (learner goroutine only)

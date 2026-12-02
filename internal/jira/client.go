@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -415,16 +414,36 @@ func (c *Client) get(ctx context.Context, path string, result any) error {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		// A response cut off mid-transfer says nothing about the request:
+		// not a status, and its partial body is not "undecodable".
+		return fmt.Errorf("reading GET %s: %w", path, err)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return logredact.Errorf("GET %s: status %d: %s", path, resp.StatusCode, logredact.Text(body))
+		return &responseStatusError{
+			status: resp.StatusCode,
+			err:    logredact.Errorf("GET %s: status %d: %s", path, resp.StatusCode, logredact.Text(body)),
+		}
 	}
 
 	if err := json.Unmarshal(body, result); err != nil {
-		return fmt.Errorf("decoding GET %s: %w", path, err)
+		return &responseStatusError{status: resp.StatusCode, err: fmt.Errorf("decoding GET %s: %w", path, err)}
 	}
 	return nil
 }
+
+// responseStatusError is get's error once Jira answered: a non-200 status, or
+// a 200 (status 200) whose body did not decode. err's message is unchanged;
+// the status lets a caller tell a request Jira refuses or answers unreadably
+// (repeats on retry) from one worth retrying later (the field refetch).
+type responseStatusError struct {
+	status int
+	err    error
+}
+
+func (e *responseStatusError) Error() string { return e.err.Error() }
+func (e *responseStatusError) Unwrap() error { return e.err }
 
 // getWithQuery performs a GET request with query parameters and decodes the JSON response.
 func (c *Client) getWithQuery(ctx context.Context, path string, params url.Values, result any) error {
@@ -437,17 +456,40 @@ func (c *Client) getWithQuery(ctx context.Context, path string, params url.Value
 // SearchIssues executes a JQL search query with cursor-based pagination.
 // Pass empty nextPageToken for the first page.
 func (c *Client) SearchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string) (*SearchResult, error) {
-	return c.searchIssues(ctx, jql, maxResults, nextPageToken, nil)
+	return c.searchIssues(ctx, jql, maxResults, nextPageToken)
 }
 
-// searchIssues is SearchIssues that also requests extraFields (custom field
-// ids) on top of searchFields; they come back in Issue.CustomFields.
-func (c *Client) searchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string, extraFields []string) (*SearchResult, error) {
-	fields := append(slices.Clone(searchFields), extraFields...)
+// syncSearchFields is the fields parameter of the issue sync and GetIssue:
+// every navigable field (custom fields included, in Issue.CustomFields)
+// except comments (getIssueComments fetches them), worklogs and
+// attachments, the heaviest parts of a payload the sync does not read.
+const syncSearchFields = "*navigable,-comment,-worklog,-attachment"
+
+// searchFieldsParam is syncSearchFields followed by each distinct non-empty
+// id of extra.
+func searchFieldsParam(extra []string) string {
+	fields := []string{syncSearchFields}
+	seen := map[string]bool{}
+	for _, id := range extra {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			fields = append(fields, id)
+		}
+	}
+	return strings.Join(fields, ",")
+}
+
+// searchIssues runs one page of the enhanced search with syncSearchFields
+// and expand=names, so the response maps each returned field id to its name
+// (SearchResult.Names, or Issue.Names when Jira returns it per issue).
+// extraFields (the board's mapped custom field ids) are requested by id on
+// top, once each: a field *navigable leaves out still arrives.
+func (c *Client) searchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string, extraFields ...string) (*SearchResult, error) {
 	params := url.Values{
 		"jql":        {jql},
 		"maxResults": {fmt.Sprintf("%d", maxResults)},
-		"fields":     {strings.Join(fields, ",")},
+		"fields":     {searchFieldsParam(extraFields)},
+		"expand":     {"names"},
 	}
 	if nextPageToken != "" {
 		params.Set("nextPageToken", nextPageToken)
@@ -533,14 +575,6 @@ func (c *Client) issueCurrentKey(ctx context.Context, key string) (string, error
 		return "", fmt.Errorf("looking up issue %s: response carried no key", key)
 	}
 	return out.Key, nil
-}
-
-// searchFields lists the issue fields to request from the Jira API.
-var searchFields = []string{
-	"summary", "description", "issuetype", "status", "assignee", "reporter",
-	"priority", "created", "updated", "duedate", "labels", "components",
-	"issuelinks", "sprint", "epic", "parent", "resolutiondate", "fixVersions",
-	"statuscategorychangedate",
 }
 
 // getIssueComments fetches every comment on an issue, paginating with

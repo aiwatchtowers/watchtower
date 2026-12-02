@@ -577,7 +577,7 @@ func TestMigration00205_GuardRefKindKeepsRows(t *testing.T) {
 	id := wmQueueAsk(t, d, 5)
 	var sql string
 	require.NoError(t, d.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'watchman_items'`).Scan(&sql))
-	require.Contains(t, sql, "'guard'))")
+	require.Contains(t, sql, "'guard','target','start'))")
 	for _, idx := range []string{"idx_watchman_items_queue", "idx_watchman_items_wb", "idx_watchman_items_created"} {
 		var n int
 		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, idx).Scan(&n))

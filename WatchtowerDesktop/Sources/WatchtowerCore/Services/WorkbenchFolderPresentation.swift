@@ -176,6 +176,12 @@ package enum WorkbenchFolderPresentation {
         "Couldn’t remove \(name) from the bench: \(reason)"
     }
 
+    /// A remove or locate that went through with something to say (the old
+    /// home's spare worktree stayed), under the FILES header: Go's sentences.
+    package static func folderNotes(_ notes: [String]) -> String {
+        notes.joined(separator: " ")
+    }
+
     /// Locate…'s folder panel: its title and button.
     package static func locatePanelTitle(name: String) -> String {
         "Locate \(name)"

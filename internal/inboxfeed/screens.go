@@ -30,6 +30,7 @@ var (
 	tablesTracks     = []string{"tracks", "digests", "decision_reads", "track_events", "automations", "feedback"}
 	tablesIdeas      = []string{"ideas", "idea_mentions", "chat_messages", "chat_conversations"}
 	tablesTargets    = []string{"targets", "inbox_items", "target_status_history"}
+	tablesWatchman   = []string{"targets", "inbox_items", "target_status_history", "watchman_relevance", "watchman_items"}
 	tablesPlan       = []string{"day_plan_items", "targets", "inbox_items", "target_status_history"}
 	tablesDigests    = []string{"digests", "decision_reads", "stream_digests"}
 	tablesConvert    = []string{"ideas", "targets"}
@@ -83,6 +84,7 @@ var screenPhrases = map[string]string{
 	"targets.set_column":         "move it",
 	"targets.snooze":             "snooze it",
 	"targets.work_on":            "start it",
+	"watchman.undo_relevance":    "undo it",
 	"catchup.acknowledge":        "mark it caught up",
 	"digests.read":               "mark it read",
 	"digests.stream_read":        "mark it read",
@@ -142,6 +144,8 @@ func RegisterScreens(r *tower.Registry, deps ActDeps) {
 	screen(r, "targets.set_column", tablesTargets, targetSetColumn)
 	screen(r, "targets.snooze", tablesTargets, targetSnooze)
 	screen(r, "targets.work_on", tablesTargets, targetWorkOn)
+	// The Watchman journal's Undo on a relevance close.
+	screen(r, "watchman.undo_relevance", tablesWatchman, watchmanUndoRelevance)
 	// Catch-Up and Digests.
 	screen(r, "catchup.acknowledge", tablesCatchUp, catchUpAcknowledge)
 	screen(r, "digests.read", tablesDigests, digestsRead)
@@ -521,6 +525,13 @@ func targetWorkOn(ctx context.Context, c *tower.Ctx, req api.ScreenIDRequest) (a
 	return writeScreen(ctx, c, func(tx *sql.Tx) (api.WorkOnResult, error) {
 		moved, rolled, err := db.MarkInProgressOnWorkOnTx(tx, req.ID)
 		return api.WorkOnResult{Moved: moved, RolledUp: rolled}, err
+	})
+}
+
+func watchmanUndoRelevance(ctx context.Context, c *tower.Ctx, req api.ScreenIDRequest) (api.UndoRelevanceResult, error) {
+	return writeScreen(ctx, c, func(tx *sql.Tx) (api.UndoRelevanceResult, error) {
+		applied, rolled, err := db.UndoWatchmanRelevanceTx(tx, req.ID, c.Now())
+		return api.UndoRelevanceResult{Applied: applied, RolledUp: rolled}, err
 	})
 }
 

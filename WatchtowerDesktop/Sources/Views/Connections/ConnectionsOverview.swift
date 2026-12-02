@@ -21,6 +21,7 @@ struct ConnectionsOverview: View {
                                      }),
             onCompanyAction: { appState.performConnectMenuCompanyAction($0) },
             agent: agent,
+            onConnect: { appState.openConnectionAccounts($0) },
             onOpen: openService
         )
         // Each time the overview shows: a link, a flow or the wizard may have changed a company file.
@@ -37,7 +38,9 @@ struct ConnectAgentEntry {
     var open: (String) -> Void
 }
 
-/// The overview over given summaries; `onOpen` opens a service's detail.
+/// The overview over given summaries; `onOpen` opens a service's detail
+/// (a card: on the page it had); `onConnect`, when given, is a banner's
+/// Reconnect and the Connect… menu (the service's accounts page).
 /// `companies` is the zone between the banners and Sources;
 /// `onCompanyAction`, when given, ends the Connect… menu with the company
 /// entries (company screens spec §2.1); `agent`, when given, adds the
@@ -47,6 +50,7 @@ struct ConnectionsOverviewContent<Companies: View>: View {
     let companies: Companies
     var onCompanyAction: ((CompaniesZoneState.Action) -> Void)?
     var agent: ConnectAgentEntry?
+    var onConnect: ((ConnectionService) -> Void)?
     let onOpen: (ConnectionService) -> Void
 
     private typealias Pres = ConnectAssistantPresentation
@@ -60,7 +64,7 @@ struct ConnectionsOverviewContent<Companies: View>: View {
             VStack(alignment: .leading, spacing: Spacing.large) {
                 header
                 ForEach(summaries.filter(\.needsAttention)) { summary in
-                    ConnectionAttentionBanner(summary: summary, onReconnect: openDetail(summary.service))
+                    ConnectionAttentionBanner(summary: summary, onReconnect: connect(summary.service))
                 }
                 companies
                 group("Sources", ConnectionService.sources)
@@ -83,6 +87,10 @@ struct ConnectionsOverviewContent<Companies: View>: View {
         { onOpen(service) }
     }
 
+    private func connect(_ service: ConnectionService) -> () -> Void {
+        { (onConnect ?? onOpen)(service) }
+    }
+
     private var header: some View {
         HStack {
             Text("Connections")
@@ -90,7 +98,7 @@ struct ConnectionsOverviewContent<Companies: View>: View {
             Spacer()
             Menu {
                 ForEach(summaries.filter { !$0.blocked }) { summary in
-                    Button(summary.service.label) { onOpen(summary.service) }
+                    Button(summary.service.label, action: connect(summary.service))
                 }
                 agentMenu
                 if let onCompanyAction {

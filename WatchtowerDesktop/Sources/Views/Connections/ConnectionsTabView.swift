@@ -77,12 +77,19 @@ struct ConnectionsDetailSplit: View {
                 if service == .companySetup {
                     // The wizard's page brings its own way back (‹ Connections).
                     ScrollView { companySetup }
+                } else if service == .companyInvite {
+                    ScrollView { CompanyInvitePage(model: appState.companyInvite) { appState.selectedConnection = nil } }
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
                         header
                         if appState.connectionSummary(service).blocked {
                             SourceBlockedNotice()
                         }
+                        if service == .slack {
+                            // The shared-app banner stays above the page picker.
+                            SlackSharedAppBannerSlot()
+                        }
+                        pagePicker
                         detail
                     }
                 }
@@ -104,6 +111,21 @@ struct ConnectionsDetailSplit: View {
         }
         .padding(.horizontal, Spacing.page)
         .padding(.top, Spacing.medium)
+    }
+
+    /// The service's pages (connections screens spec §1), only when it has
+    /// more than one; the choice lives on AppState, per service.
+    @ViewBuilder private var pagePicker: some View {
+        let pages = appState.availablePages(service)
+        if pages.count > 1, let current = appState.connectionPage(service) {
+            KitSegmentedPicker(
+                title: "\(service.label) pages",
+                selection: Binding(get: { current }, set: { appState.selectConnectionPage($0, of: service) }),
+                segments: pages.map { KitSegment(value: $0, title: $0.title) }
+            )
+            .padding(.horizontal, Spacing.page)
+            .padding(.top, Spacing.medium)
+        }
     }
 
     private func row(_ service: ConnectionService) -> some View {
@@ -131,7 +153,7 @@ struct ConnectionsDetailSplit: View {
         case .jira: JiraConnectionDetail()
         case .linear: LinearConnectionDetail()
         case .quickConnections: QuickConnectionsDetail()
-        case .companySetup: EmptyView() // drawn without the header, above
+        case .companySetup, .companyInvite: EmptyView() // drawn without the header, above
         }
     }
 

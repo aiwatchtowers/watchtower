@@ -49,6 +49,12 @@ package final class OwnGoogleProjectModel {
     package private(set) var fileProblem = false
     /// The services the last connect's consent left unapproved.
     package private(set) var notGranted: [String] = []
+    /// The Google account the page moves onto the own project (a row's
+    /// **Use my own Google project**, #2519): `google add --account`, so a
+    /// Calendar-only row, which has no address on record, is kept instead of
+    /// a second row added for the same login. nil = the CLI finds the row by
+    /// address, or a Calendar-only row by its own token's login (#2522).
+    package private(set) var accountID: Int?
     /// Spike S2 failed: the done page says Google asks for a weekly sign-in.
     package let weeklyRelogin: Bool
 
@@ -103,9 +109,12 @@ package final class OwnGoogleProjectModel {
     // MARK: Opening and leaving
 
     /// **Use my own Google project**: opens the page; a finished run's done
-    /// page does not greet the next visit.
-    package func open() {
+    /// page does not greet the next visit. `accountID` is the row the action
+    /// was about (nil from the detail, the connect assistant or a company
+    /// route), used by the next Connect.
+    package func open(accountID: Int? = nil) {
         if case .done = phase { reset() }
+        self.accountID = accountID
         isOpen = true
     }
 
@@ -133,6 +142,7 @@ package final class OwnGoogleProjectModel {
         formGeneration += 1
         phase = .idle
         notGranted = []
+        accountID = nil
         file = nil
         fileProblem = false
         typedSecret = nil
@@ -194,10 +204,12 @@ package final class OwnGoogleProjectModel {
     // MARK: Connect
 
     /// `google add` for the own project: both services (§5.2 "Gmail and
-    /// Calendar"), the client id in argv, the secret on stdin.
-    package static func connectArgs(clientID: String) -> [String] {
+    /// Calendar"), the client id in argv, the secret on stdin; `--account`
+    /// lands the sign-in on that row (Go refuses another login's).
+    package static func connectArgs(clientID: String, accountID: Int? = nil) -> [String] {
         ["google", "add", "--app-return", "--calendar", "--gmail",
          "--client-id", clientID, "--client-secret-stdin", "--json"]
+            + (accountID.map { ["--account", String($0)] } ?? [])
     }
 
     package var canConnect: Bool { file != nil && !isRunning && !externalBusy() }
@@ -207,7 +219,7 @@ package final class OwnGoogleProjectModel {
         guard canConnect, let file else { return }
         phase = .checking
         formGeneration += 1
-        let args = Self.connectArgs(clientID: file.client.clientID)
+        let args = Self.connectArgs(clientID: file.client.clientID, accountID: accountID)
         let stdin = Data((file.client.clientSecret + "\n").utf8)
         let session = makeStreamer()?.oneShot(args: args, stdin: stdin)
         let task = Task { await Self.answer(session) }
@@ -269,8 +281,11 @@ package final class OwnGoogleProjectModel {
 
     /// Refusals that are not Google's verdict on the client: Go's own
     /// (the sign-in lacks a service the same address's row syncs, its purge
-    /// runs); their message says what to do, not "download the JSON again".
-    private static let refusalsNotAboutTheClient: Set<String> = ["grant_too_narrow", "purge_running"]
+    /// runs, it is another login than the moved row's, another row holds its
+    /// address); their message says what to do, not "download the JSON again".
+    private static let refusalsNotAboutTheClient: Set<String> = [
+        "grant_too_narrow", "purge_running", "other_login", "account_exists"
+    ]
 
     private func apply(_ result: CompanyCheckResult) {
         switch result.result {

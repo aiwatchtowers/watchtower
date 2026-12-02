@@ -122,7 +122,7 @@ extension AppState {
             // The manual Add is locked when the policy allows no connection (#608).
             return policy.allowedQuickConnections?.isEmpty != true
         default:
-            guard let known = ConnectionService(rawValue: service), known != .companySetup else { return false }
+            guard let known = ConnectionService(rawValue: service), !ConnectionService.pages.contains(known) else { return false }
             return PolicySourceMap.allowed(known.rawValue, policy: policy)
         }
     }
@@ -198,7 +198,7 @@ extension AppState {
         // onboarding's Connect step mount that sheet, so its Cancel is shown
         // there. App quit closes runs through `closeAll`, never here.
         if service == ConnectionService.slack.rawValue, slackConnectFlow?.showsSheet == true, !needsOnboarding {
-            openConnections(.slack)
+            openConnections(.slack, page: .workspaces)
         }
     }
 
@@ -220,7 +220,7 @@ extension AppState {
             ownGoogleProject.open()
         default:
             guard let known = ConnectionService(rawValue: service) else { return }
-            openConnections(known)
+            openConnectionAccounts(known)
             if known.hasAddSheet { connectionAddRequest = known }
         }
     }
@@ -250,7 +250,7 @@ extension AppState {
         switch service {
         case Self.companyConnectService: openCompanySetup()
         case Self.ownGoogleProjectConnectService: openConnections(.google)
-        default: openConnections(ConnectionService(rawValue: service))
+        default: openConnectionAccounts(ConnectionService(rawValue: service))
         }
     }
 
@@ -346,7 +346,7 @@ extension AppState {
             return linearAccountsViewModel.map { LinearConnectDriver(model: $0, policy: policy, daemonPolicy: daemonPolicy) }
         case .quickConnections:
             return externalConnectionsViewModel.map { QuickConnectionConnectDriver(model: $0, policy: policy) }
-        case .companySetup, nil:
+        case .companySetup, .companyInvite, nil:
             return nil
         }
     }
@@ -367,7 +367,7 @@ extension ConnectionService {
     var hasAddSheet: Bool {
         switch self {
         case .slack, .email, .calendar, .linear, .quickConnections: true
-        case .google, .jira, .companySetup: false
+        case .google, .jira, .companySetup, .companyInvite: false
         }
     }
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/kb"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
+	"watchtower/internal/workbenchgit"
 )
 
 // `workbench folder add|remove|locate|list` (multi-folder workbench, spec
@@ -120,6 +122,9 @@ type folderResultJSON struct {
 	Folder     *folderJSON      `json:"folder,omitempty"`
 	OtherBench *folderBenchJSON `json:"other_bench,omitempty"`
 	Install    *folderStepJSON  `json:"install,omitempty"`
+	// Notes are plain sentences for the owner about what a remove or a
+	// locate of the home folder left of its spare worktree (kept, and why).
+	Notes []string `json:"notes,omitempty"`
 }
 
 // folderListJSON is `workbench folder list --json`; folders is never null.
@@ -310,10 +315,28 @@ func runWorkbenchFolderRemove(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return folderRefused(cmd, database, err)
 	}
+	// Removing the home folder moves the home: the old home's spare worktree
+	// (#2544) is retired with it, as a workbench delete retires it — under
+	// the placement lock (lock order folder → placement → the repository's
+	// worktree lock, as the delete's), taken before the row changes so no
+	// start claims the old home's spare meanwhile, and before the install
+	// goes, while the shared exclude lines still hide the spare's own
+	// install files.
+	wasHome := strings.EqualFold(filepath.Clean(p.FolderPath), filepath.Clean(f.FolderPath))
+	releasePlacement, lockNote := func() {}, ""
+	if wasHome {
+		releasePlacement, lockNote = lockWorkbenchPlacement(ctx, cfg.DBPath(), p.ID)
+	}
+	defer releasePlacement()
 	f, err = workbenchfolders.Remove(ctx, database, f.ID, folderLiveSessions(cfg, database))
 	if err != nil {
 		return folderRefused(cmd, database, err)
 	}
+	var spareNotes []string
+	if wasHome {
+		spareNotes = retireOldHomeSpare(ctx, cmd.ErrOrStderr(), cfg.DBPath(), database, folderBench(p, f), lockNote)
+	}
+	releasePlacement()
 	// After the commit (spec §6.3): Watchtower's install out of the folder
 	// (PROJ-02 for that folder; files and git untouched, PROJ-24), then its
 	// documents out of the index.
@@ -331,7 +354,27 @@ func runWorkbenchFolderRemove(cmd *cobra.Command, _ []string) error {
 	if _, err := kb.DropWorkbenchFolderDocs(ctx, database, p.ID, f.ID); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: dropping %s's documents from search failed: %v (the next index pass drops them)\n", f.Name, err)
 	}
-	return folderDone(cmd, database, f, step, fmt.Sprintf("Removed %s from workbench %d.", f.Name, p.ID))
+	return folderDone(cmd, database, f, step, fmt.Sprintf("Removed %s from workbench %d.", f.Name, p.ID), spareNotes...)
+}
+
+// retireOldHomeSpare removes the spare worktree of oldHome, the folder that
+// was the workbench's home, with the workbench delete's rules
+// (removeWorkbenchSpare: only the workbench's own spare; one with work in it,
+// or held by a session row, stays and is named). Every note is a warning on
+// stderr and is returned for the command's JSON; the remove or locate goes on
+// whatever it says. A wt/spare-<id> branch the build did not make stays
+// (SpareRetireOptions.OwnedBranchOnly). The caller holds the placement lock.
+func retireOldHomeSpare(ctx context.Context, stderr io.Writer, dbPath string, database *db.DB, oldHome *db.Workbench, lockNote string) []string {
+	held, heldErr := database.HeldWorktreeBranches(ctx)
+	spare := removeWorkbenchSpare(ctx, dbPath, oldHome, held, heldErr, true)
+	notes := spare.Notes
+	if lockNote != "" {
+		notes = append([]string{lockNote}, notes...)
+	}
+	for _, n := range notes {
+		fmt.Fprintf(stderr, "warning: %s\n", n)
+	}
+	return notes
 }
 
 func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
@@ -349,17 +392,84 @@ func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return folderRefused(cmd, database, err)
 	}
+	// Locating the home folder moves the home: the old home's spare worktree
+	// is retired as a folder remove retires it (same lock order: folder →
+	// placement → the repository's worktree lock; the placement lock taken
+	// before the home moves, let go before the install). Locate takes only a
+	// folder gone from its path, so git is asked from its nearest folder
+	// still there (locateRetiresFrom).
+	wasHome := strings.EqualFold(filepath.Clean(p.FolderPath), filepath.Clean(f.FolderPath))
+	oldHome := folderBench(p, f)
+	releasePlacement, lockNote := func() {}, ""
+	if wasHome {
+		releasePlacement, lockNote = lockWorkbenchPlacement(ctx, cfg.DBPath(), p.ID)
+	}
+	defer releasePlacement()
 	f, err = workbenchfolders.Locate(ctx, database, f.ID, folderFlagTo, workbenchProtectedDirs())
 	if err != nil {
 		return folderRefused(cmd, database, err)
 	}
+	var spareNotes []string
+	if wasHome {
+		if from, ok, note := locateRetiresFrom(ctx, oldHome.FolderPath, f.FolderPath); ok {
+			oldHome.FolderPath = from
+			spareNotes = retireOldHomeSpare(ctx, cmd.ErrOrStderr(), cfg.DBPath(), database, oldHome, lockNote)
+		} else {
+			for _, n := range []string{lockNote, note} {
+				if n != "" {
+					spareNotes = append(spareNotes, n)
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", n)
+				}
+			}
+		}
+	}
+	releasePlacement()
 	step := folderStep(folderInstall(ctx, folderBench(p, f)))
 	if !step.OK {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: installing Watchtower in %s failed: %s (retry: watchtower workbench resync %d)\n",
 			f.FolderPath, step.Error, p.ID)
 	}
 	indexWorkbenchDocs(cmd, cfg.Knowledge.Enabled, database, p.ID)
-	return folderDone(cmd, database, f, step, fmt.Sprintf("Workbench %d's folder %s is now at %s.", p.ID, f.Name, f.FolderPath))
+	return folderDone(cmd, database, f, step, fmt.Sprintf("Workbench %d's folder %s is now at %s.", p.ID, f.Name, f.FolderPath), spareNotes...)
+}
+
+// locateRetiresFrom is the folder git is asked from to retire the spare of
+// oldHome, a home folder gone from disk that a locate moved to newHome: its
+// nearest existing folder, only when that folder's checkout is the one
+// that held oldHome (workbenchgit.HeldMissingFolder: oldHome below its top
+// and a file below it tracked there — not an unrelated enclosing
+// repository) and newHome is not in that same checkout (whose spare the
+// new home keeps: one spare path). ok false: nothing is retired; note says
+// why when a probe failed (never taken as leave to retire).
+func locateRetiresFrom(ctx context.Context, oldHome, newHome string) (from string, ok bool, note string) {
+	from = nearestExisting(oldHome)
+	top, held, err := workbenchgit.HeldMissingFolder(ctx, from, oldHome)
+	if err != nil {
+		return "", false, fmt.Sprintf("The old home's spare worktree was not retired: could not tell whether %s held it (%v).", from, err)
+	}
+	if !held {
+		return "", false, ""
+	}
+	newTop, inside, err := workbenchgit.CheckoutTop(ctx, newHome)
+	switch {
+	case err != nil:
+		return "", false, fmt.Sprintf("The old home's spare worktree was not retired: could not tell whether %s is in the same checkout (%v).", newHome, err)
+	case inside && newTop == top:
+		return "", false, ""
+	}
+	return from, true, ""
+}
+
+// nearestExisting is path, or its nearest ancestor that is a folder.
+func nearestExisting(path string) string {
+	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			return cur
+		}
+		if filepath.Dir(cur) == cur {
+			return cur
+		}
+	}
 }
 
 func runWorkbenchFolderList(cmd *cobra.Command, _ []string) error {
@@ -431,14 +541,14 @@ func toFolderJSON(p *db.Workbench, f db.WorkbenchFolder) folderJSON {
 
 // folderDone prints a write's result. The workbench is re-read: a remove or
 // locate may have moved its home folder.
-func folderDone(cmd *cobra.Command, database *db.DB, f db.WorkbenchFolder, step *folderStepJSON, text string) error {
+func folderDone(cmd *cobra.Command, database *db.DB, f db.WorkbenchFolder, step *folderStepJSON, text string, notes ...string) error {
 	p, err := database.GetWorkbench(f.WorkbenchID)
 	if err != nil {
 		return err
 	}
 	if folderFlagJSON {
 		fj := toFolderJSON(p, f)
-		return writeJSON(cmd.OutOrStdout(), folderResultJSON{OK: true, Folder: &fj, Install: step})
+		return writeJSON(cmd.OutOrStdout(), folderResultJSON{OK: true, Folder: &fj, Install: step, Notes: notes})
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), text)
 	return nil

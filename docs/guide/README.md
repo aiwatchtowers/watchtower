@@ -9,6 +9,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Your first week](start/first-week.md) — a short tour of what to try, in the order it pays off, from setup to your first automation
 - [Set up Watchtower](start/setup.md) — pick your goals, connect sources and get through the two setup screens, and run setup again later
 - [Set up Watchtower for your company](start/company-setup.md) — set your company's apps up once, connect colleagues with one link or code, and what to do when a company changes an app
+- [Join your company's Watchtower and invite colleagues](start/join-a-company.md) — where a colleague finds the company code, and how to send the invitation
 
 ## How Watchtower works
 
@@ -89,6 +90,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Agent coach](features/agent-coach.md) — weekly suggestions to improve your instructions, prompts and agent settings, each applied only when you accept it
 - [Tuning session](features/tuning-session.md) — press Tune to start an agent session that finds why your agents or Watchtower's prompts cost or fail, and accept the edits it proposes to a prompt, skill or instruction file
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
+- [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved pull requests, closes tasks that main already covers, starts the next task and tells you when the target is finished
 
 ## Automations & AI
 

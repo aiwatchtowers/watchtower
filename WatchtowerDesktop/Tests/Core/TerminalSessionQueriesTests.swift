@@ -555,6 +555,56 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// A workbench shell has no hook: its cwd is the folder the app started
+    /// it in (`folder_path`, board #1189), marked as a shell's, so a shell
+    /// opened in an agent's worktree is placed there. A shell being deleted
+    /// is left out, as an agent row is.
+    func testFetchAgentCwdsReadsAShellRowsFolderAsItsCwd() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            let worktree = "/tmp/acme/.claude/worktrees/export"
+            let shell = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .shell, title: "zsh — export", folderPath: worktree, claudeSessionID: nil
+            ))
+            let deleted = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .shell, title: "zsh — acme", folderPath: "/tmp/acme", claudeSessionID: nil
+            ))
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?",
+                           arguments: [deleted.id])
+            let agent = try TerminalSessionQueries.create(db, claude(project, "No cwd yet"))
+
+            let cwds = try TerminalSessionQueries.fetchAgentCwds(db, projectID: project)
+            XCTAssertEqual(cwds, [shell.id: SessionAgentCwd(sessionID: shell.id, path: worktree, at: nil, isShell: true)])
+            XCTAssertNil(cwds[agent.id], "an agent row without a reported cwd stays out")
+        }
+    }
+
+    /// A shell row that carries a stamped agent cwd (a stray hook write, an
+    /// old row) is still read by its folder: the stamp, its time and a run
+    /// mark are an agent's and never a shell's.
+    func testFetchAgentCwdsIgnoresAStampOnAShellRow() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            let shell = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .shell, title: "zsh — acme", folderPath: "/tmp/acme", claudeSessionID: nil
+            ))
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET agent_cwd = '/tmp/acme/.claude/worktrees/elsewhere',
+                    agent_cwd_at = '2026-10-12T10:00:00.000Z', agent_turns = '{"since":"2026-10-12T09:00:00.000Z"}'
+                WHERE id = ?
+                """, arguments: [shell.id])
+
+            let cwds = try TerminalSessionQueries.fetchAgentCwds(db, projectID: project)
+            let cwd = try XCTUnwrap(cwds[shell.id])
+            XCTAssertEqual(cwd.path, "/tmp/acme")
+            XCTAssertNil(cwd.at)
+            XCTAssertNil(cwd.runStart)
+            XCTAssertTrue(cwd.isShell)
+        }
+    }
+
     /// The run start is `agent_turns`' `since`, read as Go's
     /// `db.TerminalAgentCwd` reads it: NULL without a run mark and when the
     /// column is not JSON (json_extract would fail on it).

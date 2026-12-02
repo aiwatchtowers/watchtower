@@ -68,6 +68,29 @@ final class WatchmanJournalCopyTests: XCTestCase {
                        "The ask was withdrawn before the answer")
     }
 
+    func testMergeRelevanceAndDriveCopy() {
+        let created = date("2026-11-17T05:12:00Z")
+        XCTAssertEqual(Copy.kindName("merge"), "Merge")
+        XCTAssertEqual(Copy.kindName("relevance"), "Task check")
+        XCTAssertEqual(Copy.kindName("drive"), "Target")
+        XCTAssertEqual(Copy.question(WatchmanItem(id: 1, kind: "relevance", question: "", createdAt: created)), "Task check")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 2, kind: "merge", outcome: "merged", choice: "PR #12 into main",
+                                                 createdAt: created)), "Merged PR #12 into main")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 3, kind: "merge", outcome: "deferred_to_end", createdAt: created)),
+                       "Waits for the last task")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 4, kind: "relevance", outcome: "overridden", createdAt: created)),
+                       "Reopened after Watchman closed it")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 6, kind: "relevance", outcome: "answered", choice: "done", createdAt: created)),
+                       "Closed the task — marked done")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 7, kind: "relevance", outcome: "answered", choice: "obsolete",
+                                                 createdAt: created)), "Closed the task — obsolete")
+        XCTAssertEqual(Copy.meta(WatchmanItem(id: 8, kind: "relevance", category: "relevance", createdAt: created)),
+                       "Task check")
+        XCTAssertEqual(Copy.meta(WatchmanItem(id: 5, kind: "merge", confidence: "high", category: "", createdAt: created)),
+                       "confidence high · Merge")
+        XCTAssertEqual([Copy.undo, Copy.undone], ["Undo", "You reopened this task — Watchman will not close it again"])
+    }
+
     func testEveryCardLabel() {
         XCTAssertEqual(Copy.title, "Watchman")
         XCTAssertEqual(Copy.waitingTitle, "WAITING FOR YOU")
@@ -83,8 +106,8 @@ final class WatchmanJournalCopyTests: XCTestCase {
 
         let created = date("2026-11-17T05:12:00Z")
         let parked = WatchmanItem(id: 1, workbenchName: "acme-api", sessionID: 4, outcome: "parked",
-                                  parkReason: "merging to main is yours", createdAt: created)
-        XCTAssertEqual(Copy.waitingReason(parked), "Parked: merging to main is yours")
+                                  parkReason: "the PR was closed", createdAt: created)
+        XCTAssertEqual(Copy.waitingReason(parked), "Parked: the PR was closed")
         XCTAssertEqual(Copy.place(parked, calendar: calendar), "acme-api · session 4 · 05:12")
         let handed = WatchmanItem(id: 2, outcome: "handed", rationale: "issue a new token in the provider's console",
                                   createdAt: created)

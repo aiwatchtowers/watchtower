@@ -176,6 +176,7 @@ Start here
 - Your first week (start/first-week.md)
 - Set up Watchtower (start/setup.md)
 - Set up Watchtower for your company (start/company-setup.md)
+- Join your company's Watchtower and invite colleagues (start/join-a-company.md)
 
 How Watchtower works
 - How Watchtower works (concepts/how-watchtower-works.md)
@@ -250,6 +251,7 @@ Workbench
 - Agent coach (features/agent-coach.md)
 - Tuning session (features/tuning-session.md)
 - Watchman (features/watchman.md)
+- Watchman finishes the target (features/watchman-finish.md)
 
 Automations & AI
 - Chats (features/ai-chat.md)

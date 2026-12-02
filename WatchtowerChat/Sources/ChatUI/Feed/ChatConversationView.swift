@@ -81,7 +81,7 @@ extension ChatConversationModel {
         rowActions.selectBranch = { id in Task { await conversation.selectBranch(id) } }
         rowActions.loadEarlier = { Task { await conversation.loadEarlier() } }
         rowActions.quote = composer.addQuote
-        return ChatFeedContext(
+        var context = ChatFeedContext(
             provider: conversation.feed?.conversation.actualProvider,
             artifacts: conversation.feed?.artifacts ?? [],
             actions: conversation.feed?.actions ?? [],
@@ -94,5 +94,7 @@ extension ChatConversationModel {
             focusMessageID: conversation.focusMessageID,
             runningTurnID: conversation.runningTurnID
         )
+        context.conversationID = conversation.conversationID
+        return context
     }
 }

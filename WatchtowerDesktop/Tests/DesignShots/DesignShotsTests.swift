@@ -67,6 +67,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxBuilderBShotFixtures.shots)
     }
 
+    /// Jira board search and filters alone (spec 2026-12-01 §2).
+    func testJiraBoardSearchShotsRender() throws {
+        try renderShots(JiraBoardSearchShotFixtures.shots)
+    }
+
     func testReviewerShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("branch-review-reviewer") })
     }
@@ -88,6 +93,14 @@ final class DesignShotsTests: XCTestCase {
     /// The tuning session panel's four states (spec 2026-11-28 §2.3).
     func testTuningSessionShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
+    }
+
+    /// The journal's autofinish cards: a merge, a task check with Undo, a
+    /// target's start-cap park.
+    func testWatchmanAutofinishShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park"].contains($0.name)
+        })
     }
 
     /// The coach's pull-request states (spec 2026-11-19 §4.6).
@@ -342,6 +355,23 @@ final class DesignShotsTests: XCTestCase {
     /// The company setup screens spec's mockups (#1887).
     func testCompanySetupShotsRender() throws {
         try renderShots(CompanySetupShotFixtures.shots)
+    }
+
+    /// Invite colleagues (#2184): its page, the cards that open it, and
+    /// Publish's invitation block.
+    func testCompanyInviteShotsRender() throws {
+        let touched: Set<String> = ["company-wizard-publish-done", "company-wizard-publish-done-narrow",
+                                    "company-overview-companies", "company-overview-companies-narrow",
+                                    "company-overview-mdm", "company-overview-relogin"]
+        try renderShots(CompanyInviteShots.shots + CompanySetupShotFixtures.shots.filter { touched.contains($0.name) })
+    }
+
+    /// The hints for joining a company (#2510): the empty zone's line and
+    /// the code field's caption.
+    func testCompanyJoinHintShotsRender() throws {
+        let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
+                                  "company-overview-codeOpen-narrow", "company-overview-codePaste"]
+        try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.

@@ -15,6 +15,6 @@
 {"event":"browser","flow":"flow-6"}
 {"event":"failed","flow":"flow-6","reason":"cancelled","message":"This connection was cancelled in Watchtower."}
 {"event":"failed","flow":"","reason":"other","message":"This is not a Watchtower Slack link or code."}
-{"event":"failed","flow":"","reason":"purge_running","message":"slack account 2: watchtower is deleting this account's data; log in again once it finishes (see 'watchtower accounts purges')"}
+{"event":"failed","flow":"","reason":"purge_running","message":"Slack data of Acme is being deleted; try again in a minute"}
 {"event":"failed","flow":"","reason":"policy","message":"policy: source slack is not allowed by your organization (allowed: google)"}
 {"event":"port_busy","port":18551}

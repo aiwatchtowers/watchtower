@@ -349,9 +349,18 @@ func chainBundle() companybundle.Bundle {
 // the non-Slack sign-ins.
 func startChainServe(t *testing.T, env connectEnv, logins map[string]vendorLogin) *serveHarness {
 	t.Helper()
+	return startChainServeWith(t, env, logins, fixedGrant(connGrant(connNewID)))
+}
+
+// startChainServeWith is startChainServe with Slack's code exchange (the
+// fake oauth.v2.access) given; auth.test and team.info answer as connUser on
+// connTeam.
+func startChainServeWith(t *testing.T, env connectEnv, logins map[string]vendorLogin,
+	exchange func(code string) (slackconnect.Grant, error)) *serveHarness {
+	t.Helper()
 	stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
 	require.NoError(t, company.NewStore(env.cfg.WorkspaceDir()).Save("acme", chainBundle()))
-	return startConnectServeLogged(t, env, fixedGrant(connGrant(connNewID)), slackconnect.Listen, io.Discard,
+	return startConnectServeLogged(t, env, exchange, slackconnect.Listen, io.Discard,
 		func(d *slackConnectDeps) { d.chainLogins = logins })
 }
 
@@ -752,4 +761,257 @@ func TestCompanySlackOnce_DeniedIsConsentDenied(t *testing.T) {
 	require.NoError(t, company.NewStore(env.cfg.WorkspaceDir()).Save("acme", b))
 	_, err = companySlackOnce(context.Background(), env.cfg, env.db, oneShotSlackDeps(t, "code=c1"), "acme", io.Discard)
 	assert.ErrorIs(t, err, errNoOAuthClient, "a company without a Slack app signs nothing in")
+}
+
+// --- the chain's real Slack step on an install with a row of the team (#2508) ---
+
+// One paste of a Slack+Google code connects both when the team already has
+// a row, whatever its status: the row is re-bound (same id), comes back ok,
+// enabled and tied to the company, and one company_done ends the chain.
+func TestCompanyChainServe_ExistingRowSameTeam(t *testing.T) {
+	for _, status := range []string{"removed", "purged", "revoked", "error"} {
+		t.Run(status, func(t *testing.T) {
+			env := newConnectEnv(t)
+			id := env.seedAccount(t, connTeam, connRetiredID)
+			switch status {
+			case "removed", "purged":
+				env.hideSlackRow(t, id, status)
+			default:
+				require.NoError(t, env.db.SetSlackAccountAuthState(id, status, "token expired"))
+			}
+			c := &calls{}
+			h := startChainServe(t, env, okLogins(c))
+
+			h.send(t, chainConnectAcme)
+			h.expectVendor(t, "slack", chainWaiting)
+			<-h.openedCh
+			code, body := h.callback(t, "code-1")
+			assert.Equal(t, http.StatusOK, code)
+			assert.NotContains(t, body, "could not save")
+			assert.Equal(t, "Acme", h.expectVendor(t, "slack", chainConnected)["label"])
+			h.expectVendor(t, "google", chainWaiting)
+			h.expectVendor(t, "google", chainConnected)
+			assert.Equal(t, map[string]any{"slack": "connected", "google": "connected"}, h.expect(t, "company_done")["states"])
+			assert.Equal(t, []string{"google@acme"}, c.list(), "one paste")
+			env.requireRebound(t, id, 1, "acme")
+			assert.Equal(t, connNewID, env.account(t, id).ClientID)
+		})
+	}
+}
+
+// A purge running on an older hidden row of the team does not refuse the
+// chain while a visible row of the team exists: the connect writes the
+// visible row (slackConnectRow), and the hidden one is left as it is.
+func TestCompanyChainServe_PurgeOnHiddenRowSkippedForVisibleRow(t *testing.T) {
+	env := newConnectEnv(t)
+	hidden := env.seedAccount(t, connTeam, connRetiredID)
+	_, err := env.db.Exec(`UPDATE slack_accounts SET access_ok_at = '2026-01-01T00:00:00Z' WHERE id = ?`, hidden)
+	require.NoError(t, err)
+	env.hideSlackRow(t, hidden, "removed")
+	startRunningPurge(t, env.db, "slack", hidden)
+	visible := env.seedAccount(t, connTeam, connRetiredID)
+	require.NoError(t, env.db.SetSlackAccountAuthState(visible, "error", "token expired"))
+	c := &calls{}
+	h := startChainServe(t, env, okLogins(c))
+
+	h.send(t, chainConnectAcme)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	h.callback(t, "code-1")
+	h.expectVendor(t, "slack", chainConnected)
+	h.expectVendor(t, "google", chainWaiting)
+	h.expectVendor(t, "google", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "connected", "google": "connected"}, h.expect(t, "company_done")["states"])
+	env.requireRebound(t, visible, 2, "acme")
+	assert.Equal(t, "removed", env.account(t, hidden).Status, "the purging hidden row is left alone")
+}
+
+// A hidden row of the team that another Slack user signed in as is left
+// alone: one paste connects Slack on a new row and Google.
+func TestCompanyChainServe_HiddenRowOfAnotherUser(t *testing.T) {
+	env := newConnectEnv(t)
+	hidden := env.seedAccount(t, connTeam, connRetiredID)
+	env.setSlackRowUser(t, hidden, connOtherUser)
+	env.hideSlackRow(t, hidden, "removed")
+	before := env.account(t, hidden)
+	h := startChainServe(t, env, okLogins(&calls{}))
+
+	h.send(t, chainConnectAcme)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	h.callback(t, "code-1")
+	h.expectVendor(t, "slack", chainConnected)
+	h.expectVendor(t, "google", chainWaiting)
+	h.expectVendor(t, "google", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "connected", "google": "connected"}, h.expect(t, "company_done")["states"])
+	accounts, err := env.db.ListSlackAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 2)
+	env.requireRebound(t, accounts[1].ID, 2, "acme")
+	assert.Equal(t, before, env.account(t, hidden), "the hidden row is untouched")
+}
+
+// A purge running on the team's row refuses the Slack step before any
+// sign-in opens, with the wait named; Google still connects. Once the purge
+// is done, Try again (a one-vendor company_connect) re-binds the row.
+func TestCompanyChainServe_PurgeRunningRefusesThenRetry(t *testing.T) {
+	// A visible row, and a hidden (removed) one the list no longer shows: the
+	// refusal comes before the sign-in for both (F6).
+	for _, status := range []string{"", "removed"} {
+		t.Run("status="+status, func(t *testing.T) { companyChainPurgeRunningRefusesThenRetry(t, status) })
+	}
+}
+
+func companyChainPurgeRunningRefusesThenRetry(t *testing.T, status string) {
+	env := newConnectEnv(t)
+	id := env.seedAccount(t, connTeam, connRetiredID)
+	// Access last proven before the purge started: its finish purges the row.
+	_, err := env.db.Exec(`UPDATE slack_accounts SET access_ok_at = '2026-01-01T00:00:00Z' WHERE id = ?`, id)
+	require.NoError(t, err)
+	if status != "" {
+		_, err = env.db.Exec(`UPDATE slack_accounts SET status = ? WHERE id = ?`, status, id)
+		require.NoError(t, err)
+	}
+	startRunningPurge(t, env.db, "slack", id)
+	c := &calls{}
+	h := startChainServe(t, env, okLogins(c))
+
+	h.send(t, chainConnectAcme)
+	h.expectVendor(t, "slack", chainWaiting)
+	failed := h.expectVendor(t, "slack", chainFailed)
+	assert.Equal(t, "Slack data of Acme is being deleted; try again in a minute", failed["message"])
+	h.expectVendor(t, "google", chainWaiting)
+	h.expectVendor(t, "google", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "failed", "google": "connected"}, h.expect(t, "company_done")["states"])
+	assert.Empty(t, h.browserURLs(), "no sign-in opened for a refused step")
+
+	purges, err := env.db.ListAccountPurges(true)
+	require.NoError(t, err)
+	require.Len(t, purges, 1)
+	// The purge ran before the retry: a purge started in the second of a
+	// login's check (or later) refuses that login (#2521).
+	_, err = env.db.Exec(`UPDATE account_purges SET started_at = '2026-01-01T00:00:01Z' WHERE id = ?`, purges[0].ID)
+	require.NoError(t, err)
+	kept, err := env.db.FinishAccountPurge(purges[0].ID, "slack", id)
+	require.NoError(t, err)
+	require.False(t, kept)
+	require.Equal(t, "purged", env.account(t, id).Status)
+
+	h.send(t, `{"cmd":"company_connect","flow":"f2","slug":"acme","vendors":["slack"]}`)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	h.callback(t, "code-2")
+	h.expectVendor(t, "slack", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "connected"}, h.expect(t, "company_done")["states"])
+	assert.Equal(t, []string{"google@acme"}, c.list(), "Try again re-ran Slack alone")
+	env.requireRebound(t, id, 1, "acme")
+}
+
+// A Slack pane flow still waiting when the chain's Slack step starts (a
+// link that landed between company_connect and the step) is never
+// cancelled: the step fails with the way out and the chain goes on. Once
+// the pane flow ended, Try again starts the Slack sign-in. The test drives
+// the step on a hand-built server, not through serve's stdin: serve answers
+// company_connect with busy while a flow is live, so the step meets the
+// flow only in that race, which a serve-level test cannot set up.
+func TestCompanyChainServe_PaneFlowWaitingFailsWithTryAgain(t *testing.T) {
+	env := newConnectEnv(t)
+	require.NoError(t, company.NewStore(env.cfg.WorkspaceDir()).Save("acme", chainBundle()))
+	opened := make(chan string, 4)
+	s := &slackConnectServer{
+		ctx: context.Background(), cfg: env.cfg, database: env.db,
+		deps: slackConnectDeps{openBrowser: func(u string) { opened <- u }},
+		reg:  slackconnect.NewRegistry(slackconnect.SystemClock{}, nil),
+	}
+	pane, err := s.reg.Begin(connTarget(connNewID), true)
+	require.NoError(t, err)
+	c, log := &calls{}, &chainLog{}
+	logins := okLogins(c)
+	logins["slack"] = s.companySlackLogin
+
+	states := runCompanyChain(context.Background(), chainDeps{logins: logins, policyAllowed: allowAll},
+		&companyChain{flow: "f1"}, "acme", []string{"slack", "google"}, log.emit)
+	assert.Equal(t, map[string]string{"slack": "failed", "google": "connected"}, states)
+	assert.Equal(t, "A Slack connection is waiting in Connections → Slack: finish or cancel it, then Try again",
+		log.vendor("slack", chainFailed).Message)
+	assert.Empty(t, opened)
+	live, ok := s.reg.Live()
+	assert.True(t, ok)
+	assert.Equal(t, pane, live, "the pane's flow is not cancelled behind the owner's back")
+
+	require.True(t, s.reg.Cancel(pane)) // the owner cancels it in the pane
+	ctx, stop := context.WithCancel(context.Background())
+	retry := &chainLog{}
+	go func() {
+		<-opened // the sign-in opened: the step waits for Slack
+		stop()
+	}()
+	runCompanyChain(ctx, chainDeps{logins: logins, policyAllowed: allowAll},
+		&companyChain{flow: "f2"}, "acme", []string{"slack"}, retry.emit)
+	assert.Equal(t, []string{"slack:waiting", "slack:skipped"}, retry.steps(), "Try again ran Slack alone, its sign-in opened")
+	assert.Equal(t, []string{"google@acme"}, c.list())
+}
+
+// A sign-in into another workspace fails the step naming both workspaces;
+// Google still connects.
+func TestCompanyChainServe_TeamMismatchMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		seed       bool
+	}{
+		{name: "no row", want: "You signed in to Other Corp; Acme's Slack is " + connTeam},
+		{name: "row of the team", want: "You signed in to Other Corp; Acme's Slack is Acme", seed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newConnectEnv(t)
+			var id int64
+			if tc.seed {
+				id = env.seedAccount(t, connTeam, connRetiredID)
+			}
+			other := connGrant(connNewID)
+			other.TeamID, other.TeamName = connOtherTeam, "Other Corp"
+			h := startChainServeWith(t, env, okLogins(&calls{}), fixedGrant(other))
+
+			h.send(t, chainConnectAcme)
+			h.expectVendor(t, "slack", chainWaiting)
+			<-h.openedCh
+			h.callback(t, "code-1")
+			assert.Equal(t, tc.want, h.expectVendor(t, "slack", chainFailed)["message"])
+			h.expectVendor(t, "google", chainWaiting)
+			h.expectVendor(t, "google", chainConnected)
+			assert.Equal(t, map[string]any{"slack": "failed", "google": "connected"}, h.expect(t, "company_done")["states"])
+			if tc.seed {
+				assert.Equal(t, connRetiredID, env.account(t, id).ClientID, "nothing was written")
+			}
+		})
+	}
+}
+
+// Try again on a failed vendor is company_connect with that vendor alone:
+// only it signs in, no second paste.
+func TestCompanyChainServe_RetryOneVendor(t *testing.T) {
+	env := newConnectEnv(t)
+	c := &calls{}
+	h := startChainServe(t, env, okLogins(c))
+
+	h.send(t, chainConnectAcme)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	h.redirect(t, "error=invalid_scope")
+	h.expectVendor(t, "slack", chainFailed)
+	h.expectVendor(t, "google", chainWaiting)
+	h.expectVendor(t, "google", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "failed", "google": "connected"}, h.expect(t, "company_done")["states"])
+
+	h.send(t, `{"cmd":"company_connect","flow":"f2","slug":"acme","vendors":["slack"]}`)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	h.callback(t, "code-2")
+	h.expectVendor(t, "slack", chainConnected)
+	assert.Equal(t, map[string]any{"slack": "connected"}, h.expect(t, "company_done")["states"])
+	assert.Equal(t, []string{"google@acme"}, c.list(), "Google signed in once")
+	accounts, err := env.db.ListSlackAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	env.requireRebound(t, accounts[0].ID, 1, "acme")
 }

@@ -19,11 +19,11 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// read without the join counts it as there.
     package var sessionExists: Bool
     package var targetID: Int64
-    /// `ask`, `review_doc`, `check`, `handover`, `permission`, `review_code`, `guard`, `stall`.
+    /// `ask`, `review_doc`, `check`, `handover`, `permission`, `review_code`, `guard`, `stall`, `merge`, `relevance`, `drive` (00215).
     package var kind: String
-    /// `queued`, `deciding`, `done`.
+    /// `queued`, `deciding`, `waiting_fix`, `done`.
     package var state: String
-    /// `''`, `answered`, `handed`, `parked`, `owner_first`, `approved`, `changes`, `superseded`.
+    /// `''`, `answered`, `handed`, `parked`, `owner_first`, `approved`, `changes`, `superseded`, `merged`, `deferred_to_end`, `overridden`.
     package var outcome: String
     package var question: String
     package var choice: String
@@ -50,6 +50,18 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var ownerDoneAt: Date?
     /// The owner's correction reached a session (typed, or a new session).
     package var correctionSentAt: Date?
+    /// Merge items (00215): the PR head the review approved.
+    package var approvedHead: String
+    /// Merge items: why the PR was sent back for a fix, and the head it was
+    /// asked at.
+    package var fixReason: String
+    package var fixHead: String
+    /// Merge items: fix requests so far (at most 3).
+    package var fixRequests: Int
+    /// Merge items: when the latest fix was requested (the 6 h wait counts from it).
+    package var fixRequestedAt: Date?
+    /// Undo may reopen this relevance close's task (`WatchmanFeedbackQueries.undoEligibleSQL`), as read.
+    package var undoable: Bool
 
     package init(
         id: Int64,
@@ -79,7 +91,13 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         feedbackText: String = "",
         checkDoneAt: Date? = nil,
         ownerDoneAt: Date? = nil,
-        correctionSentAt: Date? = nil
+        correctionSentAt: Date? = nil,
+        approvedHead: String = "",
+        fixReason: String = "",
+        fixHead: String = "",
+        fixRequests: Int = 0,
+        fixRequestedAt: Date? = nil,
+        undoable: Bool = false
     ) {
         self.id = id
         self.workbenchID = workbenchID
@@ -109,6 +127,12 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.checkDoneAt = checkDoneAt
         self.ownerDoneAt = ownerDoneAt
         self.correctionSentAt = correctionSentAt
+        self.approvedHead = approvedHead
+        self.fixReason = fixReason
+        self.fixHead = fixHead
+        self.fixRequests = fixRequests
+        self.fixRequestedAt = fixRequestedAt
+        self.undoable = undoable
     }
 
     package init(row: Row) throws {
@@ -145,6 +169,12 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         checkDoneAt = AutomationDates.parse(row["check_done_at"])
         ownerDoneAt = AutomationDates.parse(row["owner_done_at"])
         correctionSentAt = AutomationDates.parse(row["correction_sent_at"])
+        approvedHead = row["approved_head"] ?? ""
+        fixReason = row["fix_reason"] ?? ""
+        fixHead = row["fix_head"] ?? ""
+        fixRequests = row["fix_requests"] ?? 0
+        fixRequestedAt = AutomationDates.parse(row["fix_requested_at"])
+        undoable = (row["undo_ok"] as Int64? ?? 0) != 0
     }
 
     /// Malformed `precedent_ids` JSON is logged once per launch (never its
@@ -206,6 +236,14 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// An armed session that stopped and did not go on after Watchman's
     /// pings (tuning spec §4b): parked to the owner, never a decision.
     package var isStall: Bool { kind == "stall" }
+
+    /// What Watchman did on its own after a review: a merge, a task check
+    /// (it closed a task) or a target's entry. Not a question it answered:
+    /// no OK or Correct….
+    package var isAutofinish: Bool { kind == "merge" || kind == "relevance" || kind == "drive" }
+
+    /// Undo is offered on a task Watchman closed that nobody has moved since.
+    package var canUndo: Bool { kind == "relevance" && undoable }
 
     /// A check Watchman passed on that nobody has run since.
     package var isCheckNobodyRan: Bool {

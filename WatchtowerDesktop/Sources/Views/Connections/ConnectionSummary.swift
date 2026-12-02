@@ -153,7 +153,7 @@ extension ConnectionService {
     static var sources: [Self] { [.slack, .google, .email, .calendar, .jira, .linear] }
     static var aiTools: [Self] { [.quickConnections] }
     /// Pages of the detail area that are not services (no card, no row, no badge).
-    static var pages: [Self] { [.companySetup] }
+    static var pages: [Self] { [.companySetup, .companyInvite] }
     /// Every service the overview, the list and the badge count.
     static var services: [Self] { sources + aiTools }
 
@@ -174,7 +174,7 @@ extension ConnectionService {
         case .slack, .linear: "workspace"
         case .jira: "site"
         case .quickConnections: "server"
-        case .companySetup: "company"
+        case .companySetup, .companyInvite: "company"
         case .google, .email, .calendar: "account"
         }
     }
@@ -190,6 +190,25 @@ extension ConnectionService {
         case .linear: "Issues, cycles and projects next to your Jira work."
         case .quickConnections: "MCP servers the assistant can use."
         case .companySetup: "Every service your company uses, set up once for colleagues."
+        case .companyInvite: "What colleagues need to connect your company's apps."
         }
+    }
+}
+
+extension ConnectionPage {
+    /// A service's pages (connections screens spec §1): Jira's four once a
+    /// site is connected, else Accounts alone; Slack's two; none elsewhere.
+    static func pages(for service: ConnectionService, hasJiraSite: Bool) -> [ConnectionPage] {
+        switch service {
+        case .jira: hasJiraSite ? [.accounts, .boards, .people, .sync] : [.accounts]
+        case .slack: [.workspaces, .reactionCommands]
+        case .google, .email, .calendar, .linear, .quickConnections, .companySetup, .companyInvite: []
+        }
+    }
+
+    /// Where a purge, reconnect or connect lands: the service's first page
+    /// (Jira's Accounts, Slack's Workspaces); nil for a one-page service.
+    static func accountsPage(for service: ConnectionService) -> ConnectionPage? {
+        pages(for: service, hasJiraSite: true).first
     }
 }

@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 )
 
@@ -78,13 +79,7 @@ type connectionImportResultJSON struct {
 
 // claudeConfigPath is Claude Code's user config: CLAUDE_CONFIG_DIR/.claude.json,
 // else ~/.claude.json.
-func claudeConfigPath() string {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
-		return filepath.Join(dir, ".claude.json")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude.json")
-}
+func claudeConfigPath() string { return devpack.ClaudeUserConfigPath() }
 
 // loginShellEnv is the owner's login shell environment, read once per
 // process (claude.LoginShellEnv): the Desktop starts the CLI with a reduced

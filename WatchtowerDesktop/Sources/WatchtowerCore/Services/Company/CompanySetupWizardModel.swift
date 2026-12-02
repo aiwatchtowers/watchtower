@@ -95,6 +95,8 @@ package final class CompanySetupWizardModel {
         package let code: String
         /// The link is on the Slack app's About page (`ok`, not `no_slack`).
         package let onSlackPage: Bool
+        /// Go's invitation text (`company.Invitation`); "" from an older CLI.
+        package var invitation = ""
     }
 
     /// Unticking a service whose step holds entries asks first (§2.3).
@@ -1603,7 +1605,7 @@ package final class CompanySetupWizardModel {
         switch result.result {
         case "ok", "no_slack":
             publishState = .done(Published(slug: result.slug, link: result.link, code: result.code,
-                                           onSlackPage: result.result == "ok"))
+                                           onSlackPage: result.result == "ok", invitation: result.invitation))
             slackToken = ""
             // Go deleted the draft: nothing writes it back (leave, Done). One it
             // could not delete (or a newer one it kept) stays for Discard.

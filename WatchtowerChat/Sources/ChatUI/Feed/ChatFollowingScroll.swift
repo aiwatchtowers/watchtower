@@ -40,7 +40,7 @@ struct ChatFollowingScroll: View {
                 ScrollView {
                     ChatFeedColumn(context: context) {
                         if follow.loadsEarlierAtTop, context.hasEarlier {
-                            loadingEarlierRow
+                            loadingEarlierRow.chatFeedItemFrame()
                         }
                         ChatFeedRows(rows: rows, messages: messages, context: rowsContext)
                         // The bottom margin: scrolling to it lands at the content's true bottom.

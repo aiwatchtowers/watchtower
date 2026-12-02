@@ -1,14 +1,83 @@
 import AppKit
 import ChatUI
+import ChatWire
 import Foundation
+import GRDB
 import WatchtowerCore
 
 extension AppState {
     /// Opens the Connections tab: `service`'s detail, or the overview for nil.
-    /// A caller outside the main window (Settings) brings that window forward itself.
-    func openConnections(_ service: ConnectionService? = nil) {
+    /// `page` selects that page (and closes a Jira drill-in); without one the
+    /// service keeps the page it had. A caller outside the main window
+    /// (Settings) brings that window forward itself.
+    func openConnections(_ service: ConnectionService? = nil, page: ConnectionPage? = nil) {
         selectedConnection = service
+        if let service, let page { selectConnectionPage(page, of: service) }
         selectedDestination = .connections
+    }
+
+    /// Connections → Jira on Boards: Choose Jira boards, Home's Jira card, a
+    /// day plan's Jira item, an agent action's board link.
+    func openJiraBoards() {
+        openConnections(.jira, page: .boards)
+    }
+
+    /// An agent action card's "Open" (the action strip): the row the action
+    /// created, or the screen it touched (a board link opens Jira's Boards).
+    func openAgentActionDestination(_ destination: AgentActionDestination, openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+        switch destination {
+        case .idea(let id): navigateToIdea(id)
+        case .target(let id): navigateToTarget(id)
+        case .track(let id): navigateToTrack(id)
+        case .boards: openJiraBoards()
+        case .url(let url): openURL(url)
+        }
+    }
+
+    /// When the Jira detail re-runs `validateJiraDrillIn`: a site added or
+    /// removed, or one whose status changes — a purge keeps the id, turns
+    /// the status to "purged" and deletes its boards.
+    var jiraDrillInCheckKey: [String] {
+        jiraAccountsViewModel?.accounts.map { "\($0.id):\($0.status)" } ?? []
+    }
+
+    /// A board profile restored on Jira's detail (the tab shown again) or
+    /// kept while the sites change: closed when its site is gone or its row
+    /// is no longer in the database. A failed read keeps it (unknown is not
+    /// gone); the profile reads its own row.
+    func validateJiraDrillIn() async {
+        guard case .board(let board) = jiraDrillIn else { return }
+        var present = jiraAccountsViewModel?.accounts.contains { Int64($0.id) == board.accountID && !$0.isGone } ?? false
+        if present, let pool = databaseManager?.dbPool {
+            let query = JiraBoard.filter(Column("account_id") == board.accountID && Column("id") == board.id)
+            present = (try? await pool.read { db in try query.fetchCount(db) > 0 }) ?? true
+        }
+        if !present, jiraDrillIn == .board(board) { jiraDrillIn = nil }
+    }
+
+    /// A purge, reconnect or connect route: the service's accounts page
+    /// (Jira's Accounts, Slack's Workspaces), or its only page.
+    func openConnectionAccounts(_ service: ConnectionService?) {
+        openConnections(service, page: service.flatMap(ConnectionPage.accountsPage(for:)))
+    }
+
+    /// Whether Jira has a site, so its Boards, People and Sync pages exist.
+    var hasJiraSite: Bool { jiraAccountsViewModel?.accounts.isEmpty == false }
+
+    /// The service's pages; the picker shows with more than one.
+    func availablePages(_ service: ConnectionService) -> [ConnectionPage] {
+        ConnectionPage.pages(for: service, hasJiraSite: hasJiraSite)
+    }
+
+    /// The page the service's detail shows; nil for a one-page service.
+    func connectionPage(_ service: ConnectionService) -> ConnectionPage? {
+        ConnectionPage.resolved(connectionPages[service], in: availablePages(service))
+    }
+
+    /// Picks a page (the picker, a deep link); a Jira drill-in closes with it.
+    func selectConnectionPage(_ page: ConnectionPage, of service: ConnectionService) {
+        connectionPages[service] = page
+        if service == .jira { jiraDrillIn = nil }
     }
 
     /// **Set up for my company** (company screens spec §2.1): the wizard's
@@ -17,6 +86,14 @@ extension AppState {
     func openCompanySetup(_ entry: CompanySetupWizardModel.Entry? = nil) {
         if let entry { companySetup.request(entry) }
         openConnections(.companySetup)
+    }
+
+    /// **Invite colleagues** on a company card (#2184): the company's Invite
+    /// page in the Connections detail area, read again on every open.
+    func openCompanyInvite(slug: String) {
+        companyInvite.prepare(slug: slug)
+        openConnections(.companyInvite)
+        Task { await companyInvite.load(slug: slug) }
     }
 
     /// A Slack setup-record row (A19): **Add the link to the app** opens the
@@ -78,7 +155,7 @@ extension AppState {
         case .jira: jiraAccountsViewModel?.refresh()
         case .linear: linearAccountsViewModel?.refresh()
         case .quickConnections: externalConnectionsViewModel?.refresh()
-        case .companySetup: break
+        case .companySetup, .companyInvite: break
         }
     }
 
@@ -114,7 +191,7 @@ extension AppState {
         case .cancelled: return .cancelled
         case let .failed(reason): return .failed(reason.isEmpty ? "Slack did not start the sign-in." : reason)
         case .handedOff:
-            openConnections(.slack)
+            openConnections(.slack, page: .workspaces)
             bringMainWindowForward()
             return .handedOff
         }
@@ -157,7 +234,7 @@ extension AppState {
         case .jira: jiraAccountsViewModel?.readError
         case .linear: linearAccountsViewModel?.readError
         case .quickConnections: externalConnectionsViewModel?.readError
-        case .companySetup: nil
+        case .companySetup, .companyInvite: nil
         }
     }
 
@@ -171,7 +248,7 @@ extension AppState {
         case .jira: jiraAccountsViewModel?.accounts.map(ConnectionAccountState.init)
         case .linear: linearAccountsViewModel?.accounts.map(ConnectionAccountState.init)
         case .quickConnections: externalConnectionsViewModel?.connections.map(ConnectionAccountState.init)
-        case .companySetup: []
+        case .companySetup, .companyInvite: []
         }
     }
 }

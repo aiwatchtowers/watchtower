@@ -34,6 +34,10 @@ func fakeRegistration(dir, server string) string { return dir + "\x00" + server 
 func (f *fakeWorkbenchClaude) run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// Like the real CLI, a linked worktree's local scope is its main checkout's.
+	if main, linked := devpack.MainCheckout(dir); linked {
+		dir = main
+	}
 	if len(args) >= 2 && args[0] == "--setting-sources" && args[1] == "project,local" {
 		args = args[2:] // devpack's `mcp get` isolation; its own tests pin it
 	}
