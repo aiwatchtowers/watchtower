@@ -486,8 +486,11 @@ func (p *Processor) gate(b mailbox, a wire.ActionRequest, reg registration, regi
 	if age > maxAge {
 		return expiredOutcome(), false
 	}
-	if slices.Contains(RefusedKinds, a.Kind) || !registered {
-		return failed(reasonUnsupported, ""), false
+	if slices.Contains(RefusedKinds, a.Kind) {
+		return failed(reasonUnsupported, refusedKindMessage), false
+	}
+	if !registered {
+		return failed(reasonUnsupported, unsupportedMessage), false
 	}
 	return Outcome{}, true
 }

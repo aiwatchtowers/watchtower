@@ -129,7 +129,12 @@ final class HubTransportTests: XCTestCase {
         // #2570: an echo without a message reads as its reason, never as the outbox's "(no message)" placeholder.
         XCTAssertEqual(
             InboxActSettlement.of(row(.expired, message: ActionOutbox.noMessageFallback, delivery: nil), hubName: "Acme Mac"),
-            .refused(code: .unsupported, sentence: BoardWriteText.expired)
+            .refused(code: .unsupported, sentence: "Your tower did not get this in time — send it again")
+        )
+        XCTAssertEqual(
+            InboxActSettlement.of(row(.notSupported, message: ActionOutbox.noMessageFallback, delivery: nil), hubName: "Acme Mac"),
+            .refused(code: .unsupported, sentence: InboxPhoneText.refusedFallback),
+            "a bare not_supported is a tower refusal that named nothing"
         )
         XCTAssertEqual(
             InboxActSettlement.of(row(.notFound, message: ActionOutbox.noMessageFallback, delivery: nil), hubName: "Acme Mac"),

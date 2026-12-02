@@ -334,7 +334,7 @@ struct SessionInputModel: Equatable {
         let state: LineRow.State
         switch (row.state, row.echoStatus) {
         case (.failed, _):
-            state = .failed(BoardWriteText.failure(row, fallback: lineFailed))
+            state = .failed(row.failureText(fallback: lineFailed))
         case (.pending, .held?):
             state = .held(heldText(row.reason))
         case (.pending, .received?):

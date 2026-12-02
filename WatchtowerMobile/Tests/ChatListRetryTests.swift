@@ -86,7 +86,7 @@ final class ChatListRetryTests: XCTestCase {
             )
         }
         let failures = ChatsSnapshot.failures(in: [failed("a", .expired), failed("b", .notFound)])
-        XCTAssertEqual(failures["a"], ChatActionFailure(reason: .expired, message: BoardWriteText.expired))
+        XCTAssertEqual(failures["a"], ChatActionFailure(reason: .expired, message: "Your tower did not get this in time — send it again"))
         XCTAssertEqual(failures["b"], ChatActionFailure(reason: .notFound, message: ""))
         XCTAssertEqual(RelayChatClient.refusal(.notFound, ""), .refused(code: "not_found", message: ChatSendCoordinator.couldNotSend))
     }

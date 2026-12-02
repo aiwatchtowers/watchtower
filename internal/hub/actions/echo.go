@@ -58,24 +58,33 @@ const (
 // The sentences of a failed or expired echo whose writer gave none (#2570):
 // the phone shows an echo's message as it is.
 const (
-	expiredMessage     = "Your tower did not get this in time — send it again"
-	unsupportedMessage = "Your tower's Watchtower can't do this yet — update it"
-	writeFailedMessage = "Your tower could not save this"
-	refusedMessage     = "Your tower could not do this"
+	expiredMessage        = "Your tower did not get this in time — send it again"
+	unsupportedMessage    = "Your tower's Watchtower can't do this yet — update it"
+	notSupportedMessage   = "Your tower can't do this from the phone"
+	refusedKindMessage    = "Your tower doesn't take this from the phone"
+	writeFailedMessage    = "Your tower could not save this"
+	outcomeUnknownMessage = "Your tower may have done this — check it there"
+	// RefusedMessage is a refusal that names nothing more specific.
+	RefusedMessage = "Your tower refused this"
 )
 
 // FallbackMessage is the sentence for a failed or expired echo of reason
-// that came without one.
+// that came without one. outcome_unknown never says the action did not
+// happen.
 func FallbackMessage(reason string) string {
 	switch reason {
 	case reasonExpired:
 		return expiredMessage
-	case reasonUnsupported, ReasonNotSupported:
+	case reasonUnsupported:
 		return unsupportedMessage
+	case ReasonNotSupported:
+		return notSupportedMessage
 	case reasonWriteFailed:
 		return writeFailedMessage
+	case reasonOutcomeUnknown:
+		return outcomeUnknownMessage
 	}
-	return refusedMessage
+	return RefusedMessage
 }
 
 // expiredOutcome is an action answered expired: past its window, or skipped

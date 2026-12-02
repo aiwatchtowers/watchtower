@@ -44,7 +44,7 @@ const cannotTypeSavedMessage = "Your answer was saved. " + CannotTypeMessage
 
 // askNotOpenMessage is the ask_not_open echo's sentence; the phone's Ask
 // screen names the ask's state from the reason itself.
-const askNotOpenMessage = "This ask is no longer open on the tower"
+const askNotOpenMessage = "This ask is no longer open on your tower"
 
 // askAnswer is `ask_answer` (params {workbench_id, answer}, entity the ask
 // id): the answer re-validated by Go's own reader, stored in one guarded write

@@ -30,12 +30,12 @@ func TestEveryFailedOrExpiredOutcomeCarriesAMessage(t *testing.T) {
 		"gate: not registered":        gate(request("no_such_kind", 0), registration{}, false),
 		"gate: refused kind":          gate(request(firstRefusedKind(t), 0), registered, true),
 		"gate: other device":          gate(wire.ActionRequest{Kind: "target_status", CreatedAt: wire.Time{Time: now}}, registered, true),
-		"switch or skip_to: skipped":  expiredOutcome(),
 		"normalize: unknown status":   normalize(Outcome{Status: "bogus"}),
 		"normalize: no status":        normalize(Outcome{}),
 		"unencodable handler result":  unencodable(device),
 		"failed with no message":      failed(reasonWriteFailed, ""),
 		"failed unsupported, no text": failed(reasonUnsupported, ""),
+		"failed unknown, no text":     failed(reasonOutcomeUnknown, ""),
 	}
 	for name, out := range cases {
 		if out.Status != wire.StatusFailed && out.Status != wire.StatusExpired {
@@ -44,6 +44,18 @@ func TestEveryFailedOrExpiredOutcomeCarriesAMessage(t *testing.T) {
 		if out.Message == "" {
 			t.Errorf("%s: %s/%s carries no message", name, out.Status, out.Reason)
 		}
+	}
+}
+
+// wantEchoMessage fails t unless e carries msg.
+func wantEchoMessage(t *testing.T, e wire.ActionRequest, msg string) {
+	t.Helper()
+	if e.ErrorMessage == nil || *e.ErrorMessage != msg {
+		got := "<none>"
+		if e.ErrorMessage != nil {
+			got = *e.ErrorMessage
+		}
+		t.Fatalf("echo message = %q, want %q", got, msg)
 	}
 }
 

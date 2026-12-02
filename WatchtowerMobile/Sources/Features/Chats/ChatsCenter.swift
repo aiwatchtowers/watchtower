@@ -112,7 +112,7 @@ struct ChatsSnapshot: Equatable {
         var failures: [String: ChatActionFailure] = [:]
         for row in pending where row.state == .failed && ChatsCenter.chatKinds.contains(row.action.kind) {
             // No sentence of the hub's: the reason's, else empty for the chat's own line.
-            failures[row.id] = ChatActionFailure(reason: row.reason, message: row.hubMessage ?? BoardWriteText.reasonText(row.reason) ?? "")
+            failures[row.id] = ChatActionFailure(reason: row.reason, message: row.hubMessage ?? row.reason?.failureText ?? "")
         }
         return failures
     }

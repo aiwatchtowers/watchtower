@@ -57,7 +57,7 @@ final class SessionInputSenderTests: XCTestCase {
     /// #2570: an echo without a message reads as its reason, never as the outbox's "(no message)" placeholder.
     func testFailedRowWithoutAMessageShowsItsReason() async throws {
         let expired = try await failedRow(reasonOnTheWire: "expired", status: "expired", message: nil)
-        XCTAssertEqual(expired, .failed(BoardWriteText.expired))
+        XCTAssertEqual(expired, .failed("Your tower did not get this in time — send it again"))
 
         let other = try await failedRow(reasonOnTheWire: "not_found", message: nil)
         XCTAssertEqual(other, .failed(SessionInputModel.lineFailed))
