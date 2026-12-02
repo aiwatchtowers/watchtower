@@ -104,7 +104,7 @@ requires: source:jira
 <!-- learn
 id: jira-features
 title: Pick Jira signals for your role
-text: In **Connections → Jira → Sync**, under **Jira Features**, pick a role to choose which Jira signals the briefing and people cards show.
+text: In **Connections → Jira → Sync**, pick a role under **Jira Features** to choose the signals briefings show.
 area: tasks
 level: power
 kind: tip
