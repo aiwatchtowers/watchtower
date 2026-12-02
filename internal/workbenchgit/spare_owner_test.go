@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,10 @@ func TestSpareBuildRegistersUnderTheLockAndPopulatesOutsideIt(t *testing.T) {
 	lockedAt := map[string]bool{}
 	rec.before = func(args []string) {
 		key := strings.Join(args[:min(2, len(args))], " ")
-		if key != "worktree add" && args[0] != "read-tree" {
+		if slices.Contains(args, "read-tree") {
+			key = "read-tree"
+		}
+		if key != "worktree add" && key != "read-tree" {
 			return
 		}
 		unlock, free, err := tryLockWorktrees(common)
@@ -73,6 +77,25 @@ func TestSpareBuildRegistersUnderTheLockAndPopulatesOutsideIt(t *testing.T) {
 	assert.Equal(t, SpareReady, state)
 }
 
+// killPopulate makes the build's read-tree stop half-way, as a killed prep
+// does: one file written with its commit's bytes, no index, a stale
+// index.lock. extra runs in the spare before the kill.
+func killPopulate(t *testing.T, dir string, extra func(spare string)) *recorder {
+	t.Helper()
+	rec := &recorder{fail: "--git-dir="} // the pinned read-tree is the build's only such call
+	rec.before = func(args []string) {
+		if slices.Contains(args, "read-tree") {
+			spare := sparePath(t, dir)
+			writeFile(t, spare, "README.md", "hello\n")
+			require.NoError(t, os.WriteFile(filepath.Join(spareAdmin(t, dir), "index.lock"), nil, 0o644))
+			if extra != nil {
+				extra(spare)
+			}
+		}
+	}
+	return rec
+}
+
 // A prep killed half-way through writing the spare's files leaves a tree
 // that reads as dirty (some files, no index, a stale index.lock): only the
 // build wrote there, so the next repair removes it and the build runs again.
@@ -81,13 +104,7 @@ func TestSpareKilledMidPopulateIsRemovedAndBuiltAgain(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
 	commit(t, dir, "b.txt", "b\n", "b")
-	rec := &recorder{fail: "read-tree"}
-	rec.before = func(args []string) {
-		if args[0] == "read-tree" { // half the files, then the kill
-			writeFile(t, sparePath(t, dir), "README.md", "hel")
-			require.NoError(t, os.WriteFile(filepath.Join(spareAdmin(t, dir), "index.lock"), nil, 0o644))
-		}
-	}
+	rec := killPopulate(t, dir, nil)
 	_, err := BuildSpare(ctx, options(dir, rec), spareWB, nil)
 	require.Error(t, err)
 	assert.Equal(t, "7 building", markerOf(t, dir))
@@ -110,6 +127,162 @@ func TestSpareKilledMidPopulateIsRemovedAndBuiltAgain(t *testing.T) {
 	built, err := BuildSpare(ctx, options(dir, rec), spareWB, nil)
 	require.NoError(t, err, "%+v", built)
 	assert.Equal(t, "b\n", readFile(t, built.Path, "b.txt"))
+}
+
+// The forced removal of an unbuilt spare never takes what the build did
+// not write: an untracked file of the owner's, a file whose bytes are not
+// its commit's, or one with another mode keeps the spare (ErrSpareDirty).
+func TestSpareUnbuiltWithForeignFilesIsKept(t *testing.T) {
+	ctx := context.Background()
+	for name, extra := range map[string]func(spare string){
+		"untracked file":   func(spare string) { writeFile(t, spare, "notes.txt", "mine\n") },
+		"edited file":      func(spare string) { writeFile(t, spare, "b.txt", "mine\n") },
+		"file made a link": func(spare string) { require.NoError(t, os.Symlink("README.md", filepath.Join(spare, "b.txt"))) },
+		"executable bit": func(spare string) {
+			writeFile(t, spare, "b.txt", "b\n")
+			require.NoError(t, os.Chmod(filepath.Join(spare, "b.txt"), 0o755))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			commit(t, dir, "b.txt", "b\n", "b")
+			rec := killPopulate(t, dir, extra)
+			_, err := BuildSpare(ctx, options(dir, rec), spareWB, nil)
+			require.Error(t, err)
+			rec.fail, rec.before = "", nil
+			require.ErrorIs(t, RepairSpare(ctx, options(dir, rec), spareWB, nil), ErrSpareDirty)
+			assert.DirExists(t, sparePath(t, dir))
+			assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+			(&spareFixture{dir: dir, rec: rec}).noForce(t)
+		})
+	}
+	t.Run("same bytes as its commit pass", func(t *testing.T) {
+		dir := newRepo(t)
+		commit(t, dir, "b.txt", "b\n", "b")
+		rec := killPopulate(t, dir, func(spare string) { writeFile(t, spare, "b.txt", "b\n") })
+		_, err := BuildSpare(ctx, options(dir, rec), spareWB, nil)
+		require.Error(t, err)
+		rec.fail, rec.before = "", nil
+		require.NoError(t, RepairSpare(ctx, options(dir, rec), spareWB, nil))
+		assert.NoDirExists(t, sparePath(t, dir))
+	})
+}
+
+// The populate names the spare's own admin dir and directory to git: with
+// its .git file gone just before, read-tree still writes only the spare and
+// never the home checkout; the built marker goes into that admin dir.
+func TestSparePopulateIsPinnedToItsOwnCheckout(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	commit(t, dir, "b.txt", "b\n", "b")
+	writeFile(t, dir, "b.txt", "owner's edit\n")
+	homeIndex, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+	require.NoError(t, err)
+	rec := &recorder{}
+	b, res, err := RegisterSpare(ctx, options(dir, rec), spareWB, nil)
+	require.NoError(t, err, "%+v", res)
+	admin := spareAdmin(t, dir)
+	rec.before = func(args []string) {
+		if slices.Contains(args, "read-tree") {
+			require.NoError(t, os.Remove(filepath.Join(res.Path, ".git")))
+		}
+	}
+	built, err := b.Populate(ctx)
+	require.NoError(t, err, "%+v", built)
+	var pinned []string
+	for _, c := range rec.argv() {
+		if slices.Contains(c, "read-tree") {
+			pinned = c
+		}
+	}
+	require.NotEmpty(t, pinned)
+	assert.Equal(t, "--git-dir="+admin, pinned[0])
+	assert.Equal(t, "--work-tree="+res.Path, pinned[1])
+	assert.Equal(t, "b\n", readFile(t, res.Path, "b.txt"))
+	assert.Equal(t, "owner's edit\n", readFile(t, dir, "b.txt"), "the home checkout is untouched")
+	nowIndex, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+	require.NoError(t, err)
+	assert.Equal(t, homeIndex, nowIndex, "the home index is untouched")
+	assert.Equal(t, "7", strings.TrimSpace(readFile(t, admin, spareMarkerName)))
+}
+
+// A populate whose registration is no longer this build's (marker gone or
+// changed) writes nothing.
+func TestSparePopulateRefusesARegistrationThatIsNotItsOwn(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	rec := &recorder{}
+	b, res, err := RegisterSpare(ctx, options(dir, rec), spareWB, nil)
+	require.NoError(t, err, "%+v", res)
+	require.NoError(t, os.Remove(filepath.Join(spareAdmin(t, dir), spareMarkerName)))
+	_, err = b.Populate(ctx)
+	require.Error(t, err)
+	assert.False(t, slices.ContainsFunc(rec.argv(), func(c []string) bool { return slices.Contains(c, "read-tree") }))
+	assert.NoFileExists(t, filepath.Join(res.Path, "README.md"))
+}
+
+// Only the exact marker forms are valid; anything else is no marker.
+func TestSpareMarkerParsesOnlyExactForms(t *testing.T) {
+	admin := t.TempDir()
+	for content, want := range map[string]spareMarker{
+		"7\n":              {found: true, id: 7},
+		"7 building\n":     {found: true, id: 7, building: true},
+		"7 claim wt/s-2\n": {found: true, id: 7, claim: "wt/s-2"},
+		"7":                {},
+		"7 ready\n":        {},
+		"7 building x\n":   {},
+		"7  building\n":    {},
+		" 7\n":             {},
+		"07\n":             {},
+		"-7\n":             {},
+		"7 claim main\n":   {},
+		"7 claim wt/\n":    {},
+		"7 claim wt/s x\n": {},
+		"7\n\n":            {},
+		"7\r\n":            {},
+		"":                 {},
+		"seven\n":          {},
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(admin, spareMarkerName), []byte(content), 0o600))
+		assert.Equal(t, want, readSpareMarker(admin), "%q", content)
+	}
+}
+
+// A retirement with OwnedBranchOnly leaves a wt/spare-<id> branch that no
+// spare of the workbench's is on and that carries no build record — the
+// owner's own branch of that name — and notes it; a build's leftover goes.
+func TestSpareRetireKeepsABranchThatIsNotTheBuilds(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	gitIn(t, dir, "branch", "wt/spare-7")
+	got := RetireSpare(ctx, options(dir, &recorder{}), spareWB, nil, SpareRetireOptions{OwnedBranchOnly: true})
+	assert.True(t, hasBranch(t, dir, "wt/spare-7"))
+	require.Len(t, got.Notes, 1)
+	assert.Contains(t, got.Notes[0], "not made by the workbench's spare")
+
+	dir = newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	gitIn(t, dir, "worktree", "remove", sparePath(t, dir))
+	got = RetireSpare(ctx, f.options(), spareWB, nil, SpareRetireOptions{OwnedBranchOnly: true})
+	assert.Empty(t, got.Notes)
+	assert.False(t, hasBranch(t, dir, "wt/spare-7"), "the build's own leftover branch goes")
+}
+
+// A retirement while a prep holds the builder lock leaves a spare still
+// being built to that prep.
+func TestSpareRetireLeavesABuildInProgress(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	_, _, err := RegisterSpare(ctx, options(dir, &recorder{}), spareWB, nil)
+	require.NoError(t, err)
+	got := RetireSpare(ctx, options(dir, &recorder{}), spareWB, nil, SpareRetireOptions{BuildRunning: true})
+	assert.DirExists(t, sparePath(t, dir))
+	assert.Equal(t, sparePath(t, dir), got.Kept)
+	require.Len(t, got.Notes, 1)
+	assert.Contains(t, got.Notes[0], "a prep is building the spare")
+	got = RetireSpare(ctx, options(dir, &recorder{}), spareWB, nil, SpareRetireOptions{})
+	assert.Empty(t, got.Notes)
+	assert.NoDirExists(t, sparePath(t, dir))
 }
 
 // The unfinished build's removal still never loses a commit (R7).

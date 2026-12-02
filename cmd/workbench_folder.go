@@ -121,6 +121,9 @@ type folderResultJSON struct {
 	Folder     *folderJSON      `json:"folder,omitempty"`
 	OtherBench *folderBenchJSON `json:"other_bench,omitempty"`
 	Install    *folderStepJSON  `json:"install,omitempty"`
+	// Notes are plain sentences for the owner about what a remove of the
+	// home folder left of its spare worktree (kept, and why).
+	Notes []string `json:"notes,omitempty"`
 }
 
 // folderListJSON is `workbench folder list --json`; folders is never null.
@@ -328,8 +331,9 @@ func runWorkbenchFolderRemove(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return folderRefused(cmd, database, err)
 	}
+	var spareNotes []string
 	if wasHome {
-		retireOldHomeSpare(ctx, cmd.ErrOrStderr(), database, folderBench(p, f), lockNote)
+		spareNotes = retireOldHomeSpare(ctx, cmd.ErrOrStderr(), cfg.DBPath(), database, folderBench(p, f), lockNote)
 	}
 	releasePlacement()
 	// After the commit (spec §6.3): Watchtower's install out of the folder
@@ -349,18 +353,19 @@ func runWorkbenchFolderRemove(cmd *cobra.Command, _ []string) error {
 	if _, err := kb.DropWorkbenchFolderDocs(ctx, database, p.ID, f.ID); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: dropping %s's documents from search failed: %v (the next index pass drops them)\n", f.Name, err)
 	}
-	return folderDone(cmd, database, f, step, fmt.Sprintf("Removed %s from workbench %d.", f.Name, p.ID))
+	return folderDone(cmd, database, f, step, fmt.Sprintf("Removed %s from workbench %d.", f.Name, p.ID), spareNotes...)
 }
 
 // retireOldHomeSpare removes the spare worktree of oldHome, the folder that
 // was the workbench's home, with the workbench delete's rules
 // (removeWorkbenchSpare: only the workbench's own spare; one with work in it,
 // or held by a session row, stays and is named). Every note is a warning on
-// stderr; the folder remove goes on whatever it says. The caller holds the
-// placement lock.
-func retireOldHomeSpare(ctx context.Context, stderr io.Writer, database *db.DB, oldHome *db.Workbench, lockNote string) {
+// stderr and is returned for the command's JSON; the folder remove goes on
+// whatever it says. A wt/spare-<id> branch the build did not make stays
+// (SpareRetireOptions.OwnedBranchOnly). The caller holds the placement lock.
+func retireOldHomeSpare(ctx context.Context, stderr io.Writer, dbPath string, database *db.DB, oldHome *db.Workbench, lockNote string) []string {
 	held, heldErr := database.HeldWorktreeBranches(ctx)
-	spare := removeWorkbenchSpare(ctx, oldHome, held, heldErr)
+	spare := removeWorkbenchSpare(ctx, dbPath, oldHome, held, heldErr, true)
 	notes := spare.Notes
 	if lockNote != "" {
 		notes = append([]string{lockNote}, notes...)
@@ -368,6 +373,7 @@ func retireOldHomeSpare(ctx context.Context, stderr io.Writer, database *db.DB, 
 	for _, n := range notes {
 		fmt.Fprintf(stderr, "warning: %s\n", n)
 	}
+	return notes
 }
 
 func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
@@ -467,14 +473,14 @@ func toFolderJSON(p *db.Workbench, f db.WorkbenchFolder) folderJSON {
 
 // folderDone prints a write's result. The workbench is re-read: a remove or
 // locate may have moved its home folder.
-func folderDone(cmd *cobra.Command, database *db.DB, f db.WorkbenchFolder, step *folderStepJSON, text string) error {
+func folderDone(cmd *cobra.Command, database *db.DB, f db.WorkbenchFolder, step *folderStepJSON, text string, notes ...string) error {
 	p, err := database.GetWorkbench(f.WorkbenchID)
 	if err != nil {
 		return err
 	}
 	if folderFlagJSON {
 		fj := toFolderJSON(p, f)
-		return writeJSON(cmd.OutOrStdout(), folderResultJSON{OK: true, Folder: &fj, Install: step})
+		return writeJSON(cmd.OutOrStdout(), folderResultJSON{OK: true, Folder: &fj, Install: step, Notes: notes})
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), text)
 	return nil

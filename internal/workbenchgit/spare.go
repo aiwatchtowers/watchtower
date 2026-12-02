@@ -342,6 +342,11 @@ func RegisterSpare(ctx context.Context, o Options, workbenchID int64, held []str
 	if err == nil {
 		err = writeSpareMarker(admin, workbenchID, spareMarkerBuilding)
 	}
+	if err == nil {
+		// The branch's own record: a retirement that finds the branch with
+		// no spare on it knows it is the build's (SpareRetireOptions).
+		_, err = r.git(ctx, "config", spareBranchRecord(workbenchID), strconv.FormatInt(workbenchID, 10))
+	}
 	if err != nil {
 		// The tree was made a moment ago under this lock and holds no file:
 		// --force only because git reads its missing files as deletions.
@@ -365,21 +370,28 @@ func RegisterSpare(ctx context.Context, o Options, workbenchID int64, held []str
 func (b *SpareBuild) Populate(ctx context.Context) (WorktreeResult, error) {
 	ctx = withSpareWork(ctx)
 	res := b.res
-	// Without its own .git, git in the spare would answer from the home
-	// checkout and write the owner's files.
-	if !b.r.ownCheckout(ctx, b.p, res.Path) {
-		return res, fmt.Errorf("building the spare: %s is no longer a checkout of its own", res.Path)
+	// The registration's own admin dir (found by its gitdir record pointing
+	// back at the spare) and still marked "building" by this workbench: git
+	// is pinned to it and to the spare's directory, so a .git file gone or
+	// swapped never lets read-tree find the home repository and write the
+	// owner's files.
+	admin, err := adminDirOf(b.p, res.Path)
+	if err != nil {
+		return res, fmt.Errorf("building the spare: %w", err)
 	}
-	if _, err := b.r.in(res.Path).git(ctx, "read-tree", "-m", "-u", "HEAD"); err != nil {
+	if m := readSpareMarker(admin); !m.found || m.id != b.workbenchID || !m.building {
+		return res, fmt.Errorf("building the spare: %s is no longer this build's", res.Path)
+	}
+	if info, err := os.Lstat(res.Path); err != nil || !info.IsDir() {
+		return res, fmt.Errorf("building the spare: %s is not a folder", res.Path)
+	}
+	if _, err := b.r.in(res.Path).git(ctx, "--git-dir="+admin, "--work-tree="+res.Path, "read-tree", "-m", "-u", "HEAD"); err != nil {
 		res.Error = gitError(err)
 		return res, fmt.Errorf("building the spare: writing its files: %s", res.Error)
 	}
 	b.r.finishWorktree(ctx, b.p, &res, b.prefix, false)
-	admin, err := adminDirOf(b.p, res.Path)
-	if err == nil {
-		err = writeSpareMarker(admin, b.workbenchID)
-	}
-	if err != nil {
+	// Into the same admin dir the files were written for.
+	if err := writeSpareMarker(admin, b.workbenchID); err != nil {
 		return res, fmt.Errorf("building the spare: marking it built: %w", err)
 	}
 	if res.cwdRefused {
@@ -400,11 +412,48 @@ func (b *SpareBuild) Populate(ctx context.Context) (WorktreeResult, error) {
 // workbench install's own files and unchanged .worktreeinclude copies pass)
 // is left, unlocked, with ErrSpareDirty; one locked for another reason, or
 // whose .git file is gone, is left with an error. A spare whose marker
-// still says "building" (a prep killed mid-build) is the build's own
-// half-made output and goes even when it reads as dirty — unless its HEAD
-// is found nowhere else (R7). Then wt/spare-<id> and the wt/ branch the
+// still says "building" (a prep killed mid-build) goes even when it reads
+// as dirty, but only over the build's own half-made output (unbuiltWork:
+// files not written yet, or with exactly their commit's bytes) and never
+// with a HEAD found nowhere else (R7). Then wt/spare-<id> and the wt/ branch the
 // spare was on are deleted when deleteIfReachable allows.
 func RepairSpare(ctx context.Context, o Options, workbenchID int64, held []string) error {
+	return repairSpare(ctx, o, workbenchID, held, SpareRetireOptions{})
+}
+
+// SpareRetireOptions narrows what RetireSpare may remove.
+type SpareRetireOptions struct {
+	// OwnedBranchOnly: wt/spare-<id> is deleted only when this call saw the
+	// workbench's own spare on it, or the branch carries the record the
+	// build writes (branch.wt/spare-<id>.watchtowerSpare = <id>); any other
+	// branch of that name stays and is noted (ErrSpareBranchNotOurs).
+	OwnedBranchOnly bool
+	// BuildRunning: a prep holds the workbench's builder lock, so a spare
+	// still marked "building" is that prep's work in progress: it stays
+	// (ErrSpareBuilding), for the prep's own re-checks of the workbench.
+	BuildRunning bool
+}
+
+// ErrSpareBranchNotOurs means a wt/spare-<id> branch with no spare of the
+// workbench's on it and no build record was left in place.
+var ErrSpareBranchNotOurs = errors.New("the branch was not made by the workbench's spare, left in place")
+
+// ErrSpareBuilding means a running prep is building the spare; it is left
+// to that prep.
+var ErrSpareBuilding = errors.New("a prep is building the spare, left to it")
+
+// spareBranchRecord is the config key the build sets on wt/spare-<id>.
+func spareBranchRecord(workbenchID int64) string {
+	return "branch." + spareBranch(workbenchID) + ".watchtowerSpare"
+}
+
+// branchRecorded: wt/spare-<id> carries the build's record for workbenchID.
+func (r *repo) branchRecorded(ctx context.Context, workbenchID int64) bool {
+	out, err := r.git(ctx, "config", "--get", spareBranchRecord(workbenchID))
+	return err == nil && strings.TrimSpace(string(out)) == strconv.FormatInt(workbenchID, 10)
+}
+
+func repairSpare(ctx context.Context, o Options, workbenchID int64, held []string, opt SpareRetireOptions) error {
 	ctx = withSpareWork(ctx)
 	r, p, err := openPaths(ctx, o)
 	if err != nil {
@@ -440,11 +489,20 @@ func RepairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 		}
 	}
 	if owned {
+		if m.building && opt.BuildRunning {
+			return fmt.Errorf("%w: %s", ErrSpareBuilding, e.path)
+		}
 		if err := r.removeSpare(ctx, p, e, m, workbenchID, prefix); err != nil {
 			return err
 		}
 	}
 	var errs []error
+	if opt.OwnedBranchOnly && !owned && !r.branchRecorded(ctx, workbenchID) {
+		if _, code, _ := r.run(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branches[0]); code == 0 {
+			errs = append(errs, fmt.Errorf("%w: %s", ErrSpareBranchNotOurs, branches[0]))
+		}
+		branches = branches[1:]
+	}
 	if foreign {
 		on := "detached"
 		if e.branch != "" {
@@ -492,7 +550,16 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, m spareMa
 		if err := r.spareHeadReachable(ctx, e.path, workbenchID); err != nil {
 			return err
 		}
-		_, err := r.git(ctx, "worktree", "remove", "--force", e.path)
+		// --force only over what read-tree itself would have written: a
+		// file missing, or one with exactly its commit's bytes and mode.
+		work, err := r.unbuiltWork(ctx, p, e.path, prefix, workbenchID)
+		if err != nil {
+			return err
+		}
+		if work != "" {
+			return fmt.Errorf("%w: %s holds %s, not the build's own output", ErrSpareDirty, e.path, work)
+		}
+		_, err = r.git(ctx, "worktree", "remove", "--force", e.path)
 		return err
 	}
 	dirty, err := r.spareDirty(ctx, e.path)
@@ -657,6 +724,12 @@ type SpareRemoval struct {
 // outcome is read back from disk and git: a tree is Kept only if its
 // directory is still there, and a branch that stayed is a note.
 func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []string) SpareRemoval {
+	return RetireSpare(ctx, o, workbenchID, held, SpareRetireOptions{})
+}
+
+// RetireSpare is DeleteSpare narrowed by opt (a folder remove retiring the
+// old home's spare, a delete while a prep runs).
+func RetireSpare(ctx context.Context, o Options, workbenchID int64, held []string, opt SpareRetireOptions) SpareRemoval {
 	var out SpareRemoval
 	// A plain folder has no spare, whether or not git is installed.
 	inside, werr := insideRepository(o.Folder)
@@ -667,7 +740,7 @@ func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	if !inside {
 		return out
 	}
-	err := RepairSpare(ctx, o, workbenchID, held)
+	err := repairSpare(ctx, o, workbenchID, held, opt)
 	switch {
 	case err == nil, errors.Is(err, errNotRepository):
 		return out

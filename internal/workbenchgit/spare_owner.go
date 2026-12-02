@@ -42,27 +42,33 @@ type spareMarker struct {
 	claim    string // the session branch a claim switched the spare to
 }
 
-// readSpareMarker reads admin's marker; a missing or unreadable one is
-// found false.
+// readSpareMarker reads admin's marker. Only the exact forms writeSpareMarker
+// writes are valid — "<id>", "<id> building", "<id> claim wt/<name>", each
+// with one line end — so anything else (another state, an extra field, a
+// hand edit) is found false: the tree is then nobody's spare.
 func readSpareMarker(admin string) spareMarker {
 	raw, err := os.ReadFile(filepath.Join(admin, spareMarkerName))
 	if err != nil {
 		return spareMarker{}
 	}
-	fields := strings.Fields(string(raw))
-	if len(fields) == 0 {
+	line, ok := strings.CutSuffix(string(raw), "\n")
+	if !ok || strings.ContainsAny(line, "\n\r\t") {
 		return spareMarker{}
 	}
+	fields := strings.Split(line, " ")
 	id, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[0] {
 		return spareMarker{}
 	}
 	m := spareMarker{found: true, id: id}
 	switch {
+	case len(fields) == 1:
 	case len(fields) == 2 && fields[1] == spareMarkerBuilding:
 		m.building = true
-	case len(fields) == 3 && fields[1] == spareMarkerClaim:
+	case len(fields) == 3 && fields[1] == spareMarkerClaim && strings.HasPrefix(fields[2], worktreeBranchRoot) && len(fields[2]) > len(worktreeBranchRoot):
 		m.claim = fields[2]
+	default:
+		return spareMarker{}
 	}
 	return m
 }

@@ -700,3 +700,24 @@ func TestFolderRemoveOfTheHomeRetiresItsSpare(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, site, wb.FolderPath)
 }
+
+// Removing the home folder keeps a wt/spare-<id> branch the build did not
+// make (the owner's own, at HEAD, no spare on it) and says so in the
+// command's JSON notes, which the Desktop shows.
+func TestFolderRemoveOfTheHomeKeepsAnUnmadeSpareBranch(t *testing.T) {
+	f := newFolderFixture(t)
+	home := gitBranchRepo(t)
+	pid, err := f.database.CreateWorkbench("real", home)
+	require.NoError(t, err)
+	f.pid, f.app = pid, home
+	require.True(t, f.add(t, plainDir(t, "site")).OK)
+	branch := "wt/" + workbenchgit.SpareName(pid)
+	gitOut(t, home, "branch", branch)
+	out, errOut, err := runFolder(t, "remove", "--workbench", f.id(), "--folder", home, "--json")
+	require.NoError(t, err, errOut)
+	res := decodeFolderResult(t, out)
+	require.True(t, res.OK, out)
+	assert.NotEmpty(t, strings.TrimSpace(gitOut(t, home, "branch", "--list", branch)), "the owner's branch stays")
+	require.Len(t, res.Notes, 1, out)
+	assert.Contains(t, res.Notes[0], branch)
+}

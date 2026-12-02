@@ -21,6 +21,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/workbenchgit"
@@ -1094,6 +1095,31 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 	})
 }
 
+// A workbench delete while the workbench's prep holds its builder lock
+// leaves a spare still being built to that prep (whose own re-check of the
+// workbench removes it), named in a note.
+func TestSpareDeleteLeavesABuildInProgressToItsPrep(t *testing.T) {
+	f := newCleanupFixture(t)
+	stubWorkbenchInstall(t)
+	_, _, err := workbenchgit.RegisterSpare(context.Background(), workbenchgit.Options{Folder: f.repo}, f.wb, nil)
+	require.NoError(t, err)
+	spare := filepath.Join(f.repo, ".claude", "worktrees", workbenchgit.SpareName(f.wb))
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	unlock, ok, err := fsutil.TryLockFile(spareLockPath(cfg.DBPath(), f.wb))
+	require.NoError(t, err)
+	require.True(t, ok)
+	defer unlock()
+	out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+	require.NoError(t, err, out)
+	var res deleted2
+	require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+	assert.DirExists(t, spare)
+	require.NotEmpty(t, res.CleanupNotes)
+	assert.Contains(t, strings.Join(res.CleanupNotes, "\n"), "a prep is building the spare")
+}
+
 type deleted2 struct {
 	KeptWorktrees []string `json:"kept_worktrees"`
 	CleanupNotes  []string `json:"cleanup_notes"`
@@ -1115,7 +1141,7 @@ func TestSPARE06_UnreadableHeldBranchesLeaveTheSpareNamed(t *testing.T) {
 	prev := lockSparePlacement
 	lockSparePlacement = func(context.Context, string) (func(), error) { return func() {}, nil }
 	t.Cleanup(func() { lockSparePlacement = prev })
-	got := removeWorkbenchSpare(context.Background(), p, nil, errors.New("db busy"))
+	got := removeWorkbenchSpare(context.Background(), filepath.Join(t.TempDir(), "watchtower.db"), p, nil, errors.New("db busy"), false)
 	assert.DirExists(t, spare)
 	assert.Equal(t, spare, got.Kept)
 	require.Len(t, got.Notes, 1)
@@ -1123,7 +1149,7 @@ func TestSPARE06_UnreadableHeldBranchesLeaveTheSpareNamed(t *testing.T) {
 
 	// With no spare on disk the note is still there and nothing is kept.
 	require.NoError(t, os.RemoveAll(spare))
-	got = removeWorkbenchSpare(context.Background(), p, nil, errors.New("db busy"))
+	got = removeWorkbenchSpare(context.Background(), filepath.Join(t.TempDir(), "watchtower.db"), p, nil, errors.New("db busy"), false)
 	assert.Empty(t, got.Kept)
 	require.Len(t, got.Notes, 1)
 }

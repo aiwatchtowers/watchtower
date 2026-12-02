@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,7 +114,18 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		argv := gitbin.OwnerArgs(args...)
 		if !ownerWrite(args) {
 			guard := gitbin.ReadArgsIn
-			if isSpareWork(ctx) && spareContentWrite(args) {
+			if gitDir, workTree, sub, ok := pinnedArgs(args); ok && isSpareWork(ctx) && spareContentWrite(sub) {
+				// A pinned spare write (Populate): the filter listing and git
+				// itself name the spare's own admin dir and work tree.
+				guard = func(ctx context.Context, bin, dir string, _ ...string) ([]string, error) {
+					argv, err := gitbin.BackgroundWriteArgsIn(ctx, bin, dir, gitDir, sub...)
+					if err != nil {
+						return nil, err
+					}
+					head := slices.Clone(argv[:len(argv)-len(sub)])
+					return append(append(head, "--work-tree="+workTree), sub...), nil
+				}
+			} else if isSpareWork(ctx) && spareContentWrite(args) {
 				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
 					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
 				}
@@ -164,6 +176,21 @@ func spareContentWrite(args []string) bool {
 		return args[1] == "add" || args[1] == "remove"
 	}
 	return false
+}
+
+// pinnedArgs splits a call that names its repository up front —
+// "--git-dir=<dir>", "--work-tree=<dir>", then the subcommand — into its
+// parts; ok only when both are there, in that order, with values.
+func pinnedArgs(args []string) (gitDir, workTree string, sub []string, ok bool) {
+	if len(args) < 3 {
+		return "", "", nil, false
+	}
+	gitDir, okDir := strings.CutPrefix(args[0], "--git-dir=")
+	workTree, okTree := strings.CutPrefix(args[1], "--work-tree=")
+	if !okDir || !okTree || gitDir == "" || workTree == "" {
+		return "", "", nil, false
+	}
+	return gitDir, workTree, args[2:], true
 }
 
 // ownerWrite: the call is part of a branch switch or create the owner

@@ -137,7 +137,7 @@ func TestSpareCommandRepairsAnInterruptedSpare(t *testing.T) {
 	f := newWorktreeFixture(t)
 	ctx := context.Background()
 	o := workbenchgit.Options{Folder: f.folder}
-	_, err := workbenchgit.BuildSpare(ctx, o, f.id, nil) // killed before MarkSpareReady
+	_, err := workbenchgit.BuildSpare(ctx, o, f.id, nil) // killed before the mark (SpareCleanHead + LockSpareAt)
 	require.NoError(t, err)
 	_, state := spareState(t, f.folder, f.id)
 	require.Equal(t, workbenchgit.SpareBroken, state)
@@ -247,7 +247,8 @@ func (r *spareGitCalls) lockedCalls() (all, heavy [][]string) {
 			sub = c.args[1]
 		}
 		switch {
-		case slices.Contains([]string{"status", "checkout", "read-tree", "ls-files", "diff", "clean"}, c.args[0]),
+		case slices.Contains([]string{"status", "checkout", "ls-files", "diff", "clean"}, c.args[0]),
+			slices.Contains(c.args, "read-tree"),
 			c.args[0] == "worktree" && slices.Contains([]string{"add", "remove", "prune", "move"}, sub):
 			heavy = append(heavy, c.args)
 		}
@@ -847,35 +848,58 @@ func TestSpareNoOpRoundErrorIsReported(t *testing.T) {
 	assert.Contains(t, stderr, "reading the spare request")
 }
 
-// A prep killed half-way through writing the spare's files (here: the
-// populate stops with some files written and git's index.lock left) leaves
-// a spare that reads as dirty; only the build wrote there, so the next prep
-// removes it and builds a ready one.
-func TestSparePopulateKilledHalfWayIsRemovedAndRebuilt(t *testing.T) {
-	f := newWorktreeFixture(t)
+// killSparePopulate makes the prep's read-tree stop half-way, as a kill
+// does: one tracked file written with its commit's bytes, git's index.lock
+// left; extra runs in the spare before the kill.
+func killSparePopulate(t *testing.T, f *worktreeFixture, extra func(spare string)) {
+	t.Helper()
 	spare := filepath.Join(f.folder, ".claude", "worktrees", "spare-"+f.idArg)
+	name := strings.SplitN(strings.TrimSpace(gitOut(t, f.folder, "ls-files")), "\n", 2)[0]
+	content := gitOut(t, f.folder, "show", "HEAD:"+name)
 	prev := spareGitRun
 	t.Cleanup(func() { spareGitRun = prev })
-	spareGitRun = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
-		if len(args) > 0 && args[0] == "read-tree" {
-			require.NoError(t, os.WriteFile(filepath.Join(spare, "half.txt"), []byte("ha"), 0o600))
+	spareGitRun = func(ctx context.Context, dir string, stdin []byte, bin string, args ...string) ([]byte, int, error) {
+		if slices.Contains(args, "read-tree") {
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(spare, name)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(spare, name), []byte(content), 0o644))
 			admin := strings.TrimSpace(gitOut(t, spare, "rev-parse", "--absolute-git-dir"))
 			require.NoError(t, os.WriteFile(filepath.Join(admin, "index.lock"), nil, 0o600))
+			if extra != nil {
+				extra(spare)
+			}
 			return nil, -1, context.Canceled // killed
 		}
-		return workbenchcheck.ExecRunner(ctx, dir, stdin, name, args...)
+		return workbenchcheck.ExecRunner(ctx, dir, stdin, bin, args...)
 	}
 	assert.NotEmpty(t, runSpare(t, f.idArg))
 	_, state := spareState(t, f.folder, f.id)
 	require.Equal(t, workbenchgit.SpareBroken, state)
-	assert.FileExists(t, filepath.Join(spare, "half.txt"))
-
 	spareGitRun = prev
+}
+
+// A prep killed half-way through writing the spare's files leaves a spare
+// that reads as dirty; only the build wrote there, so the next prep removes
+// it and builds a ready one.
+func TestSparePopulateKilledHalfWayIsRemovedAndRebuilt(t *testing.T) {
+	f := newWorktreeFixture(t)
+	killSparePopulate(t, f, nil)
 	assert.Empty(t, runSpare(t, f.idArg))
 	path, state := spareState(t, f.folder, f.id)
 	require.Equal(t, workbenchgit.SpareReady, state)
-	assert.NoFileExists(t, filepath.Join(path, "half.txt"))
 	assert.Empty(t, strings.TrimSpace(gitOut(t, path, "status", "--porcelain")))
+}
+
+// The same half-built spare holding a file the build did not write (the
+// owner's, or an edit) is kept and reported, never force-removed.
+func TestSparePopulateKilledWithTheOwnersFileIsKept(t *testing.T) {
+	f := newWorktreeFixture(t)
+	killSparePopulate(t, f, func(spare string) {
+		require.NoError(t, os.WriteFile(filepath.Join(spare, "notes.txt"), []byte("mine\n"), 0o600))
+	})
+	assert.Contains(t, runSpare(t, f.idArg), "changes")
+	path, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareBroken, state)
+	assert.Equal(t, "mine\n", readFileString(t, filepath.Join(path, "notes.txt")))
 }
 
 // A tree at the spare's path that the prep did not make (no marker: here
@@ -938,7 +962,7 @@ func TestSparePrepHoldsNoLockInTheBackgroundBand(t *testing.T) {
 		switch {
 		case sub == "worktree add" || sub == "worktree remove" || sub == "worktree lock":
 			assert.False(t, c.bg, "under the worktree lock: %v", c.args)
-		case c.args[0] == "read-tree":
+		case slices.Contains(c.args, "read-tree"):
 			sawPopulate = true
 			assert.True(t, c.bg, "the files are written in the background band")
 		}

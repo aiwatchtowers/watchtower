@@ -519,7 +519,7 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	// keeps a prep from installing meanwhile. An interruption after the
 	// spare step leaves a live workbench without a spare, which the next
 	// prep rebuilds.
-	spare := removeWorkbenchSpare(cmd.Context(), p, held, heldErr)
+	spare := removeWorkbenchSpare(cmd.Context(), cfg.DBPath(), p, held, heldErr, false)
 	if lockNote != "" {
 		spare.Notes = append([]string{lockNote}, spare.Notes...)
 	}
@@ -706,7 +706,12 @@ func lockWorkbenchPlacement(ctx context.Context, dbPath string, id int64) (relea
 // worktree lock inside DeleteSpare orders it against a claim of the same
 // spare. When the held branches could not be read (heldErr) nothing is
 // removed and an existing spare is only named.
-func removeWorkbenchSpare(ctx context.Context, p *db.Workbench, held []string, heldErr error) workbenchgit.SpareRemoval {
+//
+// A spare whose build a prep is running (the workbench's builder flock is
+// held) and that is still marked "building" is left to that prep, whose own
+// re-checks of the workbench and its home remove it. ownedBranchOnly (a
+// folder remove) also keeps a wt/spare-<id> branch the build did not make.
+func removeWorkbenchSpare(ctx context.Context, dbPath string, p *db.Workbench, held []string, heldErr error, ownedBranchOnly bool) workbenchgit.SpareRemoval {
 	o := workbenchgit.Options{Folder: p.FolderPath}
 	if heldErr != nil {
 		var out workbenchgit.SpareRemoval
@@ -720,7 +725,15 @@ func removeWorkbenchSpare(ctx context.Context, p *db.Workbench, held []string, h
 		out.Notes = append(out.Notes, fmt.Sprintf("The workbench's spare worktree%s was not touched: listing the held branches failed: %v.", where, heldErr))
 		return out
 	}
-	return workbenchgit.DeleteSpare(ctx, o, p.ID, held)
+	opt := workbenchgit.SpareRetireOptions{OwnedBranchOnly: ownedBranchOnly}
+	// Held across the removal, so no prep starts a build meanwhile; a lock
+	// that cannot be taken counts as a prep running.
+	if unlock, free, err := fsutil.TryLockFile(spareLockPath(dbPath, p.ID)); err == nil && free {
+		defer unlock()
+	} else {
+		opt.BuildRunning = true
+	}
+	return workbenchgit.RetireSpare(ctx, o, p.ID, held, opt)
 }
 
 // cleanPlacedSession plans the session's cleanup, finds its worktree (the
