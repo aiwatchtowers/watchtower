@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessioncleanup"
+	"watchtower/internal/workbenchgit"
 )
 
 // cleanupFixture is a workbench bound to a repository on main, pushed to a
@@ -899,4 +900,66 @@ func TestCleanupCmd_StreamFailureHasNoDone(t *testing.T) {
 	// The engine fails before it reports anything: no line, above all no done.
 	assert.NotContains(t, out, `"done"`)
 	assert.DirExists(t, root)
+}
+
+// spare adds the workbench's ready spare the way the prep makes it.
+func (f *cleanupFixture) spare(wb int64) string {
+	f.t.Helper()
+	name := workbenchgit.SpareName(wb)
+	root := filepath.Join(f.repo, ".claude", "worktrees", name)
+	f.gitIn(f.repo, "worktree", "add", "-q", "-b", "wt/"+name, root, "main")
+	f.gitIn(f.repo, "worktree", "lock", "--reason", workbenchgit.SpareReadyReason(wb), root)
+	return root
+}
+
+// TestSPARE06_WorkbenchDeleteRemovesItsSpare (PROJ-02, ask #2028): a delete
+// removes the workbench's own ready spare and its branch, touching no other
+// worktree; a spare with work in it stays, unlocked, and is named in
+// kept_worktrees.
+func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
+	type deleted struct {
+		KeptWorktrees []string `json:"kept_worktrees"`
+	}
+	t.Run("ready spare goes", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		other := f.spare(f.wb + 100) // another workbench's spare is not this delete's
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		var res deleted
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		assert.NoDirExists(t, spare)
+		assert.Empty(t, res.KeptWorktrees)
+		branches, err := exec.Command(f.git, "-C", f.repo, "branch", "--list", "wt/"+workbenchgit.SpareName(f.wb)).Output()
+		require.NoError(t, err)
+		assert.Empty(t, strings.TrimSpace(string(branches)))
+		assert.DirExists(t, other)
+	})
+	t.Run("dirty spare stays", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		require.NoError(t, os.WriteFile(filepath.Join(spare, "notes.txt"), []byte("mine\n"), 0o644))
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		var res deleted
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		assert.DirExists(t, spare)
+		assert.Equal(t, []string{spare}, res.KeptWorktrees)
+		f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/wt/"+workbenchgit.SpareName(f.wb))
+		_, err = f.database.GetWorkbench(f.wb)
+		assert.ErrorIs(t, err, db.ErrWorkbenchNotFound)
+	})
+	t.Run("spare held by a session row stays", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at, worktree_branch, worktree_base)
+			VALUES (?, 'claude', 'claiming', ?, 'h-1', ?, ?, 'abc')`, f.wb, spare, time.Now().UTC().Format(time.RFC3339), "wt/"+workbenchgit.SpareName(f.wb))
+		require.NoError(t, err)
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		assert.DirExists(t, spare)
+	})
 }

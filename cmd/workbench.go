@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/workbenchfiles"
 	"watchtower/internal/workbenchfolders"
+	"watchtower/internal/workbenchgit"
 )
 
 var workbenchCmd = &cobra.Command{
@@ -495,6 +496,7 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	kept := cleanPlacedWorktrees(cmd.Context(), cmd.ErrOrStderr(), database, id)
+	kept = append(kept, removeWorkbenchSpare(cmd.Context(), cmd.ErrOrStderr(), database, p)...)
 	rerr := removeEveryFolderInstall(cmd.Context(), cmd.ErrOrStderr(), cfg, database, p)
 	// A file or directory linked outside the folder is never written through
 	// (PROJ-04), so what Watchtower put there stays: name it and what to
@@ -624,6 +626,40 @@ func cleanPlacedWorktrees(ctx context.Context, stderr io.Writer, database *db.DB
 		}
 	}
 	return kept
+}
+
+// removeWorkbenchSpare removes the workbench's own spare worktree
+// (spare-<id> on wt/spare-<id>, made ahead of its next session; PROJ-02,
+// ask #2028) and returns its path when it is kept. It looks at nothing else
+// in the repository. A ready spare is unlocked and removed; one with
+// modified, untracked or ignored work, or one a session row holds, stays
+// (its branch too) and is listed with the kept worktrees. Nothing here
+// stops the delete: a failure is a warning and the path is kept. The
+// repository's worktree lock RepairSpare takes orders it against a claim
+// of the same spare.
+func removeWorkbenchSpare(ctx context.Context, stderr io.Writer, database *db.DB, p *db.Workbench) []string {
+	o := workbenchgit.Options{Folder: p.FolderPath}
+	path, state, err := workbenchgit.FindSpare(ctx, o, p.ID)
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: looking for the workbench's spare worktree failed: %v (the workbench is deleted anyway)\n", err)
+		return nil
+	}
+	if state == workbenchgit.SpareNone {
+		path = "" // git lists none; a leftover branch alone is still repaired below
+	}
+	held, err := database.HeldWorktreeBranches(ctx)
+	if err == nil {
+		err = workbenchgit.RepairSpare(ctx, o, p.ID, held)
+	}
+	switch {
+	case err == nil:
+		return nil
+	case path == "":
+		fmt.Fprintf(stderr, "warning: removing the workbench's spare branch failed: %v (the workbench is deleted anyway)\n", err)
+		return nil
+	}
+	fmt.Fprintf(stderr, "warning: the workbench's spare worktree %s stays: %v (the workbench is deleted anyway)\n", path, err)
+	return []string{path}
 }
 
 // cleanPlacedSession plans the session's cleanup, finds its worktree (the
