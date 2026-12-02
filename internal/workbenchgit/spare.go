@@ -157,6 +157,51 @@ func (r *repo) ownCheckout(ctx context.Context, p paths, path string) bool {
 	return sameFile(back, filepath.Join(path, ".git"))
 }
 
+// CheckSpareCheckout reports whether the workbench's spare in o.Folder's
+// repository is still its own checkout (its .git names its registered
+// admin dir, gitFileNames): the prep asks it right before its installer
+// writes into the spare.
+func CheckSpareCheckout(ctx context.Context, o Options, workbenchID int64) error {
+	_, p, err := openPaths(ctx, o)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), SpareName(workbenchID))
+	admin, err := adminDirOf(p, path)
+	if err != nil {
+		return err
+	}
+	return gitFileNames(path, admin)
+}
+
+// HeldMissingFolder reports whether the checkout holding folder (an
+// existing folder) is the one that held missing, a folder gone from disk:
+// missing lies below its top level and its HEAD tracks a file below it (a
+// submodule's path does not count — that is another repository). top is
+// that checkout's top level. An enclosing repository that merely contains
+// the path (a home directory under git) is not it.
+func HeldMissingFolder(ctx context.Context, folder, missing string) (top string, held bool, err error) {
+	r, p, err := openPaths(ctx, Options{Folder: folder})
+	if err != nil {
+		return "", false, err
+	}
+	rel, err := filepath.Rel(p.topLevel, missing)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return p.topLevel, false, nil // not below the top: not this checkout's
+	}
+	out, err := r.in(p.topLevel).git(ctx, "ls-tree", "-r", "-z", "HEAD", "--", filepath.ToSlash(rel))
+	if err != nil {
+		return p.topLevel, false, err
+	}
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		meta, _, ok := strings.Cut(entry, "\t")
+		if f := strings.Fields(meta); ok && len(f) == 3 && f[1] == "blob" {
+			return p.topLevel, true, nil
+		}
+	}
+	return p.topLevel, false, nil
+}
+
 // gitFileLimit bounds the read of a worktree's .git file (one gitdir line).
 const gitFileLimit = 4096
 

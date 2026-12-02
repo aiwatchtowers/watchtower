@@ -79,8 +79,10 @@ var (
 	spareAfterMark        func()
 	// spareRoundDone runs at the end of a round's work, while the round
 	// still holds the flock (a test seam for a start asking then);
-	// spareRoundStarted once the round read the home, before its delay.
+	// spareHomeRead once the round read the home, before it takes the
+	// flock; spareRoundStarted once it holds the flock, before its delay.
 	spareRoundDone    func()
+	spareHomeRead     func()
 	spareRoundStarted func()
 )
 
@@ -227,6 +229,23 @@ const spareRounds = 3
 // file), prepares the spare, and lets the flock go. A spare removed or
 // claimed with no start asking is not rebuilt until a start asks.
 func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int64) spareRound {
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return spareRound{err: fmt.Errorf("opening database: %w", err)}
+	}
+	defer database.Close()
+	// The home as the round begins, read before the flock is taken: a
+	// folder remove or a delete that finds the flock held leaves a spare
+	// still marked "building" to this round, and it moved the home before
+	// it looked at the flock — so this read names the home whose spare it
+	// left, whatever home the round reads after its delay (unless that move
+	// lands between this read and the flock: a window of a few calls). A
+	// staler read is harmless: retireLeftHome compares it with the home
+	// then current.
+	startHome, homeErr := spareRoundHome(database, id)
+	if spareHomeRead != nil {
+		spareHomeRead()
+	}
 	unlock, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, id))
 	if err != nil {
 		return spareRound{err: err}
@@ -254,15 +273,6 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 			}
 		}
 		defer release()
-		database, err := db.Open(dbPath)
-		if err != nil {
-			return fmt.Errorf("opening database: %w", err)
-		}
-		defer database.Close()
-		// The home as the round began: a folder remove or a delete that
-		// finds this flock held leaves a spare still marked "building" to
-		// this round, whatever home it reads after the delay.
-		startHome, homeErr := spareRoundHome(database, id)
 		if spareRoundStarted != nil {
 			spareRoundStarted()
 		}
@@ -328,32 +338,34 @@ func retireLeftHome(ctx context.Context, cfg *config.Config, database *db.DB, id
 	if err != nil {
 		return fmt.Errorf("retiring the old home's spare: reading the held branches: %w", err)
 	}
-	var notes []string
+	// What stayed (a spare with changes, a held branch) is RetireSpare's
+	// ordinary outcome, as a folder remove's notes are, not the round's
+	// failure: it is not logged as one.
 	err = underPlacementLock(ctx, cfg.DBPath(), id, func() error {
-		notes = workbenchgit.RetireSpare(ctx, o, id, held, workbenchgit.SpareRetireOptions{OwnedBranchOnly: true}).Notes
+		workbenchgit.RetireSpare(ctx, o, id, held, workbenchgit.SpareRetireOptions{OwnedBranchOnly: true})
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("retiring the old home's spare: %w", err)
 	}
-	if len(notes) > 0 {
-		return fmt.Errorf("retiring the old home's spare: %s", strings.Join(notes, " "))
-	}
 	return nil
 }
 
 // sameCheckout: the workbench's current home is in the same checkout as
-// o.Folder (the top levels match), so both have one spare path.
+// o.Folder, so both have one spare path.
 func sameCheckout(ctx context.Context, o workbenchgit.Options, database *db.DB, id int64) bool {
 	wb, err := database.GetWorkbench(id)
-	if err != nil {
-		return false
-	}
+	return err == nil && sameTop(ctx, o, wb.FolderPath)
+}
+
+// sameTop: folder is in the checkout o.Folder is in (the top levels
+// match); a folder either cannot be read in is not.
+func sameTop(ctx context.Context, o workbenchgit.Options, folder string) bool {
 	oldTop, err := workbenchgit.IncludeSource(ctx, o)
 	if err != nil {
 		return false
 	}
-	newTop, err := workbenchgit.IncludeSource(ctx, workbenchgit.Options{Folder: wb.FolderPath, Run: o.Run})
+	newTop, err := workbenchgit.IncludeSource(ctx, workbenchgit.Options{Folder: folder, Run: o.Run})
 	return err == nil && oldTop == newTop
 }
 
@@ -644,6 +656,12 @@ func spareInstall(ctx context.Context, cfg *config.Config, database *db.DB, id i
 	defer unlock()
 	if err := spareOwnerGone(database, id, home); err != nil {
 		return nil, nil, err
+	}
+	// The spare must still be its own checkout right before the installer
+	// writes into it (Populate checked it last before handing it over): a
+	// folder put in its place gets nothing. Left unmarked for the repair.
+	if err := workbenchgit.CheckSpareCheckout(ctx, workbenchgit.Options{Folder: home, Run: spareGitRun}, id); err != nil {
+		return nil, nil, fmt.Errorf("not installed: %w", err)
 	}
 	// The registration and codex's hook trust go in here, off the click
 	// path; the claim then installs the files alone (installWorktreeFiles).

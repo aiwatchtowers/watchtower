@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/kb"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
+	"watchtower/internal/workbenchgit"
 )
 
 // `workbench folder add|remove|locate|list` (multi-folder workbench, spec
@@ -396,10 +397,9 @@ func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
 	// placement → the repository's worktree lock; the placement lock taken
 	// before the home moves, let go before the install). Locate takes only a
 	// folder gone from its path, so git is asked from its nearest folder
-	// still there: the checkout that held it, when only the folder went.
+	// still there (locateRetiresFrom).
 	wasHome := strings.EqualFold(filepath.Clean(p.FolderPath), filepath.Clean(f.FolderPath))
 	oldHome := folderBench(p, f)
-	oldHome.FolderPath = nearestExisting(oldHome.FolderPath)
 	releasePlacement, lockNote := func() {}, ""
 	if wasHome {
 		releasePlacement, lockNote = lockWorkbenchPlacement(ctx, cfg.DBPath(), p.ID)
@@ -411,7 +411,13 @@ func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
 	}
 	var spareNotes []string
 	if wasHome {
-		spareNotes = retireOldHomeSpare(ctx, cmd.ErrOrStderr(), cfg.DBPath(), database, oldHome, lockNote)
+		if from, ok := locateRetiresFrom(ctx, oldHome.FolderPath, f.FolderPath); ok {
+			oldHome.FolderPath = from
+			spareNotes = retireOldHomeSpare(ctx, cmd.ErrOrStderr(), cfg.DBPath(), database, oldHome, lockNote)
+		} else if lockNote != "" {
+			spareNotes = []string{lockNote}
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", lockNote)
+		}
 	}
 	releasePlacement()
 	step := folderStep(folderInstall(ctx, folderBench(p, f)))
@@ -421,6 +427,25 @@ func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
 	}
 	indexWorkbenchDocs(cmd, cfg.Knowledge.Enabled, database, p.ID)
 	return folderDone(cmd, database, f, step, fmt.Sprintf("Workbench %d's folder %s is now at %s.", p.ID, f.Name, f.FolderPath), spareNotes...)
+}
+
+// locateRetiresFrom is the folder git is asked from to retire the spare of
+// oldHome, a home folder gone from disk that a locate moved to newHome: its
+// nearest existing folder, only when that folder's checkout is the one
+// that held oldHome (workbenchgit.HeldMissingFolder: oldHome below its top
+// and a file of it tracked there — not an unrelated enclosing repository)
+// and newHome is not in that same checkout (whose spare the new home keeps:
+// one spare path). false: nothing to retire there.
+func locateRetiresFrom(ctx context.Context, oldHome, newHome string) (string, bool) {
+	from := nearestExisting(oldHome)
+	top, held, err := workbenchgit.HeldMissingFolder(ctx, from, oldHome)
+	if err != nil || !held {
+		return "", false
+	}
+	if sameTop(ctx, workbenchgit.Options{Folder: top}, newHome) {
+		return "", false
+	}
+	return from, true
 }
 
 // nearestExisting is path, or its nearest ancestor that is a folder.

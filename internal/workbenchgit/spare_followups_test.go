@@ -5,6 +5,7 @@ import (
 	"crypto/sha1" //nolint:gosec // git's object ids, not a security use
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,7 +127,7 @@ func TestSpareBuildRunsNoFullStatus(t *testing.T) {
 // On a case-insensitive repository (core.ignoreCase) a path that differs
 // only in case from a tracked one is tracked; with case-sensitive matching
 // it is not.
-func TestTrackedAtFoldsCaseWhenTheRepositoryIgnoresIt(t *testing.T) {
+func TestHeadPathsFoldCaseWhenTheRepositoryIgnoresIt(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Dir"), 0o755))
@@ -134,20 +135,55 @@ func TestTrackedAtFoldsCaseWhenTheRepositoryIgnoresIt(t *testing.T) {
 	r, err := open(options(dir, &recorder{}))
 	require.NoError(t, err)
 	gitIn(t, dir, "config", "core.ignorecase", "true")
+	h := &headPaths{r: r, dest: dir}
 	for rel, want := range map[string]bool{
-		"Dir/File.txt": true, "dir/file.txt": true, "DIR": true, "dir/other.txt": false, "di": false,
+		"Dir/File.txt": true, "dir/file.txt": true, "DIR": true, "dir/other.txt": false, "di": false, "README.md": true,
 	} {
-		got, err := r.trackedAt(ctx, dir, filepath.FromSlash(rel))
+		got, err := h.tracks(ctx, filepath.FromSlash(rel))
 		require.NoError(t, err)
 		assert.Equal(t, want, got, rel)
 	}
 	gitIn(t, dir, "config", "core.ignorecase", "false")
-	got, err := r.trackedAt(ctx, dir, filepath.FromSlash("dir/file.txt"))
+	h = &headPaths{r: r, dest: dir}
+	got, err := h.tracks(ctx, filepath.FromSlash("dir/file.txt"))
 	require.NoError(t, err)
 	assert.False(t, got, "case-sensitive: another path")
-	got, err = r.trackedAt(ctx, dir, filepath.FromSlash("Dir/File.txt"))
+	got, err = h.tracks(ctx, filepath.FromSlash("Dir/File.txt"))
 	require.NoError(t, err)
 	assert.True(t, got)
+}
+
+// A claim re-copying N include paths reads core.ignoreCase and HEAD's
+// paths once, not once per path (the click path).
+func TestClaimReadsHeadPathsOnceForEveryInclude(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	names := []string{"a.env", "b.env", "c.env", "d.env"}
+	writeFile(t, dir, ".gitignore", strings.Join(names, "\n")+"\n")
+	writeFile(t, dir, ".worktreeinclude", strings.Join(names, "\n")+"\n")
+	gitIn(t, dir, "add", ".gitignore", ".worktreeinclude")
+	gitIn(t, dir, "commit", "-q", "-m", "include")
+	for _, n := range names {
+		writeFile(t, dir, n, "KEY=1\n")
+	}
+	f := newSpareFixture(t, dir, true)
+	rec := &recorder{}
+	f.rec = rec
+	res, ok := ClaimSpare(ctx, f.options(), spareWB, "s", nil)
+	require.True(t, ok)
+	require.True(t, res.Created, "%+v", res)
+	assert.ElementsMatch(t, names, res.Included, "%+v", res)
+	config, lsTree := 0, 0
+	for _, c := range rec.argv() {
+		if slices.Contains(c, "core.ignorecase") {
+			config++
+		}
+		if len(c) > 1 && c[0] == "ls-tree" && slices.Contains(c, "-r") {
+			lsTree++
+		}
+	}
+	assert.LessOrEqual(t, config, 1)
+	assert.LessOrEqual(t, lsTree, 1)
 }
 
 // A folder reached only through a symlinked component of the destination
@@ -164,4 +200,44 @@ func TestHoldsSeesAncestorsBehindASymlink(t *testing.T) {
 	assert.True(t, holds(filepath.Join(root, "b"), dest))
 	assert.True(t, holds(filepath.Join(root, "a"), dest), "the given path's own ancestors still count")
 	assert.False(t, holds(filepath.Join(root, "a", "other"), dest))
+}
+
+// The prep's last check before its installer writes: the built spare is its
+// own checkout; one whose .git names another git dir is not.
+func TestCheckSpareCheckout(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	f := newSpareFixture(t, dir, false)
+	require.NoError(t, CheckSpareCheckout(ctx, f.options(), spareWB))
+	other := addWorktree(t, dir, "other", "main")
+	gitDir := gitIn(t, other, "rev-parse", "--absolute-git-dir")
+	require.NoError(t, os.WriteFile(filepath.Join(sparePath(t, dir), ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644))
+	require.ErrorContains(t, CheckSpareCheckout(ctx, f.options(), spareWB), "no longer the spare's checkout")
+}
+
+// Only the checkout that held a missing folder (a file of it tracked
+// there) is the one to retire its spare from: an enclosing repository
+// that merely contains the path, or a submodule path, is not.
+func TestHeldMissingFolder(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "app"), 0o755))
+	commit(t, dir, filepath.Join("app", "a.txt"), "a\n", "app")
+	head := gitIn(t, dir, "rev-parse", "HEAD")
+	gitIn(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+	gitIn(t, dir, "commit", "-q", "-m", "submodule")
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "app")))
+	for missing, want := range map[string]bool{
+		filepath.Join(dir, "app"):   true,
+		filepath.Join(dir, "inner"): false, // never tracked: another repository's place
+		filepath.Join(dir, "sub"):   false,
+	} {
+		top, held, err := HeldMissingFolder(ctx, dir, missing)
+		require.NoError(t, err)
+		assert.Equal(t, dir, top)
+		assert.Equal(t, want, held, missing)
+	}
+	_, held, err := HeldMissingFolder(ctx, dir, filepath.Dir(dir))
+	require.NoError(t, err)
+	assert.False(t, held, "above the top")
 }

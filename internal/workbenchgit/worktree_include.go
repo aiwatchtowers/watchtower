@@ -131,6 +131,7 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 		}
 	}()
 	var budget int64
+	head := &headPaths{r: r, dest: dest}
 	for _, rel := range list {
 		clean := filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		src := filepath.Join(p.topLevel, clean)
@@ -157,7 +158,7 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 		if exists {
 			// replace (a claim) re-copies an ignored path of the main work
 			// tree, never one the worktree's own commit tracks.
-			if tracked, err := r.trackedAt(ctx, dest, clean); err != nil || tracked {
+			if tracked, err := head.tracks(ctx, clean); err != nil || tracked {
 				why := "it is tracked in the worktree's commit"
 				if err != nil {
 					why = "reading whether the worktree's commit tracks it: " + gitError(err)
@@ -182,51 +183,67 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 	return included, warnings
 }
 
-// trackedAt: HEAD of the worktree at dest tracks rel or a path below it.
-// In a repository that ignores case (core.ignoreCase, a case-insensitive
-// volume) a tracked path differing from rel only in case counts too: on
-// disk it is the same file. ls-tree takes no icase pathspec, so HEAD's
-// paths are then compared component by component, case folded.
-func (r *repo) trackedAt(ctx context.Context, dest, rel string) (bool, error) {
-	in := r.in(dest)
-	slash := filepath.ToSlash(rel)
-	out, err := in.git(ctx, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", slash)
-	if err != nil || len(out) > 0 {
-		return len(out) > 0, err
+// headPaths answers "does HEAD of the worktree at dest track rel or a
+// path below it" for one includeInto call. It reads core.ignoreCase and
+// HEAD's paths at most once, on the first question (one config call, one
+// ls-tree), and answers every later one from memory. In a repository that
+// ignores case (a case-insensitive volume) a tracked path differing from
+// rel only in case counts too: on disk it is the same file (ls-tree takes
+// no icase pathspec, so the comparison is made here).
+type headPaths struct {
+	r      *repo
+	dest   string
+	loaded bool
+	fold   bool
+	set    map[string]bool // every tracked path and every folder above one
+	err    error
+}
+
+func (h *headPaths) key(rel string) string {
+	if h.fold {
+		return strings.ToLower(rel)
 	}
+	return rel
+}
+
+// tracks: HEAD tracks rel (a path of the worktree) or a path below it.
+func (h *headPaths) tracks(ctx context.Context, rel string) (bool, error) {
+	if !h.loaded {
+		h.loaded = true
+		h.err = h.load(ctx)
+	}
+	if h.err != nil {
+		return false, h.err
+	}
+	return h.set[h.key(filepath.ToSlash(rel))], nil
+}
+
+func (h *headPaths) load(ctx context.Context) error {
+	in := h.r.in(h.dest)
 	fold, code, err := in.run(ctx, "config", "--type=bool", "--get", "core.ignorecase")
 	switch {
 	case code == 1: // unset: git matches case
-		return false, nil
 	case err != nil:
-		return false, err
-	case strings.TrimSpace(string(fold)) != "true":
-		return false, nil
+		return err
+	default:
+		h.fold = strings.TrimSpace(string(fold)) == "true"
 	}
 	all, err := in.git(ctx, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")
 	if err != nil {
-		return false, err
+		return err
 	}
-	want := strings.Split(slash, "/")
+	h.set = map[string]bool{}
 	for name := range bytes.SplitSeq(all, []byte{0}) {
-		if foldHasPrefix(strings.Split(string(name), "/"), want) {
-			return true, nil
+		for p := h.key(string(name)); p != "" && !h.set[p]; {
+			h.set[p] = true
+			i := strings.LastIndexByte(p, '/')
+			if i < 0 {
+				break
+			}
+			p = p[:i]
 		}
 	}
-	return false, nil
-}
-
-// foldHasPrefix: path's first components are prefix's, case folded.
-func foldHasPrefix(path, prefix []string) bool {
-	if len(path) < len(prefix) {
-		return false
-	}
-	for i, c := range prefix {
-		if !strings.EqualFold(path[i], c) {
-			return false
-		}
-	}
-	return true
+	return nil
 }
 
 // includePaths is what the include copies from the work tree at top: the
